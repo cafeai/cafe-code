@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import {
   getWsConnectionStatus,
@@ -96,10 +96,6 @@ export function WebSocketConnectionCoordinator() {
   // renderer. A second UI watchdog must not replace that runtime/reset its
   // capped ramp because a delayed timer is mistaken for exhausted retries.
   return null;
-}
-
-export function WebSocketConnectionSurface({ children }: { readonly children: ReactNode }) {
-  return children;
 }
 
 // Finite source-owned labels/helpers only; no received or user data.

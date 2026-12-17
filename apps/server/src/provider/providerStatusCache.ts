@@ -1,5 +1,4 @@
 import {
-  type ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
   ServerProvider as ServerProviderSchema,
@@ -51,7 +50,8 @@ export const isCachedProviderCorrelated = (input: {
   const { cachedProvider, fallbackProvider } = input;
   if (
     cachedProvider.instanceId !== fallbackProvider.instanceId ||
-    cachedProvider.driver !== fallbackProvider.driver
+    cachedProvider.driver !== fallbackProvider.driver ||
+    cachedProvider.accountGeneration !== fallbackProvider.accountGeneration
   )
     return false;
   const cachedGroup = cachedProvider.continuation?.groupKey;
@@ -81,7 +81,7 @@ export const hydrateCachedProvider = (input: {
   }
 
   if (input.fallbackProvider.driver === "grok" && input.fallbackProvider.sandbox !== undefined) {
-    // Cache identity binds only the instance id and driver, not configuration
+    // Cache identity binds the account, not configuration
     // or unsandboxed-probe consent. Reusing old Grok status/auth/message could
     // therefore advertise readiness obtained with protection disabled after
     // consent was revoked, or retain an obsolete refusal after consent was
@@ -177,23 +177,6 @@ export const resolveProviderStatusCachePath = Effect.fn("resolveProviderStatusCa
     return path.join(input.cacheDir, `${input.instanceId}.json`);
   },
 );
-
-/**
- * Legacy kind-keyed path resolver retained for callers that still think in
- * terms of `ProviderDriverKind`. Prefer `resolveProviderStatusCachePath` with an
- * `instanceId`; new code should route through the instance registry.
- *
- * @deprecated use `resolveProviderStatusCachePath` with an instance id.
- */
-export const resolveLegacyProviderStatusCachePath = Effect.fn(
-  "resolveLegacyProviderStatusCachePath",
-)(function* (input: {
-  readonly cacheDir: string;
-  readonly provider: ProviderDriverKind;
-}): Effect.fn.Return<string, never, Path.Path> {
-  const path = yield* Path.Path;
-  return path.join(input.cacheDir, `${input.provider}.json`);
-});
 
 export const readProviderStatusCache = (filePath: string) =>
   Effect.gen(function* () {

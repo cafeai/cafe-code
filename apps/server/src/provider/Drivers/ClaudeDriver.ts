@@ -59,9 +59,10 @@ import {
 import { resolveProviderRuntimeEnvironment } from "../managedProviderRuntime.ts";
 import { CLAUDE_PROVIDER_MAINTENANCE } from "../claudeMaintenance.ts";
 import { makeClaudeCapabilitiesCacheKey, makeClaudeContinuationGroupKey } from "./ClaudeHome.ts";
-import { makeClaudeAuthenticationEnvironment } from "./ClaudeAuthenticationEnvironment.ts";
+import { makeClaudeAuthenticationEnvironmentController } from "./ClaudeAuthenticationEnvironment.ts";
 import { makeClaudeAccountQuotaReader } from "../claudeAccountQuota.ts";
 import { makeClaudeCredentialExpiry } from "../claudeCredentialExpiry.ts";
+import { makeClaudeLogin } from "../claudeLogin.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -85,36 +86,41 @@ const withInstanceIdentity =
     readonly displayName: string | undefined;
     readonly accentColor: string | undefined;
     readonly continuationGroupKey: string;
-    readonly authActions: ServerProvider["authActions"] | undefined;
   }) =>
-  (snapshot: ServerProviderDraft): ServerProvider => ({
-    ...snapshot,
-    instanceId: input.instanceId,
-    driver: DRIVER_KIND,
-    ...(input.displayName ? { displayName: input.displayName } : {}),
-    ...(input.accentColor ? { accentColor: input.accentColor } : {}),
-    ...(input.authActions ? { authActions: input.authActions } : {}),
-    continuation: { groupKey: input.continuationGroupKey },
-    // The renderer chooses between a non-interrupting `thread.turn.steer`
-    // and the legacy interrupt-then-send fallback from this public snapshot,
-    // not from the daemon-only adapter object. Keep the snapshot aligned with
-    // `makeClaudeAdapter().capabilities.liveSteer`: Claude's streaming-input
-    // protocol accepts UUID-stamped messages on the live AsyncIterable and
-    // does not require Query.interrupt(). Omitting this field silently falls
-    // back to "unsupported" at the contract decoder and turns a nudge into a
-    // destructive interrupt even though the adapter can queue it safely.
-    runtimeCapabilities: {
-      ...snapshot.runtimeCapabilities,
-      liveSteer: "supported",
-      // Claude `active_goal` is progress telemetry, not a durable public
-      // create/get/update/clear control plane. Keep it in the work log and do
-      // not expose Codex goal controls for Claude instances.
-      threadGoals: "unsupported",
-      subagentConcurrency: supportsSubagentConcurrency("claudeAgent", snapshot.version),
-      deliveryPriority: supportsClaudeTaskControls(snapshot.version),
-      taskControls: supportsClaudeTaskControls(snapshot.version),
-    },
-  });
+  (snapshot: ServerProviderDraft): ServerProvider => {
+    const authActions =
+      snapshot.installed && !(snapshot.status === "ready" && snapshot.auth.status === "unknown")
+        ? ({ login: true, deviceCodeLogin: true } as const)
+        : undefined;
+    return {
+      ...snapshot,
+      instanceId: input.instanceId,
+      driver: DRIVER_KIND,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
+      ...(input.accentColor ? { accentColor: input.accentColor } : {}),
+      ...(authActions ? { authActions } : {}),
+      continuation: { groupKey: input.continuationGroupKey },
+      // The renderer chooses between a non-interrupting `thread.turn.steer`
+      // and the legacy interrupt-then-send fallback from this public snapshot,
+      // not from the daemon-only adapter object. Keep the snapshot aligned with
+      // `makeClaudeAdapter().capabilities.liveSteer`: Claude's streaming-input
+      // protocol accepts UUID-stamped messages on the live AsyncIterable and
+      // does not require Query.interrupt(). Omitting this field silently falls
+      // back to "unsupported" at the contract decoder and turns a nudge into a
+      // destructive interrupt even though the adapter can queue it safely.
+      runtimeCapabilities: {
+        ...snapshot.runtimeCapabilities,
+        liveSteer: "supported",
+        // Claude `active_goal` is progress telemetry, not a durable public
+        // create/get/update/clear control plane. Keep it in the work log and do
+        // not expose Codex goal controls for Claude instances.
+        threadGoals: "unsupported",
+        subagentConcurrency: supportsSubagentConcurrency("claudeAgent", snapshot.version),
+        deliveryPriority: supportsClaudeTaskControls(snapshot.version),
+        taskControls: supportsClaudeTaskControls(snapshot.version),
+      },
+    };
+  };
 
 export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
   driverKind: DRIVER_KIND,
@@ -135,10 +141,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
   }) =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const httpClient = yield* HttpClient.HttpClient;
       const eventLoggers = yield* ProviderEventLoggers;
-      const serverConfig = yield* ServerConfig;
       const processEnv = processEnvironment ?? mergeProviderInstanceEnvironment(environment);
       const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
         driverKind: DRIVER_KIND,
@@ -157,18 +163,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         binaryPath: runtime.binaryPath,
       } satisfies ClaudeSettings;
       const effectiveEnvironment = runtime.env;
-      const resolveAuthenticationEnvironment = yield* makeClaudeAuthenticationEnvironment(
+      const authEnv = yield* makeClaudeAuthenticationEnvironmentController(
         effectiveConfig,
         effectiveEnvironment,
       );
       const accountQuota = yield* makeClaudeAccountQuotaReader(
         effectiveConfig.binaryPath,
-        resolveAuthenticationEnvironment,
+        authEnv.resolve,
       );
       yield* Effect.addFinalizer(() => accountQuota.shutdown);
-      const resolveEnvironment = resolveAuthenticationEnvironment.pipe(
-        Effect.tap(accountQuota.observeEnvironment),
-      );
+      const resolveEnvironment = authEnv.resolve.pipe(Effect.tap(accountQuota.observeEnvironment));
       const maintenanceCapabilities =
         effectiveConfig.runtimeSource === "bundled"
           ? runtime.maintenanceCapabilities
@@ -183,10 +187,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         displayName,
         accentColor,
         continuationGroupKey,
-        authActions:
-          effectiveConfig.runtimeSource === "bundled" && process.platform === "win32"
-            ? { login: true }
-            : undefined,
       });
       const stampIdentity = (snapshot: ServerProviderDraft): ServerProvider => {
         observedCliVersion = snapshot.version;
@@ -327,13 +327,36 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         ),
       );
 
-      const snapshot = credentialExpiry.decorate(baseSnapshot);
+      const invalidateLocalProbeCaches = Cache.invalidateAll(capabilitiesProbeCache).pipe(
+        Effect.andThen(authEnv.resetUnresolved),
+      );
+      const refreshBaseSnapshot = {
+        ...baseSnapshot,
+        refresh: invalidateLocalProbeCaches.pipe(Effect.andThen(baseSnapshot.refresh)),
+        refreshAfterAccountChange: invalidateLocalProbeCaches.pipe(
+          Effect.andThen(baseSnapshot.refreshAfterAccountChange ?? baseSnapshot.refresh),
+        ),
+      };
+      const snapshot = credentialExpiry.decorate(refreshBaseSnapshot);
       // An observed auth transition must not reuse an initialization cached
       // before sign-out or recovery. The same existing refresh owns the probe.
-      yield* Ref.set(
-        snapshotRefreshRef,
-        Cache.invalidateAll(capabilitiesProbeCache).pipe(Effect.andThen(snapshot.refresh)),
-      );
+      yield* Ref.set(snapshotRefreshRef, snapshot.refreshAfterAccountChange ?? snapshot.refresh);
+
+      const claudeLogin = yield* makeClaudeLogin({
+        binaryPath: effectiveConfig.binaryPath,
+        resolveLoginEnvironment: authEnv.resolveForLogin,
+        spawner,
+        fs,
+        hasSessions: adapter.listSessions().pipe(Effect.map((sessions) => sessions.length > 0)),
+        onLoginSucceeded: Ref.set(authFailureRef, false).pipe(
+          Effect.andThen(invalidateLocalProbeCaches),
+        ),
+        refresh: (snapshot.refreshAfterAccountChange ?? snapshot.refresh).pipe(
+          Effect.map((refreshed) => ({
+            authenticated: refreshed.auth.status === "authenticated",
+          })),
+        ),
+      });
 
       return {
         instanceId,
@@ -346,7 +369,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         accentColor,
         enabled,
         snapshot,
-        adapter,
+        adapter: { ...adapter, ...claudeLogin },
         textGeneration,
         readAccountQuota: accountQuota.read,
         streamAccountQuotaUpdates: accountQuota.streamUpdates,

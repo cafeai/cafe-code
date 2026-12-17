@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openCodeSessionConfig, resolveOpenCodeSessionConfig } from "./opencodeRuntime.ts";
+import { resolveOpenCodeSessionConfig } from "./opencodeRuntime.ts";
 describe("OpenCode launch-only management configuration", () => {
   it("reports only Cafe servers actually added alongside inherited definitions", () => {
     const updatedAt = "2026-11-10T12:00:00.000Z";
@@ -39,7 +39,7 @@ describe("OpenCode launch-only management configuration", () => {
   });
 
   it("keeps inventory/default launches empty and carries only the admitted local bridge", () => {
-    expect(openCodeSessionConfig()).toBe("{}");
+    expect(resolveOpenCodeSessionConfig().content).toBe("{}");
     const binding = {
       name: "cafe-code-fixture",
       launch: {
@@ -48,7 +48,8 @@ describe("OpenCode launch-only management configuration", () => {
         env: { ELECTRON_RUN_AS_NODE: "1" },
       },
     };
-    expect(JSON.parse(openCodeSessionConfig(binding))).toEqual({
+    const content = resolveOpenCodeSessionConfig(binding).content;
+    expect(JSON.parse(content)).toEqual({
       mcp: {
         [binding.name]: {
           type: "local",
@@ -58,6 +59,6 @@ describe("OpenCode launch-only management configuration", () => {
         },
       },
     });
-    expect(openCodeSessionConfig(binding)).not.toMatch(/permission|authorization|Bearer/);
+    expect(content).not.toMatch(/permission|authorization|Bearer/);
   });
 });

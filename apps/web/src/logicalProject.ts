@@ -1,5 +1,5 @@
 import { scopedProjectKey, scopeProjectRef } from "@cafecode/client-runtime";
-import type { ScopedProjectRef, SidebarProjectGroupingMode } from "@cafecode/contracts";
+import type { SidebarProjectGroupingMode } from "@cafecode/contracts";
 import type { UnifiedSettings } from "@cafecode/contracts/settings";
 import { normalizeProjectPathForComparison } from "./lib/projectPaths";
 import type { Project } from "./types";
@@ -8,8 +8,6 @@ export interface ProjectGroupingSettings {
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
   sidebarProjectGroupingOverrides: Record<string, SidebarProjectGroupingMode>;
 }
-
-export type ProjectGroupingMode = SidebarProjectGroupingMode;
 
 export function selectProjectGroupingSettings(settings: UnifiedSettings): ProjectGroupingSettings {
   return {
@@ -138,16 +136,6 @@ export function deriveLogicalProjectKeyFromSettings(
   return deriveLogicalProjectKey(project, {
     groupingMode: resolveProjectGroupingMode(project, settings),
   });
-}
-
-export function deriveLogicalProjectKeyFromRef(
-  projectRef: ScopedProjectRef,
-  project: Pick<Project, "environmentId" | "id" | "cwd" | "repositoryIdentity"> | null | undefined,
-  options?: {
-    groupingMode?: SidebarProjectGroupingMode;
-  },
-): string {
-  return project ? deriveLogicalProjectKey(project, options) : scopedProjectKey(projectRef);
 }
 
 export function deriveProjectGroupLabel(input: {

@@ -59,6 +59,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   COMPOSER_DRAFT_STORAGE_KEY,
+  canReconcileComposerModelSelectionWithSession,
   deriveEffectiveComposerModelState,
   deriveNewChatComposerDefaults,
   finalizePromotedDraftThreadByRef,
@@ -2624,5 +2625,76 @@ describe("composerDraftStore migration and cross-driver fallback", () => {
       settings,
     });
     expect(sameDriverResolved.selectedModel).toBe("gpt-6-astra");
+  });
+
+  it("defers server model reconciliation while the active session belongs to a different instance", () => {
+    const geminiInstance = ProviderInstanceId.make("gemini");
+    expect(
+      canReconcileComposerModelSelectionWithSession({
+        sessionInstanceId: null,
+        targetInstanceId: geminiInstance,
+      }),
+    ).toBe(true);
+    expect(
+      canReconcileComposerModelSelectionWithSession({
+        sessionInstanceId: undefined,
+        targetInstanceId: geminiInstance,
+      }),
+    ).toBe(true);
+    expect(
+      canReconcileComposerModelSelectionWithSession({
+        sessionInstanceId: CODEX_INSTANCE,
+        targetInstanceId: geminiInstance,
+      }),
+    ).toBe(false);
+    expect(
+      canReconcileComposerModelSelectionWithSession({
+        sessionInstanceId: geminiInstance,
+        targetInstanceId: geminiInstance,
+      }),
+    ).toBe(true);
+  });
+
+  it("reconciles matching expected model selections and preserves newer local picks", () => {
+    const threadRef = scopeThreadRef(
+      EnvironmentId.make("env-1"),
+      ThreadId.make("thread-reconcile"),
+    );
+    const threadKey = scopedThreadKey(threadRef);
+    const geminiInstance = ProviderInstanceId.make("gemini");
+    const geminiSelection = createModelSelection(geminiInstance, "gemini-pro-orchestrator-neon");
+    const claudeSelection = createModelSelection(CLAUDE_AGENT_INSTANCE, "claude-opus-4-6");
+
+    useComposerDraftStore.getState().setPrompt(threadRef, "keep me");
+    useComposerDraftStore.getState().setModelSelection(threadRef, geminiSelection);
+    useComposerDraftStore
+      .getState()
+      .reconcileServerModelSelection(
+        threadRef,
+        createModelSelection(geminiInstance, "gemini-pro-orchestrator-neon", []),
+      );
+    expect(
+      useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.activeProvider,
+    ).toBeNull();
+    expect(
+      useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.modelSelectionByProvider,
+    ).toEqual({});
+
+    useComposerDraftStore.getState().setModelSelection(threadRef, claudeSelection);
+    useComposerDraftStore.getState().reconcileServerModelSelection(threadRef, geminiSelection);
+    expect(useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.activeProvider).toBe(
+      CLAUDE_AGENT_INSTANCE,
+    );
+    expect(
+      useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.modelSelectionByProvider[
+        CLAUDE_AGENT_INSTANCE
+      ],
+    ).toEqual(claudeSelection);
+
+    useComposerDraftStore.getState().reconcileServerModelSelection(threadRef);
+    expect(
+      useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.activeProvider,
+    ).toBeNull();
+    expect(useComposerDraftStore.getState().draftsByThreadKey[threadKey]?.prompt).toBe("keep me");
   });
 });

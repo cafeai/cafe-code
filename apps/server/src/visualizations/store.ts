@@ -37,6 +37,7 @@ import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import type { SqlError } from "effect/unstable/sql/SqlError";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import { ServerConfig } from "../config.ts";
 import {
@@ -583,9 +584,18 @@ export const makeVisualizationArtifactService = () =>
           );
           let reference: Reference;
           let revisionId: string;
+          // Prepare bytes outside the writer. The ready revision and its first
+          // reference become visible together, including for native Apps.
+          let publishRevision: Effect.Effect<void, SqlError | VisualizationApiError>;
           if (previous) {
             reference = parseReference(previous.referenceJson);
             revisionId = previous.revisionId;
+            publishRevision = Effect.gen(function* () {
+              const ready = yield* sql`SELECT 1 FROM visualization_artifacts
+                WHERE revision_id = ${previous.revisionId} AND thread_id = ${authority.threadId}
+                  AND state = 'ready'`;
+              if (ready.length !== 1) return yield* failure();
+            });
           } else {
             const assets = yield* snapshotAssets(authority, input);
             const assetsJson = encodePrivateJson(assets);
@@ -635,29 +645,12 @@ export const makeVisualizationArtifactService = () =>
               bytes(privateJson) +
               bytes(encodePrivateJson(initialReference)) +
               bytes(encodePrivateJson(diagnostics));
-            yield* sql.withTransaction(
-              Effect.gen(function* () {
-                yield* requireVisualizationSessionAuthority(sql, authority);
-                yield* ensureQuota(authority.threadId, reservedBytes, true);
-                yield* sql`INSERT INTO visualization_artifacts(revision_id,artifact_id,kind,thread_id,provider_instance_id,session_generation,request_id,input_sha256,manifest_sha256,content_sha256,source,assets_json,reference_json,diagnostics_json,private_json,byte_length,state,created_at)
-          VALUES(${revision},${artifactId},${app ? "mcp-app" : "generated-visualization"},${authority.threadId},${authority.providerInstanceId},${authority.sessionGeneration},${input.requestId},${inputSha256},${sha("cafe-visual-manifest-v1", assetsJson)},${contentDigest(input.source, assetsJson, encodePrivateJson(initialReference), encodePrivateJson(diagnostics), privateJson, null)},${input.source},${assetsJson},${encodePrivateJson(initialReference)},${encodePrivateJson(diagnostics)},${privateJson},${reservedBytes},'pending',${DateTime.formatIso(DateTime.nowUnsafe())})`;
-              }),
-            );
-            // Publishing source is deliberately inert: no native
-            // surface, source execution, image capture or persisted poster.
-            // The pending row already commits every private byte and the
-            // absent-poster reference. Recheck the actual Full-access launch
-            // generation under the same writer reservation as readiness;
-            // readiness means immutable storage, never successful rendering.
             reference = initialReference;
-            yield* sql.withTransaction(
-              Effect.gen(function* () {
-                yield* requireVisualizationSessionAuthority(sql, authority);
-                const changed = yield* sql`UPDATE visualization_artifacts SET state = 'ready'
-                    WHERE revision_id = ${revision} AND thread_id = ${authority.threadId} AND state = 'pending' RETURNING revision_id`;
-                if (changed.length !== 1) return yield* failure();
-              }),
-            );
+            publishRevision = Effect.gen(function* () {
+              yield* ensureQuota(authority.threadId, reservedBytes, true);
+              yield* sql`INSERT INTO visualization_artifacts(revision_id,artifact_id,kind,thread_id,provider_instance_id,session_generation,request_id,input_sha256,manifest_sha256,content_sha256,source,assets_json,reference_json,diagnostics_json,private_json,byte_length,state,created_at)
+          VALUES(${revision},${artifactId},${app ? "mcp-app" : "generated-visualization"},${authority.threadId},${authority.providerInstanceId},${authority.sessionGeneration},${input.requestId},${inputSha256},${sha("cafe-visual-manifest-v1", assetsJson)},${contentDigest(input.source, assetsJson, encodePrivateJson(initialReference), encodePrivateJson(diagnostics), privateJson, null)},${input.source},${assetsJson},${encodePrivateJson(initialReference)},${encodePrivateJson(diagnostics)},${privateJson},${reservedBytes},'ready',${DateTime.formatIso(DateTime.nowUnsafe())})`;
+            });
           }
           if (app) {
             const witness = app.witness;
@@ -685,7 +678,14 @@ export const makeVisualizationArtifactService = () =>
             yield* sql.withTransaction(
               Effect.gen(function* () {
                 yield* requireVisualizationSessionAuthority(sql, authority);
-                yield* sql`INSERT INTO visualization_history(id,thread_id,turn_id,message_id,origin_item_id,occurred_at,actor_json,reference_json,revision_id,native_call_key,byte_length) VALUES(${randomUUID()},${authority.threadId},${entry.turnId},${entry.messageId},${entry.originItemId},${entry.occurredAt},${encodePrivateJson(entry.actor)},${encodePrivateJson(entry.reference)},${revisionId},${key},${4096 + bytes(encodePrivateJson(entry))}) ON CONFLICT(thread_id,native_call_key) DO NOTHING`;
+                yield* publishRevision;
+                const inserted =
+                  yield* sql`INSERT INTO visualization_history(id,thread_id,turn_id,message_id,origin_item_id,occurred_at,actor_json,reference_json,revision_id,native_call_key,byte_length) VALUES(${randomUUID()},${authority.threadId},${entry.turnId},${entry.messageId},${entry.originItemId},${entry.occurredAt},${encodePrivateJson(entry.actor)},${encodePrivateJson(entry.reference)},${revisionId},${key},${4096 + bytes(encodePrivateJson(entry))}) ON CONFLICT(thread_id,native_call_key) DO NOTHING RETURNING revision_id`;
+                if (inserted.length === 0) {
+                  const existing =
+                    yield* sql`SELECT 1 FROM visualization_history WHERE thread_id = ${authority.threadId} AND native_call_key = ${key} AND revision_id = ${revisionId}`;
+                  if (existing.length === 0) return yield* failure();
+                }
               }),
             );
             return { kind: "mcp-app" as const, entry };
@@ -701,6 +701,7 @@ export const makeVisualizationArtifactService = () =>
                 count: number;
               }>`SELECT COUNT(*) AS count FROM visualization_invocations WHERE thread_id = ${authority.threadId} AND native_call_key IS NULL`;
               if ((count[0]?.count ?? 0) >= 256) return yield* failure();
+              yield* publishRevision;
               yield* sql`INSERT INTO visualization_invocations(invocation_id,proof_digest,thread_id,provider_instance_id,session_generation,runtime_generation,server_name,tool_name,input_sha256,revision_id,expires_at)
         VALUES(${invocationId},${proofDigest(proof)},${authority.threadId},${authority.providerInstanceId},${authority.sessionGeneration},${authority.runtimeGeneration},${authority.serverName},'publish_visualization',${inputSha256},${revisionId},${DateTime.toEpochMillis(DateTime.nowUnsafe()) + VISUALIZATION_INVOCATION_LIFETIME_MS})`;
             }),

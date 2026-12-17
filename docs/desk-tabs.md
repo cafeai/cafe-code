@@ -1,6 +1,6 @@
 # Desk and chat tabs
 
-Last updated: 2026-12-14 02:24:13 JST (UTC+0900)
+Last updated: 2026-12-15 09:58:05 JST (UTC+0900)
 
 Use **Projects** to browse the saved project/chat catalog, including the separate
 **Chats** section for conversations without a project. Use **Desk** to
@@ -20,27 +20,28 @@ it again without leaving the chat. A grouped project returns on its own if a new
 folder (such as a new worktree) joins it. The Hidden list is saved with your Cafe
 settings, so it follows you between the desktop app and the browser.
 
-While reviewing earlier messages after the current message scrolls offscreen below
-the viewport, hover or focus **Scroll to bottom** to reveal its compact options
-popout. Choose **Hide until bottom** to dismiss the button without moving the
-chat or changing review mode. Reaching the actual bottom automatically clears the
-choice, so the button returns when you scroll past the current message again. The temporary choice
-follows that exact chat across tabs in the current layout (including another
-view of the same chat), never another environment's chat. It is not saved across
-app restarts; incoming messages and a requested-but-unfinished scroll do not
-clear it. Remembered choices are bounded like the existing review-position cache.
+Whenever a chat has messages, a compact square icon-only button in the top-right
+corner of the chat timeline (above the shortened scrollbar track) lets you jump
+without covering composer input. When you are scrolled above the last message
+(or at the top of a tall last message while off-bottom), clicking it jumps to
+the bottom (**Scroll to bottom**). Anytime you are on the current/last message
+(including at the bottom, rather than showing the down arrow), it shows **Scroll
+to top of current message** and jumps to the start of the current message/turn
+when offscreen above. It stays hidden only when the chat is empty. Each pane
+retains its own detached review offset across tab switches within the session.
 
 The tabs now occupy the top window bar, with a taller row instead of a separate
 chat header above them. Native window controls retain their own space. Project
-context remains in each tab's hover title and the sidebar. Source-build badges
-such as **Newer dev** sit beside **Settings** at the bottom of the sidebar.
+context remains in each tab's hover title and the sidebar. The development build
+badge (**Dev**, **Newer dev**, or **Rebuild to apply**) sits beside **Settings**
+at the bottom of the sidebar.
 
 To hide the tabs, turn off **Settings → Chats → Chat tabs**. The top bar stays
 (with the same window-control space and focus control), but it shows each
 pane's chat name, project and Open-in controls instead of tabs. The chat name
 drags the window, without the extra drag strip used next to tabs. The tab/group
 `…` menu is hidden with the tab bar.
-Previews keep their italic title. Splits, saved tabs and previews are unchanged;
+Previews keep their italic title while Desk is enabled. Splits, saved tabs and previews are unchanged;
 switch chats from the Desk sidebar, Projects or search. Dragging tabs and the
 group grip are unavailable while tabs are hidden. Turning tabs back on restores
 the strip and its actions menu exactly as they were.
@@ -54,9 +55,11 @@ When **Desk** and **Chat tabs** are both off, there is nowhere to see or close
 open tabs, so chats stop collecting in the Desk. Each pane keeps only its one
 temporary preview: opening another chat replaces it, and double-clicking,
 choosing Open in **Clicking a chat**, or sending a message no longer keeps a chat
-open. A new chat becomes that preview after its first message. Tabs you kept
-before turning both off stay as they were, and turning either setting back on
-restores the normal behavior.
+open. A new chat becomes that preview after its first message. Because there is
+no tab bar or Desk list distinguishing previews from kept tabs, chat titles use
+normal upright styling instead of italics. Tabs you kept before turning both off
+stay as they were, and turning either setting back on restores the normal
+behavior.
 
 Web clients narrower than 768px show one chat with its normal title and sidebar
 button, without a tab strip or group controls. Open the sidebar to switch chats

@@ -35,6 +35,7 @@ import {
   listThreadsByProjectId,
   requireProject,
   requireProjectAbsent,
+  requireProjectNotDeleted,
   requireThread,
   requireThreadArchived,
   requireThreadAbsent,
@@ -1273,6 +1274,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: `Thread '${command.sourceThreadId}' is in the Recycle Bin and cannot be duplicated.`,
         });
       }
+      yield* requireProjectNotDeleted({
+        readModel,
+        command,
+        projectId: sourceThread.projectId,
+      });
       yield* requireThreadAbsent({
         readModel,
         command,
@@ -1358,6 +1364,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: `Thread '${command.sourceThreadId}' is in the Recycle Bin and cannot be forked.`,
         });
       }
+      yield* requireProjectNotDeleted({
+        readModel,
+        command,
+        projectId: sourceThread.projectId,
+      });
       if (command.messageCutoff) {
         const boundary = yield* Effect.try({
           try: () =>
@@ -1562,6 +1573,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               threadGroups(readModel).filter((group) => group.ownerThreadId === thread.id),
               deletionId,
             );
+      for (const candidate of [thread, ...subtree.threads]) {
+        yield* requireProjectNotDeleted({
+          readModel,
+          command,
+          projectId: candidate.projectId,
+        });
+      }
       const groupsToRestore = [
         ...(groupShellToRestore ? [groupShellToRestore] : []),
         ...subtree.groups,
@@ -1610,7 +1628,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       // members would vanish beneath a parent the sidebar no longer shows.
       // Archive never stops sessions, so neither does the cascade.
       const members = collectArchiveClosure(readModel, command.threadId).threads.filter(
-        (thread) => thread.archivedAt === null,
+        (thread) => thread.id !== command.threadId && thread.archivedAt === null,
       );
       const archived = (threadId: OrchestrationThread["id"]): PlannedOrchestrationEvent => ({
         ...withEventBase({
@@ -1651,18 +1669,27 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: occurredAt,
         },
       });
-      // Reverse only the exact cascade this thread started. Members archived
-      // independently carry another cascade ID (or none) and stay archived.
+      // Reverse the exact cascade only within this thread's own downward
+      // subtree, never upward to its parent or across siblings. Members
+      // archived independently carry another cascade ID (or none) and stay
+      // archived.
       const cascadeId = archivedThread.archiveCascadeId ?? null;
       const members =
         cascadeId === null
           ? []
-          : readModel.threads.filter(
+          : collectArchiveClosure(readModel, archivedThread.id).threads.filter(
               (thread) =>
                 thread.id !== archivedThread.id &&
                 thread.archivedAt !== null &&
                 thread.archiveCascadeId === cascadeId,
             );
+      for (const candidate of [archivedThread, ...members]) {
+        yield* requireProjectNotDeleted({
+          readModel,
+          command,
+          projectId: candidate.projectId,
+        });
+      }
       if (members.length === 0) return unarchived(command.threadId);
       return [unarchived(command.threadId), ...members.map((member) => unarchived(member.id))];
     }
@@ -1855,6 +1882,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         });
       }
       const closure = collectRestoreClosure(readModel, [group], group.deletionId);
+      for (const candidate of closure.threads) {
+        yield* requireProjectNotDeleted({
+          readModel,
+          command,
+          projectId: candidate.projectId,
+        });
+      }
       yield* requireRestorableGroups({
         readModel,
         commandType: command.type,
@@ -1884,17 +1918,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         });
       }
       if (command.projectId !== undefined && command.projectId !== null) {
-        const targetProject = yield* requireProject({
+        yield* requireProject({
           readModel,
           command,
           projectId: command.projectId,
         });
-        if (targetProject.deletedAt !== null) {
-          return yield* new OrchestrationCommandInvariantError({
-            commandType: command.type,
-            detail: `Project '${command.projectId}' has been deleted and cannot receive moved threads.`,
-          });
-        }
       }
       const occurredAt = yield* nowIso;
       return {

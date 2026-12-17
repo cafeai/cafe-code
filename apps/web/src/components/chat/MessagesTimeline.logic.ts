@@ -53,10 +53,8 @@ export type MessagesTimelineRow =
       message: ChatMessage;
       displayMarkdown?: string;
       durationStart: string;
-      showCompletionDivider: boolean;
       completionSummary: string | null;
       showAssistantCopyButton: boolean;
-      assistantCopyStreaming: boolean;
       revertTurnCount?: number | undefined;
     }
   | {
@@ -270,7 +268,6 @@ export function resolveAssistantMessageCopyState({
 }: {
   text: string | null;
   showCopyButton: boolean;
-  streaming: boolean;
 }) {
   const hasText = text !== null && text.trim().length > 0;
   return {
@@ -391,8 +388,6 @@ export function deriveMessagesTimelineRows(input: {
   completionSummary?: string | null;
   isWorking: boolean;
   showWorkingIndicator?: boolean | undefined;
-  activeTurnInProgress?: boolean;
-  activeTurnId?: TurnId | null;
   activeTurnStartedAt: string | null;
   revertTurnCountByUserMessageId: ReadonlyMap<MessageId, number>;
   historicalWorkLogSummariesByTurnId?: ReadonlyMap<TurnId, HistoricalWorkLogSummary>;
@@ -619,12 +614,6 @@ export function deriveMessagesTimelineRows(input: {
       flushResponseFailure();
     }
 
-    const assistantTurnStillInProgress =
-      message.role === "assistant" &&
-      input.activeTurnInProgress === true &&
-      input.activeTurnId != null &&
-      message.turnId === input.activeTurnId;
-
     nextRows.push({
       kind: "message",
       id: timelineEntry.id,
@@ -634,10 +623,8 @@ export function deriveMessagesTimelineRows(input: {
         ? { displayMarkdown: timelineEntry.displayMarkdown }
         : {}),
       durationStart: durationStartByMessageId.get(message.id) ?? message.createdAt,
-      showCompletionDivider: false,
       completionSummary: null,
       showAssistantCopyButton: message.role === "assistant",
-      assistantCopyStreaming: message.streaming || assistantTurnStillInProgress,
       revertTurnCount:
         message.role === "user" ? input.revertTurnCountByUserMessageId.get(message.id) : undefined,
     });
@@ -798,10 +785,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.displayMarkdown === bm.displayMarkdown &&
         a.durationStart === bm.durationStart &&
-        a.showCompletionDivider === bm.showCompletionDivider &&
         a.completionSummary === bm.completionSummary &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
-        a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         a.revertTurnCount === bm.revertTurnCount
       );
     }

@@ -112,6 +112,7 @@ export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "prev
   previewUrl: string;
   file: File;
   persistedAttachmentId?: ChatAttachmentId;
+  persistedEnvironmentId?: EnvironmentId;
 }
 
 const PersistedComposerThreadDraftState = Schema.Struct({
@@ -804,6 +805,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.images.length === 0 &&
     draft.files.length === 0 &&
     draft.persistedAttachments.length === 0 &&
+    draft.queueEditingItemId === undefined &&
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
     draft.subagentLimits === undefined &&
@@ -1114,6 +1116,17 @@ function selectionMatchesSelectedProvider(
   return driver === selectedProvider;
 }
 
+export function canReconcileComposerModelSelectionWithSession(input: {
+  readonly sessionInstanceId: ProviderInstanceId | null | undefined;
+  readonly targetInstanceId: ProviderInstanceId;
+}): boolean {
+  return (
+    input.sessionInstanceId === null ||
+    input.sessionInstanceId === undefined ||
+    input.sessionInstanceId === input.targetInstanceId
+  );
+}
+
 export function deriveEffectiveComposerModelState(input: {
   draft:
     | Pick<ComposerThreadDraftState, "modelSelectionByProvider" | "activeProvider">
@@ -1229,6 +1242,31 @@ export function deriveEffectiveComposerModelState(input: {
   };
 }
 
+const QUEUE_EDIT_BACKUP_KEY_PREFIX = "queue-edit-backup:";
+
+function queueEditBackupKey(threadKey: string): string {
+  return `${QUEUE_EDIT_BACKUP_KEY_PREFIX}${threadKey}`;
+}
+
+function unwrapQueueEditBackupKey(threadKey: string): string | null {
+  if (!threadKey.startsWith(QUEUE_EDIT_BACKUP_KEY_PREFIX)) {
+    return null;
+  }
+  const ownerKey = threadKey.slice(QUEUE_EDIT_BACKUP_KEY_PREFIX.length);
+  return ownerKey.length > 0 ? ownerKey : null;
+}
+
+function resolveDraftOwnerKey(threadKey: string): string | null {
+  if (!threadKey.startsWith(QUEUE_EDIT_BACKUP_KEY_PREFIX)) {
+    return threadKey.length > 0 ? threadKey : null;
+  }
+  const ownerKey = unwrapQueueEditBackupKey(threadKey);
+  if (ownerKey === null || ownerKey.startsWith(QUEUE_EDIT_BACKUP_KEY_PREFIX)) {
+    return null;
+  }
+  return ownerKey;
+}
+
 function revokeObjectPreviewUrl(previewUrl: string): void {
   if (typeof URL === "undefined") {
     return;
@@ -1239,13 +1277,55 @@ function revokeObjectPreviewUrl(previewUrl: string): void {
   URL.revokeObjectURL(previewUrl);
 }
 
-function revokeDraftThreadPreviewUrls(draft: ComposerThreadDraftState | undefined): void {
-  if (!draft) {
+function collectRetainedBlobPreviewUrls(
+  draftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>,
+): Set<string> {
+  const urls = new Set<string>();
+  for (const draft of Object.values(draftsByThreadKey)) {
+    for (const image of draft.images) {
+      if (image.previewUrl.startsWith("blob:")) {
+        urls.add(image.previewUrl);
+      }
+    }
+  }
+  return urls;
+}
+
+function revokeOrphanedPreviewUrls(
+  previewUrls: ReadonlyArray<string>,
+  retainedDraftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>,
+): void {
+  const candidateUrls = new Set<string>();
+  for (const previewUrl of previewUrls) {
+    if (previewUrl.startsWith("blob:")) {
+      candidateUrls.add(previewUrl);
+    }
+  }
+  if (candidateUrls.size === 0) {
     return;
   }
-  for (const image of draft.images) {
-    revokeObjectPreviewUrl(image.previewUrl);
+  const retainedUrls = collectRetainedBlobPreviewUrls(retainedDraftsByThreadKey);
+  for (const previewUrl of candidateUrls) {
+    if (!retainedUrls.has(previewUrl)) {
+      revokeObjectPreviewUrl(previewUrl);
+    }
   }
+}
+
+function revokeOrphanedDraftPreviewUrls(
+  removedDrafts: ReadonlyArray<ComposerThreadDraftState | undefined>,
+  retainedDraftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>,
+): void {
+  const previewUrls: string[] = [];
+  for (const draft of removedDrafts) {
+    if (!draft) {
+      continue;
+    }
+    for (const image of draft.images) {
+      previewUrls.push(image.previewUrl);
+    }
+  }
+  revokeOrphanedPreviewUrls(previewUrls, retainedDraftsByThreadKey);
 }
 
 function normalizePersistedAttachment(value: unknown): PersistedComposerImageAttachment | null {
@@ -1502,10 +1582,10 @@ function removeDraftThreadReferences(
   const { [threadKey]: _removedDraftThread, ...restDraftThreadsByThreadKey } =
     state.draftThreadsByThreadKey;
   const { [threadKey]: removedComposerDraft, ...restDraftsByThreadKey } = state.draftsByThreadKey;
-  revokeDraftThreadPreviewUrls(removedComposerDraft);
-  const backupKey = `queue-edit-backup:${threadKey}`;
-  revokeDraftThreadPreviewUrls(restDraftsByThreadKey[backupKey]);
+  const backupKey = queueEditBackupKey(threadKey);
+  const removedBackupDraft = restDraftsByThreadKey[backupKey];
   delete restDraftsByThreadKey[backupKey];
+  revokeOrphanedDraftPreviewUrls([removedComposerDraft, removedBackupDraft], restDraftsByThreadKey);
   return {
     draftsByThreadKey: restDraftsByThreadKey,
     draftThreadsByThreadKey: restDraftThreadsByThreadKey,
@@ -1810,18 +1890,26 @@ function normalizePersistedDraftsByThreadId(
     ) {
       continue;
     }
-    const parsedThreadRef = parseScopedThreadKey(threadKeyOrId);
-    const normalizedThreadKey =
+    const isBackupKey = threadKeyOrId.startsWith(QUEUE_EDIT_BACKUP_KEY_PREFIX);
+    const ownerKeyToNormalize = resolveDraftOwnerKey(threadKeyOrId);
+    if (ownerKeyToNormalize === null) {
+      continue;
+    }
+    const parsedThreadRef = parseScopedThreadKey(ownerKeyToNormalize);
+    const normalizedOwnerKey =
       parsedThreadRef !== null
-        ? normalizeLegacyComposerStorageKey(threadKeyOrId)
-        : draftThreadsByThreadKey[threadKeyOrId] !== undefined
-          ? threadKeyOrId
+        ? normalizeLegacyComposerStorageKey(ownerKeyToNormalize)
+        : draftThreadsByThreadKey[ownerKeyToNormalize] !== undefined
+          ? ownerKeyToNormalize
           : (() => {
-              const environmentId = environmentIdByThreadId.get(threadKeyOrId as ThreadId);
+              const environmentId = environmentIdByThreadId.get(ownerKeyToNormalize as ThreadId);
               return environmentId
-                ? normalizeLegacyComposerStorageKey(threadKeyOrId, { environmentId })
-                : threadKeyOrId;
+                ? normalizeLegacyComposerStorageKey(ownerKeyToNormalize, { environmentId })
+                : ownerKeyToNormalize;
             })();
+    const normalizedThreadKey = isBackupKey
+      ? queueEditBackupKey(normalizedOwnerKey)
+      : normalizedOwnerKey;
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
       attachments,
@@ -2476,9 +2564,17 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               !isDraftThreadPromoting(previousDraftThread)
             ) {
               delete nextDraftThreadsByThreadKey[previousThreadKeyForLogicalProject];
-              if (state.draftsByThreadKey[previousThreadKeyForLogicalProject] !== undefined) {
+              const previousBackupKey = queueEditBackupKey(previousThreadKeyForLogicalProject);
+              const removedDraft = state.draftsByThreadKey[previousThreadKeyForLogicalProject];
+              const removedBackup = state.draftsByThreadKey[previousBackupKey];
+              if (removedDraft !== undefined || removedBackup !== undefined) {
                 nextDraftsByThreadKey = { ...state.draftsByThreadKey };
                 delete nextDraftsByThreadKey[previousThreadKeyForLogicalProject];
+                delete nextDraftsByThreadKey[previousBackupKey];
+                revokeOrphanedDraftPreviewUrls(
+                  [removedDraft, removedBackup],
+                  nextDraftsByThreadKey,
+                );
               }
             }
             return {
@@ -2677,7 +2773,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               state.logicalProjectDraftThreadKeyByLogicalProjectKey,
             ).includes(threadKey);
             const hasComposerDraft = state.draftsByThreadKey[threadKey] !== undefined;
-            if (!hasDraftThread && !hasLogicalProjectMapping && !hasComposerDraft) {
+            const hasQueueEditBackup =
+              state.draftsByThreadKey[queueEditBackupKey(threadKey)] !== undefined;
+            if (
+              !hasDraftThread &&
+              !hasLogicalProjectMapping &&
+              !hasComposerDraft &&
+              !hasQueueEditBackup
+            ) {
               return state;
             }
             return removeDraftThreadReferences(state, threadKey);
@@ -2745,7 +2848,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             if (!hasModelOverrides) {
               return state;
             }
-            if (expectedModelSelection) {
+            const normalizedExpected = expectedModelSelection
+              ? (normalizeModelSelection(expectedModelSelection) ?? expectedModelSelection)
+              : null;
+            if (normalizedExpected) {
               const currentSelection =
                 current.activeProvider !== null
                   ? current.modelSelectionByProvider[current.activeProvider]
@@ -2754,11 +2860,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               // previous send was in flight, preserve their newer local pick.
               if (
                 current.activeProvider !== null &&
-                current.activeProvider !== expectedModelSelection.instanceId
+                current.activeProvider !== normalizedExpected.instanceId
               ) {
                 return state;
               }
-              if (currentSelection && !Equal.equals(currentSelection, expectedModelSelection)) {
+              if (currentSelection && !Equal.equals(currentSelection, normalizedExpected)) {
                 return state;
               }
             }
@@ -2766,8 +2872,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             // after a same-account send; a server account change still drops it.
             const keepAxiomWeb =
               current.axiomWebEnabled !== undefined &&
-              (!expectedModelSelection ||
-                current.activeProvider === expectedModelSelection.instanceId);
+              (!normalizedExpected || current.activeProvider === normalizedExpected.instanceId);
             const nextDraft: ComposerThreadDraftState = {
               ...current,
               modelSelectionByProvider: {},
@@ -3244,12 +3349,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             );
             const acceptedPreviewUrls = new Set(existing.images.map((image) => image.previewUrl));
             const dedupedIncoming: ComposerImageAttachment[] = [];
+            const rejectedPreviewUrls: string[] = [];
             for (const image of images) {
               const dedupKey = composerImageDedupKey(image);
               if (existingIds.has(image.id) || existingDedupKeys.has(dedupKey)) {
                 // Avoid revoking a blob URL that's still referenced by an accepted image.
                 if (!acceptedPreviewUrls.has(image.previewUrl)) {
-                  revokeObjectPreviewUrl(image.previewUrl);
+                  rejectedPreviewUrls.push(image.previewUrl);
                 }
                 continue;
               }
@@ -3259,16 +3365,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               acceptedPreviewUrls.add(image.previewUrl);
             }
             if (dedupedIncoming.length === 0) {
+              revokeOrphanedPreviewUrls(rejectedPreviewUrls, state.draftsByThreadKey);
               return state;
             }
-            return {
-              draftsByThreadKey: {
-                ...state.draftsByThreadKey,
-                [threadKey]: {
-                  ...existing,
-                  images: [...existing.images, ...dedupedIncoming],
-                },
+            const nextDraftsByThreadKey = {
+              ...state.draftsByThreadKey,
+              [threadKey]: {
+                ...existing,
+                images: [...existing.images, ...dedupedIncoming],
               },
+            };
+            revokeOrphanedPreviewUrls(rejectedPreviewUrls, nextDraftsByThreadKey);
+            return {
+              draftsByThreadKey: nextDraftsByThreadKey,
             };
           });
         },
@@ -3280,39 +3389,42 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
             if (existing.queueEditingItemId) return state;
             admitted = true;
+            const backupKey = queueEditBackupKey(threadKey);
+            const replacedBackup = state.draftsByThreadKey[backupKey];
             // Store the previous draft in the same durable transaction as the
             // editing marker. Reload can therefore still offer Save / Cancel.
-            return {
-              draftsByThreadKey: {
-                ...state.draftsByThreadKey,
-                [`queue-edit-backup:${threadKey}`]: existing,
-                [threadKey]: {
-                  ...existing,
-                  prompt: content.prompt,
-                  axiomWebEnabled: content.axiomWebEnabled,
-                  axiomMcpRevision: content.axiomMcpRevision,
-                  axiomMcpOwner: undefined,
-                  axiomCommand:
-                    content.axiomCommand &&
-                    matchesAxiomCommand(content.prompt, content.axiomCommand)
-                      ? content.axiomCommand
-                      : undefined,
-                  images: content.images,
-                  files: content.files,
-                  persistedAttachments: [],
-                  nonPersistedImageIds: [],
-                  queueEditingItemId: itemId,
-                  queueEditingOwner: {},
-                  ...(content.queueEditingRevision !== undefined
-                    ? { queueEditingRevision: content.queueEditingRevision }
-                    : {}),
-                  modelSelectionByProvider: {
-                    ...existing.modelSelectionByProvider,
-                    [content.modelSelection.instanceId]: content.modelSelection,
-                  },
-                  activeProvider: content.modelSelection.instanceId,
+            const nextDraftsByThreadKey = {
+              ...state.draftsByThreadKey,
+              [backupKey]: existing,
+              [threadKey]: {
+                ...existing,
+                prompt: content.prompt,
+                axiomWebEnabled: content.axiomWebEnabled,
+                axiomMcpRevision: content.axiomMcpRevision,
+                axiomMcpOwner: undefined,
+                axiomCommand:
+                  content.axiomCommand && matchesAxiomCommand(content.prompt, content.axiomCommand)
+                    ? content.axiomCommand
+                    : undefined,
+                images: content.images,
+                files: content.files,
+                persistedAttachments: [],
+                nonPersistedImageIds: [],
+                queueEditingItemId: itemId,
+                queueEditingOwner: {},
+                ...(content.queueEditingRevision !== undefined
+                  ? { queueEditingRevision: content.queueEditingRevision }
+                  : {}),
+                modelSelectionByProvider: {
+                  ...existing.modelSelectionByProvider,
+                  [content.modelSelection.instanceId]: content.modelSelection,
                 },
+                activeProvider: content.modelSelection.instanceId,
               },
+            };
+            revokeOrphanedDraftPreviewUrls([replacedBackup], nextDraftsByThreadKey);
+            return {
+              draftsByThreadKey: nextDraftsByThreadKey,
             };
           });
           return admitted;
@@ -3344,13 +3456,15 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           set((state) => {
             const editing = state.draftsByThreadKey[threadKey];
             if (!editing?.queueEditingItemId) return state;
-            if (!retainImages) revokeDraftThreadPreviewUrls(editing);
-            const backupKey = `queue-edit-backup:${threadKey}`;
+            const backupKey = queueEditBackupKey(threadKey);
             const next = {
               ...state.draftsByThreadKey,
               [threadKey]: state.draftsByThreadKey[backupKey] ?? createEmptyThreadDraft(),
             };
             delete next[backupKey];
+            if (!retainImages) {
+              revokeOrphanedDraftPreviewUrls([editing], next);
+            }
             return { draftsByThreadKey: next };
           });
         },
@@ -3361,7 +3475,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             // An upload can settle while its owning draft is temporarily
             // parked behind queue editing. Only those two exact scoped keys
             // are eligible; removal must never resurrect a file elsewhere.
-            const key = [threadKey, `queue-edit-backup:${threadKey}`].find((candidate) =>
+            const key = [threadKey, queueEditBackupKey(threadKey)].find((candidate) =>
               state.draftsByThreadKey[candidate]?.files.some((file) => file.id === fileId),
             );
             if (!key) return state;
@@ -3397,19 +3511,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
-          const existing = get().draftsByThreadKey[threadKey];
-          if (!existing) {
-            return;
-          }
-          const removedImage = existing.images.find((image) => image.id === imageId);
-          if (removedImage) {
-            revokeObjectPreviewUrl(removedImage.previewUrl);
-          }
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
               return state;
             }
+            const removedPreviewUrls = current.images
+              .filter((image) => image.id === imageId)
+              .map((image) => image.previewUrl);
             const nextDraft: ComposerThreadDraftState = {
               ...current,
               images: current.images.filter((image) => image.id !== imageId),
@@ -3424,6 +3533,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
+            revokeOrphanedPreviewUrls(removedPreviewUrls, nextDraftsByThreadKey);
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
@@ -3608,7 +3718,11 @@ function isThreadKeyForPrimaryEnvironment(
   threadKey: string,
   primaryEnvironmentId: EnvironmentId,
 ): boolean {
-  const threadRef = parseScopedThreadKey(threadKey);
+  const ownerKey = resolveDraftOwnerKey(threadKey);
+  if (ownerKey === null) {
+    return false;
+  }
+  const threadRef = parseScopedThreadKey(ownerKey);
   return threadRef === null || threadRef.environmentId === primaryEnvironmentId;
 }
 
@@ -3626,14 +3740,21 @@ export function removeComposerDraftsForNonPrimaryEnvironment(
         retainedDraftThreadKeys.has(threadKey),
       ),
     ) as Record<string, DraftThreadState>;
-    const draftsByThreadKey = Object.fromEntries(
-      Object.entries(state.draftsByThreadKey).filter(
-        ([threadKey]) =>
-          retainedDraftThreadKeys.has(threadKey) ||
-          (state.draftThreadsByThreadKey[threadKey] === undefined &&
-            isThreadKeyForPrimaryEnvironment(threadKey, primaryEnvironmentId)),
-      ),
-    );
+    const draftsByThreadKey: Record<string, ComposerThreadDraftState> = {};
+    const removedDrafts: ComposerThreadDraftState[] = [];
+    for (const [threadKey, draft] of Object.entries(state.draftsByThreadKey)) {
+      const ownerKey = resolveDraftOwnerKey(threadKey);
+      const retained =
+        ownerKey !== null &&
+        (retainedDraftThreadKeys.has(ownerKey) ||
+          (state.draftThreadsByThreadKey[ownerKey] === undefined &&
+            isThreadKeyForPrimaryEnvironment(ownerKey, primaryEnvironmentId)));
+      if (retained) {
+        draftsByThreadKey[threadKey] = draft;
+      } else {
+        removedDrafts.push(draft);
+      }
+    }
     const logicalProjectDraftThreadKeyByLogicalProjectKey = Object.fromEntries(
       Object.entries(state.logicalProjectDraftThreadKeyByLogicalProjectKey).filter(
         ([, threadKey]) => retainedDraftThreadKeys.has(threadKey),
@@ -3643,12 +3764,14 @@ export function removeComposerDraftsForNonPrimaryEnvironment(
     if (
       Object.keys(draftThreadsByThreadKey).length ===
         Object.keys(state.draftThreadsByThreadKey).length &&
-      Object.keys(draftsByThreadKey).length === Object.keys(state.draftsByThreadKey).length &&
+      removedDrafts.length === 0 &&
       Object.keys(logicalProjectDraftThreadKeyByLogicalProjectKey).length ===
         Object.keys(state.logicalProjectDraftThreadKeyByLogicalProjectKey).length
     ) {
       return state;
     }
+
+    revokeOrphanedDraftPreviewUrls(removedDrafts, draftsByThreadKey);
 
     return {
       ...state,
@@ -3778,13 +3901,5 @@ export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): vo
     ) {
       draftStore.finalizePromotedDraftThread(DraftId.make(draftId));
     }
-  }
-}
-
-export function finalizePromotedDraftThreadsByRef(
-  serverThreadRefs: Iterable<ScopedThreadRef>,
-): void {
-  for (const threadRef of serverThreadRefs) {
-    finalizePromotedDraftThreadByRef(threadRef);
   }
 }

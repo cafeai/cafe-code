@@ -8,13 +8,14 @@ import {
   type ServerProviderModel,
   type ServerProviderSlashCommand,
 } from "@cafecode/contracts";
+import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import {
   createModelCapabilities,
   getProviderOptionCurrentValue,
@@ -34,10 +35,17 @@ import {
   DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseGenericCliVersion,
+  ProviderCommandExecutionError,
   providerModelsFromSettings,
   spawnAndCollect,
   type ServerProviderDraft,
 } from "../providerSnapshot.ts";
+import { makeClaudeQueryProcessObserver } from "../claudeQueryProcess.ts";
+import {
+  makeWindowsSafeCommand,
+  WindowsCommandError,
+  type WindowsCommandErrorReason,
+} from "../windowsCommand.ts";
 import { makeClaudeNonChatEnvironment } from "../Drivers/ClaudeHome.ts";
 import {
   gateClaudeUltracodeCapabilities,
@@ -531,11 +539,20 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
  * This is used as a fallback when `claude auth status` does not include
  * subscription type information.
  */
+const CAPABILITIES_PROBE_RETIREMENT_TIMEOUT_MS = 1_000;
+
+class ClaudeCommandPreparationError extends Data.TaggedError("ClaudeCommandPreparationError")<{
+  readonly message: string;
+  readonly reason: WindowsCommandErrorReason;
+}> {}
+
 const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment: NodeJS.ProcessEnv = process.env,
 ) => {
   const abort = new AbortController();
+  const processObserver = makeClaudeQueryProcessObserver(() => {});
+  let activeQuery: ReturnType<typeof claudeQuery> | undefined;
   return Effect.gen(function* () {
     const claudeEnvironment = yield* makeClaudeNonChatEnvironment(claudeSettings, environment);
     return yield* Effect.tryPromise(async () => {
@@ -554,8 +571,10 @@ const probeClaudeCapabilities = (
           allowedTools: [],
           env: claudeEnvironment,
           stderr: () => {},
+          spawnClaudeCodeProcess: processObserver.spawnClaudeCodeProcess,
         },
       });
+      activeQuery = q;
       const init = await q.initializationResult();
       const account = init.account;
       return {
@@ -570,8 +589,15 @@ const probeClaudeCapabilities = (
     });
   }).pipe(
     Effect.ensuring(
-      Effect.sync(() => {
+      Effect.gen(function* () {
         if (!abort.signal.aborted) abort.abort();
+        yield* Effect.sync(() => {
+          activeQuery?.close();
+        }).pipe(Effect.ignore);
+        yield* Effect.tryPromise(() => processObserver.waitForSpawnedHandleExit()).pipe(
+          Effect.timeoutOption(CAPABILITIES_PROBE_RETIREMENT_TIMEOUT_MS),
+          Effect.ignore,
+        );
       }),
     ),
     Effect.timeoutOption(CAPABILITIES_PROBE_TIMEOUT_MS),
@@ -587,11 +613,31 @@ const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
   claudeSettings: ClaudeSettings,
   args: ReadonlyArray<string>,
   environment: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ) {
   const claudeEnvironment = yield* makeClaudeNonChatEnvironment(claudeSettings, environment);
-  const command = ChildProcess.make(claudeSettings.binaryPath, [...args], {
-    env: claudeEnvironment,
-    shell: process.platform === "win32",
+  const command = yield* Effect.try({
+    try: () =>
+      makeWindowsSafeCommand(
+        claudeSettings.binaryPath,
+        [...args],
+        {
+          env: claudeEnvironment,
+        },
+        platform,
+      ),
+    catch: (cause) =>
+      cause instanceof WindowsCommandError
+        ? new ClaudeCommandPreparationError({
+            reason: cause.reason,
+            message:
+              cause.reason === "not-found"
+                ? `spawn ${claudeSettings.binaryPath} ENOENT`
+                : cause.message,
+          })
+        : new ProviderCommandExecutionError({
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
   });
   return yield* spawnAndCollect(claudeSettings.binaryPath, command);
 });
@@ -608,6 +654,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // turns fail authentication. The owning driver observes typed auth failures
   // at turn time through the adapter and feeds the result back here.
   resolveAuthFailure?: Effect.Effect<boolean>,
+  platform: NodeJS.Platform = process.platform,
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -637,13 +684,20 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  const versionProbe = yield* runClaudeCommand(claudeSettings, ["--version"], environment).pipe(
-    Effect.timeoutOption(DEFAULT_TIMEOUT_MS),
-    Effect.result,
-  );
+  const versionProbe = yield* runClaudeCommand(
+    claudeSettings,
+    ["--version"],
+    environment,
+    platform,
+  ).pipe(Effect.timeoutOption(DEFAULT_TIMEOUT_MS), Effect.result);
 
   if (Result.isFailure(versionProbe)) {
     const error = versionProbe.failure;
+    const preparationRefused =
+      error._tag === "ClaudeCommandPreparationError" && error.reason === "invalid";
+    const missing =
+      (error._tag === "ClaudeCommandPreparationError" && error.reason === "not-found") ||
+      isCommandMissingCause(error);
     const missingMessage =
       claudeSettings.runtimeSource === "bundled"
         ? "Cafe Code bundled Claude runtime is not installed or not configured."
@@ -654,13 +708,15 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       checkedAt,
       models: allModels,
       probe: {
-        installed: !isCommandMissingCause(error),
+        installed: !preparationRefused && !missing,
         version: null,
         status: "error",
         auth: { status: "unknown" },
-        message: isCommandMissingCause(error)
-          ? missingMessage
-          : `Failed to execute Claude Agent CLI health check: ${error instanceof Error ? error.message : String(error)}.`,
+        message: preparationRefused
+          ? "Claude Agent CLI command availability could not be verified. Check the binary selected in provider settings."
+          : missing
+            ? missingMessage
+            : `Failed to execute Claude Agent CLI health check: ${error instanceof Error ? error.message : String(error)}.`,
       },
     });
   }
@@ -732,7 +788,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         status: "error",
         auth: { status: "unauthenticated" },
         message:
-          "Claude reported an authentication failure. Run `claude` in a terminal and use `/login`, then retry.",
+          "Claude reported an authentication failure. Sign in from Settings or run `claude auth login` in a terminal, then refresh Claude.",
       },
     });
   }
@@ -816,7 +872,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       ...(authStatus === "unauthenticated"
         ? {
             message:
-              "Claude is not signed in. Run `claude` in a terminal and use `/login`, then retry.",
+              "Claude is not signed in. Sign in from Settings or run `claude auth login` in a terminal, then refresh Claude.",
           }
         : authStatus === "unknown" && !externalAuth
           ? { message: "Could not verify Claude authentication status from initialization result." }

@@ -163,7 +163,21 @@ export type ProviderProfileAdmission =
       readonly config: unknown;
       readonly processEnvironment: NodeJS.ProcessEnv;
       readonly nativeHome?: string | undefined;
+      readonly toolHome?: ServerProviderDataProfile["toolHome"];
     };
+
+/**
+ * Older Debug cards could save both "private" and the generic sharing bit.
+ * Antigravity has its own account selector, independent of the shell's HOME.
+ * Never let that bit remove --gemini_dir, even for a stale settings update.
+ * Existing-home and legacy accounts still need explicit consent in Debug.
+ */
+export function usesSharedDebugNativeState(entry: ProviderInstanceConfig): boolean {
+  return (
+    entry.debugStateSharing === true &&
+    !(entry.driver === "gemini" && entry.nativeHomeMode === "private")
+  );
+}
 
 /**
  * Authenticated Settings-only presentation. This is intentionally absent from
@@ -183,7 +197,7 @@ export function describeProviderDataProfiles(
   return Object.fromEntries(
     entries.map(([id, entry]) => {
       const instanceId = id as ProviderInstanceId;
-      if (debug && entry.debugStateSharing === true) return [id, { scope: "shared" }];
+      if (debug && usesSharedDebugNativeState(entry)) return [id, { scope: "shared" }];
       const decoded =
         entry.driver === "codex"
           ? decodeCodexSettings(entry.config ?? {})
@@ -209,7 +223,11 @@ export function describeProviderDataProfiles(
       return [
         id,
         proposed.kind === "admitted" && proposed.nativeHome
-          ? { scope: enabled ? "profile-local" : "unconfigured", nativeHome: proposed.nativeHome }
+          ? {
+              scope: enabled ? "profile-local" : "unconfigured",
+              nativeHome: proposed.nativeHome,
+              toolHome: proposed.toolHome,
+            }
           : { scope: "unconfigured" },
       ];
     }),
@@ -221,12 +239,56 @@ export function providerHome(
   profile: ProviderDataProfile,
   driver: string,
   instanceId: ProviderInstanceId,
+  accountGeneration?: string,
 ): string {
-  const identity = createHash("sha256").update(`${driver}\0${instanceId}`).digest("hex");
   if (!LOCAL_HOME_DRIVERS.has(driver) && driver !== "gemini") {
     throw new Error("Driver has no private native home policy.");
   }
-  return NodePath.join(profile.baseDir, "provider-homes", driver, identity);
+  const identity = createHash("sha256").update(`${driver}\0${instanceId}`);
+  // Preserve the exact historical digest for previously configured homes.
+  if (accountGeneration !== undefined) identity.update(`\0${accountGeneration}`);
+  return NodePath.join(profile.baseDir, "provider-homes", driver, identity.digest("hex"));
+}
+
+function readEnvCaseInsensitive(environment: NodeJS.ProcessEnv, name: string): string | undefined {
+  const direct = environment[name];
+  if (typeof direct === "string" && direct.trim().length > 0) {
+    return direct;
+  }
+  const target = name.toUpperCase();
+  const key = Object.keys(environment)
+    .toSorted()
+    .find(
+      (entry) =>
+        entry.toUpperCase() === target &&
+        typeof environment[entry] === "string" &&
+        environment[entry]!.trim().length > 0,
+    );
+  return key === undefined ? undefined : environment[key];
+}
+
+function setEnvironmentKeyForPlatform(
+  target: NodeJS.ProcessEnv,
+  key: string,
+  value: string | undefined,
+  platform: NodeJS.Platform,
+): void {
+  if (platform === "win32") {
+    const upper = key.toUpperCase();
+    for (const existingKey of Object.keys(target)) {
+      if (existingKey === key || existingKey.toUpperCase() !== upper) {
+        continue;
+      }
+      // When installing a defined value, remove every case-variant key (including
+      // prior tombstones) so Windows process creation sees one canonical entry.
+      // When recording an undefined tombstone, clear any defined case-variant
+      // value while retaining inherited undefined tombstones for extendEnv callers.
+      if (value !== undefined || target[existingKey] !== undefined) {
+        delete target[existingKey];
+      }
+    }
+  }
+  target[key] = value;
 }
 
 /**
@@ -241,16 +303,23 @@ export function resolveProviderProfileAdmission(input: {
   readonly config: unknown;
   readonly enabled: boolean;
   readonly baseEnvironment?: NodeJS.ProcessEnv | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
 }): ProviderProfileAdmission {
   const { profile, entry } = input;
   const baseEnvironment = input.baseEnvironment ?? process.env;
+  const platform = input.platform ?? process.platform;
+  const isWindows = platform === "win32";
   const debug = profile?.dataProfile === "debug";
   const privateHome = entry.nativeHomeMode === "private";
   if (!debug && !privateHome) {
     return {
       kind: "admitted",
       config: input.config,
-      processEnvironment: mergeProviderInstanceEnvironment(entry.environment, baseEnvironment),
+      processEnvironment: mergeProviderInstanceEnvironment(
+        entry.environment,
+        baseEnvironment,
+        platform,
+      ),
     };
   }
   if (!input.enabled) {
@@ -261,17 +330,23 @@ export function resolveProviderProfileAdmission(input: {
         : "Provider is disabled. Enable it to start its private home.",
     };
   }
-  if (debug && entry.debugStateSharing === true) {
-    const processEnvironment = mergeProviderInstanceEnvironment(entry.environment, baseEnvironment);
+  if (debug && usesSharedDebugNativeState(entry)) {
+    const processEnvironment = mergeProviderInstanceEnvironment(
+      entry.environment,
+      baseEnvironment,
+      platform,
+    );
+    const sharedEnvironment =
+      entry.driver === "claudeAgent" ? { ...processEnvironment } : processEnvironment;
+    if (entry.driver === "claudeAgent") {
+      setEnvironmentKeyForPlatform(sharedEnvironment, "DISABLE_AUTOUPDATER", "1", platform);
+    }
     return {
       kind: "admitted",
       config: input.config,
       // Shared native state is deliberate, but Cafe must not thereby grant a
       // background executable update against that same shared installation.
-      processEnvironment:
-        entry.driver === "claudeAgent"
-          ? { ...processEnvironment, DISABLE_AUTOUPDATER: "1" }
-          : processEnvironment,
+      processEnvironment: sharedEnvironment,
     };
   }
   const gemini = entry.driver === "gemini";
@@ -291,10 +366,11 @@ export function resolveProviderProfileAdmission(input: {
   if (!config) {
     return { kind: "refused", reason: "Private provider settings are invalid." };
   }
-  const home = providerHome(profile, entry.driver, input.instanceId);
-  // Antigravity has a native directory flag. In Production its tools can keep
-  // their ordinary home. Debug still moves the user and tool home selectors.
-  const relocateToolHome = debug || !gemini;
+  const home = providerHome(profile, entry.driver, input.instanceId, entry.accountGeneration);
+  // Antigravity uses --gemini_dir and file-only sign-in in both profiles.
+  // Preserve the server user's HOME, XDG and AppData for Git and other tools
+  // while still filtering provider selectors and checking the account path.
+  const relocateToolHome = !gemini;
   const homeSelectors: Record<string, string> = relocateToolHome
     ? {
         HOME: home,
@@ -346,9 +422,11 @@ export function resolveProviderProfileAdmission(input: {
   ) {
     return {
       kind: "refused",
-      reason: debug
-        ? "External native homes, custom Claude launch arguments and cloud authentication selectors require explicit shared-state consent in Debug. Clear the unsupported overrides to use the private Debug account."
-        : "Clear the external home, launch arguments, or authentication selectors to use this private provider home.",
+      reason: gemini
+        ? "Clear custom home and authentication overrides to use this private Gemini profile."
+        : debug
+          ? "External native homes, custom Claude launch arguments and cloud authentication selectors require explicit shared-state consent in Debug. Clear the unsupported overrides to use the private Debug account."
+          : "Clear the external home, launch arguments, or authentication selectors to use this private provider home.",
     };
   }
   const environment: NodeJS.ProcessEnv = {};
@@ -371,7 +449,7 @@ export function resolveProviderProfileAdmission(input: {
       environment[key] = value;
     }
   }
-  const explicit = mergeProviderInstanceEnvironment(entry.environment, {});
+  const explicit = mergeProviderInstanceEnvironment(entry.environment, {}, platform);
   for (const [key, value] of Object.entries(explicit)) {
     const canonical = key.toUpperCase();
     if (
@@ -380,27 +458,39 @@ export function resolveProviderProfileAdmission(input: {
       (gemini && isGeminiAccountSelector(canonical))
     )
       continue;
-    environment[AMBIENT_NATIVE_SELECTION_KEYS.has(canonical) ? canonical : key] = value;
+    setEnvironmentKeyForPlatform(
+      environment,
+      AMBIENT_NATIVE_SELECTION_KEYS.has(canonical) ? canonical : key,
+      value,
+      platform,
+    );
   }
-  Object.assign(environment, homeSelectors);
+  for (const [key, value] of Object.entries(homeSelectors)) {
+    setEnvironmentKeyForPlatform(environment, key, value, platform);
+  }
   // Sharing read-only executable generations is independent of relocating the
   // account's LOCALAPPDATA. Resolve the installer root from the original
   // environment before that relocation; maintenance is separately refused.
-  if (
-    process.platform === "win32" &&
-    !environment[CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV] &&
-    baseEnvironment.LOCALAPPDATA
-  ) {
-    environment[CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV] = NodePath.win32.join(
-      baseEnvironment.LOCALAPPDATA,
-      "CafeCode",
-      "managed",
+  const hasManagedRuntimeRoot = isWindows
+    ? readEnvCaseInsensitive(environment, CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV) !== undefined
+    : Boolean(environment[CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV]);
+  const baseLocalAppData = isWindows
+    ? readEnvCaseInsensitive(baseEnvironment, "LOCALAPPDATA")
+    : baseEnvironment.LOCALAPPDATA;
+  if (isWindows && !hasManagedRuntimeRoot && baseLocalAppData) {
+    setEnvironmentKeyForPlatform(
+      environment,
+      CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV,
+      NodePath.win32.join(baseLocalAppData, "CafeCode", "managed"),
+      platform,
     );
   }
-  if (entry.driver === "claudeAgent") environment.DISABLE_AUTOUPDATER = "1";
+  if (entry.driver === "claudeAgent") {
+    setEnvironmentKeyForPlatform(environment, "DISABLE_AUTOUPDATER", "1", platform);
+  }
   // Do not accept a native secure-storage account selector independent of the
   // home we qualified. Empty omission permits Claude's supported config-dir key.
-  environment.CLAUDE_SECURESTORAGE_CONFIG_DIR = undefined;
+  setEnvironmentKeyForPlatform(environment, "CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined, platform);
   return {
     kind: "admitted",
     config: gemini
@@ -412,6 +502,7 @@ export function resolveProviderProfileAdmission(input: {
         },
     processEnvironment: environment,
     nativeHome: home,
+    toolHome: relocateToolHome ? "profile-local" : "user",
   };
 }
 

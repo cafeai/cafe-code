@@ -189,6 +189,7 @@ export function workEntryFailed(entry: WorkLogEntry) {
     entry.tone === "error" ||
     entry.cafeMcp?.state === "failed" ||
     entry.webMcp?.state === "failed" ||
+    entry.codexMcp?.state === "failed" ||
     entry.commandInspection?.status === "failed" ||
     entry.providerDiagnostic?.summary.status === "error"
   );

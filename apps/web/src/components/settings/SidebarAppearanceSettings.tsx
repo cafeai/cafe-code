@@ -1,6 +1,7 @@
 import {
   DEFAULT_BRAND_WORDMARK_PREFIX,
   DEFAULT_SHOW_SIDEBAR_ATTRIBUTION,
+  DEFAULT_SHOW_SIDEBAR_DEV_BADGE,
   DEFAULT_SHOW_SIDEBAR_MASCOT,
   DEFAULT_SHOW_SIDEBAR_SEARCH,
   DEFAULT_SIDEBAR_BRAND_IMAGE,
@@ -34,6 +35,7 @@ import {
   type SidebarImageColorId,
 } from "../../sidebarImages";
 import { CafeCodeWordmark, SidebarReleaseBadge } from "../CafeCodeWordmark";
+import { isSidebarDevBadgeAvailable } from "../sidebar/SidebarDevBadge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { SegmentedControl } from "../ui/segmented-control";
@@ -370,6 +372,31 @@ export function SidebarSettingsSection() {
           />
         }
       />
+      {isSidebarDevBadgeAvailable() ? (
+        <SettingsRow
+          searchId="appearance.sidebarDevBadge"
+          title={uiText("Dev badge", undefined, undefined, uiLocale)}
+          resetAction={
+            settings.showSidebarDevBadge !== DEFAULT_UNIFIED_SETTINGS.showSidebarDevBadge ? (
+              <SettingResetButton
+                label={uiText("Dev badge", undefined, undefined, uiLocale)}
+                onClick={() =>
+                  updateSettings({ showSidebarDevBadge: DEFAULT_SHOW_SIDEBAR_DEV_BADGE })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.showSidebarDevBadge}
+              onCheckedChange={(checked) =>
+                updateSettings({ showSidebarDevBadge: Boolean(checked) })
+              }
+              aria-label={uiText("Show Dev badge", undefined, undefined, uiLocale)}
+            />
+          }
+        />
+      ) : null}
       <AppIconSettingsRow />
     </SettingsSection>
   );

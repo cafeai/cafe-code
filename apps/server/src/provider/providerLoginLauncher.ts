@@ -39,6 +39,7 @@ import {
   resolveProviderRuntimeEnvironment,
   type ResolveManagedProviderRuntimeOptions,
 } from "./managedProviderRuntime.ts";
+import { withPlatformEnvOverrides } from "./ProviderInstanceEnvironment.ts";
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -61,7 +62,8 @@ export interface ProviderLoginLaunchPlan {
   readonly instanceId: ProviderInstanceId;
   readonly provider: ProviderDriverKind;
   readonly commandName: "codex" | "claude";
-  readonly commandDisplay: "codex login" | "claude login";
+  readonly commandArgs?: ReadonlyArray<string>;
+  readonly commandDisplay: "codex login" | "claude auth login";
   readonly binaryPath: string;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
@@ -138,9 +140,10 @@ function quotePowerShellString(value: string): string {
 
 export function buildProviderLoginPowerShellCommand(plan: ProviderLoginLaunchPlan): string {
   const title = `Cafe Code ${plan.commandName} login`;
+  const args = plan.commandArgs ?? ["login"];
   return [
     `$Host.UI.RawUI.WindowTitle = ${quotePowerShellString(title)}`,
-    `& ${quotePowerShellString(plan.binaryPath)} login`,
+    `& ${quotePowerShellString(plan.binaryPath)} ${args.join(" ")}`,
     "$code = if ($null -eq $global:LASTEXITCODE) { 0 } else { $global:LASTEXITCODE }",
     `if ($code -ne 0) { Write-Host ""; Write-Host (${quotePowerShellString(`${plan.commandDisplay} exited with code `)} + $code) }`,
   ].join("; ");
@@ -368,13 +371,11 @@ const resolveCodexLoginPlan = Effect.fn("ProviderLoginLauncher.resolveCodex")(fu
     instanceId: input.instanceId,
     provider: CODEX_DRIVER,
     commandName: "codex",
+    commandArgs: ["login"],
     commandDisplay: "codex login",
     binaryPath: runtime.binaryPath,
     cwd: NodeOS.homedir(),
-    env: {
-      ...runtime.env,
-      CODEX_HOME: authHomePath,
-    },
+    env: withPlatformEnvOverrides(runtime.env, { CODEX_HOME: authHomePath }, input.platform),
   } satisfies ProviderLoginLaunchPlan;
 });
 
@@ -396,13 +397,14 @@ const resolveClaudeLoginPlan = Effect.fn("ProviderLoginLauncher.resolveClaude")(
       baseEnv: input.environment,
     },
   });
-  const env = yield* makeClaudeNonChatEnvironment(claudeSettings, runtime.env);
+  const env = yield* makeClaudeNonChatEnvironment(claudeSettings, runtime.env, input.platform);
 
   return {
     instanceId: input.instanceId,
     provider: CLAUDE_DRIVER,
     commandName: "claude",
-    commandDisplay: "claude login",
+    commandArgs: ["auth", "login"],
+    commandDisplay: "claude auth login",
     binaryPath: runtime.binaryPath,
     cwd: NodeOS.homedir(),
     env,
@@ -440,6 +442,7 @@ export const resolveProviderLoginLaunchPlan = Effect.fn(
     config: instanceConfig.config ?? {},
     enabled: instanceConfig.enabled ?? true,
     baseEnvironment: options.baseEnv,
+    platform,
   });
   if (admission.kind === "refused") return yield* loginError(instanceId, admission.reason);
   if (admission.nativeHome && options.profile) {

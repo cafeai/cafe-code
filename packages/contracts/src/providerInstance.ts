@@ -98,18 +98,6 @@ export const isRetiredProviderDriverKind = (value: unknown): value is ProviderDr
 export const ProviderInstanceId = slugSchema.pipe(Schema.brand("ProviderInstanceId"));
 export type ProviderInstanceId = typeof ProviderInstanceId.Type;
 
-/**
- * Lightweight reference identifying which driver implements an instance.
- * Carried alongside `ProviderInstanceId` on wire shapes so consumers can
- * branch on driver behavior (icons, capabilities, presentation) without
- * having to look up the instance in the registry.
- */
-export const ProviderInstanceRef = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  driver: ProviderDriverKind,
-});
-export type ProviderInstanceRef = typeof ProviderInstanceRef.Type;
-
 export const ProviderInstanceEnvironmentVariableName = TrimmedNonEmptyString.check(
   Schema.isMaxLength(ENVIRONMENT_VARIABLE_NAME_MAX_CHARS),
   Schema.isPattern(ENVIRONMENT_VARIABLE_NAME_PATTERN),
@@ -141,6 +129,8 @@ export const ProviderInstanceDefaultOption = Schema.Struct({
 });
 export type ProviderInstanceDefaultOption = typeof ProviderInstanceDefaultOption.Type;
 
+export const ProviderAccountGeneration = Schema.String.check(Schema.isUUID(4));
+
 /**
  * Envelope shape for a provider instance configuration in `ServerSettings`.
  *
@@ -163,6 +153,9 @@ export const ProviderInstanceConfig = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   // An omitted mode retains the account selection saved by older versions.
   nativeHomeMode: Schema.optionalKey(Schema.Literals(["private", "existing"])),
+  // Server-assigned on account creation. Older accounts keep their original
+  // directory and cache identity until removed.
+  accountGeneration: Schema.optionalKey(ProviderAccountGeneration),
   // Debug never assumes that an arbitrary native provider supports relocating
   // auth/history. This opt-in is a deliberate sharing choice, not isolation
   // proof; it is ignored for Production's existing account behavior.

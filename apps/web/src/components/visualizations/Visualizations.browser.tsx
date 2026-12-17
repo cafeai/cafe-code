@@ -38,7 +38,6 @@ import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
 import { MessagesTimeline } from "../chat/MessagesTimeline";
 import { VisualizationCard } from "./VisualizationCard";
 import { visualizationClippingAncestors, visualizationGeometry } from "./visualizationGeometry";
-import { readVisualizationPosterAccounting } from "./visualizationPoster";
 import {
   VisualizationViewerProvider,
   readInlineVisualizationPoolDiagnostics,
@@ -1187,7 +1186,6 @@ describe("Full-access live inline visualizations", () => {
     expect(api.inline).toHaveBeenCalledOnce();
     expect(api.viewerTicket).not.toHaveBeenCalled();
     expect(fileRequest).not.toHaveBeenCalled();
-    expect(readVisualizationPosterAccounting().retainedBytes).toBe(0);
     expect(document.querySelector("[data-visualization-card] img")).toBeNull();
     expect(frame.contentDocument?.defaultView?.parent).toBe(window);
     await userEvent.click(

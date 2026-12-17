@@ -24,7 +24,7 @@ export function findThreadById(
   return readModel.threads.find((thread) => thread.id === threadId);
 }
 
-export function findProjectById(
+function findProjectById(
   readModel: OrchestrationReadModel,
   projectId: ProjectId,
 ): OrchestrationProject | undefined {
@@ -44,15 +44,43 @@ export function requireProject(input: {
   readonly projectId: ProjectId;
 }): Effect.Effect<OrchestrationProject, OrchestrationCommandInvariantError> {
   const project = findProjectById(input.readModel, input.projectId);
-  if (project) {
-    return Effect.succeed(project);
+  if (!project) {
+    return Effect.fail(
+      invariantError(
+        input.command.type,
+        `Project '${input.projectId}' does not exist for command '${input.command.type}'.`,
+      ),
+    );
   }
-  return Effect.fail(
-    invariantError(
-      input.command.type,
-      `Project '${input.projectId}' does not exist for command '${input.command.type}'.`,
-    ),
-  );
+  if (project.deletedAt !== null) {
+    return Effect.fail(
+      invariantError(
+        input.command.type,
+        `Project '${input.projectId}' has been deleted and cannot handle command '${input.command.type}'.`,
+      ),
+    );
+  }
+  return Effect.succeed(project);
+}
+
+export function requireProjectNotDeleted(input: {
+  readonly readModel: OrchestrationReadModel;
+  readonly command: OrchestrationCommand;
+  readonly projectId: ProjectId | null;
+}): Effect.Effect<void, OrchestrationCommandInvariantError> {
+  if (input.projectId === null) {
+    return Effect.void;
+  }
+  const project = findProjectById(input.readModel, input.projectId);
+  if (project && project.deletedAt !== null) {
+    return Effect.fail(
+      invariantError(
+        input.command.type,
+        `Project '${input.projectId}' has been deleted and cannot handle command '${input.command.type}'.`,
+      ),
+    );
+  }
+  return Effect.void;
 }
 
 export function requireProjectAbsent(input: {
@@ -138,22 +166,6 @@ export function requireThreadAbsent(input: {
     invariantError(
       input.command.type,
       `Thread '${input.threadId}' already exists and cannot be created twice.`,
-    ),
-  );
-}
-
-export function requireNonNegativeInteger(input: {
-  readonly commandType: OrchestrationCommand["type"];
-  readonly field: string;
-  readonly value: number;
-}): Effect.Effect<void, OrchestrationCommandInvariantError> {
-  if (Number.isInteger(input.value) && input.value >= 0) {
-    return Effect.void;
-  }
-  return Effect.fail(
-    invariantError(
-      input.commandType,
-      `${input.field} must be an integer greater than or equal to 0.`,
     ),
   );
 }

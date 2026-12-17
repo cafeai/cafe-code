@@ -1,3 +1,9 @@
+// Effect FileSystem.stat exposes `ino` as a JS number, losing precision on
+// 64-bit Windows NTFS File IDs (`(MFT_sequence << 48) | fileRef`) once above
+// MAX_SAFE_INTEGER. Use native bigint stat to preserve exact file identity.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { stat as nodeStat } from "node:fs/promises";
+
 import {
   GeminiSettings,
   ProviderDriverKind,
@@ -8,7 +14,6 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
@@ -16,8 +21,13 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { APPLICATION_VERSION } from "../../applicationVersion.ts";
 import { ServerConfig } from "../../config.ts";
 import type { TextGenerationShape } from "../../textGeneration/TextGeneration.ts";
+import { readGeminiAccountEmail } from "../acp/GeminiAcpAccount.ts";
 import { readGeminiAccountRateLimits } from "../acp/GeminiAcpQuota.ts";
-import { buildGeminiAcpModels } from "../acp/GeminiAcpSupport.ts";
+import {
+  buildGeminiAcpModels,
+  readGeminiAcpTierLabel,
+  supportsGeminiSystemPromptAppend,
+} from "../acp/GeminiAcpSupport.ts";
 import {
   geminiPrivateHomeScope,
   makeGeminiAcpRuntime,
@@ -76,28 +86,39 @@ function qualifyConfiguredGeminiCli(input: GeminiProbeOptions, cwd: string) {
   );
 }
 
-function geminiQuotaSource(fs: FileSystem.FileSystem, cli: QualifiedGeminiCli) {
+export interface GeminiExecutableStat {
+  readonly isFile: () => boolean;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly mtimeNs: bigint;
+  readonly size: bigint;
+}
+
+export function geminiQuotaSourceFromStat(
+  cli: Pick<QualifiedGeminiCli, "binaryPath" | "version">,
+  info: GeminiExecutableStat,
+): string | null {
+  // Node's bigint stat exposes Windows NTFS 64-bit File IDs through a signed
+  // BigInt64Array, so MFT sequence numbers >= 32768 have the sign bit set.
+  // Reject only zero and normalize both 64-bit fields to unsigned canonical
+  // values so every valid NTFS File ID stays distinct and non-null.
+  return info.isFile() && info.ino !== 0n && info.size >= 0n
+    ? JSON.stringify([
+        cli.binaryPath,
+        cli.version,
+        BigInt.asUintN(64, info.dev).toString(),
+        BigInt.asUintN(64, info.ino).toString(),
+        info.mtimeNs.toString(),
+        info.size.toString(),
+      ])
+    : null;
+}
+
+function geminiQuotaSource(cli: QualifiedGeminiCli) {
   // This detects observed executable replacement. The stat and printed
   // version identify a source for a historical display, never a login.
-  return fs.stat(cli.binaryPath).pipe(
-    Effect.map((info) => {
-      const inode = Option.getOrUndefined(info.ino);
-      const modified = Option.getOrUndefined(info.mtime)?.getTime();
-      return info.type === "File" &&
-        typeof inode === "number" &&
-        Number.isSafeInteger(inode) &&
-        inode > 0 &&
-        Number.isFinite(modified)
-        ? JSON.stringify([
-            cli.binaryPath,
-            cli.version,
-            info.dev,
-            inode,
-            modified,
-            String(info.size),
-          ])
-        : null;
-    }),
+  return Effect.tryPromise(() => nodeStat(cli.binaryPath, { bigint: true })).pipe(
+    Effect.map((info) => geminiQuotaSourceFromStat(cli, info)),
     Effect.orElseSucceed(() => null),
   );
 }
@@ -162,6 +183,8 @@ function discoverGeminiModels(input: GeminiProbeOptions) {
       });
       const started = yield* runtime.start();
       const capabilities = started.initializeResult.agentCapabilities;
+      const supportsCafeSecrets = supportsGeminiSystemPromptAppend(started.initializeResult);
+      const tierLabel = readGeminiAcpTierLabel(started.sessionSetupResult);
       const models = buildGeminiAcpModels(
         yield* runtime.getConfigOptions,
         capabilities?.promptCapabilities,
@@ -171,7 +194,7 @@ function discoverGeminiModels(input: GeminiProbeOptions) {
           .request("session/close", { sessionId: started.sessionId })
           .pipe(Effect.timeoutOption("1 second"), Effect.ignore);
       }
-      return { cli, models };
+      return { cli, models, supportsCafeSecrets, tierLabel };
     }).pipe(Effect.scoped, Effect.timeout("20 seconds"), Effect.result);
     return {
       result,
@@ -203,19 +226,32 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
       // owner cannot borrow it, even when it reuses the configured id.
       let lastQuota: {
         readonly source: string;
+        readonly accountEmail: string | null;
         readonly report: ServerProviderAccountRateLimits;
       } | null = null;
-      const historicalQuota = (source: string | null) => {
+      const historicalQuota = (source: string | null, observedEmail?: string) => {
         if (!lastQuota || lastQuota.source !== source) {
           lastQuota = null;
           return null;
         }
-        // The CLI report has no account identifier. On an inconclusive read
-        // offer the last observation only as historical for this instance.
+        const normalizedEmail = observedEmail?.toLowerCase();
+        if (
+          normalizedEmail !== undefined &&
+          lastQuota.accountEmail !== null &&
+          lastQuota.accountEmail !== normalizedEmail
+        ) {
+          lastQuota = null;
+          return null;
+        }
+        // The CLI quota report has no account identifier. On an inconclusive read
+        // offer the last observation only as historical for this instance and
+        // matching observed email.
         return { ...lastQuota.report, stale: true as const };
       };
-      const readQuota = Effect.fn("readGeminiQuotaForOwner")(function* (cli: QualifiedGeminiCli) {
-        const source = yield* geminiQuotaSource(fs, cli);
+      const readQuotaOutcome = Effect.fn("readGeminiQuotaForOwner")(function* (
+        cli: QualifiedGeminiCli,
+      ) {
+        const source = yield* geminiQuotaSource(cli);
         const report = yield* readGeminiAccountRateLimits({
           binaryPath: cli.binaryPath,
           nativeHome: cli.nativeHome,
@@ -223,7 +259,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
           spawner,
           fs,
         });
-        const currentSource = yield* geminiQuotaSource(fs, cli);
+        const currentSource = yield* geminiQuotaSource(cli);
         if (source !== currentSource) {
           lastQuota = null;
           return { kind: "empty" } as const;
@@ -237,14 +273,37 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
           return report;
         }
         if (report.kind === "reported") {
-          lastQuota = source === null ? null : { source, report: report.rateLimits };
-          return report;
+          return { kind: "reported", source, rateLimits: report.rateLimits } as const;
         }
-        const historical = historicalQuota(source);
-        return historical
-          ? ({ kind: "reported", rateLimits: historical } as const)
-          : ({ kind: "unavailable" } as const);
+        return { kind: "unavailable", source } as const;
       });
+      const resolveQuotaOutcome = (
+        outcome:
+          | { readonly kind: "empty" }
+          | {
+              readonly kind: "reported";
+              readonly source: string | null;
+              readonly rateLimits: ServerProviderAccountRateLimits;
+            }
+          | { readonly kind: "unavailable"; readonly source: string | null },
+        options: { readonly observedEmail?: string; readonly preserveAccountEmail: boolean },
+      ): ServerProviderAccountRateLimits | null => {
+        if (outcome.kind === "empty") return null;
+        if (outcome.kind === "reported") {
+          const accountEmail =
+            options.observedEmail !== undefined
+              ? options.observedEmail.toLowerCase()
+              : options.preserveAccountEmail && lastQuota?.source === outcome.source
+                ? lastQuota.accountEmail
+                : null;
+          lastQuota =
+            outcome.source === null
+              ? null
+              : { source: outcome.source, accountEmail, report: outcome.rateLimits };
+          return outcome.rateLimits;
+        }
+        return historicalQuota(outcome.source, options.observedEmail);
+      };
       const instanceIdentity = defaultProviderContinuationIdentity({
         driverKind: DRIVER,
         instanceId: input.instanceId,
@@ -260,13 +319,18 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         checkedAt: string,
         probe: ProviderProbeResult,
         models: ServerProvider["models"] = [],
+        supportsCafeSecrets?: boolean,
       ): ServerProvider => ({
         ...buildServerProvider({
           presentation: { displayName: DISPLAY_NAME },
           enabled: input.enabled,
           checkedAt,
           models,
-          runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+          runtimeCapabilities: {
+            liveSteer: "supported",
+            threadGoals: "unsupported",
+            ...(supportsCafeSecrets !== undefined ? { cafeSecrets: supportsCafeSecrets } : {}),
+          },
           probe,
         }),
         driver: DRIVER,
@@ -290,9 +354,9 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         if (!input.enabled) return snapshotFor(checkedAt, pending);
         const { result, qualifiedCli, verificationUrl } = yield* discoverGeminiModels(probeOptions);
         if (result._tag === "Success") {
-          const quota = yield* readQuota(result.success.cli);
-          if (quota.kind === "verification-required") {
-            lastVerificationUrl = quota.verificationUrl;
+          const quotaOutcome = yield* readQuotaOutcome(result.success.cli);
+          if (quotaOutcome.kind === "verification-required") {
+            lastVerificationUrl = quotaOutcome.verificationUrl;
             return snapshotFor(checkedAt, {
               installed: true,
               version: result.success.cli.version,
@@ -302,14 +366,29 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
               message: VERIFICATION_REQUIRED_MESSAGE,
             });
           }
-          const accountRateLimits = quota.kind === "reported" ? quota.rateLimits : null;
+          const authEmail = yield* readGeminiAccountEmail({
+            binaryPath: result.success.cli.binaryPath,
+            version: result.success.cli.version,
+            nativeHome: result.success.cli.nativeHome,
+            environment,
+            spawner,
+            fs,
+          });
+          const accountRateLimits = resolveQuotaOutcome(quotaOutcome, {
+            ...(authEmail !== undefined ? { observedEmail: authEmail } : {}),
+            preserveAccountEmail: false,
+          });
           return snapshotFor(
             checkedAt,
             {
               installed: true,
               version: result.success.cli.version,
               status: result.success.models.length ? "ready" : "warning",
-              auth: { status: "authenticated" },
+              auth: {
+                status: "authenticated",
+                ...(authEmail ? { email: authEmail } : {}),
+                ...(result.success.tierLabel ? { label: result.success.tierLabel } : {}),
+              },
               authActions: { login: true, deviceCodeLogin: true },
               ...(accountRateLimits ? { accountRateLimits } : {}),
               ...(result.success.models.length
@@ -317,6 +396,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
                 : { message: "Antigravity CLI did not advertise any selectable Gemini models." }),
             },
             result.success.models,
+            result.success.supportsCafeSecrets,
           );
         }
         const error = result.failure;
@@ -330,7 +410,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
           (error._tag !== "GeminiCliQualificationError" ||
             error.reason !== "private-home-unsupported");
         const historicalSource =
-          !unauthenticated && qualifiedCli ? yield* geminiQuotaSource(fs, qualifiedCli) : null;
+          !unauthenticated && qualifiedCli ? yield* geminiQuotaSource(qualifiedCli) : null;
         const accountRateLimits = historicalQuota(historicalSource);
         return snapshotFor(checkedAt, {
           installed,
@@ -364,15 +444,15 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         // this exact configuration without reopening an ACP catalog session.
         const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "cafecode-gemini-usage-version-" });
         const cli = yield* qualifyConfiguredGeminiCli(probeOptions, cwd);
-        const quota = yield* readQuota(cli);
-        if (quota.kind === "verification-required") {
-          lastVerificationUrl = quota.verificationUrl;
+        const quotaOutcome = yield* readQuotaOutcome(cli);
+        if (quotaOutcome.kind === "verification-required") {
+          lastVerificationUrl = quotaOutcome.verificationUrl;
           if (scheduleVerificationStatusRefresh) {
             yield* scheduleVerificationStatusRefresh();
           }
           return null;
         }
-        return quota.kind === "reported" ? quota.rateLimits : null;
+        return resolveQuotaOutcome(quotaOutcome, { preserveAccountEmail: true });
       }).pipe(
         Effect.scoped,
         Effect.catch(() =>

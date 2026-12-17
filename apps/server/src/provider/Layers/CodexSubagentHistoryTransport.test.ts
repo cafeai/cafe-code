@@ -219,7 +219,10 @@ const makeTransportFixture = (
       }),
     );
     const rawRead = readCodexSubagentThreadTransient({
-      binaryPath: "/test-only/synthetic-history-provider-never-launched.exe",
+      binaryPath:
+        process.platform === "win32"
+          ? "C:\\test-only\\synthetic-history-provider-never-launched.exe"
+          : "/test-only/synthetic-history-provider-never-launched.exe",
       appServerCwd: process.cwd(),
       rootProviderThreadId: rootId,
       subagentThreadId: childId,

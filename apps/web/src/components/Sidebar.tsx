@@ -22,6 +22,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   memo,
   useMemo,
   useRef,
@@ -73,17 +74,14 @@ import { useWorkspaceProjects, useWorkspaceSidebarThreads } from "../environment
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { isElectron } from "../env";
 import { getLocalShellCapabilities } from "../localCapabilities";
-import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
-import { SidebarDevBadge } from "./sidebar/SidebarDevBadge";
+import { APP_VERSION } from "../branding";
 import { CafeCodeWordmark, SidebarReleaseBadge } from "./CafeCodeWordmark";
 import { useSidebarImage } from "../hooks/useSidebarImage";
 import { useSidebarGlow } from "../sidebarGlow";
-import { cn, isMacPlatform, newCommandId, newThreadId } from "../lib/utils";
+import { cn, isMacPlatform, newCommandId } from "../lib/utils";
 import {
   selectBootstrapCompleteForEnvironment,
-  selectProjectByRef,
   selectSidebarThreadsForProjectRefs,
-  selectThreadByRef,
   useStore,
 } from "../store";
 import { useUiStateStore } from "../uiStateStore";
@@ -179,9 +177,13 @@ import { useCommandPaletteStore } from "../commandPaletteStore";
 import { openThreadSecretsDialog } from "../cafeSecrets/threadSecretsDialogStore";
 import {
   buildSidebarThreadContextMenuItems,
+  collectVisibleSidebarThreads,
+  computeVisibleSidebarThreadKeys,
   isProjectDeleteRequiresForceError,
+  reconcileConfirmedMultiSelectTrashTargets,
   resolveAdjacentThreadId,
   resolveEffectiveSidebarMode,
+  resolveMultiSelectTrashTargets,
   isContextMenuPointerDown,
   resolveProjectStatusIndicator,
   resolveThreadRowClassName,
@@ -252,6 +254,7 @@ import {
 } from "./sidebar/expandedThreadListsStore";
 import {
   buildSidebarThreadGroupIndex,
+  collectVisibleThreadsFromRoots,
   sidebarRootThreadKey,
   type SidebarThreadGroupIndex,
 } from "./sidebar/threadGroups.logic";
@@ -444,7 +447,6 @@ interface SidebarThreadRowProps {
   lastVisitedAt: string | null;
   scheduledFollowUpAt: string | null;
   isSelected: boolean;
-  projectCwd: string | null;
   orderedProjectThreadKeys: readonly string[];
   isActive: boolean;
   jumpLabel: string | null;
@@ -714,7 +716,6 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     lastVisitedAt,
     scheduledFollowUpAt,
     isSelected,
-    projectCwd: _projectCwd,
     isRenaming,
     renamingTitle,
     setRenamingTitle,
@@ -1061,6 +1062,7 @@ function groupMemberRows(index: SidebarThreadGroupIndex) {
   for (const nodes of index.groupsByOwnerKey.values()) {
     for (const node of nodes) {
       for (const member of node.members) {
+        if (member.archivedAt !== null) continue;
         rows.push([scopedThreadKey(scopeThreadRef(member.environmentId, member.id)), member]);
       }
     }
@@ -1080,6 +1082,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
   onSectionExpandedChange,
   onNewChat,
   newChatDisabled = false,
+  onMultiSelectContextMenu,
 }: {
   entries: readonly StandaloneCatalogEntry[];
   previewCount: number;
@@ -1096,6 +1099,12 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
   onExpansionChange: (expanded: boolean) => void;
   onNewChat: () => void;
   newChatDisabled?: boolean;
+  /**
+   * Optional workspace-scoped multi-select handler owned by `Sidebar`. When
+   * omitted (e.g., standalone mounts), falls back to resolving only rows
+   * currently visible inside this section.
+   */
+  onMultiSelectContextMenu?: (position: { x: number; y: number }) => Promise<void>;
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -1135,7 +1144,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
     [allEntries, threadGroupIndex],
   );
   const rowsByKeyRef = useRef(rowsByKey);
-  rowsByKeyRef.current = rowsByKey;
   const activeEntryKey =
     activeTarget?.kind === "server" ? scopedThreadKey(activeTarget.threadRef) : null;
   // A collapsed section still shows the open chat, via its top-level parent.
@@ -1149,6 +1157,15 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
           : entries.slice(0, previewCount),
     [activeRootKey, entries, expanded, previewCount, sectionExpanded],
   );
+  const localMultiSelectStateRef = useRef({
+    visibleEntries,
+    threadGroupIndex,
+    activeEntryKey,
+  });
+  useLayoutEffect(() => {
+    rowsByKeyRef.current = rowsByKey;
+    localMultiSelectStateRef.current = { visibleEntries, threadGroupIndex, activeEntryKey };
+  }, [rowsByKey, visibleEntries, threadGroupIndex, activeEntryKey]);
   const visibleEntryKeys = useMemo(
     () => visibleEntries.map((entry) => entry.key),
     [visibleEntries],
@@ -1343,36 +1360,52 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
     },
     [attemptArchiveThread, attemptDeleteThread, beginRename, duplicateThread, rowsByKey, uiLocale],
   );
-  const handleMultiSelectContextMenu = useCallback(
+  const handleLocalMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
       const api = readLocalApi();
       if (!api) return;
-      // Resolve opaque scoped keys through the current shell catalog, never by
-      // splitting untrusted ids or guessing an environment/project association.
-      const keys = [...useThreadSelectionStore.getState().selectedThreadKeys].filter((key) =>
-        rowsByKey.has(key),
-      );
-      if (keys.length === 0) return;
+      const readVisibleStandaloneThreads = () => {
+        const current = localMultiSelectStateRef.current;
+        return collectVisibleThreadsFromRoots({
+          roots: current.visibleEntries.map((entry) => entry.thread),
+          threadGroupIndex: current.threadGroupIndex,
+          expandedThreadGroupKeys: useUiStateStore.getState().expandedThreadGroupKeys,
+          activeThreadKey: current.activeEntryKey,
+        });
+      };
+      // Resolve opaque scoped keys through currently visible rows only, never
+      // by splitting untrusted ids or leaking unrelated project groups.
+      const initialPlan = resolveMultiSelectTrashTargets({
+        selectedThreadKeys: useThreadSelectionStore.getState().selectedThreadKeys,
+        visibleThreadsByKey: readVisibleStandaloneThreads(),
+      });
+      if (initialPlan.targets.length === 0) return;
       const action = await api.contextMenu.show(
         [
           {
             id: "delete",
-            label: uiText("Move to Trash ({value0})", { value0: keys.length }, undefined, uiLocale),
+            label: uiText(
+              "Move to Trash ({value0})",
+              { value0: initialPlan.targets.length },
+              undefined,
+              uiLocale,
+            ),
             destructive: true,
           },
         ],
         position,
       );
       if (action !== "delete") return;
+      const confirmed = reconcileConfirmedMultiSelectTrashTargets({
+        initialTargets: initialPlan.targets,
+        currentSelectedThreadKeys: useThreadSelectionStore.getState().selectedThreadKeys,
+        visibleThreadsByKey: readVisibleStandaloneThreads(),
+      });
+      if (confirmed.targets.length === 0) return;
       try {
         // One batch, one Undo toast for every chat that was moved.
-        await moveThreadsToTrash(
-          keys.flatMap((key) => {
-            const thread = rowsByKey.get(key);
-            return thread ? [scopeThreadRef(thread.environmentId, thread.id)] : [];
-          }),
-        );
-        removeFromSelection(keys);
+        await moveThreadsToTrash(confirmed.targets.map((target) => target.ref));
+        removeFromSelection(confirmed.targets.map((target) => target.key));
       } catch {
         toastManager.add(
           stackedThreadToast({
@@ -1388,8 +1421,10 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         );
       }
     },
-    [moveThreadsToTrash, removeFromSelection, rowsByKey, uiLocale],
+    [moveThreadsToTrash, removeFromSelection, uiLocale],
   );
+  const handleMultiSelectContextMenu =
+    onMultiSelectContextMenu ?? handleLocalMultiSelectContextMenu;
   // One row renderer for top-level chats and for members nested in groups,
   // so every row keeps the same rename/archive/selection/menu behavior.
   const renderStandaloneRow = (thread: SidebarThreadSummary, nestingDepth: number) => {
@@ -1401,7 +1436,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       uiLocale,
       uiPresentation,
       isSelected: selectedThreadKeys.size > 0 && selectedThreadKeys.has(key),
-      projectCwd: null,
       orderedProjectThreadKeys: orderedKeys,
       isActive: activeTarget?.kind === "server" && scopedThreadKey(activeTarget.threadRef) === key,
       jumpLabel: nestingDepth === 0 ? (jumpLabelByKey.get(key) ?? null) : null,
@@ -1522,7 +1556,6 @@ interface SidebarProjectThreadListProps {
   showEmptyThreadState: boolean;
   shouldShowThreadPanel: boolean;
   isThreadListExpanded: boolean;
-  projectCwd: string;
   activeRouteThreadKey: string | null;
   threadJumpLabelByKey: ReadonlyMap<string, string>;
   renamingThreadKey: string | null;
@@ -1572,7 +1605,6 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     showEmptyThreadState,
     shouldShowThreadPanel,
     isThreadListExpanded,
-    projectCwd,
     activeRouteThreadKey,
     threadJumpLabelByKey,
     renamingThreadKey,
@@ -1605,7 +1637,6 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
       uiLocale,
       uiPresentation,
       isSelected: selectedThreadKeys.size > 0 && selectedThreadKeys.has(threadKey),
-      projectCwd,
       orderedProjectThreadKeys,
       isActive: activeRouteThreadKey === threadKey,
       jumpLabel: nestingDepth === 0 ? (threadJumpLabelByKey.get(threadKey) ?? null) : null,
@@ -1696,6 +1727,7 @@ interface SidebarProjectItemProps {
   archiveThreadWithUndo: ReturnType<typeof useThreadActions>["archiveThreadWithUndo"];
   moveThreadsToTrash: ReturnType<typeof useThreadActions>["moveThreadsToTrash"];
   duplicateThread: ReturnType<typeof useThreadActions>["duplicateThread"];
+  onMultiSelectContextMenu: (position: { x: number; y: number }) => Promise<void>;
   threadJumpLabelByKey: ReadonlyMap<string, string>;
   dragInProgressRef: React.RefObject<boolean>;
   suppressProjectClickAfterDragRef: React.RefObject<boolean>;
@@ -1723,6 +1755,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     archiveThreadWithUndo,
     moveThreadsToTrash,
     duplicateThread,
+    onMultiSelectContextMenu,
     threadJumpLabelByKey,
     dragInProgressRef,
     suppressProjectClickAfterDragRef,
@@ -1771,7 +1804,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const toggleThreadSelection = useThreadSelectionStore((state) => state.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((state) => state.rangeSelectTo);
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
-  const removeFromSelection = useThreadSelectionStore((state) => state.removeFromSelection);
   const setSelectionAnchor = useThreadSelectionStore((state) => state.setAnchor);
   // Copying from a context menu has no inline anchor for a "copied"
   // confirmation, and a success toast for a trivial action is noise
@@ -1804,10 +1836,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const sidebarThreadByKey = useMemo(
     () =>
       new Map([
-        ...sidebarThreads.map(
-          (thread) =>
-            [scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)), thread] as const,
-        ),
+        ...sidebarThreads
+          .filter((thread) => thread.archivedAt === null)
+          .map(
+            (thread) =>
+              [scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)), thread] as const,
+          ),
         ...groupMemberRows(threadGroupIndex),
       ]),
     [sidebarThreads, threadGroupIndex],
@@ -2571,59 +2605,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     ],
   );
 
-  const handleMultiSelectContextMenu = useCallback(
-    async (position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
-      const threadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
-      if (threadKeys.length === 0) return;
-      const count = threadKeys.length;
-
-      const clicked = await api.contextMenu.show(
-        [
-          {
-            id: "delete",
-            label: uiText("Move to Trash ({value0})", { value0: count }, undefined, uiLocale),
-            destructive: true,
-          },
-        ],
-        position,
-      );
-
-      if (clicked !== "delete") return;
-
-      try {
-        // One batch, one Undo toast for every chat that was moved.
-        await moveThreadsToTrash(
-          threadKeys.flatMap((threadKey) => {
-            const thread = sidebarThreadByKeyRef.current.get(threadKey);
-            return thread ? [scopeThreadRef(thread.environmentId, thread.id)] : [];
-          }),
-        );
-        removeFromSelection(threadKeys);
-      } catch {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not delete selected chats", undefined, undefined, uiLocale),
-            description: uiText(
-              "Some chats may remain. Reconnect before trying again.",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-          }),
-        );
-      }
-    },
-    [moveThreadsToTrash, removeFromSelection, uiLocale],
-  );
+  const handleMultiSelectContextMenu = onMultiSelectContextMenu;
 
   const createThreadForProjectMember = useCallback(
     (member: SidebarProjectGroupMember) => {
-      const currentRouteParams =
-        router.state.matches[router.state.matches.length - 1]?.params ?? {};
-      const currentRouteTarget = resolveThreadRouteTarget(currentRouteParams);
       if (isMobile) {
         setOpenMobile(false);
       }
@@ -3079,7 +3064,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       memberProjectByScopedKey,
       moveThreadsToTrash,
       project.cwd,
-      router,
       startThreadRepair,
       threadRepairDialog?.phase,
       uiLocale,
@@ -3207,7 +3191,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         showEmptyThreadState={showEmptyThreadState}
         shouldShowThreadPanel={shouldShowThreadPanel}
         isThreadListExpanded={isThreadListExpanded}
-        projectCwd={project.cwd}
         activeRouteThreadKey={activeRouteThreadKey}
         threadJumpLabelByKey={threadJumpLabelByKey}
         renamingThreadKey={renamingThreadKey}
@@ -3763,9 +3746,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 
   const { isMobile } = useSidebar();
   const isMacDesktop = isElectron && !isMobile && isMacPlatform(navigator.platform);
-  // Keep the source-only control outside the draggable wordmark and its tooltip.
-  const showDev =
-    isElectron && APP_STAGE_LABEL === "Dev" && Boolean(window.desktopBridge?.checkSourceUpdate);
   const wordmark = (
     <div
       className={cn(
@@ -3786,8 +3766,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
               <span
                 className={cn(
                   "ml-1 flex min-w-0 items-center gap-1",
-                  isMacDesktop && "ml-0 overflow-hidden",
-                  isMacDesktop && !showDev && "flex-1",
+                  isMacDesktop && "ml-0 flex-1 overflow-hidden",
                 )}
               >
                 <CafeCodeWordmark className={cn(isMacDesktop && "min-w-0 shrink truncate")} />
@@ -3811,9 +3790,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           <UiMessage message={"Version <slot1></slot1>"} slots={{ slot1: APP_VERSION }} />
         </TooltipPopup>
       </Tooltip>
-      {showDev && (
-        <SidebarDevBadge className={cn(isMacDesktop && "@max-[150px]/sidebar-header:hidden")} />
-      )}
     </div>
   );
   const persistentHeaderClassName = "relative z-30 transition-[padding] duration-200 ease-linear";
@@ -3919,6 +3895,7 @@ interface SidebarProjectsContentProps {
   archiveThreadWithUndo: ReturnType<typeof useThreadActions>["archiveThreadWithUndo"];
   moveThreadsToTrash: ReturnType<typeof useThreadActions>["moveThreadsToTrash"];
   duplicateThread: ReturnType<typeof useThreadActions>["duplicateThread"];
+  onMultiSelectContextMenu: (position: { x: number; y: number }) => Promise<void>;
   sortedProjects: readonly SidebarProjectSnapshot[];
   activeRouteProjectKey: string | null;
   routeThreadKey: string | null;
@@ -3995,6 +3972,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     archiveThreadWithUndo,
     moveThreadsToTrash,
     duplicateThread,
+    onMultiSelectContextMenu,
     sortedProjects,
     activeRouteProjectKey,
     routeThreadKey,
@@ -4057,6 +4035,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     archiveThreadWithUndo,
     moveThreadsToTrash,
     duplicateThread,
+    onMultiSelectContextMenu,
     threadJumpLabelByKey,
     dragInProgressRef,
     suppressProjectClickAfterDragRef,
@@ -4330,84 +4309,6 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
 });
 
-function computeVisibleSidebarThreadKeys(input: {
-  standaloneChatsExpanded: boolean;
-  standaloneCatalog: readonly StandaloneCatalogEntry[];
-  standaloneCatalogExpanded: boolean;
-  routeThreadKey: string | null;
-  sidebarThreadPreviewCount: number;
-  projectsSectionExpanded: boolean;
-  collapsedProjectsSectionProjects: readonly SidebarProjectSnapshot[];
-  shownProjects: readonly SidebarProjectSnapshot[];
-  hiddenProjectsOpen: boolean;
-  hiddenProjects: readonly SidebarProjectSnapshot[];
-  threadsByProjectKey: ReadonlyMap<string, readonly SidebarThreadSummary[]>;
-  sidebarThreadSortOrder: SidebarThreadSortOrder;
-  projectExpandedById: Readonly<Record<string, boolean>>;
-  expandedThreadListsByProject: ReadonlySet<string>;
-}): string[] {
-  const {
-    standaloneChatsExpanded,
-    standaloneCatalog,
-    standaloneCatalogExpanded,
-    routeThreadKey,
-    sidebarThreadPreviewCount,
-    projectsSectionExpanded,
-    collapsedProjectsSectionProjects,
-    shownProjects,
-    hiddenProjectsOpen,
-    hiddenProjects,
-    threadsByProjectKey,
-    sidebarThreadSortOrder,
-    projectExpandedById,
-    expandedThreadListsByProject,
-  } = input;
-
-  return [
-    ...(!standaloneChatsExpanded
-      ? standaloneCatalog.filter((entry) => entry.key === routeThreadKey)
-      : standaloneCatalogExpanded
-        ? standaloneCatalog
-        : standaloneCatalog.slice(0, sidebarThreadPreviewCount)
-    ).map((entry) => entry.key),
-    ...(!projectsSectionExpanded
-      ? collapsedProjectsSectionProjects
-      : [...shownProjects, ...(hiddenProjectsOpen ? hiddenProjects : [])]
-    ).flatMap((project) => {
-      const projectThreads = sortThreads(
-        (threadsByProjectKey.get(project.projectKey) ?? []).filter(
-          (thread) => thread.archivedAt === null,
-        ),
-        sidebarThreadSortOrder,
-      );
-      const projectExpanded = projectExpandedById[project.projectKey] ?? true;
-      const activeThreadKey = routeThreadKey ?? undefined;
-      const pinnedCollapsedThread =
-        !projectExpanded && activeThreadKey
-          ? (projectThreads.find(
-              (thread) =>
-                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) ===
-                activeThreadKey,
-            ) ?? null)
-          : null;
-      const shouldShowThreadPanel = projectExpanded || pinnedCollapsedThread !== null;
-      if (!shouldShowThreadPanel) {
-        return [];
-      }
-      const isThreadListExpanded = expandedThreadListsByProject.has(project.projectKey);
-      const hasOverflowingThreads = projectThreads.length > sidebarThreadPreviewCount;
-      const previewThreads =
-        isThreadListExpanded || !hasOverflowingThreads
-          ? projectThreads
-          : projectThreads.slice(0, sidebarThreadPreviewCount);
-      const renderedThreads = pinnedCollapsedThread ? [pinnedCollapsedThread] : previewThreads;
-      return renderedThreads.map((thread) =>
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      );
-    }),
-  ];
-}
-
 export default function Sidebar() {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -4495,16 +4396,6 @@ export default function Sidebar() {
     select: (params) => resolveThreadRouteTarget(params),
   });
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
-  // Agent-created groups nest their members beneath the parent chat; the same
-  // index tells every list which chats to omit from the top level.
-  const threadGroupIndex = useMemo(
-    () => buildSidebarThreadGroupIndex(sidebarThreads),
-    [sidebarThreads],
-  );
-  const threadGroupContext = useMemo<SidebarThreadGroupContextValue>(
-    () => ({ index: threadGroupIndex, activeThreadKey: routeThreadKey }),
-    [routeThreadKey, threadGroupIndex],
-  );
   const keybindings = useDeviceKeybindings();
   const openAddProjectCommandPalette = useCommandPaletteStore((store) => store.openAddProject);
 
@@ -4532,6 +4423,7 @@ export default function Sidebar() {
   const suppressProjectClickForContextMenuRef = useRef(false);
   const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState | null>(null);
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
+  const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const platform = navigator.platform;
   const shortcutModifiers = useShortcutModifierState();
@@ -4563,6 +4455,33 @@ export default function Sidebar() {
       ),
     [orderedProjects],
   );
+  const visibleThreads = useMemo(
+    () => sidebarThreads.filter((thread) => thread.archivedAt === null),
+    [sidebarThreads],
+  );
+  // Agent-created groups nest active members beneath an active renderable
+  // parent chat; archived parents/children never enter the index, and project
+  // roots whose project is absent cannot strand active standalone members.
+  const threadGroupIndex = useMemo(
+    () =>
+      buildSidebarThreadGroupIndex(
+        visibleThreads,
+        sidebarMode === "projects"
+          ? {
+              isTopLevelRootVisible: (thread) =>
+                thread.projectId === null ||
+                projectPhysicalKeyByScopedRef.has(
+                  scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)),
+                ),
+            }
+          : undefined,
+      ),
+    [projectPhysicalKeyByScopedRef, sidebarMode, visibleThreads],
+  );
+  const threadGroupContext = useMemo<SidebarThreadGroupContextValue>(
+    () => ({ index: threadGroupIndex, activeThreadKey: routeThreadKey }),
+    [routeThreadKey, threadGroupIndex],
+  );
 
   const sidebarProjects = useMemo<SidebarProjectSnapshot[]>(() => {
     return buildSidebarProjectSnapshots({
@@ -4587,20 +4506,27 @@ export default function Sidebar() {
       ),
     [sidebarThreads],
   );
-  // Resolve the active route's project key to a logical key so it matches the
-  // sidebar's grouped project entries.
+  // Resolve the active route's project key through its top-level group root so
+  // nested standalone or cross-project members pin the project that renders them.
   const activeRouteProjectKey = useMemo(() => {
-    if (!routeThreadKey) {
+    const activeRootKey = sidebarRootThreadKey(threadGroupIndex, routeThreadKey);
+    if (!activeRootKey) {
       return null;
     }
-    const activeThread = sidebarThreadByKey.get(routeThreadKey);
+    const activeThread = sidebarThreadByKey.get(activeRootKey);
     if (!activeThread || activeThread.projectId === null) return null;
     const physicalKey =
       projectPhysicalKeyByScopedRef.get(
         scopedProjectKey(scopeProjectRef(activeThread.environmentId, activeThread.projectId)),
       ) ?? scopedProjectKey(scopeProjectRef(activeThread.environmentId, activeThread.projectId));
     return physicalToLogicalKey.get(physicalKey) ?? physicalKey;
-  }, [routeThreadKey, sidebarThreadByKey, physicalToLogicalKey, projectPhysicalKeyByScopedRef]);
+  }, [
+    physicalToLogicalKey,
+    projectPhysicalKeyByScopedRef,
+    routeThreadKey,
+    sidebarThreadByKey,
+    threadGroupIndex,
+  ]);
 
   // Group threads by logical project key so all threads from grouped projects
   // are displayed together.
@@ -4766,17 +4692,13 @@ export default function Sidebar() {
     dragInProgressRef.current = false;
   }, []);
 
-  const visibleThreads = useMemo(
-    () => sidebarThreads.filter((thread) => thread.archivedAt === null),
-    [sidebarThreads],
-  );
   const standaloneCatalog = useMemo(
     () =>
       buildStandaloneCatalog({
-        threads: sidebarThreads,
+        threads: visibleThreads,
         sortOrder: sidebarThreadSortOrder,
       }),
-    [sidebarThreads, sidebarThreadSortOrder],
+    [visibleThreads, sidebarThreadSortOrder],
   );
   const [standaloneCatalogExpanded, setStandaloneCatalogExpanded] = useState(false);
   const sortedProjects = useMemo(() => {
@@ -4944,6 +4866,7 @@ export default function Sidebar() {
       return EMPTY_THREAD_JUMP_LABELS;
     }
     const visibleKeys = computeVisibleSidebarThreadKeys({
+      workspaceEnvironmentId,
       standaloneChatsExpanded,
       standaloneCatalog,
       standaloneCatalogExpanded,
@@ -4958,6 +4881,7 @@ export default function Sidebar() {
       sidebarThreadSortOrder,
       projectExpandedById: projectExpandedByIdForJumpHints,
       expandedThreadListsByProject: expandedThreadListsForJumpHints,
+      threadGroupIndex,
     });
     const commandByKey = new Map<
       string,
@@ -4992,10 +4916,15 @@ export default function Sidebar() {
     standaloneCatalog,
     standaloneCatalogExpanded,
     standaloneChatsExpanded,
+    threadGroupIndex,
     threadsByProjectKey,
     uiPresentation,
+    workspaceEnvironmentId,
   ]);
   const visibleSidebarInputsRef = useRef({
+    workspaceEnvironmentId,
+    sidebarMode,
+    isOnSettings,
     standaloneChatsExpanded,
     standaloneCatalog,
     standaloneCatalogExpanded,
@@ -5008,8 +4937,12 @@ export default function Sidebar() {
     hiddenProjects,
     threadsByProjectKey,
     sidebarThreadSortOrder,
+    threadGroupIndex,
   });
   visibleSidebarInputsRef.current = {
+    workspaceEnvironmentId,
+    sidebarMode,
+    isOnSettings,
     standaloneChatsExpanded,
     standaloneCatalog,
     standaloneCatalogExpanded,
@@ -5022,7 +4955,101 @@ export default function Sidebar() {
     hiddenProjects,
     threadsByProjectKey,
     sidebarThreadSortOrder,
+    threadGroupIndex,
   };
+
+  const readCurrentVisibleSidebarThreads = useCallback(() => {
+    const inputs = visibleSidebarInputsRef.current;
+    if (inputs.isOnSettings || inputs.sidebarMode !== "projects") {
+      return null;
+    }
+    const uiState = useUiStateStore.getState();
+    return {
+      environmentId: inputs.workspaceEnvironmentId,
+      visibleThreadsByKey: collectVisibleSidebarThreads({
+        workspaceEnvironmentId: inputs.workspaceEnvironmentId,
+        standaloneChatsExpanded: inputs.standaloneChatsExpanded,
+        standaloneCatalog: inputs.standaloneCatalog,
+        standaloneCatalogExpanded: inputs.standaloneCatalogExpanded,
+        routeThreadKey: inputs.routeThreadKey,
+        sidebarThreadPreviewCount: inputs.sidebarThreadPreviewCount,
+        projectsSectionExpanded: inputs.projectsSectionExpanded,
+        collapsedProjectsSectionProjects: inputs.collapsedProjectsSectionProjects,
+        shownProjects: inputs.shownProjects,
+        hiddenProjectsOpen: inputs.hiddenProjectsOpen,
+        hiddenProjects: inputs.hiddenProjects,
+        threadsByProjectKey: inputs.threadsByProjectKey,
+        sidebarThreadSortOrder: inputs.sidebarThreadSortOrder,
+        projectExpandedById: uiState.projectExpandedById,
+        expandedThreadListsByProject: expandedThreadListsStore.getSnapshot(),
+        threadGroupIndex: inputs.threadGroupIndex,
+        expandedThreadGroupKeys: uiState.expandedThreadGroupKeys,
+      }),
+    };
+  }, [expandedThreadListsStore]);
+
+  const handleMultiSelectContextMenu = useCallback(
+    async (position: { x: number; y: number }) => {
+      const api = readLocalApi();
+      if (!api) return;
+      const openedSnapshot = readCurrentVisibleSidebarThreads();
+      if (!openedSnapshot) return;
+      const initialPlan = resolveMultiSelectTrashTargets({
+        selectedThreadKeys: useThreadSelectionStore.getState().selectedThreadKeys,
+        visibleThreadsByKey: openedSnapshot.visibleThreadsByKey,
+        environmentId: openedSnapshot.environmentId,
+      });
+      if (initialPlan.targets.length === 0) return;
+
+      const clicked = await api.contextMenu.show(
+        [
+          {
+            id: "delete",
+            label: uiText(
+              "Move to Trash ({value0})",
+              { value0: initialPlan.targets.length },
+              undefined,
+              uiLocale,
+            ),
+            destructive: true,
+          },
+        ],
+        position,
+      );
+      if (clicked !== "delete") return;
+
+      const confirmedSnapshot = readCurrentVisibleSidebarThreads();
+      if (!confirmedSnapshot) return;
+      const confirmed = reconcileConfirmedMultiSelectTrashTargets({
+        initialTargets: initialPlan.targets,
+        currentSelectedThreadKeys: useThreadSelectionStore.getState().selectedThreadKeys,
+        visibleThreadsByKey: confirmedSnapshot.visibleThreadsByKey,
+        openedEnvironmentId: openedSnapshot.environmentId,
+        currentEnvironmentId: confirmedSnapshot.environmentId,
+      });
+      if (confirmed.targets.length === 0) return;
+
+      try {
+        // One batch, one Undo toast for every chat that was moved.
+        await moveThreadsToTrash(confirmed.targets.map((target) => target.ref));
+        removeFromSelection(confirmed.targets.map((target) => target.key));
+      } catch {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: uiText("Could not delete selected chats", undefined, undefined, uiLocale),
+            description: uiText(
+              "Some chats may remain. Reconnect before trying again.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          }),
+        );
+      }
+    },
+    [moveThreadsToTrash, readCurrentVisibleSidebarThreads, removeFromSelection, uiLocale],
+  );
 
   useEffect(() => {
     updateThreadJumpHintsVisibility(shouldShowThreadJumpHintsNow);
@@ -5072,16 +5099,31 @@ export default function Sidebar() {
         }
       }
       if (traversalDirection !== null || jumpIndex !== null) {
+        const visibleInputs = visibleSidebarInputsRef.current;
         const visibleKeys = computeVisibleSidebarThreadKeys({
-          ...visibleSidebarInputsRef.current,
+          workspaceEnvironmentId: visibleInputs.workspaceEnvironmentId,
+          standaloneChatsExpanded: visibleInputs.standaloneChatsExpanded,
+          standaloneCatalog: visibleInputs.standaloneCatalog,
+          standaloneCatalogExpanded: visibleInputs.standaloneCatalogExpanded,
+          routeThreadKey: visibleInputs.routeThreadKey,
+          sidebarThreadPreviewCount: visibleInputs.sidebarThreadPreviewCount,
+          projectsSectionExpanded: visibleInputs.projectsSectionExpanded,
+          collapsedProjectsSectionProjects: visibleInputs.collapsedProjectsSectionProjects,
+          shownProjects: visibleInputs.shownProjects,
+          hiddenProjectsOpen: visibleInputs.hiddenProjectsOpen,
+          hiddenProjects: visibleInputs.hiddenProjects,
+          threadsByProjectKey: visibleInputs.threadsByProjectKey,
+          sidebarThreadSortOrder: visibleInputs.sidebarThreadSortOrder,
           projectExpandedById: useUiStateStore.getState().projectExpandedById,
           expandedThreadListsByProject: expandedThreadListsStore.getSnapshot(),
+          threadGroupIndex: visibleInputs.threadGroupIndex,
         });
+        const activeRootKey = sidebarRootThreadKey(visibleInputs.threadGroupIndex, routeThreadKey);
         const targetThreadKey =
           traversalDirection !== null
             ? resolveAdjacentThreadId({
                 threadIds: visibleKeys,
-                currentThreadId: routeThreadKey,
+                currentThreadId: activeRootKey,
                 direction: traversalDirection,
               })
             : jumpIndex !== null && threadJumpCommandForIndex(jumpIndex) !== null
@@ -5345,6 +5387,7 @@ export default function Sidebar() {
                       jumpLabelByKey={visibleThreadJumpLabelByKey}
                       onOpen={openStandaloneTarget}
                       onExpansionChange={setStandaloneCatalogExpanded}
+                      onMultiSelectContextMenu={handleMultiSelectContextMenu}
                     />
                   }
                   deskContent={
@@ -5380,6 +5423,7 @@ export default function Sidebar() {
                   archiveThreadWithUndo={archiveThreadWithUndo}
                   moveThreadsToTrash={moveThreadsToTrash}
                   duplicateThread={duplicateThread}
+                  onMultiSelectContextMenu={handleMultiSelectContextMenu}
                   sortedProjects={shownProjects}
                   activeRouteProjectKey={activeRouteProjectKey}
                   routeThreadKey={routeThreadKey}

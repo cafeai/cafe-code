@@ -1071,6 +1071,16 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         )
           return;
       }
+      if (
+        previous?.status === "stopped" &&
+        status !== "stopped" &&
+        (event.type === "turn.completed" || event.type === "turn.aborted")
+      ) {
+        const adapter = yield* registry.getByInstance(providerInstanceId);
+        if (!(yield* adapter.hasSession(event.threadId))) {
+          return;
+        }
+      }
       const runtimeOwnerHeartbeatAt = yield* nowIso;
       yield* directory.upsert({
         threadId: event.threadId,
@@ -3530,7 +3540,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
               // Persist a stopped boundary before asking the adapter to tear down its
               // process tree. This matches shutdown semantics: after the restart,
-              // future user input must reopen Codex/Claude through `startSession`
+              // future user input must reopen Codex/Claude/Gemini through `startSession`
               // using durable resume state, rather than steering a runtime Cafe no
               // longer owns.
               yield* Effect.forEach(activeSessions, (session) =>
@@ -3550,6 +3560,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                         additionalDirectories: session.additionalDirectories ?? [],
                         model: session.model ?? null,
                         activeTurnId: null,
+                        ...(session.provider === "gemini" || session.provider === "grok"
+                          ? { interactionMode: session.interactionMode ?? null }
+                          : {}),
+                        ...(session.modelSelection !== undefined
+                          ? { modelSelection: session.modelSelection }
+                          : {}),
                         lastError: session.lastError ?? null,
                         lastRuntimeEvent: "provider.runtime.restart",
                         lastRuntimeEventAt: restartedAt,

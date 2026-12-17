@@ -10,7 +10,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-import { makeClaudeAuthenticationEnvironment } from "./ClaudeAuthenticationEnvironment.ts";
+import { makeClaudeAuthenticationEnvironmentController } from "./ClaudeAuthenticationEnvironment.ts";
+
+const makeResolve = (...args: Parameters<typeof makeClaudeAuthenticationEnvironmentController>) =>
+  makeClaudeAuthenticationEnvironmentController(...args).pipe(
+    Effect.map((controller) => controller.resolve),
+  );
 
 const config = { binaryPath: "synthetic-claude", homePath: "", enabled: true };
 const encoder = new TextEncoder();
@@ -54,11 +59,9 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
           const parent = Object.freeze({
             ...(inherited === undefined ? {} : { CLAUDE_CODE_MAX_OUTPUT_TOKENS: inherited }),
           });
-          const resolve = yield* makeClaudeAuthenticationEnvironment(
-            accountConfig,
-            parent,
-            platform,
-          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+          const resolve = yield* makeResolve(accountConfig, parent, platform).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner),
+          );
           const selected = yield* resolve;
           expect(selected.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe(inherited);
           expect(Object.hasOwn(selected, "CLAUDE_CODE_MAX_OUTPUT_TOKENS")).toBe(
@@ -86,7 +89,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
           command.options.env?.CLAUDE_CONFIG_DIR ? cafe : terminal,
         );
         const baseEnv = Object.freeze({ CAFE_TEST_UNRELATED: "preserved" });
-        const resolve = yield* makeClaudeAuthenticationEnvironment(config, baseEnv, "darwin").pipe(
+        const resolve = yield* makeResolve(config, baseEnv, "darwin").pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner),
         );
         expect(fixture.commands).toHaveLength(0);
@@ -129,7 +132,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
             const fixture = fixtureSpawner((command) =>
               source === "cafe" || !command.options.env?.CLAUDE_CONFIG_DIR ? result : noLogin,
             );
-            const resolve = yield* makeClaudeAuthenticationEnvironment(config, {}, "darwin").pipe(
+            const resolve = yield* makeResolve(config, {}, "darwin").pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner),
             );
             const environment = yield* resolve;
@@ -147,7 +150,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
           calls++;
           return Effect.die(new Error("synthetic private launch failure"));
         });
-        const resolve = yield* makeClaudeAuthenticationEnvironment(config, {}, "darwin").pipe(
+        const resolve = yield* makeResolve(config, {}, "darwin").pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
         expect((yield* resolve).CLAUDE_CONFIG_DIR).toBeDefined();
@@ -183,7 +186,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
             });
           }),
         );
-        const resolve = yield* makeClaudeAuthenticationEnvironment(config, {}, "darwin").pipe(
+        const resolve = yield* makeResolve(config, {}, "darwin").pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
         const fiber = yield* resolve.pipe(Effect.forkChild);
@@ -202,7 +205,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
       const fixture = fixtureSpawner((command) =>
         !command.options.env?.CLAUDE_CONFIG_DIR && terminalLoggedIn ? login : noLogin,
       );
-      const resolve = yield* makeClaudeAuthenticationEnvironment(config, {}, "darwin").pipe(
+      const resolve = yield* makeResolve(config, {}, "darwin").pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner),
       );
       const initial = yield* Effect.all([resolve, resolve, resolve], { concurrency: "unbounded" });
@@ -225,7 +228,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
   it.effect("pins Cafe's existing login even if local login material changes later", () =>
     Effect.gen(function* () {
       const fixture = fixtureSpawner(() => login);
-      const resolve = yield* makeClaudeAuthenticationEnvironment(config, {}, "darwin").pipe(
+      const resolve = yield* makeResolve(config, {}, "darwin").pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner),
       );
       const selected = yield* resolve;
@@ -242,7 +245,7 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
         calls++;
         return Effect.interrupt;
       });
-      const resolve = yield* makeClaudeAuthenticationEnvironment(config, {}, "darwin").pipe(
+      const resolve = yield* makeResolve(config, {}, "darwin").pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
       const result = yield* resolve.pipe(Effect.exit);
@@ -276,11 +279,9 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
           ...(platform === "darwin" ? [] : [[config, {}]]),
         ] as Array<[typeof config, NodeJS.ProcessEnv]>) {
           const frozen = Object.freeze(baseEnv);
-          const resolve = yield* makeClaudeAuthenticationEnvironment(
-            settings,
-            frozen,
-            platform,
-          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+          const resolve = yield* makeResolve(settings, frozen, platform).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner),
+          );
           const selected = yield* resolve;
           for (const [key, value] of Object.entries(baseEnv)) {
             expect(selected[key]).toBe(value);
@@ -294,4 +295,89 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
       }),
     );
   }
+
+  it.effect(
+    "targets the shared terminal Keychain on unresolved macOS login, preserves pinned/private homes, and clears unresolved cache on reset",
+    () =>
+      Effect.gen(function* () {
+        let cafeLoggedIn = false;
+        let terminalLoggedIn = false;
+        const fixture = fixtureSpawner((command) => {
+          const isCafeDir = Boolean(command.options.env?.CLAUDE_CONFIG_DIR);
+          if (isCafeDir) return cafeLoggedIn ? login : noLogin;
+          return terminalLoggedIn ? login : noLogin;
+        });
+
+        const controller = yield* makeClaudeAuthenticationEnvironmentController(
+          config,
+          {},
+          "darwin",
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+
+        // Unresolved default home: resolveForLogin omits CLAUDE_CONFIG_DIR so a new login aligns with terminal Claude.
+        const loginEnv = yield* controller.resolveForLogin;
+        expect(Object.hasOwn(loginEnv, "CLAUDE_CONFIG_DIR")).toBe(false);
+
+        // Caching an unresolved probe would normally hide a fresh terminal login for 5 seconds;
+        // resetUnresolved lets the next resolve observe and pin it immediately.
+        const beforeTerminalLogin = yield* controller.resolve;
+        expect(beforeTerminalLogin.CLAUDE_CONFIG_DIR).toBeDefined();
+        terminalLoggedIn = true;
+        expect((yield* controller.resolve).CLAUDE_CONFIG_DIR).toBeDefined();
+        yield* controller.resetUnresolved;
+        const pinnedTerminal = yield* controller.resolve;
+        expect(Object.hasOwn(pinnedTerminal, "CLAUDE_CONFIG_DIR")).toBe(false);
+        expect(yield* controller.resolveForLogin).toBe(pinnedTerminal);
+
+        // Existing Cafe store login stays pinned for both resolve and resolveForLogin.
+        cafeLoggedIn = true;
+        terminalLoggedIn = false;
+        const cafeController = yield* makeClaudeAuthenticationEnvironmentController(
+          config,
+          {},
+          "darwin",
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+        const cafeResolved = yield* cafeController.resolve;
+        expect(cafeResolved.CLAUDE_CONFIG_DIR).toBeDefined();
+        expect(yield* cafeController.resolveForLogin).toBe(cafeResolved);
+
+        // Private home always stays isolated in its own CLAUDE_CONFIG_DIR.
+        const privateController = yield* makeClaudeAuthenticationEnvironmentController(
+          { ...config, homePath: "/tmp/private-claude-home" },
+          {},
+          "darwin",
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+        expect((yield* privateController.resolveForLogin).CLAUDE_CONFIG_DIR).toContain(
+          "private-claude-home",
+        );
+      }),
+  );
+
+  it.effect(
+    "honors uppercase, lowercase, and mixed-case CLAUDE_CONFIG_DIR overrides on Windows without synthesizing duplicate defaults",
+    () =>
+      Effect.gen(function* () {
+        const fixture = fixtureSpawner(() => {
+          throw new Error("Windows explicit CLAUDE_CONFIG_DIR must not trigger macOS login probes");
+        });
+        for (const keyName of ["CLAUDE_CONFIG_DIR", "claude_config_dir", "Claude_Config_Dir"]) {
+          const controller = yield* makeClaudeAuthenticationEnvironmentController(
+            { ...config, homePath: "C:\\Users\\Amy" },
+            { [keyName]: "D:\\WorkClaude" },
+            "win32",
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+          for (const resolved of [yield* controller.resolve, yield* controller.resolveForLogin]) {
+            expect(
+              Object.keys(resolved).filter((key) => key.toUpperCase() === "CLAUDE_CONFIG_DIR"),
+              keyName,
+            ).toEqual(["CLAUDE_CONFIG_DIR"]);
+            expect(resolved.CLAUDE_CONFIG_DIR, keyName).toBe("D:\\WorkClaude");
+            expect(Object.keys(resolved).filter((key) => key.toUpperCase() === "HOME")).toEqual([
+              "HOME",
+            ]);
+          }
+        }
+        expect(fixture.commands).toHaveLength(0);
+      }),
+  );
 });

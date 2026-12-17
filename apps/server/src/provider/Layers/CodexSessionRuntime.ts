@@ -104,7 +104,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SchemaIssue from "effect/SchemaIssue";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import * as CodexClient from "effect-codex-app-server/client";
 import { makeCodexCommand } from "effect-codex-app-server/command";
 import {
@@ -114,7 +114,6 @@ import {
   type CodexServiceTierSnapshot,
 } from "../codexServiceTier.ts";
 import * as CodexErrors from "effect-codex-app-server/errors";
-import * as CodexRpc from "effect-codex-app-server/rpc";
 import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { buildCodexInitializeParams } from "./CodexProvider.ts";
@@ -803,9 +802,6 @@ export interface CodexSessionRuntimeShape {
   ) => Effect.Effect<ProviderThreadGoal, CodexSessionRuntimeError>;
   readonly clearGoal: Effect.Effect<ProviderThreadGoalClearResult, CodexSessionRuntimeError>;
   readonly readThread: Effect.Effect<CodexThreadSnapshot, CodexSessionRuntimeError>;
-  readonly readSubagentThread: (
-    subagentThreadId: string,
-  ) => Effect.Effect<CodexThreadSnapshot, CodexSessionRuntimeError>;
   readonly rollbackThread: (
     numTurns: number,
   ) => Effect.Effect<CodexThreadSnapshot, CodexSessionRuntimeError>;
@@ -2462,6 +2458,32 @@ function isCodexPendingSteerProcessingSettled(entry: CodexPendingSteerProcessing
     entry.processedAt !== undefined ||
     (entry.terminalObservedAt !== undefined && entry.acknowledgedAt !== undefined)
   );
+}
+
+/**
+ * Idle retirement requires the steer RPC itself to have returned
+ * (`acknowledgedAt !== undefined`) as well as either native item pickup or
+ * terminal turn observation. Unlike admission pruning, an early echoed
+ * `userMessage` item while `turn/steer` is still awaiting its JSON-RPC
+ * response must still block idle retirement.
+ */
+export function isCodexPendingSteerSettledForIdle(entry: CodexPendingSteerProcessing): boolean {
+  return (
+    entry.acknowledgedAt !== undefined &&
+    (entry.processedAt !== undefined || entry.terminalObservedAt !== undefined)
+  );
+}
+
+export function countUnsettledCodexPendingSteersForIdle(
+  entries: ReadonlyMap<string, CodexPendingSteerProcessing>,
+): number {
+  let count = 0;
+  for (const entry of entries.values()) {
+    if (!isCodexPendingSteerSettledForIdle(entry)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -6206,33 +6228,6 @@ const readCodexVerifiedSubagentMetadataWithClient = Effect.fn(
   });
 });
 
-/** The live runtime keeps its existing summary-only compatibility read. */
-export const readCodexSubagentThreadWithClient = Effect.fn(
-  "CodexSessionRuntime.readSubagentThreadWithClient",
-)(function* (input: {
-  readonly client: CodexSubagentHistoryReadClient;
-  readonly rootProviderThreadId: string;
-  readonly subagentThreadId: string;
-}) {
-  const childMetadata = yield* readCodexVerifiedSubagentMetadataWithClient(input);
-
-  // Do not disclose even bounded child history until both metadata reads prove
-  // that the browser-supplied id belongs to the root's provider session tree.
-  const childTurns = yield* readCodexBoundedSummaryTurnsWithClient({
-    client: input.client,
-    providerThreadId: input.subagentThreadId,
-  });
-  const childResponse = {
-    ...childMetadata,
-    thread: {
-      ...childMetadata.thread,
-      turns: childTurns,
-    },
-  } satisfies EffectCodexSchema.V2ThreadReadResponse;
-
-  return parseThreadSnapshot(childResponse);
-});
-
 // Full item pages can contain large private command output even though this
 // feature only needs public prose. Never read them on a live provider client.
 // The isolated client enforces its line cap before JSON decoding; these
@@ -9878,42 +9873,47 @@ export const makeCodexSessionRuntime = (
     });
     const closeIfIdle = Effect.gen(function* () {
       const reserved = yield* aggregateLifecycleSemaphore.withPermits(1)(
-        Effect.gen(function* () {
-          if (yield* Ref.get(closedRef)) return false;
-          const session = yield* Ref.get(sessionRef);
-          const routes = yield* Ref.get(collabReceiverTurnsRef);
-          const children = yield* Ref.get(childConversationLivenessRef);
-          if (
-            !codexTreeIsIdleForConcurrencyChange({
-              session,
-              routes,
-              children,
-              admissionIncomplete: yield* childAdmissionFence.isIncomplete,
-              rootStartPending: yield* Ref.get(nativeTurnStartPendingRef),
-              compactionPending:
-                (yield* Ref.get(manualCompactionPendingRef)) ||
-                (yield* Ref.get(activeContextCompactionsRef)).size > 0,
-              unsettledCount:
-                ((yield* Ref.get(resumeChildDiscoveryUncertainRef)) ? 1 : 0) +
-                (yield* Ref.get(pendingSteerProcessingRef)).size +
-                (yield* Ref.get(pendingAggregateCompletionsRef)).size +
-                (yield* Ref.get(pendingApprovalsRef)).size +
-                (yield* Ref.get(pendingUserInputsRef)).size +
-                (yield* Ref.get(pendingInteractionsRef)).size,
-              queuedNotificationCount: yield* notificationRetirementFence.pendingCount,
-            })
-          )
-            return false;
-          // Reserve before the first teardown await. Existing send/compact
-          // admission and delayed ACKs already consult this native fence.
-          return yield* Ref.modify(closedRef, (closed) => {
-            // Native receipt accounting is deliberately synchronous and does
-            // not await this semaphore. Recheck it in the very same atomic
-            // callback that reserves closed, not across an Effect yield.
-            if (closed || !notificationRetirementFence.isSettled()) return [false, closed] as const;
-            return [true, true] as const;
-          });
-        }),
+        steerLifecycleSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            if (yield* Ref.get(closedRef)) return false;
+            const session = yield* Ref.get(sessionRef);
+            const routes = yield* Ref.get(collabReceiverTurnsRef);
+            const children = yield* Ref.get(childConversationLivenessRef);
+            if (
+              !codexTreeIsIdleForConcurrencyChange({
+                session,
+                routes,
+                children,
+                admissionIncomplete: yield* childAdmissionFence.isIncomplete,
+                rootStartPending: yield* Ref.get(nativeTurnStartPendingRef),
+                compactionPending:
+                  (yield* Ref.get(manualCompactionPendingRef)) ||
+                  (yield* Ref.get(activeContextCompactionsRef)).size > 0,
+                unsettledCount:
+                  ((yield* Ref.get(resumeChildDiscoveryUncertainRef)) ? 1 : 0) +
+                  countUnsettledCodexPendingSteersForIdle(
+                    yield* Ref.get(pendingSteerProcessingRef),
+                  ) +
+                  (yield* Ref.get(pendingAggregateCompletionsRef)).size +
+                  (yield* Ref.get(pendingApprovalsRef)).size +
+                  (yield* Ref.get(pendingUserInputsRef)).size +
+                  (yield* Ref.get(pendingInteractionsRef)).size,
+                queuedNotificationCount: yield* notificationRetirementFence.pendingCount,
+              })
+            )
+              return false;
+            // Reserve before the first teardown await. Existing send/compact
+            // admission and delayed ACKs already consult this native fence.
+            return yield* Ref.modify(closedRef, (closed) => {
+              // Native receipt accounting is deliberately synchronous and does
+              // not await this semaphore. Recheck it in the very same atomic
+              // callback that reserves closed, not across an Effect yield.
+              if (closed || !notificationRetirementFence.isSettled())
+                return [false, closed] as const;
+              return [true, true] as const;
+            });
+          }),
+        ),
       );
       if (!reserved) return false;
       yield* closeReserved;
@@ -11130,15 +11130,6 @@ export const makeCodexSessionRuntime = (
         });
         return parseThreadSnapshot(response);
       }),
-      readSubagentThread: (subagentThreadId) =>
-        Effect.gen(function* () {
-          const rootProviderThreadId = yield* readProviderThreadId;
-          return yield* readCodexSubagentThreadWithClient({
-            client,
-            rootProviderThreadId,
-            subagentThreadId,
-          });
-        }),
       rollbackThread: (numTurns) =>
         Effect.gen(function* () {
           const current = yield* Ref.get(sessionRef);

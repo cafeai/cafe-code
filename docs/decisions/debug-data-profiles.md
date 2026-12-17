@@ -72,10 +72,15 @@ permissions, unlinking evidence or selecting Production as a fallback.
 Provider setup is independently admitted. Fresh Debug defaults are disabled;
 disabled or unsupported/unconsented entries cannot construct a driver and probe
 global credentials. Supported native homes and every helper use the same
-profile policy. Inherited auth/home variables are removed even through process
-launch APIs that otherwise merge the parent environment. Unsupported/external
-state requires explicit shared-state consent; no claim of private native state
-is inferred from a Cafe account row. Claude's custom launch arguments and
+profile policy. Inherited provider auth and home selectors are removed even
+through process launch APIs that otherwise merge the parent environment.
+Private Gemini profiles use Antigravity's dedicated directory and file-only
+sign-in. Their shell tools inherit the server user's home in both profiles.
+An older Debug sharing flag cannot override a private Gemini selection or
+retire its runtime. See [Gemini setup](../gemini-provider.md).
+
+Unsupported or external provider state requires explicit shared-state consent.
+A Cafe account row alone cannot establish native isolation. Claude's custom launch arguments and
 external cloud/profile selectors require deliberate sharing because private
 home relocation does not qualify those extra state-selection mechanisms.
 User-requested provider executable updates use the same qualified installer flow

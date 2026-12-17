@@ -25,6 +25,7 @@ import {
   type DevicePreferencesPatch,
   type EnvironmentId,
   type MachineSettingsPatch,
+  type ServerConfig,
   type ServerSettingsPatch,
 } from "@cafecode/contracts";
 import {
@@ -79,18 +80,17 @@ import {
   useDevicePreferencesHydrated,
 } from "./devicePreferencesState";
 import {
+  createPrimaryOptimisticLane,
+  type PrimaryOptimisticWriteHandle,
+} from "./primarySettingsOptimisticState";
+import {
   dispatchAtomicWorkspacePatch,
   projectWorkspaceStateIntoClientSettings,
 } from "./useWorkspaceState";
 
 const CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE = "[CLIENT_SETTINGS]";
 
-function reportSettingsWriteFailure(scope: "server" | "client", error: unknown): void {
-  console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} ${scope} update failed`, error);
-}
-
-function reportRemoteSettingsWriteFailure(scope: "server" | "client"): void {
-  console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} ${scope} update failed`);
+function notifySettingsWriteFailure(): void {
   toastManager.add({
     type: "error",
     title: uiText("Settings were not saved"),
@@ -99,6 +99,60 @@ function reportRemoteSettingsWriteFailure(scope: "server" | "client"): void {
     ),
   });
 }
+
+function reportSettingsWriteFailure(scope: "server" | "client", error: unknown): void {
+  console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} ${scope} update failed`, error);
+}
+
+function reportPrimarySettingsWriteFailure(scope: "server" | "client", error: unknown): void {
+  reportSettingsWriteFailure(scope, error);
+  notifySettingsWriteFailure();
+}
+
+function reportRemoteSettingsWriteFailure(scope: "server" | "client"): void {
+  console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} ${scope} update failed`);
+  notifySettingsWriteFailure();
+}
+
+const primaryServerSettingsLane = createPrimaryOptimisticLane<
+  ServerSettings,
+  ServerSettingsPatch,
+  ServerConfig["providerDataProfiles"]
+>({
+  read: () => {
+    const config = getServerConfig();
+    if (!config) {
+      return null;
+    }
+    return {
+      environmentId: config.environment.environmentId,
+      value: config.settings,
+      meta: config.providerDataProfiles,
+    };
+  },
+  applyPatch: applyServerSettingsPatch,
+  publish: (settings, providerDataProfiles) => {
+    applySettingsUpdated(settings, providerDataProfiles);
+  },
+});
+
+const primaryClientSettingsLane = createPrimaryOptimisticLane<ClientSettings, ClientSettingsPatch>({
+  read: () => {
+    const config = getServerConfig();
+    if (!config) {
+      return null;
+    }
+    return {
+      environmentId: config.environment.environmentId,
+      value: config.clientSettings,
+      meta: undefined,
+    };
+  },
+  applyPatch: applyClientSettingsPatch,
+  publish: (clientSettings) => {
+    applyClientSettingsUpdated(clientSettings);
+  },
+});
 
 // ── Key sets for routing patches ─────────────────────────────────────
 
@@ -360,39 +414,43 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
 
       if (isPrimary) {
         if (hasKeys(serverPatch)) {
-          const currentServerConfig = getServerConfig();
-          if (currentServerConfig) {
-            applySettingsUpdated(
-              applyServerSettingsPatch(currentServerConfig.settings, serverPatch),
-            );
-          }
+          let pendingWrite: PrimaryOptimisticWriteHandle | null = null;
           try {
-            void ensureLocalApi()
-              .server.updateSettings(serverPatch)
-              .catch((error) => {
-                reportSettingsWriteFailure("server", error);
-              });
+            const api = ensureLocalApi();
+            pendingWrite = primaryServerSettingsLane.begin(serverPatch);
+            void Promise.resolve(api.server.updateSettings(serverPatch)).then(
+              () => {
+                pendingWrite?.commit();
+              },
+              (error) => {
+                pendingWrite?.rollback();
+                reportPrimarySettingsWriteFailure("server", error);
+              },
+            );
           } catch (error) {
-            reportSettingsWriteFailure("server", error);
+            pendingWrite?.rollback();
+            reportPrimarySettingsWriteFailure("server", error);
           }
         }
 
         if (hasKeys(legacyClientPatch)) {
-          const currentServerConfig = getServerConfig();
-          if (currentServerConfig) {
-            const nextClientSettings = applyClientSettingsPatch(
-              currentServerConfig.clientSettings,
-              legacyClientPatch,
-            );
-            applyClientSettingsUpdated(nextClientSettings);
+          if (getServerConfig()) {
+            let pendingWrite: PrimaryOptimisticWriteHandle | null = null;
             try {
-              void ensureLocalApi()
-                .server.updateClientSettings(legacyClientPatch)
-                .catch((error) => {
-                  reportSettingsWriteFailure("client", error);
-                });
+              const api = ensureLocalApi();
+              pendingWrite = primaryClientSettingsLane.begin(legacyClientPatch);
+              void Promise.resolve(api.server.updateClientSettings(legacyClientPatch)).then(
+                () => {
+                  pendingWrite?.commit();
+                },
+                (error) => {
+                  pendingWrite?.rollback();
+                  reportPrimarySettingsWriteFailure("client", error);
+                },
+              );
             } catch (error) {
-              reportSettingsWriteFailure("client", error);
+              pendingWrite?.rollback();
+              reportPrimarySettingsWriteFailure("client", error);
             }
           } else {
             // Offline / pre-config / isolated component fallback: keep local
@@ -473,6 +531,8 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
 }
 
 export function __resetClientSettingsPersistenceForTests(): void {
+  primaryServerSettingsLane.reset();
+  primaryClientSettingsLane.reset();
   resetClientSettingsPersistenceStateForTests();
   __resetMachineSettingsForTests();
   __resetDevicePreferencesForTests();

@@ -54,7 +54,16 @@ export function registerThreadUsageTool(
       title: "Get context and provider quota",
       description:
         "Read a chat's last-reported context tokens and cached account quota without loading messages. For account usage limits across Claude/Codex, model-specific allowances, extra usage or reset details, use get_provider_usage directly instead; it needs no chat lookup. Omit threadId on Cafe-issued connections to use the launch chat; inherited subagents still identify that Cafe chat, not the child's native context. Manual clients supply threadId. Missing values are unknown, not zero. Account quota is shared across chats; checkedAt does not date every retained window. Context reports do not expose Codex's hidden compaction estimate.",
-      inputSchema: { threadId: z.string().trim().min(1).optional() },
+      inputSchema: {
+        threadId: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            "Cafe Code thread ID (format: cafe_thread_<uuid>; older threads may be a bare UUID).",
+          )
+          .optional(),
+      },
       outputSchema: usageSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },

@@ -14,7 +14,7 @@ import {
   openCodexThread,
   sanitizeCodexProtocolDiagnosticPayload,
 } from "../provider/Layers/CodexSessionRuntime.ts";
-import { openCodeSessionConfig } from "../provider/opencodeRuntime.ts";
+import { resolveOpenCodeSessionConfig } from "../provider/opencodeRuntime.ts";
 import { GlobalMcpService, GlobalMcpServiceLive } from "./GlobalMcpService.ts";
 import { GlobalMcpStore } from "./globalMcpStore.ts";
 import {
@@ -195,14 +195,14 @@ describe("Global MCP provider adapter wiring & service authorization", () => {
       },
     });
     const result = JSON.parse(
-      openCodeSessionConfig(
+      resolveOpenCodeSessionConfig(
         {
           name: "cafe-code-abc",
           launch: { command: "node", args: ["bridge.js"], env: { CAFE_TOKEN: "t" } },
         },
         makeBindings(),
         existing,
-      ),
+      ).content,
     ) as {
       theme?: string;
       mcp?: Record<string, unknown>;
@@ -234,7 +234,9 @@ describe("Global MCP provider adapter wiring & service authorization", () => {
     });
 
     // When no collision exists, global HTTP server gets oauth: false so OpenCode delegates OAuth to Cafe's proxy.
-    const noCollision = JSON.parse(openCodeSessionConfig(undefined, makeBindings())) as {
+    const noCollision = JSON.parse(
+      resolveOpenCodeSessionConfig(undefined, makeBindings()).content,
+    ) as {
       mcp?: Record<string, unknown>;
     };
     expect(noCollision.mcp?.linear).toEqual({

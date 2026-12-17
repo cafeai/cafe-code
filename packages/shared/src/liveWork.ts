@@ -2,6 +2,7 @@ import type { OrchestrationThreadActivity, OrchestrationSessionStatus } from "@c
 import {
   ProviderIndividualTaskControl,
   RuntimeSubagentPresentation,
+  RuntimeWorkflowPresentation,
   SubagentRuntimeId,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
@@ -9,6 +10,7 @@ import { isRoutineProviderWorkLogActivity } from "./providerWorkLog.ts";
 
 const isControl = Schema.is(ProviderIndividualTaskControl);
 const isSubagent = Schema.is(RuntimeSubagentPresentation);
+const isWorkflow = Schema.is(RuntimeWorkflowPresentation);
 const isRuntime = Schema.is(SubagentRuntimeId);
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -43,10 +45,12 @@ export function readLiveWorkObservation(
   if (!task && !tool) return null;
   const control = record(payload.individualTaskControl);
   const subagent = record(payload.subagent);
+  const workflow = record(payload.workflow);
   const runtimeId =
     identity(payload.nativeWorkRuntimeId) ??
     identity(control?.runtimeId) ??
-    identity(subagent?.runtimeId);
+    identity(subagent?.runtimeId) ??
+    identity(workflow?.runtimeId);
   const workId = identity(task ? payload.taskId : payload.itemId);
   if (!runtimeId || !isRuntime(runtimeId) || !workId) return null;
   const terminal =
@@ -62,7 +66,9 @@ export function readLiveWorkObservation(
       ? payload.nativeWorkRuntimeId === runtimeId
       : subagent
         ? isSubagent(payload.subagent) && subagent.runtimeId === runtimeId
-        : isControl(payload.individualTaskControl) && control?.runtimeId === runtimeId;
+        : task && workflow
+          ? isWorkflow(payload.workflow) && workflow.runtimeId === runtimeId
+          : isControl(payload.individualTaskControl) && control?.runtimeId === runtimeId;
   return {
     runtimeId,
     lane: task ? "task" : "tool",
@@ -223,8 +229,30 @@ export function deriveLiveWorkObservations(
     ]);
     heads.set(key, { activity, observation });
   }
-  return [...heads.values()].filter(
+  const active = [...heads.values()].filter(
     ({ observation }) =>
       observation.active && isLiveWorkRuntimeCurrent(observation.runtimeId, session),
+  );
+  // Only Gemini promotes a detached tool to a workflow using its call ID.
+  // Independent native task and tool IDs can coincide within the same turn.
+  const geminiWorkflows = new Set(
+    active
+      .filter(
+        ({ activity, observation }) =>
+          observation.lane === "task" &&
+          !observation.agent &&
+          record(record(activity.payload)?.workflow)?.source === "gemini-workflow-record",
+      )
+      .map(({ activity, observation }) =>
+        JSON.stringify([observation.runtimeId, activity.turnId, observation.workId]),
+      ),
+  );
+  return active.filter(
+    ({ activity, observation }) =>
+      observation.lane !== "tool" ||
+      record(activity.payload)?.geminiDetachedToolVersion !== 1 ||
+      !geminiWorkflows.has(
+        JSON.stringify([observation.runtimeId, activity.turnId, observation.workId]),
+      ),
   );
 }

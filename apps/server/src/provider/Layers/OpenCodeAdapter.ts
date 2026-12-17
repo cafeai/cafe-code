@@ -124,11 +124,6 @@ const runOpenCodeResumeSdk = <A>(operation: string, request: (signal: AbortSigna
     ),
   );
 
-interface OpenCodeTurnSnapshot {
-  readonly id: TurnId;
-  readonly items: Array<unknown>;
-}
-
 type OpenCodeSubscribedEvent =
   Awaited<ReturnType<OpencodeClient["event"]["subscribe"]>> extends {
     readonly stream: AsyncIterable<infer TEvent>;
@@ -195,7 +190,6 @@ interface OpenCodeSessionContext {
   /** Thinking rows of the active turn, bounded per turn and cleared at its end. */
   readonly reasoningBlocks: Map<string, OpenCodeReasoningBlock>;
   readonly retiredReasoningPartIds: Set<string>;
-  readonly turns: Array<OpenCodeTurnSnapshot>;
   readonly usage: ReturnType<typeof makeOpenCodeUsage>;
   manualCompaction?: OpenCodeManualCompaction;
   /** Retain the stopped generation until ordered native idle then busy edges. */
@@ -350,31 +344,6 @@ function mapPermissionDecision(reply: "once" | "always" | "reject"): string {
     default:
       return "decline";
   }
-}
-
-function resolveTurnSnapshot(
-  context: OpenCodeSessionContext,
-  turnId: TurnId,
-): OpenCodeTurnSnapshot {
-  const existing = context.turns.find((turn) => turn.id === turnId);
-  if (existing) {
-    return existing;
-  }
-
-  const created: OpenCodeTurnSnapshot = { id: turnId, items: [] };
-  context.turns.push(created);
-  return created;
-}
-
-function appendTurnItem(
-  context: OpenCodeSessionContext,
-  turnId: TurnId | undefined,
-  item: unknown,
-): void {
-  if (!turnId) {
-    return;
-  }
-  resolveTurnSnapshot(context, turnId).items.push(item);
 }
 
 function ensureSessionContext(
@@ -1240,7 +1209,6 @@ export function makeOpenCodeAdapter(
                     : "item.updated",
               payload,
             };
-            appendTurnItem(context, turnId, part);
             yield* emit(runtimeEvent);
           }
           break;
@@ -1757,7 +1725,6 @@ export function makeOpenCodeAdapter(
           completedAssistantPartIds: new Set(),
           reasoningBlocks: new Map(),
           retiredReasoningPartIds: new Set(),
-          turns: [],
           usage: makeOpenCodeUsage({
             instanceId: boundInstanceId,
             threadId: input.threadId,

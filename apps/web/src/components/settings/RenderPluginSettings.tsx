@@ -340,7 +340,7 @@ export function RenderPluginSettings() {
             }
           >
             {gitReview && (
-              <div className="my-3 flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3">
                 <div className="min-w-0 space-y-1">
                   <GitSource revision={gitReview.candidate.revision} />
                   <p className="text-2xs text-muted-foreground">

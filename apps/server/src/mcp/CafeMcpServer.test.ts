@@ -25,7 +25,12 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Layer from "effect/Layer";
-import { McpOperations, McpOperationsLive, operationInputHash } from "./operations.ts";
+import {
+  McpOperations,
+  McpOperationsLive,
+  operationInputHash,
+  type McpOperationsShape,
+} from "./operations.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { McpToolError } from "./results.ts";
 import { summarizeThread } from "./views.ts";
@@ -3186,6 +3191,9 @@ describe("Cafe MCP thread groups and origin", () => {
         const receipt = await client.callTool({ name: "get_operation", arguments: { requestId } });
         const planned = (receipt.structuredContent as { plannedTargets: { threadId: string } })
           .plannedTargets.threadId;
+        expect(planned).toMatch(
+          /^cafe_thread_[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+        );
         expect(receipt.structuredContent).toMatchObject({
           found: true,
           operation: { state: "unconfirmed" },
@@ -3453,5 +3461,73 @@ describe("Cafe MCP thread groups and origin", () => {
         },
       });
     });
+  });
+
+  it("mints cafe_thread_<uuid> IDs, documents the format on lookup tools, and keeps settled legacy receipt targets", async (context) => {
+    const dependencies = makeDependencies();
+    const requestId = "33333333-3333-4333-8333-333333333333";
+    const legacyThreadId = "b5c0a510-da1c-40eb-b079-a814b605a782";
+    const owner = { sessionId: "legacy-receipt-session", expiresAt: "2099-01-01T00:00:00.000Z" };
+    const operations: McpOperationsShape = {
+      reserve: () => Effect.die("unused"),
+      settle: () => Effect.die("unused"),
+      get: (_owner, requested) =>
+        Effect.succeed(
+          requested === requestId
+            ? {
+                requestId,
+                tool: "create_thread",
+                state: "recorded",
+                inputHash: "legacy-hash",
+                result: { threadId: legacyThreadId, sequence: 1 },
+                createdAt: now,
+                updatedAt: now,
+                expiresAt: owner.expiresAt,
+              }
+            : null,
+        ),
+    };
+
+    await withClient(context, dependencies, async (client) => {
+      const { tools } = await client.listTools();
+      const getThread = tools.find((tool) => tool.name === "get_thread");
+      expect(getThread?.description).toContain("cafe_thread_<uuid>");
+      expect(
+        (getThread?.inputSchema.properties as Record<string, { description?: string }>)?.threadId
+          ?.description,
+      ).toContain("cafe_thread_<uuid>");
+      for (const name of ["get_thread_status", "get_cafe_context", "get_thread_usage"]) {
+        const tool = tools.find((candidate) => candidate.name === name);
+        expect(
+          (tool?.inputSchema.properties as Record<string, { description?: string }>)?.threadId
+            ?.description,
+        ).toContain("cafe_thread_<uuid>");
+      }
+
+      const created = await client.callTool({
+        name: "create_thread",
+        arguments: { title: "Prefixed chat" },
+      });
+      expect(created.isError).not.toBe(true);
+      expect((created.structuredContent as { threadId: string }).threadId).toMatch(
+        /^cafe_thread_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+    });
+
+    await withClient(
+      context,
+      dependencies,
+      async (client) => {
+        const receipt = await client.callTool({
+          name: "get_operation",
+          arguments: { requestId },
+        });
+        expect(receipt.structuredContent).toMatchObject({
+          found: true,
+          plannedTargets: { threadId: legacyThreadId },
+        });
+      },
+      { operations, operationOwner: owner },
+    );
   });
 });

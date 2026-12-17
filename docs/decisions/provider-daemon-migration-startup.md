@@ -2,7 +2,7 @@
 
 Decision status: Accepted within the user-authorized startup repair
 Implementation status: Complete; normal rebuilt application adoption required
-Verification status: Focused qualification passed; final delivery gates tracked in plan148
+Verification status: Focused qualification passed
 Created: 2026-10-11 10:04:45 JST (UTC+0900)
 Last updated: 2026-10-11 11:08:36 JST (UTC+0900)
 Decision authority: The user's specific yes to fixing daemon migration handling,

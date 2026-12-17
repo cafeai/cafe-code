@@ -10,11 +10,6 @@ import { makeAppWebSocket, relayForUrl } from "../environments/relay/active";
 import * as Socket from "effect/unstable/socket/Socket";
 
 import {
-  acknowledgeRpcRequest,
-  clearAllTrackedRpcRequests,
-  trackRpcRequestSent,
-} from "./requestLatencyState";
-import {
   getWsReconnectDelayMsForRetry,
   recordWsConnectionAttempt,
   recordWsConnectionClosed,
@@ -61,17 +56,6 @@ export interface WsProtocolLifecycleHandlers {
     readonly tag: string;
     readonly stream: boolean;
   }) => void;
-  readonly onRequestChunk?: (info: {
-    readonly id: string;
-    readonly tag: string;
-    readonly chunkCount: number;
-  }) => void;
-  readonly onRequestExit?: (info: {
-    readonly id: string;
-    readonly tag: string;
-    readonly stream: boolean;
-  }) => void;
-  readonly onRequestInterrupt?: (info: { readonly id: string; readonly tag?: string }) => void;
   readonly onError?: (message: string) => void;
   /**
    * Remote authentication/configuration owners classify URL acquisition errors
@@ -157,13 +141,11 @@ function defaultLifecycleHandlers(
       }
     },
     onError: (message) => {
-      clearAllTrackedRpcRequests();
       if (shouldTrackGlobalConnectionStatus(handlers)) {
         recordWsConnectionErrored(message, resolveConnectionMetadata(handlers));
       }
     },
     onTerminalError: (message) => {
-      clearAllTrackedRpcRequests();
       if (shouldTrackGlobalConnectionStatus(handlers)) {
         recordWsConnectionTerminalError(message, resolveConnectionMetadata(handlers));
       }
@@ -174,7 +156,6 @@ function defaultLifecycleHandlers(
       }
     },
     onClose: (details, context) => {
-      clearAllTrackedRpcRequests();
       if (context.intentional) {
         return;
       }
@@ -427,13 +408,6 @@ export function createWsRpcProtocolLayer(
                 ),
               )
             : protocol.send(...args),
-        run: (clientId, writeResponse) =>
-          protocol.run(clientId, (response) => {
-            if (response._tag === "ClientProtocolError" || response._tag === "Defect") {
-              clearAllTrackedRpcRequests();
-            }
-            return writeResponse(response);
-          }),
       }),
     ),
   );
@@ -450,42 +424,6 @@ export function createWsRpcProtocolLayer(
             tag: info.tag,
             stream: info.stream,
           });
-          trackRpcRequestSent(String(info.id), info.tag);
-        }),
-      onRequestChunk: (info) =>
-        Effect.sync(() => {
-          if (!lifecycle.isActive()) {
-            return;
-          }
-          handlers?.onRequestChunk?.({
-            id: String(info.id),
-            tag: info.tag,
-            chunkCount: info.chunkCount,
-          });
-          acknowledgeRpcRequest(String(info.id));
-        }),
-      onRequestExit: (info) =>
-        Effect.sync(() => {
-          if (!lifecycle.isActive()) {
-            return;
-          }
-          handlers?.onRequestExit?.({
-            id: String(info.id),
-            tag: info.tag,
-            stream: info.stream,
-          });
-          acknowledgeRpcRequest(String(info.id));
-        }),
-      onRequestInterrupt: (info) =>
-        Effect.sync(() => {
-          if (!lifecycle.isActive()) {
-            return;
-          }
-          handlers?.onRequestInterrupt?.({
-            id: String(info.id),
-            ...(info.tag === undefined ? {} : { tag: info.tag }),
-          });
-          acknowledgeRpcRequest(String(info.id));
         }),
     }),
   );
@@ -535,7 +473,6 @@ export function createWsRpcProtocolLayer(
       ),
       onPingTimeout: Effect.sync(() => {
         if (lifecycle.isActive()) {
-          clearAllTrackedRpcRequests();
           if (shouldTrackGlobalConnectionStatus(handlers)) {
             recordWsHeartbeatTimeout();
             recordWsConnectionErrored(

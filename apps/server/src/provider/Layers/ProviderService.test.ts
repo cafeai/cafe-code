@@ -2978,6 +2978,210 @@ restart.layer("ProviderServiceLive runtime restart", (it) => {
   );
 });
 
+it.live(
+  "restarts a live Gemini runtime without regressing binding status and resumes via persisted mode",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fixtureFile = fileURLToPath(
+        new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url),
+      );
+      const fixtureSpawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+          return nativeSpawner.spawn(command);
+        }
+        return nativeSpawner.spawn(
+          ChildProcess.make(process.execPath, [fixtureFile, ...command.args], {
+            ...command.options,
+            env: {
+              ...command.options.env,
+              CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.16",
+            },
+          }),
+        );
+      });
+
+      const geminiInstanceId = ProviderInstanceId.make("gemini");
+      const GEMINI_DRIVER = ProviderDriverKind.make("gemini");
+      const geminiAdapter = yield* makeGeminiAdapter(
+        ProviderJsonSchema.decodeUnknownSync(GeminiSettings)({
+          enabled: true,
+          binaryPath: process.execPath,
+        }),
+        { instanceId: geminiInstanceId },
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner));
+
+      const codex = makeFakeCodexAdapter();
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: codex.adapter,
+        [GEMINI_DRIVER]: geminiAdapter,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provideMerge(runtimeRepositoryLayer),
+      );
+      const providerLayer = Layer.mergeAll(
+        makeProviderServiceLive().pipe(
+          Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+          Layer.provide(directoryLayer),
+          Layer.provide(defaultServerSettingsLayer),
+          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+        ),
+        directoryLayer,
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+
+        const geminiThreadId = asThreadId("thread-gemini-live-restart");
+        const codexThreadId = asThreadId("thread-codex-sibling-live");
+        const initialSelection = createModelSelection(geminiInstanceId, "gemini-4-neon", [
+          { id: "reasoningEffort", value: "low" },
+        ]);
+        const updatedSelection = createModelSelection(geminiInstanceId, "gemini-4-neon", [
+          { id: "reasoningEffort", value: "high" },
+        ]);
+
+        const initialDelta = yield* Deferred.make<void>();
+        const restartTurnCompleted = yield* Deferred.make<void>();
+        const restartSessionExited = yield* Deferred.make<void>();
+        const resumedDelta = yield* Deferred.make<void>();
+        const observedEvents: ProviderRuntimeEvent[] = [];
+
+        yield* Stream.runForEach(provider.streamEvents, (event) =>
+          Effect.gen(function* () {
+            if (event.threadId !== geminiThreadId) return;
+            observedEvents.push(event);
+            if (
+              event.type === "content.delta" &&
+              event.payload.delta === "Initial foreground output."
+            ) {
+              yield* Deferred.succeed(initialDelta, undefined);
+            }
+            if (event.type === "turn.completed" && event.payload.state === "cancelled") {
+              yield* Deferred.succeed(restartTurnCompleted, undefined);
+            }
+            if (event.type === "session.exited" && event.payload.exitKind === "graceful") {
+              yield* Deferred.succeed(restartSessionExited, undefined);
+            }
+            if (
+              event.type === "content.delta" &&
+              event.payload.delta === "Resumed foreground turn is running."
+            ) {
+              yield* Deferred.succeed(resumedDelta, undefined);
+            }
+          }),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+        yield* provider.startSession(geminiThreadId, {
+          provider: GEMINI_DRIVER,
+          providerInstanceId: geminiInstanceId,
+          threadId: geminiThreadId,
+          runtimeMode: "full-access",
+          interactionMode: "gemini-bypass",
+          cwd: config.cwd,
+          modelSelection: initialSelection,
+        });
+        yield* provider.startSession(codexThreadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId: codexThreadId,
+          runtimeMode: "full-access",
+          cwd: config.cwd,
+        });
+
+        yield* provider.sendTurn({
+          threadId: geminiThreadId,
+          input: "Start the steering fixture",
+          attachments: [],
+          interactionMode: "gemini-bypass",
+          modelSelection: updatedSelection,
+        });
+        yield* Deferred.await(initialDelta);
+
+        const upsertStatuses: Array<string | undefined> = [];
+        const originalUpsert = directory.upsert;
+        const upsertSpy = vi.spyOn(directory, "upsert").mockImplementation((binding) =>
+          Effect.sync(() => {
+            if (binding.threadId === geminiThreadId) {
+              upsertStatuses.push(binding.status);
+            }
+          }).pipe(Effect.andThen(originalUpsert(binding))),
+        );
+
+        try {
+          const restarted = yield* provider.restartProviderRuntime({
+            instanceId: geminiInstanceId,
+          });
+
+          assert.deepEqual(restarted, {
+            instanceId: geminiInstanceId,
+            provider: GEMINI_DRIVER,
+            stoppedSessionCount: 1,
+          });
+          assert.deepEqual(
+            (yield* provider.listSessions()).map((session) => session.threadId),
+            [codexThreadId],
+          );
+
+          yield* Deferred.await(restartTurnCompleted).pipe(Effect.timeout("5 seconds"));
+          yield* Deferred.await(restartSessionExited).pipe(Effect.timeout("5 seconds"));
+          yield* Effect.yieldNow;
+
+          assert.isTrue(
+            observedEvents.some(
+              (event) => event.type === "turn.completed" && event.payload.state === "cancelled",
+            ),
+          );
+          assert.isTrue(
+            observedEvents.some(
+              (event) => event.type === "session.exited" && event.payload.exitKind === "graceful",
+            ),
+          );
+          assert.isAbove(upsertStatuses.length, 0);
+          assert.isTrue(upsertStatuses.every((status) => status === "stopped"));
+
+          const stoppedBinding = Option.getOrThrow(yield* directory.getBinding(geminiThreadId));
+          assert.equal(stoppedBinding.status, "stopped");
+          assert.isDefined(stoppedBinding.resumeCursor);
+          const payload = stoppedBinding.runtimePayload as Record<string, unknown>;
+          assert.equal(payload.activeTurnId, null);
+          assert.equal(payload.interactionMode, "gemini-bypass");
+          assert.deepEqual(payload.modelSelection, updatedSelection);
+        } finally {
+          upsertSpy.mockRestore();
+        }
+
+        // Subsequent send recovers using persisted resumeCursor, interactionMode, and modelSelection.
+        yield* provider.sendTurn({
+          threadId: geminiThreadId,
+          input: "Continue after restart",
+          attachments: [],
+          interactionMode: "gemini-bypass",
+        });
+        yield* Deferred.await(resumedDelta).pipe(Effect.timeout("5 seconds"));
+        const resumedBinding = Option.getOrThrow(yield* directory.getBinding(geminiThreadId));
+        assert.equal(resumedBinding.status, "running");
+        assert.equal(
+          (resumedBinding.runtimePayload as Record<string, unknown>).interactionMode,
+          "gemini-bypass",
+        );
+
+        yield* provider.stopSession({ threadId: geminiThreadId });
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), {
+          prefix: "cafecode-provider-service-gemini-restart-",
+        }).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+    ),
+);
+
 it.effect("ProviderServiceLive rejects new sessions for disabled providers", () =>
   Effect.gen(function* () {
     const codex = makeFakeCodexAdapter();

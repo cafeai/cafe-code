@@ -121,7 +121,6 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { ChildProcessSpawner } from "effect/unstable/process";
 import {
   FetchHttpClient,
   HttpBody,
@@ -968,7 +967,6 @@ const buildAppUnderTest = (options?: {
             },
             getThreadShellById: () => Effect.succeed(Option.none()),
             getPostTerminalStaleSteerCandidates: () => Effect.succeed([]),
-            getPostTerminalStaleSteerCandidateThreadIds: () => Effect.succeed([]),
             getThreadTurnActivityPage: () => Effect.die("unused"),
             getThreadActivityDiagnostic: () => Effect.die("unused"),
             getThreadTurnWorkLogPresence: () => Effect.die("unused"),
@@ -9716,6 +9714,93 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             headers: { cookie: ownerCookie },
           })).status,
           200,
+        );
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "gates threadSecrets capabilities and prepare for Gemini on runtimeCapabilities.cafeSecrets",
+    () =>
+      Effect.gen(function* () {
+        const testTimestamp = "2026-01-01T00:00:00.000Z";
+        const supportedId = ProviderInstanceId.make("gemini-supported");
+        const unsupportedId = ProviderInstanceId.make("gemini-unsupported");
+        const unconfirmedId = ProviderInstanceId.make("gemini-unconfirmed");
+        const makeGeminiProvider = (
+          instanceId: ProviderInstanceId,
+          cafeSecrets?: boolean,
+        ): ServerProvider => ({
+          instanceId,
+          driver: ProviderDriverKind.make("gemini"),
+          enabled: true,
+          installed: true,
+          version: "1.5.28",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: testTimestamp,
+          models: [],
+          slashCommands: [],
+          skills: [],
+          runtimeCapabilities: {
+            liveSteer: "supported",
+            threadGoals: "unsupported",
+            ...(cafeSecrets !== undefined ? { cafeSecrets } : {}),
+          },
+        });
+
+        const config = yield* buildAppUnderTest({
+          layers: {
+            providerRegistry: {
+              getProviders: Effect.succeed([
+                makeGeminiProvider(supportedId, true),
+                makeGeminiProvider(unsupportedId, false),
+                makeGeminiProvider(unconfirmedId),
+              ]),
+            },
+          },
+        });
+        const wsUrl = yield* getWsServerUrl("/ws");
+        const threadId = ThreadId.make("gemini-ws-secrets-chat");
+
+        yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.gen(function* () {
+              assert.deepEqual(
+                yield* client[WS_METHODS.threadSecretsCapabilities]({
+                  providerInstanceId: supportedId,
+                }),
+                { supported: true },
+              );
+              const prepared = yield* client[WS_METHODS.threadSecretsPrepare]({
+                threadId,
+                providerInstanceId: supportedId,
+                text: "Use [sec:gemini-ws-secret]",
+              });
+              assert.match(prepared.text, /^Use \[CAFE_SECRET_[a-f0-9]{32}\]$/);
+              assert.notInclude(prepared.text, "gemini-ws-secret");
+
+              for (const blockedId of [unsupportedId, unconfirmedId]) {
+                assert.deepEqual(
+                  yield* client[WS_METHODS.threadSecretsCapabilities]({
+                    providerInstanceId: blockedId,
+                  }),
+                  { supported: false },
+                );
+                const err = yield* client[WS_METHODS.threadSecretsPrepare]({
+                  threadId,
+                  providerInstanceId: blockedId,
+                  text: "Use [sec:gemini-ws-blocked]",
+                }).pipe(Effect.flip);
+                assert.include(err.message, "not supported");
+              }
+            }),
+          ),
+        );
+
+        assert.lengthOf(
+          (yield* Effect.promise(() => getThreadSecretsStore(config.secretsDir).list(threadId)))
+            .secrets,
+          1,
         );
       }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );

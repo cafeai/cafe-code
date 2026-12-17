@@ -1,4 +1,3 @@
-import { createMessageWindow } from "../messageWindow";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
   EnvironmentId,
@@ -12,7 +11,6 @@ import {
   TurnId,
 } from "@cafecode/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type EnvironmentState, useStore } from "../store";
 import { type Thread } from "../types";
 
 it("retains bounded exact-account web consent in received queued-steer recovery and refuses malformed consent", () => {
@@ -85,7 +83,6 @@ import {
   deriveRetryableSteerReplayCandidates,
   deriveSteeringDeliveryStatus,
   deriveComposerSendState,
-  deriveLockedProvider,
   doesSteerFailureActivityMatchPending,
   doesSteerActivityMatchPendingAttempt,
   doesRetryableSteerFailureMatchPendingAttempt,
@@ -103,9 +100,7 @@ import {
   resolveFollowUpQueuePhase,
   shouldResolvePendingSteerDispatch,
   shouldBackpressurePendingSteerDispatch,
-  shouldPinTimelineToEndForLocalMessage,
   shouldWriteThreadErrorToCurrentServerThread,
-  waitForStartedServerThread,
 } from "./ChatView.logic";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
@@ -474,38 +469,6 @@ describe("deriveComposerSendState", () => {
 
     expect(state.trimmedPrompt).toBe("yoo  waddup");
     expect(state.hasSendableContent).toBe(true);
-  });
-});
-
-describe("deriveLockedProvider", () => {
-  it("keeps started threads unlocked so they can switch provider instances", () => {
-    const thread = makeThread({
-      latestTurn: {
-        turnId: TurnId.make("turn-1"),
-        state: "completed",
-        requestedAt: "2026-03-29T00:01:00.000Z",
-        startedAt: "2026-03-29T00:01:01.000Z",
-        completedAt: "2026-03-29T00:01:30.000Z",
-      },
-    });
-
-    expect(
-      deriveLockedProvider({
-        thread: {
-          ...thread,
-          session: {
-            status: "ready",
-            provider: ProviderDriverKind.make("claudeAgent"),
-            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-            createdAt: "2026-03-29T00:02:00.000Z",
-            updatedAt: "2026-03-29T00:02:00.000Z",
-            orchestrationStatus: "ready",
-          },
-        },
-        selectedProvider: "codex",
-        threadProvider: "claudeAgent",
-      }),
-    ).toBeNull();
   });
 });
 
@@ -1642,12 +1605,6 @@ describe("readSteerProcessingMessageId", () => {
   });
 });
 
-describe("shouldPinTimelineToEndForLocalMessage", () => {
-  it("always pins local user submissions to the conversation tail", () => {
-    expect(shouldPinTimelineToEndForLocalMessage()).toBe(true);
-  });
-});
-
 describe("resolveFollowUpQueuePhase", () => {
   it("treats a completed active turn as ready even when the session status is still running", () => {
     const turnId = TurnId.make("turn-completed");
@@ -1773,196 +1730,8 @@ const makeThread = (input?: {
   activities: [],
 });
 
-function setStoreThreads(threads: ReadonlyArray<ReturnType<typeof makeThread>>) {
-  const projectId = ProjectId.make("project-1");
-  const environmentState: EnvironmentState = {
-    projectIds: [projectId],
-    projectById: {
-      [projectId]: {
-        id: projectId,
-        environmentId: localEnvironmentId,
-        name: "Project",
-        cwd: "/tmp/project",
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.4",
-        },
-        createdAt: "2026-03-29T00:00:00.000Z",
-        updatedAt: "2026-03-29T00:00:00.000Z",
-        scripts: [],
-      },
-    },
-    threadIds: threads.map((thread) => thread.id),
-    threadIdsByProjectId: {
-      [projectId]: threads.map((thread) => thread.id),
-    },
-    threadShellById: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        {
-          id: thread.id,
-          environmentId: thread.environmentId,
-          codexThreadId: thread.codexThreadId,
-          projectId: thread.projectId,
-          title: thread.title,
-          modelSelection: thread.modelSelection,
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-          error: thread.error,
-          createdAt: thread.createdAt,
-          archivedAt: thread.archivedAt,
-          updatedAt: thread.updatedAt,
-          branch: thread.branch,
-          worktreePath: thread.worktreePath,
-        },
-      ]),
-    ),
-    threadSessionById: Object.fromEntries(threads.map((thread) => [thread.id, thread.session])),
-    threadTurnStateById: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        {
-          latestTurn: thread.latestTurn,
-          ...(thread.pendingSourceProposedPlan
-            ? { pendingSourceProposedPlan: thread.pendingSourceProposedPlan }
-            : {}),
-        },
-      ]),
-    ),
-    messageWindowByThreadId: Object.fromEntries(
-      threads.map((thread) => [thread.id, createMessageWindow(thread.messages)]),
-    ),
-    activityIdsByThreadId: Object.fromEntries(
-      threads.map((thread) => [thread.id, thread.activities.map((activity) => activity.id)]),
-    ),
-    activityByThreadId: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        Object.fromEntries(thread.activities.map((activity) => [activity.id, activity])),
-      ]),
-    ),
-    proposedPlanIdsByThreadId: Object.fromEntries(
-      threads.map((thread) => [thread.id, thread.proposedPlans.map((plan) => plan.id)]),
-    ),
-    proposedPlanByThreadId: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        Object.fromEntries(thread.proposedPlans.map((plan) => [plan.id, plan])),
-      ]),
-    ),
-    turnDiffIdsByThreadId: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        thread.turnDiffSummaries.map((summary) => summary.turnId),
-      ]),
-    ),
-    turnDiffSummaryByThreadId: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        Object.fromEntries(thread.turnDiffSummaries.map((summary) => [summary.turnId, summary])),
-      ]),
-    ),
-    sidebarThreadSummaryById: {},
-    bootstrapComplete: true,
-  };
-  useStore.setState({
-    activeEnvironmentId: localEnvironmentId,
-    environmentStateById: {
-      [localEnvironmentId]: environmentState,
-    },
-  });
-}
-
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
-  setStoreThreads([]);
-});
-
-describe("waitForStartedServerThread", () => {
-  it("resolves immediately when the thread is already started", async () => {
-    const threadId = ThreadId.make("thread-started");
-    setStoreThreads([
-      makeThread({
-        id: threadId,
-        latestTurn: {
-          turnId: TurnId.make("turn-started"),
-          state: "running",
-          requestedAt: "2026-03-29T00:00:01.000Z",
-          startedAt: "2026-03-29T00:00:01.000Z",
-          completedAt: null,
-        },
-      }),
-    ]);
-
-    await expect(
-      waitForStartedServerThread(scopeThreadRef(localEnvironmentId, threadId)),
-    ).resolves.toBe(true);
-  });
-
-  it("waits for the thread to start via subscription updates", async () => {
-    const threadId = ThreadId.make("thread-wait");
-    setStoreThreads([makeThread({ id: threadId })]);
-
-    const promise = waitForStartedServerThread(scopeThreadRef(localEnvironmentId, threadId), 500);
-
-    setStoreThreads([
-      makeThread({
-        id: threadId,
-        latestTurn: {
-          turnId: TurnId.make("turn-started"),
-          state: "running",
-          requestedAt: "2026-03-29T00:00:01.000Z",
-          startedAt: "2026-03-29T00:00:01.000Z",
-          completedAt: null,
-        },
-      }),
-    ]);
-
-    await expect(promise).resolves.toBe(true);
-  });
-
-  it("handles the thread starting between the initial read and subscription setup", async () => {
-    const threadId = ThreadId.make("thread-race");
-    setStoreThreads([makeThread({ id: threadId })]);
-
-    const originalSubscribe = useStore.subscribe.bind(useStore);
-    let raced = false;
-    vi.spyOn(useStore, "subscribe").mockImplementation((listener) => {
-      if (!raced) {
-        raced = true;
-        setStoreThreads([
-          makeThread({
-            id: threadId,
-            latestTurn: {
-              turnId: TurnId.make("turn-race"),
-              state: "running",
-              requestedAt: "2026-03-29T00:00:01.000Z",
-              startedAt: "2026-03-29T00:00:01.000Z",
-              completedAt: null,
-            },
-          }),
-        ]);
-      }
-      return originalSubscribe(listener);
-    });
-
-    await expect(
-      waitForStartedServerThread(scopeThreadRef(localEnvironmentId, threadId), 500),
-    ).resolves.toBe(true);
-  });
-
-  it("returns false after the timeout when the thread never starts", async () => {
-    vi.useFakeTimers();
-
-    const threadId = ThreadId.make("thread-timeout");
-    setStoreThreads([makeThread({ id: threadId })]);
-    const promise = waitForStartedServerThread(scopeThreadRef(localEnvironmentId, threadId), 500);
-
-    await vi.advanceTimersByTimeAsync(500);
-
-    await expect(promise).resolves.toBe(false);
-  });
 });
 
 describe("hasServerAcknowledgedLocalDispatch", () => {

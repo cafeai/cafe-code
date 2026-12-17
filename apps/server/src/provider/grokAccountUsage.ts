@@ -65,8 +65,25 @@ function readFiniteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function readAmount(value: unknown): number | undefined {
-  return readFiniteNumber(readRecord(value)?.val);
+function readCentAmount(value: unknown): number | undefined {
+  const record = readRecord(value);
+  if (!record) return undefined;
+  // Proto3 JSON omits default-zero fields inside `Cent`, producing `{}`.
+  if (record.val === undefined || record.val === null) return 0;
+  return readFiniteNumber(record.val);
+}
+
+function readIncludedUsedAmount(config: Record<string, unknown>): number | undefined {
+  if (config.used !== undefined && config.used !== null) {
+    return readCentAmount(config.used);
+  }
+  if (config.usage !== undefined && config.usage !== null) {
+    const usage = readRecord(config.usage);
+    if (!usage) return undefined;
+    if (usage.totalUsed === undefined || usage.totalUsed === null) return 0;
+    return readCentAmount(usage.totalUsed);
+  }
+  return 0;
 }
 
 function parseTimestampMillis(value: unknown): number | undefined {
@@ -133,20 +150,47 @@ function clampPercentage(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-function readUsagePercent(config: Record<string, unknown>): number | undefined {
-  const direct = readFiniteNumber(config.creditUsagePercent);
-  if (direct !== undefined) return clampPercentage(direct);
+function readUsagePercent(
+  config: Record<string, unknown>,
+  period: {
+    readonly hasActiveCurrentPeriod: boolean;
+    readonly resetsAtMs: number | undefined;
+  },
+): number | undefined {
+  // Grok's `/v1/billing?format=credits` Proto3 JSON omits default-zero scalars
+  // such as `creditUsagePercent: 0` (and `Cent.val: 0`), and its ACP
+  // `BillingConfig` re-serializes `Option<f64>` with `skip_serializing_if = "Option::is_none"`.
+  if (config.creditUsagePercent !== undefined && config.creditUsagePercent !== null) {
+    const direct = readFiniteNumber(config.creditUsagePercent);
+    return direct !== undefined ? clampPercentage(direct) : undefined;
+  }
 
-  // Older Grok billing responses used an included monthly limit instead of
-  // the unified percentage. This ratio is still subscription usage. Do not
+  // Older and non-unified Grok billing responses report an included monthly
+  // limit alongside top-level `used` (or legacy `usage.totalUsed`). Do not
   // fall back to on-demand cap/balance fields: those are monetary controls and
   // are intentionally outside Cafe's standard quota surface.
-  const monthlyLimit = readAmount(config.monthlyLimit);
-  const totalUsed = readAmount(readRecord(config.usage)?.totalUsed);
-  if (monthlyLimit === undefined || monthlyLimit <= 0 || totalUsed === undefined) {
-    return undefined;
+  if (config.monthlyLimit !== undefined && config.monthlyLimit !== null) {
+    const monthlyLimit = readCentAmount(config.monthlyLimit);
+    if (monthlyLimit === undefined || monthlyLimit < 0) return undefined;
+    if (monthlyLimit > 0) {
+      const totalUsed = readIncludedUsedAmount(config);
+      if (totalUsed === undefined) return undefined;
+      return clampPercentage((totalUsed / monthlyLimit) * 100);
+    }
   }
-  return clampPercentage((totalUsed / monthlyLimit) * 100);
+
+  // When a unified/subscription billing period is active and `creditUsagePercent`
+  // was omitted by Proto3 zero-omission, default usage to 0%. Never infer 0%
+  // from bare `billingPeriodEnd` or on-demand-only configurations.
+  if (
+    config.isUnifiedBillingUser !== false &&
+    (period.hasActiveCurrentPeriod ||
+      (config.isUnifiedBillingUser === true && period.resetsAtMs !== undefined))
+  ) {
+    return 0;
+  }
+
+  return undefined;
 }
 
 function readPlanType(response: Record<string, unknown>): string | undefined {
@@ -170,9 +214,15 @@ export function parseGrokAccountRateLimitsPayload(
   if (!config) return undefined;
 
   const currentPeriod = readRecord(config.currentPeriod);
-  const startsAtMs = parseTimestampMillis(currentPeriod?.start ?? config.billingPeriodStart);
-  const resetsAtMs = parseTimestampMillis(currentPeriod?.end ?? config.billingPeriodEnd);
-  const usedPercent = readUsagePercent(config);
+  const currentPeriodStartsAtMs = parseTimestampMillis(currentPeriod?.start);
+  const currentPeriodEndsAtMs = parseTimestampMillis(currentPeriod?.end);
+  const startsAtMs = currentPeriodStartsAtMs ?? parseTimestampMillis(config.billingPeriodStart);
+  const resetsAtMs = currentPeriodEndsAtMs ?? parseTimestampMillis(config.billingPeriodEnd);
+  const hasActiveCurrentPeriod =
+    currentPeriodStartsAtMs !== undefined &&
+    currentPeriodEndsAtMs !== undefined &&
+    currentPeriodEndsAtMs > currentPeriodStartsAtMs;
+  const usedPercent = readUsagePercent(config, { hasActiveCurrentPeriod, resetsAtMs });
   if (usedPercent === undefined && resetsAtMs === undefined) return undefined;
 
   const planType = response ? readPlanType(response) : undefined;

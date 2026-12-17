@@ -78,7 +78,9 @@ const makeProviderAdapterRegistry = Effect.fn("makeProviderAdapterRegistry")(fun
         Effect.flatMap((instance) =>
           instance === undefined
             ? Effect.fail(new ProviderUnsupportedError({ provider: instanceId }))
-            : instance.snapshot.getSnapshot.pipe(Effect.map((snapshot) => snapshot.models)),
+            : (instance.snapshot.getCurrentSnapshot ?? instance.snapshot.getSnapshot).pipe(
+                Effect.map((snapshot) => snapshot.models),
+              ),
         ),
       );
 
@@ -116,10 +118,6 @@ export const ProviderAdapterRegistryLive = Layer.effect(
   ProviderAdapterRegistry,
   makeProviderAdapterRegistry(),
 );
-
-// Exposed for tests that want to build a facade over a pre-assembled
-// `ProviderInstanceRegistry` without pulling in the whole boot graph.
-export { makeProviderAdapterRegistry };
 
 // Re-export for consumers that need the accessor shape. The service tag
 // itself lives in `Services/ProviderAdapterRegistry.ts`.

@@ -31,8 +31,13 @@ const makeEntityId = <Brand extends string>(brand: Brand) => {
   return TrimmedNonEmptyString.pipe(Schema.brand(brand));
 };
 
+export const CAFE_THREAD_ID_PREFIX = "cafe_thread_";
 export const ThreadId = makeEntityId("ThreadId");
 export type ThreadId = typeof ThreadId.Type;
+
+export function makeCafeThreadId(uuid: string): ThreadId {
+  return ThreadId.make(`${CAFE_THREAD_ID_PREFIX}${uuid}`);
+}
 export const ProjectId = makeEntityId("ProjectId");
 export type ProjectId = typeof ProjectId.Type;
 export const EnvironmentId = makeEntityId("EnvironmentId");

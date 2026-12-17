@@ -27,6 +27,7 @@ import type {
   ProviderFailedRootRecoveryPreparation,
   ProviderSession,
   ServerProviderDeviceLoginEvent,
+  ServerProviderLoginMethod,
   ProviderSessionForkInput,
   ProviderSessionForkResult,
   ProviderSessionStartInput,
@@ -162,10 +163,14 @@ export interface ProviderAdapterShape<TError> {
    * daemon. The caller supplies that actual owner's read-only session fence. */
   readonly login?: <SessionError>(
     hasOwnedSessions?: Effect.Effect<boolean, SessionError>,
+    options?: { readonly loginMethod?: ServerProviderLoginMethod },
   ) => Effect.Effect<"authenticated" | "started", TError>;
   readonly loginDeviceCode?: <SessionError>(
     hasOwnedSessions: Effect.Effect<boolean, SessionError>,
-    options?: { readonly forceLogin?: boolean },
+    options?: {
+      readonly forceLogin?: boolean;
+      readonly loginMethod?: ServerProviderLoginMethod;
+    },
   ) => Stream.Stream<ServerProviderDeviceLoginEvent, TError>;
   readonly submitLoginCode?: (input: {
     readonly loginId: string;

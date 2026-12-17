@@ -64,7 +64,6 @@ function DetailFixture({
         selection={selected}
         environmentId={environmentId}
         threadId={threadId}
-        provider={ProviderDriverKind.make("codex")}
         markdownCwd={undefined}
         additionalWorkspaceRoots={[]}
         skills={[]}

@@ -55,9 +55,11 @@ function reportedTokens(value: number | undefined): string {
 function WorkflowAgentRow({
   agent,
   rootStatus,
+  isGeminiRecord,
 }: {
   readonly agent: NonNullable<DerivedWorkflowTask["workflow"]["agents"]>[number];
   readonly rootStatus: WorkflowTaskStatus;
+  readonly isGeminiRecord: boolean;
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -79,26 +81,34 @@ function WorkflowAgentRow({
           {uiPresentation.STATUS_LABELS[status]}
         </span>
       </div>
-      <p
-        className="mt-1 break-words text-2xs text-muted-foreground [overflow-wrap:anywhere]"
-        data-workflow-agent-model="true"
-      >
-        {agent.model ?? uiText("Model unavailable", undefined, undefined, uiLocale)}
-        {agent.fallbackModel
-          ? uiText(" · Fallback: {value0}", { value0: agent.fallbackModel }, undefined, uiLocale)
-          : null}
-      </p>
-      <p
-        className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-subtle-foreground tabular-nums"
-        data-workflow-agent-usage="true"
-      >
-        <span>{uiPresentation.reportedTokens(agent.totalTokens)}</span>
-        <span>
-          {agent.durationMs === undefined
-            ? uiText("Duration unavailable", undefined, undefined, uiLocale)
-            : uiPresentation.formatDuration(agent.durationMs)}
-        </span>
-      </p>
+      {!isGeminiRecord || agent.model || agent.fallbackModel ? (
+        <p
+          className="mt-1 break-words text-2xs text-muted-foreground [overflow-wrap:anywhere]"
+          data-workflow-agent-model="true"
+        >
+          {agent.model ?? uiText("Model unavailable", undefined, undefined, uiLocale)}
+          {agent.fallbackModel
+            ? uiText(" · Fallback: {value0}", { value0: agent.fallbackModel }, undefined, uiLocale)
+            : null}
+        </p>
+      ) : null}
+      {!isGeminiRecord || agent.totalTokens !== undefined || agent.durationMs !== undefined ? (
+        <p
+          className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-subtle-foreground tabular-nums"
+          data-workflow-agent-usage="true"
+        >
+          {agent.totalTokens !== undefined || !isGeminiRecord ? (
+            <span>{uiPresentation.reportedTokens(agent.totalTokens)}</span>
+          ) : null}
+          {agent.durationMs !== undefined || !isGeminiRecord ? (
+            <span>
+              {agent.durationMs === undefined
+                ? uiText("Duration unavailable", undefined, undefined, uiLocale)
+                : uiPresentation.formatDuration(agent.durationMs)}
+            </span>
+          ) : null}
+        </p>
+      ) : null}
     </li>
   );
 }
@@ -115,6 +125,7 @@ export const WorkflowTaskCard = memo(function WorkflowTaskCard({
 
   const phases = task.workflow.phases ?? [];
   const agents = task.workflow.agents ?? [];
+  const isGeminiRecord = task.workflow.source === "gemini-workflow-record";
   const hasSnapshot = task.workflow.phases !== undefined && task.workflow.agents !== undefined;
   const phaseIndices = new Set(phases.map((phase) => phase.index));
   const ungrouped = agents.filter(
@@ -134,12 +145,12 @@ export const WorkflowTaskCard = memo(function WorkflowTaskCard({
           {uiPresentation.STATUS_LABELS[task.status]}
         </Badge>
       </header>
-      {task.description ? (
+      {task.description && task.description !== task.title ? (
         <p className="mt-1.5 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {task.description}
         </p>
       ) : null}
-      {task.summary && task.summary !== task.description ? (
+      {task.summary && task.summary !== task.description && task.summary !== task.title ? (
         <p className="mt-1.5 break-words text-xs text-foreground [overflow-wrap:anywhere]">
           {task.summary}
         </p>
@@ -162,12 +173,19 @@ export const WorkflowTaskCard = memo(function WorkflowTaskCard({
         ) : null}
         {task.durationMs !== undefined ? <span>{formatDuration(task.durationMs)}</span> : null}
         <InfoTip label={uiText("About workflow telemetry", undefined, undefined, uiLocale)}>
-          {uiText(
-            "Model, tokens, duration and status are reported by Claude. Missing values remain unavailable; token counts are not billing totals. Duration is the reported work time, not a running clock.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
+          {isGeminiRecord
+            ? uiText(
+                "Phases, agents, and status are observed from the local Antigravity workflow record.",
+                undefined,
+                undefined,
+                uiLocale,
+              )
+            : uiText(
+                "Model, tokens, duration and status are reported by Claude. Missing values remain unavailable; token counts are not billing totals. Duration is the reported work time, not a running clock.",
+                undefined,
+                undefined,
+                uiLocale,
+              )}
         </InfoTip>
       </div>
       {!hasSnapshot ? (
@@ -231,7 +249,12 @@ export const WorkflowTaskCard = memo(function WorkflowTaskCard({
                     )}
                   >
                     {phaseAgents.map((agent) => (
-                      <WorkflowAgentRow key={agent.index} agent={agent} rootStatus={task.status} />
+                      <WorkflowAgentRow
+                        key={agent.index}
+                        agent={agent}
+                        rootStatus={task.status}
+                        isGeminiRecord={isGeminiRecord}
+                      />
                     ))}
                   </ul>
                 ) : (
@@ -251,7 +274,12 @@ export const WorkflowTaskCard = memo(function WorkflowTaskCard({
               </h4>
               <ul className="space-y-1.5">
                 {ungrouped.map((agent) => (
-                  <WorkflowAgentRow key={agent.index} agent={agent} rootStatus={task.status} />
+                  <WorkflowAgentRow
+                    key={agent.index}
+                    agent={agent}
+                    rootStatus={task.status}
+                    isGeminiRecord={isGeminiRecord}
+                  />
                 ))}
               </ul>
             </section>

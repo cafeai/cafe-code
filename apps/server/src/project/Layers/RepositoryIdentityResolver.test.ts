@@ -22,7 +22,6 @@ const git = (cwd: string, args: ReadonlyArray<string>) =>
     return yield* processRunner.run({
       command: "git",
       args: ["-C", cwd, ...args],
-      shell: process.platform === "win32",
     });
   }).pipe(Effect.provide(ProcessRunner.layer));
 
@@ -40,9 +39,10 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const repoRoot = yield* fileSystem.makeTempDirectoryScoped({
+      const tempBase = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-repository-identity-test-",
       });
+      const repoRoot = path.join(tempBase, "my repo with spaces");
       const nestedWorkspace = path.join(repoRoot, "packages", "web");
 
       yield* fileSystem.makeDirectory(nestedWorkspace, { recursive: true });

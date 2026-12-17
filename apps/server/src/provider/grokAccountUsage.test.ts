@@ -124,6 +124,206 @@ describe("parseGrokAccountRateLimitsPayload", () => {
         ?.usedPercent,
     ).toBe(0);
   });
+
+  it("recovers 0% usage when Proto3 omits creditUsagePercent for an active unified/subscription period", () => {
+    const parsed = parseGrokAccountRateLimitsPayload(
+      {
+        config: {
+          currentPeriod: {
+            type: "weekly",
+            start: PERIOD_START,
+            end: PERIOD_END,
+          },
+          isUnifiedBillingUser: true,
+          monthlyLimit: {},
+          prepaidBalance: {},
+          onDemandCap: {},
+          onDemandUsed: {},
+        },
+        subscription_tier: "SuperGrok Lite",
+      },
+      CHECKED_AT,
+    );
+
+    expect(parsed).toEqual({
+      rateLimits: {
+        limitId: "grok",
+        limitName: "Grok usage",
+        planType: "SuperGrok Lite",
+        primary: {
+          usedPercent: 0,
+          windowDurationMins: 10_080,
+          resetsAt: Math.floor(Date.parse(PERIOD_END) / 1_000),
+        },
+      },
+      rateLimitsByLimitId: {
+        grok: {
+          limitId: "grok",
+          limitName: "Grok usage",
+          planType: "SuperGrok Lite",
+          primary: {
+            usedPercent: 0,
+            windowDurationMins: 10_080,
+            resetsAt: Math.floor(Date.parse(PERIOD_END) / 1_000),
+          },
+        },
+      },
+      checkedAt: CHECKED_AT,
+    });
+    expect(JSON.stringify(parsed)).not.toMatch(/prepaid|onDemand|monthlyLimit/);
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            currentPeriod: {
+              type: "weekly",
+              start: PERIOD_START,
+              end: PERIOD_END,
+            },
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBe(0);
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            isUnifiedBillingUser: true,
+            billingPeriodStart: PERIOD_START,
+            billingPeriodEnd: PERIOD_END,
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBe(0);
+  });
+
+  it("supports current BillingConfig top-level used and Proto3-omitted zero Cent values", () => {
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            monthlyLimit: { val: 1_000 },
+            used: { val: 250 },
+            billingPeriodStart: PERIOD_START,
+            billingPeriodEnd: PERIOD_END,
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBe(25);
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            monthlyLimit: { val: 1_000 },
+            used: {},
+            billingPeriodStart: PERIOD_START,
+            billingPeriodEnd: PERIOD_END,
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBe(0);
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            monthlyLimit: { val: 1_000 },
+            billingPeriodStart: PERIOD_START,
+            billingPeriodEnd: PERIOD_END,
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBe(0);
+  });
+
+  it("fails closed without fabricating 0% for on-demand-only or malformed payloads", () => {
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            onDemandCap: { val: 100 },
+            onDemandUsed: { val: 90 },
+            billingPeriodStart: PERIOD_START,
+            billingPeriodEnd: PERIOD_END,
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBeUndefined();
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            isUnifiedBillingUser: false,
+            currentPeriod: { start: PERIOD_START, end: PERIOD_END },
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBeUndefined();
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            isUnifiedBillingUser: true,
+            currentPeriod: { start: PERIOD_START, end: PERIOD_END },
+            creditUsagePercent: "12",
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBeUndefined();
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            isUnifiedBillingUser: true,
+            currentPeriod: { start: PERIOD_START, end: PERIOD_END },
+            creditUsagePercent: Number.NaN,
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBeUndefined();
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            isUnifiedBillingUser: true,
+            currentPeriod: { start: PERIOD_START, end: PERIOD_END },
+            monthlyLimit: { val: "bad" },
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBeUndefined();
+
+    expect(
+      parseGrokAccountRateLimitsPayload(
+        {
+          config: {
+            isUnifiedBillingUser: true,
+            currentPeriod: { start: PERIOD_START, end: PERIOD_END },
+            monthlyLimit: { val: 1_000 },
+            used: { val: "bad" },
+          },
+        },
+        CHECKED_AT,
+      )?.rateLimits.primary?.usedPercent,
+    ).toBeUndefined();
+  });
 });
 
 it.layer(NodeServices.layer)("readGrokAccountRateLimits", (it) => {

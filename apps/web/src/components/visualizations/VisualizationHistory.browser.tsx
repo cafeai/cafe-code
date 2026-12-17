@@ -12,11 +12,9 @@ import type {
   VisualizationTimelineEntry,
 } from "@cafecode/contracts/visualizationApi";
 import {
-  GeneratedVisualizationReference,
   VisualizationArtifactId,
   VisualizationRevisionId,
 } from "@cafecode/contracts/visualizations";
-import * as Schema from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -37,16 +35,7 @@ import {
 import { useThreadVisualizations } from "./useThreadVisualizations";
 import { visualizationEntryIdentity } from "./visualizationEntryIdentity";
 import type { VisualizationHistoryViewport } from "./visualizationHistoryController";
-import {
-  acquireVisualizationPoster,
-  readVisualizationPosterAccounting,
-} from "./visualizationPoster";
-import { fileRequest } from "../../attachments/fileAttachments";
 
-vi.mock("../../attachments/fileAttachments", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../attachments/fileAttachments")>()),
-  fileRequest: vi.fn(),
-}));
 const environmentId = EnvironmentId.make("visualization-fixture-environment");
 const threadId = ThreadId.make("visualization-fixture-chat");
 const artifactId = VisualizationArtifactId.make("8bdd2475-78f0-4563-9829-f29b073c0689");
@@ -95,7 +84,6 @@ afterEach(async () => {
   } finally {
     historyCleanups.clear();
     __resetEnvironmentApiOverridesForTests();
-    vi.mocked(fileRequest).mockReset();
   }
 });
 
@@ -484,164 +472,6 @@ describe("automatic compact visualization history", () => {
       expect(api.viewerTicket).not.toHaveBeenCalled();
     } finally {
       await view.unmount();
-    }
-  });
-});
-
-describe("bounded stored visualization poster readers", () => {
-  it("limits poster transport to two active reads and eight cancellable waiting reads", async () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 16;
-    const blob = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(
-        (value) => (value ? resolve(value) : reject(new Error("fixture-png-unavailable"))),
-        "image/png",
-      ),
-    );
-    const png = new Uint8Array(await blob.arrayBuffer());
-    const reference = Schema.decodeUnknownSync(GeneratedVisualizationReference)({
-      ...entry.reference,
-      poster: { id: "945c84d1-2b36-4ff2-a6e5-554fa5df36cd", width: 16, height: 16 },
-    });
-    const finish: ((response: Response) => void)[] = [];
-    vi.mocked(fileRequest).mockImplementation(
-      () => new Promise<Response>((resolve) => finish.push(resolve)),
-    );
-    const controllers = Array.from({ length: 11 }, () => new AbortController());
-    // Attach both outcomes immediately: saturating/cancelling received work
-    // must not create an unhandled rejection or leave an unbounded promise tail.
-    const outcomes = controllers.map((controller) =>
-      acquireVisualizationPoster(environmentId, threadId, reference, controller.signal).then(
-        (lease) => {
-          lease.release();
-          return "decoded";
-        },
-        () => "refused",
-      ),
-    );
-    try {
-      expect(readVisualizationPosterAccounting()).toMatchObject({
-        activeTransfers: 2,
-        queuedTransfers: 8,
-      });
-      expect(fileRequest).toHaveBeenCalledTimes(2);
-      for (const controller of controllers.slice(2)) controller.abort();
-      expect(readVisualizationPosterAccounting().queuedTransfers).toBe(0);
-      for (const complete of finish)
-        complete(new Response(png.slice().buffer, { headers: { "content-type": "image/png" } }));
-      const settled = await Promise.all(outcomes);
-      expect(settled.filter((value) => value === "decoded")).toHaveLength(2);
-      expect(settled.filter((value) => value === "refused")).toHaveLength(9);
-      expect(fileRequest).toHaveBeenCalledTimes(2);
-      expect(readVisualizationPosterAccounting()).toMatchObject({
-        activeTransfers: 0,
-        queuedTransfers: 0,
-        retainedItems: 0,
-        retainedBytes: 0,
-      });
-    } finally {
-      for (const controller of controllers) controller.abort();
-      for (const complete of finish)
-        complete(new Response(png.slice().buffer, { headers: { "content-type": "image/png" } }));
-      await Promise.all(outcomes);
-    }
-  });
-  it("accounts real bitmap bytes before decoding and revokes the last poster URL on release", async () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1600;
-    canvas.height = 2000;
-    const blob = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(
-        (value) => (value ? resolve(value) : reject(new Error("fixture-png-unavailable"))),
-        "image/png",
-      ),
-    );
-    const png = new Uint8Array(await blob.arrayBuffer());
-    const reference = Schema.decodeUnknownSync(GeneratedVisualizationReference)({
-      ...entry.reference,
-      poster: { id: "945c84d1-2b36-4ff2-a6e5-554fa5df36cd", width: 1600, height: 2000 },
-    });
-    const second = {
-      ...reference,
-      revisionId: VisualizationRevisionId.make("3902c28e-399e-4d3a-9539-3f7c117c9d76"),
-    };
-    vi.mocked(fileRequest).mockImplementation(
-      async () => new Response(png.slice().buffer, { headers: { "content-type": "image/png" } }),
-    );
-    const decode = vi.spyOn(window, "createImageBitmap");
-    const createUrl = vi.spyOn(URL, "createObjectURL");
-    const revokeUrl = vi.spyOn(URL, "revokeObjectURL");
-    let first: Awaited<ReturnType<typeof acquireVisualizationPoster>> | undefined;
-    let shared: Awaited<ReturnType<typeof acquireVisualizationPoster>> | undefined;
-    let next: Awaited<ReturnType<typeof acquireVisualizationPoster>> | undefined;
-    const started = performance.now();
-    try {
-      expect(readVisualizationPosterAccounting().retainedBytes).toBe(0);
-      first = await acquireVisualizationPoster(
-        environmentId,
-        threadId,
-        reference,
-        new AbortController().signal,
-      );
-      shared = await acquireVisualizationPoster(
-        environmentId,
-        threadId,
-        reference,
-        new AbortController().signal,
-      );
-      expect(shared.url).toBe(first.url);
-      expect(readVisualizationPosterAccounting()).toEqual({
-        activeTransfers: 0,
-        queuedTransfers: 0,
-        retainedItems: 1,
-        retainedBytes: 1600 * 2000 * 4 + png.byteLength,
-        maxRetainedBytes: 16 * 1024 * 1024,
-      });
-      await expect(
-        acquireVisualizationPoster(environmentId, threadId, second, new AbortController().signal),
-      ).rejects.toThrow("poster-busy");
-      expect(decode).toHaveBeenCalledTimes(1);
-      expect(createUrl).toHaveBeenCalledTimes(1);
-      first.release();
-      expect(revokeUrl).not.toHaveBeenCalled();
-      shared.release();
-      expect(revokeUrl).toHaveBeenCalledWith(first.url);
-      expect(readVisualizationPosterAccounting().retainedItems).toBe(0);
-      next = await acquireVisualizationPoster(
-        environmentId,
-        threadId,
-        second,
-        new AbortController().signal,
-      );
-      expect(decode).toHaveBeenCalledTimes(2);
-      next.release();
-      expect(revokeUrl).toHaveBeenCalledTimes(2);
-      expect(readVisualizationPosterAccounting()).toEqual({
-        activeTransfers: 0,
-        queuedTransfers: 0,
-        retainedItems: 0,
-        retainedBytes: 0,
-        maxRetainedBytes: 16 * 1024 * 1024,
-      });
-      console.info(
-        "visualization-poster-qualification",
-        JSON.stringify({
-          pngBytes: png.byteLength,
-          conservativePeakOwnedBytes: 1600 * 2000 * 4 + png.byteLength,
-          bitmapDecodes: decode.mock.calls.length,
-          createdUrls: createUrl.mock.calls.length,
-          revokedUrls: revokeUrl.mock.calls.length,
-          idleOwnedBytes: 0,
-          observedMs: Number((performance.now() - started).toFixed(2)),
-        }),
-      );
-    } finally {
-      first?.release();
-      shared?.release();
-      next?.release();
-      decode.mockRestore();
-      createUrl.mockRestore();
-      revokeUrl.mockRestore();
     }
   });
 });

@@ -2,15 +2,9 @@ import { describe, expect, it } from "vitest";
 import * as EffectAcpErrors from "effect-acp/errors";
 import { ProviderDriverKind } from "@cafecode/contracts";
 
-import { acpPermissionOutcome, mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
+import { mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
 
 describe("AcpAdapterSupport", () => {
-  it("maps ACP approval decisions to permission outcomes", () => {
-    expect(acpPermissionOutcome("accept")).toBe("allow-once");
-    expect(acpPermissionOutcome("acceptForSession")).toBe("allow-always");
-    expect(acpPermissionOutcome("decline")).toBe("reject-once");
-  });
-
   it("maps ACP request errors to provider adapter request errors", () => {
     const error = mapAcpToAdapterError(
       ProviderDriverKind.make("cursor"),

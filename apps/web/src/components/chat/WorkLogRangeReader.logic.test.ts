@@ -77,10 +77,44 @@ describe("work card range binding", () => {
       { workRange: { ...request.workRange, endAt: time(100) } },
       { excludeActivityIds: [] },
       { excludeTurnStartAck: true },
+      { failedOnly: true },
       { activities: result.activities.slice(1) },
       { activities: [...result.activities, activity(83)] },
     ]) {
       expect(() => validateWorkLogRangePage({ ...result, ...invalid }, request)).toThrow();
+    }
+  });
+
+  it("enforces failedOnly echo and bounds page lengths against failedCount", () => {
+    const failedRequest: WorkLogRangeRequest = {
+      ...request,
+      offset: 1,
+      limit: 2,
+      failedOnly: true,
+    };
+    const validFailedPage: OrchestrationThreadTurnActivityPage = {
+      ...failedRequest,
+      totalCount: 10,
+      failedCount: 3,
+      activities: [activity(1, { tone: "error" }), activity(2, { tone: "error" })],
+    };
+    expect(() => validateWorkLogRangePage(validFailedPage, failedRequest)).not.toThrow();
+    for (const invalid of [
+      { failedOnly: undefined },
+      { failedOnly: false },
+      { failedCount: 2 },
+      { activities: [activity(1, { tone: "error" })] },
+      {
+        activities: [
+          activity(1, { tone: "error" }),
+          activity(2, { tone: "error" }),
+          activity(3, { tone: "error" }),
+        ],
+      },
+    ]) {
+      expect(() =>
+        validateWorkLogRangePage({ ...validFailedPage, ...invalid }, failedRequest),
+      ).toThrow();
     }
   });
 
@@ -231,5 +265,43 @@ describe("rolling work card pages", () => {
       saved[3],
       live[1],
     ]);
+  });
+
+  it("pages and rebases offsets against failedCount in failedOnly mode", async () => {
+    const failedPage = (
+      failedCount: number,
+      input: WorkLogRangeRequest,
+    ): OrchestrationThreadTurnActivityPage => {
+      const end = Math.max(0, failedCount - input.offset);
+      const start = Math.max(0, end - input.limit);
+      return {
+        ...input,
+        totalCount: 100,
+        failedCount,
+        failedOnly: true,
+        activities: Array.from({ length: end - start }, (_, i) =>
+          activity(i + start, { tone: "error" }),
+        ),
+      };
+    };
+    const firstReq: WorkLogRangeRequest = { ...request, offset: 0, limit: 2, failedOnly: true };
+    const first = appendWorkLogRangePage(null, failedPage(5, firstReq), 5);
+    expect(first.total).toBe(5);
+    expect(first.start).toBe(3);
+    expect(first.rows.map((row) => row.sequence)).toEqual([3, 4]);
+
+    const earlierReq: WorkLogRangeRequest = { ...request, offset: 2, limit: 3, failedOnly: true };
+    const offsets: number[] = [];
+    const rebased = await readWorkLogRangeBatch(
+      earlierReq,
+      3,
+      async (input) => {
+        offsets.push(input.offset);
+        return failedPage(6, input);
+      },
+      () => true,
+    );
+    expect(offsets).toEqual([2, 3]);
+    expect(rebased?.activities.map((row) => row.sequence)).toEqual([0, 1, 2]);
   });
 });

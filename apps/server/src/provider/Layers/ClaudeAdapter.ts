@@ -20,6 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 // Native received-value boundary: Proxy detection must precede descriptor inspection.
 import { types as nodeUtilTypes } from "node:util";
 import { isClaudeStoppedExecutionResult } from "../claudeTurnInterruption.ts";
+import { readPlatformEnvValue } from "../ProviderInstanceEnvironment.ts";
 import {
   CLAUDE_UNANSWERED_QUESTION_CAPABILITY,
   prepareClaudeUnansweredQuestionResponse,
@@ -923,6 +924,19 @@ interface ClaudeForegroundCompletion {
   readonly nativeSessionId: string;
 }
 
+interface ClaudeMessageInputCounters {
+  readonly freshInputTokens: number;
+  readonly cacheCreationInputTokens: number;
+  readonly cacheReadInputTokens: number;
+}
+
+interface ClaudeActiveStreamMessageUsage extends ClaudeMessageInputCounters {
+  readonly query: ClaudeQueryRuntime;
+  readonly turnId: TurnId | undefined;
+  readonly sessionId: string | undefined;
+  readonly messageId: string | undefined;
+}
+
 interface ClaudeSessionContext {
   /** Small independent budget; ordinary task bindings cannot multiply snapshots. */
   readonly workflowSnapshots: Map<
@@ -1060,6 +1074,8 @@ interface ClaudeSessionContext {
   lastFastModeNoticeKey: string | undefined;
   lastKnownContextWindow: number | undefined;
   lastKnownTokenUsage: ThreadTokenUsageSnapshot | undefined;
+  /** Active primary streaming message input counters; cleared at message/turn/reset boundaries. */
+  activeStreamMessageUsage: ClaudeActiveStreamMessageUsage | undefined;
   /** Primary-stream decode timing; display-only, see claudeResponseGeneration.ts. */
   readonly responseGenerationClock: ResponseGenerationClock;
   /** Query-local billing epoch, independent of the resumable transcript ID. */
@@ -3714,27 +3730,35 @@ function totalClaudeThinkingTokensFromModelUsage(
 function normalizeClaudeTokenUsage(
   value: unknown,
   contextWindow?: number,
-  options?: { readonly resetPerMessageCounters?: boolean; readonly messageUsage?: boolean },
+  options?: {
+    readonly resetPerMessageCounters?: boolean;
+    readonly messageUsage?: boolean;
+    readonly preservedInput?: ClaudeMessageInputCounters;
+  },
 ): ThreadTokenUsageSnapshot | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
   }
 
   const usage = value as Record<string, unknown>;
+  const preservedInput = options?.preservedInput;
   const freshInputTokens =
-    typeof usage.input_tokens === "number" && Number.isFinite(usage.input_tokens)
+    preservedInput?.freshInputTokens ??
+    (typeof usage.input_tokens === "number" && Number.isFinite(usage.input_tokens)
       ? usage.input_tokens
-      : 0;
+      : 0);
   const cacheCreationInputTokens =
-    typeof usage.cache_creation_input_tokens === "number" &&
+    preservedInput?.cacheCreationInputTokens ??
+    (typeof usage.cache_creation_input_tokens === "number" &&
     Number.isFinite(usage.cache_creation_input_tokens)
       ? usage.cache_creation_input_tokens
-      : 0;
+      : 0);
   const cacheReadInputTokens =
-    typeof usage.cache_read_input_tokens === "number" &&
+    preservedInput?.cacheReadInputTokens ??
+    (typeof usage.cache_read_input_tokens === "number" &&
     Number.isFinite(usage.cache_read_input_tokens)
       ? usage.cache_read_input_tokens
-      : 0;
+      : 0);
   const inputTokens = freshInputTokens + cacheCreationInputTokens + cacheReadInputTokens;
   const reportedOutputTokens =
     typeof usage.output_tokens === "number" && Number.isFinite(usage.output_tokens)
@@ -3864,10 +3888,210 @@ function hasClaudeMessageUsageCounters(value: unknown): boolean {
   });
 }
 
+const CLAUDE_MESSAGE_INPUT_COUNTER_FIELDS = [
+  "input_tokens",
+  "cache_creation_input_tokens",
+  "cache_read_input_tokens",
+] as const;
+
+function ownClaudeUsageSlot(
+  usage: object,
+  key: string,
+): { readonly valid: boolean; readonly value: unknown } {
+  const descriptor = Object.getOwnPropertyDescriptor(usage, key);
+  if (!descriptor) {
+    return { valid: !(key in usage), value: undefined };
+  }
+  if (!("value" in descriptor)) {
+    return { valid: false, value: undefined };
+  }
+  return { valid: true, value: descriptor.value };
+}
+
+function finiteNonNegativeClaudeTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function hasNonEmptyClaudeUsageIterations(usage: Record<string, unknown>): boolean {
+  const slot = ownClaudeUsageSlot(usage, "iterations");
+  if (!slot.valid) return true;
+  if (slot.value === undefined || slot.value === null) return false;
+  if (nodeUtilTypes.isProxy(slot.value)) return true;
+  if (!Array.isArray(slot.value)) return true;
+  return slot.value.length > 0;
+}
+
+function extractClaudeMessageInputCounters(value: unknown): ClaudeMessageInputCounters | undefined {
+  const usage = recordValue(value);
+  if (!usage || nodeUtilTypes.isProxy(usage)) {
+    return undefined;
+  }
+
+  let hasAnyInputCounter = false;
+  let freshInputTokens = 0;
+  let cacheCreationInputTokens = 0;
+  let cacheReadInputTokens = 0;
+
+  for (const key of CLAUDE_MESSAGE_INPUT_COUNTER_FIELDS) {
+    const slot = ownClaudeUsageSlot(usage, key);
+    if (!slot.valid) return undefined;
+    if (slot.value === undefined || slot.value === null) continue;
+    const count = finiteNonNegativeClaudeTokenCount(slot.value);
+    if (count === undefined) return undefined;
+    hasAnyInputCounter = true;
+    if (key === "input_tokens") freshInputTokens = count;
+    else if (key === "cache_creation_input_tokens") cacheCreationInputTokens = count;
+    else cacheReadInputTokens = count;
+  }
+
+  if (!hasAnyInputCounter) {
+    return undefined;
+  }
+  const combined = freshInputTokens + cacheCreationInputTokens + cacheReadInputTokens;
+  if (!Number.isFinite(combined)) {
+    return undefined;
+  }
+
+  return {
+    freshInputTokens,
+    cacheCreationInputTokens,
+    cacheReadInputTokens,
+  };
+}
+
+function isClaudeOutputOnlyDeltaUsage(value: unknown): boolean {
+  const usage = recordValue(value);
+  if (!usage || nodeUtilTypes.isProxy(usage)) {
+    return false;
+  }
+  if (hasNonEmptyClaudeUsageIterations(usage)) {
+    return false;
+  }
+  const outputSlot = ownClaudeUsageSlot(usage, "output_tokens");
+  if (!outputSlot.valid || finiteNonNegativeClaudeTokenCount(outputSlot.value) === undefined) {
+    return false;
+  }
+  const totalSlot = ownClaudeUsageSlot(usage, "total_tokens");
+  if (!totalSlot.valid || (totalSlot.value !== undefined && totalSlot.value !== null)) {
+    return false;
+  }
+  for (const key of CLAUDE_MESSAGE_INPUT_COUNTER_FIELDS) {
+    const slot = ownClaudeUsageSlot(usage, key);
+    if (!slot.valid || (slot.value !== undefined && slot.value !== null)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractClaudeReplacementInputCounters(
+  value: unknown,
+): ClaudeMessageInputCounters | undefined {
+  const usage = recordValue(value);
+  if (!usage || nodeUtilTypes.isProxy(usage) || hasNonEmptyClaudeUsageIterations(usage)) {
+    return undefined;
+  }
+  const totalSlot = ownClaudeUsageSlot(usage, "total_tokens");
+  if (!totalSlot.valid || (totalSlot.value !== undefined && totalSlot.value !== null)) {
+    return undefined;
+  }
+  return extractClaudeMessageInputCounters(usage);
+}
+
+function claudeMessageSessionId(message: SDKMessage): {
+  readonly valid: boolean;
+  readonly value: string | undefined;
+} {
+  const slot = ownClaudeUsageSlot(message, "session_id");
+  if (!slot.valid) return { valid: false, value: undefined };
+  if (slot.value === undefined) return { valid: true, value: undefined };
+  if (typeof slot.value !== "string" || slot.value.length === 0) {
+    return { valid: false, value: undefined };
+  }
+  return { valid: true, value: slot.value };
+}
+
+function claudeStreamStartMessageId(message: SDKMessage): {
+  readonly valid: boolean;
+  readonly value: string | undefined;
+} {
+  if (message.type !== "stream_event") {
+    return { valid: true, value: undefined };
+  }
+  const event = recordValue(message.event);
+  if (!event || nodeUtilTypes.isProxy(event) || ownClaudeData(event, "type") !== "message_start") {
+    return { valid: true, value: undefined };
+  }
+  const streamMessage = recordValue(ownClaudeData(event, "message"));
+  if (streamMessage && !nodeUtilTypes.isProxy(streamMessage)) {
+    const idSlot = ownClaudeUsageSlot(streamMessage, "id");
+    if (!idSlot.valid) return { valid: false, value: undefined };
+    if (idSlot.value !== undefined) {
+      return typeof idSlot.value === "string" && idSlot.value.length > 0
+        ? { valid: true, value: idSlot.value }
+        : { valid: false, value: undefined };
+    }
+  }
+  const wrapperIdSlot = ownClaudeUsageSlot(message, "api_message_id");
+  if (!wrapperIdSlot.valid) return { valid: false, value: undefined };
+  if (wrapperIdSlot.value === undefined) return { valid: true, value: undefined };
+  return typeof wrapperIdSlot.value === "string" && wrapperIdSlot.value.length > 0
+    ? { valid: true, value: wrapperIdSlot.value }
+    : { valid: false, value: undefined };
+}
+
+function claudeStreamDeltaMessageId(message: SDKMessage): {
+  readonly valid: boolean;
+  readonly value: string | undefined;
+} {
+  if (message.type !== "stream_event") {
+    return { valid: true, value: undefined };
+  }
+  const wrapperIdSlot = ownClaudeUsageSlot(message, "api_message_id");
+  if (!wrapperIdSlot.valid) return { valid: false, value: undefined };
+  if (wrapperIdSlot.value !== undefined) {
+    return typeof wrapperIdSlot.value === "string" && wrapperIdSlot.value.length > 0
+      ? { valid: true, value: wrapperIdSlot.value }
+      : { valid: false, value: undefined };
+  }
+  const event = recordValue(message.event);
+  if (!event || nodeUtilTypes.isProxy(event)) {
+    return { valid: true, value: undefined };
+  }
+  const eventIdSlot = ownClaudeUsageSlot(event, "message_id");
+  if (!eventIdSlot.valid) return { valid: false, value: undefined };
+  if (eventIdSlot.value === undefined) return { valid: true, value: undefined };
+  return typeof eventIdSlot.value === "string" && eventIdSlot.value.length > 0
+    ? { valid: true, value: eventIdSlot.value }
+    : { valid: false, value: undefined };
+}
+
+function claudeAssistantMessageId(message: SDKMessage): {
+  readonly valid: boolean;
+  readonly value: string | undefined;
+} {
+  if (message.type !== "assistant") {
+    return { valid: true, value: undefined };
+  }
+  const assistantMessage = recordValue(ownClaudeData(message, "message"));
+  if (!assistantMessage || nodeUtilTypes.isProxy(assistantMessage)) {
+    return { valid: true, value: undefined };
+  }
+  const idSlot = ownClaudeUsageSlot(assistantMessage, "id");
+  if (!idSlot.valid) return { valid: false, value: undefined };
+  if (idSlot.value === undefined) return { valid: true, value: undefined };
+  return typeof idSlot.value === "string" && idSlot.value.length > 0
+    ? { valid: true, value: idSlot.value }
+    : { valid: false, value: undefined };
+}
+
 function normalizeClaudeMessageTokenUsage(
   value: unknown,
   contextWindow?: number,
-  options?: { readonly resetPerMessageCounters?: boolean },
+  options?: {
+    readonly resetPerMessageCounters?: boolean;
+    readonly preservedInput?: ClaudeMessageInputCounters;
+  },
 ): ThreadTokenUsageSnapshot | undefined {
   // Claude task/subagent updates can also carry a `usage.total_tokens` shape,
   // but those counters describe the background task, not the main transcript's
@@ -4066,11 +4290,11 @@ function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: str
 }
 
 function resolveClaudeConfigDirectory(path: Path.Path, env: NodeJS.ProcessEnv): string {
-  const configDir = env.CLAUDE_CONFIG_DIR?.trim();
+  const configDir = readPlatformEnvValue(env, "CLAUDE_CONFIG_DIR")?.trim();
   if (configDir) {
     return path.resolve(configDir);
   }
-  const homePath = env.HOME?.trim();
+  const homePath = readPlatformEnvValue(env, "HOME")?.trim();
   return homePath ? path.join(path.resolve(homePath), ".claude") : path.resolve(".claude");
 }
 
@@ -6419,6 +6643,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (context.resumeSessionId !== undefined && context.resumeSessionId !== nextThreadId) {
       // A response-limit witness belongs only to the previous conversation;
       // even a delayed result that later re-adopts that id cannot reuse it.
+      context.activeStreamMessageUsage = undefined;
+      context.lastKnownTokenUsage = undefined;
       if (context.turnState) context.turnState.responseLimitError = undefined;
       yield* flushPublicSummaries(context, "failed");
       retirePublicSummaryBlocks(context.turnState);
@@ -6856,6 +7082,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     turnState.reportedAssistantSnapshotKeys.clear();
     turnState.reportedSubagentMessageKeys.clear();
     turnState.nextSyntheticAssistantBlockIndex = -1;
+    context.activeStreamMessageUsage = undefined;
   });
 
   const completeTurn = Effect.fn("completeTurn")(function* (
@@ -6868,6 +7095,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       readonly foregroundCompletion?: ClaudeForegroundCompletion;
     },
   ) {
+    context.activeStreamMessageUsage = undefined;
     const resultContextWindow = maxClaudeContextWindowFromModelUsage(result?.modelUsage);
     const totalReasoningOutputTokens = totalClaudeThinkingTokensFromModelUsage(result?.modelUsage);
     const effectiveContextWindow =
@@ -7151,10 +7379,80 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         event,
         yield* Clock.currentTimeMillis,
       );
+      const usagePayload = claudeStreamEventUsagePayload(message);
+      let preservedInput: ClaudeMessageInputCounters | undefined;
+      if (event.type === "message_start") {
+        // Every primary message_start supersedes any earlier active message
+        // baseline, even if message_stop was omitted or this frame has no usage.
+        context.activeStreamMessageUsage = undefined;
+        const sessionId = claudeMessageSessionId(message);
+        const messageId = claudeStreamStartMessageId(message);
+        const startInput =
+          sessionId.valid &&
+          messageId.valid &&
+          !context.stopped &&
+          sessions.get(context.session.threadId) === context
+            ? extractClaudeReplacementInputCounters(usagePayload)
+            : undefined;
+        if (startInput) {
+          context.activeStreamMessageUsage = {
+            query: context.query,
+            turnId: context.turnState?.turnId,
+            sessionId: sessionId.value,
+            messageId: messageId.value,
+            ...startInput,
+          };
+        }
+      } else if (event.type === "message_delta") {
+        const active = context.activeStreamMessageUsage;
+        const sessionId = claudeMessageSessionId(message);
+        const deltaMessageId = claudeStreamDeltaMessageId(message);
+        const activeUsage =
+          active &&
+          !context.stopped &&
+          sessions.get(context.session.threadId) === context &&
+          active.query === context.query &&
+          active.turnId === context.turnState?.turnId &&
+          sessionId.valid &&
+          active.sessionId === sessionId.value &&
+          deltaMessageId.valid &&
+          (active.messageId === undefined ||
+            deltaMessageId.value === undefined ||
+            active.messageId === deltaMessageId.value)
+            ? active
+            : undefined;
+        if (!activeUsage) {
+          context.activeStreamMessageUsage = undefined;
+        } else if (isClaudeOutputOnlyDeltaUsage(usagePayload)) {
+          preservedInput = activeUsage;
+          if (activeUsage.messageId === undefined && deltaMessageId.value !== undefined) {
+            context.activeStreamMessageUsage = {
+              ...activeUsage,
+              messageId: deltaMessageId.value,
+            };
+          }
+        } else {
+          const nextInput = extractClaudeReplacementInputCounters(usagePayload);
+          context.activeStreamMessageUsage = nextInput
+            ? {
+                ...activeUsage,
+                ...(activeUsage.messageId === undefined && deltaMessageId.value !== undefined
+                  ? { messageId: deltaMessageId.value }
+                  : {}),
+                ...nextInput,
+              }
+            : undefined;
+        }
+      } else if (event.type === "message_stop") {
+        context.activeStreamMessageUsage = undefined;
+      }
       const normalizedUsage = normalizeClaudeMessageTokenUsage(
-        claudeStreamEventUsagePayload(message),
+        usagePayload,
         context.selectedContextWindowTokens ?? context.lastKnownContextWindow,
-        { resetPerMessageCounters: event.type === "message_start" },
+        {
+          resetPerMessageCounters: event.type === "message_start",
+          ...(preservedInput ? { preservedInput } : {}),
+        },
       );
       if (normalizedUsage) {
         yield* emitThreadTokenUsageUpdate(
@@ -7893,6 +8191,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         startedAt,
         origin: "synthetic",
       });
+      if (parentToolUseId === undefined && context.activeStreamMessageUsage) {
+        const active = context.activeStreamMessageUsage;
+        const sessionId = claudeMessageSessionId(message);
+        const assistantMessageId = claudeAssistantMessageId(message);
+        const sameStreamMessage =
+          !context.stopped &&
+          sessions.get(context.session.threadId) === context &&
+          active.query === context.query &&
+          active.turnId === undefined &&
+          sessionId.valid &&
+          active.sessionId === sessionId.value &&
+          assistantMessageId.valid &&
+          (active.messageId === undefined ||
+            assistantMessageId.value === undefined ||
+            active.messageId === assistantMessageId.value);
+        context.activeStreamMessageUsage = sameStreamMessage
+          ? {
+              ...active,
+              turnId,
+              ...(active.messageId === undefined && assistantMessageId.value !== undefined
+                ? { messageId: assistantMessageId.value }
+                : {}),
+            }
+          : undefined;
+      }
       context.session = {
         ...context.session,
         status: "running",
@@ -8017,8 +8340,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       return;
     }
 
+    const assistantUsagePayload = claudeAssistantUsagePayload(message);
+    if (context.activeStreamMessageUsage) {
+      const active = context.activeStreamMessageUsage;
+      const sessionId = claudeMessageSessionId(message);
+      const assistantMessageId = claudeAssistantMessageId(message);
+      const sameStreamMessage =
+        !context.stopped &&
+        sessions.get(context.session.threadId) === context &&
+        active.query === context.query &&
+        active.turnId === context.turnState?.turnId &&
+        sessionId.valid &&
+        active.sessionId === sessionId.value &&
+        assistantMessageId.valid &&
+        (active.messageId === undefined ||
+          assistantMessageId.value === undefined ||
+          active.messageId === assistantMessageId.value);
+      if (!sameStreamMessage) {
+        context.activeStreamMessageUsage = undefined;
+      } else if (assistantUsagePayload !== undefined) {
+        const nextInput = extractClaudeReplacementInputCounters(assistantUsagePayload);
+        context.activeStreamMessageUsage = nextInput
+          ? {
+              ...active,
+              ...(active.messageId === undefined && assistantMessageId.value !== undefined
+                ? { messageId: assistantMessageId.value }
+                : {}),
+              ...nextInput,
+            }
+          : undefined;
+      }
+    }
     const normalizedUsage = normalizeClaudeMessageTokenUsage(
-      claudeAssistantUsagePayload(message),
+      assistantUsagePayload,
       context.selectedContextWindowTokens ?? context.lastKnownContextWindow,
     );
     if (normalizedUsage) {
@@ -8527,6 +8881,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         return;
       case "compact_boundary":
         if (hasExactPrimaryClaudeParent(message)) context.scheduledCompactionPending = false;
+        context.activeStreamMessageUsage = undefined;
         yield* offerRuntimeEvent(context, {
           ...base,
           type: "thread.state.changed",
@@ -10354,6 +10709,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // until completeTurn would lose the last good totals if a later segment
     // crashes. Only bounded numeric/model metadata enters this new event.
     if (rawMessageType === "conversation_reset") {
+      context.activeStreamMessageUsage = undefined;
+      context.lastKnownTokenUsage = undefined;
       context.unansweredCapability = undefined;
       context.workflowSnapshots.clear();
       if (context.turnState) context.turnState.responseLimitError = undefined;
@@ -10598,6 +10955,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     const { quotaReport: _stoppedQuota, ...stoppedSession } = context.session;
     context.session = stoppedSession;
     context.stopped = true;
+    context.activeStreamMessageUsage = undefined;
     context.secretHooks?.retire();
     context.secretRunner?.retire();
     context.steerReceiptsByUuid.clear();
@@ -11976,6 +12334,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         lastFastModeNoticeKey: undefined,
         lastKnownContextWindow: selectedContextWindowTokens,
         lastKnownTokenUsage: undefined,
+        activeStreamMessageUsage: undefined,
         responseGenerationClock: new ResponseGenerationClock(),
         usageAccounting: makeClaudeUsageAccounting(randomUUID(), resumeUsageBaseline),
         usageAccountingResetIds: new Set(),
@@ -12689,6 +13048,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     };
 
     if (!continuation) {
+      context.activeStreamMessageUsage = undefined;
       context.completedForeground = undefined;
       yield* offerRuntimeEvent(context, startedEvent);
     }
@@ -12712,6 +13072,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         context.steerReceiptsByUuid.delete(turnId);
         return yield* continuationRefused();
       }
+      context.activeStreamMessageUsage = undefined;
       context.completedForeground = undefined;
       Queue.offerUnsafe(runtimeEventQueue, decorateRuntimeEvent(context, startedEvent));
     } else {

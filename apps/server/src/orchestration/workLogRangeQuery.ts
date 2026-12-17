@@ -29,6 +29,7 @@ const PageRequest = Schema.Struct({
   ...RangeRequest.fields,
   offset: NonNegativeInt,
   limit: NonNegativeInt,
+  failedOnly: Schema.optional(Schema.Boolean),
 });
 const counts = { totalCount: NonNegativeInt, failedCount: NonNegativeInt };
 const decodeConfiguration = Schema.decodeUnknownOption(
@@ -112,6 +113,7 @@ export function makeWorkLogRangeQuery(
     excludeStartAck,
     offset,
     limit,
+    failedOnly,
   }: typeof PageRequest.Encoded) => {
     const { startAt, endAt } = workRange;
     // A single-sided time index could traverse every unrelated earlier or
@@ -126,6 +128,33 @@ export function makeWorkLogRangeQuery(
       WHEN kind IN ('tool.started','tool.updated','tool.completed') THEN ${expressions.toolId}
       WHEN kind IN ('task.started','task.progress','task.completed') THEN ${expressions.taskToolId}
       END`;
+    const mcpToolName = sql`COALESCE(
+      json_extract(payload_json, '$.data.toolName'),
+      json_extract(payload_json, '$.data.tool'),
+      json_extract(payload_json, '$.data.rawInput.tool_name'),
+      ''
+    )`;
+    const mcpServer = sql`COALESCE(
+      json_extract(payload_json, '$.data.item.server'),
+      json_extract(payload_json, '$.data.item.namespace')
+    )`;
+    const safeExitCodeAt = (path: string) => sql`CASE
+      WHEN json_type(payload_json, ${path}) IN ('integer','real')
+        AND json_extract(payload_json, ${path}) BETWEEN -9007199254740991 AND 9007199254740991
+        AND json_extract(payload_json, ${path}) = CAST(json_extract(payload_json, ${path}) AS INTEGER)
+      THEN json_extract(payload_json, ${path}) END`;
+    const commandExitCode = sql`COALESCE(
+      ${safeExitCodeAt("$.exitCode")},
+      ${safeExitCodeAt("$.exit_code")},
+      ${safeExitCodeAt("$.data.exitCode")},
+      ${safeExitCodeAt("$.data.exit_code")},
+      ${safeExitCodeAt("$.data.item.exitCode")},
+      ${safeExitCodeAt("$.data.item.exit_code")},
+      ${safeExitCodeAt("$.data.item.result.exitCode")},
+      ${safeExitCodeAt("$.data.item.result.exit_code")},
+      ${safeExitCodeAt("$.data.rawOutput.exitCode")},
+      ${safeExitCodeAt("$.data.rawOutput.exit_code")}
+    )`;
     return sql`
       WITH candidates AS MATERIALIZED (
         SELECT activity_id, created_at, sequence, kind,
@@ -136,8 +165,45 @@ export function makeWorkLogRangeQuery(
             OR (kind = 'task.completed' AND json_extract(payload_json, '$.status') = 'stopped'
               AND ${expressions.taskToolId} != '')
             OR (json_extract(payload_json, '$.itemType') = 'command_execution'
-              AND json_type(payload_json, '$.data.exitCode') IN ('integer','real')
-              AND json_extract(payload_json, '$.data.exitCode') != 0)
+              AND (
+                json_extract(payload_json, '$.data.item.status') IN ('failed', 'declined')
+                OR ${commandExitCode} != 0
+              ))
+            OR (json_extract(payload_json, '$.itemType') = 'file_change'
+              AND json_extract(payload_json, '$.data.item.status') IN ('failed', 'declined'))
+            OR (json_extract(payload_json, '$.itemType') IN ('mcp_tool_call', 'dynamic_tool_call')
+              AND (
+                json_extract(payload_json, '$.status') = 'declined'
+                OR json_extract(payload_json, '$.data.item.status') IN ('failed', 'declined')
+                OR json_type(payload_json, '$.data.item.result.isError') = 'true'
+                OR json_type(payload_json, '$.data.item.error') = 'object'
+                OR (json_type(payload_json, '$.data.item.error') = 'text'
+                  AND length(json_extract(payload_json, '$.data.item.error')) > 0)
+                OR (
+                  (
+                    ${mcpServer} = 'codex_apps'
+                    OR COALESCE(${mcpServer}, '') GLOB 'codex_apps.*'
+                    OR (
+                      json_extract(payload_json, '$.data.item.server') IS NULL
+                      AND json_extract(payload_json, '$.data.item.namespace') IS NULL
+                      AND (
+                        ${mcpToolName} GLOB 'codex_apps.*'
+                        OR ${mcpToolName} GLOB 'codex_apps__*'
+                        OR ${mcpToolName} GLOB 'mcp__codex_apps.*'
+                        OR ${mcpToolName} GLOB 'mcp__codex_apps__*'
+                      )
+                    )
+                  )
+                  AND (
+                    (json_type(payload_json, '$.data.item.result.structuredContent.content') = 'array'
+                      AND json_type(payload_json, '$.data.item.result.structuredContent.isError') = 'true')
+                    OR (json_type(payload_json, '$.data.item.result.structuredContent.error') = 'text'
+                      AND json_type(payload_json, '$.data.item.result.structuredContent.error_code') = 'text'
+                      AND json_extract(payload_json, '$.data.item.result.structuredContent.error_data.type') = 'mcp_tool_execution_error'
+                      AND json_type(payload_json, '$.data.item.result.structuredContent.error_data.result.isError') = 'true')
+                  )
+                )
+              ))
             THEN 1 ELSE 0 END AS failed
         FROM projection_thread_activities ${index}
         WHERE thread_id = ${threadId} AND turn_id = ${turnId}
@@ -168,6 +234,7 @@ export function makeWorkLogRangeQuery(
         FROM ranked WHERE position = 1
       ), selection AS (
         SELECT * FROM visible
+        WHERE ${failedOnly ? sql`failed = 1` : sql`1`}
         ORDER BY created_at DESC, sequence DESC, activity_id DESC
         LIMIT ${limit} OFFSET ${offset}
       ), totals AS (

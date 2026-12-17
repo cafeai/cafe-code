@@ -125,7 +125,7 @@ it("keeps message actions visible and inside the normal layout on touch screens"
   }
 });
 
-it("exposes hide options through genuine touch without replacing the primary scroll action", async () => {
+it("activates both scroll control modes through genuine touch without options popups", async () => {
   expect(window.matchMedia("(hover: none)").matches).toBe(true);
   expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
   expect(window.matchMedia("(hover: hover)").matches).toBe(false);
@@ -133,8 +133,8 @@ it("exposes hide options through genuine touch without replacing the primary scr
   expect(window.innerWidth).toBe(430);
   expect(window.innerHeight).toBe(932);
 
-  const scroll = vi.fn();
-  const hide = vi.fn();
+  const scrollBottom = vi.fn();
+  const scrollCurrentTop = vi.fn();
   const touchTargets: Element[] = [];
   const observeTouch = (event: PointerEvent) => {
     if (event.isTrusted && event.pointerType === "touch" && event.target instanceof Element) {
@@ -171,24 +171,44 @@ it("exposes hide options through genuine touch without replacing the primary scr
     }
   };
   let view: Awaited<ReturnType<typeof render>> | undefined;
+  const renderControl = (mode: "bottom" | "current-message-top") => (
+    <div
+      className="bg-background text-foreground"
+      style={{ position: "fixed", right: 16, bottom: 24 }}
+    >
+      <ScrollToBottomControl
+        mode={mode}
+        onScrollToBottom={scrollBottom}
+        onScrollToCurrentMessageTop={scrollCurrentTop}
+      />
+    </div>
+  );
   try {
-    view = await render(
-      <div
-        className="bg-background text-foreground"
-        style={{ position: "fixed", left: 16, bottom: 24 }}
-      >
-        <ScrollToBottomControl onScrollToBottom={scroll} onHideUntilBottom={hide} />
-      </div>,
-    );
+    view = await render(renderControl("bottom"));
     const primary = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+    const primaryElement = primary.element();
+    expect(primaryElement.textContent?.trim()).toBe("");
     expect(document.querySelector("[data-scroll-to-bottom-options]")).toBeNull();
     expect(document.querySelector("[data-scroll-to-bottom-popup]")).toBeNull();
-    await tap(primary.element());
-    await expect.poll(() => scroll.mock.calls.length).toBe(1);
-    expect(hide).not.toHaveBeenCalled();
+    await tap(primaryElement);
+    await expect.poll(() => scrollBottom.mock.calls.length).toBe(1);
+    expect(scrollCurrentTop).not.toHaveBeenCalled();
+
+    await view.rerender(renderControl("current-message-top"));
+    const topButton = page.getByRole("button", {
+      name: "Scroll to top of current message",
+      exact: true,
+    });
+    const topButtonElement = topButton.element();
+    expect(topButtonElement).toBe(primaryElement);
+    expect(topButtonElement.textContent?.trim()).toBe("");
+    await tap(topButtonElement);
+    await expect.poll(() => scrollCurrentTop.mock.calls.length).toBe(1);
+    expect(scrollBottom).toHaveBeenCalledTimes(1);
     await expect.poll(() => document.querySelector("[data-scroll-to-bottom-popup]")).toBeNull();
-    expect(touchTargets).toHaveLength(1);
-    expect(touchTargets[0]!.closest("[data-scroll-to-bottom-primary]")).toBe(primary.element());
+    expect(touchTargets).toHaveLength(2);
+    expect(touchTargets[0]!.closest("[data-scroll-to-bottom-primary]")).toBe(primaryElement);
+    expect(touchTargets[1]!.closest("[data-scroll-to-bottom-primary]")).toBe(topButtonElement);
   } finally {
     document.removeEventListener("pointerdown", observeTouch, { capture: true });
     await view?.unmount();

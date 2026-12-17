@@ -87,9 +87,7 @@ import {
 } from "../codexFailedRootPreparation.ts";
 import { buildCodexSteerClientCorrelationId } from "../codexSteerCorrelation.ts";
 import {
-  canonicalizeCodexSubagentDetail,
   makeCodexAdapter,
-  makeCodexNativeRetryTracker,
   redactArchivedToolEvent,
   type CodexAdapterLiveOptions,
 } from "./CodexAdapter.ts";
@@ -140,14 +138,6 @@ const authRecoveryTaskIdForTest = (threadId: string, turnId: string): RuntimeTas
       )
       .digest("hex")}`,
   );
-const utf8Bytes = (value: string): number => Buffer.byteLength(value, "utf8");
-const retainedDetailBytes = (detail: ReturnType<typeof canonicalizeCodexSubagentDetail>): number =>
-  detail.messages.reduce(
-    (total, message) =>
-      total + utf8Bytes(message.text) + (message.omission ? utf8Bytes(message.omission.tail) : 0),
-    0,
-  );
-
 const retryTestRuntimeId = "b9c6b24c-3323-4d5e-bc74-9df5b7806108";
 const retryTestAccountId = ProviderInstanceId.make("codex_retry_test");
 function retryObservationFrame(
@@ -196,13 +186,6 @@ function retryTurnFrame(
     },
   };
 }
-
-const boundRetryTracker = () =>
-  makeCodexNativeRetryTracker({
-    threadId: asThreadId("visible-retry-thread"),
-    providerInstanceId: retryTestAccountId,
-    runtimeId: retryTestRuntimeId,
-  });
 
 class FakeCodexRuntime implements CodexSessionRuntimeShape {
   private readonly eventQueue = Effect.runSync(Queue.unbounded<ProviderEvent>());
@@ -270,14 +253,6 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
       threadId: "provider-thread-1",
       turns: [],
     }),
-  );
-
-  public readonly readSubagentThreadImpl = vi.fn(
-    (subagentThreadId: string): Promise<CodexThreadSnapshot> =>
-      Promise.resolve({
-        threadId: subagentThreadId,
-        turns: [],
-      }),
   );
 
   public readonly rollbackThreadImpl = vi.fn((_numTurns: number): Promise<CodexThreadSnapshot> =>
@@ -391,13 +366,6 @@ class FakeCodexRuntime implements CodexSessionRuntimeShape {
   clearGoal = Effect.succeed({ cleared: true });
 
   readThread = Effect.promise(() => this.readThreadImpl());
-
-  readSubagentThread(subagentThreadId: string) {
-    return Effect.tryPromise({
-      try: () => this.readSubagentThreadImpl(subagentThreadId),
-      catch: (error) => error as CodexSessionRuntimeError,
-    });
-  }
 
   rollbackThread(numTurns: number) {
     return Effect.tryPromise({
@@ -3985,7 +3953,6 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       const runtime = sessionRuntimeFactory.lastRuntime;
       assert.ok(runtime);
       transientSubagentHistoryRead.mockClear();
-      runtime.readSubagentThreadImpl.mockClear();
 
       const readSubagentDetail = adapter.readSubagentDetail;
       assert.ok(readSubagentDetail);
@@ -3994,7 +3961,6 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       });
 
       assert.equal(transientSubagentHistoryRead.mock.calls.length, 1);
-      assert.equal(runtime.readSubagentThreadImpl.mock.calls.length, 0);
       assert.equal(transientSubagentHistoryRead.mock.calls[0]?.[0].subagentThreadId, childId);
     }),
   );
@@ -4013,7 +3979,6 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       const runtime = sessionRuntimeFactory.lastRuntime;
       assert.ok(runtime);
       transientSubagentHistoryRead.mockClear();
-      runtime.readSubagentThreadImpl.mockClear();
 
       const readSubagentDetail = adapter.readSubagentDetail;
       assert.ok(readSubagentDetail);
@@ -4021,7 +3986,6 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
         resumeCursor: { threadId: "provider-root-that-ended" },
       });
 
-      assert.equal(runtime.readSubagentThreadImpl.mock.calls.length, 0);
       assert.equal(transientSubagentHistoryRead.mock.calls.length, 1);
       assert.equal(
         typeof transientSubagentHistoryRead.mock.calls[0]?.[0].onHistoryDiagnostic,

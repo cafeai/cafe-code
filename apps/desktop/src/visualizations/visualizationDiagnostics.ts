@@ -126,15 +126,8 @@ const finite =
   (value) =>
     typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= maximum;
 
-/** Read own data descriptors only. Even an attached serializer/getter must not
- * run while constructing debug output. Additional legacy top-level producer
- * fields are discarded; the native and new nested tuples have an exact shape. */
-function dataRecord(
-  value: unknown,
-  keys: readonly string[],
-  exact: boolean,
-  defaults: Readonly<Record<string, unknown>> = {},
-): Record<string, unknown> | null {
+/** Copy only the expected native scalars without invoking getters or serializers. */
+function dataRecord(value: unknown, keys: readonly string[]): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) return null;
@@ -143,15 +136,10 @@ function dataRecord(
   const names = Object.keys(descriptors);
   if (names.includes("toJSON") || names.some((name) => !("value" in descriptors[name]!)))
     return null;
-  if (exact && (names.length !== keys.length || names.some((name) => !keys.includes(name))))
-    return null;
+  if (names.length !== keys.length || names.some((name) => !keys.includes(name))) return null;
   const result: Record<string, unknown> = {};
   for (const key of keys) {
     const descriptor = descriptors[key];
-    if (!descriptor && Object.hasOwn(defaults, key)) {
-      result[key] = defaults[key];
-      continue;
-    }
     if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) return null;
     result[key] = descriptor.value;
   }
@@ -160,7 +148,7 @@ function dataRecord(
 
 function scalarRecord<T>(value: unknown, rules: Record<keyof T & string, ScalarRule>): T | null {
   const fields = Object.keys(rules) as (keyof T & string)[];
-  const record = dataRecord(value, fields, true);
+  const record = dataRecord(value, fields);
   if (!record || fields.some((field) => !rules[field](record[field]))) return null;
   return record as T;
 }
@@ -233,114 +221,6 @@ export function copyVisualizationSurfaceDiagnostics(
 ): VisualizationSurfaceDiagnostics | null {
   try {
     return scalarRecord<VisualizationSurfaceDiagnostics>(value, surfaceRules);
-  } catch {
-    return null;
-  }
-}
-
-const failureRules: Record<keyof VisualizationFailureDiagnostics, ScalarRule> = {
-  lane: member("viewer", "preview"),
-  stage: member("create", "initialize", "install", "capture", "retire"),
-  outcome: member("exception", "deadline", "refused"),
-  allowanceSpent: boolean,
-};
-function copyFailure(value: unknown): VisualizationFailureDiagnostics | null {
-  return scalarRecord<VisualizationFailureDiagnostics>(value, failureRules);
-}
-
-function copyQuarantine(value: unknown): VisualizationQuarantineDiagnostics | null {
-  const record = dataRecord(value, ["stage", "reason", "failure", "native"], true);
-  if (
-    !record ||
-    !member("create", "retire")(record.stage) ||
-    !member("create-failed", "retirement-uncertain")(record.reason)
-  )
-    return null;
-  const failure = copyFailure(record.failure);
-  const native = record.native === null ? null : copyVisualizationSurfaceDiagnostics(record.native);
-  if (!failure || (record.native !== null && !native)) return null;
-  if ((record.stage === "create") !== (record.reason === "create-failed")) return null;
-  return {
-    stage: record.stage as VisualizationQuarantineDiagnostics["stage"],
-    reason: record.reason as VisualizationQuarantineDiagnostics["reason"],
-    failure,
-    native,
-  };
-}
-
-const hostRules = {
-  available: boolean,
-  status: member("ready", "unavailable", "quarantined"),
-  activeCount: integer(5),
-  pendingViewerCount: integer(4),
-  pendingPreviewCount: integer(2),
-  retainedInputBytes: integer(64 * 1024 * 1024),
-  retirementCount: integer(),
-  lastRetirementReason: member(
-    "none",
-    "busy",
-    "invalid",
-    "expired",
-    "unavailable",
-    "timeout",
-    "resource-denied",
-    "capture-failed",
-    "retirement-uncertain",
-    "owner-revoked",
-  ),
-  viewerCount: integer(4),
-  previewCount: integer(1),
-  nativeWorkCount: integer(6),
-  continuationCount: integer(4),
-  failureCount: integer(),
-} satisfies Partial<Record<keyof VisualizationHostDiagnostics, ScalarRule>>;
-
-// Old/unavailable local producers may omit only these new diagnostic fields.
-// A supplied malformed value is never converted into a reassuring default.
-type LegacyVisualizationHostDiagnostics = Omit<
-  VisualizationHostDiagnostics,
-  "failureCount" | "lastFailure" | "quarantine"
->;
-let reader: (() => VisualizationHostDiagnostics | LegacyVisualizationHostDiagnostics) | null = null;
-/** Registration is scoped to the actual main-owned host, never a renderer/RPC publication. */
-export function registerVisualizationDiagnostics(
-  next: () => VisualizationHostDiagnostics | LegacyVisualizationHostDiagnostics,
-): () => void {
-  reader = next;
-  return () => {
-    if (reader === next) reader = null;
-  };
-}
-/** Evaluated only on existing debug requests; no new sampler, history or timer. */
-export function readVisualizationDiagnostics(): VisualizationHostDiagnostics | null {
-  try {
-    const value = reader?.();
-    if (!value) return null;
-    const fields = Object.keys(hostRules) as (keyof typeof hostRules)[];
-    const record = dataRecord(value, [...fields, "native", "lastFailure", "quarantine"], false, {
-      failureCount: 0,
-      lastFailure: null,
-      quarantine: null,
-    });
-    if (!record || fields.some((field) => !hostRules[field](record[field]))) return null;
-    const native =
-      record.native === null ? null : copyVisualizationSurfaceDiagnostics(record.native);
-    const lastFailure = record.lastFailure === null ? null : copyFailure(record.lastFailure);
-    const quarantine = record.quarantine === null ? null : copyQuarantine(record.quarantine);
-    if (
-      (record.native !== null && !native) ||
-      (record.lastFailure !== null && !lastFailure) ||
-      (record.quarantine !== null && !quarantine)
-    )
-      return null;
-    // Explicit projection prevents a future producer's extra private fields
-    // from silently appearing in either compact or full debug responses.
-    return {
-      ...Object.fromEntries(fields.map((field) => [field, record[field]])),
-      native,
-      lastFailure,
-      quarantine,
-    } as VisualizationHostDiagnostics;
   } catch {
     return null;
   }

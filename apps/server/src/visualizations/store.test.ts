@@ -681,6 +681,44 @@ it.layer(services)("immutable private visualization store", (it) => {
         assert.equal(quota.bytes, total.bytes);
       }),
   );
+  it.effect("a failed first reference rolls back the new revision and its quota", () =>
+    Effect.gen(function* () {
+      const { sql, service, binding, input } = yield* fixture;
+      const quota = sql`SELECT bytes, artifacts, history FROM visualization_storage_quota`;
+      const before = yield* quota;
+      yield* sql`CREATE TEMP TRIGGER fail_invocation BEFORE INSERT ON visualization_invocations
+        BEGIN SELECT RAISE(ABORT, 'fixture rejection'); END`;
+      const failed = yield* service
+        .publish(binding.authority, input)
+        .pipe(Effect.exit, Effect.ensuring(sql`DROP TRIGGER fail_invocation`.pipe(Effect.orDie)));
+      assert.equal(failed._tag, "Failure");
+      assert.deepEqual(yield* quota, before);
+      const receipt = yield* service.publish(binding.authority, input);
+      const published = yield* sql`SELECT 1 FROM visualization_artifacts
+        WHERE revision_id = ${receipt.reference.revisionId} AND state = 'ready'`;
+      assert.equal(published.length, 1);
+    }),
+  );
+  it.effect("deleting another chat leaves an unreferenced ready revision usable by its owner", () =>
+    Effect.gen(function* () {
+      const { sql, service, binding, input, witness } = yield* fixture;
+      const receipt = yield* service.publish(binding.authority, input);
+      const revision = receipt.reference.revisionId;
+      // Recreate the gap permitted by older publishers and expired invocation records.
+      yield* sql`DELETE FROM visualization_invocations WHERE revision_id = ${revision}`;
+      const other = ThreadId.make("unrelated-chat");
+      yield* sql.withTransaction(reconcileVisualizationHistory(sql, other));
+      yield* sql`INSERT INTO hard_deleted_threads(thread_id,deleted_at) VALUES(${other},${witness.occurredAt})`;
+      const next = yield* service.publish(binding.authority, input);
+      assert.equal(next.reference.revisionId, revision);
+      yield* sql`INSERT INTO hard_deleted_threads(thread_id,deleted_at) VALUES(${witness.threadId},${witness.occurredAt})`;
+      yield* service.sweep;
+      assert.equal(
+        (yield* sql`SELECT 1 FROM visualization_artifacts WHERE revision_id=${revision}`).length,
+        0,
+      );
+    }),
+  );
   it.effect(
     "retains fork-owned bytes after parent deletion and reclaims only after the last canonical reference",
     () =>
@@ -768,6 +806,18 @@ it.layer(services)("immutable private visualization store", (it) => {
         const { sql, service, binding, input, witness, captures } = yield* fixture;
         const app = appPublication({ input, witness });
         const entry = yield* service.publishMcpApp(binding.authority, app.input, app.witness);
+        const duplicate = yield* service.publishMcpApp(binding.authority, app.input, app.witness);
+        assert.equal(duplicate.reference.revisionId, entry.reference.revisionId);
+        // A different resource for the same native call must not commit a second,
+        // unreachable ready revision when the history key is already occupied.
+        const conflict = yield* Effect.exit(
+          service.publishMcpApp(
+            binding.authority,
+            { ...app.input, resourceUri: "ui://fixture/other.html" },
+            app.witness,
+          ),
+        );
+        assert.equal(conflict._tag, "Failure");
         assert.equal(captures(), 0);
         assert.equal(Object.hasOwn(entry.reference, "poster"), false);
         const debug = yield* service.debug(witness.threadId);

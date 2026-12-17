@@ -1,6 +1,6 @@
 import "../../index.css";
 
-import { EnvironmentId, ProviderDriverKind, ThreadId, TurnId } from "@cafecode/contracts";
+import { EnvironmentId, ThreadId, TurnId } from "@cafecode/contracts";
 import { ArchiveIcon, InfoIcon, Trash2Icon } from "lucide-react";
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,6 @@ import { handleAndroidBackPress } from "~/environments/android/backHandler";
 import { SegmentedControl } from "../ui/segmented-control";
 import { SwipeableRow } from "../ui/SwipeableRow";
 import { ComposerBannerStack } from "./ComposerBannerStack";
-import { ScrollToBottomControl } from "./ScrollToBottomControl";
 import { SubagentDetailView } from "./SubagentDetailView";
 
 const DEFAULT_BROWSER_VIEWPORT = { width: window.innerWidth, height: window.innerHeight };
@@ -46,39 +45,6 @@ describe("Touch gestures and mobile sheets", () => {
   afterEach(async () => {
     await showContextMenu([]);
     await page.viewport(DEFAULT_BROWSER_VIEWPORT.width, DEFAULT_BROWSER_VIEWPORT.height);
-  });
-
-  it("dismisses ScrollToBottomControl on downward touch swipe while keeping tap scrolling intact", async () => {
-    const onScrollToBottom = vi.fn();
-    const onHideUntilBottom = vi.fn();
-    const view = await render(
-      <div className="p-8">
-        <ScrollToBottomControl
-          onScrollToBottom={onScrollToBottom}
-          onHideUntilBottom={onHideUntilBottom}
-        />
-      </div>,
-    );
-
-    try {
-      const control = document.querySelector<HTMLElement>("[data-scroll-to-bottom-control]");
-      const primary = document.querySelector<HTMLButtonElement>("[data-scroll-to-bottom-primary]");
-      expect(control).not.toBeNull();
-      expect(primary).not.toBeNull();
-
-      await page.getByRole("button", { name: "Scroll to bottom", exact: true }).click();
-      expect(onScrollToBottom).toHaveBeenCalledTimes(1);
-      expect(onHideUntilBottom).not.toHaveBeenCalled();
-
-      dispatchTouch(control!, "touchstart", 100, 100);
-      dispatchTouch(control!, "touchmove", 100, 148);
-      dispatchTouch(control!, "touchend", 100, 152);
-
-      expect(onHideUntilBottom).toHaveBeenCalledTimes(1);
-      expect(onScrollToBottom).toHaveBeenCalledTimes(1);
-    } finally {
-      await view.unmount();
-    }
   });
 
   it("swipes away the front banner in ComposerBannerStack and expands stacked notices on cap tap", async () => {
@@ -158,7 +124,6 @@ describe("Touch gestures and mobile sheets", () => {
           }}
           environmentId={EnvironmentId.make("env-1")}
           threadId={ThreadId.make("thread-1")}
-          provider={ProviderDriverKind.make("claudeAgent")}
           markdownCwd={undefined}
           additionalWorkspaceRoots={[]}
           skills={[]}

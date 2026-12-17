@@ -1,6 +1,7 @@
 import {
   nonEmptyString,
   entityId,
+  threadIdInput,
   providerInstanceId,
   runtimeMode,
   interactionMode,
@@ -565,9 +566,9 @@ function registerDiscoveryTools(server: McpServer, dependencies: CafeMcpDependen
     {
       title: "Get a Cafe Code thread",
       description:
-        "Read a chat and its bounded recent messages. messageLimit=0 reads only lightweight state. Text exceeding the finite response budget is explicitly omitted. Use get_thread_status or wait_for_thread for work/attention checks.",
+        "Read a chat and its bounded recent messages. Cafe Code thread IDs use the format cafe_thread_<uuid> (older threads may be a bare UUID). messageLimit=0 reads only lightweight state. Text exceeding the finite response budget is explicitly omitted. Use get_thread_status or wait_for_thread for work/attention checks.",
       inputSchema: {
-        threadId: entityId,
+        threadId: threadIdInput,
         messageLimit: z.number().int().min(0).max(100).default(20),
       },
       outputSchema: z.object({
@@ -1677,7 +1678,7 @@ export function makeCafeMcpServer(
     { name: CAFE_MCP_SERVER_NAME, version: CAFE_MCP_SERVER_VERSION },
     {
       instructions:
-        "For account quotas, call get_provider_usage directly without chat discovery. For chat work, call get_cafe_context once per connection and reuse known IDs; discover only missing exact IDs. Use get_thread_usage for chat context tokens and cached quota. Follow pagination and omissions. Use each action's receipt to reconcile uncertain outcomes; never auto-retry. Recorded intent is not native completion.",
+        "For account quotas, call get_provider_usage directly without chat discovery. For chat work, call get_cafe_context once per connection and reuse known IDs; discover only missing exact IDs. Cafe Code thread IDs use cafe_thread_<uuid> (older threads may be a bare UUID); read them with get_thread or check them with get_thread_status. Use get_thread_usage for chat context tokens and cached quota. Follow pagination and omissions. Use each action's receipt to reconcile uncertain outcomes; never auto-retry. Recorded intent is not native completion.",
     },
   );
 

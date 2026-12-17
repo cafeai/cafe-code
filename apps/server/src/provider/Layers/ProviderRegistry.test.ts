@@ -17,7 +17,6 @@ import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import * as CodexErrors from "effect-codex-app-server/errors";
 import {
   ClaudeSettings,
   CodexSettings,
@@ -41,10 +40,8 @@ import { applyServerSettingsPatch } from "@cafecode/shared/serverSettings";
 import {
   CODEX_CLI_LOGIN_STATUS_TIMEOUT_MESSAGE,
   checkCodexCliProviderStatus,
-  checkCodexProviderStatus,
   isCodexCliLoginStatusProbeInconclusive,
   readCodexAccountRateLimits,
-  type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import {
   checkClaudeProviderStatus,
@@ -64,9 +61,7 @@ import {
   makeProviderRegistryLive,
   mergeProviderAccountRateLimitSnapshot,
   mergeProviderSnapshot,
-  mergeProviderSnapshots,
   ProviderRegistryLive,
-  selectProvidersByKind,
 } from "./ProviderRegistry.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService, type ServerSettingsShape } from "../../serverSettings.ts";
@@ -272,67 +267,6 @@ function failingSpawnerLayer(description: string) {
   );
 }
 
-function hangingScopedSpawnerLayer(killCalls: Ref.Ref<number>) {
-  return Layer.succeed(
-    ChildProcessSpawner.ChildProcessSpawner,
-    ChildProcessSpawner.make(() =>
-      Effect.gen(function* () {
-        const handle = ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Effect.never,
-          isRunning: Effect.succeed(true),
-          kill: () => Ref.update(killCalls, (current) => current + 1),
-          unref: Effect.succeed(Effect.void),
-          stdin: Sink.drain,
-          stdout: Stream.never,
-          stderr: Stream.never,
-          all: Stream.never,
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-        });
-        yield* Effect.addFinalizer(() => handle.kill().pipe(Effect.ignore));
-        return handle;
-      }),
-    ),
-  );
-}
-
-const codexModelCapabilities = createModelCapabilities({
-  optionDescriptors: [
-    selectDescriptor("reasoningEffort", "Reasoning", [
-      { id: "high", label: "High", isDefault: true },
-      { id: "low", label: "Low" },
-    ]),
-    booleanDescriptor("fastMode", "Fast Mode"),
-  ],
-}) satisfies NonNullable<ServerProvider["models"][number]["capabilities"]>;
-
-function makeCodexProbeSnapshot(
-  input: Partial<CodexAppServerProviderSnapshot> = {},
-): CodexAppServerProviderSnapshot {
-  return {
-    version: "1.0.0",
-    account: {
-      account: {
-        type: "chatgpt",
-        email: "test@example.com",
-        planType: "pro",
-      },
-      requiresOpenaiAuth: false,
-    },
-    models: [
-      {
-        slug: "gpt-live-codex",
-        name: "GPT Live Codex",
-        isCustom: false,
-        capabilities: codexModelCapabilities,
-      },
-    ],
-    skills: [],
-    ...input,
-  };
-}
-
 function makeMutableServerSettingsService(
   initial: ContractServerSettings = DEFAULT_SERVER_SETTINGS,
 ) {
@@ -364,297 +298,6 @@ function makeMutableServerSettingsService(
 it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), TestHttpClientLive))(
   "ProviderRegistry",
   (it) => {
-    describe("checkCodexProviderStatus", () => {
-      it.effect(
-        "keeps GPT-5.5 retirement availability scoped to each native account catalogue",
-        () =>
-          Effect.gen(function* () {
-            // Retirement applies to ChatGPT sign-in, not API-key authentication.
-            // These are synthetic account/catalogue responses: there is no date
-            // guess, credential read, or attempt to infer account entitlement.
-            const current = makeCodexProbeSnapshot().models;
-            const chatgpt = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-              Effect.succeed(makeCodexProbeSnapshot({ models: current })),
-            );
-            const apiModel = {
-              slug: "gpt-5.5",
-              name: "API GPT-5.5",
-              isCustom: false,
-              capabilities: codexModelCapabilities,
-            };
-            const apiKey = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-              Effect.succeed(
-                makeCodexProbeSnapshot({
-                  account: { account: { type: "apiKey" }, requiresOpenaiAuth: false },
-                  models: [...current, apiModel],
-                }),
-              ),
-            );
-            assert.equal(chatgpt.auth.type, "chatgpt");
-            assert.deepStrictEqual(chatgpt.models, current);
-            assert.equal(
-              chatgpt.models.some((model) => model.slug === "gpt-5.5"),
-              false,
-            );
-            assert.equal(apiKey.auth.type, "apiKey");
-            assert.deepStrictEqual(apiKey.models, [...current, apiModel]);
-            assert.deepStrictEqual(
-              apiKey.models.find((model) => model.slug === "gpt-5.5"),
-              apiModel,
-            );
-          }),
-      );
-
-      it.effect("uses the app-server account and model list for provider status", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                skills: [
-                  {
-                    name: "github:gh-fix-ci",
-                    path: "/Users/test/.codex/skills/gh-fix-ci/SKILL.md",
-                    enabled: true,
-                    displayName: "CI Debug",
-                    shortDescription: "Debug failing GitHub Actions checks",
-                  },
-                ],
-              }),
-            ),
-          );
-          assert.strictEqual(status.status, "ready");
-          assert.strictEqual(status.installed, true);
-          assert.strictEqual(status.version, "1.0.0");
-          assert.strictEqual(status.auth.status, "authenticated");
-          assert.strictEqual(status.auth.type, "chatgpt");
-          assert.strictEqual(status.auth.label, "ChatGPT Pro 200 Subscription");
-          assert.strictEqual(status.auth.email, "test@example.com");
-          assert.deepStrictEqual(status.models, [
-            {
-              slug: "gpt-live-codex",
-              name: "GPT Live Codex",
-              isCustom: false,
-              capabilities: codexModelCapabilities,
-            },
-          ]);
-          assert.deepStrictEqual(status.skills, [
-            {
-              name: "github:gh-fix-ci",
-              path: "/Users/test/.codex/skills/gh-fix-ci/SKILL.md",
-              enabled: true,
-              displayName: "CI Debug",
-              shortDescription: "Debug failing GitHub Actions checks",
-            },
-          ]);
-        }),
-      );
-
-      it.effect("labels the Codex promax account without inferring a quota multiplier", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: {
-                    type: "chatgpt",
-                    email: "max@example.com",
-                    planType: "promax",
-                  },
-                  requiresOpenaiAuth: false,
-                },
-              }),
-            ),
-          );
-
-          assert.strictEqual(status.auth.status, "authenticated");
-          assert.strictEqual(status.auth.label, "ChatGPT Pro 500 Subscription");
-        }),
-      );
-
-      it.effect("labels the Codex ent26 plan as an Enterprise subscription", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: {
-                    type: "chatgpt",
-                    email: "enterprise@example.com",
-                    planType: "ent26",
-                  },
-                  requiresOpenaiAuth: false,
-                },
-              }),
-            ),
-          );
-
-          assert.strictEqual(status.auth.status, "authenticated");
-          assert.strictEqual(status.auth.label, "ChatGPT Enterprise Subscription");
-        }),
-      );
-
-      it.effect("labels the Codex education plan variants without collapsing their SKU", () =>
-        Effect.gen(function* () {
-          const eduPlus = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: {
-                    type: "chatgpt",
-                    email: "plus@university.example",
-                    planType: "edu_plus",
-                  },
-                  requiresOpenaiAuth: false,
-                },
-              }),
-            ),
-          );
-          const eduPro = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: {
-                    type: "chatgpt",
-                    email: "pro@university.example",
-                    planType: "edu_pro",
-                  },
-                  requiresOpenaiAuth: false,
-                },
-              }),
-            ),
-          );
-
-          assert.strictEqual(eduPlus.auth.label, "ChatGPT Edu Plus Subscription");
-          assert.strictEqual(eduPro.auth.label, "ChatGPT Edu Pro Subscription");
-        }),
-      );
-
-      it.effect("returns unauthenticated when app-server requires OpenAI auth", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: null,
-                  requiresOpenaiAuth: true,
-                },
-              }),
-            ),
-          );
-
-          assert.strictEqual(status.status, "error");
-          assert.strictEqual(status.auth.status, "unauthenticated");
-          assert.strictEqual(
-            status.message,
-            "Codex CLI is not authenticated. Run `codex login` and try again.",
-          );
-        }),
-      );
-
-      it.effect(
-        "returns ready with unknown auth when app-server does not require OpenAI auth",
-        () =>
-          Effect.gen(function* () {
-            const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-              Effect.succeed(
-                makeCodexProbeSnapshot({
-                  account: {
-                    account: null,
-                    requiresOpenaiAuth: false,
-                  },
-                }),
-              ),
-            );
-
-            assert.strictEqual(status.status, "ready");
-            assert.strictEqual(status.auth.status, "unknown");
-          }),
-      );
-
-      it.effect("returns an api key label for codex api key auth", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: { type: "apiKey" },
-                  requiresOpenaiAuth: false,
-                },
-              }),
-            ),
-          );
-
-          assert.strictEqual(status.status, "ready");
-          assert.strictEqual(status.auth.status, "authenticated");
-          assert.strictEqual(status.auth.type, "apiKey");
-          assert.strictEqual(status.auth.label, "OpenAI API Key");
-        }),
-      );
-
-      it.effect("returns an Amazon Bedrock label for codex Bedrock auth", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.succeed(
-              makeCodexProbeSnapshot({
-                account: {
-                  account: { type: "amazonBedrock" },
-                  requiresOpenaiAuth: false,
-                },
-              }),
-            ),
-          );
-
-          assert.strictEqual(status.status, "ready");
-          assert.strictEqual(status.auth.status, "authenticated");
-          assert.strictEqual(status.auth.type, "amazonBedrock");
-          assert.strictEqual(status.auth.label, "Amazon Bedrock");
-        }),
-      );
-
-      it.effect("returns unavailable when codex is missing", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.fail(
-              new CodexErrors.CodexAppServerSpawnError({
-                command: "codex app-server",
-                cause: new Error("spawn codex ENOENT"),
-              }),
-            ),
-          );
-          assert.strictEqual(status.status, "error");
-          assert.strictEqual(status.installed, false);
-          assert.strictEqual(status.auth.status, "unknown");
-          assert.strictEqual(
-            status.message,
-            "Codex CLI (`codex`) is not installed or not on PATH.",
-          );
-        }),
-      );
-
-      it.effect("closes the app-server probe scope when provider status times out", () =>
-        Effect.gen(function* () {
-          const killCalls = yield* Ref.make(0);
-          const statusFiber = yield* checkCodexProviderStatus(
-            { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
-            undefined,
-            isolatedCodexProbeEnvironment,
-          ).pipe(Effect.provide(hangingScopedSpawnerLayer(killCalls)), Effect.forkChild);
-
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust("11 seconds");
-          yield* Effect.yieldNow;
-
-          const status = yield* Fiber.join(statusFiber);
-          assert.strictEqual(status.status, "error");
-          assert.strictEqual(
-            status.message,
-            "Timed out while checking Codex app-server provider status.",
-          );
-          assert.strictEqual(yield* Ref.get(killCalls), 1);
-        }),
-      );
-    });
-
     describe("ProviderRegistryLive", () => {
       it.effect(
         "shares the Gemini quota refresh allowance across views and turn ends by exact account",
@@ -2076,6 +1719,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           },
         } as const satisfies ServerProvider;
 
+        const replacement = {
+          ...inconclusiveProvider,
+          accountGeneration: "2ea0a680-3bca-44c2-ae3e-b055b97675f5",
+        };
+        assert.deepStrictEqual(mergeProviderSnapshot(previousProvider, replacement), replacement);
         const retained = mergeProviderSnapshot(previousProvider, inconclusiveProvider);
         assert.strictEqual(retained.status, "ready");
         assert.deepStrictEqual(retained.auth, previousProvider.auth);
@@ -2636,20 +2284,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           models: [],
         } satisfies ServerProvider;
 
-        const mergedProviders = mergeProviderSnapshots(previousProviders, [
+        const mergedExternalProvider = mergeProviderSnapshot(
+          previousProviders[0],
           refreshedExternalProvider,
-        ]);
-        const persistedProviders = selectProvidersByKind(
-          mergedProviders,
-          new Set([ProviderDriverKind.make("externalDriver")]),
         );
 
-        assert.deepStrictEqual(persistedProviders, [
-          {
-            ...refreshedExternalProvider,
-            models: [...previousProviders[0].models],
-          },
-        ]);
+        assert.deepStrictEqual(mergedExternalProvider, {
+          ...refreshedExternalProvider,
+          models: [...previousProviders[0].models],
+        });
       });
 
       it.effect("persists the merged snapshot when a live update has empty models", () =>
@@ -3693,9 +3336,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
 
       it.effect("skips codex probes entirely when the provider is disabled", () =>
         Effect.gen(function* () {
-          const status = yield* checkCodexProviderStatus(disabledCodexSettings).pipe(
-            Effect.provide(failingSpawnerLayer("spawn codex ENOENT")),
-          );
+          const status = yield* checkCodexCliProviderStatus(
+            disabledCodexSettings,
+            isolatedCodexProbeEnvironment,
+          ).pipe(Effect.provide(failingSpawnerLayer("spawn codex ENOENT")));
           assert.strictEqual(status.enabled, false);
           assert.strictEqual(status.status, "disabled");
           assert.strictEqual(status.installed, false);
@@ -3731,7 +3375,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
                 code: 1,
               }));
               const status = yield* checkCodexCliProviderStatus(
-                { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+                {
+                  ...defaultCodexSettings,
+                  binaryPath:
+                    process.platform === "win32"
+                      ? "C:\\cafecode-fixture-missing\\codex.exe"
+                      : "/cafecode-fixture-missing/codex.exe",
+                },
                 isolatedCodexProbeEnvironment,
               ).pipe(Effect.provide(layer));
 
@@ -3768,7 +3418,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             "Unknown launcher failure with private-secret-sentinel at /private/user/provider-install; Node.js v25.9.0",
           ]) {
             const status = yield* checkCodexCliProviderStatus(
-              { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+              {
+                ...defaultCodexSettings,
+                binaryPath:
+                  process.platform === "win32"
+                    ? "C:\\cafecode-fixture-missing\\codex.exe"
+                    : "/cafecode-fixture-missing/codex.exe",
+              },
               isolatedCodexProbeEnvironment,
             ).pipe(
               Effect.provide(mockSpawnerLayer(() => ({ stdout: detail, stderr: detail, code: 1 }))),
@@ -3787,7 +3443,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("does not expose a failed version probe's spawn exception", () =>
         Effect.gen(function* () {
           const status = yield* checkCodexCliProviderStatus(
-            { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+            {
+              ...defaultCodexSettings,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            },
             isolatedCodexProbeEnvironment,
           ).pipe(
             Effect.provide(
@@ -3848,7 +3510,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         Effect.gen(function* () {
           const probeArgs: string[] = [];
           const status = yield* checkCodexCliProviderStatus(
-            { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+            {
+              ...defaultCodexSettings,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            },
             isolatedCodexProbeEnvironment,
           ).pipe(
             Effect.provide(
@@ -3955,7 +3623,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           yield* fileSystem.chmod(authPath, 0o600);
 
           const status = yield* checkCodexCliProviderStatus(
-            decodeCodexSettings({ homePath, binaryPath: "/cafecode-fixture-missing/codex.exe" }),
+            decodeCodexSettings({
+              homePath,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            }),
             isolatedCodexProbeEnvironment,
           ).pipe(
             Effect.provide(
@@ -4038,7 +3712,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
               throw new Error(`Unexpected subscription probe: ${command}`);
             });
             const status = yield* checkCodexCliProviderStatus(
-              decodeCodexSettings({ homePath, binaryPath: "/cafecode-fixture-missing/codex.exe" }),
+              decodeCodexSettings({
+                homePath,
+                binaryPath:
+                  process.platform === "win32"
+                    ? "C:\\cafecode-fixture-missing\\codex.exe"
+                    : "/cafecode-fixture-missing/codex.exe",
+              }),
               isolatedCodexProbeEnvironment,
             ).pipe(Effect.provide(layer));
             assert.strictEqual(status.auth.label, testCase.label);
@@ -4067,7 +3747,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
               return Response.json({ plan_type: "promax" });
             }) as typeof fetch;
             const status = yield* checkCodexCliProviderStatus(
-              decodeCodexSettings({ homePath, binaryPath: "/cafecode-fixture-missing/codex.exe" }),
+              decodeCodexSettings({
+                homePath,
+                binaryPath:
+                  process.platform === "win32"
+                    ? "C:\\cafecode-fixture-missing\\codex.exe"
+                    : "/cafecode-fixture-missing/codex.exe",
+              }),
               isolatedCodexProbeEnvironment,
             ).pipe(
               Effect.provide(
@@ -4212,7 +3898,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           }) as typeof fetch;
 
           const status = yield* checkCodexCliProviderStatus(
-            decodeCodexSettings({ homePath, binaryPath: "/cafecode-fixture-missing/codex.exe" }),
+            decodeCodexSettings({
+              homePath,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            }),
             isolatedCodexProbeEnvironment,
           ).pipe(
             Effect.provide(
@@ -4568,7 +4260,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           );
 
           const status = yield* checkCodexCliProviderStatus(
-            decodeCodexSettings({ homePath, binaryPath: "/cafecode-fixture-missing/codex.exe" }),
+            decodeCodexSettings({
+              homePath,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            }),
             isolatedCodexProbeEnvironment,
           ).pipe(
             Effect.provide(
@@ -4609,7 +4307,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           });
 
           const status = yield* checkCodexCliProviderStatus(
-            decodeCodexSettings({ homePath, binaryPath: "/cafecode-fixture-missing/codex.exe" }),
+            decodeCodexSettings({
+              homePath,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            }),
             isolatedCodexProbeEnvironment,
           ).pipe(Effect.provide(layer));
 
@@ -4628,7 +4332,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("returns unauthenticated when Codex CLI reports not logged in", () =>
         Effect.gen(function* () {
           const status = yield* checkCodexCliProviderStatus(
-            { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+            {
+              ...defaultCodexSettings,
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\cafecode-fixture-missing\\codex.exe"
+                  : "/cafecode-fixture-missing/codex.exe",
+            },
             isolatedCodexProbeEnvironment,
           ).pipe(
             Effect.provide(
@@ -4660,12 +4370,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
     // ── checkClaudeProviderStatus tests ──────────────────────────
 
     describe("checkClaudeProviderStatus", () => {
+      // Drive-qualified `.exe` on Windows keeps mock-spawner status tests independent
+      // of host PATH lookups and root-relative drive semantics.
+      const mockClaudeSettings: ClaudeSettings = {
+        ...defaultClaudeSettings,
+        binaryPath:
+          process.platform === "win32"
+            ? "C:\\cafecode-fixture-missing\\claude.exe"
+            : "/cafecode-fixture-missing/claude.exe",
+      };
+
       it.effect("rejects failed version output as native concurrency evidence", () =>
         Effect.gen(function* () {
           const calls: string[] = [];
           let capabilityProbeCalls = 0;
           const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             () =>
               Effect.sync(() => {
                 capabilityProbeCalls += 1;
@@ -4696,11 +4416,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
 
       it.effect("does not publish failed version stdout or stderr as repair guidance", () =>
         Effect.gen(function* () {
-          const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
-            undefined,
-            {},
-          ).pipe(
+          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, undefined, {}).pipe(
             Effect.provide(
               mockSpawnerLayer(() => ({
                 stdout: "Node.js 24.21.0 synthetic-private-stdout-marker\n",
@@ -4721,10 +4437,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
 
       it.effect("returns ready when claude is installed and authenticated", () =>
         Effect.gen(function* () {
-          const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
-            claudeCapabilities(),
-          );
+          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, claudeCapabilities());
           assert.strictEqual(status.status, "ready");
           assert.strictEqual(status.installed, true);
           assert.strictEqual(status.auth.status, "authenticated");
@@ -4811,7 +4524,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         it.effect(testCase.name, () =>
           Effect.gen(function* () {
             const status = yield* checkClaudeProviderStatus(
-              defaultClaudeSettings,
+              mockClaudeSettings,
               claudeCapabilities(testCase.capabilities),
             );
             assert.strictEqual(status.status, testCase.status);
@@ -4820,7 +4533,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
               assert.isUndefined(status.auth.email);
               assert.isUndefined(status.auth.label);
             }
-            if (testCase.auth === "unauthenticated") assert.include(status.message, "/login");
+            if (testCase.auth === "unauthenticated") {
+              assert.include(status.message, "claude auth login");
+            }
           }).pipe(
             Effect.provide(
               mockSpawnerLayer((args) => {
@@ -4837,7 +4552,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("reports needs-login when the adapter has observed a Claude auth failure", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             claudeCapabilities(),
             undefined,
             Effect.succeed(true),
@@ -4849,7 +4564,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           // version evidence. The support bit is not proof of authentication.
           assert.strictEqual(status.version, "2.1.288");
           assert.strictEqual(supportsSubagentConcurrency("claudeAgent", status.version), true);
-          assert.include(String(status.message), "/login");
+          assert.include(String(status.message), "claude auth login");
         }).pipe(
           Effect.provide(
             mockSpawnerLayer((args) => {
@@ -4867,7 +4582,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const release = yield* Deferred.make<void>();
           const authFailure = yield* Ref.make(false);
           const pending = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             () =>
               Deferred.succeed(initializing, undefined).pipe(
                 Effect.andThen(Deferred.await(release)),
@@ -5294,7 +5009,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("returns claude auth email from initialization result", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             claudeCapabilities({ email: "claude@example.com" }),
           );
           assert.strictEqual(status.auth.status, "authenticated");
@@ -5335,7 +5050,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const claudeHome = path.resolve("/tmp/t3code-claude-home");
           const status = yield* checkClaudeProviderStatus(
             {
-              ...defaultClaudeSettings,
+              ...mockClaudeSettings,
               homePath: claudeHome,
             },
             claudeCapabilities(),
@@ -5360,7 +5075,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             const path = yield* Path.Path;
             const status = yield* checkClaudeProviderStatus(
               {
-                ...defaultClaudeSettings,
+                ...mockClaudeSettings,
                 homePath: path.resolve("synthetic-claude-status-home"),
                 maxOutputTokens: 128_000,
               },
@@ -5380,7 +5095,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("includes probed claude slash commands in the provider snapshot", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             claudeCapabilities({
               subscriptionType: "maxplan",
               slashCommands: [
@@ -5420,7 +5135,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("deduplicates probed claude slash commands by name", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             claudeCapabilities({
               subscriptionType: "maxplan",
               slashCommands: [
@@ -5463,7 +5178,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       it.effect("returns an api key label for claude api key auth", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
+            mockClaudeSettings,
             claudeCapabilities({ tokenSource: "ANTHROPIC_AUTH_TOKEN" }),
           );
           assert.strictEqual(status.status, "ready");
@@ -5489,10 +5204,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
 
       it.effect("returns unavailable when claude is missing", () =>
         Effect.gen(function* () {
-          const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
-            claudeCapabilities(),
-          );
+          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, claudeCapabilities());
           assert.strictEqual(status.status, "error");
           assert.strictEqual(status.installed, false);
           assert.strictEqual(status.auth.status, "unknown");
@@ -5503,12 +5215,41 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         }).pipe(Effect.provide(failingSpawnerLayer("spawn claude ENOENT"))),
       );
 
+      it.effect(
+        "classifies refused Windows Claude command spellings as unverified/not installed without spawning",
+        () =>
+          Effect.gen(function* () {
+            let spawnCount = 0;
+            const countingSpawner = Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make(() => {
+                spawnCount += 1;
+                return Effect.die(new Error("Refused Windows command must not spawn."));
+              }),
+            );
+            for (const binaryPath of ["C:\\Apps\\claude.ps1", "C:claude"]) {
+              const status = yield* checkClaudeProviderStatus(
+                { ...defaultClaudeSettings, binaryPath },
+                claudeCapabilities(),
+                { PATH: "C:\\Apps" },
+                undefined,
+                "win32",
+              ).pipe(Effect.provide(countingSpawner));
+              assert.strictEqual(status.installed, false);
+              assert.strictEqual(status.status, "error");
+              assert.strictEqual(status.auth.status, "unknown");
+              assert.strictEqual(
+                status.message,
+                "Claude Agent CLI command availability could not be verified. Check the binary selected in provider settings.",
+              );
+            }
+            assert.strictEqual(spawnCount, 0);
+          }),
+      );
+
       it.effect("returns error when version check fails with non-zero exit code", () =>
         Effect.gen(function* () {
-          const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
-            claudeCapabilities(),
-          );
+          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, claudeCapabilities());
           assert.strictEqual(status.status, "error");
           assert.strictEqual(status.installed, true);
         }).pipe(
@@ -5529,10 +5270,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
 
       it.effect("returns warning when the Claude initialization result is unavailable", () =>
         Effect.gen(function* () {
-          const status = yield* checkClaudeProviderStatus(
-            defaultClaudeSettings,
-            noClaudeCapabilities,
-          );
+          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, noClaudeCapabilities);
           assert.strictEqual(status.status, "warning");
           assert.strictEqual(status.installed, true);
           assert.strictEqual(status.auth.status, "unknown");

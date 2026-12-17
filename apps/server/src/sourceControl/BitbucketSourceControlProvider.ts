@@ -1,5 +1,4 @@
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import { SourceControlProviderError } from "@cafecode/contracts";
 
 import * as BitbucketApi from "./BitbucketApi.ts";
@@ -29,8 +28,6 @@ export const make = Effect.fn("makeBitbucketSourceControlProvider")(function* ()
         .pipe(Effect.mapError((error) => providerError("getRepositoryCloneUrls", error))),
   });
 });
-
-export const layer = Layer.effect(SourceControlProvider.SourceControlProvider, make());
 
 export const makeDiscovery = Effect.fn("makeBitbucketSourceControlProviderDiscovery")(function* () {
   const bitbucket = yield* BitbucketApi.BitbucketApi;

@@ -1,21 +1,45 @@
 # Gemini in Cafe Code
 
 1. Install the standalone [Google Antigravity CLI](https://antigravity.google/docs/install?tab=cli) on the machine running the Cafe server. Cafe supports ACP in CLI 1.5.9 and newer. Google added Gemini 4 Neon in 1.5.11. [Antigravity changelog](https://antigravity.google/docs/changelog)
-2. Sign in from **Settings → Agents** using **Log in** (works for both local and remote Cafe environments: open the Google sign-in link in your browser and paste the authorization code or callback URL), or run `agy acp --login` directly on the machine running the server. If Google requires additional account verification (reported either during login/discovery or by Antigravity's eligibility check in `/usage`), Cafe marks the account as **Verification required** and exposes **Verify account** on the card to fetch a fresh Google verification link directly—or switch to a different Google account—without forcing a redundant sign-in. [Google ACP setup](https://antigravity.google/docs/ide/extensions/acp/)
-3. To add a second Gemini account, open **Settings → Agents** and click **Add account** (or click the **Add another Gemini account** button on your existing Gemini card). Enter the absolute path to the standalone executable if `agy` on PATH opens the IDE. Leave **Create a private provider home** on to keep its sign-in, history, and usage limits isolated, then click **Add & log in** (or use **Log in** on the new card).
+2. In **Settings → Agents**, select **Add account → Gemini** or **Add another Gemini account**. Leave **Create a separate Gemini profile** on and click **Add & log in**. Enter the absolute path to the standalone executable if `agy` on PATH opens the IDE.
+3. For an existing profile, click **Log in** on its card. Open the Google sign-in link and paste the authorization code or callback URL. This works on local and remote servers. If Google asks for additional verification during login, discovery or `/usage`, click **Verify account** for a fresh link. Running `agy acp --login` without profile options signs in the terminal account. [Google ACP setup](https://antigravity.google/docs/ide/extensions/acp/)
 4. Refresh the provider after changing accounts, updating the CLI, or gaining access to models. Choose an available Gemini model in the composer. Atrium can filter by Gemini and shows the model, thinking setting, and permissions recorded for the turn.
 
 ### Private Google sign-in
 
+Each Gemini profile has its own Google sign-in and Antigravity history.
+All profiles use the server user's ordinary home directory for shell tools in
+both Debug and Production. Git, `gh`, SSH and Wrangler can use the same settings
+and saved credentials across profiles. Check which account each tool uses
+before publishing changes. Signing into the same Google account twice still
+shares its service quota.
+
+If an older Debug card has both a private profile and **Allow shared native
+provider state** saved, the private profile takes precedence on the next
+launch. The old switch could select the terminal's Google login instead.
+The card's **Advanced** tab shows the account directory. A profile that has
+never been signed in needs **Log in** on that card. To deliberately use the
+terminal's Google account and history, turn off **Create a separate Gemini
+profile** when adding an account.
+
 Cafe gives each new private instance a backend-owned directory. Google sign-in,
-ACP model discovery, chat and headless `/usage` use that directory through
-`--gemini_dir` and request file-only storage with
-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` instead of the OS keychain or credential
-store. Cafe leaves the credential file to `agy`. Private Antigravity homes
-require Antigravity CLI 1.5.16 or newer and work across macOS, Linux, and
-Windows. Older CLI versions can use the explicit existing-home choice in Add
-account. Debug requires explicit **Allow shared native provider state** for
-that choice.
+ACP model discovery, account-status checks (`agy login --status` on CLI 1.5.28
+or newer), chat and headless `/usage` use that directory through `--gemini_dir`
+and request file-only storage with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` instead
+of the OS keychain or credential store. Cafe leaves the credential file to
+`agy`, and on CLI 1.5.28 or newer surfaces the signed-in email (redacted until
+revealed in Settings) alongside the reported plan tier when available. Private
+Antigravity homes require Antigravity CLI 1.5.16 or newer and work across macOS,
+Linux, and Windows. Older CLI versions can use the explicit existing-home
+choice in Add account. Debug requires explicit **Allow shared native provider
+state** for that choice.
+
+Deleting a Gemini account removes its configuration from Cafe. Its private
+files remain on disk. Adding a private account again creates a fresh directory
+and requires Google sign-in, even if you reuse the same display name or
+instance ID. Renaming, disabling and re-enabling an account keeps its directory.
+Accounts saved by earlier versions keep their original directory. Removing a
+card that used the terminal login leaves that terminal login intact.
 
 Native resume receipts retain the private home's scope. Existing accounts use
 their saved native selection and resumable history. Resume under a different
@@ -46,7 +70,9 @@ With Antigravity CLI 1.5.10 or newer, Cafe shows background replies in the main 
 
 With Antigravity CLI 1.5.28 or newer and a matching native record format, **Tasks** shows the individual subagents Gemini launches. Each row uses the child's assigned role and follows its native working or waiting state across turns. Idle children leave the active roster and stay in the turn's history. A child can wake and return to the roster. Open a row to see its recorded status. Cafe starts tracking from a launch it observes on the current native connection.
 
-Cafe checks the current Gemini process for foreground work, open tools, and pending input before closing a chat for inactivity. A finished foreground response can leave those tools active. Explicit Stop still cancels the session. A fresh Gemini session gets a new Cafe management MCP connection, even when it resumes the same conversation.
+With Antigravity CLI 1.5.28 or newer, **Tasks → Workflows** shows the phases, agents, and live status of a `run_workflow` launch that Cafe observes on the current native connection. The cards are read-only. If Cafe can’t find a matching local workflow record, it shows the ordinary tool row.
+
+Cafe checks the current Gemini process for foreground work, open tools, and pending input before closing a chat for inactivity. A finished foreground response can leave those tools active. Explicit Stop still cancels the session. You can also restart a Gemini account's runtime from **Settings → Agents**, which stops active sessions for that account and refreshes its provider status; subsequent turns reopen through acknowledged ACP resume or load. A fresh Gemini session gets a new Cafe management MCP connection, even when it resumes the same conversation.
 
 **Settings → Usage** and **Atrium → Usage & Cost** include Gemini tokens from qualifying Antigravity CLI prompt responses. A response reports input, output, and, when present, cached reads and thinking tokens. Cached reads count toward input, and thinking counts toward output. Reports from overlapping steering requests cover the final response only, so Cafe marks that accounting as partial. Context-window occupancy remains in the chat’s Context window panel.
 
@@ -54,10 +80,12 @@ The context meter uses usage reports from the current Antigravity session during
 
 When the configured Antigravity CLI returns a matching built-in `/usage` report, the chat’s **Usage** popover, docked session sidebar, and **Settings → Agents** show account quota for the selected Gemini provider instance. A visible quota view on an owner connection checks on open and about once a minute while it remains visible. It reuses readings younger than a minute. Visible views and completed turns share one usage-only refresh allowance per minute for the exact provider instance. At most two view-triggered reads run at once, and a view that encounters that limit tries on its next regular check. **Refresh provider status** in Settings also requests a reading.
 
-Cafe uses the configured CLI and its native sign-in and allows up to 15 seconds for the `/usage` report. Each model group shows the reported five-hour and weekly percentages and reset times when available. A reset time alone leaves the percentage unknown. If a refresh is inconclusive, Cafe shows the last reading from the same running provider instance with its original observation time. Cafe clears it on sign-in refusal, an explicit empty report, or replacement of the provider instance or qualified executable. This history lives in memory. CLI versions without a matching report can still chat. [Antigravity model quotas](https://antigravity.google/docs/cli/commands/usage) · [Antigravity CLI changelog](https://antigravity.google/docs/changelog#v1111)
+Cafe uses the configured CLI and its native sign-in and allows up to 15 seconds for the `/usage` report. Each model group shows the reported five-hour and weekly percentages and reset times when available. A reset time alone leaves the percentage unknown. If a refresh is inconclusive, Cafe shows the last reading from the same running provider instance with its original observation time. Cafe clears it on sign-in refusal, an explicit empty report, replacement of the provider instance or qualified executable, or when a different signed-in account email is observed. This history lives in memory. CLI versions without a matching report can still chat. [Antigravity model quotas](https://antigravity.google/docs/cli/commands/usage) · [Antigravity CLI changelog](https://antigravity.google/docs/changelog#v1111)
 
 **Full access** starts Antigravity with its native tool-approval bypass flag for the selected Gemini account. Cafe checks the process options and the CLI’s acknowledged mode before sending. An older idle session reconciles its launch options on the next send and resumes the same conversation when the CLI supports it. Turn history reports the settings recorded at the time. [Antigravity execution modes](https://antigravity.google/docs/cli/modes/) · [ACP launch flags](https://antigravity.google/docs/ide/extensions/acp/)
 
 Cafe attaches its management MCP when it opens or resumes a Gemini session. The connection uses the chat’s exact provider instance and follows **Settings → Agents → Agent access → Let agents manage Cafe**. An already running native session gets the connection on its next stop and resume. [Cafe Code MCP](cafe-mcp.md) · [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
 
-Gemini uses one workspace per session. Cafe sandbox overrides, thread goals, and Cafe Secrets are unavailable for this provider.
+Cafe Secrets is supported when the configured Antigravity CLI advertises `_meta.antigravity.systemPrompt.append` capability during ACP initialization. On open and resume/load, Cafe attaches a fresh chat-bound private runner invocation through `_meta.antigravity.systemPrompt.append`. Gemini calls the runner through its ordinary shell tool and permission policy without any blanket approval. Composer sends, steering, queued follow-ups, and structured ACP form elicitation free-text answers all participate; older or unconfirmed CLIs fail closed on secret-bearing messages while keeping reference-free chats available. [Cafe Secrets](cafe-secrets.md)
+
+Gemini uses one workspace per session. Cafe sandbox overrides and thread goals are unavailable for this provider.

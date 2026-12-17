@@ -93,9 +93,7 @@ import {
   GeneralSettingsPanel,
   LanguageSettingsRow,
   ChatSettingsPanel,
-  FilesSettingsPanel,
   ProviderSettingsPanel,
-  SystemSettingsPanel,
   TextGenerationModelSettingsRow,
   useSettingsRestore,
 } from "./SettingsPanels";
@@ -1526,7 +1524,7 @@ describe("settings panels", () => {
 
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
 
@@ -1576,7 +1574,7 @@ describe("settings panels", () => {
 
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
 
@@ -1617,7 +1615,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect.element(page.getByText("(installed app)", { exact: false })).toBeInTheDocument();
@@ -1698,7 +1696,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     pendingRender = renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     ownedMount = await pendingRender;
@@ -1818,7 +1816,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     pendingRender = renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     ownedMount = await pendingRender;
@@ -1875,7 +1873,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect.element(page.getByText("Not checked yet.")).toBeInTheDocument();
@@ -1919,7 +1917,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect.element(page.getByText("Not checked yet.")).toBeInTheDocument();
@@ -1947,7 +1945,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect
@@ -1977,7 +1975,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect.element(page.getByText("Not checked yet.")).toBeInTheDocument();
@@ -2016,7 +2014,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect
@@ -2049,7 +2047,7 @@ describe("settings panels", () => {
 
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
 
@@ -2078,7 +2076,7 @@ describe("settings panels", () => {
 
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
 
@@ -2105,7 +2103,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderPower(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     const toggle = page.getByRole("switch", { name: "Work with the lid closed" });
@@ -2131,7 +2129,7 @@ describe("settings panels", () => {
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderPower(
       <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
+        <GeneralSettingsPanel />
       </AppAtomRegistryProvider>,
     );
     await expect
@@ -2201,13 +2199,20 @@ describe("settings panels", () => {
     expect(actions).toEqual(["intent:false", "persist:false"]);
   });
 
-  it("preserves primary settings optimistic behavior and failure feedback", async () => {
+  it("previews a primary sidebar change, rolls it back and reports a failed save", async () => {
     const desktopBridge = createDesktopBridgeStub();
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
     const failure = new Error("fixture write failure");
-    updateClientSettings.mockRejectedValueOnce(failure);
-    setServerConfigSnapshot(createBaseServerConfig());
+    let rejectWrite!: (error: Error) => void;
+    updateClientSettings.mockImplementationOnce(
+      () =>
+        new Promise<never>((_, reject) => {
+          rejectWrite = reject;
+        }),
+    );
+    const initial = createBaseServerConfig();
+    setServerConfigSnapshot(initial);
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const toast = vi.spyOn(toastManager, "add");
     try {
@@ -2220,11 +2225,19 @@ describe("settings panels", () => {
         .getByRole("group", { name: "Sidebar image" })
         .getByRole("button", { name: "Match color", exact: true })
         .click();
+      expect(updateClientSettings).toHaveBeenCalledOnce();
+      expect(getServerConfig()?.clientSettings.sidebarImageSource).toBe("match");
+      expect(toast).not.toHaveBeenCalled();
+      rejectWrite(failure);
       await vi.waitFor(() =>
         expect(errorLog).toHaveBeenCalledWith("[CLIENT_SETTINGS] client update failed", failure),
       );
-      expect(getServerConfig()?.clientSettings.sidebarImageSource).toBe("match");
-      expect(toast).not.toHaveBeenCalled();
+      expect(getServerConfig()?.clientSettings.sidebarImageSource).toBe(
+        initial.clientSettings.sidebarImageSource,
+      );
+      expect(toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "error", title: "Settings were not saved" }),
+      );
     } finally {
       errorLog.mockRestore();
       toast.mockRestore();
@@ -2914,6 +2927,18 @@ describe("settings panels", () => {
     await expect
       .element(page.getByRole("button", { name: "Choose image" }))
       .not.toBeInTheDocument();
+    // Collapsed rows with SettingsNested must keep symmetrical vertical padding
+    // matching plain rows (never pb-0 when their nested branch is closed).
+    const plainRowStyle = getComputedStyle(
+      document.querySelector<HTMLElement>('[data-settings-search-id="appearance.sidebarSearch"]')!,
+    );
+    for (const searchId of ["appearance.sidebarImage", "appearance.weatherLayer"]) {
+      const style = getComputedStyle(
+        document.querySelector<HTMLElement>(`[data-settings-search-id="${searchId}"]`)!,
+      );
+      expect(style.paddingTop).toBe(plainRowStyle.paddingTop);
+      expect(style.paddingBottom).toBe(plainRowStyle.paddingBottom);
+    }
     await page.screenshot({
       element: imageModes.element().closest("section")!,
       path: "../../../../../.explorations/settings-reorganization/sidebar-image-disabled.png",
@@ -3038,6 +3063,22 @@ describe("settings panels", () => {
       expect(getDevicePreferencesSnapshot().showSidebarSearch).toBe(false);
     });
 
+    // Dev badge toggle is shown on Dev desktop builds and stays device-local.
+    const callsBeforeDevBadge = updateClientSettings.mock.calls.length;
+    await expect.element(page.getByText("Dev badge", { exact: true })).toBeInTheDocument();
+    const devBadgeSwitch = page.getByRole("switch", { name: "Show Dev badge", exact: true });
+    await expect.element(devBadgeSwitch).toBeChecked();
+    await devBadgeSwitch.click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().showSidebarDevBadge).toBe(false);
+    });
+    expect(updateClientSettings).toHaveBeenCalledTimes(callsBeforeDevBadge);
+    await page.getByRole("button", { name: "Reset Dev badge to default", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().showSidebarDevBadge).toBe(true);
+    });
+    await expect.element(devBadgeSwitch).toBeChecked();
+
     // The image credit only applies while an image is shown, so it is nested
     // under the image row and hidden once the image is turned off.
     await expect.element(page.getByText("Show image credit")).toBeVisible();
@@ -3113,6 +3154,20 @@ describe("settings panels", () => {
     await vi.waitFor(() => {
       expect(getDevicePreferencesSnapshot().ambianceSurfaceThread).toBe(false);
     });
+  });
+
+  it("omits the Dev badge toggle when the desktop source update bridge is unavailable", async () => {
+    delete window.desktopBridge;
+    setServerConfigSnapshot(createBaseServerConfig());
+    mounted = await renderWithTestRouter(
+      <AppAtomRegistryProvider>
+        <AppearanceSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(page.getByText("Search button")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("switch", { name: "Show Dev badge" }))
+      .not.toBeInTheDocument();
   });
 
   it("unlocks the Dekai icon after ten clicks on the App icon title and restores it the same way", async (context) => {
@@ -3245,7 +3300,7 @@ describe("settings panels", () => {
     try {
       mounted = await renderWithTestRouter(
         <AppAtomRegistryProvider>
-          <FilesSettingsPanel />
+          <GeneralSettingsPanel />
         </AppAtomRegistryProvider>,
       );
 
@@ -4436,7 +4491,14 @@ describe("settings panels", () => {
       await page.getByLabelText(/Display name/).fill("Personal");
       await page.getByRole("button", { name: "Advanced", exact: true }).click();
       await expect
-        .element(page.getByRole("switch", { name: "Create a private provider home" }))
+        .element(
+          page.getByRole("switch", {
+            name:
+              driver === "gemini"
+                ? "Create a separate Gemini profile"
+                : "Create a private provider home",
+          }),
+        )
         .toBeChecked();
       await page.getByRole("button", { name: "Add account", exact: true }).click();
 
@@ -4453,6 +4515,34 @@ describe("settings panels", () => {
       });
     },
   );
+
+  it("uses the terminal Gemini login in Debug only when the user turns off separate profiles", async () => {
+    const config = createBaseServerConfig();
+    const updateSettings = installProviderAccountSettings({ ...config, dataProfile: "debug" });
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await page.getByRole("radio", { name: "Gemini" }).click();
+    await expect.element(page.getByText(/Git and other shell tools/)).toBeVisible();
+    await page.getByRole("button", { name: "Advanced", exact: true }).click();
+    await page.getByRole("switch", { name: "Create a separate Gemini profile" }).click();
+    await expect.element(page.getByText(/existing Antigravity sign-in/)).toBeVisible();
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
+      providerInstances: {
+        ...config.settings.providerInstances,
+        gemini: {
+          driver: ProviderDriverKind.make("gemini"),
+          enabled: true,
+          nativeHomeMode: "existing",
+          debugStateSharing: true,
+        },
+      },
+    });
+  });
 
   it("generates unique IDs without replacing legacy or explicit accounts", async () => {
     const axiom = { driver: ProviderDriverKind.make("axiom"), enabled: true };
@@ -4543,11 +4633,13 @@ describe("settings panels", () => {
     });
     expect(subscribeProviderDeviceLogin).not.toHaveBeenCalled();
 
+    const accountGeneration = "12efd80a-396b-4189-ae40-fbbde0901c7a";
     setServerConfigSnapshot({
       ...getServerConfig()!,
       providers: [
         {
           instanceId: expectedId,
+          accountGeneration,
           driver: ProviderDriverKind.make("gemini"),
           enabled: true,
           installed: true,
@@ -4563,11 +4655,136 @@ describe("settings panels", () => {
       ],
     });
 
+    // A status can arrive before the settings write is acknowledged. Keep it
+    // for the matching entry without initiating sign-in against the local draft.
+    expect(subscribeProviderDeviceLogin).not.toHaveBeenCalled();
+    const updated = getServerConfig()!;
+    setServerConfigSnapshot({
+      ...updated,
+      settings: {
+        ...updated.settings,
+        providerInstances: {
+          ...updated.settings.providerInstances,
+          [expectedId]: { ...updated.settings.providerInstances[expectedId]!, accountGeneration },
+        },
+      },
+    });
+
     await expect
       .element(page.getByRole("heading", { name: /Sign in to Gemini Work/ }))
       .toBeVisible();
     expect(subscribeProviderDeviceLogin).toHaveBeenCalledTimes(1);
     expect(subscribeProviderDeviceLogin.mock.calls[0]?.[0]).toEqual({ instanceId: expectedId });
+  });
+
+  it("waits for the new Gemini home when Add & log in reuses a deleted account ID", async () => {
+    const base = createBaseServerConfig();
+    const id = ProviderInstanceId.make("gemini");
+    const driver = ProviderDriverKind.make("gemini");
+    const previous: ServerProvider = {
+      instanceId: id,
+      driver,
+      enabled: true,
+      installed: true,
+      version: "1.5.28",
+      status: "ready",
+      auth: { status: "authenticated" },
+      continuation: { groupKey: `gemini:instance:gemini:home:${"a".repeat(64)}` },
+      checkedAt: "2026-05-04T10:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const updateSettings = installProviderAccountSettings({
+      ...base,
+      settings: {
+        ...base.settings,
+        providerInstances: {
+          ...base.settings.providerInstances,
+          [id]: { driver, enabled: true, nativeHomeMode: "private" },
+        },
+      },
+      providers: [previous],
+    });
+    const login = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>(() => () => {});
+    window.nativeApi!.server.subscribeProviderDeviceLogin = login;
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(page.getByText("Authenticated", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "More actions for Gemini", exact: true }).click();
+    await page
+      .getByRole("menuitem", { name: "Delete provider instance gemini", exact: true })
+      .click();
+    const heading = page.getByRole("heading", { name: "Gemini", exact: true });
+    await expect.element(heading).not.toBeInTheDocument();
+    expect(updateSettings.mock.calls[0]?.[0].providerInstances).toEqual(
+      base.settings.providerInstances,
+    );
+
+    // Reuse the unlabelled ID before a provider-status event removes the old snapshot.
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await page.getByRole("radio", { name: "Gemini" }).click();
+    await page.getByRole("button", { name: "Add & log in", exact: true }).click();
+    await expect.element(heading).toBeVisible();
+    expect(updateSettings.mock.calls[1]?.[0].providerInstances?.[id]).toEqual({
+      driver,
+      enabled: true,
+      nativeHomeMode: "private",
+    });
+    expect(page.getByText("Authenticated", { exact: true }).query()).toBeNull();
+    expect(login).not.toHaveBeenCalled();
+
+    // The settings stream can win the race against the probe. A late status
+    // from another incarnation must not consume the pending login either.
+    const accountGeneration = "64dd9032-ab41-4c20-92e4-7a71f66d3b36";
+    setServerConfigSnapshot({
+      ...base,
+      settings: {
+        ...base.settings,
+        providerInstances: {
+          ...base.settings.providerInstances,
+          [id]: {
+            driver,
+            enabled: true,
+            nativeHomeMode: "private",
+            accountGeneration,
+            displayName: "New Gemini",
+          },
+        },
+      },
+      providers: [
+        {
+          ...previous,
+          accountGeneration: "8ba331f0-9d75-4f6b-b469-9089bb7b802d",
+          continuation: { groupKey: `gemini:instance:gemini:home:${"c".repeat(64)}` },
+        },
+      ],
+    });
+    await expect
+      .element(page.getByRole("heading", { name: "New Gemini", exact: true }))
+      .toBeVisible();
+    expect(page.getByText("Authenticated", { exact: true }).query()).toBeNull();
+    expect(login).not.toHaveBeenCalled();
+
+    setServerConfigSnapshot({
+      ...getServerConfig()!,
+      providers: [
+        {
+          ...previous,
+          accountGeneration,
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          authActions: { login: true, deviceCodeLogin: true },
+          continuation: { groupKey: `gemini:instance:gemini:home:${"b".repeat(64)}` },
+        },
+      ],
+    });
+    await expect.element(page.getByRole("heading", { name: "Sign in to Gemini" })).toBeVisible();
+    expect(login).toHaveBeenCalledTimes(1);
+    expect(login.mock.calls[0]?.[0]).toEqual({ instanceId: id });
   });
 
   it("exposes Verify account for Gemini verification-required accounts and lets users switch accounts", async () => {
@@ -4667,6 +4884,152 @@ describe("settings panels", () => {
     await expect
       .element(page.getByRole("button", { name: "Open Google sign-in", exact: true }))
       .toBeVisible();
+  });
+
+  it("restarts Gemini runtimes from both the collapsed menu and expanded account header", async () => {
+    const base = createBaseServerConfig();
+    const defaultGeminiId = ProviderInstanceId.make("gemini");
+    const customGeminiId = ProviderInstanceId.make("gemini_work");
+    const config: ServerConfig = {
+      ...base,
+      providers: [
+        {
+          instanceId: defaultGeminiId,
+          driver: ProviderDriverKind.make("gemini"),
+          enabled: true,
+          installed: true,
+          version: "1.5.16",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-05-04T10:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: customGeminiId,
+          driver: ProviderDriverKind.make("gemini"),
+          displayName: "Gemini Work",
+          enabled: true,
+          installed: true,
+          version: "1.5.16",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-05-04T10:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      settings: {
+        ...base.settings,
+        providerInstances: {
+          ...base.settings.providerInstances,
+          [defaultGeminiId]: {
+            driver: ProviderDriverKind.make("gemini"),
+            enabled: true,
+          },
+          [customGeminiId]: {
+            driver: ProviderDriverKind.make("gemini"),
+            displayName: "Gemini Work",
+            enabled: true,
+            nativeHomeMode: "private",
+          },
+        },
+      },
+    };
+    installProviderAccountSettings(config);
+    const confirm = vi
+      .fn<LocalApi["dialogs"]["confirm"]>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true);
+    const restartProviderRuntime = vi
+      .fn<LocalApi["server"]["restartProviderRuntime"]>()
+      .mockResolvedValueOnce({
+        instanceId: defaultGeminiId,
+        provider: ProviderDriverKind.make("gemini"),
+        stoppedSessionCount: 1,
+        providers: config.providers,
+      })
+      .mockResolvedValueOnce({
+        instanceId: customGeminiId,
+        provider: ProviderDriverKind.make("gemini"),
+        stoppedSessionCount: 0,
+        providers: config.providers,
+      });
+    window.nativeApi!.dialogs = { confirm } as unknown as LocalApi["dialogs"];
+    window.nativeApi!.server.restartProviderRuntime = restartProviderRuntime;
+
+    const toast = vi.spyOn(toastManager, "add");
+    try {
+      mounted = await render(
+        <AppAtomRegistryProvider>
+          <ProviderSettingsPanelWithQuery />
+        </AppAtomRegistryProvider>,
+      );
+
+      await page.getByRole("button", { name: "More actions for Gemini", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Restart Gemini runtime", exact: true }).click();
+      await vi.waitFor(() => {
+        expect(confirm).toHaveBeenCalledTimes(1);
+      });
+      expect(confirm).toHaveBeenNthCalledWith(
+        1,
+        "Restart Gemini? Running turns may be interrupted.",
+      );
+      expect(restartProviderRuntime).not.toHaveBeenCalled();
+
+      await page.getByRole("button", { name: "More actions for Gemini", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Restart Gemini runtime", exact: true }).click();
+      await vi.waitFor(() => {
+        expect(restartProviderRuntime).toHaveBeenCalledTimes(1);
+      });
+      expect(confirm).toHaveBeenNthCalledWith(
+        2,
+        "Restart Gemini? Running turns may be interrupted.",
+      );
+      expect(restartProviderRuntime).toHaveBeenNthCalledWith(1, {
+        instanceId: defaultGeminiId,
+      });
+      await vi.waitFor(() => {
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "success",
+            title: "Gemini restarted",
+          }),
+        );
+      });
+
+      await page.getByRole("button", { name: "Open Gemini Work settings", exact: true }).click();
+      const inlineRestartButton = page.getByRole("button", {
+        name: "Restart Gemini Work runtime",
+        exact: true,
+      });
+      await expect.element(inlineRestartButton).toBeVisible();
+      await inlineRestartButton.click();
+
+      await vi.waitFor(() => {
+        expect(restartProviderRuntime).toHaveBeenCalledTimes(2);
+      });
+      expect(confirm).toHaveBeenNthCalledWith(
+        3,
+        "Restart Gemini Work? Running turns may be interrupted.",
+      );
+      expect(restartProviderRuntime).toHaveBeenNthCalledWith(2, {
+        instanceId: customGeminiId,
+      });
+      await vi.waitFor(() => {
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "success",
+            title: "Gemini Work restarted",
+          }),
+        );
+      });
+    } finally {
+      toast.mockRestore();
+    }
   });
 
   it.each(["", "invalid id", "codex", "axiom"])(

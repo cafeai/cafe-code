@@ -21,6 +21,7 @@ import { isMacPlatform, cn } from "../../lib/utils";
 import { useServerConfig, useServerProviders } from "../../rpc/serverState";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Kbd } from "../ui/kbd";
+import { isSidebarDevBadgeAvailable } from "../sidebar/SidebarDevBadge";
 import { SidebarGroup, SidebarGroupLabel, useSidebar } from "../ui/sidebar";
 import { getDriverOption } from "./providerDriverMeta";
 import {
@@ -73,6 +74,7 @@ function searchAvailability(macProviderHost: boolean): SettingsSearchAvailabilit
     macDesktop: desktop && isMacPlatform(navigator.platform),
     macProviderHost,
     appIcon: typeof bridge?.setAppIcon === "function",
+    devBadge: isSidebarDevBadgeAvailable(),
     macKeepAwake:
       typeof bridge?.getMacKeepAwakeState === "function" &&
       typeof bridge?.setMacKeepAwakeIntent === "function",

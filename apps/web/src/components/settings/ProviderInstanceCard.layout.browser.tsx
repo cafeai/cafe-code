@@ -12,6 +12,7 @@ import {
   type ProviderInstanceConfig,
   type ServerProvider,
   type ServerProviderAccountRateLimits,
+  type ServerProviderDataProfile,
 } from "@cafecode/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
@@ -24,10 +25,7 @@ import { DRIVER_OPTION_BY_VALUE } from "./providerDriverMeta";
 
 const api = vi.hoisted(() => ({
   dataProfile: undefined as "production" | "debug" | undefined,
-  providerDataProfiles: {} as Record<
-    string,
-    { scope: "profile-local" | "shared" | "unconfigured"; nativeHome?: string }
-  >,
+  providerDataProfiles: {} as Record<string, ServerProviderDataProfile>,
   ensureLocalApi: vi.fn(() => {
     throw new Error("Layout fixtures must not contact a provider or redeem usage resets");
   }),
@@ -333,17 +331,13 @@ function expectNoHorizontalOverflow(element: HTMLElement) {
   expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
 }
 
-it("requires an explicit Debug native-state sharing choice and keeps it out of Production", async () => {
-  api.dataProfile = "debug";
-  const fixture = cardFixture("minimal", true);
-  const privateHome = "fixture-private-debug-provider-home";
-  api.providerDataProfiles[fixture.instanceId] = { scope: "unconfigured", nativeHome: privateHome };
-  const card = (instance: ProviderInstanceConfig) => (
+function openAccountCard(fixture: ReturnType<typeof cardFixture>) {
+  return (instance: ProviderInstanceConfig) => (
     <TooltipProvider>
       <ProviderInstanceCard
         instanceId={fixture.instanceId}
         instance={instance}
-        driverOption={DRIVER_OPTION_BY_VALUE[fixture.instance.driver]}
+        driverOption={DRIVER_OPTION_BY_VALUE[instance.driver]}
         liveProvider={fixture.provider}
         isSettingsOpen
         onSettingsOpenChange={fixture.onSettingsOpenChange}
@@ -360,6 +354,49 @@ it("requires an explicit Debug native-state sharing choice and keeps it out of P
       />
     </TooltipProvider>
   );
+}
+
+it("shows the private Gemini profile and shared tool home without offering to switch sign-ins", async () => {
+  api.dataProfile = "debug";
+  const fixture = cardFixture("minimal", true);
+  const driver = ProviderDriverKind.make("gemini");
+  fixture.instanceId = ProviderInstanceId.make("gemini");
+  fixture.instance = { driver, nativeHomeMode: "private", debugStateSharing: true };
+  fixture.provider = { ...fixture.provider, driver, instanceId: fixture.instanceId };
+  const card = openAccountCard(fixture);
+  const nativeHome = "fixture-gemini-profile";
+  api.providerDataProfiles[fixture.instanceId] = {
+    scope: "profile-local",
+    nativeHome,
+    toolHome: "user",
+  };
+  mounted = await render(card(fixture.instance));
+  await page.getByRole("tab", { name: "Advanced", exact: true }).click();
+  await expect.element(page.getByText(nativeHome, { exact: true })).toBeVisible();
+  const toolHome = page.getByText(/Git and other shell tools/);
+  await expect.element(toolHome).toBeVisible();
+  const sharing = page.getByRole("switch", { name: "Allow shared native provider state" });
+  await expect.element(sharing).not.toBeInTheDocument();
+  expect(fixture.onUpdate).not.toHaveBeenCalled();
+
+  // An older remote server may still select its terminal login for this card.
+  api.providerDataProfiles[fixture.instanceId] = { scope: "shared" };
+  await mounted.rerender(card(fixture.instance));
+  await expect.element(toolHome).not.toBeInTheDocument();
+  await expect.element(sharing).toBeChecked();
+  await sharing.click();
+  expect(fixture.onUpdate).toHaveBeenCalledExactlyOnceWith({
+    ...fixture.instance,
+    debugStateSharing: false,
+  });
+});
+
+it("requires an explicit Debug native-state sharing choice and keeps it out of Production", async () => {
+  api.dataProfile = "debug";
+  const fixture = cardFixture("minimal", true);
+  const privateHome = "fixture-private-debug-provider-home";
+  api.providerDataProfiles[fixture.instanceId] = { scope: "unconfigured", nativeHome: privateHome };
+  const card = openAccountCard(fixture);
   mounted = await render(card(fixture.instance));
   await page.getByRole("tab", { name: "Advanced", exact: true }).click();
   const sharing = page.getByRole("switch", {

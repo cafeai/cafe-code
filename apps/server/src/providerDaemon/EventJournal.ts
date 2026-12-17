@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off
 import * as Crypto from "node:crypto";
 
 import {
@@ -49,13 +48,6 @@ export interface ProviderDaemonEventJournalSnapshot {
   readonly newestCursor: number | null;
 }
 
-export interface ProviderDaemonEventJournal {
-  readonly publish: (event: ProviderRuntimeEventValue) => ProviderDaemonEventRecord;
-  readonly replayAfter: (cursor: number) => ReadonlyArray<ProviderDaemonEventRecord>;
-  readonly subscribe: (listener: (record: ProviderDaemonEventRecord) => void) => () => void;
-  readonly snapshot: () => ProviderDaemonEventJournalSnapshot;
-}
-
 export interface ProviderDaemonPersistentEventJournal {
   readonly publish: (event: ProviderRuntimeEventValue) => Effect.Effect<ProviderDaemonEventRecord>;
   readonly replayAfter: (cursor: number) => Effect.Effect<ReadonlyArray<ProviderDaemonEventRecord>>;
@@ -93,59 +85,6 @@ export interface ProviderDaemonPersistentEventJournal {
   readonly snapshot: Effect.Effect<ProviderDaemonEventJournalSnapshot>;
   /** Resolves after the bounded post-startup prune, compaction, and index work completes. */
   readonly startupMaintenance: Effect.Effect<void>;
-}
-
-export function createProviderDaemonEventJournal(options?: {
-  readonly capacity?: number;
-}): ProviderDaemonEventJournal {
-  const capacity = Math.max(1, Math.trunc(options?.capacity ?? 50_000));
-  const records: ProviderDaemonEventRecord[] = [];
-  const listeners = new Set<(record: ProviderDaemonEventRecord) => void>();
-  let nextCursor = 1;
-
-  const publish = (event: ProviderRuntimeEventValue): ProviderDaemonEventRecord => {
-    const compactedEvent = compactEventForJournal(event);
-    const record: ProviderDaemonEventRecord = {
-      cursor: nextCursor,
-      emittedAt: new Date().toISOString(),
-      event: compactedEvent,
-    };
-    nextCursor += 1;
-    records.push(record);
-    if (records.length > capacity) {
-      records.splice(0, records.length - capacity);
-    }
-    for (const listener of listeners) {
-      listener(record);
-    }
-    return record;
-  };
-
-  const replayAfter = (cursor: number): ReadonlyArray<ProviderDaemonEventRecord> => {
-    const normalizedCursor = Number.isFinite(cursor) ? Math.max(0, Math.trunc(cursor)) : 0;
-    return records.filter((record) => record.cursor > normalizedCursor);
-  };
-
-  const subscribe = (listener: (record: ProviderDaemonEventRecord) => void): (() => void) => {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  };
-
-  const snapshot = (): ProviderDaemonEventJournalSnapshot => ({
-    eventCursor: nextCursor - 1,
-    retainedEventCount: records.length,
-    oldestCursor: records[0]?.cursor ?? null,
-    newestCursor: records.at(-1)?.cursor ?? null,
-  });
-
-  return {
-    publish,
-    replayAfter,
-    subscribe,
-    snapshot,
-  };
 }
 
 function normalizeOwnerKey(ownerKey: string | undefined): string {

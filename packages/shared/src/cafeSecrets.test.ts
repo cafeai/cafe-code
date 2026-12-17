@@ -7,6 +7,7 @@ import {
   makeCafeSecretStreamRedactor,
   parseCafeSecrets,
   redactCafeSecretText,
+  serverProviderSupportsCafeSecrets,
   substituteCafeSecretReferences,
   supportsCafeSecrets,
   mapCafeSecretAnswerTexts,
@@ -160,8 +161,43 @@ describe("Cafe Secrets syntax and substitution", () => {
   it("supports only the implemented drivers, independent of account aliases", () => {
     expect(supportsCafeSecrets("codex")).toBe(true);
     expect(supportsCafeSecrets("claudeAgent")).toBe(true);
+    expect(supportsCafeSecrets("gemini")).toBe(true);
     expect(supportsCafeSecrets("codex_work")).toBe(false);
+    expect(supportsCafeSecrets("gemini_work")).toBe(false);
     expect(supportsCafeSecrets("openCode")).toBe(false);
     expect(supportsCafeSecrets(undefined)).toBe(false);
+
+    expect(serverProviderSupportsCafeSecrets({ driver: "codex", enabled: true })).toBe(true);
+    expect(serverProviderSupportsCafeSecrets({ driver: "claudeAgent", enabled: true })).toBe(true);
+    expect(
+      serverProviderSupportsCafeSecrets({
+        driver: "gemini",
+        enabled: true,
+        runtimeCapabilities: { cafeSecrets: true },
+      }),
+    ).toBe(true);
+    expect(
+      serverProviderSupportsCafeSecrets({
+        driver: "gemini",
+        enabled: true,
+        runtimeCapabilities: { cafeSecrets: false },
+      }),
+    ).toBe(false);
+    expect(serverProviderSupportsCafeSecrets({ driver: "gemini", enabled: true })).toBe(false);
+    expect(
+      serverProviderSupportsCafeSecrets({
+        driver: "gemini",
+        enabled: false,
+        runtimeCapabilities: { cafeSecrets: true },
+      }),
+    ).toBe(false);
+    expect(
+      serverProviderSupportsCafeSecrets({
+        driver: "codex",
+        enabled: false,
+        runtimeCapabilities: { cafeSecrets: true },
+      }),
+    ).toBe(false);
+    expect(serverProviderSupportsCafeSecrets({ driver: "openCode", enabled: true })).toBe(false);
   });
 });

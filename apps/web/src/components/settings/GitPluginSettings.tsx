@@ -237,7 +237,7 @@ export function GitPluginControls({
     });
   }
   return (
-    <div className="my-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border-subtle pt-3">
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border-subtle pt-3">
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex items-center gap-1">
           <GitSource revision={git.revision} />

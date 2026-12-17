@@ -134,7 +134,7 @@ function formatInsertionGuidance(
 
 /** New native senders publish a finite hint. Older sender prose is kept opaque
  * rather than reverse-matching English or treating it as target authority. */
-export function formatGlobalDictationGuidance(
+function formatGlobalDictationGuidance(
   guidance: GlobalDictationGuidance,
   locale?: UiLocale,
 ): string {

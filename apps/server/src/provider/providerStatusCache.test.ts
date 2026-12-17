@@ -45,6 +45,31 @@ const makeProvider = (
 });
 
 it.layer(NodeServices.layer)("providerStatusCache", (it) => {
+  it("rejects deleted accounts' status for all drivers, including legacy cache files", () => {
+    for (const name of ["codex", "claudeAgent", "grok", "gemini", "opencode", "axiom"]) {
+      const driver = ProviderDriverKind.make(name);
+      const legacy = makeProvider(driver);
+      const cached = { ...legacy, accountGeneration: "51052b82-7509-4589-94a0-e416fa234602" };
+      const pending = makeProvider(driver, {
+        accountGeneration: "a0b36718-c903-45d1-8ac2-efe9bb6cc9e7",
+        auth: { status: "unknown" },
+        status: "warning",
+      });
+      for (const cachedProvider of [legacy, cached]) {
+        assert.strictEqual(
+          hydrateCachedProvider({ cachedProvider, fallbackProvider: pending }),
+          pending,
+        );
+      }
+      assert.isTrue(
+        isCachedProviderCorrelated({
+          cachedProvider: cached,
+          fallbackProvider: { ...pending, accountGeneration: cached.accountGeneration },
+        }),
+      );
+    }
+  });
+
   it.effect("does not restore Antigravity auth across a private home change", () =>
     Effect.sync(() => {
       const driver = ProviderDriverKind.make("gemini");
@@ -128,6 +153,25 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       assert.deepStrictEqual(yield* readProviderStatusCache(filePath), fallback);
     }),
   );
+
+  it("never hydrates runtimeCapabilities.cafeSecrets from a cached Gemini snapshot", () => {
+    const driver = ProviderDriverKind.make("gemini");
+    const cached = makeProvider(driver, {
+      runtimeCapabilities: {
+        liveSteer: "supported",
+        threadGoals: "unsupported",
+        cafeSecrets: true,
+      },
+    });
+    const pending = makeProvider(driver, {
+      auth: { status: "unknown" },
+      status: "warning",
+      runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+    });
+    const hydrated = hydrateCachedProvider({ cachedProvider: cached, fallbackProvider: pending });
+    assert.isUndefined(hydrated.runtimeCapabilities?.cafeSecrets);
+    assert.deepEqual(hydrated.runtimeCapabilities, pending.runtimeCapabilities);
+  });
 
   it.effect("never persists or hydrates a current-runtime Claude credential expiry", () =>
     Effect.gen(function* () {

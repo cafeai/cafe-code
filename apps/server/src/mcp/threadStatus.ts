@@ -15,7 +15,10 @@ import { pageOutput, paginate } from "./pagination.ts";
 import { operationScopeId, operationStorageStatusSchema } from "./operations.ts";
 import { withStatusWait } from "./statusWait.ts";
 
-const explicitThreadId = z.string().trim().min(1).max(4096);
+const explicitIdentifier = z.string().trim().min(1).max(4096);
+const explicitThreadId = explicitIdentifier.describe(
+  "Cafe Code thread ID (format: cafe_thread_<uuid>; older threads may be a bare UUID).",
+);
 const observationSchema = () =>
   z.object({
     thread: threadSummary,
@@ -264,7 +267,7 @@ export function registerThreadStatusTools(
       inputSchema: {
         threadId: explicitThreadId,
         observationToken: z.string().regex(/^[a-f0-9]{64}$/),
-        turnId: explicitThreadId.optional(),
+        turnId: explicitIdentifier.optional(),
         timeoutMs: z.number().int().min(0).max(25_000).default(20_000),
       },
       outputSchema: observation.extend({

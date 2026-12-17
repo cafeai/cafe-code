@@ -3,11 +3,22 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { constants, type BigIntStats } from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { open, opendir, realpath } from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { basename, dirname, isAbsolute, join, normalize } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  byteFields,
+  directoryStat,
+  fileStat,
+  readToolCallId,
+  sameContents,
+  sameFile,
+  single,
+  stringField,
+  uuid,
+  withDatabase,
+} from "./GeminiNativeRecordSupport.ts";
 
 export type GeminiSubagentStatus = "active" | "waiting" | "idle" | "stopped" | "unknown";
 
@@ -26,7 +37,6 @@ interface RecordRequest {
   readonly knownChildIds: readonly string[];
 }
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const nativeType = "type.googleapis.com/exa.cortex.core.tools.InvokeSubagent";
 const maxChildren = 256;
 const maxPending = 64;
@@ -36,104 +46,6 @@ const maxStepBytes = 1024 * 1024;
 const scanWidth = 64;
 const maxScanRows = 512;
 const byteBudget = 8 * 1024 * 1024;
-
-function unavailable(): never {
-  throw new Error("Gemini subagent evidence unavailable.");
-}
-
-function sameFile(a: BigIntStats, b: BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
-}
-
-function sameContents(a: BigIntStats, b: BigIntStats): boolean {
-  return sameFile(a, b) && a.size === b.size && a.ctimeNs === b.ctimeNs;
-}
-
-const owned = (s: BigIntStats) =>
-  // The configured Windows home inherits the provider account's user ACL.
-  process.platform === "win32" ||
-  (process.getuid !== undefined && s.uid === BigInt(process.getuid()) && (s.mode & 0o022n) === 0n);
-
-async function fileStat(path: string): Promise<BigIntStats | undefined> {
-  try {
-    const file = await lstat(path, { bigint: true });
-    if (
-      !file.isFile() ||
-      file.isSymbolicLink() ||
-      file.nlink !== 1n ||
-      !owned(file) ||
-      (await realpath(path)) !== path
-    )
-      return unavailable();
-    return file;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-async function directoryStat(path: string): Promise<BigIntStats> {
-  const directory = await lstat(path, { bigint: true });
-  if (
-    !directory.isDirectory() ||
-    directory.isSymbolicLink() ||
-    !owned(directory) ||
-    (await realpath(path)) !== path
-  )
-    return unavailable();
-  return directory;
-}
-
-// Keep SQLite's own locking and transaction snapshot when an existing WAL is live.
-// With no sidecars, an immutable read prevents even SQLite from creating them.
-// File/sidecar replacement invalidates the whole result. Never open/close an
-// independent descriptor to an inode on which SQLite might hold POSIX locks.
-async function withDatabase<A>(
-  path: string,
-  tables: readonly string[],
-  read: (database: DatabaseSync) => A,
-): Promise<A> {
-  const names = ["", "-wal", "-shm", "-journal"].map((suffix) => path + suffix);
-  const before = await Promise.all(names.map(fileStat));
-  const [main, wal, shm, journal] = before;
-  if (!main || journal || Boolean(wal) !== Boolean(shm)) return unavailable();
-  const uri = pathToFileURL(path);
-  uri.searchParams.set("mode", "ro");
-  if (!wal) uri.searchParams.set("immutable", "1");
-  const db = new DatabaseSync(uri.href, {
-    readOnly: true,
-    allowExtension: false,
-    defensive: true,
-    timeout: 0,
-  });
-  let result: A;
-  try {
-    // SQLite's own canonical path is another check at its native open boundary.
-    const filename = db.location();
-    if (!filename || normalize(filename) !== path) return unavailable();
-    db.limits.length = maxStepBytes + maxMetadataBytes;
-    db.limits.attach = 0;
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
-    const table = db.prepare(
-      "SELECT type FROM pragma_table_list(?) WHERE schema = 'main' AND name = ?",
-    );
-    if (!tables.every((name) => table.get(name, name)?.type === "table")) return unavailable();
-    result = read(db);
-    db.exec("COMMIT");
-  } finally {
-    db.close();
-  }
-  const after = await Promise.all(names.map(fileStat));
-  if (
-    before.some((original, index) => {
-      const current = after[index];
-      if (!original || !current) return original !== current;
-      return !(index === 0 && !wal ? sameContents : sameFile)(original, current);
-    })
-  )
-    return unavailable();
-  return result;
-}
 
 interface RegistryRecord {
   readonly role: string;
@@ -216,74 +128,6 @@ async function registryIds(path: string): Promise<string[]> {
   return ids;
 }
 
-// Read a known length-delimited protobuf field, including its cardinality.
-// Unknown fields are skipped by wire type. Duplicate singulars, malformed
-// lengths, groups and unsupported encodings cannot manufacture a native ID.
-function byteFields(bytes: Uint8Array, wanted: number): Uint8Array[] {
-  let pos = 0;
-  const fields: Uint8Array[] = [];
-  const varint = (limit: number): number => {
-    let value = 0;
-    for (let i = 0; i < limit; i++) {
-      const byte = bytes[pos++];
-      if (byte === undefined) return unavailable();
-      if (limit === 5) value += (byte & 127) * 2 ** (7 * i);
-      if (byte < 128) return value;
-    }
-    return unavailable();
-  };
-  for (let count = 0; pos < bytes.length; count++) {
-    if (count >= 1024) return unavailable();
-    const key = varint(5);
-    const field = Math.floor(key / 8);
-    if (field < 1 || field > 0x1fffffff) return unavailable();
-    const wire = key % 8;
-    if (field === wanted && wire !== 2) return unavailable();
-    switch (wire) {
-      case 0:
-        varint(10);
-        break;
-      case 1:
-        pos += 8;
-        break;
-      case 2: {
-        const length = varint(5);
-        if (pos + length > bytes.length) return unavailable();
-        if (field === wanted) fields.push(bytes.subarray(pos, pos + length));
-        pos += length;
-        break;
-      }
-      case 5:
-        pos += 4;
-        break;
-      default:
-        return unavailable();
-    }
-    if (pos > bytes.length) return unavailable();
-  }
-  return fields;
-}
-
-function single(bytes: Uint8Array, field: number): Uint8Array {
-  const entries = byteFields(bytes, field);
-  return entries.length === 1 && entries[0] ? entries[0] : unavailable();
-}
-
-function stringField(bytes: Uint8Array, field: number, limit: number): string {
-  const value = single(bytes, field);
-  if (value.length > limit) return unavailable();
-  return new TextDecoder("utf-8", { fatal: true }).decode(value);
-}
-
-function invocationCall(metadata: Uint8Array): string | undefined {
-  try {
-    const call = single(metadata, 4);
-    return stringField(call, 2, 64) === "invoke_subagent" ? stringField(call, 1, 512) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function childResults(step: Uint8Array, metadata: Uint8Array): string[] | undefined {
   try {
     if (!Buffer.from(single(step, 5)).equals(metadata)) return undefined;
@@ -349,7 +193,7 @@ function spawnResults(
       bytesLeft -= row.bytes;
       const meta = readMetadata.get(row.idx, row.bytes)?.metadata;
       if (!(meta instanceof Uint8Array)) continue;
-      const callId = invocationCall(meta);
+      const callId = readToolCallId(meta, "invoke_subagent");
       if (!callId || !pending.has(callId)) continue;
       const step = readStep.get(Math.min(maxStepBytes, bytesLeft), row.idx)?.body;
       if (step instanceof Uint8Array) bytesLeft -= step.length;

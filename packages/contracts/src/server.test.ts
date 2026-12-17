@@ -9,6 +9,7 @@ import {
 } from "./server.ts";
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
+const encodeServerProvider = Schema.encodeSync(ServerProvider);
 const decodeRuntimeLayerDiagnostics = Schema.decodeUnknownSync(ServerRuntimeLayerDiagnosticsResult);
 const PIPELINE_SENTINEL = "SECRET_PROMPT_MUST_NOT_SURVIVE";
 
@@ -97,6 +98,35 @@ describe("ServerProvider", () => {
     expect(parsed.versionAdvisory).toBeUndefined();
     expect(parsed.updateState).toBeUndefined();
     expect(parsed.codexModelCatalogSource).toBeUndefined();
+    expect(parsed.runtimeCapabilities).toBeUndefined();
+  });
+
+  it("round-trips optional runtimeCapabilities.cafeSecrets without backfilling legacy snapshots", () => {
+    const base = {
+      instanceId: "gemini",
+      driver: "gemini",
+      enabled: true,
+      installed: true,
+      version: "1.5.28",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-04-10T00:00:00.000Z",
+      models: [],
+    };
+    const omitted = decodeServerProvider(base);
+    expect(omitted.runtimeCapabilities).toBeUndefined();
+    expect(decodeServerProvider(encodeServerProvider(omitted)).runtimeCapabilities).toBeUndefined();
+
+    for (const cafeSecrets of [true, false] as const) {
+      const parsed = decodeServerProvider({
+        ...base,
+        runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported", cafeSecrets },
+      });
+      expect(parsed.runtimeCapabilities?.cafeSecrets).toBe(cafeSecrets);
+      expect(
+        decodeServerProvider(encodeServerProvider(parsed)).runtimeCapabilities?.cafeSecrets,
+      ).toBe(cafeSecrets);
+    }
   });
 
   it("round-trips only bounded native Claude expiry advisory metadata without changing authentication", () => {

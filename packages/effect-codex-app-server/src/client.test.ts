@@ -854,7 +854,12 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
           Effect.exit,
         );
         assert.equal(Exit.isFailure(result), true);
-        if (process.platform === "win32" && windowsShell && !/\.(?:cmd|bat)$/iu.test(command)) {
+        const refusedOnWindows =
+          process.platform === "win32" &&
+          (!/[\\/]/u.test(command) ||
+            (windowsShell && !/\.(?:cmd|bat)$/iu.test(command)) ||
+            /^(?:\\(?:[^\\]|$)|\/(?:[^/]|$))/u.test(command));
+        if (refusedOnWindows) {
           assert.equal(commands.length, 0);
           if (Exit.isSuccess(result)) return assert.fail("Expected command preparation failure");
           const error = Cause.squash(result.cause);
@@ -1004,6 +1009,47 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       20_000,
     );
   }
+
+  it.effect.skipIf(process.platform !== "win32")(
+    "refuses bare Codex commands present only in cwd without spawning on Windows",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { fixtureRoot, executable } = yield* makeNativePeerFixture("copied");
+        const emptyPathDir = path.join(fixtureRoot, "empty-path");
+        yield* fs.makeDirectory(emptyPathDir, { recursive: true });
+        yield* fs.copyFile(executable, path.join(fixtureRoot, "codex.exe"));
+        yield* fs.writeFileString(
+          path.join(fixtureRoot, "codex.cmd"),
+          "@echo off\r\nexit /b 0\r\n",
+        );
+
+        let spawnCalls = 0;
+        const spawner = ChildProcessSpawner.make(() => {
+          spawnCalls += 1;
+          return Effect.die(new Error("A cwd-only bare Windows command must never spawn."));
+        });
+
+        for (const bareCommand of ["codex", "codex.exe", "codex.cmd"]) {
+          const result = yield* CodexClient.layerCommand({
+            command: bareCommand,
+            args: ["--version"],
+            cwd: fixtureRoot,
+            env: { PATH: emptyPathDir, PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+          }).pipe(
+            Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+            Layer.build,
+            Effect.exit,
+          );
+          assert.equal(Exit.isFailure(result), true);
+          if (Exit.isSuccess(result)) return assert.fail("Expected cwd-only refusal");
+          assert.equal(isCodexAppServerSpawnError(Cause.squash(result.cause)), true);
+        }
+        assert.equal(spawnCalls, 0);
+      }),
+    20_000,
+  );
 
   it.effect.each([
     { name: "initializes a command-backed app-server client", echo: false, failDuringBuild: false },

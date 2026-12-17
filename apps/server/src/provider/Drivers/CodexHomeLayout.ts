@@ -23,6 +23,7 @@ import * as PlatformError from "effect/PlatformError";
 
 import { expandHomePath } from "../../pathExpansion.ts";
 import { isNewerRenewalOfSameCodexLogin } from "../codexAuthJson.ts";
+import { readPlatformEnvValue, withPlatformEnvOverrides } from "../ProviderInstanceEnvironment.ts";
 
 export interface CodexHomeLayout {
   readonly mode: "direct" | "authOverlay";
@@ -144,14 +145,34 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
  * config and caller environment remain authoritative. This never copies,
  * links, rewrites, or removes a database, nor does it change the auth home.
  */
+export type CodexSqliteHomeEnvironmentSelection = "unchanged" | "preserved" | "shared-home-default";
+
+export function describeCodexSqliteHomeEnvironment(
+  layout: CodexHomeLayout,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): CodexSqliteHomeEnvironmentSelection {
+  if (layout.mode !== "authOverlay") {
+    return "unchanged";
+  }
+  return readPlatformEnvValue(environment, "CODEX_SQLITE_HOME", platform)?.trim()
+    ? "preserved"
+    : "shared-home-default";
+}
+
 export function withCodexHomeLayoutEnvironment(
   layout: CodexHomeLayout,
   environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  if (layout.mode !== "authOverlay" || environment.CODEX_SQLITE_HOME?.trim()) {
+  if (describeCodexSqliteHomeEnvironment(layout, environment, platform) !== "shared-home-default") {
     return environment;
   }
-  return { ...environment, CODEX_SQLITE_HOME: layout.sharedHomePath };
+  return withPlatformEnvOverrides(
+    environment,
+    { CODEX_SQLITE_HOME: layout.sharedHomePath },
+    platform,
+  );
 }
 
 export class CodexShadowHomeError extends Schema.TaggedErrorClass<CodexShadowHomeError>()(

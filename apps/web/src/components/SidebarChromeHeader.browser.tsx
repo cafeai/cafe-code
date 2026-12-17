@@ -16,7 +16,9 @@ vi.mock("./sidebar/ContentSidebarNewChatButton", async () => {
   };
 });
 
+import type { DesktopBridge } from "@cafecode/contracts";
 import { APP_STAGE_LABEL } from "../branding";
+import { __resetDevicePreferencesForTests } from "../hooks/devicePreferencesState";
 import { useMacDesktopTitlebar } from "../hooks/useMacDesktopTitlebar";
 import { applyInterfaceScalePercent } from "../interfaceScale";
 import { SidebarChromeHeader } from "./Sidebar";
@@ -29,6 +31,8 @@ beforeEach(async () => {
   await page.viewport(1100, 800);
 });
 afterEach(() => {
+  delete window.desktopBridge;
+  __resetDevicePreferencesForTests();
   applyInterfaceScalePercent(100);
   vi.restoreAllMocks();
 });
@@ -241,4 +245,28 @@ describe("desktop sidebar header", () => {
       }
     },
   );
+
+  it("omits the Dev badge from the sidebar header even when checkSourceUpdate is available", async () => {
+    if (APP_STAGE_LABEL !== "Dev") return;
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    window.desktopBridge = {
+      checkSourceUpdate: vi.fn(),
+    } as unknown as DesktopBridge;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const screen = await render(headerFixture(320), { container: host });
+    try {
+      await expect
+        .element(screen.getByRole("button", { name: "Dev build details", exact: true }))
+        .not.toBeInTheDocument();
+      expect(host.querySelector("[data-cafe-dev-badge]")).toBeNull();
+      const wordmarkWrapper = host.querySelector<HTMLElement>(
+        '[aria-label="Cafe Code"]',
+      )!.parentElement!;
+      expect(wordmarkWrapper.className).toContain("flex-1");
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
 });

@@ -2,10 +2,6 @@ import { describe, expect, it } from "vitest";
 import { ProviderDriverKind } from "@cafecode/contracts";
 
 import {
-  formatCodexRateLimitResetAvailability,
-  formatCodexRateLimitInlineText,
-  formatCodexRateLimitSummary,
-  formatCodexRateLimitBuckets,
   formatCodexRateLimitPresentation,
   shouldSurfaceProviderAccountRateLimits,
 } from "./codexRateLimits";
@@ -45,25 +41,26 @@ describe("codexRateLimits", () => {
   });
 
   it("formats primary hours, secondary days, left percentages, and local reset times", () => {
-    const summary = formatCodexRateLimitSummary(
-      {
-        checkedAt: "2026-05-28T00:00:00.000Z",
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            usedPercent: 25,
-            windowDurationMins: 300,
-            resetsAt: 1_779_580_800,
-          },
-          secondary: {
-            usedPercent: 62.5,
-            windowDurationMins: 10_080,
-            resetsAt: 1_780_172_059,
+    const summary =
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt: "2026-05-28T00:00:00.000Z",
+          rateLimits: {
+            limitId: "codex",
+            primary: {
+              usedPercent: 25,
+              windowDurationMins: 300,
+              resetsAt: 1_779_580_800,
+            },
+            secondary: {
+              usedPercent: 62.5,
+              windowDurationMins: 10_080,
+              resetsAt: 1_780_172_059,
+            },
           },
         },
-      },
-      { locale: "en-US", timeZone: "Asia/Tokyo" },
-    );
+        { locale: "en-US", timeZone: "Asia/Tokyo" },
+      )?.buckets[0] ?? null;
 
     expect(summary?.primary?.text).toBe("Primary window (5 hours): 75% left");
     expect(summary?.secondary?.text).toBe("Secondary window (7 days): 37.5% left");
@@ -76,20 +73,21 @@ describe("codexRateLimits", () => {
   });
 
   it("formats both window durations as exact days, hours, and minutes", () => {
-    const summary = formatCodexRateLimitSummary({
-      checkedAt: "2026-07-15T00:00:00.000Z",
-      rateLimits: {
-        limitId: "codex",
-        primary: {
-          usedPercent: 3,
-          windowDurationMins: 10_080,
+    const summary =
+      formatCodexRateLimitPresentation({
+        checkedAt: "2026-07-15T00:00:00.000Z",
+        rateLimits: {
+          limitId: "codex",
+          primary: {
+            usedPercent: 3,
+            windowDurationMins: 10_080,
+          },
+          secondary: {
+            usedPercent: 25,
+            windowDurationMins: 1_572,
+          },
         },
-        secondary: {
-          usedPercent: 25,
-          windowDurationMins: 1_572,
-        },
-      },
-    });
+      })?.buckets[0] ?? null;
 
     expect(summary?.primary?.text).toBe("Primary window (7 days): 97% left");
     expect(summary?.secondary?.text).toBe(
@@ -98,39 +96,41 @@ describe("codexRateLimits", () => {
   });
 
   it("falls back to a generic primary reset label when window duration is unknown", () => {
-    const summary = formatCodexRateLimitSummary(
-      {
-        checkedAt: "2026-05-28T00:00:00.000Z",
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            usedPercent: 40,
-            resetsAt: 1_779_580_800,
+    const summary =
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt: "2026-05-28T00:00:00.000Z",
+          rateLimits: {
+            limitId: "codex",
+            primary: {
+              usedPercent: 40,
+              resetsAt: 1_779_580_800,
+            },
           },
         },
-      },
-      { locale: "en-US", timeZone: "UTC" },
-    );
+        { locale: "en-US", timeZone: "UTC" },
+      )?.buckets[0] ?? null;
 
     expect(summary?.primaryReset).toContain("Primary reset:");
   });
 
   it("shows only the reset for a window with no usage figure, and omits absent windows", () => {
-    const summary = formatCodexRateLimitSummary(
-      {
-        checkedAt: "2026-06-23T00:00:00.000Z",
-        rateLimits: {
-          limitId: "claude",
-          // Claude often reports a window with only a reset time (no utilization),
-          // and may not report the weekly window at all.
-          primary: {
-            windowDurationMins: 300,
-            resetsAt: 1_782_274_800,
+    const summary =
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt: "2026-06-23T00:00:00.000Z",
+          rateLimits: {
+            limitId: "claude",
+            // Claude often reports a window with only a reset time (no utilization),
+            // and may not report the weekly window at all.
+            primary: {
+              windowDurationMins: 300,
+              resetsAt: 1_782_274_800,
+            },
           },
         },
-      },
-      { locale: "en-US", timeZone: "UTC" },
-    );
+        { locale: "en-US", timeZone: "UTC" },
+      )?.buckets[0] ?? null;
 
     // No usage figure → no usage line; the reset still surfaces.
     expect(summary?.primary).toBeNull();
@@ -141,42 +141,43 @@ describe("codexRateLimits", () => {
   });
 
   it("returns null when there is no rate-limit information at all", () => {
-    const summary = formatCodexRateLimitSummary({
-      checkedAt: "2026-06-23T00:00:00.000Z",
-      rateLimits: { limitId: "claude" },
-    });
+    const summary =
+      formatCodexRateLimitPresentation({
+        checkedAt: "2026-06-23T00:00:00.000Z",
+        rateLimits: { limitId: "claude" },
+      })?.buckets[0] ?? null;
     expect(summary).toBeNull();
   });
 
   it("formats the authoritative available reset count, including zero", () => {
     expect(
-      formatCodexRateLimitResetAvailability({
+      formatCodexRateLimitPresentation({
         checkedAt: "2026-07-27T00:00:00.000Z",
         rateLimits: { limitId: "codex" },
         rateLimitResetCredits: { availableCount: 3, credits: null },
-      }),
+      })?.resetAvailability ?? null,
     ).toBe("Usage limit resets available: 3");
 
     expect(
-      formatCodexRateLimitResetAvailability({
+      formatCodexRateLimitPresentation({
         checkedAt: "2026-07-27T00:00:00.000Z",
         rateLimits: { limitId: "codex" },
         rateLimitResetCredits: { availableCount: 0 },
-      }),
+      })?.resetAvailability ?? null,
     ).toBe("Usage limit resets available: 0");
   });
 
   it("omits reset availability when the provider did not report it", () => {
     expect(
-      formatCodexRateLimitResetAvailability({
+      formatCodexRateLimitPresentation({
         checkedAt: "2026-07-27T00:00:00.000Z",
         rateLimits: { limitId: "codex" },
-      }),
+      })?.resetAvailability ?? null,
     ).toBeNull();
   });
 
-  it("produces a compact inline string for settings rows", () => {
-    const text = formatCodexRateLimitInlineText(
+  it("reports both windows with their remaining percentages", () => {
+    const presentation = formatCodexRateLimitPresentation(
       {
         checkedAt: "2026-05-28T00:00:00.000Z",
         rateLimits: {
@@ -194,7 +195,8 @@ describe("codexRateLimits", () => {
       { locale: "en-US", timeZone: "UTC" },
     );
 
-    expect(text).toBe("Primary window (5 hours): 0% left · Secondary window (7 days): 100% left");
+    expect(presentation?.buckets[0]?.primary?.text).toBe("Primary window (5 hours): 0% left");
+    expect(presentation?.buckets[0]?.secondary?.text).toBe("Secondary window (7 days): 100% left");
   });
 
   it("keeps every named bucket and deduplicates only the represented legacy identity", () => {
@@ -207,7 +209,7 @@ describe("codexRateLimits", () => {
         other: { limitName: "Other quota", primary: { usedPercent: 25 } },
       },
     };
-    const buckets = formatCodexRateLimitBuckets(input);
+    const buckets = formatCodexRateLimitPresentation(input)?.buckets ?? [];
     expect(buckets.map((bucket) => bucket.id)).toEqual(["codex", "research", "other"]);
     expect(buckets.map((bucket) => bucket.primary?.value)).toEqual([
       "75% left",
@@ -215,9 +217,7 @@ describe("codexRateLimits", () => {
       "75% left",
     ]);
     expect(buckets[1]?.label).toBe("Research quota");
-    expect(formatCodexRateLimitInlineText(input)).toContain(
-      "Research quota: Primary window: 75% left",
-    );
+    expect(buckets[1]?.primary?.text).toBe("Primary window: 75% left");
   });
 
   it("shows named-only bucket data when the backward-compatible view is empty", () => {
@@ -335,16 +335,17 @@ describe("codexRateLimits", () => {
   ])(
     "preserves credits-only availability, nulls and decimal balances: $credits",
     ({ credits, expected }) => {
-      const summary = formatCodexRateLimitSummary({
-        checkedAt: "2026-09-29T00:00:00.000Z",
-        rateLimits: credits === undefined ? {} : { credits },
-      });
+      const summary =
+        formatCodexRateLimitPresentation({
+          checkedAt: "2026-09-29T00:00:00.000Z",
+          rateLimits: credits === undefined ? {} : { credits },
+        })?.buckets[0] ?? null;
       expect(summary ? summary.details.map((line) => line.text) : null).toEqual(expected);
       expect(summary?.details.some((line) => line.label === "Credit balance") ?? false).toBe(false);
     },
   );
 
-  it("uses the same single credit line in shared presentation and inline summaries", () => {
+  it("preserves a single credit line for large decimal balances", () => {
     const input = {
       checkedAt: "2026-09-29T00:00:00.000Z",
       rateLimits: {
@@ -356,7 +357,6 @@ describe("codexRateLimits", () => {
     expect(formatCodexRateLimitPresentation(input)?.buckets[0]?.details).toEqual([
       { kind: "credits", label: "Credits", value: "10,000,000,000,000,000 available", text },
     ]);
-    expect(formatCodexRateLimitInlineText(input)).toBe(text);
   });
 
   it.each([
@@ -393,9 +393,9 @@ describe("codexRateLimits", () => {
       checkedAt: "2026-09-30T00:00:00.000Z",
       rateLimits: Object.freeze({ limitId: "codex", credits }),
     });
-    expect(formatCodexRateLimitSummary(input)?.details.map((line) => line.text)).toEqual([
-      `Credits: ${expected} available`,
-    ]);
+    expect(
+      formatCodexRateLimitPresentation(input)?.buckets[0]?.details.map((line) => line.text),
+    ).toEqual([`Credits: ${expected} available`]);
     expect(input.rateLimits.credits.balance).toBe(balance);
     expect(input.rateLimits.credits.hasCredits).toBe(true);
     expect(input.rateLimits.credits.unlimited).toBe(false);
@@ -431,32 +431,33 @@ describe("codexRateLimits", () => {
     ({ credits, expected }) => {
       const snapshot = structuredClone(credits);
       expect(
-        formatCodexRateLimitSummary({
+        formatCodexRateLimitPresentation({
           checkedAt: "2026-09-30T00:00:00.000Z",
           rateLimits: { credits },
-        })?.details.map((line) => line.text),
+        })?.buckets[0]?.details.map((line) => line.text),
       ).toEqual([`Credits: ${expected}`]);
       expect(credits).toEqual(snapshot);
     },
   );
 
   it("shows individual spend amounts, zero remaining and provider-classified exhaustion", () => {
-    const summary = formatCodexRateLimitSummary(
-      {
-        checkedAt: "2026-09-29T00:00:00.000Z",
-        rateLimits: {
-          individualLimit: {
-            used: "12.50",
-            limit: "12.50",
-            remainingPercent: 0,
-            resetsAt: 1_780_172_059,
+    const summary =
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt: "2026-09-29T00:00:00.000Z",
+          rateLimits: {
+            individualLimit: {
+              used: "12.50",
+              limit: "12.50",
+              remainingPercent: 0,
+              resetsAt: 1_780_172_059,
+            },
+            spendControlReached: true,
+            rateLimitReachedType: "workspace_member_usage_limit_reached",
           },
-          spendControlReached: true,
-          rateLimitReachedType: "workspace_member_usage_limit_reached",
         },
-      },
-      { locale: "en-US", timeZone: "UTC" },
-    );
+        { locale: "en-US", timeZone: "UTC" },
+      )?.buckets[0] ?? null;
     expect(summary?.details.map((line) => line.text)).toEqual([
       expect.stringMatching(/^Individual spend limit: 12\.50 used of 12\.50 \(0% left\), resets /),
       "Spend control: Limit reached",
@@ -468,35 +469,37 @@ describe("codexRateLimits", () => {
     ["100000000000000000.00", "$100000000000000000.00 (100% left)"],
     ["unlimited", "Unlimited"],
   ])("renders known USD spend exactly for a %s cap", (limit, displayedLimit) => {
-    const summary = formatCodexRateLimitSummary(
-      {
-        checkedAt: "2026-09-29T00:00:00.000Z",
-        rateLimits: {
-          individualLimit: {
-            used: "9007199254740993.030",
-            limit,
-            unit: "usd",
-            remainingPercent: 100,
-            resetsAt: 1_780_172_059,
+    const summary =
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt: "2026-09-29T00:00:00.000Z",
+          rateLimits: {
+            individualLimit: {
+              used: "9007199254740993.030",
+              limit,
+              unit: "usd",
+              remainingPercent: 100,
+              resetsAt: 1_780_172_059,
+            },
           },
         },
-      },
-      { locale: "en-US", timeZone: "UTC" },
-    );
+        { locale: "en-US", timeZone: "UTC" },
+      )?.buckets[0] ?? null;
     expect(summary?.details[0]?.value).toContain(
       `$9007199254740993.030 used of ${displayedLimit}, resets `,
     );
   });
 
   it("does not interpret an unknown reason or infer exhaustion from absent fields", () => {
-    const summary = formatCodexRateLimitSummary({
-      checkedAt: "2026-09-29T00:00:00.000Z",
-      rateLimits: {
-        individualLimit: null,
-        spendControlReached: false,
-        rateLimitReachedType: "__proto__",
-      },
-    });
+    const summary =
+      formatCodexRateLimitPresentation({
+        checkedAt: "2026-09-29T00:00:00.000Z",
+        rateLimits: {
+          individualLimit: null,
+          spendControlReached: false,
+          rateLimitReachedType: "__proto__",
+        },
+      })?.buckets[0] ?? null;
     // An unreached spend control is the normal state and gets no row.
     expect(summary?.details.map((line) => line.text)).toEqual(["Limit reached: __proto__"]);
   });
@@ -507,13 +510,14 @@ describe("codexRateLimits", () => {
     [1_572, "1d 2h 12m reset:"],
     [null, "Secondary reset:"],
   ])("labels a secondary reset from its reported duration %s", (duration, expected) => {
-    const summary = formatCodexRateLimitSummary(
-      {
-        checkedAt: "2026-09-29T00:00:00.000Z",
-        rateLimits: { secondary: { windowDurationMins: duration, resetsAt: 1_780_172_059 } },
-      },
-      { locale: "en-US", timeZone: "UTC" },
-    );
+    const summary =
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt: "2026-09-29T00:00:00.000Z",
+          rateLimits: { secondary: { windowDurationMins: duration, resetsAt: 1_780_172_059 } },
+        },
+        { locale: "en-US", timeZone: "UTC" },
+      )?.buckets[0] ?? null;
     expect(summary?.secondary).toBeNull();
     expect(summary?.secondaryReset).toContain(expected);
     expect(summary?.secondaryReset).not.toContain("Weekly");

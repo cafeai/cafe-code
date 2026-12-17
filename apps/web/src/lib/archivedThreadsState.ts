@@ -1,4 +1,4 @@
-import { useUiLocale, useUiPresentation } from "~/i18n";
+import { useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, type OrchestrationShellSnapshot } from "@cafecode/contracts";

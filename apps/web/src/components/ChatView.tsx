@@ -163,7 +163,6 @@ import {
   type Thread,
   type TurnDiffSummary,
 } from "../types";
-import { useTheme } from "../hooks/useTheme";
 import { useTurnDiffSummaries } from "../hooks/useTurnDiffSummaries";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { useHasOnScreenKeyboard, useIsMobile, useMediaQuery } from "../hooks/useMediaQuery";
@@ -199,7 +198,7 @@ import { ComposerAsyncQuestionsPanel } from "./chat/ComposerAsyncQuestionsPanel"
 import { persistExactAsyncQuestionAnswer, type AsyncQuestion } from "./chat/asyncQuestions";
 import { TriangleAlertIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
-import { stackedThreadToast, toastManager } from "./ui/toast";
+import { toastManager } from "./ui/toast";
 import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import {
   claimMessageFork,
@@ -222,6 +221,7 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadDraftState,
   type ComposerThreadTarget,
+  canReconcileComposerModelSelectionWithSession,
   deriveEffectiveComposerModelState,
   useComposerDraftStore,
   flushComposerDraftPersistence,
@@ -269,12 +269,13 @@ import {
 import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
 import { MessagesTimeline } from "./chat/MessagesTimeline";
 import { ScrollToBottomControl } from "./chat/ScrollToBottomControl";
-import { useScrollToBottomDismissal } from "./chat/useScrollToBottomDismissal";
 import type { SubagentDetailSelection } from "./chat/SubagentDetailView";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import {
-  isTimelineCurrentMessageOffscreenBelow,
   isTimelineScrolledToEnd,
+  measureTimelineCurrentMessagePosition,
+  resolveTimelineCurrentMessageTopTarget,
+  resolveTimelineScrollControlMode,
   shouldPreserveTimelineScrollReviewIntent,
 } from "./chat/MessagesTimeline.helpers";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -313,7 +314,6 @@ import {
   type LocalDispatchSnapshot,
   type LegacyRootCompletionRetry,
   cloneComposerImageForRetry,
-  deriveLockedProvider,
   mergePendingSteerSnapshotsForInterruptedTurn,
   readDeliveredSteerMessageId,
   readRecoveredSteerMessageId,
@@ -326,7 +326,6 @@ import {
   revokeUserMessagePreviewUrls,
   shouldResolvePendingSteerDispatch,
   shouldBackpressurePendingSteerDispatch,
-  shouldPinTimelineToEndForLocalMessage,
   shouldWriteThreadErrorToCurrentServerThread,
 } from "./ChatView.logic";
 import { useSteerReceipts } from "./chat/useSteerReceipts";
@@ -426,6 +425,15 @@ function normalizeRevertedMessagePromptText(message: ChatMessage): string {
 const EMPTY_ACTIVITIES: OrchestrationThreadActivity[] = [];
 const EMPTY_PROPOSED_PLANS: Thread["proposedPlans"] = [];
 const TIMELINE_USER_SCROLL_INTENT_SETTLE_MS = 250;
+const TIMELINE_PROGRAMMATIC_REVIEW_SETTLE_MS = 1_000;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 interface ThreadGoalDialogRequest {
   readonly open: boolean;
@@ -1240,7 +1248,6 @@ export default function ChatView(props: ChatViewProps) {
     [environmentId, threadId],
   );
   const routeThreadKey = useMemo(() => scopedThreadKey(routeThreadRef), [routeThreadRef]);
-  const scrollControlDismissal = useScrollToBottomDismissal(routeThreadKey);
   const timelineViews = useChatPaneResource(
     "timeline-views",
     () => new Map<string, TimelineViewPosition>(),
@@ -1286,7 +1293,6 @@ export default function ChatView(props: ChatViewProps) {
   const timestampFormat = settings.timestampFormat;
   const autoOpenPlanSidebar = settings.autoOpenPlanSidebar;
   const navigate = useNavigate();
-  const { resolvedTheme } = useTheme();
   // Granular store selectors — avoid subscribing to prompt changes.
   const composerSubagentLimits = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.subagentLimits,
@@ -1340,6 +1346,9 @@ export default function ChatView(props: ChatViewProps) {
   });
   const [isTimelineScrolledAway, setIsTimelineScrolledAway] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [isCurrentMessageTopOffscreenAbove, setIsCurrentMessageTopOffscreenAbove] = useState(() =>
+    Boolean(initialTimelinePosition?.currentMessageTopOffscreenAbove),
+  );
   const [timelineAutoFollowTail, setTimelineAutoFollowTail] = useState(
     initialTimelinePosition?.following ?? true,
   );
@@ -1376,7 +1385,6 @@ export default function ChatView(props: ChatViewProps) {
   const [localDraftErrorsByDraftId, setLocalDraftErrorsByDraftId] = useState<
     Record<string, string | null>
   >({});
-  const [isConnecting, _setIsConnecting] = useState(false);
   const [stopReservations, setStopReservations] = useChatPaneSharedState<
     Readonly<Record<string, string>>
   >(`${runtimeKey}stop-reservations`, () => ({}));
@@ -1455,10 +1463,16 @@ export default function ChatView(props: ChatViewProps) {
     Record<string, string[]>
   >({});
   const legendListRef = useRef<LegendListRef | null>(null);
+  const cancelTimelineStickToEndRef = useRef<(() => void) | null>(null);
   const isAtEndRef = useRef(true);
+  const isCurrentMessageTopOffscreenAboveRef = useRef(
+    Boolean(initialTimelinePosition?.currentMessageTopOffscreenAbove),
+  );
   const timelineUserScrollIntentSinceResetRef = useRef(false);
   const timelineUserScrollIntentSettleUntilMsRef = useRef(0);
   const timelineUserScrollIntentSettleTimeoutRef = useRef<number | null>(null);
+  const timelineProgrammaticReviewUntilMsRef = useRef(0);
+  const timelineProgrammaticReviewSettleTimeoutRef = useRef<number | null>(null);
   const timelineForcedScrollGenerationRef = useRef(0);
   const attachmentPreviewHandoffByMessageIdRef = useRef<Record<string, string[]>>({});
   const attachmentPreviewPromotionInFlightByMessageIdRef = useRef<Record<string, true>>({});
@@ -2471,9 +2485,12 @@ export default function ChatView(props: ChatViewProps) {
   const observedServerModelRef = useRef<{
     readonly threadKey: string;
     readonly serialized: string;
+    readonly sessionInstanceId: ProviderInstanceId | null;
   } | null>(null);
   const serverThreadModelSelectionJson =
     routeKind === "server" && serverThread ? JSON.stringify(serverThread.modelSelection) : null;
+  const serverSessionInstanceId =
+    routeKind === "server" ? (serverThread?.session?.providerInstanceId ?? null) : null;
   useEffect(() => {
     if (routeKind !== "server" || !serverThread || serverThreadModelSelectionJson === null) {
       observedServerModelRef.current = null;
@@ -2483,26 +2500,41 @@ export default function ChatView(props: ChatViewProps) {
     observedServerModelRef.current = {
       threadKey: routeThreadKey,
       serialized: serverThreadModelSelectionJson,
+      sessionInstanceId: serverSessionInstanceId,
     };
     if (
-      previous !== null &&
-      previous.threadKey === routeThreadKey &&
-      previous.serialized !== serverThreadModelSelectionJson
+      previous === null ||
+      previous.threadKey !== routeThreadKey ||
+      !canReconcileComposerModelSelectionWithSession({
+        sessionInstanceId: serverSessionInstanceId,
+        targetInstanceId: serverThread.modelSelection.instanceId,
+      })
     ) {
-      useComposerDraftStore.getState().reconcileServerModelSelection(routeThreadRef);
+      return;
     }
-  }, [routeKind, routeThreadKey, routeThreadRef, serverThread, serverThreadModelSelectionJson]);
+    if (previous.serialized !== serverThreadModelSelectionJson) {
+      useComposerDraftStore.getState().reconcileServerModelSelection(routeThreadRef);
+      return;
+    }
+    if (previous.sessionInstanceId !== serverSessionInstanceId) {
+      useComposerDraftStore
+        .getState()
+        .reconcileServerModelSelection(routeThreadRef, serverThread.modelSelection);
+    }
+  }, [
+    routeKind,
+    routeThreadKey,
+    routeThreadRef,
+    serverSessionInstanceId,
+    serverThread,
+    serverThreadModelSelectionJson,
+  ]);
 
   const selectedProviderByThreadId = composerActiveProvider ?? null;
   const threadProvider =
     activeThread?.modelSelection.instanceId ??
     activeProject?.defaultModelSelection?.instanceId ??
     null;
-  const lockedProvider = deriveLockedProvider({
-    thread: activeThread,
-    selectedProvider: selectedProviderByThreadId,
-    threadProvider,
-  });
   const primaryServerConfig = useServerConfig(environmentId);
   const serverConfig = primaryServerConfig;
   const isServerFollowUpQueue =
@@ -2623,11 +2655,10 @@ export default function ChatView(props: ChatViewProps) {
     uiLocale,
   ]);
   const providerStatuses = serverConfig?.providers ?? EMPTY_PROVIDERS;
-  const unlockedSelectedProvider = resolveSelectableProvider(
+  const selectedProvider: ProviderDriverKind = resolveSelectableProvider(
     providerStatuses,
     selectedProviderByThreadId ?? threadProvider ?? ProviderDriverKind.make("codex"),
   );
-  const selectedProvider: ProviderDriverKind = lockedProvider ?? unlockedSelectedProvider;
   const threadRevertProvider: ProviderDriverKind | null = useMemo(() => {
     if (!activeThread) return null;
     if (activeThread.session?.provider) {
@@ -2671,7 +2702,7 @@ export default function ChatView(props: ChatViewProps) {
   ]);
   const hasConnectingStop = connectingOwner !== null;
   const isProviderConnecting = phase === "connecting";
-  const isComposerConnecting = isConnecting || isProviderConnecting;
+  const isComposerConnecting = isProviderConnecting;
   const threadActivities = activeThread?.activities ?? EMPTY_ACTIVITIES;
   // Native runtime identity survives renderer reconnects but changes when the
   // provider process is replaced. Do not use connection banners or parent-turn
@@ -3877,9 +3908,6 @@ export default function ChatView(props: ChatViewProps) {
     if (isProviderConnecting) {
       queueBlockers.push("provider-connecting");
     }
-    if (isConnecting) {
-      queueBlockers.push("environment-connecting");
-    }
     if (activeEnvironmentUnavailable) {
       queueBlockers.push("environment-unavailable");
     }
@@ -4240,7 +4268,6 @@ export default function ChatView(props: ChatViewProps) {
           activeTurnInProgress: isWorking || !latestTurnSettled,
           isComposerConnecting,
           isProviderConnecting,
-          isConnecting,
           isRevertingCheckpoint,
           activeEnvironmentUnavailable,
           redFlags: lifecycleQueueRedFlags,
@@ -4405,7 +4432,6 @@ export default function ChatView(props: ChatViewProps) {
         desktopDebugRevision,
         isComposerConnecting,
         isProviderConnecting,
-        isConnecting,
         // These are rendered control observations, never opening identity or
         // permission to retry a provider submission. Keep private owner/token
         // material out of both the full and compact debug snapshots.
@@ -4478,7 +4504,6 @@ export default function ChatView(props: ChatViewProps) {
     acceptedPreparationStop,
     pendingStopRequest,
     isComposerConnecting,
-    isConnecting,
     isProviderConnecting,
     isLocalDraftThread,
     isRevertingCheckpoint,
@@ -4773,11 +4798,7 @@ export default function ChatView(props: ChatViewProps) {
   const showScrollToBottomDebouncer = useRef(
     new Debouncer(
       () => {
-        if (
-          timelineUserScrollIntentSinceResetRef.current &&
-          isAtEndRef.current === false &&
-          isCurrentMessageOffscreenBelowRef.current
-        ) {
+        if (timelineUserScrollIntentSinceResetRef.current && isAtEndRef.current === false) {
           setShowScrollToBottom(true);
         }
       },
@@ -4789,6 +4810,11 @@ export default function ChatView(props: ChatViewProps) {
     if (timelineUserScrollIntentSettleTimeoutRef.current !== null) {
       window.clearTimeout(timelineUserScrollIntentSettleTimeoutRef.current);
       timelineUserScrollIntentSettleTimeoutRef.current = null;
+    }
+    timelineProgrammaticReviewUntilMsRef.current = 0;
+    if (timelineProgrammaticReviewSettleTimeoutRef.current !== null) {
+      window.clearTimeout(timelineProgrammaticReviewSettleTimeoutRef.current);
+      timelineProgrammaticReviewSettleTimeoutRef.current = null;
     }
   }, []);
   const hideScrollToBottom = useCallback(
@@ -4832,10 +4858,13 @@ export default function ChatView(props: ChatViewProps) {
   // Scroll helpers — LegendList handles auto-scroll via maintainScrollAtEnd.
   const scrollToEnd = useCallback(
     (animated = false) => {
+      const shouldAnimate = animated && !prefersReducedMotion();
       timelineForcedScrollGenerationRef.current += 1;
-      recordChatViewTimelineScrollDebugEvent("scroll-to-end-requested", { animated });
+      recordChatViewTimelineScrollDebugEvent("scroll-to-end-requested", {
+        animated: shouldAnimate,
+      });
       hideScrollToBottom("scroll-to-end-hide-pill");
-      void legendListRef.current?.scrollToEnd?.({ animated });
+      void legendListRef.current?.scrollToEnd?.({ animated: shouldAnimate });
     },
     [hideScrollToBottom, recordChatViewTimelineScrollDebugEvent],
   );
@@ -4855,7 +4884,6 @@ export default function ChatView(props: ChatViewProps) {
     // here: composer resize, virtual row replacement, and pending work rows can
     // briefly report "not at end" even though the user's next action should be
     // anchored to the prompt they just submitted.
-    shouldPinTimelineToEndForLocalMessage();
     const forcedScrollGeneration = timelineForcedScrollGenerationRef.current + 1;
     timelineForcedScrollGenerationRef.current = forcedScrollGeneration;
     recordChatViewTimelineScrollDebugEvent("local-message-submit-pin-start", {
@@ -4866,6 +4894,8 @@ export default function ChatView(props: ChatViewProps) {
       listAvailable: legendListRef.current !== null,
     });
     hideScrollToBottom("local-message-submit-hide-pill");
+    isCurrentMessageTopOffscreenAboveRef.current = false;
+    setIsCurrentMessageTopOffscreenAbove(false);
     setStickTimelineToEndRevision((revision) => revision + 1);
     void legendListRef.current?.scrollToEnd?.({ animated: false });
     window.requestAnimationFrame(() => {
@@ -4891,6 +4921,15 @@ export default function ChatView(props: ChatViewProps) {
   const onIsAtEndChange = useCallback(
     (isAtEnd: boolean) => {
       if (isAtEnd) {
+        if (Date.now() <= timelineProgrammaticReviewUntilMsRef.current) {
+          recordChatViewTimelineScrollDebugEvent("timeline-is-at-end-change", {
+            isAtEnd,
+            action: "preserve-programmatic-review-scroll",
+          });
+          timelineUserScrollIntentSinceResetRef.current = true;
+          setTimelineAutoFollowTail(false);
+          return;
+        }
         if (
           shouldPreserveTimelineScrollReviewIntent({
             lastKnownAtEnd: isAtEndRef.current,
@@ -4927,6 +4966,12 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
 
+      timelineProgrammaticReviewUntilMsRef.current = 0;
+      if (timelineProgrammaticReviewSettleTimeoutRef.current !== null) {
+        window.clearTimeout(timelineProgrammaticReviewSettleTimeoutRef.current);
+        timelineProgrammaticReviewSettleTimeoutRef.current = null;
+      }
+
       if (!timelineUserScrollIntentSinceResetRef.current) {
         recordChatViewTimelineScrollDebugEvent("timeline-is-at-end-change", {
           isAtEnd,
@@ -4948,9 +4993,7 @@ export default function ChatView(props: ChatViewProps) {
       });
       isAtEndRef.current = false;
       showScrollFadeDebouncer.current.maybeExecute();
-      if (isCurrentMessageOffscreenBelowRef.current) {
-        showScrollToBottomDebouncer.current.maybeExecute();
-      }
+      showScrollToBottomDebouncer.current.maybeExecute();
     },
     [
       clearTimelineUserScrollIntentSettle,
@@ -4963,15 +5006,11 @@ export default function ChatView(props: ChatViewProps) {
   const onCurrentMessageOffscreenBelowChange = useCallback((offscreenBelow: boolean) => {
     if (!offscreenBelow) {
       isCurrentMessageOffscreenBelowRef.current = false;
-      showScrollToBottomDebouncer.current.cancel();
-      setShowScrollToBottom(false);
       return;
     }
 
     if (!timelineUserScrollIntentSinceResetRef.current) {
       isCurrentMessageOffscreenBelowRef.current = false;
-      showScrollToBottomDebouncer.current.cancel();
-      setShowScrollToBottom(false);
       return;
     }
 
@@ -4981,6 +5020,97 @@ export default function ChatView(props: ChatViewProps) {
       showScrollToBottomDebouncer.current.maybeExecute();
     }
   }, []);
+  const onCurrentMessageTopOffscreenAboveChange = useCallback((topOffscreenAbove: boolean) => {
+    if (isCurrentMessageTopOffscreenAboveRef.current === topOffscreenAbove) {
+      return;
+    }
+    isCurrentMessageTopOffscreenAboveRef.current = topOffscreenAbove;
+    setIsCurrentMessageTopOffscreenAbove(topOffscreenAbove);
+  }, []);
+  const scrollToCurrentMessageTop = useCallback(
+    (animated = true) => {
+      const list = legendListRef.current;
+      const state = list?.getState?.();
+      const scroller = list?.getScrollableNode?.() ?? null;
+      const target = state ? resolveTimelineCurrentMessageTopTarget(state, { scroller }) : null;
+      if (!target) {
+        return;
+      }
+
+      const currentScroll =
+        scroller && typeof scroller.scrollTop === "number" && Number.isFinite(scroller.scrollTop)
+          ? scroller.scrollTop
+          : typeof state?.scroll === "number" && Number.isFinite(state.scroll)
+            ? state.scroll
+            : null;
+      if (currentScroll !== null && target.offset >= currentScroll - 8) {
+        return;
+      }
+
+      timelineForcedScrollGenerationRef.current += 1;
+      cancelTimelineStickToEndRef.current?.();
+      clearTimelineUserScrollIntentSettle();
+      timelineProgrammaticReviewUntilMsRef.current =
+        Date.now() + TIMELINE_PROGRAMMATIC_REVIEW_SETTLE_MS;
+      timelineUserScrollIntentSinceResetRef.current = true;
+      isAtEndRef.current = false;
+      setTimelineAutoFollowTail(false);
+      showScrollFadeDebouncer.current.cancel();
+      showScrollToBottomDebouncer.current.cancel();
+      setIsTimelineScrolledAway(true);
+      setShowScrollToBottom(true);
+
+      const shouldAnimate = animated && !prefersReducedMotion();
+      recordChatViewTimelineScrollDebugEvent("scroll-to-current-message-top-requested", {
+        animated: shouldAnimate,
+        targetIndex: target.index,
+        targetOffset: target.offset,
+      });
+
+      if (typeof list?.scrollToOffset === "function") {
+        void list.scrollToOffset({ offset: target.offset, animated: shouldAnimate });
+      } else if (scroller && typeof scroller.scrollTo === "function") {
+        scroller.scrollTo({
+          top: target.offset,
+          behavior: shouldAnimate ? "smooth" : "auto",
+        });
+      } else {
+        void list?.scrollToIndex?.({
+          index: target.index,
+          animated: shouldAnimate,
+          viewPosition: 0,
+        });
+      }
+
+      timelineProgrammaticReviewSettleTimeoutRef.current = window.setTimeout(() => {
+        timelineProgrammaticReviewSettleTimeoutRef.current = null;
+        if (timelineProgrammaticReviewUntilMsRef.current === 0) {
+          return;
+        }
+        timelineProgrammaticReviewUntilMsRef.current = 0;
+        const settledState = legendListRef.current?.getState?.();
+        if (!settledState) {
+          return;
+        }
+        const settledScroller = legendListRef.current?.getScrollableNode?.() ?? null;
+        if (isTimelineScrolledToEnd(settledState)) {
+          onIsAtEndChange(true);
+        }
+        const position = measureTimelineCurrentMessagePosition(settledState, {
+          scroller: settledScroller,
+        });
+        onCurrentMessageOffscreenBelowChange(position.offscreenBelow);
+        onCurrentMessageTopOffscreenAboveChange(position.topOffscreenAbove);
+      }, TIMELINE_PROGRAMMATIC_REVIEW_SETTLE_MS);
+    },
+    [
+      clearTimelineUserScrollIntentSettle,
+      onCurrentMessageOffscreenBelowChange,
+      onCurrentMessageTopOffscreenAboveChange,
+      onIsAtEndChange,
+      recordChatViewTimelineScrollDebugEvent,
+    ],
+  );
   const onTimelineUserScrollIntent = useCallback(() => {
     timelineForcedScrollGenerationRef.current += 1;
     clearTimelineUserScrollIntentSettle();
@@ -5008,9 +5138,9 @@ export default function ChatView(props: ChatViewProps) {
       if (state) {
         onIsAtEndChange(isTimelineScrolledToEnd(state));
         const scroller = legendListRef.current?.getScrollableNode?.() ?? null;
-        onCurrentMessageOffscreenBelowChange(
-          isTimelineCurrentMessageOffscreenBelow(state, { scroller }),
-        );
+        const position = measureTimelineCurrentMessagePosition(state, { scroller });
+        onCurrentMessageOffscreenBelowChange(position.offscreenBelow);
+        onCurrentMessageTopOffscreenAboveChange(position.topOffscreenAbove);
       }
     }, TIMELINE_USER_SCROLL_INTENT_SETTLE_MS);
   }, [
@@ -5018,6 +5148,7 @@ export default function ChatView(props: ChatViewProps) {
     isTimelineScrolledAway,
     onIsAtEndChange,
     onCurrentMessageOffscreenBelowChange,
+    onCurrentMessageTopOffscreenAboveChange,
     recordChatViewTimelineScrollDebugEvent,
     showScrollToBottom,
     timelineAutoFollowTail,
@@ -5046,15 +5177,20 @@ export default function ChatView(props: ChatViewProps) {
     const following = initialTimelinePosition?.following ?? true;
     const currentMessageOffscreenBelow =
       !following && Boolean(initialTimelinePosition?.currentMessageOffscreenBelow);
+    const currentMessageTopOffscreenAbove = Boolean(
+      initialTimelinePosition?.currentMessageTopOffscreenAbove,
+    );
     isAtEndRef.current = following;
     isCurrentMessageOffscreenBelowRef.current = currentMessageOffscreenBelow;
+    isCurrentMessageTopOffscreenAboveRef.current = currentMessageTopOffscreenAbove;
     timelineUserScrollIntentSinceResetRef.current = !following;
     clearTimelineUserScrollIntentSettle();
     setTimelineAutoFollowTail(following);
     showScrollFadeDebouncer.current.cancel();
     showScrollToBottomDebouncer.current.cancel();
     setIsTimelineScrolledAway(!following);
-    setShowScrollToBottom(currentMessageOffscreenBelow);
+    setShowScrollToBottom(!following);
+    setIsCurrentMessageTopOffscreenAbove(currentMessageTopOffscreenAbove);
   }, [
     activeThread?.id,
     clearTimelineUserScrollIntentSettle,
@@ -7390,9 +7526,19 @@ export default function ChatView(props: ChatViewProps) {
       }
       setThreadError(threadIdForSend, null, sendAttemptThreadRef);
       if (isServerThread) {
-        useComposerDraftStore
-          .getState()
-          .reconcileServerModelSelection(sendAttemptThreadRef, ctxSelectedModelSelection);
+        const latestSessionInstanceId =
+          selectThreadByRef(useStore.getState(), sendAttemptThreadRef)?.session
+            ?.providerInstanceId ?? null;
+        if (
+          canReconcileComposerModelSelectionWithSession({
+            sessionInstanceId: latestSessionInstanceId,
+            targetInstanceId: ctxSelectedModelSelection.instanceId,
+          })
+        ) {
+          useComposerDraftStore
+            .getState()
+            .reconcileServerModelSelection(sendAttemptThreadRef, ctxSelectedModelSelection);
+        }
       }
       turnStartSucceeded = true;
     })().catch((err: unknown) => {
@@ -9741,14 +9887,18 @@ export default function ChatView(props: ChatViewProps) {
                 [requestId]: questionIndex,
               }));
             const text = prepared.questionId ? response.answers[prepared.questionId] : undefined;
-            if (typeof text === "string")
-              composerRef.current?.reportCafeSecretIssue(
-                prepared.issue,
-                (prepared.questionId
-                  ? pendingUserInputSecretDraftsRef.current[requestId]?.[prepared.questionId]
-                      ?.customAnswer
-                  : undefined) ?? text,
-              );
+            const customAnswer = prepared.questionId
+              ? pendingUserInputSecretDraftsRef.current[requestId]?.[prepared.questionId]
+                  ?.customAnswer
+              : undefined;
+            const reportedText =
+              typeof customAnswer === "string" && customAnswer.length > 0
+                ? customAnswer
+                : typeof text === "string"
+                  ? text
+                  : undefined;
+            if (reportedText !== undefined)
+              composerRef.current?.reportCafeSecretIssue(prepared.issue, reportedText);
             else setThreadError(activeThreadId, cafeSecretIssueMessage(prepared.issue, uiLocale));
           }
           return;
@@ -10039,29 +10189,6 @@ export default function ChatView(props: ChatViewProps) {
       // Look up the configured instance so model normalization and custom
       // model lookup stay scoped to that exact instance. Unknown instance ids
       // are rejected by returning early; the server remains authoritative too.
-      const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
-      const resolvedDriverKind = entry?.driver ?? null;
-      if (
-        lockedProvider !== null &&
-        resolvedDriverKind !== null &&
-        resolvedDriverKind !== lockedProvider
-      ) {
-        scheduleComposerFocus();
-        return;
-      }
-      if (lockedProvider !== null && activeThread.session?.providerInstanceId) {
-        const currentEntry = providerStatuses.find(
-          (snapshot) => snapshot.instanceId === activeThread.session?.providerInstanceId,
-        );
-        if (
-          currentEntry?.continuation?.groupKey &&
-          entry?.continuation?.groupKey &&
-          currentEntry.continuation.groupKey !== entry.continuation.groupKey
-        ) {
-          scheduleComposerFocus();
-          return;
-        }
-      }
       const resolvedModel = resolveAppModelSelectionForInstance(
         instanceId,
         settings,
@@ -10086,7 +10213,6 @@ export default function ChatView(props: ChatViewProps) {
     },
     [
       activeThread,
-      lockedProvider,
       scheduleComposerFocus,
       setComposerDraftModelSelection,
       setStickyComposerModelSelection,
@@ -10453,19 +10579,11 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.defaultModelSelection?.instanceId ??
     null;
   const subagentPolicyDriver =
-    lockedProvider ??
     resolveProviderDriverKindForInstanceSelection(
       subagentPolicyEntries,
       providerStatuses,
       subagentPolicyExplicitInstanceId,
-    ) ??
-    ProviderDriverKind.make("codex");
-  const subagentPolicyLockedInstanceId =
-    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId;
-  const subagentPolicyLockedContinuationGroupKey = lockedProvider
-    ? (subagentPolicyEntries.find((entry) => entry.instanceId === subagentPolicyLockedInstanceId)
-        ?.continuationGroupKey ?? null)
-    : null;
+    ) ?? ProviderDriverKind.make("codex");
   const subagentPolicyInstanceId = resolveComposerProviderInstance({
     entries: subagentPolicyEntries,
     activeProvider: composerActiveProvider,
@@ -10474,8 +10592,8 @@ export default function ChatView(props: ChatViewProps) {
     defaultInstanceId: settings.defaultProviderInstanceId,
     projectInstanceId: activeProject?.defaultModelSelection?.instanceId,
     selectedProvider: subagentPolicyDriver,
-    lockedProvider,
-    lockedContinuationGroupKey: subagentPolicyLockedContinuationGroupKey,
+    lockedProvider: null,
+    lockedContinuationGroupKey: null,
   });
   const inheritedSubagentPolicy = inheritedInstanceSubagentPolicy(
     settings,
@@ -10827,6 +10945,12 @@ export default function ChatView(props: ChatViewProps) {
     />
   );
 
+  const scrollControlMode = resolveTimelineScrollControlMode({
+    showScrollToBottom,
+    currentMessageTopOffscreenAbove: isCurrentMessageTopOffscreenAbove,
+    hasMessages: timelineEntries.length > 0,
+  });
+
   return (
     <div
       ref={paneElementRef}
@@ -11008,16 +11132,22 @@ export default function ChatView(props: ChatViewProps) {
               stickToEndRevision={stickTimelineToEndRevision}
               autoFollowTail={timelineAutoFollowTail}
               fadeBottomEdge={isTimelineScrolledAway}
+              scrollControl={
+                scrollControlMode !== null ? (
+                  <ScrollToBottomControl
+                    mode={scrollControlMode}
+                    onScrollToBottom={() => scrollToEnd(true)}
+                    onScrollToCurrentMessageTop={() => scrollToCurrentMessageTop(true)}
+                  />
+                ) : undefined
+              }
               initialViewPosition={initialTimelinePosition}
               viewPositionCache={timelineViews}
               viewPositionKey={routeThreadKey}
+              cancelStickToEndRef={cancelTimelineStickToEndRef}
               onIsAtEndChange={onIsAtEndChange}
               onCurrentMessageOffscreenBelowChange={onCurrentMessageOffscreenBelowChange}
-              onObservedBottom={
-                pane.visible && scrollControlDismissal.dismissed
-                  ? scrollControlDismissal.observeBottom
-                  : undefined
-              }
+              onCurrentMessageTopOffscreenAboveChange={onCurrentMessageTopOffscreenAboveChange}
               onUserScrollIntent={onTimelineUserScrollIntent}
               selectedSubagent={selectedSubagent}
               onOpenSubagentDetail={openSubagentDetail}
@@ -11058,14 +11188,6 @@ export default function ChatView(props: ChatViewProps) {
               <ComposerBannerStack className="relative z-0" items={composerBannerItems} />
               <div className="relative z-10">
                 <ChatComposer
-                  scrollToBottomControl={
-                    showScrollToBottom && !scrollControlDismissal.dismissed ? (
-                      <ScrollToBottomControl
-                        onScrollToBottom={() => scrollToEnd(true)}
-                        onHideUntilBottom={scrollControlDismissal.hideUntilBottom}
-                      />
-                    ) : undefined
-                  }
                   activity={chatActivity}
                   activityStartedAt={
                     // Background children and failed-root recovery are not a
@@ -11114,12 +11236,11 @@ export default function ChatView(props: ChatViewProps) {
                   sessionRailVisible={sessionRailVisible}
                   {...(canDockSessionRail ? { onShowSessionRail: showSessionRail } : {})}
                   goalControlsSupported={goalControlsSupported}
-                  lockedProvider={lockedProvider}
+                  lockedProvider={null}
                   providerStatuses={providerStatuses as ServerProvider[]}
                   activeProjectDefaultModelSelection={activeProject?.defaultModelSelection}
                   activeThreadModelSelection={activeThread?.modelSelection}
                   activeThreadActivities={activeThread?.activities}
-                  resolvedTheme={resolvedTheme}
                   settings={settings}
                   keybindings={keybindings}
                   gitCwd={gitCwd}

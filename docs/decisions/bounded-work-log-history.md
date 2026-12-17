@@ -1,7 +1,7 @@
 # Bounded current-turn Work log history
 
 Decision status: Accepted within the authorized Work log repair
-Implementation status: Complete; final delivery gates tracked in plan149
+Implementation status: Complete
 Created: 2026-10-11 13:14:45 JST (UTC+0900)
 Last updated: 2026-12-14 (JST)
 
@@ -33,13 +33,19 @@ receipt wins within a range by admitted operation identity. Identical labels
 alone never merge commands. Private diagnostic content stays behind its
 existing separate inspection path.
 
-Expanding a card reveals up to 50 entries. Load earlier fetches older entries
-in the same card. Expand all uses sequential batches for groups up to 1,000
-entries. Larger groups retain a moving window of at most 1,000 rows with a
-Recent action. Pagination verifies scope and order, correcting a shifted
-offset at most once before offering a manual retry. The mounted timeline
-remembers expanded cards and reading positions without holding evicted command
-payloads. History never enters the live store or changes provider controls.
+Expanding a card reveals up to 50 entries. Clicking the work-log failure count
+(or provider-error count on an inline card) toggles a Failures-only view backed
+by the additive `failedOnly` range-page filter, echoing `failedOnly` and paging
+only failed logical operations while leaving `WorkLogRangeSummary` public and
+without auto-fetching private provider diagnostic bodies. Small failure sets
+open directly to inspectable bounded command, output and exit-code details.
+Load earlier fetches older entries in the same card. Expand all uses sequential
+batches for groups up to 1,000 entries. Larger groups retain a moving window of
+at most 1,000 rows with a Recent action. Pagination verifies scope and order,
+correcting a shifted offset at most once before offering a manual retry. The
+mounted timeline remembers expanded cards and reading positions without holding
+evicted command payloads. History never enters the live store or changes
+provider controls.
 
 ## Cursor fallback and original decision
 

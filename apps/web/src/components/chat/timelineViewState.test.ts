@@ -86,6 +86,38 @@ describe("Desk timeline review state", () => {
       true,
     );
     expect(cache.get("env:following")?.currentMessageOffscreenBelow).toBe(false);
+    expect(cache.get("env:following")?.currentMessageTopOffscreenAbove).toBe(false);
+    rememberTimelineView(
+      cache,
+      "env:following-tall-current",
+      {
+        data: [{ id: "a" }, { id: "b" }],
+        start: 1,
+        scroll: 1_500,
+        contentLength: 2_000,
+        scrollLength: 500,
+        positionAtIndex: (index) => (index === 1 ? 200 : 0),
+      },
+      true,
+    );
+    expect(cache.get("env:following-tall-current")?.currentMessageOffscreenBelow).toBe(false);
+    expect(cache.get("env:following-tall-current")?.currentMessageTopOffscreenAbove).toBe(true);
+    rememberTimelineView(
+      cache,
+      "env:review-tall-current",
+      {
+        data: [{ id: "a" }, { id: "b" }],
+        start: 1,
+        scroll: 600,
+        contentLength: 2_000,
+        scrollLength: 500,
+        positionAtIndex: (index) => (index === 1 ? 200 : 0),
+      },
+      false,
+      false,
+      true,
+    );
+    expect(cache.get("env:review-tall-current")?.currentMessageTopOffscreenAbove).toBe(true);
   });
   it("keeps tail following and uses a bounded offset fallback for a missing row", () => {
     const position = { following: false, rowId: "gone", offset: 10, scroll: 250 };

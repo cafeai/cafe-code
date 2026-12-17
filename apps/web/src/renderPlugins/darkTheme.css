@@ -196,3 +196,27 @@
 :root.dark [data-task-status="completed"] > div {
   color: color-mix(in srgb, var(--theme-text) 70%, var(--theme-muted));
 }
+
+:root.dark [data-scroll-to-bottom-control] {
+  background-color: color-mix(in srgb, var(--theme-card) 92%, var(--theme-panel));
+  border-color: color-mix(in srgb, var(--theme-accent) 62%, transparent);
+  color: var(--theme-accent);
+  box-shadow: 0 0.2rem 0.65rem #0006;
+}
+
+:root.dark [data-scroll-to-bottom-control]:enabled:hover {
+  background-color: color-mix(in srgb, var(--theme-accent) 16%, var(--theme-card));
+  border-color: var(--theme-accent);
+  color: var(--theme-highlight);
+  box-shadow:
+    0 0.2rem 0.7rem #0007,
+    0 0 0.7rem color-mix(in srgb, var(--theme-highlight) 24%, transparent);
+}
+
+:root.dark .cafe-timeline-scroller::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--theme-accent) 26%, transparent);
+}
+
+:root.dark .cafe-timeline-scroller::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--theme-accent) 44%, transparent);
+}

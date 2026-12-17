@@ -3,6 +3,20 @@ import type * as RpcMessage from "effect/unstable/rpc/RpcMessage";
 
 type Message = RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded;
 
+interface PendingBatch {
+  readonly ids: ReadonlyArray<string>;
+  readonly responses: Map<string, string>;
+}
+
+interface InboundRequest {
+  readonly wireId: string | number;
+  readonly key: string;
+  batch: PendingBatch | undefined;
+  settled: boolean;
+}
+
+const textDecoder = new TextDecoder();
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -38,18 +52,27 @@ function normalizeNativeError(value: unknown): unknown {
  */
 export function makeAcpRequestIdParser(maxPendingRequests: number) {
   const parser = RpcSerialization.ndJsonRpc().makeUnsafe();
-  const inbound = new Map<string, { wireId: string | number; key: string }>();
+  const inbound = new Map<string, InboundRequest>();
   const wireIds = new Set<string>();
   let nextAlias = -1;
 
-  const admit = (value: unknown) => {
+  const releaseInbound = (internalId: string): void => {
+    const entry = inbound.get(internalId);
+    if (!entry) return;
+    inbound.delete(internalId);
+    wireIds.delete(entry.key);
+  };
+
+  const admit = (
+    value: unknown,
+  ): { readonly value: unknown; readonly internalId: string | undefined } => {
     if (
       !isRecord(value) ||
       typeof value.method !== "string" ||
       value.id === undefined ||
       value.id === null
     )
-      return value;
+      return { value, internalId: undefined };
     const wireId = value.id;
     if (
       (typeof wireId === "string" && wireId.length > 1024) ||
@@ -67,19 +90,64 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
       if (!Number.isSafeInteger(nextAlias)) throw new Error("ACP request ID space exhausted.");
       internalId = String(nextAlias--);
     }
-    inbound.set(internalId, { wireId, key });
+    inbound.set(internalId, { wireId, key, batch: undefined, settled: false });
     wireIds.add(key);
-    return { ...value, id: Number(internalId) };
+    return { value: { ...value, id: Number(internalId) }, internalId };
   };
 
   return {
     decode(line: string) {
-      // Normalize before Effect registers a batch's response correlation.
+      // Decode JSON-RPC batch elements individually so Effect's ndJsonRpc
+      // never counts notifications (id: "") as expected replies, and track
+      // batch correlation only for admitted requests with non-null IDs.
       if (line.trimStart().startsWith("[")) {
-        const batch = JSON.parse(line) as unknown[];
-        return parser.decode(
-          `${JSON.stringify(batch.map((value) => normalizeNativeError(admit(value))))}\n`,
-        ) as ReadonlyArray<Message>;
+        const batch = JSON.parse(line) as unknown;
+        if (!Array.isArray(batch)) {
+          throw new Error("Invalid ACP batch.");
+        }
+        const messages: Array<Message> = [];
+        const batchRequestIds: Array<string> = [];
+        try {
+          for (const value of batch) {
+            if (Array.isArray(value)) {
+              throw new Error("Invalid ACP batch item.");
+            }
+            const admitted = admit(value);
+            if (admitted.internalId !== undefined) {
+              batchRequestIds.push(admitted.internalId);
+            }
+            const normalized = normalizeNativeError(admitted.value);
+            const decoded = parser.decode(
+              `${JSON.stringify(normalized)}\n`,
+            ) as ReadonlyArray<Message>;
+            if (
+              decoded[0]?._tag === "Request" &&
+              decoded[0].id !== "" &&
+              admitted.internalId === undefined
+            ) {
+              throw new Error("Invalid ACP request.");
+            }
+            messages.push(...decoded);
+          }
+        } catch (error) {
+          for (const id of batchRequestIds) {
+            releaseInbound(id);
+          }
+          throw error;
+        }
+        if (batchRequestIds.length > 1) {
+          const pendingBatch: PendingBatch = {
+            ids: batchRequestIds,
+            responses: new Map(),
+          };
+          for (const id of batchRequestIds) {
+            const entry = inbound.get(id);
+            if (entry) {
+              entry.batch = pendingBatch;
+            }
+          }
+        }
+        return messages;
       }
       const messages = parser.decode(line) as ReadonlyArray<Message>;
       const request = messages[0];
@@ -98,9 +166,9 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
           : (parser.decode(`${JSON.stringify(normalized)}\n`) as ReadonlyArray<Message>);
       }
       if (request?._tag !== "Request" || request.id === "") return messages;
-      const admitted = admit(JSON.parse(line));
-      if (!isRecord(admitted)) throw new Error("Invalid ACP request.");
-      return [{ ...request, id: String(admitted.id) }];
+      const { internalId } = admit(JSON.parse(line));
+      if (internalId === undefined) throw new Error("Invalid ACP request.");
+      return [{ ...request, id: internalId }];
     },
     encode(message: Message) {
       const encoded = parser.encode(message);
@@ -108,38 +176,39 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
         // JSON-RPC notifications omit the id entirely. An empty string is a
         // request ID to native ACP peers, so session/cancel would be ignored.
         const notification = JSON.parse(
-          typeof encoded === "string" ? encoded : new TextDecoder().decode(encoded),
+          typeof encoded === "string" ? encoded : textDecoder.decode(encoded),
         ) as Record<string, unknown>;
         delete notification.id;
         return `${JSON.stringify(notification)}\n`;
       }
       if (!encoded || (message._tag !== "Exit" && message._tag !== "Chunk")) return encoded;
-      const completed: string[] = [];
-      const restore = (value: unknown) => {
-        if (!isRecord(value) || typeof value.method === "string") return value;
-        const internalId = String(value.id);
-        const request = inbound.get(internalId);
-        if (!request) return value;
-        if (value.chunk !== true) completed.push(internalId);
-        return { ...value, id: request.wireId };
-      };
-      const text = typeof encoded === "string" ? encoded : new TextDecoder().decode(encoded);
-      // The framing codec emits batched responses as multiple JSONL records.
-      const result =
-        text
-          .trimEnd()
-          .split("\n")
-          .map((line) => {
-            const wire = JSON.parse(line) as unknown;
-            return JSON.stringify(Array.isArray(wire) ? wire.map(restore) : restore(wire));
-          })
-          .join("\n") + "\n";
-      for (const id of completed) {
-        const request = inbound.get(id)!;
-        inbound.delete(id);
-        wireIds.delete(request.key);
+      const request = inbound.get(message.requestId);
+      if (!request) return encoded;
+      if (request.settled) return undefined;
+      const text = typeof encoded === "string" ? encoded : textDecoder.decode(encoded);
+      const wire = JSON.parse(text.trimEnd()) as unknown;
+      if (!isRecord(wire) || typeof wire.method === "string") return encoded;
+      const restoredLine = `${JSON.stringify({ ...wire, id: request.wireId })}\n`;
+      if (message._tag === "Chunk" || wire.chunk === true) {
+        return restoredLine;
       }
-      return result;
+      if (!request.batch) {
+        releaseInbound(message.requestId);
+        return restoredLine;
+      }
+      request.settled = true;
+      const batch = request.batch;
+      batch.responses.set(message.requestId, restoredLine);
+      if (batch.responses.size < batch.ids.length) return undefined;
+      const lines: Array<string> = [];
+      for (const id of batch.ids) {
+        const responseLine = batch.responses.get(id);
+        if (responseLine !== undefined) {
+          lines.push(responseLine);
+        }
+        releaseInbound(id);
+      }
+      return lines.join("");
     },
   };
 }

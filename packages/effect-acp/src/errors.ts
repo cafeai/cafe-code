@@ -285,14 +285,6 @@ export class AcpRequestError extends Schema.TaggedErrorClass<AcpRequestError>()(
     );
   }
 
-  static parseError(message = "Parse error", data?: unknown) {
-    return new AcpRequestError({
-      code: -32700,
-      errorMessage: message,
-      ...(data !== undefined ? { data } : {}),
-    });
-  }
-
   static invalidRequest(message = "Invalid request", data?: unknown) {
     return new AcpRequestError({
       code: -32600,
@@ -345,14 +337,6 @@ export class AcpRequestError extends Schema.TaggedErrorClass<AcpRequestError>()(
   static authRequired(message = "Authentication required", data?: unknown) {
     return new AcpRequestError({
       code: -32000,
-      errorMessage: message,
-      ...(data !== undefined ? { data } : {}),
-    });
-  }
-
-  static resourceNotFound(message = "Resource not found", data?: unknown) {
-    return new AcpRequestError({
-      code: -32002,
       errorMessage: message,
       ...(data !== undefined ? { data } : {}),
     });

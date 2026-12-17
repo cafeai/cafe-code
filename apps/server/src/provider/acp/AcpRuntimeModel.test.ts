@@ -6,35 +6,12 @@ import {
   extractModelConfigId,
   mergeToolCallState,
   parsePermissionRequest,
-  parseSessionModeState,
   parseSessionUpdateEvent,
   sessionUpdateIsReplay,
   syntheticLoadSessionResponseFromInitialize,
 } from "./AcpRuntimeModel.ts";
 
 describe("AcpRuntimeModel", () => {
-  it("parses session mode state from typed ACP session setup responses", () => {
-    const modeState = parseSessionModeState({
-      sessionId: "session-1",
-      modes: {
-        currentModeId: " code ",
-        availableModes: [
-          { id: " ask ", name: " Ask ", description: " Request approval " },
-          { id: " code ", name: " Code " },
-        ],
-      },
-      configOptions: [],
-    } satisfies EffectAcpSchema.NewSessionResponse);
-
-    expect(modeState).toEqual({
-      currentModeId: "code",
-      availableModes: [
-        { id: "ask", name: "Ask", description: "Request approval" },
-        { id: "code", name: "Code" },
-      ],
-    });
-  });
-
   it("extracts the model config id from typed ACP config options", () => {
     const modelConfigId = extractModelConfigId({
       sessionId: "session-1",
@@ -386,7 +363,6 @@ describe("AcpRuntimeModel", () => {
       },
     } satisfies EffectAcpSchema.SessionNotification);
 
-    expect(result.modeId).toBe("code");
     expect(result.events).toEqual([
       {
         _tag: "ModeChanged",

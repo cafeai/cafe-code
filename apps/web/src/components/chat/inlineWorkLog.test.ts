@@ -7,7 +7,13 @@ import {
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
-import { checkedWorkSummaries, placeWorkSlots, planWorkSlots, workPreview } from "./inlineWorkLog";
+import {
+  checkedWorkSummaries,
+  placeWorkSlots,
+  planWorkSlots,
+  workEntryFailed,
+  workPreview,
+} from "./inlineWorkLog";
 
 const turnId = TurnId.make("bounded-turn");
 const threadId = ThreadId.make("bounded-thread");
@@ -27,10 +33,8 @@ function message(n: number): MessagesTimelineRow {
       streaming: false,
     },
     durationStart: time(n),
-    showCompletionDivider: false,
     completionSummary: null,
     showAssistantCopyButton: false,
-    assistantCopyStreaming: false,
   };
 }
 function summary(start: number | null, end: number | null, n: number): WorkLogRangeSummary {
@@ -126,5 +130,27 @@ describe("chronological history", () => {
   });
   it("keeps the legacy reader when message order cannot define safe half-open intervals", () => {
     expect(planWorkSlots([message(0), past, message(10), message(5)])).toEqual([]);
+  });
+  it("counts failed Codex MCP actions as failed work entries", () => {
+    expect(
+      workEntryFailed({
+        id: "video-failed",
+        turnId,
+        label: "MCP tool call",
+        tone: "tool",
+        createdAt: time(1),
+        codexMcp: { action: "video_audio", icon: "audio", state: "failed" },
+      }),
+    ).toBe(true);
+    expect(
+      workEntryFailed({
+        id: "video-ok",
+        turnId,
+        label: "MCP tool call",
+        tone: "tool",
+        createdAt: time(2),
+        codexMcp: { action: "video_audio", icon: "audio", state: "completed" },
+      }),
+    ).toBe(false);
   });
 });

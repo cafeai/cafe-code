@@ -15,12 +15,13 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
  * focus or while open (always shown on devices without hover).
  */
 export function InspectableWorkEntry(props: {
-  readonly kind: "claude-command" | "provider-diagnostic";
+  readonly kind: "claude-command" | "provider-diagnostic" | "work-failure";
   readonly icon: ReactNode;
   readonly heading: ReactNode;
   readonly metadata?: ReactNode;
   readonly accessibleLabel: string;
   readonly compact?: boolean;
+  readonly defaultExpanded?: boolean;
   readonly expanded?: boolean;
   readonly onExpandedChange?: (expanded: boolean) => void;
   readonly children: ReactNode;
@@ -32,7 +33,12 @@ export function InspectableWorkEntry(props: {
       className={cn("min-w-0", compact ? undefined : "rounded-lg px-1 py-1")}
       data-claude-command-inspection={props.kind === "claude-command" ? "true" : undefined}
       data-provider-diagnostic={props.kind === "provider-diagnostic" ? "true" : undefined}
-      {...(props.expanded !== undefined ? { open: props.expanded } : {})}
+      data-work-failure-inspection={props.kind === "work-failure" ? "true" : undefined}
+      {...(props.expanded !== undefined
+        ? { open: props.expanded }
+        : props.defaultExpanded !== undefined
+          ? { defaultOpen: props.defaultExpanded }
+          : {})}
       {...(props.onExpandedChange ? { onOpenChange: props.onExpandedChange } : {})}
     >
       <CollapsibleTrigger

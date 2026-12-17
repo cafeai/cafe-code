@@ -6,13 +6,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
-import { makeClaudeAccountQuotaReader, readClaudeAccountQuota } from "./claudeAccountQuota.ts";
+import { makeClaudeAccountQuotaReader } from "./claudeAccountQuota.ts";
 
 const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
   ProviderJsonSchema.UnknownFromJsonString,
@@ -28,6 +27,12 @@ const native = {
     seven_day: { utilization: 18, resets_at: "2026-10-20T11:00:00.143906+00:00" },
   },
 };
+const mockClaudeBinary = (name: string) =>
+  process.platform === "win32" ? `C:\\cafecode-fixture\\${name}` : `/cafecode-fixture/${name}`;
+const SELECTED_CLAUDE_BIN = mockClaudeBinary("selected-claude.exe");
+const OTHER_CLAUDE_BIN = mockClaudeBinary("other-claude.exe");
+const MISSING_CLAUDE_BIN = mockClaudeBinary("missing-claude.exe");
+
 const environment = Object.freeze({
   HOME: "/selected-home",
   CLAUDE_CONFIG_DIR: "/selected-config",
@@ -105,7 +110,7 @@ describe("Claude control-only account allowances", () => {
         ),
       );
       const { read: reader } = yield* makeClaudeAccountQuotaReader(
-        "selected-claude",
+        SELECTED_CLAUDE_BIN,
         Deferred.succeed(selecting, undefined).pipe(
           Effect.andThen(Deferred.await(selected)),
           Effect.as(environment),
@@ -134,7 +139,7 @@ describe("Claude control-only account allowances", () => {
         const retired = yield* Deferred.make<void>();
         const peer = fixture();
         const { read: reader } = yield* makeClaudeAccountQuotaReader(
-          "selected-claude",
+          SELECTED_CLAUDE_BIN,
           Effect.acquireRelease(Effect.void, () => Deferred.succeed(retired, undefined)).pipe(
             // A real auth-status child/pipe reports readiness asynchronously.
             // Yield before notifying the test so it cannot synchronously
@@ -162,9 +167,11 @@ describe("Claude control-only account allowances", () => {
     () =>
       Effect.gen(function* () {
         const peer = fixture();
-        const report = yield* readClaudeAccountQuota("selected-claude", environment).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
-        );
+        const { read } = yield* makeClaudeAccountQuotaReader(
+          SELECTED_CLAUDE_BIN,
+          Effect.succeed(environment),
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+        const { report } = yield* read;
         expect(report?.meters?.map((meter) => meter.usedPercent)).toEqual([57, 18]);
         expect(peer.requests).toEqual([
           {
@@ -175,7 +182,7 @@ describe("Claude control-only account allowances", () => {
         ]);
         expect(peer.commands).toHaveLength(1);
         const command = peer.commands[0]!;
-        expect(command.command).toBe("selected-claude");
+        expect(command.command).toBe(SELECTED_CLAUDE_BIN);
         expect(command.args).toEqual([
           "--print",
           "--input-format",
@@ -219,11 +226,11 @@ describe("Claude control-only account allowances", () => {
     it.effect(`returns unavailable and cleans up on ${name}`, () =>
       Effect.gen(function* () {
         const peer = fixture(() => Stream.make(encoder.encode(output)));
-        expect(
-          yield* readClaudeAccountQuota("selected-claude", environment).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
-          ),
-        ).toBeNull();
+        const { read } = yield* makeClaudeAccountQuotaReader(
+          SELECTED_CLAUDE_BIN,
+          Effect.succeed(environment),
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+        expect((yield* read).report).toBeNull();
         expect(peer.kills).toEqual(["SIGTERM"]);
       }),
     );
@@ -240,19 +247,22 @@ describe("Claude control-only account allowances", () => {
           ),
         ),
       );
-      expect(
-        yield* readClaudeAccountQuota("selected-claude", environment).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
-        ),
-      ).toBeNull();
-      const failing = ChildProcessSpawner.make(() =>
-        Effect.die(new Error("private launch failure")),
-      );
-      expect(
-        yield* readClaudeAccountQuota("missing", environment).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failing),
-        ),
-      ).toBeNull();
+      const { read } = yield* makeClaudeAccountQuotaReader(
+        SELECTED_CLAUDE_BIN,
+        Effect.succeed(environment),
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+      expect((yield* read).report).toBeNull();
+      let failingSpawnCalls = 0;
+      const failing = ChildProcessSpawner.make(() => {
+        failingSpawnCalls += 1;
+        return Effect.die(new Error("private launch failure"));
+      });
+      const { read: readMissing } = yield* makeClaudeAccountQuotaReader(
+        MISSING_CLAUDE_BIN,
+        Effect.succeed(environment),
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failing));
+      expect((yield* readMissing).report).toBeNull();
+      expect(failingSpawnCalls).toBe(1);
       expect(peer.kills).toEqual(["SIGTERM"]);
     }),
   );
@@ -266,14 +276,15 @@ describe("Claude control-only account allowances", () => {
             Stream.flatMap(() => Stream.never),
           ),
         );
-        const fiber = yield* readClaudeAccountQuota("selected-claude", environment).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
-          Effect.forkChild,
-        );
+        const { read } = yield* makeClaudeAccountQuotaReader(
+          SELECTED_CLAUDE_BIN,
+          Effect.succeed(environment),
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+        const fiber = yield* read.pipe(Effect.forkChild);
         yield* Deferred.await(reading);
         if (action === "timeout") {
           yield* TestClock.adjust(4_000);
-          expect(yield* Fiber.join(fiber)).toBeNull();
+          expect((yield* Fiber.join(fiber)).report).toBeNull();
         } else yield* Fiber.interrupt(fiber);
         expect(peer.kills).toEqual(["SIGTERM"]);
       }),
@@ -285,7 +296,7 @@ describe("Claude control-only account allowances", () => {
       Effect.gen(function* () {
         const peer = fixture(() => Stream.empty);
         const { read: reader } = yield* makeClaudeAccountQuotaReader(
-          "selected-claude",
+          SELECTED_CLAUDE_BIN,
           Effect.succeed(environment),
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
         expect(yield* Effect.all([reader, reader, reader], { concurrency: "unbounded" })).toEqual([
@@ -301,11 +312,11 @@ describe("Claude control-only account allowances", () => {
         yield* reader;
         expect(peer.commands).toHaveLength(2);
         const { read: other } = yield* makeClaudeAccountQuotaReader(
-          "other-claude",
+          OTHER_CLAUDE_BIN,
           Effect.succeed({ HOME: "/other" }),
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
         yield* other;
-        expect(peer.commands[2]?.command).toBe("other-claude");
+        expect(peer.commands[2]?.command).toBe(OTHER_CLAUDE_BIN);
         expect(peer.commands[2]?.options.env).toEqual({ HOME: "/other" });
         expect(peer.kills).toHaveLength(3);
       }),
@@ -334,7 +345,7 @@ describe("Claude control-only account allowances", () => {
           ),
         );
         const { read: reader } = yield* makeClaudeAccountQuotaReader(
-          "selected-claude",
+          SELECTED_CLAUDE_BIN,
           Effect.succeed(environment),
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
         const consumers = yield* Effect.all([reader, reader, reader], {
@@ -372,7 +383,7 @@ describe("Claude control-only account allowances", () => {
         return unavailable ? Stream.empty : undefined;
       });
       const quota = yield* makeClaudeAccountQuotaReader(
-        "selected-claude",
+        SELECTED_CLAUDE_BIN,
         Effect.suspend(() =>
           selectionUnavailable
             ? Effect.yieldNow.pipe(
@@ -443,7 +454,7 @@ describe("Claude control-only account allowances", () => {
             : Stream.empty,
         );
         const { read: reader } = yield* makeClaudeAccountQuotaReader(
-          "selected-claude",
+          SELECTED_CLAUDE_BIN,
           Effect.succeed(environment),
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
         const fiber = yield* reader.pipe(Effect.forkChild);
@@ -474,7 +485,7 @@ describe("Claude control-only account allowances", () => {
       Effect.gen(function* () {
         const peer = fixture();
         const quota = yield* makeClaudeAccountQuotaReader(
-          "selected-claude",
+          SELECTED_CLAUDE_BIN,
           Effect.succeed(environment),
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
         yield* Effect.addFinalizer(() => quota.shutdown);

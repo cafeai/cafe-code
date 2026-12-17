@@ -12,7 +12,7 @@ const Decimal = Schema.String.check(
     (value) => /^[0-9]{1,20}$/.test(value) && BigInt(value) <= 18_446_744_073_709_551_615n,
   ),
 );
-export const AxiomRequestUsage = Schema.Struct({
+const AxiomRequestUsage = Schema.Struct({
   requestId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
   modelId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   providerId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),

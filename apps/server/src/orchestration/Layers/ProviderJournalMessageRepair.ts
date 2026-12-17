@@ -176,10 +176,18 @@ const make = Effect.gen(function* () {
           emitted_at AS "emittedAt",
           event_json AS "eventJson"
         FROM provider_daemon_events
-        WHERE json_extract(event_json, '$.threadId') = ${input.threadId}
-          AND json_extract(event_json, '$.turnId') = ${input.turnId}
-          AND json_extract(event_json, '$.type') = 'item.completed'
-          AND json_extract(event_json, '$.payload.itemType') = 'assistant_message'
+        WHERE CASE
+          WHEN json_valid(event_json) IS NOT 1 THEN 0
+          WHEN json_type(event_json, '$.threadId') IS NOT 'text'
+            OR json_extract(event_json, '$.threadId') IS NOT ${input.threadId} THEN 0
+          WHEN json_type(event_json, '$.turnId') IS NOT 'text'
+            OR json_extract(event_json, '$.turnId') IS NOT ${input.turnId} THEN 0
+          WHEN json_type(event_json, '$.type') IS NOT 'text'
+            OR json_extract(event_json, '$.type') IS NOT 'item.completed' THEN 0
+          WHEN json_type(event_json, '$.payload.itemType') IS NOT 'text'
+            OR json_extract(event_json, '$.payload.itemType') IS NOT 'assistant_message' THEN 0
+          ELSE 1
+        END
         ORDER BY cursor DESC
         LIMIT ${PROVIDER_JOURNAL_REPAIR_CANDIDATE_LIMIT}
       `) as unknown as ReadonlyArray<ProviderJournalEventRow>;
@@ -516,7 +524,9 @@ const make = Effect.gen(function* () {
       const exactMatches =
         expectedItemId !== undefined
           ? prefixSafeCandidates.filter(
-              (entry) => String(entry.candidate.event.itemId) === expectedItemId,
+              (entry) =>
+                entry.candidate.event.itemId !== undefined &&
+                String(entry.candidate.event.itemId) === expectedItemId,
             )
           : [];
       const rankedCandidates = exactMatches.length > 0 ? exactMatches : prefixSafeCandidates;

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use rtc::ice::mdns::MulticastDnsMode;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex, Notify};
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 use webrtc::peer_connection::{
@@ -31,6 +31,7 @@ const OP_CLOSE_PEER: u8 = 9;
 
 const FRAME_HEADER_BYTES: usize = 9;
 const MAX_FRAME_PAYLOAD: usize = 24_576;
+const MAX_FRAME_BYTES: usize = FRAME_HEADER_BYTES + MAX_FRAME_PAYLOAD;
 const MAX_PEERS: usize = 16;
 const MAX_HANDSHAKING_PEERS: usize = 8;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,7 +78,9 @@ fn encode_frame(opcode: u8, peer_id: u32, payload: &[u8]) -> Result<Vec<u8>, &'s
     Ok(frame)
 }
 
-fn decode_frame_header(header: &[u8; FRAME_HEADER_BYTES]) -> Result<(usize, u8, u32), &'static str> {
+fn decode_frame_header(
+    header: &[u8; FRAME_HEADER_BYTES],
+) -> Result<(usize, u8, u32), &'static str> {
     let payload_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
     if payload_len > MAX_FRAME_PAYLOAD {
         return Err("incoming frame exceeds limit");
@@ -85,6 +88,102 @@ fn decode_frame_header(header: &[u8; FRAME_HEADER_BYTES]) -> Result<(usize, u8, 
     let opcode = header[4];
     let peer_id = u32::from_be_bytes([header[5], header[6], header[7], header[8]]);
     Ok((payload_len, opcode, peer_id))
+}
+
+struct FrameReader {
+    buf: Vec<u8>,
+    read_pos: usize,
+    filled: usize,
+}
+
+impl FrameReader {
+    fn new() -> Self {
+        Self {
+            buf: vec![0u8; MAX_FRAME_BYTES],
+            read_pos: 0,
+            filled: 0,
+        }
+    }
+
+    fn buffered_len(&self) -> usize {
+        self.filled - self.read_pos
+    }
+
+    fn reset(&mut self) {
+        self.read_pos = 0;
+        self.filled = 0;
+    }
+
+    fn compact(&mut self) {
+        if self.read_pos == self.filled {
+            self.reset();
+        } else if self.read_pos > 0 {
+            self.buf.copy_within(self.read_pos..self.filled, 0);
+            self.filled -= self.read_pos;
+            self.read_pos = 0;
+        }
+    }
+
+    fn try_decode_frame(&mut self) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
+        let available = self.buffered_len();
+        if available < FRAME_HEADER_BYTES {
+            return Ok(None);
+        }
+        let mut header = [0u8; FRAME_HEADER_BYTES];
+        header.copy_from_slice(&self.buf[self.read_pos..self.read_pos + FRAME_HEADER_BYTES]);
+        let (len, opcode, peer_id) = match decode_frame_header(&header) {
+            Ok(decoded) => decoded,
+            Err(msg) => {
+                self.reset();
+                return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            }
+        };
+        let total_len = FRAME_HEADER_BYTES + len;
+        if available < total_len {
+            return Ok(None);
+        }
+        let payload_start = self.read_pos + FRAME_HEADER_BYTES;
+        let payload_end = self.read_pos + total_len;
+        let payload = self.buf[payload_start..payload_end].to_vec();
+        self.read_pos = payload_end;
+        if self.read_pos == self.filled {
+            self.reset();
+        }
+        Ok(Some((opcode, peer_id, payload)))
+    }
+
+    async fn read_frame<R: AsyncRead + Unpin>(
+        &mut self,
+        reader: &mut R,
+    ) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
+        loop {
+            if let Some(frame) = self.try_decode_frame()? {
+                return Ok(Some(frame));
+            }
+            self.compact();
+            debug_assert!(self.filled < self.buf.len());
+            let read_res = reader.read(&mut self.buf[self.filled..]).await;
+            let n = match read_res {
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    self.reset();
+                    return Err(err);
+                }
+            };
+            if n == 0 {
+                if self.buffered_len() == 0 {
+                    return Ok(None);
+                }
+                self.reset();
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated incoming frame",
+                ));
+            }
+            self.filled += n;
+        }
+    }
 }
 
 fn extract_first_sdp_mid(sdp: &str) -> Option<String> {
@@ -116,7 +215,8 @@ fn validate_create_payload(payload: &[u8]) -> Result<CreatePeerPayload, &'static
 }
 
 fn validate_ice_payload(payload: &[u8]) -> Result<IceCandidatePayload, &'static str> {
-    let parsed: IceCandidatePayload = serde_json::from_slice(payload).map_err(|_| "bad ice json")?;
+    let parsed: IceCandidatePayload =
+        serde_json::from_slice(payload).map_err(|_| "bad ice json")?;
     if parsed.candidate.len() > MAX_CANDIDATE_BYTES {
         return Err("candidate too large");
     }
@@ -700,6 +800,32 @@ async fn run_peer_signaling(
     }
 }
 
+enum IpcEvent {
+    PeerClosed(u32, bool),
+    Shutdown,
+    Frame(io::Result<Option<(u8, u32, Vec<u8>)>>),
+}
+
+async fn next_ipc_event<R, S>(
+    reader: &mut R,
+    frame_reader: &mut FrameReader,
+    closed_rx: &mut mpsc::UnboundedReceiver<(u32, bool)>,
+    shutdown: S,
+) -> IpcEvent
+where
+    R: AsyncRead + Unpin,
+    S: std::future::Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        Some((peer_id, notify_node)) = closed_rx.recv() => {
+            IpcEvent::PeerClosed(peer_id, notify_node)
+        }
+        _ = shutdown => IpcEvent::Shutdown,
+        frame_res = frame_reader.read_frame(reader) => IpcEvent::Frame(frame_res),
+    }
+}
+
 async fn run_ipc() -> i32 {
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -721,141 +847,128 @@ async fn run_ipc() -> i32 {
     let handshaking = Arc::new(AtomicUsize::new(0));
     let mut peers: HashMap<u32, Arc<PeerHandle>> = HashMap::new();
     let mut exit_code = 0;
-
-    async fn read_frame<R: AsyncReadExt + Unpin>(
-        reader: &mut R,
-    ) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
-        let mut header = [0u8; FRAME_HEADER_BYTES];
-        match reader.read_exact(&mut header).await {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-            Err(err) => return Err(err),
-        }
-        let (len, opcode, peer_id) = decode_frame_header(&header)
-            .map_err(|msg| io::Error::new(io::ErrorKind::InvalidData, msg))?;
-        let mut payload = vec![0u8; len];
-        if len > 0 {
-            reader.read_exact(&mut payload).await?;
-        }
-        Ok(Some((opcode, peer_id, payload)))
-    }
+    let mut frame_reader = FrameReader::new();
 
     loop {
-        tokio::select! {
-            biased;
-            Some((peer_id, notify_node)) = closed_rx.recv() => {
+        match next_ipc_event(
+            &mut stdin,
+            &mut frame_reader,
+            &mut closed_rx,
+            shutdown_signal(),
+        )
+        .await
+        {
+            IpcEvent::PeerClosed(peer_id, notify_node) => {
                 if let Some(peer) = peers.remove(&peer_id) {
                     peer.shutdown(notify_node).await;
                 }
             }
-            _ = shutdown_signal() => {
+            IpcEvent::Shutdown => {
                 break;
             }
-            frame_res = read_frame(&mut stdin) => {
-                match frame_res {
-                    Ok(None) => break,
-                    Err(_) => {
+            IpcEvent::Frame(frame_res) => match frame_res {
+                Ok(None) => break,
+                Err(_) => {
+                    exit_code = 1;
+                    break;
+                }
+                Ok(Some((opcode, peer_id, payload))) => {
+                    if peer_id == 0 {
                         exit_code = 1;
                         break;
                     }
-                    Ok(Some((opcode, peer_id, payload))) => {
-                        if peer_id == 0 {
+                    match opcode {
+                        OP_CREATE_PEER => {
+                            if peers.contains_key(&peer_id)
+                                || peers.len() >= MAX_PEERS
+                                || handshaking.load(Ordering::Acquire) >= MAX_HANDSHAKING_PEERS
+                            {
+                                if let Ok(frame) = encode_frame(OP_CLOSE_PEER, peer_id, &[]) {
+                                    let _ = out_tx.send(frame).await;
+                                }
+                                continue;
+                            }
+                            let Ok(req) = validate_create_payload(&payload) else {
+                                if let Ok(frame) = encode_frame(OP_CLOSE_PEER, peer_id, &[]) {
+                                    let _ = out_tx.send(frame).await;
+                                }
+                                continue;
+                            };
+                            handshaking.fetch_add(1, Ordering::SeqCst);
+                            let (sig_tx, sig_rx) = mpsc::channel(MAX_CANDIDATES_PER_PEER);
+                            let peer = PeerHandle::new(
+                                peer_id,
+                                Arc::clone(&global_queued),
+                                Arc::clone(&handshaking),
+                                sig_tx,
+                                out_tx.clone(),
+                                closed_tx.clone(),
+                            );
+                            peers.insert(peer_id, Arc::clone(&peer));
+                            tokio::spawn(async move {
+                                run_peer_signaling(peer, req, sig_rx).await;
+                            });
+                        }
+                        OP_ADD_ICE => {
+                            let Some(peer) = peers.get(&peer_id).cloned() else {
+                                continue;
+                            };
+                            let count = peer.remote_candidates.fetch_add(1, Ordering::SeqCst) + 1;
+                            if count > MAX_CANDIDATES_PER_PEER {
+                                peers.remove(&peer_id);
+                                peer.shutdown(true).await;
+                                continue;
+                            }
+                            let Ok(cand) = validate_ice_payload(&payload) else {
+                                peers.remove(&peer_id);
+                                peer.shutdown(true).await;
+                                continue;
+                            };
+                            let tx = peer.sig_tx.lock().await.clone();
+                            if let Some(tx) = tx {
+                                if tx.try_send(cand).is_err() {
+                                    peers.remove(&peer_id);
+                                    peer.shutdown(true).await;
+                                }
+                            }
+                        }
+                        OP_DC_DATA => {
+                            let Some(peer) = peers.get(&peer_id).cloned() else {
+                                continue;
+                            };
+                            let Some(guard) = peer.reserve_queued_bytes(payload.len()) else {
+                                peers.remove(&peer_id);
+                                peer.shutdown(true).await;
+                                continue;
+                            };
+                            let tx = peer.data_tx.lock().await.clone();
+                            let Some(tx) = tx else {
+                                drop(guard);
+                                peers.remove(&peer_id);
+                                peer.shutdown(true).await;
+                                continue;
+                            };
+                            let queued = QueuedData {
+                                bytes: Bytes::from(payload),
+                                _guard: guard,
+                            };
+                            if tx.try_send(queued).is_err() {
+                                peers.remove(&peer_id);
+                                peer.shutdown(true).await;
+                            }
+                        }
+                        OP_CLOSE_PEER => {
+                            if let Some(peer) = peers.remove(&peer_id) {
+                                peer.shutdown(false).await;
+                            }
+                        }
+                        _ => {
                             exit_code = 1;
                             break;
                         }
-                        match opcode {
-                            OP_CREATE_PEER => {
-                                if peers.contains_key(&peer_id)
-                                    || peers.len() >= MAX_PEERS
-                                    || handshaking.load(Ordering::Acquire) >= MAX_HANDSHAKING_PEERS
-                                {
-                                    if let Ok(frame) = encode_frame(OP_CLOSE_PEER, peer_id, &[]) {
-                                        let _ = out_tx.send(frame).await;
-                                    }
-                                    continue;
-                                }
-                                let Ok(req) = validate_create_payload(&payload) else {
-                                    if let Ok(frame) = encode_frame(OP_CLOSE_PEER, peer_id, &[]) {
-                                        let _ = out_tx.send(frame).await;
-                                    }
-                                    continue;
-                                };
-                                handshaking.fetch_add(1, Ordering::SeqCst);
-                                let (sig_tx, sig_rx) = mpsc::channel(MAX_CANDIDATES_PER_PEER);
-                                let peer = PeerHandle::new(
-                                    peer_id,
-                                    Arc::clone(&global_queued),
-                                    Arc::clone(&handshaking),
-                                    sig_tx,
-                                    out_tx.clone(),
-                                    closed_tx.clone(),
-                                );
-                                peers.insert(peer_id, Arc::clone(&peer));
-                                tokio::spawn(async move {
-                                    run_peer_signaling(peer, req, sig_rx).await;
-                                });
-                            }
-                            OP_ADD_ICE => {
-                                let Some(peer) = peers.get(&peer_id).cloned() else {
-                                    continue;
-                                };
-                                let count = peer.remote_candidates.fetch_add(1, Ordering::SeqCst) + 1;
-                                if count > MAX_CANDIDATES_PER_PEER {
-                                    peers.remove(&peer_id);
-                                    peer.shutdown(true).await;
-                                    continue;
-                                }
-                                let Ok(cand) = validate_ice_payload(&payload) else {
-                                    peers.remove(&peer_id);
-                                    peer.shutdown(true).await;
-                                    continue;
-                                };
-                                let tx = peer.sig_tx.lock().await.clone();
-                                if let Some(tx) = tx {
-                                    if tx.try_send(cand).is_err() {
-                                        peers.remove(&peer_id);
-                                        peer.shutdown(true).await;
-                                    }
-                                }
-                            }
-                            OP_DC_DATA => {
-                                let Some(peer) = peers.get(&peer_id).cloned() else {
-                                    continue;
-                                };
-                                let Some(guard) = peer.reserve_queued_bytes(payload.len()) else {
-                                    peers.remove(&peer_id);
-                                    peer.shutdown(true).await;
-                                    continue;
-                                };
-                                let tx = peer.data_tx.lock().await.clone();
-                                let Some(tx) = tx else {
-                                    drop(guard);
-                                    peers.remove(&peer_id);
-                                    peer.shutdown(true).await;
-                                    continue;
-                                };
-                                let queued = QueuedData {
-                                    bytes: Bytes::from(payload),
-                                    _guard: guard,
-                                };
-                                if tx.try_send(queued).is_err() {
-                                    peers.remove(&peer_id);
-                                    peer.shutdown(true).await;
-                                }
-                            }
-                            OP_CLOSE_PEER => {
-                                if let Some(peer) = peers.remove(&peer_id) {
-                                    peer.shutdown(false).await;
-                                }
-                            }
-                            _ => {
-                                exit_code = 1;
-                                break;
-                            }
-                        }
                     }
                 }
-            }
+            },
         }
     }
 
@@ -943,7 +1056,10 @@ mod tests {
         }))
         .unwrap();
         let parsed = validate_create_payload(&valid).expect("valid create");
-        assert_eq!(extract_first_sdp_mid(&parsed.offer_sdp), Some("0".to_string()));
+        assert_eq!(
+            extract_first_sdp_mid(&parsed.offer_sdp),
+            Some("0".to_string())
+        );
 
         let unknown_field = serde_json::to_vec(&serde_json::json!({
             "stunUrls": [],
@@ -1042,7 +1158,8 @@ mod tests {
 
         let trickle = tokio::time::timeout(Duration::from_secs(5), async {
             let mut answer_dc: Option<Arc<dyn DataChannel>> = None;
-            let mut offer_open = matches!(offer_dc.ready_state().await, Ok(RTCDataChannelState::Open));
+            let mut offer_open =
+                matches!(offer_dc.ready_state().await, Ok(RTCDataChannelState::Open));
             let mut answer_open = false;
 
             while !offer_open || !answer_open {
@@ -1126,3 +1243,6 @@ mod tests {
         let _ = answerer.close().await;
     }
 }
+
+#[cfg(test)]
+mod framing_tests;

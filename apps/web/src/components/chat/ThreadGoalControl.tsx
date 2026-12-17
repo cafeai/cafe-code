@@ -1,15 +1,8 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ProviderThreadGoal, ProviderThreadGoalStatus } from "@cafecode/contracts";
-import {
-  CheckIcon,
-  CirclePauseIcon,
-  CirclePlayIcon,
-  PencilIcon,
-  TargetIcon,
-  Trash2Icon,
-} from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { CheckIcon, CirclePauseIcon, CirclePlayIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { memo, useCallback, useEffect, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
@@ -37,10 +30,6 @@ import { Textarea } from "../ui/textarea";
 
 const MAX_GOAL_OBJECTIVE_CODE_POINTS = 4_000;
 const numberFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-const compactNumberFormatter = new Intl.NumberFormat(undefined, {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
 
 export type ThreadGoalDialogMode = "summary" | "edit" | "replace";
 
@@ -85,18 +74,12 @@ function goalStatusVariant(
   }
 }
 
-function formatDuration(totalSeconds: number, compact: boolean): string {
+function formatDuration(totalSeconds: number): string {
   const seconds = Math.max(0, Math.floor(totalSeconds));
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3_600);
   const minutes = Math.floor((seconds % 3_600) / 60);
   const remainingSeconds = seconds % 60;
-  if (compact) {
-    if (days > 0) return uiText("{days}d {hours}h", { days, hours });
-    if (hours > 0) return uiText("{hours}h {minutes}m", { hours, minutes });
-    if (minutes > 0) return uiText("{minutes}m", { minutes });
-    return uiText("'<1m'");
-  }
   const parts: string[] = [];
   if (days > 0) parts.push(uiText("{days}d", { days }));
   if (hours > 0) parts.push(uiText("{hours}h", { hours }));
@@ -147,62 +130,6 @@ function useGoalClock(running: boolean): number {
   }, [running]);
   return nowMs;
 }
-
-export const ThreadGoalFooterButton = memo(function ThreadGoalFooterButton(props: {
-  readonly goal: ProviderThreadGoal | null;
-  readonly activeTurnStartedAt: string | null;
-  readonly isTurnRunning: boolean;
-  readonly className?: string;
-  readonly onClick: () => void;
-}) {
-  const uiLocale = useUiLocale();
-  const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
-
-  const nowMs = useGoalClock(props.goal?.status === "active" && props.isTurnRunning);
-  const label = useMemo(() => {
-    const goal = props.goal;
-    if (goal === null) return uiText("Goal", undefined, undefined, uiLocale);
-    if (goal.status === "active" && goal.tokenBudget !== null) {
-      return `${compactNumberFormatter.format(goal.tokensUsed)} / ${compactNumberFormatter.format(
-        goal.tokenBudget,
-      )}`;
-    }
-    if (goal.status === "active") {
-      return uiPresentation.formatDuration(
-        effectiveGoalTimeSeconds({
-          goal,
-          activeTurnStartedAt: props.activeTurnStartedAt,
-          isTurnRunning: props.isTurnRunning,
-          nowMs,
-        }),
-        true,
-      );
-    }
-    return uiPresentation.threadGoalStatusLabel(goal.status);
-  }, [nowMs, props.activeTurnStartedAt, props.goal, props.isTurnRunning, uiLocale, uiPresentation]);
-
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant="ghost"
-      className={cn(
-        "shrink-0 px-2 text-muted-foreground hover:text-foreground sm:px-3",
-        props.className,
-      )}
-      aria-label={
-        props.goal === null
-          ? uiText("Create goal", undefined, undefined, uiLocale)
-          : uiText("Open goal", undefined, undefined, uiLocale)
-      }
-      title={props.goal?.objective ?? uiText("Goal", undefined, undefined, uiLocale)}
-      onClick={props.onClick}
-    >
-      <TargetIcon />
-      <span>{label}</span>
-    </Button>
-  );
-});
 
 export const ThreadGoalDialog = memo(function ThreadGoalDialog(props: {
   readonly open: boolean;
@@ -385,7 +312,7 @@ export const ThreadGoalDialog = memo(function ThreadGoalDialog(props: {
                   <dt className="text-muted-foreground">
                     {uiText("Time", undefined, undefined, uiLocale)}
                   </dt>
-                  <dd>{uiPresentation.formatDuration(effectiveTime, false)}</dd>
+                  <dd>{uiPresentation.formatDuration(effectiveTime)}</dd>
                   <dt className="text-muted-foreground">
                     {uiText("Tokens", undefined, undefined, uiLocale)}
                   </dt>

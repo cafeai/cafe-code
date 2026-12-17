@@ -138,7 +138,10 @@ const fixture = (
     );
     const runtime = yield* makeCodexSessionRuntime({
       threadId: ThreadId.make("synthetic-cafe-thread"),
-      binaryPath: "/test-only/never-launched-provider.exe",
+      binaryPath:
+        process.platform === "win32"
+          ? "C:\\test-only\\never-launched-provider.exe"
+          : "/test-only/never-launched-provider.exe",
       environment: {},
       cwd: process.cwd(),
       runtimeMode: "full-access",

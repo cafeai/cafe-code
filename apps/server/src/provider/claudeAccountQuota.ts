@@ -13,10 +13,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import { mapClaudeAccountQuotaReport } from "./claudeSessionQuota.ts";
 import type { ProviderAccountQuotaReading } from "./ProviderDriver.ts";
 import { terminateProbeChild } from "./providerSnapshot.ts";
+import { makeWindowsSafeCommand } from "./windowsCommand.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
   ProviderJsonSchema.UnknownFromJsonString,
@@ -71,9 +72,9 @@ const readClaudeAccountQuotaInEnvironment = (
           request: { subtype: "get_usage", skip_behaviors: true },
         })}\n`,
       );
-      const child = yield* Effect.acquireRelease(
-        spawner.spawn(
-          ChildProcess.make(
+      const command = yield* Effect.try({
+        try: () =>
+          makeWindowsSafeCommand(
             binaryPath,
             [
               "--print",
@@ -94,15 +95,17 @@ const readClaudeAccountQuotaInEnvironment = (
             {
               env: { ...environment },
               extendEnv: false,
-              shell: false,
               // No project cwd, resume id, Cafe MCP or chat response-budget override.
               cwd: environment.HOME,
               stdin: Stream.concat(Stream.make(input), Stream.never),
               stderr: "ignore",
             },
           ),
-        ),
-        (child) => terminateProbeChild(child, "250 millis"),
+        catch: () =>
+          new ClaudeQuotaResponseError({ message: "Claude quota process failed to start." }),
+      });
+      const child = yield* Effect.acquireRelease(spawner.spawn(command), (child) =>
+        terminateProbeChild(child, "250 millis"),
       );
       phase = "native-response";
       let bytes = 0;
@@ -190,8 +193,6 @@ const selectClaudeQuotaEnvironment = (resolveEnvironment: Effect.Effect<NodeJS.P
         : unavailable("authentication-selection", "failure"),
     ),
   );
-
-export const readClaudeAccountQuota = readClaudeAccountQuotaInEnvironment;
 
 const NO_ACCOUNT_QUOTA: ProviderSessionQuotaResult = { report: null };
 type LoginObservation = Pick<ServerProviderAuth, "status" | "email" | "type">;

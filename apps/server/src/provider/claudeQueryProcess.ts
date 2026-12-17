@@ -5,9 +5,14 @@
  */
 // Native provider child boundary: preserve the exact child handle, structured argv and exit/signal ownership.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { query, type Options, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { compareSemverVersions, parseSemver } from "@cafecode/shared/semver";
+import {
+  resolveWindowsSpawnInvocation,
+  type WindowsFileProbe,
+  type WindowsShimFileReader,
+} from "./windowsCommand.ts";
 
 /**
  * SDK 0.3.326 can deliver MCP launch configuration in its private initialize
@@ -37,7 +42,16 @@ export function resolveClaudeMcpServersDelivery(
   return compareSemverVersions(nativeVersion, "2.1.326") >= 0 ? "initialize" : "argv";
 }
 
-export function makeClaudeQueryProcessObserver(stderr: Options["stderr"]) {
+export interface ClaudeQueryProcessObserverOptions {
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly probeFile?: WindowsFileProbe | undefined;
+  readonly readShimFile?: WindowsShimFileReader | undefined;
+}
+
+export function makeClaudeQueryProcessObserver(
+  stderr: Options["stderr"],
+  observerOptions?: ClaudeQueryProcessObserverOptions,
+) {
   let resolveExit!: () => void;
   let rejectExit!: (cause: unknown) => void;
   const exited = new Promise<void>((resolve, reject) => {
@@ -47,7 +61,13 @@ export function makeClaudeQueryProcessObserver(stderr: Options["stderr"]) {
   // A launch failure may precede any rewind request. Observe rejection now;
   // callers still receive the original failure when they await the promise.
   void exited.catch(() => undefined);
-  let spawned = false;
+
+  let resolveHandleExit!: () => void;
+  const handleExited = new Promise<void>((resolve) => {
+    resolveHandleExit = resolve;
+  });
+
+  let state: "unstarted" | "spawned" | "failed" = "unstarted";
   const spawnClaudeCodeProcess: NonNullable<Options["spawnClaudeCodeProcess"]> = ({
     command,
     args,
@@ -55,25 +75,64 @@ export function makeClaudeQueryProcessObserver(stderr: Options["stderr"]) {
     env,
     signal,
   }) => {
-    if (spawned) throw new Error("Claude query attempted to replace its bound process.");
-    spawned = true;
-    // Match the qualified SDK's default local spawn exactly. In
-    // particular, retain its delayed/forwarded abort signal, shell-free
-    // structured arguments, and native Windows no-console behavior.
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      signal,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    child.once("exit", () => resolveExit());
-    child.on("error", (cause) => {
-      // AbortError from the SDK's forwarded grace signal is not exit.
-      // Keep waiting for this same handle; only an unsuccessful spawn
-      // with no process identity can reject the observation immediately.
-      if (child.pid === undefined) rejectExit(cause);
-    });
+    if (state !== "unstarted")
+      throw new Error("Claude query attempted to replace its bound process.");
+    let prepared: ReturnType<typeof resolveWindowsSpawnInvocation>;
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      // Match the qualified SDK's default local spawn while keeping Windows
+      // batch shims (`.cmd`/`.bat`) and extensionless names safe on Node 24.
+      prepared = resolveWindowsSpawnInvocation(command, args, {
+        cwd,
+        env,
+        platform: observerOptions?.platform,
+        probeFile: observerOptions?.probeFile,
+        readShimFile: observerOptions?.readShimFile,
+      });
+      child = spawn(prepared.command, [...prepared.args], {
+        cwd,
+        env,
+        signal,
+        shell: prepared.shell,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (cause) {
+      state = "failed";
+      rejectExit(cause);
+      resolveHandleExit();
+      throw cause;
+    }
+    state = "spawned";
+    if (prepared.shell) {
+      // When Node launches a Windows `.cmd`/`.bat` wrapper via `cmd.exe`,
+      // immediate-child exit observes only the command interpreter, never the
+      // underlying provider process. Refuse exact native exit proof so rewind
+      // and idle-reaping preserve their uncertain-retirement fence.
+      rejectExit(
+        new Error(
+          "Cannot confirm exact Claude process retirement through a Windows shell wrapper.",
+        ),
+      );
+      child.once("exit", () => resolveHandleExit());
+      child.on("error", () => {
+        if (child.pid === undefined) resolveHandleExit();
+      });
+    } else {
+      child.once("exit", () => {
+        resolveExit();
+        resolveHandleExit();
+      });
+      child.on("error", (cause) => {
+        // AbortError from the SDK's forwarded grace signal is not exit.
+        // Keep waiting for this same handle; only an unsuccessful spawn
+        // with no process identity can reject the observation immediately.
+        if (child.pid === undefined) {
+          rejectExit(cause);
+          resolveHandleExit();
+        }
+      });
+    }
     // The custom-spawn contract assigns stderr handling to the host.
     // Keep the existing redacted Cafe callback, using stream decoding to
     // preserve UTF-8 split across chunks. Never retain another raw tail.
@@ -82,7 +141,11 @@ export function makeClaudeQueryProcessObserver(stderr: Options["stderr"]) {
     child.stderr.on("error", () => undefined);
     return child;
   };
-  return { spawnClaudeCodeProcess, waitForExit: () => exited };
+  return {
+    spawnClaudeCodeProcess,
+    waitForExit: () => exited,
+    waitForSpawnedHandleExit: () => (state === "unstarted" ? Promise.resolve() : handleExited),
+  };
 }
 
 export function createObservedClaudeQuery(input: {

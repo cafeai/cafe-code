@@ -44,6 +44,16 @@ describe("attachmentStore", () => {
     expect(parseThreadSegmentFromAttachmentId(attachmentId)).toBe("thread-foo");
   });
 
+  it("preserves cafe_thread_<uuid> ids verbatim in attachment ids", () => {
+    const threadId = "cafe_thread_b5c0a510-da1c-40eb-b079-a814b605a782";
+    const attachmentId = createAttachmentId(threadId);
+    expect(attachmentId).toBeTruthy();
+    if (!attachmentId) {
+      return;
+    }
+    expect(parseThreadSegmentFromAttachmentId(attachmentId)).toBe(threadId);
+  });
+
   it("resolves attachment path by id using the extension that exists on disk", () => {
     const attachmentsDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3code-attachment-store-"));
     try {

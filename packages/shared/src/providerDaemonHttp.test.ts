@@ -3,56 +3,105 @@
 import * as http from "node:http";
 
 import type { ProviderDaemonClientConfig } from "@cafecode/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
 
 import {
   ProviderDaemonHttpStatusError,
   requestProviderDaemonJson,
   streamProviderDaemonNdjson,
 } from "./providerDaemonHttp.ts";
-
-const servers: http.Server[] = [];
+import {
+  resetProviderPipelineDiagnosticsForTest,
+  snapshotProviderPipelineDiagnostics,
+} from "./providerPipelineDiagnostics.ts";
 
 async function serve(
+  context: TestContext,
   handler: (request: http.IncomingMessage, response: http.ServerResponse) => void,
-): Promise<{ readonly endpoint: ProviderDaemonClientConfig; readonly close: () => Promise<void> }> {
-  const server = http.createServer(handler);
-  servers.push(server);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+): Promise<{ readonly endpoint: ProviderDaemonClientConfig }> {
+  const { signal } = context;
+  const server = http.createServer((request, response) => {
+    response.on("error", () => response.destroy());
+    if (signal.aborted) response.destroy();
+    else handler(request, response);
   });
+  const listening = Promise.withResolvers<void>();
+  let cleanup: Promise<void> | undefined;
+  const retire = () => {
+    cleanup ??= listening.promise.then(
+      () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        }),
+      () => undefined,
+    );
+    return cleanup;
+  };
+  signal.addEventListener("abort", retire, { once: true });
+  context.onTestFinished(async () => {
+    signal.removeEventListener("abort", retire);
+    await retire();
+    resetProviderPipelineDiagnosticsForTest();
+  });
+  server.once("error", listening.reject);
+  server.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  signal.throwIfAborted();
   const address = server.address();
-  if (address === null || typeof address === "string") {
+  if (!address || typeof address === "string")
     throw new Error("test HTTP server did not bind a TCP port");
-  }
   return {
     endpoint: {
       httpBaseUrl: `http://127.0.0.1:${address.port}`,
       token: "provider-daemon-test-token-000000000000000000000000",
     },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error === undefined ? resolve() : reject(error)));
-      }),
   };
 }
 
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
+async function holdFirstLine(context: TestContext) {
+  const first = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<http.ServerResponse>();
+  const closed = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const unblock = () => release.resolve();
+  context.signal.addEventListener("abort", unblock, { once: true });
+  let stream: Promise<void> | undefined;
+  context.onTestFinished(async () => {
+    context.signal.removeEventListener("abort", unblock);
+    unblock();
+    await stream?.catch(() => undefined);
+  });
+  const { endpoint } = await serve(context, (_request, response) => {
+    response.once("close", closed.resolve);
+    ready.resolve(response);
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    response.write("first\nsecond\n");
+  });
+  context.signal.throwIfAborted();
+  stream = streamProviderDaemonNdjson(endpoint, "/events", {
+    maxLineBytes: 32,
+    maxPendingBytes: 40,
+    onLine: async (line) => {
+      seen.push(line);
+      if (seen.length === 1) {
+        first.resolve();
+        await release.promise;
+      }
+    },
+  });
+  const [response] = await Promise.all([ready.promise, first.promise]);
+  expect(snapshotProviderPipelineDiagnostics().backendBridge.pendingBytes).toBe(
+    Buffer.byteLength("second\n"),
   );
-});
+  return { release, closed: closed.promise, seen, response, stream };
+}
 
 describe("requestProviderDaemonJson", () => {
-  it("uses a fresh socket for each short-lived JSON control request", async () => {
+  it("uses a fresh socket for each short-lived JSON control request", async (context) => {
     const sockets: http.IncomingMessage["socket"][] = [];
-    const fixture = await serve((request, response) => {
+    const fixture = await serve(context, (request, response) => {
       sockets.push(request.socket);
       response.writeHead(200, { "content-type": "application/json" });
       response.end('{"ok":true}');
@@ -65,8 +114,8 @@ describe("requestProviderDaemonJson", () => {
     expect(sockets[0]).not.toBe(sockets[1]);
   });
 
-  it("rejects an oversized response before buffering it without bound", async () => {
-    const fixture = await serve((_request, response) => {
+  it("rejects an oversized response before buffering it without bound", async (context) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ value: "x".repeat(128) }));
     });
@@ -76,10 +125,10 @@ describe("requestProviderDaemonJson", () => {
     ).rejects.toThrow("exceeds 64 bytes");
   });
 
-  it("keeps split UTF-8 response bytes intact below the cap", async () => {
+  it("keeps split UTF-8 response bytes intact below the cap", async (context) => {
     const encoded = Buffer.from('{"text":"🙂"}', "utf8");
     const emojiStart = encoded.indexOf(Buffer.from("🙂", "utf8"));
-    const fixture = await serve((_request, response) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.write(encoded.subarray(0, emojiStart + 2));
       response.end(encoded.subarray(emojiStart + 2));
@@ -91,10 +140,10 @@ describe("requestProviderDaemonJson", () => {
     expect(result.body).toBe('{"text":"🙂"}');
   });
 
-  it.each([Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 1.5])(
+  it.for([Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 1.5])(
     "rejects an invalid response cap before opening a connection: %s",
-    async (maxResponseBytes) => {
-      const fixture = await serve((_request, response) => {
+    async (maxResponseBytes, context) => {
+      const fixture = await serve(context, (_request, response) => {
         response.writeHead(200, { "content-type": "application/json" });
         response.end('{"ok":true}');
       });
@@ -107,11 +156,11 @@ describe("requestProviderDaemonJson", () => {
 });
 
 describe("streamProviderDaemonNdjson", () => {
-  it.each([401, 403, 500])(
+  it.for([401, 403, 500])(
     "preserves HTTP %s without exposing or decoding its body",
-    async (status) => {
+    async (status, context) => {
       const secret = "synthetic-response-secret-never-in-errors";
-      const fixture = await serve((_request, response) => {
+      const fixture = await serve(context, (_request, response) => {
         response.writeHead(status, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: secret }));
       });
@@ -135,8 +184,8 @@ describe("streamProviderDaemonNdjson", () => {
     },
   );
 
-  it("announces a successful handshake even when the event stream is empty", async () => {
-    const fixture = await serve((_request, response) => {
+  it("announces a successful handshake even when the event stream is empty", async (context) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       response.end();
     });
@@ -152,13 +201,13 @@ describe("streamProviderDaemonNdjson", () => {
     expect(openCount).toBe(1);
   });
 
-  it.each([
+  it.for([
     { maxLineBytes: Number.NaN },
     { maxLineBytes: Number.POSITIVE_INFINITY },
     { maxPendingBytes: Number.NaN },
     { maxPendingBytes: Number.POSITIVE_INFINITY },
-  ])("rejects invalid finite-buffer configuration: %j", async (invalidLimits) => {
-    const fixture = await serve((_request, response) => {
+  ])("rejects invalid finite-buffer configuration: %j", async (invalidLimits, context) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       response.end('{"cursor":1}\n');
     });
@@ -171,8 +220,8 @@ describe("streamProviderDaemonNdjson", () => {
     ).rejects.toThrow("must be a positive finite safe integer");
   });
 
-  it("serializes async record handling and preserves order", async () => {
-    const fixture = await serve((_request, response) => {
+  it("serializes async record handling and preserves order", async (context) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       response.end('{"cursor":1}\n{"cursor":2}\n{"cursor":3}\n');
     });
@@ -195,10 +244,10 @@ describe("streamProviderDaemonNdjson", () => {
     expect(maxActiveHandlers).toBe(1);
   });
 
-  it("decodes UTF-8 safely when a character is split across chunks", async () => {
+  it("decodes UTF-8 safely when a character is split across chunks", async (context) => {
     const encoded = Buffer.from('{"text":"🙂"}\n', "utf8");
     const emojiStart = encoded.indexOf(Buffer.from("🙂", "utf8"));
-    const fixture = await serve((_request, response) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       response.write(encoded.subarray(0, emojiStart + 2));
       response.end(encoded.subarray(emojiStart + 2));
@@ -214,8 +263,8 @@ describe("streamProviderDaemonNdjson", () => {
     expect(seen).toEqual(['{"text":"🙂"}']);
   });
 
-  it("rejects a line before unbounded pending data can accumulate", async () => {
-    const fixture = await serve((_request, response) => {
+  it("rejects a line before unbounded pending data can accumulate", async (context) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       response.end(`${"x".repeat(65)}\n`);
     });
@@ -229,8 +278,8 @@ describe("streamProviderDaemonNdjson", () => {
     ).rejects.toThrow("exceeds 64 bytes");
   });
 
-  it("yields to unrelated scheduler work during a complete-line burst", async () => {
-    const fixture = await serve((_request, response) => {
+  it("yields to unrelated scheduler work during a complete-line burst", async (context) => {
+    const fixture = await serve(context, (_request, response) => {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       response.end(
         Array.from({ length: 96 }, (_, index) => `{"cursor":${index + 1}}`).join("\n") + "\n",
@@ -249,5 +298,61 @@ describe("streamProviderDaemonNdjson", () => {
     });
 
     expect(observedProgressBySecondBudget).toBe(true);
+  });
+
+  it.for(["resolve", "reject"])(
+    "ignores queued lines when a held callback settles after abort (%s)",
+    async (late, context) => {
+      const { release, seen, response, stream } = await holdFirstLine(context);
+      response.destroy();
+      await expect(stream).rejects.toThrow();
+      expect(snapshotProviderPipelineDiagnostics().backendBridge.pendingBytes).toBe(0);
+      if (late === "reject") release.reject(new Error("late callback failure"));
+      else release.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(seen).toEqual(["first"]);
+      expect(snapshotProviderPipelineDiagnostics().backendBridge).toMatchObject({
+        pendingBytes: 0,
+        decodedRecordCount: 0,
+        decodeFailureCount: 0,
+      });
+    },
+  );
+
+  it("stops delivery and closes the transport on overflow during a held callback", async (context) => {
+    const { release, closed, seen, response, stream } = await holdFirstLine(context);
+    response.write("x".repeat(41));
+    await expect(stream).rejects.toThrow("exceeds 40 bytes");
+    await closed;
+    release.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(seen).toEqual(["first"]);
+    expect(snapshotProviderPipelineDiagnostics().backendBridge.pendingBytes).toBe(0);
+  });
+
+  it("rejects once and closes the transport when a held callback fails", async (context) => {
+    const { release, closed, seen, stream } = await holdFirstLine(context);
+    release.reject(new Error("callback failed"));
+    await expect(stream).rejects.toThrow("callback failed");
+    await closed;
+    expect(seen).toEqual(["first"]);
+    expect(snapshotProviderPipelineDiagnostics().backendBridge).toMatchObject({
+      pendingBytes: 0,
+      decodeFailureCount: 1,
+    });
+  });
+
+  it("delivers queued lines and the final unterminated line in order", async (context) => {
+    const { release, seen, response, stream } = await holdFirstLine(context);
+    const finished = Promise.withResolvers<void>();
+    response.end("third", finished.resolve);
+    await finished.promise;
+    release.resolve();
+    await stream;
+    expect(seen).toEqual(["first", "second", "third"]);
+    expect(snapshotProviderPipelineDiagnostics().backendBridge).toMatchObject({
+      pendingBytes: 0,
+      decodedRecordCount: 3,
+    });
   });
 });

@@ -51,6 +51,14 @@ import {
   type CafeMcpTool,
 } from "./cafeMcpPresentation";
 import {
+  codexMcpHistoryTitle,
+  finalizeCodexMcpAction,
+  isMcpToolPayloadFailed,
+  readCodexMcpInvocation,
+  type CodexMcpHistoryAction,
+  type CodexMcpInvocation,
+} from "./codexMcpPresentation";
+import {
   readWebMcpInvocation,
   webMcpHistoryTitle,
   type WebMcpHistoryAction,
@@ -61,6 +69,7 @@ import {
   readProviderPublicSummary,
   providerPublicSummaryLabel,
   mergeClaudeCommandInspections,
+  sanitizeWorkLogFailureText,
   type ClaudeCommandInspection,
   type ProviderPublicSummary,
 } from "./components/chat/providerOperationVisibility";
@@ -117,6 +126,9 @@ export const PROVIDER_OPTIONS: Array<{
 export interface WorkLogEntry {
   /** Content-free failure evidence survives lifecycle folding and collapsed cards. */
   failed?: boolean;
+  exitCode?: number;
+  failureDetail?: string;
+  failureDetailTruncated?: boolean;
   id: string;
   turnId?: TurnId | null;
   createdAt: string;
@@ -133,6 +145,7 @@ export interface WorkLogEntry {
   /** Fixed presentation from observed MCP lifecycle metadata, never authority. */
   cafeMcp?: CafeMcpHistoryAction;
   webMcp?: WebMcpHistoryAction;
+  codexMcp?: CodexMcpHistoryAction;
   itemType?: ToolLifecycleItemType;
   requestKind?: PendingApproval["requestKind"];
   /** Explicit bounded public presentation, never arbitrary native payloads. */
@@ -183,6 +196,7 @@ export function workLogDisplayLabel(entry: WorkLogEntry): string {
 export function workLogDisplayToolTitle(entry: WorkLogEntry): string | undefined {
   if (entry.cafeMcp) return cafeMcpHistoryTitle(entry.cafeMcp);
   if (entry.webMcp) return webMcpHistoryTitle(entry.webMcp);
+  if (entry.codexMcp) return codexMcpHistoryTitle(entry.codexMcp);
   // Resolve the current canonical lifecycle result after folding. Storing only
   // the start's display title would survive a later canonical completion.
   return (
@@ -225,8 +239,10 @@ interface DerivedWorkLogEntry extends WorkLogEntry {
   /** Content-free duplicate-occurrence witness; stripped before rendering. */
   diagnosticEchoKey?: string;
   cafeMcpTool?: CafeMcpTool | null;
+  cafeMcpPreview?: string;
   cafeMcpFailed?: boolean;
   webMcpInvocation?: WebMcpInvocation | null;
+  codexMcpInvocation?: CodexMcpInvocation | null;
 }
 
 export interface PendingApproval {
@@ -999,16 +1015,19 @@ export function deriveWorkLogEntries(
       collapseKey: _collapseKey,
       diagnosticEchoKey: _diagnosticEchoKey,
       cafeMcpTool,
+      cafeMcpPreview,
       cafeMcpFailed,
       webMcpInvocation,
+      codexMcpInvocation,
       ...entry
     }) => ({
       ...entry,
-      ...(operationStatus === "failed" ? { failed: true } : {}),
+      ...(entry.failed || operationStatus === "failed" ? { failed: true } : {}),
       ...(cafeMcpTool
         ? {
             cafeMcp: {
               tool: cafeMcpTool,
+              ...(cafeMcpPreview ? { preview: cafeMcpPreview } : {}),
               state:
                 cafeMcpFailed || operationStatus === "failed" || entry.tone === "error"
                   ? ("failed" as const)
@@ -1030,6 +1049,18 @@ export function deriveWorkLogEntries(
                     ? ("completed" as const)
                     : ("running" as const),
             },
+          }
+        : {}),
+      ...(codexMcpInvocation
+        ? {
+            codexMcp: finalizeCodexMcpAction(
+              codexMcpInvocation,
+              codexMcpInvocation.failed || operationStatus === "failed" || entry.tone === "error"
+                ? "failed"
+                : activityKind === "tool.completed" || operationStatus === "completed"
+                  ? "completed"
+                  : "running",
+            ),
           }
         : {}),
     }),
@@ -1568,35 +1599,57 @@ function toDerivedWorkLogEntry(
   const toolCallId =
     readWorkLogOperationIdentity(activity)?.id ??
     (isTaskActivity ? null : extractToolCallId(payload));
+  const itemType = extractWorkLogItemType(payload);
+  const requestKind = extractWorkLogRequestKind(payload);
+  const data = asRecord(payload?.data);
+  const item = asRecord(data?.item);
+  const itemStatus = asTrimmedString(item?.status);
+  const exitCode = extractExitCode(payload);
+  const cafeMcp = readCafeMcpInvocation(payload);
+  const webMcpInvocation = readWebMcpInvocation(payload);
+  const codexMcpInvocation = readCodexMcpInvocation(payload);
+  const entryTone: WorkLogEntry["tone"] =
+    activity.kind === "task.progress"
+      ? "thinking"
+      : activity.tone === "approval"
+        ? "info"
+        : activity.tone;
+  const operationStatus =
+    payload?.status === "inProgress" ||
+    payload?.status === "completed" ||
+    payload?.status === "failed"
+      ? payload.status
+      : payload?.status === "stopped" && toolCallId && isTaskActivity
+        ? ("failed" as const)
+        : undefined;
+  const entryFailed =
+    operationStatus === "failed" ||
+    entryTone === "error" ||
+    (itemType === "command_execution" &&
+      ((exitCode !== undefined && exitCode !== 0) ||
+        itemStatus === "failed" ||
+        itemStatus === "declined")) ||
+    (itemType === "file_change" && (itemStatus === "failed" || itemStatus === "declined")) ||
+    Boolean(cafeMcp?.failed) ||
+    Boolean(webMcpInvocation?.failed) ||
+    Boolean(codexMcpInvocation?.failed) ||
+    ((itemType === "mcp_tool_call" || itemType === "dynamic_tool_call") &&
+      isMcpToolPayloadFailed(payload, item, undefined));
   const entry: DerivedWorkLogEntry = {
     id: activity.id,
     turnId: activity.turnId,
     createdAt: activity.createdAt,
     label: taskLabel ?? activity.summary,
     ...(displayLabel !== undefined ? { displayLabel } : {}),
-    tone:
-      activity.kind === "task.progress"
-        ? "thinking"
-        : activity.tone === "approval"
-          ? "info"
-          : activity.tone,
+    tone: entryTone,
     activityKind: activity.kind,
-    ...(payload?.itemType === "command_execution" &&
-    typeof asRecord(payload.data)?.exitCode === "number" &&
-    asRecord(payload.data)?.exitCode !== 0
-      ? { failed: true }
-      : {}),
+    ...(entryFailed ? { failed: true } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
     ...((activity.kind === "tool.completed" || activity.kind === "task.completed") &&
     Number.isFinite(Date.parse(activity.createdAt))
       ? { operationCompletedAt: activity.createdAt }
       : {}),
-    ...(payload?.status === "inProgress" ||
-    payload?.status === "completed" ||
-    payload?.status === "failed"
-      ? { operationStatus: payload.status }
-      : payload?.status === "stopped" && toolCallId && isTaskActivity
-        ? { operationStatus: "failed" as const }
-        : {}),
+    ...(operationStatus ? { operationStatus } : {}),
   };
   const publicSummary =
     activity.kind === "reasoning.summary" ? readProviderPublicSummary(payload) : undefined;
@@ -1639,8 +1692,6 @@ function toDerivedWorkLogEntry(
     entry.detail = `${presentation.account} · ${presentation.modes} · ${presentation.source}`;
     entry.turnConfiguration = turnConfiguration;
   }
-  const itemType = extractWorkLogItemType(payload);
-  const requestKind = extractWorkLogRequestKind(payload);
   if (detail && !turnConfiguration && !publicSummary) {
     entry.detail = detail;
   }
@@ -1654,13 +1705,13 @@ function toDerivedWorkLogEntry(
     entry.changedFiles = changedFiles;
   }
   if (title) entry.toolTitle = title;
-  const cafeMcp = readCafeMcpInvocation(payload);
   if (cafeMcp) {
     entry.cafeMcpTool = cafeMcp.tool;
+    if (cafeMcp.preview) entry.cafeMcpPreview = cafeMcp.preview;
     entry.cafeMcpFailed = cafeMcp.failed;
   }
-  const webMcpInvocation = readWebMcpInvocation(payload);
   if (webMcpInvocation !== undefined) entry.webMcpInvocation = webMcpInvocation;
+  if (codexMcpInvocation !== undefined) entry.codexMcpInvocation = codexMcpInvocation;
   if (itemType === "web_search") {
     const nativeToolName = asRecord(payload?.data)?.nativeToolName;
     if (title === "Searched the web" || nativeToolName === "web_search") {
@@ -1708,6 +1759,13 @@ function toDerivedWorkLogEntry(
     if (commandInspection.command) entry.command = commandInspection.command;
     if (commandInspection.description) entry.detail = commandInspection.description;
     delete entry.rawCommand;
+  }
+  if (entryFailed && !commandInspection && !publicSummary && !turnConfiguration) {
+    const failure = extractWorkLogFailureDetail(payload, itemType);
+    if (failure) {
+      entry.failureDetail = failure.text;
+      if (failure.truncated) entry.failureDetailTruncated = true;
+    }
   }
   const collapseKey = deriveToolLifecycleCollapseKey(entry);
   if (collapseKey) {
@@ -1807,6 +1865,8 @@ function foldClaudeOperationSnapshots(entries: DerivedWorkLogEntry[]): DerivedWo
         delete merged.detail;
         delete merged.command;
         delete merged.rawCommand;
+        delete merged.failureDetail;
+        delete merged.failureDetailTruncated;
         if (merged.commandInspection.description)
           merged.detail = merged.commandInspection.description;
         if (merged.commandInspection.command) merged.command = merged.commandInspection.command;
@@ -1993,20 +2053,52 @@ function mergeDerivedWorkLogEntries(
   const {
     displayLabel: _previousDisplayLabel,
     displayToolTitle: previousDisplayToolTitle,
+    cafeMcpPreview: _previousCafeMcpPreview,
+    failed: previousFailed,
+    exitCode: previousExitCode,
+    failureDetail: previousFailureDetail,
+    failureDetailTruncated: previousFailureDetailTruncated,
     ...previousCanonical
   } = previous;
+  const nextExplicitSuccess =
+    next.operationStatus === "completed" &&
+    !next.failed &&
+    next.tone !== "error" &&
+    !next.cafeMcpFailed &&
+    !next.webMcpInvocation?.failed &&
+    !next.codexMcpInvocation?.failed;
+  const resolvedFailed = nextExplicitSuccess
+    ? undefined
+    : next.failed || previousFailed || undefined;
+  const resolvedExitCode = nextExplicitSuccess
+    ? next.exitCode
+    : (next.exitCode ?? previousExitCode);
+  const resolvedFailureDetail = nextExplicitSuccess
+    ? undefined
+    : (next.failureDetail ?? previousFailureDetail);
+  const resolvedFailureDetailTruncated = nextExplicitSuccess
+    ? undefined
+    : next.failureDetail !== undefined
+      ? next.failureDetailTruncated
+      : previousFailureDetailTruncated;
   const displayToolTitle =
     next.displayToolTitle ??
     (toolTitle === previous.toolTitle ? previousDisplayToolTitle : undefined);
+  const itemTypeChanged = Boolean(next.itemType && next.itemType !== previous.itemType);
   const cafeMcpTool =
     next.cafeMcpTool !== undefined
       ? next.cafeMcpTool
-      : next.itemType && next.itemType !== previous.itemType
+      : itemTypeChanged
         ? null
         : previous.cafeMcpTool;
+  const cafeMcpPreview =
+    cafeMcpTool === null
+      ? undefined
+      : (next.cafeMcpPreview ??
+        (cafeMcpTool === previous.cafeMcpTool ? previous.cafeMcpPreview : undefined));
   const webMcpInvocation =
     next.webMcpInvocation === undefined
-      ? next.itemType && next.itemType !== previous.itemType
+      ? itemTypeChanged
         ? null
         : previous.webMcpInvocation
       : next.webMcpInvocation === null
@@ -2015,11 +2107,47 @@ function mergeDerivedWorkLogEntries(
             ...(next.webMcpInvocation.action === undefined ? previous.webMcpInvocation : {}),
             ...next.webMcpInvocation,
           };
+  const codexMcpInvocation =
+    next.codexMcpInvocation === undefined
+      ? itemTypeChanged
+        ? null
+        : previous.codexMcpInvocation
+      : next.codexMcpInvocation === null
+        ? null
+        : next.codexMcpInvocation.argsOmitted &&
+            previous.codexMcpInvocation &&
+            previous.codexMcpInvocation.kind === next.codexMcpInvocation.kind
+          ? {
+              ...previous.codexMcpInvocation,
+              ...next.codexMcpInvocation,
+              ...(next.codexMcpInvocation.action === undefined &&
+              previous.codexMcpInvocation.action !== undefined
+                ? { action: previous.codexMcpInvocation.action }
+                : {}),
+              ...(next.codexMcpInvocation.action === undefined
+                ? { icon: previous.codexMcpInvocation.icon }
+                : {}),
+              ...(next.codexMcpInvocation.preview === undefined &&
+              previous.codexMcpInvocation.preview !== undefined
+                ? { preview: previous.codexMcpInvocation.preview }
+                : {}),
+              ...(next.codexMcpInvocation.previewPath === undefined &&
+              previous.codexMcpInvocation.previewPath !== undefined
+                ? { previewPath: previous.codexMcpInvocation.previewPath }
+                : {}),
+            }
+          : next.codexMcpInvocation;
   return {
     ...previousCanonical,
     ...next,
+    ...(resolvedFailed ? { failed: true } : {}),
+    ...(resolvedExitCode !== undefined ? { exitCode: resolvedExitCode } : {}),
+    ...(resolvedFailureDetail !== undefined ? { failureDetail: resolvedFailureDetail } : {}),
+    ...(resolvedFailureDetailTruncated ? { failureDetailTruncated: true } : {}),
     ...(cafeMcpTool !== undefined ? { cafeMcpTool } : {}),
+    ...(cafeMcpPreview !== undefined ? { cafeMcpPreview } : {}),
     ...(webMcpInvocation !== undefined ? { webMcpInvocation } : {}),
+    ...(codexMcpInvocation !== undefined ? { codexMcpInvocation } : {}),
     ...(displayToolTitle !== undefined ? { displayToolTitle } : {}),
     ...(detail ? { detail } : {}),
     ...(command ? { command } : {}),
@@ -2516,6 +2644,173 @@ function extractActivityDetail(
   }
 
   return extractToolDetail(payload, heading);
+}
+
+function safeExitCode(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
+}
+
+function extractExitCode(payload: Record<string, unknown> | null): number | undefined {
+  if (!payload) return undefined;
+  const data = asRecord(payload.data);
+  const item = asRecord(data?.item);
+  const itemResult = asRecord(item?.result);
+  const rawOutput = asRecord(data?.rawOutput);
+  const rawDetail = typeof payload.detail === "string" ? payload.detail : undefined;
+  const strippedExitCode = rawDetail ? stripTrailingExitCode(rawDetail).exitCode : undefined;
+  return (
+    safeExitCode(payload.exitCode) ??
+    safeExitCode(payload.exit_code) ??
+    safeExitCode(data?.exitCode) ??
+    safeExitCode(data?.exit_code) ??
+    safeExitCode(item?.exitCode) ??
+    safeExitCode(item?.exit_code) ??
+    safeExitCode(itemResult?.exitCode) ??
+    safeExitCode(itemResult?.exit_code) ??
+    safeExitCode(rawOutput?.exitCode) ??
+    safeExitCode(rawOutput?.exit_code) ??
+    safeExitCode(strippedExitCode)
+  );
+}
+
+function extractErrorMessage(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value.trim().length > 0 ? value : null;
+  }
+  const record = asRecord(value);
+  return typeof record?.message === "string" && record.message.trim().length > 0
+    ? record.message
+    : null;
+}
+
+function extractContentBlocksText(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value.trim().length > 0 ? value : null;
+  }
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const parts: string[] = [];
+  for (const block of value.slice(0, 32)) {
+    const record = asRecord(block);
+    if (
+      record?.type === "text" &&
+      typeof record.text === "string" &&
+      record.text.trim().length > 0
+    ) {
+      parts.push(record.text);
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
+function extractToolResultErrorText(value: unknown): string | null {
+  const result = asRecord(value);
+  if (result?.is_error !== true) {
+    return null;
+  }
+  return extractContentBlocksText(result.content) ?? extractErrorMessage(result);
+}
+
+function extractAcpToolCallContentText(value: unknown): string | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const parts: string[] = [];
+  for (const block of value.slice(0, 32)) {
+    const record = asRecord(block);
+    const content = record?.type === "content" ? asRecord(record.content) : record;
+    if (
+      content?.type === "text" &&
+      typeof content.text === "string" &&
+      content.text.trim().length > 0
+    ) {
+      parts.push(content.text);
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
+function failureDetailCandidate(value: unknown, truncated = false) {
+  return { value, truncated };
+}
+
+function extractWorkLogFailureDetail(
+  payload: Record<string, unknown> | null,
+  itemType: WorkLogEntry["itemType"] | undefined,
+): { text: string; truncated: boolean } | undefined {
+  if (!payload) return undefined;
+  const data = asRecord(payload.data);
+  const item = asRecord(data?.item);
+  const itemResult = asRecord(item?.result);
+  const structuredContent = asRecord(itemResult?.structuredContent);
+  const structuredErrorData = asRecord(structuredContent?.error_data);
+  const structuredErrorDataResult = asRecord(structuredErrorData?.result);
+  const rawOutput = asRecord(data?.rawOutput);
+  const rawOutputText = typeof data?.rawOutput === "string" ? data.rawOutput : null;
+
+  const candidates =
+    itemType === "command_execution"
+      ? [
+          failureDetailCandidate(item?.aggregatedOutput, item?.aggregatedOutputTruncated === true),
+          failureDetailCandidate(rawOutput?.stderr, rawOutput?.stderrTruncated === true),
+          failureDetailCandidate(data?.stderr, data?.stderrTruncated === true),
+          failureDetailCandidate(rawOutput?.output, rawOutput?.outputTruncated === true),
+          failureDetailCandidate(data?.output, data?.outputTruncated === true),
+          failureDetailCandidate(extractErrorMessage(rawOutput?.error)),
+          failureDetailCandidate(extractErrorMessage(data?.error)),
+          failureDetailCandidate(extractErrorMessage(item?.error)),
+          failureDetailCandidate(rawOutputText),
+          failureDetailCandidate(rawOutput?.stdout, rawOutput?.stdoutTruncated === true),
+          failureDetailCandidate(extractToolResultErrorText(data?.result)),
+          failureDetailCandidate(extractAcpToolCallContentText(data?.content)),
+        ]
+      : itemType === "mcp_tool_call" || itemType === "dynamic_tool_call"
+        ? [
+            failureDetailCandidate(extractErrorMessage(item?.error)),
+            failureDetailCandidate(extractErrorMessage(data?.error)),
+            failureDetailCandidate(extractErrorMessage(rawOutput?.error)),
+            failureDetailCandidate(extractErrorMessage(structuredContent?.error)),
+            failureDetailCandidate(
+              structuredErrorDataResult?.isError === true
+                ? extractContentBlocksText(structuredErrorDataResult.content)
+                : null,
+            ),
+            failureDetailCandidate(
+              structuredContent?.isError === true
+                ? extractContentBlocksText(structuredContent.content)
+                : null,
+            ),
+            failureDetailCandidate(
+              itemResult?.isError === true ? extractContentBlocksText(itemResult.content) : null,
+            ),
+            failureDetailCandidate(extractToolResultErrorText(data?.result)),
+            failureDetailCandidate(rawOutputText),
+            failureDetailCandidate(rawOutput?.output, rawOutput?.outputTruncated === true),
+            failureDetailCandidate(extractAcpToolCallContentText(data?.content)),
+          ]
+        : [
+            failureDetailCandidate(extractErrorMessage(item?.error)),
+            failureDetailCandidate(extractErrorMessage(data?.error)),
+            failureDetailCandidate(extractErrorMessage(rawOutput?.error)),
+            failureDetailCandidate(extractErrorMessage(payload.error)),
+            failureDetailCandidate(rawOutput?.stderr, rawOutput?.stderrTruncated === true),
+            failureDetailCandidate(extractToolResultErrorText(data?.result)),
+            failureDetailCandidate(rawOutputText),
+            failureDetailCandidate(rawOutput?.output, rawOutput?.outputTruncated === true),
+            failureDetailCandidate(extractAcpToolCallContentText(data?.content)),
+          ];
+
+  for (const entry of candidates) {
+    const sanitized = sanitizeWorkLogFailureText(entry.value);
+    if (sanitized) {
+      return {
+        text: sanitized.text,
+        truncated: sanitized.truncated || entry.truncated,
+      };
+    }
+  }
+  return undefined;
 }
 
 function stripTrailingExitCode(value: string): {

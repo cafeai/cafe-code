@@ -1,24 +1,16 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
-/**
- * Reconciles durable provider runtime state back into the projections that feed
- * the renderer. This intentionally lives in persistence rather than a provider
- * adapter because it repairs cross-layer state after process death: no provider
- * protocol call is safe or necessary once the runtime row already proves the
- * owning app-server/session was stopped.
- */
-export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-
-  // A malformed shutdown can be interrupted after the provider finalizer writes
-  // the stop marker but before it flips the row status and clears activeTurnId.
-  // Treat `lastRuntimeEvent=provider.stopAll` as authoritative durable proof
-  // that Cafe intentionally stopped owning the live app-server session. This is
-  // the same lifecycle boundary Codex app-server exposes: the thread/resume
-  // cursor may remain durable, but an in-flight turn from a stopped process is
-  // no longer steerable or running.
-  yield* sql`
+const reconcileStoppedRuntimeSessionsInTransaction = (sql: SqlClient.SqlClient) =>
+  Effect.gen(function* () {
+    // A malformed shutdown can be interrupted after the provider finalizer writes
+    // the stop marker but before it flips the row status and clears activeTurnId.
+    // Treat `lastRuntimeEvent=provider.stopAll` as authoritative durable proof
+    // that Cafe intentionally stopped owning the live app-server session. This is
+    // the same lifecycle boundary Codex app-server exposes: the thread/resume
+    // cursor may remain durable, but an in-flight turn from a stopped process is
+    // no longer steerable or running.
+    yield* sql`
     UPDATE provider_session_runtime
     SET
       status = 'stopped',
@@ -45,7 +37,7 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
       AND json_extract(runtime_payload_json, '$.lastRuntimeEvent') = 'provider.stopAll'
   `;
 
-  yield* sql`
+    yield* sql`
     WITH stopped_runtime_sessions AS (
       SELECT
         runtime.thread_id,
@@ -94,16 +86,18 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
       )
   `;
 
-  // A stopped runtime row with no active turn means Cafe no longer has a live
-  // provider process that can produce more output for pre-stop turns. Older
-  // versions only closed the projected session's active_turn_id; that missed
-  // cases where interrupt/stop cleared the session while one or more
-  // projection_turns rows remained `running`. Those orphan running rows make
-  // the renderer believe work is still active and cause new prompts to be
-  // routed as steers to a dead app-server. Close every pre-stop running turn for
-  // the stopped runtime owner, matching the Codex CLI/TUI model where local
-  // app-server state is disposable after stop/interrupt.
-  yield* sql`
+    // A stopped runtime row with no active turn means Cafe no longer has a live
+    // provider process that can produce more output for pre-stop turns. Older
+    // versions only closed the projected session's active_turn_id or matched
+    // orphan turns on `(thread_id, turn_id)`, which missed both orphan named
+    // `running` turns and `turn_id IS NULL` pending placeholders (since SQL
+    // `NULL = NULL` never matches). Those orphan rows make follow-up dispatch and
+    // the renderer believe work is still active and cause new prompts to be
+    // routed as steers to a dead app-server. Close every pre-stop pending/running
+    // turn for the stopped runtime owner by exact `row_id`, matching the Codex
+    // CLI/TUI model where local app-server state is disposable after
+    // stop/interrupt.
+    yield* sql`
     WITH stopped_runtime_sessions AS (
       SELECT
         runtime.thread_id,
@@ -119,8 +113,7 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
     ),
     orphan_running_turns AS (
       SELECT
-        turns.thread_id,
-        turns.turn_id,
+        turns.row_id,
         stopped.stopped_at
       FROM projection_turns turns
       JOIN stopped_runtime_sessions stopped
@@ -133,22 +126,12 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
     SET
       state = 'interrupted',
       started_at = COALESCE(started_at, requested_at),
-      completed_at = COALESCE(completed_at, (
-        SELECT orphan.stopped_at
-        FROM orphan_running_turns orphan
-        WHERE orphan.thread_id = projection_turns.thread_id
-          AND orphan.turn_id = projection_turns.turn_id
-        LIMIT 1
-      ))
-    WHERE EXISTS (
-      SELECT 1
-      FROM orphan_running_turns orphan
-      WHERE orphan.thread_id = projection_turns.thread_id
-        AND orphan.turn_id = projection_turns.turn_id
-    )
+      completed_at = COALESCE(completed_at, orphan.stopped_at)
+    FROM orphan_running_turns orphan
+    WHERE projection_turns.row_id = orphan.row_id
   `;
 
-  yield* sql`
+    yield* sql`
     WITH stopped_runtime_sessions AS (
       SELECT
         runtime.thread_id,
@@ -200,7 +183,7 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
       )
   `;
 
-  yield* sql`
+    yield* sql`
     WITH stopped_runtime_sessions AS (
       SELECT
         runtime.thread_id,
@@ -254,7 +237,7 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
       )
   `;
 
-  yield* sql`
+    yield* sql`
     WITH stopped_runtime_sessions AS (
       SELECT
         runtime.thread_id,
@@ -300,7 +283,7 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
     )
   `;
 
-  yield* sql`
+    yield* sql`
     WITH stopped_runtime_sessions AS (
       SELECT
         runtime.thread_id,
@@ -371,4 +354,16 @@ export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
       WHERE stale.thread_id = projection_thread_sessions.thread_id
     )
   `;
+  });
+
+/**
+ * Reconciles durable provider runtime state back into the projections that feed
+ * the renderer. This intentionally lives in persistence rather than a provider
+ * adapter because it repairs cross-layer state after process death: no provider
+ * protocol call is safe or necessary once the runtime row already proves the
+ * owning app-server/session was stopped.
+ */
+export const reconcileStoppedRuntimeSessions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.withTransaction(reconcileStoppedRuntimeSessionsInTransaction(sql));
 });

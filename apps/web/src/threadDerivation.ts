@@ -1,4 +1,10 @@
-import type { OrchestrationQueuedFollowUp, ThreadId, TurnId } from "@cafecode/contracts";
+import type {
+  MessageId,
+  OrchestrationQueuedFollowUp,
+  ProviderThreadGoal,
+  ThreadId,
+  TurnId,
+} from "@cafecode/contracts";
 import { windowMessages } from "./messageWindow";
 import type { EnvironmentState } from "./store";
 import type {
@@ -27,6 +33,7 @@ const threadCache = new WeakMap<
     messages: Thread["messages"];
     activities: Thread["activities"];
     pendingRequestRetentionTruncated: boolean | undefined;
+    goal: ProviderThreadGoal | null | undefined;
     proposedPlans: Thread["proposedPlans"];
     turnDiffSummaries: Thread["turnDiffSummaries"];
     queuedFollowUps: readonly OrchestrationQueuedFollowUp[] | undefined;
@@ -112,6 +119,7 @@ export function getThreadFromEnvironmentState(
   const activities = selectThreadActivities(state, threadId);
   const pendingRequestRetentionTruncated =
     state.pendingRequestRetentionTruncatedByThreadId?.[threadId];
+  const goal = state.threadGoalById?.[threadId];
   const proposedPlans = selectThreadProposedPlans(state, threadId);
   const turnDiffSummaries = selectThreadTurnDiffSummaries(state, threadId);
   const queuedFollowUps = state.queuedFollowUpsByThreadId?.[threadId];
@@ -125,6 +133,7 @@ export function getThreadFromEnvironmentState(
     cached.messages === messages &&
     cached.activities === activities &&
     cached.pendingRequestRetentionTruncated === pendingRequestRetentionTruncated &&
+    cached.goal === goal &&
     cached.proposedPlans === proposedPlans &&
     cached.turnDiffSummaries === turnDiffSummaries &&
     cached.queuedFollowUps === queuedFollowUps &&
@@ -141,6 +150,7 @@ export function getThreadFromEnvironmentState(
     messages,
     activities,
     pendingRequestRetentionTruncated,
+    ...(goal !== undefined ? { goal } : {}),
     proposedPlans,
     turnDiffSummaries,
     ...(queuedFollowUps !== undefined && queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
@@ -153,6 +163,7 @@ export function getThreadFromEnvironmentState(
     messages,
     activities,
     pendingRequestRetentionTruncated,
+    goal,
     proposedPlans,
     turnDiffSummaries,
     queuedFollowUps,

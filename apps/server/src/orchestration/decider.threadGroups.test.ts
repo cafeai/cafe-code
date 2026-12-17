@@ -51,10 +51,19 @@ async function apply(
   return { model: next, events };
 }
 
-async function refuse(model: OrchestrationReadModel, command: OrchestrationCommand) {
-  await expect(
+async function refuse(
+  model: OrchestrationReadModel,
+  command: OrchestrationCommand,
+  expectedError?: string,
+) {
+  const assertion = expect(
     Effect.runPromise(decideOrchestrationCommand({ command, readModel: model })),
-  ).rejects.toThrow();
+  ).rejects;
+  if (expectedError !== undefined) {
+    await assertion.toThrow(expectedError);
+    return;
+  }
+  await assertion.toThrow();
 }
 
 const nextCommandId = () => cid(`cmd-${++commandCounter}`);
@@ -584,6 +593,437 @@ describe("thread groups", () => {
       expect(thread(model, id).archivedAt).toBeNull();
     // Independently archived before the cascade: stays archived.
     expect(thread(model, "d").archivedAt).not.toBeNull();
+  });
+
+  it("unarchiving a cascaded member leaves its parent and siblings archived while preserving exact subtree cascades", async () => {
+    let model = await seedTree();
+    // Independently archive d before the parent cascade.
+    model = (
+      await apply(model, { type: "thread.archive", commandId: cid("arch-d"), threadId: tid("d") })
+    ).model;
+    model = (
+      await apply(model, {
+        type: "thread.archive",
+        commandId: cid("arch-parent"),
+        threadId: tid("coordinator"),
+      })
+    ).model;
+
+    // Leaf member unarchive must emit only that member, never parent or siblings.
+    const unarchiveA = await apply(model, {
+      type: "thread.unarchive",
+      commandId: cid("unarch-a"),
+      threadId: tid("a"),
+    });
+    expect(unarchiveA.events.map((event) => [event.type, event.aggregateId])).toEqual([
+      ["thread.unarchived", "a"],
+    ]);
+    model = unarchiveA.model;
+    expect(thread(model, "a").archivedAt).toBeNull();
+    for (const id of ["coordinator", "b", "c", "d"]) {
+      expect(thread(model, id).archivedAt).not.toBeNull();
+    }
+
+    // Re-archiving a independently gives it no parent cascade ID; parent unarchive must not reverse it.
+    model = (
+      await apply(model, {
+        type: "thread.archive",
+        commandId: cid("arch-a-ind"),
+        threadId: tid("a"),
+      })
+    ).model;
+
+    // Unarchiving mid-level member b unarchives b and its own cascaded child c, not parent or siblings.
+    const unarchiveB = await apply(model, {
+      type: "thread.unarchive",
+      commandId: cid("unarch-b"),
+      threadId: tid("b"),
+    });
+    expect(unarchiveB.events.map((event) => [event.type, event.aggregateId])).toEqual([
+      ["thread.unarchived", "b"],
+      ["thread.unarchived", "c"],
+    ]);
+    model = unarchiveB.model;
+    for (const id of ["b", "c"]) expect(thread(model, id).archivedAt).toBeNull();
+    for (const id of ["coordinator", "a", "d"]) expect(thread(model, id).archivedAt).not.toBeNull();
+
+    // Parent unarchive reverses only its remaining exact cascade, leaving independently archived a and d archived.
+    const unarchiveCoordinator = await apply(model, {
+      type: "thread.unarchive",
+      commandId: cid("unarch-coord"),
+      threadId: tid("coordinator"),
+    });
+    expect(unarchiveCoordinator.events.map((event) => [event.type, event.aggregateId])).toEqual([
+      ["thread.unarchived", "coordinator"],
+    ]);
+    model = unarchiveCoordinator.model;
+    expect(thread(model, "coordinator").archivedAt).toBeNull();
+    for (const id of ["a", "d"]) expect(thread(model, id).archivedAt).not.toBeNull();
+  });
+
+  it("preserves independently archived nested children and skips Recycle Bin members during archive cascades", async () => {
+    let model = await seedTree();
+    model = (
+      await apply(model, {
+        type: "thread.archive",
+        commandId: cid("arch-c-ind"),
+        threadId: tid("c"),
+      })
+    ).model;
+    model = (
+      await apply(model, {
+        type: "thread.archive",
+        commandId: cid("arch-parent-2"),
+        threadId: tid("coordinator"),
+      })
+    ).model;
+
+    // Unarchiving b must not reverse independently archived child c.
+    const unarchiveB = await apply(model, {
+      type: "thread.unarchive",
+      commandId: cid("unarch-b-2"),
+      threadId: tid("b"),
+    });
+    expect(unarchiveB.events.map((event) => event.aggregateId)).toEqual(["b"]);
+    model = unarchiveB.model;
+    expect(thread(model, "c").archivedAt).not.toBeNull();
+
+    // Moving cascaded member a to the Recycle Bin excludes it from parent unarchive.
+    model = (
+      await apply(model, { type: "thread.delete", commandId: cid("del-a"), threadId: tid("a") })
+    ).model;
+    const unarchiveCoordinator = await apply(model, {
+      type: "thread.unarchive",
+      commandId: cid("unarch-coord-2"),
+      threadId: tid("coordinator"),
+    });
+    expect(unarchiveCoordinator.events.map((event) => event.aggregateId)).toEqual([
+      "coordinator",
+      "d",
+    ]);
+    expect(thread(unarchiveCoordinator.model, "a").archivedAt).not.toBeNull();
+    expect(thread(unarchiveCoordinator.model, "c").archivedAt).not.toBeNull();
+  });
+
+  it("refuses new and restored chats on soft-deleted projects while preserving standalone, detach/move recovery and parent rules", async () => {
+    const liveProjectId = ProjectId.make("live-project");
+    const doomedProjectId = ProjectId.make("doomed-project");
+    let model = await seedTree();
+    model = (
+      await apply(model, {
+        type: "project.create",
+        commandId: nextCommandId(),
+        projectId: liveProjectId,
+        title: "Live Project",
+        workspaceRoot: "/tmp/live-project",
+        createdAt: NOW,
+      } as OrchestrationCommand)
+    ).model;
+    model = (
+      await apply(model, {
+        type: "project.create",
+        commandId: nextCommandId(),
+        projectId: doomedProjectId,
+        title: "Doomed Project",
+        workspaceRoot: "/tmp/doomed-project",
+        createdAt: NOW,
+      } as OrchestrationCommand)
+    ).model;
+
+    // Move member a onto doomedProjectId and member d onto liveProjectId; delete wave then soft-delete doomedProjectId.
+    model = (
+      await apply(model, {
+        type: "thread.meta.update",
+        commandId: nextCommandId(),
+        threadId: tid("a"),
+        projectId: doomedProjectId,
+      })
+    ).model;
+    model = (
+      await apply(model, {
+        type: "thread.meta.update",
+        commandId: nextCommandId(),
+        threadId: tid("d"),
+        projectId: liveProjectId,
+      })
+    ).model;
+    model = (
+      await apply(model, {
+        type: "thread.group.delete",
+        commandId: cid("del-wave-mixed"),
+        groupId: gid("wave"),
+      })
+    ).model;
+    // Historical cleanup: a project whose only thread is already in the Recycle Bin can be deleted without force.
+    model = (
+      await apply(model, {
+        type: "project.delete",
+        commandId: cid("del-doomed"),
+        projectId: doomedProjectId,
+      })
+    ).model;
+
+    // Soft-deleted project cannot accept project updates, duplicate deletes, new chats, moves, or restores.
+    await refuse(
+      model,
+      {
+        type: "project.meta.update",
+        commandId: nextCommandId(),
+        projectId: doomedProjectId,
+        title: "Zombie",
+      },
+      "has been deleted",
+    );
+    await refuse(
+      model,
+      {
+        type: "project.create",
+        commandId: nextCommandId(),
+        projectId: doomedProjectId,
+        title: "Recreated",
+        workspaceRoot: "/tmp/doomed-project",
+        createdAt: NOW,
+      } as OrchestrationCommand,
+      "already exists",
+    );
+    await refuse(
+      model,
+      {
+        type: "project.delete",
+        commandId: nextCommandId(),
+        projectId: doomedProjectId,
+      },
+      "has been deleted",
+    );
+    await refuse(
+      model,
+      createThread("on-deleted", { projectId: doomedProjectId }),
+      "has been deleted",
+    );
+    await refuse(
+      model,
+      {
+        type: "thread.meta.update",
+        commandId: nextCommandId(),
+        threadId: tid("d"),
+        projectId: doomedProjectId,
+      },
+      "has been deleted",
+    );
+    await refuse(
+      model,
+      {
+        type: "thread.restore",
+        commandId: nextCommandId(),
+        threadId: tid("a"),
+      },
+      "has been deleted",
+    );
+    // Atomic group restore refuses when any restored member belongs to a soft-deleted project.
+    await refuse(
+      model,
+      {
+        type: "thread.group.restore",
+        commandId: nextCommandId(),
+        groupId: gid("wave"),
+      },
+      "has been deleted",
+    );
+    expect(group(model, "wave").deletedAt).not.toBeNull();
+
+    // Detaching trashed member a to standalone unblocks restoring wave (and preserves b, sub, c).
+    model = (
+      await apply(model, {
+        type: "thread.meta.update",
+        commandId: nextCommandId(),
+        threadId: tid("a"),
+        projectId: null,
+      })
+    ).model;
+    model = (
+      await apply(model, {
+        type: "thread.group.restore",
+        commandId: cid("restore-wave-after-detach"),
+        groupId: gid("wave"),
+      })
+    ).model;
+    expect(group(model, "wave").deletedAt).toBeNull();
+    expect(thread(model, "a")).toMatchObject({ deletedAt: null, projectId: null, groupId: "wave" });
+
+    // Standalone create/restore still succeeds even when another project is soft-deleted.
+    model = (await apply(model, createThread("standalone-chat", { projectId: null }))).model;
+    model = (
+      await apply(model, {
+        type: "thread.delete",
+        commandId: nextCommandId(),
+        threadId: tid("standalone-chat"),
+      })
+    ).model;
+    model = (
+      await apply(model, {
+        type: "thread.restore",
+        commandId: nextCommandId(),
+        threadId: tid("standalone-chat"),
+      })
+    ).model;
+    expect(thread(model, "standalone-chat")).toMatchObject({ deletedAt: null, projectId: null });
+
+    // Force-deleting coordinator's project deletes coordinator and its group; parent rules stay enforced.
+    model = (
+      await apply(model, {
+        type: "project.delete",
+        commandId: cid("force-del-main"),
+        projectId: ProjectId.make("project"),
+        force: true,
+      })
+    ).model;
+    // Parent restore is refused because coordinator's project is soft-deleted.
+    await refuse(
+      model,
+      {
+        type: "thread.restore",
+        commandId: nextCommandId(),
+        threadId: tid("coordinator"),
+      },
+      "has been deleted",
+    );
+    // Group restore still requires a live parent first.
+    await refuse(
+      model,
+      {
+        type: "thread.group.restore",
+        commandId: nextCommandId(),
+        groupId: gid("other"),
+      },
+      "Restore the parent chat first.",
+    );
+    // Restoring live-project member d whose deleted parent belonged to a deleted project detaches d to top level.
+    model = (
+      await apply(model, {
+        type: "thread.restore",
+        commandId: cid("restore-d-orphan"),
+        threadId: tid("d"),
+      })
+    ).model;
+    expect(thread(model, "d")).toMatchObject({
+      deletedAt: null,
+      projectId: liveProjectId,
+      groupId: null,
+    });
+    // Moving coordinator itself to liveProjectId still refuses atomic subtree restore while cascaded members b/c remain on soft-deleted project.
+    model = (
+      await apply(model, {
+        type: "thread.meta.update",
+        commandId: nextCommandId(),
+        threadId: tid("coordinator"),
+        projectId: liveProjectId,
+      })
+    ).model;
+    await refuse(
+      model,
+      {
+        type: "thread.restore",
+        commandId: nextCommandId(),
+        threadId: tid("coordinator"),
+      },
+      "has been deleted",
+    );
+    for (const id of ["b", "c"]) {
+      model = (
+        await apply(model, {
+          type: "thread.meta.update",
+          commandId: nextCommandId(),
+          threadId: tid(id),
+          projectId: liveProjectId,
+        })
+      ).model;
+    }
+    model = (
+      await apply(model, {
+        type: "thread.restore",
+        commandId: cid("restore-coordinator-moved"),
+        threadId: tid("coordinator"),
+      })
+    ).model;
+    for (const id of ["coordinator", "a", "b", "c"]) {
+      expect(thread(model, id).deletedAt).toBeNull();
+    }
+
+    // Legacy live/archived thread still pointing at a soft-deleted project cannot duplicate, fork, or unarchive,
+    // but can still be cleaned up via thread.delete or detached/moved off the deleted project.
+    const legacyModel: OrchestrationReadModel = {
+      ...model,
+      threads: [
+        ...model.threads,
+        {
+          ...thread(model, "d"),
+          id: tid("legacy-live"),
+          projectId: doomedProjectId,
+          groupId: null,
+          deletedAt: null,
+          archivedAt: null,
+        },
+        {
+          ...thread(model, "d"),
+          id: tid("legacy-archived"),
+          projectId: doomedProjectId,
+          groupId: null,
+          deletedAt: null,
+          archivedAt: NOW,
+        },
+      ],
+    };
+    await refuse(
+      legacyModel,
+      {
+        type: "thread.duplicate",
+        commandId: nextCommandId(),
+        sourceThreadId: tid("legacy-live"),
+        targetThreadId: tid("legacy-copy"),
+        title: "copy",
+        createdAt: NOW,
+      },
+      "has been deleted",
+    );
+    await refuse(
+      legacyModel,
+      {
+        type: "thread.fork.commit",
+        commandId: nextCommandId(),
+        sourceThreadId: tid("legacy-live"),
+        targetThreadId: tid("legacy-fork"),
+        sourceVersion: legacyModel.snapshotSequence,
+        title: "fork",
+        createdAt: NOW,
+        session: {
+          threadId: tid("legacy-fork"),
+          status: "stopped",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: NOW,
+        },
+      },
+      "has been deleted",
+    );
+    await refuse(
+      legacyModel,
+      {
+        type: "thread.unarchive",
+        commandId: nextCommandId(),
+        threadId: tid("legacy-archived"),
+      },
+      "has been deleted",
+    );
+    // Historical cleanup via thread.delete still succeeds on a legacy thread attached to a soft-deleted project.
+    const cleaned = await apply(legacyModel, {
+      type: "thread.delete",
+      commandId: nextCommandId(),
+      threadId: tid("legacy-live"),
+    });
+    expect(thread(cleaned.model, "legacy-live").deletedAt).not.toBeNull();
   });
 
   it("enforces per-owner title uniqueness and the nesting depth bound", async () => {

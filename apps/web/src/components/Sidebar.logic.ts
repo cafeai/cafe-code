@@ -1,4 +1,6 @@
 import * as React from "react";
+import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import { uiText } from "@cafecode/shared/i18n";
 import { isLiveWorkRuntimeCurrent } from "@cafecode/shared/liveWork";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@cafecode/contracts/settings";
@@ -11,6 +13,13 @@ import {
 import type { SidebarThreadSummary, Thread } from "../types";
 import { cn, isMacPlatform } from "../lib/utils";
 import { isLatestTurnSettled } from "../session-logic";
+import type { StandaloneCatalogEntry } from "./sidebar/standaloneNavigation.logic";
+import {
+  collectVisibleThreadsFromRoots,
+  EMPTY_SIDEBAR_THREAD_GROUP_INDEX,
+  sidebarRootThreadKey,
+  type SidebarThreadGroupIndex,
+} from "./sidebar/threadGroups.logic";
 
 export const THREAD_SELECTION_SAFE_SELECTOR = "[data-thread-item], [data-thread-selection-safe]";
 export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 100;
@@ -378,17 +387,6 @@ export function orderItemsByPreferredIds<TItem, TId>(input: {
   return [...ordered, ...remaining];
 }
 
-export function getVisibleSidebarThreadIds<TThreadId>(
-  renderedProjects: readonly {
-    shouldShowThreadPanel?: boolean;
-    renderedThreadIds: readonly TThreadId[];
-  }[],
-): TThreadId[] {
-  return renderedProjects.flatMap((renderedProject) =>
-    renderedProject.shouldShowThreadPanel === false ? [] : renderedProject.renderedThreadIds,
-  );
-}
-
 export function resolveAdjacentThreadId<T>(input: {
   threadIds: readonly T[];
   currentThreadId: T | null;
@@ -611,54 +609,6 @@ export function summarizeHiddenThreadStatuses(
   };
 }
 
-export function getVisibleThreadsForProject<T extends Pick<Thread, "id">>(input: {
-  threads: readonly T[];
-  activeThreadId: T["id"] | undefined;
-  isThreadListExpanded: boolean;
-  previewLimit: number;
-}): {
-  hasHiddenThreads: boolean;
-  visibleThreads: T[];
-  hiddenThreads: T[];
-} {
-  const { activeThreadId, isThreadListExpanded, previewLimit, threads } = input;
-  const hasHiddenThreads = threads.length > previewLimit;
-
-  if (!hasHiddenThreads || isThreadListExpanded) {
-    return {
-      hasHiddenThreads,
-      hiddenThreads: [],
-      visibleThreads: [...threads],
-    };
-  }
-
-  const previewThreads = threads.slice(0, previewLimit);
-  if (!activeThreadId || previewThreads.some((thread) => thread.id === activeThreadId)) {
-    return {
-      hasHiddenThreads: true,
-      hiddenThreads: threads.slice(previewLimit),
-      visibleThreads: previewThreads,
-    };
-  }
-
-  const activeThread = threads.find((thread) => thread.id === activeThreadId);
-  if (!activeThread) {
-    return {
-      hasHiddenThreads: true,
-      hiddenThreads: threads.slice(previewLimit),
-      visibleThreads: previewThreads,
-    };
-  }
-
-  const visibleThreadIds = new Set([...previewThreads, activeThread].map((thread) => thread.id));
-
-  return {
-    hasHiddenThreads: true,
-    hiddenThreads: threads.filter((thread) => !visibleThreadIds.has(thread.id)),
-    visibleThreads: threads.filter((thread) => visibleThreadIds.has(thread.id)),
-  };
-}
-
 export function getFallbackThreadIdAfterDelete<
   T extends Pick<Thread, "id" | "projectId" | "createdAt" | "updatedAt"> & ThreadSortInput,
 >(input: {
@@ -740,4 +690,263 @@ export function sortProjectsForSidebar<
     if (byTimestamp !== 0) return byTimestamp;
     return left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
   });
+}
+
+export interface VisibleSidebarTopLevelInput {
+  readonly workspaceEnvironmentId?: EnvironmentId | null | undefined;
+  readonly standaloneChatsExpanded: boolean;
+  readonly standaloneCatalog: readonly StandaloneCatalogEntry[];
+  readonly standaloneCatalogExpanded: boolean;
+  readonly routeThreadKey: string | null;
+  readonly sidebarThreadPreviewCount: number;
+  readonly projectsSectionExpanded: boolean;
+  readonly collapsedProjectsSectionProjects: readonly { readonly projectKey: string }[];
+  readonly shownProjects: readonly { readonly projectKey: string }[];
+  readonly hiddenProjectsOpen: boolean;
+  readonly hiddenProjects: readonly { readonly projectKey: string }[];
+  readonly threadsByProjectKey: ReadonlyMap<string, readonly SidebarThreadSummary[]>;
+  readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
+  readonly projectExpandedById: Readonly<Record<string, boolean>>;
+  readonly expandedThreadListsByProject: ReadonlySet<string>;
+  readonly threadGroupIndex?: SidebarThreadGroupIndex | undefined;
+}
+
+/**
+ * Collect the exact visible top-level rows in sidebar order, excluding nested
+ * group members and archived or out-of-scope chats before applying preview
+ * limits. Mirrors `SidebarStandaloneChats` and `SidebarProjectItem`.
+ */
+export function collectVisibleSidebarTopLevelThreads(
+  input: VisibleSidebarTopLevelInput,
+): SidebarThreadSummary[] {
+  const {
+    collapsedProjectsSectionProjects,
+    expandedThreadListsByProject,
+    hiddenProjects,
+    hiddenProjectsOpen,
+    projectExpandedById,
+    projectsSectionExpanded,
+    routeThreadKey,
+    shownProjects,
+    sidebarThreadPreviewCount,
+    sidebarThreadSortOrder,
+    standaloneCatalog,
+    standaloneCatalogExpanded,
+    standaloneChatsExpanded,
+    threadsByProjectKey,
+    workspaceEnvironmentId,
+  } = input;
+  const threadGroupIndex = input.threadGroupIndex ?? EMPTY_SIDEBAR_THREAD_GROUP_INDEX;
+  const nestedThreadKeys = threadGroupIndex.nestedThreadKeys;
+  const activeRootKey = sidebarRootThreadKey(threadGroupIndex, routeThreadKey);
+  const matchesEnvironment = (thread: SidebarThreadSummary) =>
+    workspaceEnvironmentId === undefined || thread.environmentId === workspaceEnvironmentId;
+
+  const topLevelStandalone = standaloneCatalog.filter(
+    (entry) =>
+      entry.thread.archivedAt === null &&
+      matchesEnvironment(entry.thread) &&
+      !nestedThreadKeys.has(entry.key),
+  );
+  const visibleStandalone = (
+    !standaloneChatsExpanded
+      ? topLevelStandalone.filter((entry) => entry.key === activeRootKey)
+      : standaloneCatalogExpanded
+        ? topLevelStandalone
+        : topLevelStandalone.slice(0, sidebarThreadPreviewCount)
+  ).map((entry) => entry.thread);
+
+  const visibleProjects = !projectsSectionExpanded
+    ? collapsedProjectsSectionProjects
+    : [...shownProjects, ...(hiddenProjectsOpen ? hiddenProjects : [])];
+  const visibleProjectThreads = visibleProjects.flatMap((project) => {
+    const projectThreads = sortThreads(
+      (threadsByProjectKey.get(project.projectKey) ?? []).filter(
+        (thread) =>
+          thread.archivedAt === null &&
+          matchesEnvironment(thread) &&
+          !nestedThreadKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
+      ),
+      sidebarThreadSortOrder,
+    );
+    const projectExpanded = projectExpandedById[project.projectKey] ?? true;
+    const pinnedCollapsedThread =
+      !projectExpanded && activeRootKey
+        ? (projectThreads.find(
+            (thread) =>
+              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === activeRootKey,
+          ) ?? null)
+        : null;
+    const shouldShowThreadPanel = projectExpanded || pinnedCollapsedThread !== null;
+    if (!shouldShowThreadPanel) {
+      return [];
+    }
+    const isThreadListExpanded = expandedThreadListsByProject.has(project.projectKey);
+    const hasOverflowingThreads = projectThreads.length > sidebarThreadPreviewCount;
+    const previewThreads =
+      isThreadListExpanded || !hasOverflowingThreads
+        ? projectThreads
+        : projectThreads.slice(0, sidebarThreadPreviewCount);
+    return pinnedCollapsedThread ? [pinnedCollapsedThread] : previewThreads;
+  });
+
+  return [...visibleStandalone, ...visibleProjectThreads];
+}
+
+/**
+ * Visible top-level thread keys in exact keyboard-jump (`Cmd+1..9`) and
+ * adjacent-chat traversal order. Nested group children never consume top-level
+ * jump slots, whether their group is expanded or collapsed.
+ */
+export function computeVisibleSidebarThreadKeys(input: VisibleSidebarTopLevelInput): string[] {
+  return collectVisibleSidebarTopLevelThreads(input).map((thread) =>
+    scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+  );
+}
+
+export interface VisibleSidebarThreadsInput extends VisibleSidebarTopLevelInput {
+  readonly expandedThreadGroupKeys: ReadonlySet<string> | readonly string[];
+}
+
+/**
+ * Collect every chat currently visible in the Projects sidebar: visible
+ * top-level standalone/project rows plus rendered nested group members
+ * (expanded groups and the pinned path to `routeThreadKey`).
+ */
+export function collectVisibleSidebarThreads(
+  input: VisibleSidebarThreadsInput,
+): Map<string, SidebarThreadSummary> {
+  const threadGroupIndex = input.threadGroupIndex ?? EMPTY_SIDEBAR_THREAD_GROUP_INDEX;
+  const roots = collectVisibleSidebarTopLevelThreads(input);
+  return collectVisibleThreadsFromRoots({
+    roots,
+    threadGroupIndex,
+    expandedThreadGroupKeys: input.expandedThreadGroupKeys,
+    activeThreadKey: input.routeThreadKey,
+    ...(input.workspaceEnvironmentId !== undefined
+      ? { environmentId: input.workspaceEnvironmentId }
+      : {}),
+  });
+}
+
+export interface MultiSelectTrashTarget {
+  readonly key: string;
+  readonly ref: ScopedThreadRef;
+}
+
+export interface MultiSelectTrashResolution {
+  readonly targets: readonly MultiSelectTrashTarget[];
+  readonly unresolvedKeys: readonly string[];
+}
+
+/**
+ * Resolve selected sidebar keys against the exact map of currently visible,
+ * unarchived chats in scope. Keys outside the active environment, archived
+ * chats, hidden/collapsed rows, or mismatched keys are never admitted as trash
+ * targets and are returned separately so callers never report them as trashed
+ * or silently clear them from selection.
+ */
+export function resolveMultiSelectTrashTargets(input: {
+  readonly selectedThreadKeys: Iterable<string>;
+  readonly visibleThreadsByKey: ReadonlyMap<string, SidebarThreadSummary>;
+  readonly environmentId?: EnvironmentId | null | undefined;
+}): MultiSelectTrashResolution {
+  const { environmentId, selectedThreadKeys, visibleThreadsByKey } = input;
+  const targets: MultiSelectTrashTarget[] = [];
+  const unresolvedKeys: string[] = [];
+  const seen = new Set<string>();
+
+  for (const key of selectedThreadKeys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (environmentId === null) {
+      unresolvedKeys.push(key);
+      continue;
+    }
+
+    const thread = visibleThreadsByKey.get(key);
+    if (!thread || thread.archivedAt !== null) {
+      unresolvedKeys.push(key);
+      continue;
+    }
+    if (environmentId !== undefined && thread.environmentId !== environmentId) {
+      unresolvedKeys.push(key);
+      continue;
+    }
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
+    if (scopedThreadKey(ref) !== key) {
+      unresolvedKeys.push(key);
+      continue;
+    }
+    targets.push({ key, ref });
+  }
+
+  return { targets, unresolvedKeys };
+}
+
+export interface ReconciledMultiSelectTrashResolution {
+  readonly targets: readonly MultiSelectTrashTarget[];
+  readonly deselectedKeys: readonly string[];
+  readonly droppedKeys: readonly string[];
+}
+
+/**
+ * Re-verify confirmed multi-select Trash targets after the context menu
+ * resolves. Never adds keys selected after menu open, never trashes keys
+ * deselected while the menu was open, aborts if the workspace environment
+ * changed, and rechecks visibility, archive state, and exact thread identity.
+ */
+export function reconcileConfirmedMultiSelectTrashTargets(input: {
+  readonly initialTargets: readonly MultiSelectTrashTarget[];
+  readonly currentSelectedThreadKeys: ReadonlySet<string>;
+  readonly visibleThreadsByKey: ReadonlyMap<string, SidebarThreadSummary>;
+  readonly openedEnvironmentId?: EnvironmentId | null | undefined;
+  readonly currentEnvironmentId?: EnvironmentId | null | undefined;
+}): ReconciledMultiSelectTrashResolution {
+  const {
+    currentEnvironmentId,
+    currentSelectedThreadKeys,
+    initialTargets,
+    openedEnvironmentId,
+    visibleThreadsByKey,
+  } = input;
+
+  if (openedEnvironmentId !== currentEnvironmentId || currentEnvironmentId === null) {
+    return {
+      targets: [],
+      deselectedKeys: [],
+      droppedKeys: initialTargets.map((target) => target.key),
+    };
+  }
+
+  const targets: MultiSelectTrashTarget[] = [];
+  const deselectedKeys: string[] = [];
+  const droppedKeys: string[] = [];
+  const seen = new Set<string>();
+
+  for (const initial of initialTargets) {
+    if (seen.has(initial.key)) continue;
+    seen.add(initial.key);
+
+    if (!currentSelectedThreadKeys.has(initial.key)) {
+      deselectedKeys.push(initial.key);
+      continue;
+    }
+    const thread = visibleThreadsByKey.get(initial.key);
+    if (
+      !thread ||
+      thread.archivedAt !== null ||
+      thread.environmentId !== initial.ref.environmentId ||
+      thread.id !== initial.ref.threadId ||
+      (currentEnvironmentId !== undefined && thread.environmentId !== currentEnvironmentId) ||
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) !== initial.key
+    ) {
+      droppedKeys.push(initial.key);
+      continue;
+    }
+    targets.push(initial);
+  }
+
+  return { targets, deselectedKeys, droppedKeys };
 }

@@ -27,9 +27,11 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderLoginMethod,
   type EnvironmentId,
   type LocalApi,
 } from "@cafecode/contracts";
+import { ClaudeLoginDialog } from "./ClaudeLoginDialog";
 import { CodexDeviceLoginDialog } from "./CodexDeviceLoginDialog";
 import { GeminiRemoteLoginDialog } from "./GeminiRemoteLoginDialog";
 import { GrokDeviceLoginDialog } from "./GrokDeviceLoginDialog";
@@ -90,7 +92,7 @@ import {
 import { useServerConfig, useServerProviders } from "../../rpc/serverState";
 
 function canRestartProviderRuntime(driver: ProviderDriverKind): boolean {
-  return driver === "codex" || driver === "claudeAgent";
+  return driver === "codex" || driver === "claudeAgent" || driver === "gemini";
 }
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -517,7 +519,19 @@ export function ProviderSettingsPanel({
   );
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
-  const serverProviders = useServerProviders();
+  const providers = useServerProviders();
+  const [addingAccount, setAddingAccount] = useState<AddedProviderAccount>();
+  // A legacy account and an optimistic add both lack a generation. Withhold
+  // status for the exact local draft until the server supplies its own entry,
+  // even if the deleted account's first status arrives after the click.
+  const serverProviders = useMemo(
+    () =>
+      addingAccount &&
+      settings.providerInstances[addingAccount.instanceId] === addingAccount.instance
+        ? providers.filter((provider) => provider.instanceId !== addingAccount.instanceId)
+        : providers,
+    [addingAccount, providers, settings.providerInstances],
+  );
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [addAccountIntent, setAddAccount] = useState<{
     readonly initialDriver: ProviderDriverKind | undefined;
@@ -543,15 +557,17 @@ export function ProviderSettingsPanel({
     button?.focus({ preventScroll: true });
   }, []);
   const [deviceLogin, setDeviceLogin] = useState<{
-    readonly driver: "codex" | "gemini" | "grok";
+    readonly driver: "codex" | "gemini" | "grok" | "claudeAgent";
     readonly environmentId: EnvironmentId | null;
     readonly instanceId: ProviderInstanceId;
     readonly displayName: string;
     readonly verificationMode?: boolean;
+    readonly initialMethod?: ServerProviderLoginMethod;
     readonly api: LocalApi;
   } | null>(null);
   useEffect(() => {
     setDeviceLogin(null);
+    setAddingAccount(undefined);
     setPendingAutoLogin(null);
     setAddAccount(null);
   }, [environmentId]);
@@ -862,6 +878,24 @@ export function ProviderSettingsPanel({
             )
           : undefined;
       }
+      if (driver === "claudeAgent") {
+        if (remoteRole !== "owner" && remoteRole !== "client") {
+          return uiText(
+            "Connect to this server before signing in.",
+            undefined,
+            undefined,
+            uiLocale,
+          );
+        }
+        return !liveProvider?.authActions?.deviceCodeLogin
+          ? uiText(
+              "Update Cafe on the server to use remote Claude sign-in.",
+              undefined,
+              undefined,
+              uiLocale,
+            )
+          : undefined;
+      }
       if (driver === "codex") {
         if (remoteRole !== "owner" && remoteRole !== "client") {
           return uiText(
@@ -891,6 +925,8 @@ export function ProviderSettingsPanel({
       readonly instanceId: ProviderInstanceId;
       readonly displayName: string;
       readonly verificationMode?: boolean;
+      readonly useDialog?: boolean;
+      readonly initialMethod?: ServerProviderLoginMethod;
     }) => {
       if (input.driver === "gemini") {
         setDeviceLogin({
@@ -913,6 +949,17 @@ export function ProviderSettingsPanel({
         });
         return;
       }
+      if (input.driver === "claudeAgent" && (remote || input.useDialog)) {
+        setDeviceLogin({
+          driver: "claudeAgent",
+          environmentId,
+          instanceId: input.instanceId,
+          displayName: input.displayName,
+          ...(input.initialMethod ? { initialMethod: input.initialMethod } : {}),
+          api: ensureWorkspaceApi(environmentId),
+        });
+        return;
+      }
       if (input.driver === "codex" && remote && remoteRole === "client") {
         setDeviceLogin({
           driver: "codex",
@@ -926,7 +973,8 @@ export function ProviderSettingsPanel({
       void logInProvider({
         instanceId: input.instanceId,
         displayName: input.displayName,
-        browser: input.driver === "axiom" || input.driver === "codex",
+        browser:
+          input.driver === "axiom" || input.driver === "codex" || input.driver === "claudeAgent",
       });
     },
     [environmentId, logInProvider, remote, remoteRole],
@@ -939,12 +987,15 @@ export function ProviderSettingsPanel({
       return;
     }
     const configured = settings.providerInstances?.[pendingAutoLogin.instanceId];
-    if (configured?.enabled === false) {
+    if (!configured) return;
+    if (configured.driver !== pendingAutoLogin.driver || configured.enabled === false) {
       setPendingAutoLogin(null);
       return;
     }
     const liveProvider = serverProviders.find(
-      (candidate) => candidate.instanceId === pendingAutoLogin.instanceId,
+      (candidate) =>
+        candidate.instanceId === pendingAutoLogin.instanceId &&
+        candidate.driver === pendingAutoLogin.driver,
     );
     if (!liveProvider) return;
     const canLogIn =
@@ -984,6 +1035,7 @@ export function ProviderSettingsPanel({
 
   const handleAccountCreated = useCallback(
     (created: AddedProviderAccount) => {
+      setAddingAccount(created);
       if (!created.startLogin) return;
       setPendingAutoLogin({
         environmentId,
@@ -1316,6 +1368,20 @@ export function ProviderSettingsPanel({
                 })
             : undefined
         }
+        onLogInWithOptions={
+          row.driver === "claudeAgent" &&
+          canLogInProvider &&
+          !remote &&
+          liveProvider?.authActions?.deviceCodeLogin === true
+            ? () =>
+                startProviderLogin({
+                  driver: row.driver,
+                  instanceId: row.instanceId,
+                  displayName: providerDisplayName,
+                  useDialog: true,
+                })
+            : undefined
+        }
         loginDisabledReason={
           canLogInProvider ? getProviderLoginDisabledReason(row.driver, liveProvider) : undefined
         }
@@ -1417,7 +1483,7 @@ export function ProviderSettingsPanel({
                 />
               ) : null}
             </SettingsReveal>
-            {accountRows}
+            <div>{accountRows}</div>
           </SettingsSection>
 
           <AgentAccessSettingsSection />
@@ -1439,6 +1505,14 @@ export function ProviderSettingsPanel({
             api={deviceLogin.api}
             instanceId={deviceLogin.instanceId}
             displayName={deviceLogin.displayName}
+            onClose={() => setDeviceLogin(null)}
+          />
+        ) : deviceLogin.driver === "claudeAgent" ? (
+          <ClaudeLoginDialog
+            api={deviceLogin.api}
+            instanceId={deviceLogin.instanceId}
+            displayName={deviceLogin.displayName}
+            initialMethod={deviceLogin.initialMethod}
             onClose={() => setDeviceLogin(null)}
           />
         ) : (

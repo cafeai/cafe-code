@@ -1,9 +1,4 @@
 import { describe, expect, it } from "vitest";
-import {
-  projectScriptCwd,
-  projectScriptRuntimeEnv,
-  setupProjectScript,
-} from "@cafecode/shared/projectScripts";
 
 import {
   commandForProjectScript,
@@ -26,7 +21,7 @@ describe("projectScripts helpers", () => {
     expect(nextProjectScriptId("!!!", [])).toBe("script");
   });
 
-  it("resolves primary and setup scripts", () => {
+  it("resolves the primary script", () => {
     const scripts = [
       {
         id: "setup",
@@ -45,47 +40,5 @@ describe("projectScripts helpers", () => {
     ];
 
     expect(primaryProjectScript(scripts)?.id).toBe("test");
-    expect(setupProjectScript(scripts)?.id).toBe("setup");
-  });
-
-  it("builds default runtime env for scripts", () => {
-    const env = projectScriptRuntimeEnv({
-      project: { cwd: "/repo" },
-      worktreePath: "/repo/worktree-a",
-    });
-
-    expect(env).toMatchObject({
-      CAFE_CODE_PROJECT_ROOT: "/repo",
-      CAFE_CODE_WORKTREE_PATH: "/repo/worktree-a",
-    });
-  });
-
-  it("allows overriding runtime env values", () => {
-    const env = projectScriptRuntimeEnv({
-      project: { cwd: "/repo" },
-      extraEnv: {
-        CAFE_CODE_PROJECT_ROOT: "/custom-root",
-        CUSTOM_FLAG: "1",
-      },
-    });
-
-    expect(env.CAFE_CODE_PROJECT_ROOT).toBe("/custom-root");
-    expect(env.CUSTOM_FLAG).toBe("1");
-    expect(env.CAFE_CODE_WORKTREE_PATH).toBeUndefined();
-  });
-
-  it("prefers the worktree path for script cwd resolution", () => {
-    expect(
-      projectScriptCwd({
-        project: { cwd: "/repo" },
-        worktreePath: "/repo/worktree-a",
-      }),
-    ).toBe("/repo/worktree-a");
-    expect(
-      projectScriptCwd({
-        project: { cwd: "/repo" },
-        worktreePath: null,
-      }),
-    ).toBe("/repo");
   });
 });

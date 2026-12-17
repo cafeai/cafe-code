@@ -35,6 +35,21 @@ describe("page-owned settings reset", () => {
         .patch,
     ).toEqual({ keepAwakeWithLidClosed: false });
   });
+  it("resets the Dev badge preference only when the Dev badge is available", () => {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, showSidebarDevBadge: false };
+    expect(getSettingsPageReset("/settings/appearance", settings, { desktop: true }).patch).toEqual(
+      {},
+    );
+    expect(
+      getSettingsPageReset("/settings/appearance", settings, { desktop: true, devBadge: true }),
+    ).toEqual({
+      patch: { showSidebarDevBadge: true },
+      labels: ["Dev badge"],
+    });
+    expect(
+      getSettingsPageReset("/settings/general", settings, { desktop: true, devBadge: true }).patch,
+    ).toEqual({});
+  });
   it("resets every visual control without resetting the Atrium feature or other pages", () => {
     // Retired color pickers no longer apply, so their saved values are not
     // offered for reset; the hidden star speed resets with the stars.

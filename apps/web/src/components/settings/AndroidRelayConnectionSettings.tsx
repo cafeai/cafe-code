@@ -103,7 +103,6 @@ export function AndroidRelayConnectionSettings() {
   return (
     <SettingsSection title={uiText("Android remote connection", undefined, undefined, uiLocale)}>
       <SettingsRow
-        searchId="connections.androidCurrent"
         title={uiText("Connected computer", undefined, undefined, uiLocale)}
         description={
           activeId
@@ -173,7 +172,6 @@ export function AndroidRelayConnectionSettings() {
         </SwipeableRow>
       ))}
       <SettingsRow
-        searchId="connections.androidPairNew"
         title={uiText("Pair another computer", undefined, undefined, uiLocale)}
         description={uiText(
           "Scan a QR code or paste an invitation link to add another Cafe host.",

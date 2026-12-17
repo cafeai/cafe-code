@@ -6,13 +6,12 @@ import {
   ProviderInstanceConfig,
   ProviderInstanceConfigMap,
   ProviderInstanceId,
-  ProviderInstanceRef,
 } from "./providerInstance.ts";
 
 const decodeProviderDriverKind = Schema.decodeUnknownSync(ProviderDriverKind);
 const decodeProviderInstanceId = Schema.decodeUnknownSync(ProviderInstanceId);
-const decodeProviderInstanceRef = Schema.decodeUnknownSync(ProviderInstanceRef);
 const decodeProviderInstanceConfig = Schema.decodeUnknownSync(ProviderInstanceConfig);
+const encodeProviderInstanceConfig = Schema.encodeSync(ProviderInstanceConfig);
 const decodeProviderInstanceConfigMap = Schema.decodeUnknownSync(ProviderInstanceConfigMap);
 
 describe("provider slug validation (shared by driver + instance ids)", () => {
@@ -65,36 +64,19 @@ describe("provider slug validation (shared by driver + instance ids)", () => {
   }
 });
 
-describe("ProviderInstanceRef", () => {
-  it("decodes a driver ref", () => {
-    const ref = decodeProviderInstanceRef({
-      instanceId: "codex_work",
-      driver: "codex",
-    });
-    expect(ref.instanceId).toBe("codex_work");
-    expect(ref.driver).toBe("codex");
-  });
-
-  it("decodes a fork-defined driver ref without complaint", () => {
-    const ref = decodeProviderInstanceRef({
-      instanceId: "ollama_local",
-      driver: "ollama",
-    });
-    expect(ref.instanceId).toBe("ollama_local");
-    expect(ref.driver).toBe("ollama");
-  });
-
-  it("rejects refs whose driver field is not a valid slug", () => {
-    expect(() =>
-      decodeProviderInstanceRef({
-        instanceId: "codex",
-        driver: "1nope",
-      }),
-    ).toThrow();
-  });
-});
-
 describe("ProviderInstanceConfig", () => {
+  it("round-trips an account generation and rejects paths and malformed IDs", () => {
+    const account = {
+      driver: "gemini",
+      nativeHomeMode: "private",
+      accountGeneration: "fb5439be-eca5-429e-b5a5-b7f7889cfdb9",
+    };
+    expect(encodeProviderInstanceConfig(decodeProviderInstanceConfig(account))).toEqual(account);
+    for (const accountGeneration of ["", "../old-home", null]) {
+      expect(() => decodeProviderInstanceConfig({ ...account, accountGeneration })).toThrow();
+    }
+  });
+
   it("accepts a minimal config envelope for a driver", () => {
     const decoded = decodeProviderInstanceConfig({ driver: "codex" });
     expect(decoded.driver).toBe("codex");

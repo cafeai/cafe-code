@@ -4,7 +4,7 @@ Decision status: Accepted
 Created: 2026-10-15 05:53:19 JST (UTC+0900)
 Last updated: 2026-10-15 07:58:16 JST (UTC+0900)
 Decision authority: Current weekly provider-compatibility implementation request.
-Implementation status: Source and synthetic fixtures; publication qualification is recorded in the current ignored plan.
+Implementation status: Source and synthetic fixtures are complete. Publication checks are outside the scope of this record.
 Supersedes: None; supplements native discovery and advertised model settings.
 Superseded by: None
 

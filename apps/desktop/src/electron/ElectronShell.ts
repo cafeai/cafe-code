@@ -33,15 +33,6 @@ export function parseSafeExternalUrl(rawUrl: unknown): Option.Option<string> {
   }
 }
 
-export function isLoopbackHttpUrl(rawUrl: string): boolean {
-  try {
-    const url = new URL(rawUrl);
-    return SAFE_EXTERNAL_PROTOCOLS.has(url.protocol) && LOOPBACK_HOSTS.has(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function hashLogValue(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 12);
 }

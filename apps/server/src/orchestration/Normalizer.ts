@@ -33,7 +33,7 @@ import {
   containsCafeSecrets,
   hasCafeSecretReference,
   redactCafeSecretText,
-  supportsCafeSecrets,
+  serverProviderSupportsCafeSecrets,
   mapCafeSecretAnswerTexts,
   findCafeSecretRanges,
   parseCafeSecrets,
@@ -135,9 +135,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
       const providers = Option.isSome(registry) ? yield* registry.value.getProviders : [];
       const provider = providers.find(
         (provider) =>
-          provider.instanceId === instanceId &&
-          provider.enabled &&
-          supportsCafeSecrets(provider.driver),
+          provider.instanceId === instanceId && serverProviderSupportsCafeSecrets(provider),
       );
       if (!provider)
         return yield* new OrchestrationDispatchCommandError({

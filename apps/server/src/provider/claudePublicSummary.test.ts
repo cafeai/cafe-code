@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   appendClaudePublicSummary,
-  claudeCommandInspectionText,
   claudeCommandInspectionPreview,
   makeClaudePublicSummaryText,
   mergeClaudePublicSummarySnapshot,
@@ -50,17 +49,17 @@ describe("bounded disclosed Claude summaries", () => {
     expect(state.truncated).toBe(true);
   });
   it("preserves ordinary command text, redacts known tokens and makes controls visible", () => {
-    expect(claudeCommandInspectionText("corepack yarn test --run", 4_096)).toBe(
+    expect(claudeCommandInspectionPreview("corepack yarn test --run", 4_096).text).toBe(
       "corepack yarn test --run",
     );
-    const text = claudeCommandInspectionText(
+    const { text } = claudeCommandInspectionPreview(
       "echo sk-ant-secret-value Bearer abc.def\u202e\u0000",
       2_048,
     );
     expect(text).not.toContain("sk-ant-secret-value");
     expect(text).not.toContain("abc.def");
     expect(text).toContain("\\u202e\\u0000");
-    expect(claudeCommandInspectionText("x".repeat(3_000), 2_048)).toHaveLength(2_048);
+    expect(claudeCommandInspectionPreview("x".repeat(3_000), 2_048).text).toHaveLength(2_048);
   });
   it("reports truncation introduced by control expansion for each inspection bound", () => {
     for (const limit of [2_048, 4_096]) {

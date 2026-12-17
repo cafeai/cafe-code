@@ -92,49 +92,97 @@ export const cafeMcpRouteLayer = HttpRouter.add(
     const { manage } = yield* DesktopPlugins;
     const requestScope = yield* Scope.Scope;
 
-    const webResponse = yield* Effect.tryPromise({
-      try: async () => {
-        // Stateless JSON responses are enough for Cafe's bounded control
-        // tools and let each authenticated HTTP request own all MCP state.
-        // No provider process or bearer token is retained after the response.
-        const transport = new WebStandardStreamableHTTPServerTransport({
-          enableJsonResponse: true,
-        });
-        const mcpServer = makeCafeMcpServer(
-          {
-            orchestrationEngine,
-            projectionSnapshotQuery,
-            providerRegistry,
-            providerService,
-            serverSettings,
-            startup,
-            workspacePaths,
-            scheduledFollowups,
-          },
-          {
-            ...(managementLaunchContext ? { managementLaunchContext } : {}),
-            operations,
-            ...(operationOwner ? { operationOwner } : {}),
-            ...(manage ? { managePlugins: manage } : {}),
-            ...(schedule
-              ? { scheduleDesktopRestart: (onFailure) => schedule(requestScope, onFailure) }
-              : {}),
-            requestSignal: webRequest.signal,
-          },
+    const sourceSignal = request.source instanceof Request ? request.source.signal : undefined;
+    if (sourceSignal?.aborted) {
+      return yield* Effect.interrupt;
+    }
+
+    const webResponse = yield* Effect.callback<Response, AuthError>((resume, signal) => {
+      const requestSignal = AbortSignal.any([
+        webRequest.signal,
+        signal,
+        ...(sourceSignal ? [sourceSignal] : []),
+      ]);
+      // Stateless JSON responses are enough for Cafe's bounded control
+      // tools and let each authenticated HTTP request own all MCP state.
+      // No provider process or bearer token is retained after the response.
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        enableJsonResponse: true,
+      });
+      const mcpServer = makeCafeMcpServer(
+        {
+          orchestrationEngine,
+          projectionSnapshotQuery,
+          providerRegistry,
+          providerService,
+          serverSettings,
+          startup,
+          workspacePaths,
+          scheduledFollowups,
+        },
+        {
+          ...(managementLaunchContext ? { managementLaunchContext } : {}),
+          operations,
+          ...(operationOwner ? { operationOwner } : {}),
+          ...(manage ? { managePlugins: manage } : {}),
+          ...(schedule
+            ? { scheduleDesktopRestart: (onFailure) => schedule(requestScope, onFailure) }
+            : {}),
+          requestSignal,
+        },
+      );
+      let closePromise: Promise<void> | undefined;
+      const closeMcp = (): Promise<void> => {
+        closePromise ??= Promise.allSettled([mcpServer.close(), transport.close()]).then(
+          () => undefined,
         );
+        return closePromise;
+      };
+      const aborted = Promise.withResolvers<undefined>();
+      const onAbort = () => {
+        void closeMcp();
+        aborted.resolve(undefined);
+      };
+      if (requestSignal.aborted) {
+        onAbort();
+      } else {
+        requestSignal.addEventListener("abort", onAbort, { once: true });
+      }
+      void (async () => {
+        let outcome: Effect.Effect<Response, AuthError> | undefined;
         try {
+          if (requestSignal.aborted) return;
           await mcpServer.connect(transport);
-          return await transport.handleRequest(webRequest);
+          if (requestSignal.aborted) return;
+          const boundRequest = new Request(webRequest, { signal: requestSignal });
+          const responsePromise = transport.handleRequest(boundRequest);
+          void responsePromise.catch(() => undefined);
+          const response = await Promise.race([responsePromise, aborted.promise]);
+          if (response === undefined || requestSignal.aborted) return;
+          outcome = Effect.succeed(response);
+        } catch {
+          if (requestSignal.aborted) return;
+          outcome = Effect.fail(
+            new AuthError({
+              message: "Cafe Code MCP request failed.",
+              status: 500,
+            }),
+          );
         } finally {
-          await mcpServer.close().catch(() => undefined);
-          await transport.close().catch(() => undefined);
+          requestSignal.removeEventListener("abort", onAbort);
+          await closeMcp();
         }
-      },
-      catch: () =>
-        new AuthError({
-          message: "Cafe Code MCP request failed.",
-          status: 500,
-        }),
+        if (outcome !== undefined && !requestSignal.aborted) {
+          resume(outcome);
+        } else {
+          resume(Effect.interrupt);
+        }
+      })();
+      return Effect.promise(async () => {
+        requestSignal.removeEventListener("abort", onAbort);
+        aborted.resolve(undefined);
+        await closeMcp();
+      });
     });
     return HttpServerResponse.fromWeb(webResponse);
   }).pipe(

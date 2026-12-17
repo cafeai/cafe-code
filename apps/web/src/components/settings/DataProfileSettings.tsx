@@ -4,7 +4,7 @@ import { useUiLocale } from "~/i18n";
 import { useWorkspaceEnvironmentId } from "../../environments/workspace";
 import { useServerConfig } from "../../rpc/serverState";
 import { InfoTip } from "../ui/info-tip";
-import { SettingsRow, settingsSearchAnchorProps } from "./settingsLayout";
+import { SettingsRow } from "./settingsLayout";
 
 /** Owner-authenticated server metadata, scoped to the selected environment.
  * A Debug desktop connected to a Production remote must say Production here;
@@ -40,10 +40,7 @@ export function DataProfileSettings() {
       }
       description={serverConfig?.environment.label}
       control={
-        <div
-          className="flex min-w-0 items-center gap-2"
-          {...settingsSearchAnchorProps("general.activeEnvironment", "row")}
-        >
+        <div className="flex min-w-0 items-center gap-2">
           <code className="min-w-0 break-all text-xs text-muted-foreground">
             {serverConfig?.dataDirectoryPath ??
               uiText("Unavailable", undefined, undefined, uiLocale)}

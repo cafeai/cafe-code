@@ -3383,6 +3383,95 @@ describe("deriveWorkLogEntries", () => {
     ).toBe("Searching the web");
   });
 
+  it("folds Video Understanding calls across omitted terminal arguments and preserves failure state", () => {
+    const detail =
+      'codex_apps.video_understanding.video_view: {"source_ref":"sediment://file_0000000036d482a78e690d713e5a0427","start":24,"end":48,"modalities":["audio"],"fps":0.1,"resolution":192}';
+    const itemBase = {
+      server: "codex_apps",
+      tool: "video_understanding.video_view",
+      appContext: {
+        connectorId: "connector_openai_video_tool",
+        appName: "Video Understanding",
+        actionName: "video_view",
+      },
+    };
+    const started = makeActivity({
+      id: "video-progress",
+      kind: "tool.updated",
+      sequence: 1,
+      payload: {
+        itemId: "video-call-1",
+        itemType: "mcp_tool_call",
+        title: "MCP tool call",
+        detail,
+        data: {
+          item: {
+            ...itemBase,
+            arguments: {
+              source_ref: "sediment://file_0000000036d482a78e690d713e5a0427",
+              start: 24,
+              end: 48,
+              modalities: ["audio"],
+            },
+          },
+        },
+      },
+    });
+    expect(workLogDisplayToolTitle(deriveWorkLogEntries([started], undefined)[0]!)).toBe(
+      "Listening to video audio",
+    );
+    const completed = makeActivity({
+      id: "video-complete",
+      kind: "tool.completed",
+      sequence: 2,
+      payload: {
+        itemId: "video-call-1",
+        itemType: "mcp_tool_call",
+        title: "MCP tool call",
+        status: "completed",
+        detail,
+        data: { item: itemBase },
+      },
+    });
+    const folded = deriveWorkLogEntries([started, completed], undefined);
+    expect(folded).toHaveLength(1);
+    expect(workLogDisplayToolTitle(folded[0]!)).toBe("Listened to video audio");
+    expect(folded[0]).toMatchObject({
+      detail,
+      codexMcp: {
+        action: "video_audio",
+        icon: "audio",
+        preview: "0:24–0:48",
+        state: "completed",
+      },
+    });
+
+    const failed = makeActivity({
+      id: "video-failed",
+      kind: "tool.completed",
+      sequence: 2,
+      payload: {
+        itemId: "video-call-1",
+        itemType: "mcp_tool_call",
+        title: "MCP tool call",
+        status: "completed",
+        detail,
+        data: {
+          item: {
+            ...itemBase,
+            result: {
+              content: [],
+              structuredContent: { isError: true, content: [{ type: "text", text: "expired" }] },
+            },
+          },
+        },
+      },
+    });
+    const failedEntry = deriveWorkLogEntries([started, failed], undefined)[0]!;
+    expect(workLogDisplayToolTitle(failedEntry)).toBe("Could not listen to video audio");
+    expect(failedEntry.codexMcp?.state).toBe("failed");
+  });
+
   it("recovers Codex MCP and dynamic-tool detail from retained activity payloads", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({
@@ -4981,5 +5070,498 @@ describe("deriveActiveWorkStartedAt", () => {
         "2026-02-27T21:11:00.000Z",
       ),
     ).toBe("2026-02-27T21:11:00.000Z");
+  });
+});
+
+describe("deriveWorkLogEntries failure extraction", () => {
+  it("extracts exitCode and sanitized failureDetail for failed Codex command_execution and ignores passing commands", () => {
+    const failed = makeActivity({
+      id: "codex-cmd-failed",
+      kind: "tool.completed",
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        status: "completed",
+        data: {
+          item: {
+            type: "commandExecution",
+            command: "yarn test",
+            status: "failed",
+            exitCode: 1,
+            aggregatedOutput: "FAIL src/app.test.ts\nAssertionError: expected 1 to be 2",
+          },
+        },
+      },
+    });
+    const passed = makeActivity({
+      id: "codex-cmd-passed",
+      kind: "tool.completed",
+      sequence: 2,
+      summary: "Ran command",
+      payload: {
+        itemType: "command_execution",
+        status: "completed",
+        data: {
+          item: {
+            type: "commandExecution",
+            command: "yarn fmt:check",
+            status: "completed",
+            exitCode: 0,
+            aggregatedOutput: "All matched files use Prettier code style!",
+          },
+        },
+      },
+    });
+
+    const entries = deriveWorkLogEntries([failed, passed], undefined);
+    expect(entries[0]).toMatchObject({
+      id: "codex-cmd-failed",
+      failed: true,
+      exitCode: 1,
+      command: "yarn test",
+      failureDetail: "FAIL src/app.test.ts\nAssertionError: expected 1 to be 2",
+    });
+    expect(entries[1]?.failed).toBeUndefined();
+    expect(entries[1]?.failureDetail).toBeUndefined();
+  });
+
+  it("marks generic and codex_apps MCP failures and extracts failureDetail", () => {
+    const genericMcp = makeActivity({
+      id: "generic-mcp-failed",
+      kind: "tool.completed",
+      sequence: 1,
+      summary: "MCP tool call",
+      payload: {
+        itemType: "mcp_tool_call",
+        status: "completed",
+        data: {
+          item: {
+            type: "mcpToolCall",
+            server: "linear",
+            tool: "get_issue",
+            error: { message: "Issue not found" },
+          },
+        },
+      },
+    });
+    const codexAppsMcp = makeActivity({
+      id: "codex-apps-mcp-failed",
+      kind: "tool.completed",
+      sequence: 2,
+      summary: "MCP tool call",
+      payload: {
+        itemType: "mcp_tool_call",
+        status: "completed",
+        data: {
+          item: {
+            type: "mcpToolCall",
+            server: "codex_apps",
+            tool: "video_understanding.get_metadata",
+            result: {
+              structuredContent: {
+                isError: true,
+                content: [{ type: "text", text: "Video link expired" }],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const [first, second] = deriveWorkLogEntries([genericMcp, codexAppsMcp], undefined);
+    expect(first).toMatchObject({
+      failed: true,
+      failureDetail: "Issue not found",
+    });
+    expect(second).toMatchObject({
+      failed: true,
+      failureDetail: "Video link expired",
+    });
+  });
+
+  it("sanitizes Claude non-Bash tool failures and ignores succeeding data.result", () => {
+    const failedTool = makeActivity({
+      id: "claude-read-failed",
+      kind: "tool.completed",
+      sequence: 1,
+      summary: "Read file",
+      payload: {
+        itemId: "read-1",
+        itemType: "file_read",
+        status: "failed",
+        data: {
+          result: {
+            type: "tool_result",
+            is_error: true,
+            content:
+              "\u202EENOENT Authorization: Bearer secretcredential123456789\nsk-123456789012345678901234\u001B",
+          },
+        },
+      },
+    });
+    const okTool = makeActivity({
+      id: "claude-read-ok",
+      kind: "tool.completed",
+      sequence: 2,
+      summary: "Read file",
+      payload: {
+        itemId: "read-2",
+        itemType: "file_read",
+        status: "completed",
+        data: {
+          result: {
+            type: "tool_result",
+            is_error: false,
+            content: "private file contents",
+          },
+        },
+      },
+    });
+
+    const [failed, ok] = deriveWorkLogEntries([failedTool, okTool], undefined);
+    expect(failed?.failed).toBe(true);
+    expect(failed?.failureDetail).toBe("ENOENT Authorization: Bearer [redacted]\n[redacted]");
+    expect(ok?.failed).toBeUndefined();
+    expect(ok?.failureDetail).toBeUndefined();
+  });
+
+  it("preserves exitCode and detail for failed hook.completed entries", () => {
+    const [entry] = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "hook-failed",
+          kind: "hook.completed",
+          tone: "error",
+          summary: "Hook failed",
+          payload: {
+            hookId: "pre-commit",
+            outcome: "error",
+            detail: "Lint check failed",
+            exitCode: 2,
+          },
+        }),
+      ],
+      undefined,
+    );
+    expect(entry).toMatchObject({
+      failed: true,
+      exitCode: 2,
+      detail: "Lint check failed",
+    });
+  });
+
+  it("clears stale failure fields on explicit success and keeps task failure detail out of Claude commandInspection", () => {
+    const turnId = TurnId.make("fold-turn");
+    const staleFailedUpdate = makeActivity({
+      id: "op-update-failed",
+      turnId,
+      sequence: 1,
+      kind: "tool.updated",
+      tone: "error",
+      summary: "Ran command",
+      payload: {
+        itemId: "op-1",
+        itemType: "command_execution",
+        status: "failed",
+        data: { item: { exitCode: 1, aggregatedOutput: "transient error" } },
+      },
+    });
+    const succeededComplete = makeActivity({
+      id: "op-complete-ok",
+      turnId,
+      sequence: 2,
+      kind: "tool.completed",
+      tone: "tool",
+      summary: "Ran command",
+      payload: {
+        itemId: "op-1",
+        itemType: "command_execution",
+        status: "completed",
+        data: { item: { exitCode: 0, status: "completed", aggregatedOutput: "ok" } },
+      },
+    });
+    const [foldedOk] = deriveWorkLogEntries([staleFailedUpdate, succeededComplete], turnId);
+    expect(foldedOk?.failed).toBeUndefined();
+    expect(foldedOk?.exitCode).toBe(0);
+    expect(foldedOk?.failureDetail).toBeUndefined();
+
+    const claudeCmd = makeActivity({
+      id: "claude-bash-failed",
+      turnId,
+      sequence: 3,
+      kind: "tool.completed",
+      tone: "tool",
+      summary: "Command completed",
+      payload: {
+        itemId: "claude-op-1",
+        itemType: "command_execution",
+        status: "failed",
+        data: {
+          toolName: "Bash",
+          commandInspectionVersion: 1,
+          inspectionProvider: "claudeAgent",
+          input: { description: "Run tests", command: "yarn test" },
+          output: "Received command output",
+        },
+      },
+    });
+    const taskFailure = makeActivity({
+      id: "task-failure",
+      turnId,
+      sequence: 4,
+      kind: "task.completed",
+      tone: "error",
+      summary: "Task failed",
+      payload: {
+        taskId: "native-background-task",
+        workLogToolCallId: "claude-op-1",
+        status: "failed",
+        detail: "Native task result echo",
+        error: "Native task error echo",
+      },
+    });
+    const entries = deriveWorkLogEntries([claudeCmd, taskFailure], turnId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.commandInspection?.output).toBe("Received command output");
+    expect(entries[0]?.detail).toBe("Run tests");
+    expect(entries[0]?.failureDetail).toBeUndefined();
+  });
+
+  it("extracts snake_case exit_code, rawOutput.output, bare rawOutput strings, and ACP content for Gemini failures", () => {
+    const geminiNonZeroCmd = makeActivity({
+      id: "gemini-cmd-nonzero",
+      kind: "tool.completed",
+      sequence: 1,
+      summary: "Ran command",
+      payload: {
+        itemId: "call_cmd_127",
+        itemType: "command_execution",
+        status: "completed",
+        detail: "rg -n foo src",
+        data: {
+          toolCallId: "call_cmd_127",
+          kind: "execute",
+          command: "rg -n foo src",
+          rawOutput: {
+            output:
+              "Command exited with code 127.\n\nCommand output:\nzsh:1: command not found: rg",
+            outputTruncated: true,
+            exit_code: 127,
+          },
+        },
+      },
+    });
+    const geminiKilledCmd = makeActivity({
+      id: "gemini-cmd-killed",
+      kind: "tool.completed",
+      sequence: 2,
+      summary: "Ran command",
+      payload: {
+        itemId: "call_cmd_killed",
+        itemType: "command_execution",
+        status: "failed",
+        detail: "grep -rn foo .",
+        data: {
+          toolCallId: "call_cmd_killed",
+          kind: "execute",
+          command: "grep -rn foo .",
+          rawOutput: {
+            output: "Command was terminated by signal or canceled.\n\nNo output from the command.",
+            outputTruncated: false,
+            exit_code: -1,
+          },
+        },
+      },
+    });
+    const geminiPassingCmd = makeActivity({
+      id: "gemini-cmd-ok",
+      kind: "tool.completed",
+      sequence: 3,
+      summary: "Ran command",
+      payload: {
+        itemId: "call_cmd_ok",
+        itemType: "command_execution",
+        status: "completed",
+        detail: "echo ok",
+        data: {
+          toolCallId: "call_cmd_ok",
+          kind: "execute",
+          command: "echo ok",
+          rawOutput: {
+            output: "Command exited with code 0.\n\nCommand output:\nprivate output",
+            outputTruncated: false,
+            exit_code: 0,
+          },
+        },
+      },
+    });
+    const geminiEditFailed = makeActivity({
+      id: "gemini-edit-failed",
+      kind: "tool.completed",
+      sequence: 4,
+      summary: "Changed files",
+      payload: {
+        itemId: "call_edit_1",
+        itemType: "file_change",
+        status: "failed",
+        detail: "/repo/src/engine.rs",
+        data: {
+          toolCallId: "call_edit_1",
+          kind: "edit",
+          rawOutput:
+            "no edits were applied; fix these and send all the edits again:\n- edit 1: target content not found in the file",
+        },
+      },
+    });
+    const geminiReadFailed = makeActivity({
+      id: "gemini-read-failed",
+      kind: "tool.completed",
+      sequence: 5,
+      summary: "Read file",
+      payload: {
+        itemId: "call_read_1",
+        itemType: "dynamic_tool_call",
+        status: "failed",
+        detail: "/repo/missing.ts",
+        data: {
+          toolCallId: "call_read_1",
+          kind: "read",
+          rawOutput: "file does not exist\nAuthorization: Bearer secretcredential123456789",
+        },
+      },
+    });
+    const geminiExecStringFailed = makeActivity({
+      id: "gemini-exec-str-failed",
+      kind: "tool.completed",
+      sequence: 6,
+      summary: "Ran command",
+      payload: {
+        itemId: "call_exec_str",
+        itemType: "command_execution",
+        status: "failed",
+        data: {
+          toolCallId: "call_exec_str",
+          kind: "execute",
+          rawOutput: '{"error":"invalid_request","message":"icon is not a valid icon."}',
+        },
+      },
+    });
+    const acpContentOnlyFailed = makeActivity({
+      id: "acp-content-only-failed",
+      kind: "tool.completed",
+      sequence: 7,
+      summary: "Searched the web",
+      payload: {
+        itemId: "call_web_401",
+        itemType: "web_search",
+        status: "failed",
+        detail: "https://example.test",
+        data: {
+          toolCallId: "call_web_401",
+          kind: "search",
+          content: [
+            {
+              type: "content",
+              content: { type: "text", text: "tool error: fetch returned HTTP 401 Unauthorized" },
+            },
+          ],
+        },
+      },
+    });
+    const invalidExitCodeCmd = makeActivity({
+      id: "gemini-invalid-exit",
+      kind: "tool.completed",
+      sequence: 8,
+      summary: "Ran command",
+      payload: {
+        itemId: "call_invalid_exit",
+        itemType: "command_execution",
+        status: "completed",
+        data: {
+          toolCallId: "call_invalid_exit",
+          kind: "execute",
+          rawOutput: { output: "ignored", exit_code: 1.5 },
+        },
+      },
+    });
+    const zeroPrecedenceCmd = makeActivity({
+      id: "gemini-zero-precedence",
+      kind: "tool.completed",
+      sequence: 9,
+      summary: "Ran command",
+      payload: {
+        itemId: "call_zero_prec",
+        itemType: "command_execution",
+        status: "completed",
+        data: {
+          toolCallId: "call_zero_prec",
+          exitCode: 0,
+          rawOutput: { output: "ignored", exit_code: 1 },
+        },
+      },
+    });
+
+    const [
+      nonZero,
+      killed,
+      passing,
+      editFailed,
+      readFailed,
+      execStrFailed,
+      contentOnlyFailed,
+      invalidExit,
+      zeroPrecedence,
+    ] = deriveWorkLogEntries(
+      [
+        geminiNonZeroCmd,
+        geminiKilledCmd,
+        geminiPassingCmd,
+        geminiEditFailed,
+        geminiReadFailed,
+        geminiExecStringFailed,
+        acpContentOnlyFailed,
+        invalidExitCodeCmd,
+        zeroPrecedenceCmd,
+      ],
+      undefined,
+    );
+
+    expect(nonZero).toMatchObject({
+      failed: true,
+      exitCode: 127,
+      failureDetail:
+        "Command exited with code 127.\n\nCommand output:\nzsh:1: command not found: rg",
+      failureDetailTruncated: true,
+    });
+    expect(killed).toMatchObject({
+      failed: true,
+      exitCode: -1,
+      failureDetail: "Command was terminated by signal or canceled.\n\nNo output from the command.",
+    });
+    expect(killed?.failureDetailTruncated).toBeUndefined();
+    expect(passing?.failed).toBeUndefined();
+    expect(passing?.exitCode).toBe(0);
+    expect(passing?.failureDetail).toBeUndefined();
+    expect(editFailed).toMatchObject({
+      failed: true,
+      failureDetail:
+        "no edits were applied; fix these and send all the edits again:\n- edit 1: target content not found in the file",
+    });
+    expect(readFailed).toMatchObject({
+      failed: true,
+      failureDetail: "file does not exist\nAuthorization: Bearer [redacted]",
+    });
+    expect(execStrFailed).toMatchObject({
+      failed: true,
+      failureDetail: '{"error":"invalid_request","message":"icon is not a valid icon."}',
+    });
+    expect(contentOnlyFailed).toMatchObject({
+      failed: true,
+      failureDetail: "tool error: fetch returned HTTP 401 Unauthorized",
+    });
+    expect(invalidExit?.failed).toBeUndefined();
+    expect(invalidExit?.exitCode).toBeUndefined();
+    expect(zeroPrecedence?.failed).toBeUndefined();
+    expect(zeroPrecedence?.exitCode).toBe(0);
   });
 });

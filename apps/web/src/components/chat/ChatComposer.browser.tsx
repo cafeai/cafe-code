@@ -25,7 +25,6 @@ import { applyInterfaceScalePercent } from "../../interfaceScale";
 import type { Thread } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
-import { ScrollToBottomControl } from "./ScrollToBottomControl";
 
 const {
   quotaConnection,
@@ -345,11 +344,6 @@ async function mountComposer(
   const host = document.createElement("div");
   resources.host = host;
   host.style.width = `${width}px`;
-  if (overrides.scrollToBottomControl !== undefined) {
-    // Provide headroom above the standalone composer fixture simulating the
-    // message timeline viewport where the floating scroll pill anchors.
-    host.style.paddingTop = "64px";
-  }
   document.body.append(host);
   const props: ChatComposerProps = {
     composerDraftTarget: threadRef,
@@ -385,7 +379,6 @@ async function mountComposer(
     activeProjectDefaultModelSelection: null,
     activeThreadModelSelection: activeThread.modelSelection,
     activeThreadActivities: [],
-    resolvedTheme: "dark",
     settings: DEFAULT_UNIFIED_SETTINGS,
     keybindings: [],
     gitCwd: null,
@@ -1097,30 +1090,6 @@ describe("provider-specific composer menu actions", () => {
         expect.poll(() => stopQuotaRefresh.mock.calls.length).toBe(2),
       );
     });
-  });
-
-  it("keeps scroll controls from submitting or changing the composer draft", async () => {
-    const onScrollToBottom = vi.fn();
-    const onHideUntilBottom = vi.fn();
-    await using fixture = await mountComposer(860, {
-      scrollToBottomControl: (
-        <ScrollToBottomControl
-          onScrollToBottom={onScrollToBottom}
-          onHideUntilBottom={onHideUntilBottom}
-        />
-      ),
-    });
-    const prompt = fixture.props.promptRef.current;
-    await page.getByRole("button", { name: "Scroll to bottom", exact: true }).click();
-    expect(onScrollToBottom).toHaveBeenCalledOnce();
-    expect(fixture.onSend).not.toHaveBeenCalled();
-    expect(fixture.props.promptRef.current).toBe(prompt);
-    await page.getByRole("button", { name: "Send message", exact: true }).hover();
-    await page.getByRole("button", { name: "Scroll to bottom", exact: true }).hover();
-    await page.getByRole("button", { name: "Hide until bottom", exact: true }).click();
-    expect(onHideUntilBottom).toHaveBeenCalledOnce();
-    expect(fixture.onSend).not.toHaveBeenCalled();
-    expect(fixture.props.promptRef.current).toBe(prompt);
   });
 
   it.each([

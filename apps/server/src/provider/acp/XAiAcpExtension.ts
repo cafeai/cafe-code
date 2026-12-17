@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as EffectAcpSchema from "effect-acp/schema";
+import type * as EffectAcpSchema from "effect-acp/schema";
 
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 
@@ -118,14 +118,7 @@ export function extractXAiExitPlanModeParams(
   return "params" in request ? request.params : request;
 }
 
-export const XAiInterjectRequest = Schema.Struct({
-  sessionId: Schema.String,
-  text: Schema.String,
-  interjectionId: Schema.optional(Schema.String),
-  content: Schema.optional(Schema.Array(EffectAcpSchema.ContentBlock)),
-});
 export const XAiInterjectResponse = Schema.Struct({ status: Schema.Literal("queued") });
-export type XAiInterjectRequest = typeof XAiInterjectRequest.Type;
 export type XAiInterjectResponse = typeof XAiInterjectResponse.Type;
 
 const XAiUsageModel = Schema.Struct({
@@ -140,7 +133,6 @@ const XAiUsageModel = Schema.Struct({
   costUsdTicks: Schema.optional(Schema.NullOr(Schema.Number)),
   costIsPartial: Schema.optional(Schema.Boolean),
 });
-export const XAiSessionUsageRequest = Schema.Struct({ sessionId: Schema.String });
 export const XAiSessionUsageResponse = Schema.Struct({
   usage: Schema.Struct({
     ...XAiUsageModel.fields,
@@ -151,7 +143,6 @@ export const XAiSessionUsageResponse = Schema.Struct({
 });
 export type XAiSessionUsageResponse = typeof XAiSessionUsageResponse.Type;
 
-export const XAiRewindPointsRequest = Schema.Struct({ sessionId: Schema.String });
 export const XAiRewindPointsResponse = Schema.Struct({
   rewind_points: Schema.Array(
     Schema.Struct({
@@ -162,13 +153,6 @@ export const XAiRewindPointsResponse = Schema.Struct({
       prompt_preview: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
-});
-export const XAiRewindExecuteRequest = Schema.Struct({
-  sessionId: Schema.String,
-  targetPromptIndex: Schema.optional(Schema.Number),
-  targetResponseId: Schema.optional(Schema.String),
-  force: Schema.optional(Schema.Boolean),
-  mode: Schema.optional(Schema.Literals(["all", "conversation_only", "files_only"])),
 });
 export const XAiRewindExecuteResponse = Schema.Struct({
   success: Schema.Boolean,
@@ -227,10 +211,6 @@ interface XAiAskUserQuestionAcceptedResponse {
 interface XAiAskUserQuestionCancelledResponse {
   readonly outcome: "cancelled";
 }
-
-export type XAiAskUserQuestionResponse =
-  | XAiAskUserQuestionAcceptedResponse
-  | XAiAskUserQuestionCancelledResponse;
 
 interface NormalizedXAiAnswer {
   readonly questionText: string;

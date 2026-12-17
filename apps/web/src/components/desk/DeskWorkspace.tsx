@@ -48,6 +48,7 @@ import {
   deskGroupIds,
   deskGroupForTab,
   deskTabKey,
+  resolveDeskOpenPolicy,
   type DeskAction,
   type DeskGroup,
   type DeskLayout,
@@ -141,7 +142,7 @@ function focusTabAfterSelection(tabKey: string) {
 /** Route identity remains the source for external navigation/deep links. Desk
  * commands update that route only after applying a local layout transition.
  * A route echo must never reopen a tab the user has just closed. */
-export function useDeskRouteSync() {
+function useDeskRouteSync() {
   const navigate = useNavigate();
   const chatClickBehavior = useSettings((settings) => settings.chatClickBehavior);
   const environmentId = useWorkspaceEnvironmentId();
@@ -637,7 +638,7 @@ function GroupTabs({
   pendingEditor?: boolean;
   /** Settings → Chats → Chat tabs. Off keeps this bar but shows the chat header. */
   showTabs: boolean;
-  /** The displayed chat is this group's temporary preview (italic, like its tab). */
+  /** The displayed chat is a visible temporary preview (italic, like its tab); omitted when Desk and tabs are both off. */
   preview: boolean;
   controls: ReactNode;
   rect: DeskRect;
@@ -908,7 +909,9 @@ export default function DeskWorkspace() {
   // Chat tabs setting is separate: it keeps the Desk bar (and its splits and
   // window geometry) but swaps the tab strip for the chat's visible title.
   const compactNavigation = !isElectron && isMobile;
+  const deskEnabled = useSettings((s) => s.deskEnabled);
   const showDeskTabs = useSettings((s) => s.showDeskTabs);
+  const deskOpenPolicy = resolveDeskOpenPolicy({ deskEnabled, showDeskTabs });
   const desk = useDeskStore((s) => s.desk);
   const draftEditors = useDeskStore((s) => s.draftEditors);
   const activeDraftId = useDeskStore((s) => s.activeDraftId);
@@ -1470,6 +1473,7 @@ export default function DeskWorkspace() {
                                 pendingEditor={pendingEditor}
                                 showTabs={showDeskTabs}
                                 preview={
+                                  deskOpenPolicy === "tabs" &&
                                   !pendingEditor &&
                                   group.previewTabKey !== undefined &&
                                   group.previewTabKey === group.activeTabKey

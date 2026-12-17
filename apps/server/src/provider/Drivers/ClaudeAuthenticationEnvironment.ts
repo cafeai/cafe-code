@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { collectUint8StreamText } from "../../stream/collectUint8StreamText.ts";
+import { readPlatformEnvValue, setPlatformEnvValue } from "../ProviderInstanceEnvironment.ts";
 import { DEFAULT_TIMEOUT_MS, terminateProbeChild } from "../providerSnapshot.ts";
 import { makeClaudeNonChatEnvironment, resolveClaudeHomePath } from "./ClaudeHome.ts";
 
@@ -78,83 +79,113 @@ const readLocalLoginStatus = Effect.fn("readClaudeLocalLoginStatus")(function* (
   return "inconclusive" as const;
 });
 
-/** Shared per-instance selection for health, new queries and metadata helpers. */
-export const makeClaudeAuthenticationEnvironment = Effect.fn("makeClaudeAuthenticationEnvironment")(
-  function* (
-    config: Pick<ClaudeSettings, "binaryPath" | "homePath" | "maxConcurrentSubagents" | "enabled">,
-    baseEnv: NodeJS.ProcessEnv = process.env,
-    platform: NodeJS.Platform = process.platform,
-  ): Effect.fn.Return<
-    Effect.Effect<NodeJS.ProcessEnv>,
-    never,
-    Path.Path | ChildProcessSpawner.ChildProcessSpawner
-  > {
-    const path = yield* Path.Path;
-    // The account response cap belongs only to user chat queries. Login and
-    // status probes, and the helpers sharing this selected login, must retain
-    // their existing provider policy rather than acquire a larger chat budget.
-    // Select only the existing login/concurrency fields even when the driver
-    // passes a complete ClaudeSettings object at runtime.
-    const environment = yield* makeClaudeNonChatEnvironment(config, baseEnv, platform);
-    const defaultConfigDirectory = path.join(yield* resolveClaudeHomePath(config), ".claude");
-    const shouldSelectDefaultLogin =
-      config.enabled &&
-      platform === "darwin" &&
-      config.homePath.trim().length === 0 &&
-      !baseEnv.CLAUDE_CONFIG_DIR?.trim() &&
-      baseEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR === undefined &&
-      !EXPLICIT_AUTH_ENVIRONMENT_KEYS.some((key) => baseEnv[key]?.trim());
-    if (!shouldSelectDefaultLogin) {
-      // Preserve the previous default config layout when another explicit auth
-      // source owns selection; the terminal fallback is only for default OAuth.
-      if (platform === "darwin" && !environment.CLAUDE_CONFIG_DIR) {
-        environment.CLAUDE_CONFIG_DIR = defaultConfigDirectory;
-      }
-      return Effect.succeed(environment);
-    }
+export interface ClaudeAuthenticationEnvironmentController {
+  readonly resolve: Effect.Effect<NodeJS.ProcessEnv>;
+  readonly resolveForLogin: Effect.Effect<NodeJS.ProcessEnv>;
+  readonly resetUnresolved: Effect.Effect<void>;
+}
 
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const cafeEnvironment = {
-      ...environment,
-      CLAUDE_CONFIG_DIR: defaultConfigDirectory,
+/** Shared per-instance selection for health, new queries, login and metadata helpers. */
+export const makeClaudeAuthenticationEnvironmentController = Effect.fn(
+  "makeClaudeAuthenticationEnvironmentController",
+)(function* (
+  config: Pick<ClaudeSettings, "binaryPath" | "homePath" | "maxConcurrentSubagents" | "enabled">,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Effect.fn.Return<
+  ClaudeAuthenticationEnvironmentController,
+  never,
+  Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> {
+  const path = yield* Path.Path;
+  // The account response cap belongs only to user chat queries. Login and
+  // status probes, and the helpers sharing this selected login, must retain
+  // their existing provider policy rather than acquire a larger chat budget.
+  // Select only the existing login/concurrency fields even when the driver
+  // passes a complete ClaudeSettings object at runtime.
+  const environment = yield* makeClaudeNonChatEnvironment(config, baseEnv, platform);
+  const defaultConfigDirectory = path.join(
+    yield* resolveClaudeHomePath(config, platform),
+    ".claude",
+  );
+  const shouldSelectDefaultLogin =
+    config.enabled &&
+    platform === "darwin" &&
+    config.homePath.trim().length === 0 &&
+    !readPlatformEnvValue(baseEnv, "CLAUDE_CONFIG_DIR", platform)?.trim() &&
+    readPlatformEnvValue(baseEnv, "CLAUDE_SECURESTORAGE_CONFIG_DIR", platform) === undefined &&
+    !EXPLICIT_AUTH_ENVIRONMENT_KEYS.some((key) =>
+      readPlatformEnvValue(baseEnv, key, platform)?.trim(),
+    );
+  if (!shouldSelectDefaultLogin) {
+    // Preserve the previous default config layout when another explicit auth
+    // source owns selection; the terminal fallback is only for default OAuth.
+    if (
+      platform === "darwin" &&
+      !readPlatformEnvValue(environment, "CLAUDE_CONFIG_DIR", platform)
+    ) {
+      setPlatformEnvValue(environment, "CLAUDE_CONFIG_DIR", defaultConfigDirectory, platform);
+    }
+    return {
+      resolve: Effect.succeed(environment),
+      resolveForLogin: Effect.succeed(environment),
+      resetUnresolved: Effect.void,
     };
-    const pinned = yield* Ref.make<NodeJS.ProcessEnv | undefined>(undefined);
-    const unresolved = yield* Cache.make({
-      capacity: 1,
-      timeToLive: UNRESOLVED_SELECTION_TTL,
-      lookup: () =>
-        Effect.gen(function* () {
-          // Preserve existing Cafe accounts/configuration when both stores have
-          // logins. An inconclusive first check never authorizes a fallback.
-          const cafeStatus: LocalLoginStatus = yield* readLocalLoginStatus(
-            config.binaryPath,
-            cafeEnvironment,
-          );
-          let selected: NodeJS.ProcessEnv | undefined;
-          let source: "cafe" | "terminal" = "cafe";
-          if (cafeStatus === "authenticated") {
-            selected = cafeEnvironment;
-          } else if (cafeStatus === "unauthenticated") {
-            const terminalStatus = yield* readLocalLoginStatus(config.binaryPath, environment);
-            if (terminalStatus === "authenticated") {
-              selected = environment;
-              source = "terminal";
-            }
+  }
+
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const cafeEnvironment = { ...environment };
+  setPlatformEnvValue(cafeEnvironment, "CLAUDE_CONFIG_DIR", defaultConfigDirectory, platform);
+  const pinned = yield* Ref.make<NodeJS.ProcessEnv | undefined>(undefined);
+  const unresolved = yield* Cache.make({
+    capacity: 1,
+    timeToLive: UNRESOLVED_SELECTION_TTL,
+    lookup: () =>
+      Effect.gen(function* () {
+        // Preserve existing Cafe accounts/configuration when both stores have
+        // logins. An inconclusive first check never authorizes a fallback.
+        const cafeStatus: LocalLoginStatus = yield* readLocalLoginStatus(
+          config.binaryPath,
+          cafeEnvironment,
+        );
+        let selected: NodeJS.ProcessEnv | undefined;
+        let source: "cafe" | "terminal" = "cafe";
+        if (cafeStatus === "authenticated") {
+          selected = cafeEnvironment;
+        } else if (cafeStatus === "unauthenticated") {
+          const terminalStatus = yield* readLocalLoginStatus(config.binaryPath, environment);
+          if (terminalStatus === "authenticated") {
+            selected = environment;
+            source = "terminal";
           }
-          if (selected) {
-            // Pin the first conclusive login for the configured instance's
-            // lifetime. Refreshes and later logins in the other store must not
-            // change an active account. No-auth/inconclusive results are cached
-            // briefly so a later login can recover without an instance reload.
-            yield* Ref.set(pinned, selected);
-            yield* Effect.logDebug("claude.auth-environment.selected", { source });
-          }
-          return selected ?? cafeEnvironment;
-        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
-    });
-    return Effect.gen(function* () {
+        }
+        if (selected) {
+          // Pin the first conclusive login for the configured instance's
+          // lifetime. Refreshes and later logins in the other store must not
+          // change an active account. No-auth/inconclusive results are cached
+          // briefly so a later login can recover without an instance reload.
+          yield* Ref.set(pinned, selected);
+          yield* Effect.logDebug("claude.auth-environment.selected", { source });
+        }
+        return selected ?? cafeEnvironment;
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+  });
+  return {
+    resolve: Effect.gen(function* () {
       const selected = yield* Ref.get(pinned);
       return selected ?? (yield* Cache.get(unresolved, "default"));
-    });
-  },
-);
+    }),
+    resolveForLogin: Effect.gen(function* () {
+      const selected = yield* Ref.get(pinned);
+      if (selected) return selected;
+      // An unpinned macOS default home only keeps Cafe's legacy config dir if
+      // that store already has a login; otherwise write to the standard macOS
+      // store (`CLAUDE_CONFIG_DIR` unset) so terminal `claude` and Cafe align.
+      const cafeStatus = yield* readLocalLoginStatus(config.binaryPath, cafeEnvironment).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      return cafeStatus === "authenticated" ? cafeEnvironment : environment;
+    }),
+    resetUnresolved: Cache.invalidateAll(unresolved),
+  };
+});

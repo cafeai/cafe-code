@@ -168,10 +168,9 @@ export const makeMcpAppsService = Effect.gen(function* () {
   // The browser owns visible frame lifetime. This exact short-lived action
   // grant is server-owned and separately rechecks persisted Full access on
   // every operation. It neither proves an OS process nor pauses arbitrary JS.
-  const inspect = (input: McpAppPrepareInput, _allowSuspended = false) =>
-    artifacts.readInlineFrame(input);
-  const alive = (session: Session, allowSuspended = false) =>
-    inspect(session.input, allowSuspended).pipe(
+  const inspect = (input: McpAppPrepareInput) => artifacts.readInlineFrame(input);
+  const alive = (session: Session) =>
+    inspect(session.input).pipe(
       Effect.flatMap((observed) => {
         if (observed.documentGeneration !== session.documentGeneration)
           return Effect.fail(visualizationDenied());
@@ -402,14 +401,14 @@ export const makeMcpAppsService = Effect.gen(function* () {
           : Effect.fail(visualizationDenied()),
       );
       if (input.decision !== "approve") return { json: failureReply(request) };
-      yield* alive(session, true);
+      yield* alive(session);
       yield* artifacts.readMcpAppSnapshot(session.input);
       const params = request.params!;
       if (request.method === "ui/open-link") {
         const openUrl = admittedMcpAppLink(params.url);
         if (!openUrl) return yield* visualizationDenied();
         yield* catalogue(session);
-        yield* alive(session, true);
+        yield* alive(session);
         yield* unexpired;
         return { json: mcpAppSuccess(request.id!, {}), openUrl };
       }
@@ -444,7 +443,7 @@ export const makeMcpAppsService = Effect.gen(function* () {
           return yield* visualizationDenied();
         // Explicitly retain the observed account; the page cannot inherit a
         // different account selected while consent/catalogue I/O was pending.
-        yield* alive(session, true);
+        yield* alive(session);
         yield* Effect.suspend(() =>
           DateTime.toEpochMillis(DateTime.nowUnsafe()) >= operation.expiresAt
             ? Effect.fail(visualizationDenied())
@@ -490,7 +489,7 @@ export const makeMcpAppsService = Effect.gen(function* () {
         return yield* visualizationDenied();
       // Every asynchronous catalogue/SQL read above can outlive the native
       // document. Re-observe immediately before dispatch, not only afterwards.
-      yield* alive(session, true);
+      yield* alive(session);
       yield* unexpired;
       const json = yield* ownerOperation(
         session,
@@ -498,7 +497,7 @@ export const makeMcpAppsService = Effect.gen(function* () {
         yield* encodeJson(params),
         operation.expiresAt,
       );
-      yield* alive(session, true);
+      yield* alive(session);
       const reply = mcpAppSuccess(request.id!, yield* decodeJson(json));
       if (!readBoundedMcpAppJson(reply).ok) return yield* visualizationDenied();
       return { json: reply };
@@ -508,7 +507,7 @@ export const makeMcpAppsService = Effect.gen(function* () {
       sweep();
       const operation = pending.get(input.operationId);
       if (!operation) return yield* visualizationDenied();
-      yield* alive(operation.session, true);
+      yield* alive(operation.session);
       return { json: yield* encodeJson(operation.request) };
     }).pipe(Effect.mapError(() => visualizationDenied()));
   yield* Effect.addFinalizer(() =>

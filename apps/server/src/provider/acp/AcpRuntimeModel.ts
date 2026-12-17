@@ -48,17 +48,6 @@ function isSessionModeState(value: unknown): value is EffectAcpSchema.SessionMod
   );
 }
 
-export interface AcpSessionMode {
-  readonly id: string;
-  readonly name: string;
-  readonly description?: string;
-}
-
-export interface AcpSessionModeState {
-  readonly currentModeId: string;
-  readonly availableModes: ReadonlyArray<AcpSessionMode>;
-}
-
 export interface AcpToolCallState {
   readonly toolCallId: string;
   readonly kind?: string;
@@ -176,38 +165,6 @@ export function collectSessionConfigOptionValues(
   return configOption.options.flatMap((entry) =>
     "value" in entry ? [entry.value] : entry.options.map((option) => option.value),
   );
-}
-
-export function parseSessionModeState(
-  sessionResponse: AcpSessionSetupResponse,
-): AcpSessionModeState | undefined {
-  const modes = sessionResponse.modes;
-  if (!modes) return undefined;
-  const currentModeId = modes.currentModeId.trim();
-  if (!currentModeId) {
-    return undefined;
-  }
-  const availableModes: Array<AcpSessionMode> = [];
-  for (const mode of modes.availableModes) {
-    const id = mode.id.trim();
-    const name = mode.name.trim();
-    if (!id || !name) {
-      continue;
-    }
-    const description = mode.description?.trim() || undefined;
-    availableModes.push(
-      description !== undefined
-        ? ({ id, name, description } satisfies AcpSessionMode)
-        : ({ id, name } satisfies AcpSessionMode),
-    );
-  }
-  if (availableModes.length === 0) {
-    return undefined;
-  }
-  return {
-    currentModeId,
-    availableModes,
-  };
 }
 
 function normalizePlanStepStatus(raw: unknown): "pending" | "inProgress" | "completed" {
@@ -573,12 +530,10 @@ export function syntheticLoadSessionResponseFromInitialize(
 }
 
 export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotification): {
-  readonly modeId?: string;
   readonly events: ReadonlyArray<AcpParsedSessionEvent>;
 } {
   const upd = params.update;
   const events: Array<AcpParsedSessionEvent> = [];
-  let modeId: string | undefined;
 
   switch (upd.sessionUpdate) {
     case "usage_update": {
@@ -597,7 +552,7 @@ export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotificat
       break;
     }
     case "current_mode_update": {
-      modeId = upd.currentModeId.trim();
+      const modeId = upd.currentModeId.trim();
       if (modeId) {
         events.push({
           _tag: "ModeChanged",
@@ -696,5 +651,5 @@ export function parseSessionUpdateEvent(params: EffectAcpSchema.SessionNotificat
       break;
   }
 
-  return { ...(modeId !== undefined ? { modeId } : {}), events };
+  return { events };
 }

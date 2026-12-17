@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 
 import { DesktopEnvironment } from "../app/DesktopEnvironment.ts";
 import { DesktopVisualizationHost } from "./DesktopVisualizationHost.ts";
-import { registerVisualizationDiagnostics } from "./visualizationDiagnostics.ts";
 
 export class DesktopVisualizations extends Context.Service<
   DesktopVisualizations,
@@ -23,8 +22,6 @@ export const layer = Layer.effect(
       stateDirectory: environment.stateDir,
       preloadPath: join(dirname(environment.preloadPath), "visualizationPreload.cjs"),
     });
-    const unregister = registerVisualizationDiagnostics(() => host.diagnostics());
-    yield* Effect.addFinalizer(() => Effect.sync(unregister));
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => host.close()).pipe(
         Effect.catchCause(() =>

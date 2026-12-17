@@ -7,6 +7,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  ServerProviderDataProfile,
   ServerSettings,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
@@ -30,6 +31,7 @@ const profile = {
 };
 const instanceId = ProviderInstanceId.make("personal");
 const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeProfile = Schema.decodeUnknownSync(ServerProviderDataProfile);
 
 function admission(
   driver = "codex",
@@ -84,6 +86,7 @@ describe("Debug provider profile admission", () => {
     expect(profiles?.[instanceId]).toEqual({
       scope: "unconfigured",
       nativeHome: providerHome(profile, "codex", instanceId),
+      toolHome: "profile-local",
     });
     expect(profiles?.[ProviderInstanceId.make("shared")]).toEqual({ scope: "shared" });
     expect(profiles?.[ProviderInstanceId.make("unknown")]).toEqual({ scope: "unconfigured" });
@@ -286,7 +289,11 @@ describe("Debug provider profile admission", () => {
       expect(result.processEnvironment.XAI_API_KEY).toBeUndefined();
       expect(
         describeProviderDataProfiles(production, { [instanceId]: entry })?.[instanceId],
-      ).toEqual({ scope: "profile-local", nativeHome: home });
+      ).toEqual({
+        scope: "profile-local",
+        nativeHome: home,
+        toolHome: driver === "gemini" ? "user" : "profile-local",
+      });
       if (driver === "gemini") {
         expect(result.processEnvironment).toMatchObject({
           HOME: environment.HOME,
@@ -294,10 +301,6 @@ describe("Debug provider profile admission", () => {
           GEMINI_API_KEY: undefined,
         });
         expect(result.config).toEqual({});
-        expect(resolveProviderProfileAdmission({ ...options, profile })).toMatchObject({
-          kind: "admitted",
-          processEnvironment: { HOME: providerHome(profile, driver, instanceId) },
-        });
         expect(
           resolveProviderProfileAdmission({
             ...options,
@@ -311,6 +314,113 @@ describe("Debug provider profile admission", () => {
         expect(result.processEnvironment.HOME).toBe(home);
         expect(result.config).toMatchObject({ homePath: home });
       }
+    }
+  });
+
+  it("keeps separate Debug Gemini sign-ins in the same tool home even with the old sharing flag", () => {
+    const baseEnvironment = {
+      HOME: NodePath.resolve("ordinary-home"),
+      USERPROFILE: NodePath.resolve("user-profile"),
+      XDG_CONFIG_HOME: NodePath.resolve("ordinary-config"),
+      XDG_DATA_HOME: NodePath.resolve("ordinary-data"),
+      XDG_CACHE_HOME: NodePath.resolve("ordinary-cache"),
+      XDG_STATE_HOME: NodePath.resolve("ordinary-state"),
+      APPDATA: NodePath.resolve("ordinary-appdata"),
+      LOCALAPPDATA: NodePath.resolve("ordinary-localappdata"),
+      GH_CONFIG_DIR: NodePath.resolve("ordinary-gh"),
+    };
+    const driver = ProviderDriverKind.make("gemini");
+    const entry = {
+      driver,
+      enabled: true,
+      nativeHomeMode: "private" as const,
+      accountGeneration: "c16f2794-d868-4093-8583-a39d4db1c62c",
+    };
+    const privateHome = providerHome(profile, driver, instanceId, entry.accountGeneration);
+    const options = {
+      profile,
+      instanceId,
+      config: {},
+      enabled: true,
+      baseEnvironment: {
+        ...baseEnvironment,
+        AGY_ADC_AUTH: "true",
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
+        GEMINI_API_KEY: "ambient-key",
+        GOOGLE_APPLICATION_CREDENTIALS: "ambient-file",
+        ANTIGRAVITY_HOME: "ambient-home",
+      },
+    };
+    for (const account of [
+      entry,
+      { ...entry, debugStateSharing: true },
+      { ...entry, debugStateSharing: false },
+    ]) {
+      const result = resolveProviderProfileAdmission({ ...options, entry: account });
+      if (result.kind !== "admitted") throw new Error(result.reason);
+      expect(result.nativeHome).toBe(privateHome);
+      expect(result.processEnvironment).toMatchObject({
+        ...baseEnvironment,
+        AGY_ADC_AUTH: undefined,
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: undefined,
+        GEMINI_API_KEY: undefined,
+        GOOGLE_APPLICATION_CREDENTIALS: undefined,
+        ANTIGRAVITY_HOME: undefined,
+      });
+      const proposed = describeProviderDataProfiles(profile, { [instanceId]: account })?.[
+        instanceId
+      ];
+      expect(decodeProfile(proposed)).toEqual({
+        scope: "profile-local",
+        nativeHome: privateHome,
+        toolHome: "user",
+      });
+    }
+    const secondId = ProviderInstanceId.make("work");
+    const second = resolveProviderProfileAdmission({ ...options, instanceId: secondId, entry });
+    if (second.kind !== "admitted") throw new Error(second.reason);
+    expect(second.nativeHome).toBe(
+      providerHome(profile, driver, secondId, entry.accountGeneration),
+    );
+    expect(second.nativeHome).not.toBe(privateHome);
+    expect(second.processEnvironment).toMatchObject(baseEnvironment);
+    for (const name of ["HOME", "XDG_CONFIG_HOME", "agy_adc_auth", "GOOGLE_API_KEY"]) {
+      expect(
+        resolveProviderProfileAdmission({
+          ...options,
+          entry: {
+            ...entry,
+            debugStateSharing: true,
+            environment: [{ name, value: "foreign", sensitive: false }],
+          },
+        }).kind,
+      ).toBe("refused");
+    }
+  });
+
+  it("requires explicit Debug consent to use a legacy or existing Antigravity login", () => {
+    const options = {
+      profile,
+      instanceId,
+      config: {},
+      enabled: true,
+      baseEnvironment: { HOME: "user" },
+    };
+    const driver = ProviderDriverKind.make("gemini");
+    for (const account of [{ driver }, { driver, nativeHomeMode: "existing" as const }]) {
+      expect(resolveProviderProfileAdmission({ ...options, entry: account }).kind).toBe("refused");
+      const entry = { ...account, debugStateSharing: true };
+      expect(resolveProviderProfileAdmission({ ...options, entry })).toEqual({
+        kind: "admitted",
+        processEnvironment: options.baseEnvironment,
+        config: {},
+      });
+      expect(describeProviderDataProfiles(profile, { [instanceId]: entry })?.[instanceId]).toEqual({
+        scope: "shared",
+      });
+      expect(resolveProviderProfileAdmission({ ...options, entry, enabled: false }).kind).toBe(
+        "refused",
+      );
     }
   });
 

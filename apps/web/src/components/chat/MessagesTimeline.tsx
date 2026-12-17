@@ -7,6 +7,7 @@ import { uiFormatNumber, uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
 import { FileAttachmentPill } from "./FileAttachmentPill";
 import { TurnConfigurationWorkEntry } from "./TurnConfigurationWorkEntry";
+import { InspectableWorkEntry } from "./InspectableWorkEntry";
 import { ClaudeCommandWorkEntry, ProviderSummaryWorkEntry } from "./ProviderOperationWorkEntry";
 import { ProviderSummaryDialog } from "./ProviderSummaryDialog";
 import type { ProviderPublicSummary } from "./providerOperationVisibility";
@@ -40,6 +41,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
   type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
@@ -61,20 +63,26 @@ import type { ChatMessage } from "../../types";
 import type { SteerMessageReceipt } from "../ChatView.logic";
 import ChatMarkdown from "../ChatMarkdown";
 import {
+  AudioLinesIcon,
   BotIcon,
   CheckIcon,
   CheckCheckIcon,
   CircleAlertIcon,
   ExternalLinkIcon,
   EyeIcon,
+  FileTextIcon,
+  FilmIcon,
   GitForkIcon,
   GlobeIcon,
   HammerIcon,
+  ImageIcon,
   ChevronRightIcon,
   CircleHelpIcon,
   ClockIcon,
+  MonitorIcon,
   PencilIcon,
   RotateCcwIcon,
+  SparklesIcon,
   Trash2Icon,
   TriangleAlertIcon,
   type LucideIcon,
@@ -125,7 +133,6 @@ import type { VisualizationPane } from "../visualizations/VisualizationViewerPro
 import { createVisualizationTimelineScrollOwner } from "../visualizations/visualizationTimelineScroll";
 import { hasOnScreenKeyboard, useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { useLongPress } from "../../hooks/useTouchGestures";
-import { triggerHaptic } from "../../lib/haptics";
 import {
   isWholeMessageSelection,
   prepareChatMessageMarkdownCopyText,
@@ -140,10 +147,10 @@ import { readEnvironmentApi } from "../../environmentApi";
 import { useSettings } from "../../hooks/useSettings";
 import { useServerAvailableEditors } from "../../rpc/serverState";
 import {
-  extractOpenablePathTokens,
-  isTimelineCurrentMessageOffscreenBelow,
+  extractOpenablePathTokensFromFields,
   isTimelinePhysicallyAtEnd,
   isTimelineScrolledToEnd,
+  measureTimelineCurrentMessagePosition,
   resolveFileOpenEditor,
   resolveWorkspaceFilePath,
 } from "./MessagesTimeline.helpers";
@@ -158,12 +165,13 @@ import {
   type TimelineScrollDebugListState,
 } from "./timelineScrollDebug";
 import { useInlineWorkLog } from "./useInlineWorkLog";
-import { workAnchorTurnId, workPreview } from "./inlineWorkLog";
+import { workAnchorTurnId, workEntryFailed, workPreview } from "./inlineWorkLog";
 import { mergeWorkLogRangeEntries } from "./WorkLogRangeReader.logic";
 import {
   createWorkLogBookmark,
   useWorkLogRangeReader,
   type WorkLogBookmark,
+  type WorkLogBookmarkMode,
 } from "./useWorkLogRangeReader";
 import { useHistoricalWorkLogPresence } from "./useHistoricalWorkLogPresence";
 import {
@@ -408,11 +416,15 @@ interface MessagesTimelineProps {
    * away from the tail). Presentation only; it never affects scroll state.
    */
   fadeBottomEdge?: boolean;
+  /** Icon-only square control pinned inside the timeline's top-right corner. */
+  scrollControl?: ReactNode;
   initialViewPosition?: TimelineViewPosition | null;
   viewPositionCache?: Map<string, TimelineViewPosition>;
   viewPositionKey?: string;
   onIsAtEndChange: (isAtEnd: boolean) => void;
   onCurrentMessageOffscreenBelowChange?: ((offscreenBelow: boolean) => void) | undefined;
+  onCurrentMessageTopOffscreenAboveChange?: ((topOffscreenAbove: boolean) => void) | undefined;
+  cancelStickToEndRef?: RefObject<(() => void) | null> | undefined;
   /** Fresh loaded-list native geometry only, not optimistic follow/submit state. */
   onObservedBottom?: (() => void) | undefined;
   /** Exact loaded native-list visibility; only compact history read positioning. */
@@ -479,11 +491,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   stickToEndRevision,
   autoFollowTail,
   fadeBottomEdge = false,
+  scrollControl,
   initialViewPosition = null,
   viewPositionCache,
   viewPositionKey,
   onIsAtEndChange,
   onCurrentMessageOffscreenBelowChange,
+  onCurrentMessageTopOffscreenAboveChange,
+  cancelStickToEndRef,
   onObservedBottom,
   onVisualizationHistoryViewport,
   onUserScrollIntent,
@@ -537,8 +552,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         completionSummary,
         isWorking,
         showWorkingIndicator,
-        activeTurnInProgress,
-        activeTurnId: activeTurnId ?? null,
         activeTurnStartedAt,
         revertTurnCountByUserMessageId,
         ...(visibleHistoricalWorkLogSummariesByTurnId !== undefined
@@ -552,8 +565,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       completionSummary,
       isWorking,
       showWorkingIndicator,
-      activeTurnInProgress,
-      activeTurnId,
       activeTurnStartedAt,
       revertTurnCountByUserMessageId,
       visibleHistoricalWorkLogSummariesByTurnId,
@@ -1171,43 +1182,59 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     };
   }, [rows.length, schedulePhysicalBottomObservation]);
   const currentMessageObservationFrameRef = useRef<number | null>(null);
-  const observeCurrentMessageOffscreenBelow = useCallback(() => {
-    if (!onCurrentMessageOffscreenBelowChange) return;
-    if (Date.now() <= stickToEndDeadlineMsRef.current) {
-      onCurrentMessageOffscreenBelowChange(false);
+  const stickToEndExpiryTimeoutRef = useRef<number | null>(null);
+  const observeCurrentMessagePosition = useCallback(() => {
+    if (!onCurrentMessageOffscreenBelowChange && !onCurrentMessageTopOffscreenAboveChange) {
       return;
     }
     const state = listRef.current?.getState?.();
-    if (!state) return;
     const scroller = listRef.current?.getScrollableNode?.() ?? null;
-    onCurrentMessageOffscreenBelowChange(
-      isTimelineCurrentMessageOffscreenBelow(state, { scroller }),
-    );
-  }, [listRef, onCurrentMessageOffscreenBelowChange]);
-  const scheduleCurrentMessageOffscreenObservation = useCallback(() => {
+    const position = state
+      ? measureTimelineCurrentMessagePosition(state, { scroller })
+      : { offscreenBelow: false, topOffscreenAbove: false };
+    if (Date.now() <= stickToEndDeadlineMsRef.current) {
+      onCurrentMessageOffscreenBelowChange?.(false);
+      onCurrentMessageTopOffscreenAboveChange?.(position.topOffscreenAbove);
+      return;
+    }
+    if (!state) return;
+    onCurrentMessageOffscreenBelowChange?.(position.offscreenBelow);
+    onCurrentMessageTopOffscreenAboveChange?.(position.topOffscreenAbove);
+  }, [listRef, onCurrentMessageOffscreenBelowChange, onCurrentMessageTopOffscreenAboveChange]);
+  const observeCurrentMessagePositionRef = useRef(observeCurrentMessagePosition);
+  observeCurrentMessagePositionRef.current = observeCurrentMessagePosition;
+  const scheduleCurrentMessagePositionObservation = useCallback(() => {
     if (
-      !onCurrentMessageOffscreenBelowChange ||
+      (!onCurrentMessageOffscreenBelowChange && !onCurrentMessageTopOffscreenAboveChange) ||
       currentMessageObservationFrameRef.current !== null
     ) {
       return;
     }
     currentMessageObservationFrameRef.current = window.requestAnimationFrame(() => {
       currentMessageObservationFrameRef.current = null;
-      observeCurrentMessageOffscreenBelow();
+      observeCurrentMessagePosition();
     });
-  }, [observeCurrentMessageOffscreenBelow, onCurrentMessageOffscreenBelowChange]);
+  }, [
+    observeCurrentMessagePosition,
+    onCurrentMessageOffscreenBelowChange,
+    onCurrentMessageTopOffscreenAboveChange,
+  ]);
   useEffect(
     () => () => {
       if (currentMessageObservationFrameRef.current !== null) {
         window.cancelAnimationFrame(currentMessageObservationFrameRef.current);
         currentMessageObservationFrameRef.current = null;
       }
+      if (stickToEndExpiryTimeoutRef.current !== null) {
+        window.clearTimeout(stickToEndExpiryTimeoutRef.current);
+        stickToEndExpiryTimeoutRef.current = null;
+      }
     },
     [],
   );
   useEffect(() => {
     if (
-      !onCurrentMessageOffscreenBelowChange ||
+      (!onCurrentMessageOffscreenBelowChange && !onCurrentMessageTopOffscreenAboveChange) ||
       !willRenderTimelineList ||
       typeof ResizeObserver === "undefined"
     ) {
@@ -1218,7 +1245,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       return;
     }
     const observer = new ResizeObserver(() => {
-      scheduleCurrentMessageOffscreenObservation();
+      scheduleCurrentMessagePositionObservation();
     });
     observer.observe(scroller);
     return () => {
@@ -1227,7 +1254,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }, [
     listRef,
     onCurrentMessageOffscreenBelowChange,
-    scheduleCurrentMessageOffscreenObservation,
+    onCurrentMessageTopOffscreenAboveChange,
+    scheduleCurrentMessagePositionObservation,
     willRenderTimelineList,
   ]);
   const handleItemSizeChanged = useCallback(() => {
@@ -1236,9 +1264,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     // deliberately scrolled away. Coalescing covers item and footer changes.
     scheduleTailFollowItemLayoutRepin();
     schedulePhysicalBottomObservation();
-    scheduleCurrentMessageOffscreenObservation();
+    scheduleCurrentMessagePositionObservation();
   }, [
-    scheduleCurrentMessageOffscreenObservation,
+    scheduleCurrentMessagePositionObservation,
     schedulePhysicalBottomObservation,
     scheduleTailFollowItemLayoutRepin,
   ]);
@@ -1258,6 +1286,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     setLoadedVisualizationAdmissionScope(visualizationAdmissionScope);
     historyLoadedScope.current = visualizationAdmissionScope;
     publishHistoryViewport();
+    scheduleCurrentMessagePositionObservation();
     // Finite source-free breadcrumb; no transcript or private source bytes.
     emitScrollDebugEvent("initial-list-load", {
       state: onDebugScrollEvent ? (listRef.current?.getState?.() ?? null) : null,
@@ -1267,6 +1296,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     listRef,
     onDebugScrollEvent,
     publishHistoryViewport,
+    scheduleCurrentMessagePositionObservation,
     visualizationAdmissionScope,
   ]);
   const cancelSubmitStickToEnd = useCallback(() => {
@@ -1281,7 +1311,20 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       window.cancelAnimationFrame(submitStickScrollEventRepinFrameRef.current);
       submitStickScrollEventRepinFrameRef.current = null;
     }
+    if (stickToEndExpiryTimeoutRef.current !== null) {
+      window.clearTimeout(stickToEndExpiryTimeoutRef.current);
+      stickToEndExpiryTimeoutRef.current = null;
+    }
   }, [cancelTailFollowItemLayoutRepin]);
+  useLayoutEffect(() => {
+    if (!cancelStickToEndRef) return;
+    cancelStickToEndRef.current = cancelSubmitStickToEnd;
+    return () => {
+      if (cancelStickToEndRef.current === cancelSubmitStickToEnd) {
+        cancelStickToEndRef.current = null;
+      }
+    };
+  }, [cancelStickToEndRef, cancelSubmitStickToEnd]);
   const scheduleSubmitStickScrollEventRepin = useCallback(() => {
     if (submitStickScrollEventRepinFrameRef.current !== null) {
       return;
@@ -1323,9 +1366,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
     }
     if (!autoFollowTail) {
-      cancelTailFollowItemLayoutRepin();
+      cancelSubmitStickToEnd();
     }
-  }, [autoFollowTail, cancelTailFollowItemLayoutRepin, viewPositionCache, viewPositionKey]);
+  }, [autoFollowTail, cancelSubmitStickToEnd, viewPositionCache, viewPositionKey]);
 
   const handleUserScrollIntent = useCallback(
     (event?: { readonly type?: string }) => {
@@ -1354,7 +1397,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     observePhysicalBottom();
     if (Date.now() <= stickToEndDeadlineMsRef.current) {
       const state = listRef.current?.getState?.() ?? null;
+      const scroller = listRef.current?.getScrollableNode?.() ?? null;
       const shouldRepin = state === null || !isTimelineScrolledToEnd(state);
+      const topOffscreenAbove = state
+        ? measureTimelineCurrentMessagePosition(state, { scroller }).topOffscreenAbove
+        : false;
       emitScrollDebugEvent("scroll-event-ignored-during-submit-stick", {
         state: state ?? null,
         details: {
@@ -1367,6 +1414,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
       onIsAtEndChange(true);
       onCurrentMessageOffscreenBelowChange?.(false);
+      onCurrentMessageTopOffscreenAboveChange?.(topOffscreenAbove);
       return;
     }
 
@@ -1374,16 +1422,15 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     if (state) {
       const scroller = listRef.current?.getScrollableNode?.() ?? null;
       const resolvedIsAtEnd = isTimelineScrolledToEnd(state);
-      const resolvedCurrentMessageOffscreenBelow = isTimelineCurrentMessageOffscreenBelow(state, {
-        scroller,
-      });
+      const position = measureTimelineCurrentMessagePosition(state, { scroller });
       if (viewPositionCache && viewPositionKey) {
         rememberTimelineView(
           viewPositionCache,
           viewPositionKey,
           state,
           autoFollowTailRef.current,
-          resolvedCurrentMessageOffscreenBelow,
+          position.offscreenBelow,
+          position.topOffscreenAbove,
         );
       }
       if (
@@ -1401,7 +1448,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         },
       });
       onIsAtEndChange(resolvedIsAtEnd);
-      onCurrentMessageOffscreenBelowChange?.(resolvedCurrentMessageOffscreenBelow);
+      onCurrentMessageOffscreenBelowChange?.(position.offscreenBelow);
+      onCurrentMessageTopOffscreenAboveChange?.(position.topOffscreenAbove);
     } else {
       emitScrollDebugEvent("scroll-event", {
         details: {
@@ -1415,6 +1463,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     listRef,
     onIsAtEndChange,
     onCurrentMessageOffscreenBelowChange,
+    onCurrentMessageTopOffscreenAboveChange,
     observePhysicalBottom,
     scheduleSubmitStickScrollEventRepin,
     viewPositionCache,
@@ -1552,6 +1601,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
     onIsAtEndChange(true);
     onCurrentMessageOffscreenBelowChange?.(false);
+    if (!initialViewPosition?.currentMessageTopOffscreenAbove) {
+      onCurrentMessageTopOffscreenAboveChange?.(false);
+    }
     let cancelled = false;
     let attempts = 0;
     const frameIds: number[] = [];
@@ -1578,6 +1630,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     forceScrollToEnd,
     onIsAtEndChange,
     onCurrentMessageOffscreenBelowChange,
+    onCurrentMessageTopOffscreenAboveChange,
     rows.length,
     initialViewPosition,
   ]);
@@ -1586,25 +1639,32 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     const frameId = window.requestAnimationFrame(() => {
       const state = listRef.current?.getState?.();
       if (state) {
+        const scroller = listRef.current?.getScrollableNode?.() ?? null;
+        const position = measureTimelineCurrentMessagePosition(state, { scroller });
         if (!displayedRows.length || Date.now() <= stickToEndDeadlineMsRef.current) {
           onIsAtEndChange(true);
           onCurrentMessageOffscreenBelowChange?.(false);
+          onCurrentMessageTopOffscreenAboveChange?.(position.topOffscreenAbove);
           return;
         }
         if (isTimelineScrolledToEnd(state)) {
           onIsAtEndChange(true);
         }
-        const scroller = listRef.current?.getScrollableNode?.() ?? null;
-        onCurrentMessageOffscreenBelowChange?.(
-          isTimelineCurrentMessageOffscreenBelow(state, { scroller }),
-        );
+        onCurrentMessageOffscreenBelowChange?.(position.offscreenBelow);
+        onCurrentMessageTopOffscreenAboveChange?.(position.topOffscreenAbove);
       }
     });
 
     return () => {
       window.cancelAnimationFrame(frameId);
     };
-  }, [listRef, onIsAtEndChange, onCurrentMessageOffscreenBelowChange, displayedRows]);
+  }, [
+    listRef,
+    onIsAtEndChange,
+    onCurrentMessageOffscreenBelowChange,
+    onCurrentMessageTopOffscreenAboveChange,
+    displayedRows,
+  ]);
 
   const handledStickToEndRevisionRef = useRef(stickToEndRevision);
   useEffect(() => {
@@ -1616,6 +1676,15 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     stickToEndDeadlineMsRef.current = Date.now() + TIMELINE_SUBMIT_STICK_TO_END_WINDOW_MS;
     onIsAtEndChange(true);
     onCurrentMessageOffscreenBelowChange?.(false);
+    onCurrentMessageTopOffscreenAboveChange?.(false);
+    if (stickToEndExpiryTimeoutRef.current !== null) {
+      window.clearTimeout(stickToEndExpiryTimeoutRef.current);
+      stickToEndExpiryTimeoutRef.current = null;
+    }
+    stickToEndExpiryTimeoutRef.current = window.setTimeout(() => {
+      stickToEndExpiryTimeoutRef.current = null;
+      observeCurrentMessagePositionRef.current();
+    }, TIMELINE_SUBMIT_STICK_TO_END_WINDOW_MS + 20);
 
     let cancelled = false;
     let attempts = 0;
@@ -1673,6 +1742,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     forceScrollToEnd,
     onIsAtEndChange,
     onCurrentMessageOffscreenBelowChange,
+    onCurrentMessageTopOffscreenAboveChange,
     rows.length,
     stickToEndRevision,
   ]);
@@ -1890,7 +1960,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 onPointerUp={handlePointerEnd}
                 onPointerCancel={handlePointerEnd}
                 onKeyDown={handleKeyDown}
-                className="h-full overflow-x-hidden overscroll-y-contain px-3 sm:px-5"
+                className="cafe-timeline-scroller h-full overflow-x-hidden overscroll-y-contain px-3 sm:px-5"
                 ListHeaderComponent={TIMELINE_LIST_HEADER}
                 ListFooterComponent={timelineFooter}
               />
@@ -1898,6 +1968,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           </TimelineRowActivityCtx>
         </TimelineRowCtx>
       </CafeSecretHistoryCtx>
+      {scrollControl && !isSubagentDetailOpen ? (
+        <div
+          data-chat-timeline-scroll-slot="true"
+          className="pointer-events-none absolute top-2 right-2 z-20"
+        >
+          {scrollControl}
+        </div>
+      ) : null}
       {resolvedSelectedSubagent ? (
         <SubagentDetailView
           key={JSON.stringify([
@@ -1911,7 +1989,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           selection={resolvedSelectedSubagent}
           environmentId={activeThreadEnvironmentId}
           threadId={activeThreadId}
-          provider={activeProvider}
           markdownCwd={markdownCwd}
           additionalWorkspaceRoots={additionalWorkspaceRoots}
           skills={skills}
@@ -3230,7 +3307,6 @@ function AssistantCopyButton({ row }: { row: Extract<TimelineRow, { kind: "messa
   const assistantCopyState = resolveAssistantMessageCopyState({
     text: row.displayMarkdown ?? row.message.text ?? null,
     showCopyButton: row.showAssistantCopyButton,
-    streaming: row.assistantCopyStreaming,
   });
 
   if (!assistantCopyState.visible) {
@@ -4355,21 +4431,24 @@ const WORK_LOG_FOLLOW_THRESHOLD_PX = 32;
  */
 const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
   readonly bookmark?: WorkLogBookmark | undefined;
+  readonly bookmarkMode?: WorkLogBookmarkMode;
+  readonly autoExpandFailures?: boolean;
   readonly entries: ReadonlyArray<WorkLogEntry>;
   readonly scrollable: boolean;
   readonly entering?: boolean;
   readonly workspaceRoot: string | undefined;
 }) {
   const uiLocale = useUiLocale();
+  const bookmarkMode = props.bookmarkMode ?? "all";
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const [following, setFollowing] = useState(() => !props.bookmark?.readPosition());
+  const [following, setFollowing] = useState(() => !props.bookmark?.readPosition(bookmarkMode));
   const [newEntries, setNewEntries] = useState(0);
   const priorLastIdRef = useRef<string | null>(null);
   // CSS scroll anchoring differs across Electron and WebKit. Retain the
   // visible command's actual offset while a prepended batch changes height.
   const readingAnchor = useRef<{ id: string; top: number } | null>(
-    props.bookmark?.readPosition() ?? null,
+    props.bookmark?.readPosition(bookmarkMode) ?? null,
   );
   const rememberAnchor = (node: HTMLDivElement) => {
     const top = node.getBoundingClientRect().top;
@@ -4413,7 +4492,7 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
   const jumpToLatest = () => {
     const scroller = scrollerRef.current;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
-    props.bookmark?.savePosition(null);
+    props.bookmark?.savePosition(null, bookmarkMode);
     setFollowing(true);
     setNewEntries(0);
   };
@@ -4436,14 +4515,18 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
             node.scrollHeight - node.scrollTop - node.clientHeight <= WORK_LOG_FOLLOW_THRESHOLD_PX;
           if (!atBottom) rememberAnchor(node);
           else readingAnchor.current = null;
-          props.bookmark?.savePosition(readingAnchor.current);
+          props.bookmark?.savePosition(readingAnchor.current, bookmarkMode);
           setFollowing(atBottom);
           if (atBottom) setNewEntries(0);
         }}
       >
         {props.entries.map((workEntry) => (
           <div key={`work-row:${workEntry.id}`} data-work-entry-id={workEntry.id}>
-            <OrdinaryWorkEntryRow workEntry={workEntry} workspaceRoot={props.workspaceRoot} />
+            <OrdinaryWorkEntryRow
+              workEntry={workEntry}
+              workspaceRoot={props.workspaceRoot}
+              {...(props.autoExpandFailures ? { autoExpandFailure: true } : {})}
+            />
           </div>
         ))}
       </div>
@@ -4476,10 +4559,18 @@ const WorkGroupSection = memo(function WorkGroupSection({
     primarySummaryKeys,
   } = use(TimelineRowCtx);
   const { groupedEntries, workSummary: summary } = row;
-  const [isExpanded, setIsExpanded] = useState(() => expandedWork.has(row.id));
   const [bookmark] = useState<WorkLogBookmark>(
     () => expandedWork.get(row.id) ?? createWorkLogBookmark(),
   );
+  const [isExpanded, setIsExpanded] = useState(() => bookmark.readExpanded());
+  const [showFailuresOnly, setShowFailuresOnly] = useState(() => bookmark.readFailuresOnly());
+  const persistViewState = (nextExpanded: boolean, nextFailuresOnly: boolean) => {
+    bookmark.saveViewState(nextExpanded, nextFailuresOnly);
+    if (nextExpanded || nextFailuresOnly) expandedWork.set(row.id, bookmark);
+    else expandedWork.delete(row.id);
+    setIsExpanded(nextExpanded);
+    setShowFailuresOnly(nextFailuresOnly);
+  };
   const ordinaryEntries = useMemo(
     () =>
       summary
@@ -4491,17 +4582,6 @@ const WorkGroupSection = memo(function WorkGroupSection({
     (entry): entry is SubagentRosterEntry => entry.subagent !== undefined,
   );
   const preview = workPreview(summary, ordinaryEntries, primarySummaryKeys);
-  const reader = useWorkLogRangeReader({
-    bookmark,
-    owner: row.id,
-    environmentId: activeThreadEnvironmentId,
-    threadId: activeThreadId,
-    turnId: summary?.turnId,
-    range: summary?.workRange,
-    liveEntries: ordinaryEntries,
-    summaryCount: summary ? Math.max(summary.totalCount, preview.total) : undefined,
-    expanded: isExpanded,
-  });
   // The local row can lose a prefix between the live snapshot and the
   // metadata receipt. Preserve only the last displayed count while waiting,
   // never deleted payloads or commands from a previous owner.
@@ -4517,12 +4597,35 @@ const WorkGroupSection = memo(function WorkGroupSection({
   if (prior.total !== total || prior.failed !== failures || prior.last !== lastId) {
     setPrior({ total, failed: failures, last: lastId });
   }
+  const effectiveFailuresOnly = showFailuresOnly && failures > 0;
+  const readerActive = isExpanded || effectiveFailuresOnly;
+  const reader = useWorkLogRangeReader({
+    bookmark,
+    owner: row.id,
+    environmentId: activeThreadEnvironmentId,
+    threadId: activeThreadId,
+    turnId: summary?.turnId,
+    range: summary?.workRange,
+    liveEntries: ordinaryEntries,
+    summaryCount: summary
+      ? effectiveFailuresOnly
+        ? Math.max(summary.failedCount, preview.failed)
+        : Math.max(summary.totalCount, preview.total)
+      : undefined,
+    allRangeTotal: summary ? Math.max(summary.totalCount, preview.total) : undefined,
+    failedOnly: effectiveFailuresOnly,
+    expanded: readerActive,
+  });
   const hiddenCount = Math.max(0, total - preview.entries.length);
   const expandable = hiddenCount > 0 || (summary && ordinaryEntries.length < total) || isExpanded;
-  const expandedEntries = isExpanded
+  const readerEntries = readerActive
     ? withoutPrimarySummaries(reader.entries, primarySummaryKeys)
     : [];
-  const visibleEntries = isExpanded && expandedEntries.length ? expandedEntries : preview.entries;
+  const visibleEntries = effectiveFailuresOnly
+    ? readerEntries
+    : isExpanded && readerEntries.length
+      ? readerEntries
+      : preview.entries;
   const onlyToolEntries = preview.entries.every((entry) => entry.tone === "tool");
   const showHeader = expandable || !onlyToolEntries || failures > 0;
   const groupLabel = onlyToolEntries
@@ -4530,6 +4633,10 @@ const WorkGroupSection = memo(function WorkGroupSection({
     : uiText("Work log", undefined, undefined, uiLocale);
   const control =
     "focus-ring rounded-sm text-2xs text-subtle-foreground transition-colors hover:text-foreground disabled:opacity-60";
+  const toggleFailuresOnly = () => persistViewState(isExpanded, !effectiveFailuresOnly);
+  const providerErrorCount = ordinaryEntries.filter(
+    (entry) => entry.providerDiagnostic?.summary.status === "error",
+  ).length;
   return (
     <div className="space-y-2" data-turn-activity-groups="true">
       <SubagentGroupSection entries={subagentEntries} />
@@ -4550,18 +4657,25 @@ const WorkGroupSection = memo(function WorkGroupSection({
                     {uiFormatNumber(total, {}, uiLocale)}
                   </span>
                 ) : null}
-                <ProviderWorkLogErrorIndicator entries={ordinaryEntries} />
-                {failures >
-                ordinaryEntries.filter(
-                  (entry) => entry.providerDiagnostic?.summary.status === "error",
-                ).length ? (
-                  <span
-                    className="inline-flex items-center gap-1 text-2xs text-destructive-foreground"
+                <ProviderWorkLogErrorIndicator
+                  entries={ordinaryEntries}
+                  active={effectiveFailuresOnly}
+                  onClick={toggleFailuresOnly}
+                />
+                {failures > providerErrorCount ? (
+                  <button
+                    type="button"
+                    aria-pressed={effectiveFailuresOnly}
+                    className={cn(
+                      "focus-ring inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-2xs text-destructive-foreground transition-colors duration-(--duration-fast) hover:bg-destructive/10",
+                      effectiveFailuresOnly && "bg-destructive/15 font-medium",
+                    )}
                     data-work-log-failures="true"
+                    onClick={toggleFailuresOnly}
                   >
                     <CircleAlertIcon className="size-3" aria-hidden="true" />
                     {uiText("{count} failed", { count: failures }, undefined, uiLocale)}
-                  </span>
+                  </button>
                 ) : null}
               </div>
               {expandable ? (
@@ -4570,9 +4684,9 @@ const WorkGroupSection = memo(function WorkGroupSection({
                   className={cn(control, "inline-flex items-center gap-1")}
                   aria-expanded={isExpanded}
                   onClick={() => {
-                    if (isExpanded) expandedWork.delete(row.id);
-                    else expandedWork.set(row.id, bookmark);
-                    setIsExpanded(!isExpanded);
+                    if (effectiveFailuresOnly && !isExpanded) persistViewState(true, false);
+                    else if (isExpanded) persistViewState(false, false);
+                    else persistViewState(true, false);
                   }}
                 >
                   {isExpanded
@@ -4588,10 +4702,19 @@ const WorkGroupSection = memo(function WorkGroupSection({
                     )}
                   />
                 </button>
+              ) : effectiveFailuresOnly ? (
+                <button
+                  type="button"
+                  className={control}
+                  onClick={() => persistViewState(false, false)}
+                >
+                  {uiText("Show all", undefined, undefined, uiLocale)}
+                </button>
               ) : null}
             </div>
           ) : null}
-          {isExpanded && (reader.loading || reader.hasOlder || reader.error || reader.truncated) ? (
+          {readerActive &&
+          (reader.loading || reader.hasOlder || reader.error || reader.truncated) ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-0.5 pb-1.5 text-2xs text-subtle-foreground">
               {reader.error ? (
                 <>
@@ -4625,14 +4748,24 @@ const WorkGroupSection = memo(function WorkGroupSection({
               ) : null}
             </div>
           ) : null}
-          <IntentAwareWorkLogList
-            key={isExpanded ? "expanded" : "collapsed"}
-            bookmark={isExpanded ? bookmark : undefined}
-            entries={visibleEntries}
-            scrollable={isExpanded && visibleEntries.length > MAX_VISIBLE_WORK_LOG_ENTRIES}
-            entering={isExpanded}
-            workspaceRoot={workspaceRoot}
-          />
+          {effectiveFailuresOnly && visibleEntries.length === 0 ? (
+            reader.loading || reader.error ? null : (
+              <p className="px-1 py-1 text-2xs text-subtle-foreground">
+                {uiText("No failed entries.", undefined, undefined, uiLocale)}
+              </p>
+            )
+          ) : (
+            <IntentAwareWorkLogList
+              key={effectiveFailuresOnly ? "failures" : isExpanded ? "expanded" : "collapsed"}
+              bookmark={readerActive ? bookmark : undefined}
+              bookmarkMode={effectiveFailuresOnly ? "failures" : "all"}
+              autoExpandFailures={effectiveFailuresOnly && visibleEntries.length <= 3}
+              entries={visibleEntries}
+              scrollable={readerActive && visibleEntries.length > MAX_VISIBLE_WORK_LOG_ENTRIES}
+              entering={readerActive}
+              workspaceRoot={workspaceRoot}
+            />
+          )}
         </section>
       ) : null}
     </div>
@@ -4648,6 +4781,8 @@ const WorkGroupSection = memo(function WorkGroupSection({
  * Work Log is collapsed without bringing private provider prose into chrome. */
 const ProviderWorkLogErrorIndicator = memo(function ProviderWorkLogErrorIndicator(props: {
   readonly entries: ReadonlyArray<WorkLogEntry>;
+  readonly onClick?: () => void;
+  readonly active?: boolean;
 }) {
   const uiLocale = useUiLocale();
   const count = new Set(
@@ -4655,19 +4790,37 @@ const ProviderWorkLogErrorIndicator = memo(function ProviderWorkLogErrorIndicato
       .filter((entry) => entry.providerDiagnostic?.summary.status === "error")
       .map((entry) => entry.id),
   ).size;
-  return count > 0 ? (
+  if (count <= 0) return null;
+  const label = uiText(
+    "{count, plural, one {Provider error} other {Provider errors}} · {count}",
+    { count },
+    undefined,
+    uiLocale,
+  );
+  if (props.onClick) {
+    return (
+      <button
+        type="button"
+        aria-pressed={props.active === true}
+        className={cn(
+          "focus-ring shrink-0 cursor-pointer rounded-sm px-1 py-0.5 text-2xs text-destructive-foreground transition-colors duration-(--duration-fast) hover:bg-destructive/10",
+          props.active && "bg-destructive/15 font-medium",
+        )}
+        data-work-log-provider-errors="true"
+        onClick={props.onClick}
+      >
+        {label}
+      </button>
+    );
+  }
+  return (
     <span
       className="shrink-0 text-2xs text-destructive-foreground"
       data-work-log-provider-errors="true"
     >
-      {uiText(
-        "{count, plural, one {Provider error} other {Provider errors}} · {count}",
-        { count },
-        undefined,
-        uiLocale,
-      )}
+      {label}
     </span>
-  ) : null;
+  );
 });
 
 const MAX_COLLAPSED_USER_MESSAGE_LINES = 8;
@@ -4880,13 +5033,22 @@ function workToneClass(tone: "thinking" | "tool" | "info" | "error"): string {
 }
 
 function workEntryPreview(
-  workEntry: Pick<TimelineWorkEntry, "detail" | "command" | "changedFiles" | "cafeMcp" | "webMcp">,
+  workEntry: Pick<
+    TimelineWorkEntry,
+    "detail" | "command" | "changedFiles" | "cafeMcp" | "webMcp" | "codexMcp"
+  >,
   workspaceRoot: string | undefined,
 ) {
   // The random MCP server suffix and raw IDs remain in hover details; the
   // compact row describes the action without repeating connection plumbing.
-  if (workEntry.cafeMcp) return null;
+  if (workEntry.cafeMcp) return workEntry.cafeMcp.preview ?? null;
   if (workEntry.webMcp) return workEntry.webMcp.preview ?? null;
+  if (workEntry.codexMcp) {
+    if (workEntry.codexMcp.previewPath) {
+      return formatWorkspaceRelativePath(workEntry.codexMcp.previewPath, workspaceRoot);
+    }
+    return workEntry.codexMcp.preview ?? null;
+  }
   if (workEntry.command) return workEntry.command;
   if (workEntry.detail) return workEntry.detail;
   if ((workEntry.changedFiles?.length ?? 0) === 0) return null;
@@ -4923,8 +5085,30 @@ function workEntryIcon(workEntry: TimelineWorkEntry): LucideIcon {
   if (workEntry.itemType === "file_change" || (workEntry.changedFiles?.length ?? 0) > 0) {
     return SquarePenIcon;
   }
+  if (workEntry.cafeMcp?.tool === "publish_visualization") return SparklesIcon;
+  if (workEntry.codexMcp) {
+    switch (workEntry.codexMcp.icon) {
+      case "video":
+        return FilmIcon;
+      case "audio":
+        return AudioLinesIcon;
+      case "computer":
+        return MonitorIcon;
+      case "code":
+        return TerminalIcon;
+      case "globe":
+        return GlobeIcon;
+      case "memory":
+        return SparklesIcon;
+      case "page":
+        return FileTextIcon;
+      case "app":
+        return WrenchIcon;
+    }
+  }
   if (workEntry.itemType === "web_search" || workEntry.webMcp) return GlobeIcon;
   if (workEntry.itemType === "image_view") return EyeIcon;
+  if (workEntry.itemType === "image_generation") return ImageIcon;
 
   switch (workEntry.itemType) {
     case "mcp_tool_call":
@@ -4976,7 +5160,7 @@ function openFileWithPreferredEditor(input: {
 }
 
 function toolWorkEntryHeading(workEntry: TimelineWorkEntry): string {
-  if (workEntry.cafeMcp || workEntry.webMcp)
+  if (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp)
     return workLogDisplayToolTitle(workEntry) ?? workEntry.label;
   // Compaction's canonical title carries its observed lifecycle phase. A
   // localized summary must not replace that title or imply a terminal outcome
@@ -5002,6 +5186,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
 const OrdinaryWorkEntryRow = memo(function OrdinaryWorkEntryRow(props: {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
+  autoExpandFailure?: boolean;
 }) {
   const {
     activeThreadEnvironmentId,
@@ -5041,6 +5226,7 @@ const OrdinaryWorkEntryRow = memo(function OrdinaryWorkEntryRow(props: {
 const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
+  autoExpandFailure?: boolean;
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -5051,8 +5237,10 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   const availableEditors = useServerAvailableEditors();
   const canOpenLocalEditor =
     getLocalShellCapabilities(activeThreadEnvironmentId).canOpenLocalEditor;
-  const iconConfig = workToneIcon(workEntry.tone);
-  const EntryIcon = workEntryIcon(workEntry);
+  const isFailed = workEntryFailed(workEntry);
+  const effectiveTone = isFailed ? "error" : workEntry.tone;
+  const iconConfig = workToneIcon(effectiveTone);
+  const EntryIcon = workEntryIcon({ ...workEntry, tone: effectiveTone });
   const heading = uiPresentation.toolWorkEntryHeading(workEntry);
   const rawPreview = uiPresentation.workEntryPreview(workEntry, workspaceRoot);
   const preview =
@@ -5064,7 +5252,7 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   const rawCommand = workEntryRawCommand(workEntry);
   const displayText = preview ? `${heading} - ${preview}` : heading;
   const inspectionText =
-    (workEntry.cafeMcp || workEntry.webMcp) && workEntry.detail
+    (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp) && workEntry.detail
       ? `${heading} - ${workEntry.detail}`
       : displayText;
   const hasChangedFiles = (workEntry.changedFiles?.length ?? 0) > 0;
@@ -5089,8 +5277,8 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   // one revealed control. Changed files that are also listed below are skipped.
   const commandPathTokens = useMemo(() => {
     const changed = new Set(workEntry.changedFiles ?? []);
-    return extractOpenablePathTokens(
-      [workEntry.command, rawCommand, workEntry.detail].filter(Boolean).join(" "),
+    return extractOpenablePathTokensFromFields(
+      [workEntry.command, rawCommand, workEntry.detail],
       workspaceRoot,
     ).filter((filePath) => !changed.has(filePath));
   }, [rawCommand, workEntry.changedFiles, workEntry.command, workEntry.detail, workspaceRoot]);
@@ -5104,6 +5292,9 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
             inspection={workEntry.commandInspection}
             timestampFormat={timestampFormat}
             workspaceRoot={workspaceRoot}
+            {...(props.autoExpandFailure !== undefined
+              ? { defaultExpanded: props.autoExpandFailure }
+              : {})}
           />
         </div>
         {commandPathTokens.length > 0 ? (
@@ -5119,6 +5310,172 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
       </div>
     );
   }
+  const changedFilesChips =
+    primaryChangedFile !== null ? (
+      // The row already describes the change, so list one file and fold the
+      // rest behind "+N more" (each still opens from that menu).
+      <div className="mt-1 flex flex-wrap items-center gap-1 pl-6">
+        <ChangedFileChip
+          entryId={workEntry.id}
+          filePath={primaryChangedFile}
+          workspaceRoot={workspaceRoot}
+          openVerb={openVerb}
+          onOpen={openResolvedFile}
+        />
+        {extraChangedFiles.length > 0 ? (
+          <Menu>
+            <MenuTrigger
+              className="focus-ring rounded-sm px-1 text-2xs text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground"
+              data-work-log-more-files="true"
+              aria-label={uiText(
+                "{count, plural, one {# more changed file} other {# more changed files}}",
+                { count: extraChangedFiles.length },
+                undefined,
+                uiLocale,
+              )}
+            >
+              {uiText("+{count} more", { count: extraChangedFiles.length }, undefined, uiLocale)}
+            </MenuTrigger>
+            <MenuPopup align="start" className="max-w-[min(32rem,calc(100vw-2rem))]">
+              {extraChangedFiles.map((filePath) => {
+                const displayPath = formatWorkspaceRelativePath(filePath, workspaceRoot);
+                const canOpenFile = resolveWorkspaceFilePath(filePath, workspaceRoot) !== null;
+                return (
+                  <MenuItem
+                    key={`${workEntry.id}:more:${filePath}`}
+                    disabled={!canOpenFile}
+                    className="font-mono text-2xs"
+                    onClick={() => openResolvedFile(filePath)}
+                  >
+                    <span className="truncate">{displayPath}</span>
+                  </MenuItem>
+                );
+              })}
+            </MenuPopup>
+          </Menu>
+        ) : null}
+      </div>
+    ) : null;
+  const hasFailureDetails = Boolean(
+    workEntry.command ||
+    workEntry.detail ||
+    workEntry.failureDetail ||
+    workEntry.exitCode !== undefined,
+  );
+  if (isFailed && hasFailureDetails) {
+    const trimmedDetail = workEntry.detail?.trim();
+    const distinctDetail =
+      trimmedDetail &&
+      trimmedDetail !== workEntry.command?.trim() &&
+      trimmedDetail !== rawCommand?.trim() &&
+      trimmedDetail !== workEntry.failureDetail?.trim()
+        ? trimmedDetail
+        : null;
+    const displayCommand = workEntry.command ?? rawCommand;
+    const failureBadge =
+      workEntry.exitCode !== undefined && workEntry.exitCode !== 0
+        ? uiText("Exit {code}", { code: workEntry.exitCode }, undefined, uiLocale)
+        : uiText("Failed", undefined, undefined, uiLocale);
+    return (
+      <div className="group/work-row min-w-0">
+        <div className="flex min-w-0 items-start gap-1">
+          <div className="min-w-0 flex-1">
+            <InspectableWorkEntry
+              kind="work-failure"
+              compact
+              {...(props.autoExpandFailure !== undefined
+                ? { defaultExpanded: props.autoExpandFailure }
+                : {})}
+              icon={<EntryIcon className="size-3 text-destructive-foreground" aria-hidden />}
+              accessibleLabel={displayText}
+              heading={
+                <span className="min-w-0 flex-1 truncate text-destructive-foreground">
+                  {heading}
+                  {preview ? <span className="text-subtle-foreground"> - {preview}</span> : null}
+                </span>
+              }
+              metadata={
+                <span className="shrink-0 text-2xs text-destructive-foreground group-data-[panel-open]:hidden">
+                  {failureBadge}
+                </span>
+              }
+            >
+              {displayCommand ? (
+                <section aria-label={uiText("Command", undefined, undefined, uiLocale)}>
+                  <p className="mb-1 text-2xs">
+                    {uiText("Command", undefined, undefined, uiLocale)}
+                  </p>
+                  <pre
+                    className="font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere"
+                    data-work-failure-command="true"
+                  >
+                    {displayCommand}
+                  </pre>
+                </section>
+              ) : null}
+              <section aria-label={uiText("Failure details", undefined, undefined, uiLocale)}>
+                <p className="mb-1 text-2xs">
+                  {uiText("Failure details", undefined, undefined, uiLocale)}
+                </p>
+                {distinctDetail ? (
+                  <p
+                    className="whitespace-pre-wrap wrap-break-word"
+                    data-work-failure-summary="true"
+                  >
+                    {distinctDetail}
+                  </p>
+                ) : null}
+                {workEntry.failureDetail ? (
+                  <pre
+                    className={cn(
+                      "font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere",
+                      distinctDetail && "mt-1",
+                    )}
+                    data-work-failure-detail="true"
+                  >
+                    {workEntry.failureDetail}
+                  </pre>
+                ) : !distinctDetail ? (
+                  <p>{uiText("No failure details recorded.", undefined, undefined, uiLocale)}</p>
+                ) : null}
+                {workEntry.failureDetailTruncated ? (
+                  <p className="mt-1 text-2xs">
+                    {uiText(
+                      "Output truncated to the retained preview.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )}
+                  </p>
+                ) : null}
+              </section>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-2xs tabular-nums">
+                <span className="text-destructive-foreground" data-work-failure-status="true">
+                  {uiText("Failed", undefined, undefined, uiLocale)}
+                </span>
+                {workEntry.exitCode !== undefined && workEntry.exitCode !== 0 ? (
+                  <span data-work-failure-exit-code="true">
+                    {uiText("Exit code {code}", { code: workEntry.exitCode }, undefined, uiLocale)}
+                  </span>
+                ) : null}
+              </div>
+            </InspectableWorkEntry>
+          </div>
+          {commandPathTokens.length > 0 ? (
+            <div className="pt-1">
+              <WorkEntryOpenPaths
+                paths={commandPathTokens}
+                workspaceRoot={workspaceRoot}
+                openVerb={openVerb}
+                onOpen={openResolvedFile}
+              />
+            </div>
+          ) : null}
+        </div>
+        {hasChangedFiles ? changedFilesChips : null}
+      </div>
+    );
+  }
   const rowContent = (
     <>
       <div className="flex items-center gap-2 transition-[opacity,translate] duration-200">
@@ -5130,10 +5487,8 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
         <div className="min-w-0 flex-1 overflow-hidden">
           {rawCommand ? (
             <div className="max-w-full">
-              <p className={cn("truncate text-xs leading-5", workToneClass(workEntry.tone))}>
-                <span className={cn("text-foreground", workToneClass(workEntry.tone))}>
-                  {heading}
-                </span>
+              <p className={cn("truncate text-xs leading-5", workToneClass(effectiveTone))}>
+                <span className={workToneClass(effectiveTone)}>{heading}</span>
                 {preview && (
                   <Tooltip>
                     <TooltipTrigger
@@ -5162,10 +5517,8 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
           ) : (
             <Tooltip>
               <TooltipTrigger className="block min-w-0 w-full text-left" aria-label={displayText}>
-                <p className={cn("truncate text-2xs leading-5", workToneClass(workEntry.tone))}>
-                  <span className={cn("text-foreground", workToneClass(workEntry.tone))}>
-                    {heading}
-                  </span>
+                <p className={cn("truncate text-2xs leading-5", workToneClass(effectiveTone))}>
+                  <span className={workToneClass(effectiveTone)}>{heading}</span>
                   {preview && (
                     <span className="text-subtle-foreground group-hover/file-open:underline group-focus-visible/file-open:underline underline-offset-2">
                       {" "}
@@ -5191,51 +5544,7 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
           />
         ) : null}
       </div>
-      {hasChangedFiles && !previewIsChangedFiles && primaryChangedFile !== null && (
-        // The row already describes the change, so list one file and fold the
-        // rest behind "+N more" (each still opens from that menu).
-        <div className="mt-1 flex flex-wrap items-center gap-1 pl-6">
-          <ChangedFileChip
-            entryId={workEntry.id}
-            filePath={primaryChangedFile}
-            workspaceRoot={workspaceRoot}
-            openVerb={openVerb}
-            onOpen={openResolvedFile}
-          />
-          {extraChangedFiles.length > 0 ? (
-            <Menu>
-              <MenuTrigger
-                className="focus-ring rounded-sm px-1 text-2xs text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground"
-                data-work-log-more-files="true"
-                aria-label={uiText(
-                  "{count, plural, one {# more changed file} other {# more changed files}}",
-                  { count: extraChangedFiles.length },
-                  undefined,
-                  uiLocale,
-                )}
-              >
-                {uiText("+{count} more", { count: extraChangedFiles.length }, undefined, uiLocale)}
-              </MenuTrigger>
-              <MenuPopup align="start" className="max-w-[min(32rem,calc(100vw-2rem))]">
-                {extraChangedFiles.map((filePath) => {
-                  const displayPath = formatWorkspaceRelativePath(filePath, workspaceRoot);
-                  const canOpenFile = resolveWorkspaceFilePath(filePath, workspaceRoot) !== null;
-                  return (
-                    <MenuItem
-                      key={`${workEntry.id}:more:${filePath}`}
-                      disabled={!canOpenFile}
-                      className="font-mono text-2xs"
-                      onClick={() => openResolvedFile(filePath)}
-                    >
-                      <span className="truncate">{displayPath}</span>
-                    </MenuItem>
-                  );
-                })}
-              </MenuPopup>
-            </Menu>
-          ) : null}
-        </div>
-      )}
+      {hasChangedFiles && !previewIsChangedFiles ? changedFilesChips : null}
     </>
   );
 

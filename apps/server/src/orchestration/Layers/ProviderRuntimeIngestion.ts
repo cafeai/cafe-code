@@ -632,7 +632,9 @@ function runtimeEventToActivities(
     (event.type === "task.started" ||
       event.type === "task.progress" ||
       event.type === "task.completed") &&
-    event.provider === "claudeAgent" &&
+    ((event.provider === "claudeAgent" && event.payload.workflow?.source === undefined) ||
+      (event.provider === "gemini" &&
+        event.payload.workflow?.source === "gemini-workflow-record")) &&
     event.payload.workflow?.runtimeId === event.subagentRuntimeId &&
     event.payload.workflow?.providerInstanceId === event.providerInstanceId
       ? event.payload.workflow

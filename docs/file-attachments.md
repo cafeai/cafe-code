@@ -16,7 +16,7 @@ Codex and Claude receive a small attachment inventory with private copies they c
 
 Local OpenCode and Grok use the same file inventory. A separately hosted OpenCode server cannot read the Cafe backend's private files; Cafe reports that limitation instead of silently dropping those attachments.
 
-Uploaded snapshots are private to the selected Cafe backend and bound to the exact thread. They survive transcript reverts because an unsent queue or draft can still refer to them. Deleting the thread removes its stored files and derived text views. Removing a pill removes the reference, not necessarily the stored snapshot immediately.
+Uploaded snapshots are private to the selected Cafe backend and bound to the exact thread. They survive transcript reverts because an unsent queue or draft can still refer to them. Moving a chat to Trash preserves its files for Restore and cancels queued follow-ups. Restoring the chat leaves those follow-ups cancelled. Permanently deleting the chat removes its stored files and derived text views. Removing a pill drops the reference. The stored snapshot can remain until cleanup.
 
 ## Editing queued messages
 

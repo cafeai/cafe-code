@@ -84,11 +84,6 @@ export function selectCounter(
   return undefined;
 }
 
-/** Pick the best available output-token counter from a usage snapshot. */
-export function selectOutputCounter(snapshot: ThreadTokenUsageSnapshot): OutputCounter | undefined {
-  return selectCounter(snapshot, "outputTokens");
-}
-
 export interface TokenDeltaResult {
   readonly delta: number;
   readonly watermark: number;

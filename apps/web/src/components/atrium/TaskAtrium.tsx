@@ -57,7 +57,6 @@ import {
   partitionAtriumSubagents,
   type AtriumSubagentView,
 } from "./atriumSubagentPagination";
-import { ProviderDriverKind } from "@cafecode/contracts";
 import { subagentToWorkLogEntry } from "../../session-logic";
 import { hasSubagentElapsedTime, subagentStatusLabel } from "../../subagent-activity";
 import { presentTurnConfiguration } from "../../turnConfiguration";
@@ -1596,7 +1595,6 @@ export function TaskAtriumBoard() {
                   }}
                   environmentId={selectedCard.environmentId}
                   threadId={selectedCard.threadId}
-                  provider={ProviderDriverKind.make(selectedCard.provider)}
                   markdownCwd={undefined}
                   additionalWorkspaceRoots={[]}
                   skills={[]}

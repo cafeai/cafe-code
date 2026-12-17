@@ -53,6 +53,8 @@ import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { ServerConfig } from "../../config.ts";
 import { ClaudeDriver } from "../Drivers/ClaudeDriver.ts";
 import { CodexDriver } from "../Drivers/CodexDriver.ts";
+import { GeminiDriver } from "../Drivers/GeminiDriver.ts";
+import { hydrateCachedProvider } from "../providerStatusCache.ts";
 import type { ProviderDriver } from "../ProviderDriver.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import { NoOpProviderEventLoggers, ProviderEventLoggers } from "./ProviderEventLoggers.ts";
@@ -205,6 +207,59 @@ const makeLifecycleDriver = Effect.gen(function* () {
 });
 
 describe("Debug profile provider construction boundary", () => {
+  it.effect(
+    "replaces the Gemini owner when a settings watcher sees only the re-added account",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig;
+        const path = yield* Path.Path;
+        const id = ProviderInstanceId.make("gemini");
+        const entry = {
+          driver: GeminiDriver.driverKind,
+          enabled: true,
+          nativeHomeMode: "private",
+          accountGeneration: "6d846290-0ad8-43b3-b761-208b4506d261",
+          config: { binaryPath: path.join(config.baseDir, "absent-agy") },
+        } satisfies ProviderInstanceConfig;
+        const { registry, mutator } = yield* makeProviderInstanceRegistry({
+          drivers: [GeminiDriver],
+          configMap: { [id]: entry },
+          profile: { baseDir: config.baseDir, dataProfile: "debug" },
+        });
+        const initial = (yield* registry.getInstance(id))!;
+        const cached = yield* initial.snapshot.getSnapshot;
+        expect(cached.accountGeneration).toBe(entry.accountGeneration);
+        yield* mutator.reconcile({ [id]: { ...entry, displayName: "Renamed" } });
+        expect(yield* registry.getInstance(id)).toBe(initial);
+
+        // An old renderer can still send the generic sharing bit. It must not
+        // end the live turn or exchange this private login for the terminal's.
+        yield* mutator.reconcile({ [id]: { ...entry, debugStateSharing: true } });
+        expect(yield* registry.getInstance(id)).toBe(initial);
+
+        // The daemon can observe a single debounced file change for delete + add.
+        const accountGeneration = "2b12685f-1d6d-4335-a564-2a305a1fbe33";
+        yield* mutator.reconcile({ [id]: { ...entry, accountGeneration } });
+        const replacement = (yield* registry.getInstance(id))!;
+        expect(replacement.adapter).not.toBe(initial.adapter);
+        const pending = yield* replacement.snapshot.getSnapshot;
+        expect(pending.accountGeneration).toBe(accountGeneration);
+        expect(pending.continuation?.groupKey).not.toEqual(cached.continuation?.groupKey);
+        expect(
+          hydrateCachedProvider({
+            cachedProvider: { ...cached, auth: { status: "authenticated" }, status: "ready" },
+            fallbackProvider: pending,
+          }),
+        ).toEqual(pending);
+      }).pipe(
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "gemini-home-test-" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
   it.effect(
     "does not construct any fresh built-in, so constructors cannot probe global auth or spawn",
     () =>

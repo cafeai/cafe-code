@@ -428,6 +428,90 @@ it.for([
     heading: "Searched the web",
     rowLabel: "Searched the web - Path ORAM",
   },
+  {
+    item: {
+      type: "mcpToolCall",
+      server: "codex_apps",
+      tool: "video_understanding.video_view",
+      appContext: {
+        connectorId: "connector_openai_video_tool",
+        appName: "Video Understanding",
+        actionName: "video_view",
+      },
+      arguments: {
+        source_ref: "sediment://file_0000000036d482a78e690d713e5a0427",
+        start: 0,
+        end: 40,
+        modalities: ["frames", "audio"],
+      },
+    },
+    invocation:
+      'codex_apps.video_understanding.video_view: {"source_ref":"sediment://file_0000000036d482a78e690d713e5a0427","start":0,"end":40,"modalities":["frames","audio"]}',
+    heading: "Watched video",
+    rowLabel: "Watched video - 0:00–0:40",
+  },
+  {
+    item: {
+      type: "mcpToolCall",
+      server: "codex_apps",
+      tool: "video_understanding.video_view",
+      appContext: {
+        connectorId: "connector_openai_video_tool",
+        appName: "Video Understanding",
+        actionName: "video_view",
+      },
+      arguments: {
+        source_ref: "sediment://file_0000000036d482a78e690d713e5a0427",
+        start: 24,
+        end: 48,
+        modalities: ["audio"],
+      },
+    },
+    invocation:
+      'codex_apps.video_understanding.video_view: {"source_ref":"sediment://file_0000000036d482a78e690d713e5a0427","start":24,"end":48,"modalities":["audio"]}',
+    heading: "Listened to video audio",
+    rowLabel: "Listened to video audio - 0:24–0:48",
+  },
+  {
+    item: {
+      type: "mcpToolCall",
+      server: "codex_apps",
+      tool: "video_understanding.get_metadata",
+      appContext: {
+        connectorId: "connector_openai_video_tool",
+        appName: "Video Understanding",
+        actionName: "get_metadata",
+      },
+      arguments: { path: "/tmp/workspace/reference/clip.mp4" },
+    },
+    invocation:
+      'codex_apps.video_understanding.get_metadata: {"path":"/tmp/workspace/reference/clip.mp4"}',
+    heading: "Read video metadata",
+    rowLabel: "Read video metadata - workspace/reference/clip.mp4",
+  },
+  {
+    item: {
+      type: "mcpToolCall",
+      server: "cua_repl",
+      tool: "js",
+      arguments: {},
+    },
+    invocation: "cua_repl.js",
+    heading: "Used computer",
+    rowLabel: "Used computer",
+  },
+  {
+    item: {
+      type: "mcpToolCall",
+      server: "cafe-visualizations-AbCdEfGhIjKlMnOpQrStUv",
+      tool: "publish_visualization",
+      arguments: { title: "Latency breakdown" },
+    },
+    invocation:
+      'cafe-visualizations-AbCdEfGhIjKlMnOpQrStUv.publish_visualization: {"title":"Latency breakdown"}',
+    heading: "Published visualization",
+    rowLabel: "Published visualization - Latency breakdown",
+  },
 ])(
   "shows $heading and retains the original MCP invocation in hover details",
   async ({ item, invocation, heading, rowLabel }, context) => {
@@ -458,6 +542,7 @@ it.for([
       await fixture.render(
         <MessagesTimeline
           {...buildProps()}
+          workspaceRoot="/tmp/workspace"
           timelineEntries={deriveTimelineEntries([], [], deriveWorkLogEntries([activity], turnId))}
         />,
       );
@@ -465,6 +550,8 @@ it.for([
       await fixture.own(() => expect.element(row).toBeVisible());
       expect(row.element().textContent).not.toContain("0123456789abcdef");
       expect(row.element().textContent).not.toContain("search_service");
+      expect(row.element().textContent).not.toContain("sediment://");
+      expect(row.element().textContent).not.toContain("AbCdEfGhIjKlMnOpQrStUv");
       await fixture.own(() => row.hover());
       await fixture.own(() =>
         expect.element(page.getByText(`${heading} - ${invocation}`, { exact: true })).toBeVisible(),
@@ -1497,7 +1584,7 @@ it("keeps retained historical Claude prose primary while paging command history 
     orchestration: { getThreadTurnActivityPage },
   } as unknown as EnvironmentApi);
   await fixture.run(async () => {
-    const screen = await fixture.render(
+    await fixture.render(
       <MessagesTimeline
         {...buildProps()}
         activeThreadId={threadId}
@@ -3897,7 +3984,6 @@ describe("MessagesTimeline", () => {
     const base = {
       environmentId: EnvironmentId.make("environment-local"),
       threadId,
-      provider: ProviderDriverKind.make("grok"),
       markdownCwd: undefined,
       additionalWorkspaceRoots: [],
       skills: [],

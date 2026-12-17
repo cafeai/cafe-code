@@ -167,9 +167,6 @@ export const runProviderDaemonCommand = (flags: { readonly bootstrapFd: Option.O
     return yield* runProviderDaemonServerForever({
       mode: "provider-daemon",
       ...(bootstrap.daemonId !== undefined ? { daemonId: bootstrap.daemonId } : {}),
-      ...(bootstrap.drainingDaemonIds !== undefined
-        ? { drainingDaemonIds: bootstrap.drainingDaemonIds }
-        : {}),
       transport: bootstrap.transport ?? "tcp",
       ...(bootstrap.host !== undefined ? { host: bootstrap.host } : {}),
       ...(bootstrap.port !== undefined ? { port: bootstrap.port } : {}),

@@ -9,7 +9,6 @@
  */
 
 import * as Migrator from "effect/unstable/sql/Migrator";
-import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import Migration0084 from "./Migrations/084_ScheduledFollowups.ts";
 import * as Schedule from "effect/Schedule";
@@ -144,6 +143,8 @@ import Migration0119 from "./Migrations/119_SubagentLifecycleSourceIndex.ts";
 import Migration0120 from "./Migrations/120_StreamingAssistantRecovery.ts";
 import Migration0121 from "./Migrations/121_TurnBoundaryCheckpointsBackfill.ts";
 import Migration0122 from "./Migrations/122_ScheduledSteering.ts";
+import Migration0123 from "./Migrations/123_VisualizationReferenceRetirement.ts";
+import Migration0124 from "./Migrations/124_AttachmentReferenceIndexes.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -282,6 +283,8 @@ export const migrationEntries = [
   [120, "StreamingAssistantRecovery", Migration0120],
   [121, "TurnBoundaryCheckpointsBackfill", Migration0121],
   [122, "ScheduledSteering", Migration0122],
+  [123, "VisualizationReferenceRetirement", Migration0123],
+  [124, "AttachmentReferenceIndexes", Migration0124],
 ] as const;
 
 export const makeMigrationLoader = (
@@ -382,22 +385,3 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   );
   return executedMigrations;
 });
-
-/**
- * Layer that runs migrations when the layer is built.
- *
- * Use this to ensure migrations run before your application starts.
- * Migrations are run automatically - no separate script is needed.
- *
- * @example
- * ```typescript
- * import { MigrationsLive } from "@acme/db/Migrations"
- * import * as SqliteClient from "@acme/db/SqliteClient"
- *
- * // Migrations run automatically when SqliteClient is provided
- * const AppLayer = MigrationsLive.pipe(
- *   Layer.provideMerge(SqliteClient.layer({ filename: "database.sqlite" }))
- * )
- * ```
- */
-export const MigrationsLive = Layer.effectDiscard(runMigrations());

@@ -22,13 +22,18 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { HttpClient } from "effect/unstable/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import { compareSemverVersions, parseSemver } from "@cafecode/shared/semver";
 
+import { makeWindowsSafeCommand } from "./windowsCommand.ts";
 import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
 import { prepareCodexProviderUpdate } from "./codexUpdatePreflight.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
-import { enrichProviderSnapshotWithVersionAdvisory } from "./providerMaintenance.ts";
+import {
+  enrichProviderSnapshotWithVersionAdvisory,
+  getProviderMaintenanceExecutionBinding,
+  normalizePathForComparison,
+} from "./providerMaintenance.ts";
 import type { ProviderMaintenanceCapabilities } from "./providerMaintenance.ts";
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
@@ -78,20 +83,32 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
     readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
     readonly command: string;
     readonly args: ReadonlyArray<string>;
+    readonly env?: NodeJS.ProcessEnv | undefined;
   }) {
     const collectCommandResult = Effect.fn("ProviderMaintenanceRunner.collectCommandResult")(
       function* () {
-        const child = yield* input.spawner
-          .spawn(ChildProcess.make(input.command, [...input.args]))
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderMaintenanceCommandError({
-                  message: `Failed to run update command ${input.command}: ${cause.message}`,
-                  cause,
-                }),
+        const command = yield* Effect.try({
+          try: () =>
+            makeWindowsSafeCommand(
+              input.command,
+              [...input.args],
+              input.env ? { env: input.env } : undefined,
             ),
-          );
+          catch: (cause) =>
+            new ProviderMaintenanceCommandError({
+              message: `Failed to prepare update command ${input.command}: ${cause instanceof Error ? cause.message : String(cause)}`,
+              cause,
+            }),
+        });
+        const child = yield* input.spawner.spawn(command).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderMaintenanceCommandError({
+                message: `Failed to run update command ${input.command}: ${cause.message}`,
+                cause,
+              }),
+          ),
+        );
         yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
 
         const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -337,11 +354,16 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
   const runnerScope = yield* Effect.scope;
-  const runMaintenanceCommand = (command: string, args: ReadonlyArray<string>) =>
+  const runMaintenanceCommand = (
+    command: string,
+    args: ReadonlyArray<string>,
+    env?: NodeJS.ProcessEnv,
+  ) =>
     runProviderMaintenanceCommandWithSpawner({
       spawner,
       command,
       args,
+      env,
     });
   const commandCoordinator = yield* makeProviderMaintenanceCommandCoordinator({
     makeAlreadyRunningError: () =>
@@ -510,10 +532,50 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               );
             }
             const preparedUpdate = prepared.success;
+            const executionBinding =
+              getProviderMaintenanceExecutionBinding(preparedUpdate) ??
+              getProviderMaintenanceExecutionBinding(update);
+            if (executionBinding?.expectedPnpmGlobalRoot) {
+              const pnpmRootCheck = yield* runMaintenanceCommand(
+                executionBinding.executable,
+                ["root", "-g"],
+                executionBinding.env,
+              ).pipe(Effect.result);
+              const rootPlatform = executionBinding.platform ?? process.platform;
+              const observedRoot =
+                Result.isSuccess(pnpmRootCheck) &&
+                !pnpmRootCheck.success.timedOut &&
+                pnpmRootCheck.success.exitCode === 0
+                  ? pnpmRootCheck.success.stdout.trim()
+                  : "";
+              const rootMatches =
+                observedRoot.length > 0 &&
+                normalizePathForComparison(observedRoot, rootPlatform) ===
+                  normalizePathForComparison(executionBinding.expectedPnpmGlobalRoot, rootPlatform);
+              if (!rootMatches) {
+                const diagnostics = updateDiagnostics("preflight", "preflight_failed");
+                yield* Effect.logWarning("Provider update pnpm global layout mismatch", {
+                  provider,
+                  instanceId,
+                  diagnostics,
+                });
+                return yield* finish(
+                  makeUpdateState({
+                    status: "failed",
+                    startedAt,
+                    finishedAt: yield* nowIso,
+                    message:
+                      "Selected pnpm global installation does not match the active pnpm global directory. Update this installation manually.",
+                    diagnostics,
+                  }),
+                );
+              }
+            }
             yield* Ref.set(phaseRef, "command");
             const result = yield* runMaintenanceCommand(
-              preparedUpdate.executable,
+              executionBinding?.executable ?? preparedUpdate.executable,
               preparedUpdate.args,
+              executionBinding?.env,
             );
             const metadata = commandMetadata(result);
             // Retain the completed command's metadata before another awaited

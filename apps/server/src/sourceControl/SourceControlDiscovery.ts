@@ -13,18 +13,13 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as SourceControlProviderDiscovery from "./SourceControlProviderDiscovery.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 
-interface DiscoveryProbe {
-  readonly label: string;
-  readonly executable?: string;
-  readonly versionArgs?: ReadonlyArray<string>;
-  readonly installHint: string;
-}
-
-type VcsProbe = DiscoveryProbe & {
+interface VcsProbe {
   readonly kind: VcsDriverKind;
+  readonly label: string;
   readonly executable: string;
   readonly versionArgs: ReadonlyArray<string>;
-};
+  readonly installHint: string;
+}
 
 interface DiscoveryProbeResult<Kind extends string> {
   readonly kind: Kind;
@@ -63,22 +58,8 @@ export const layer = Layer.effect(
     const sourceControlProviders =
       yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
 
-    const probe = <Kind extends VcsDriverKind>(
-      input: DiscoveryProbe & { readonly kind: Kind },
-    ): Effect.Effect<DiscoveryProbeResult<Kind>> => {
-      const executable = input.executable;
-      const versionArgs = input.versionArgs;
-
-      if (!executable || !versionArgs) {
-        return Effect.succeed({
-          kind: input.kind,
-          label: input.label,
-          status: "missing" as const,
-          version: Option.none<string>(),
-          installHint: input.installHint,
-          detail: Option.some(input.installHint),
-        } satisfies DiscoveryProbeResult<Kind>);
-      }
+    const probe = (input: VcsProbe): Effect.Effect<DiscoveryProbeResult<VcsDriverKind>> => {
+      const { executable, versionArgs } = input;
 
       return process
         .run({
@@ -104,7 +85,7 @@ export const layer = Layer.effect(
                 ),
                 installHint: input.installHint,
                 detail: Option.none<string>(),
-              }) satisfies DiscoveryProbeResult<Kind>,
+              }) satisfies DiscoveryProbeResult<VcsDriverKind>,
           ),
           Effect.catch((cause) =>
             Effect.succeed({
@@ -115,7 +96,7 @@ export const layer = Layer.effect(
               version: Option.none<string>(),
               installHint: input.installHint,
               detail: SourceControlProviderDiscovery.detailFromCause(cause),
-            } satisfies DiscoveryProbeResult<Kind>),
+            } satisfies DiscoveryProbeResult<VcsDriverKind>),
           ),
         );
     };

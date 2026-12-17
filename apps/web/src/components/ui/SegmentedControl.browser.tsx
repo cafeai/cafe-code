@@ -37,28 +37,6 @@ function ControlledFixture({
   );
 }
 
-function indicator(): HTMLElement {
-  const element = document.querySelector<HTMLElement>('[data-slot="segmented-control-indicator"]');
-  if (!element) throw new Error("Segmented control indicator is not rendered");
-  return element;
-}
-
-function segment(name: string): HTMLElement {
-  return page.getByRole("button", { name, exact: true }).element() as HTMLElement;
-}
-
-// The indicator is placed with an inline `translate`, so its resting position
-// is the selected segment's offset within the track.
-function indicatorRestsOn(name: string): boolean {
-  const target = segment(name);
-  const style = indicator().style;
-  return (
-    (style.translate === `${target.offsetLeft}px 0px` ||
-      style.translate === `${target.offsetLeft}px`) &&
-    style.width === `${target.offsetWidth}px`
-  );
-}
-
 describe("SegmentedControl", () => {
   it("marks the selected option and slides the indicator when the selection changes", async () => {
     const onValueChange = vi.fn();

@@ -11674,6 +11674,220 @@ describe("ProviderRuntimeIngestion", () => {
     ).toEqual([{ count: 0 }]);
   });
 
+  it("counts a generic tool and task independently when their IDs happen to match", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const provider = ProviderDriverKind.make("codex");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const subagentRuntimeId = SubagentRuntimeId.make("10000000-0000-4000-8000-000000000010");
+    const createdAt = "2026-10-09T00:00:00.000Z";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("generic-work-runtime-binding"),
+        threadId,
+        createdAt,
+        session: {
+          threadId,
+          providerName: provider,
+          providerInstanceId,
+          subagentRuntimeId,
+          status: "ready",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: createdAt,
+        },
+      }),
+    );
+    const base = {
+      provider,
+      providerInstanceId,
+      subagentRuntimeId,
+      threadId,
+      turnId: asTurnId("independent-work"),
+      createdAt,
+    };
+    const control = {
+      taskId: "shared-id",
+      runtimeId: subagentRuntimeId,
+      capability: {
+        providerInstanceId,
+        taskGeneration: "00000000-0000-4000-8000-000000000002",
+        canStop: true,
+        canBackground: false,
+      },
+    };
+    harness.emit({
+      ...base,
+      type: "item.started",
+      eventId: asEventId("independent-item"),
+      itemId: asItemId("shared-id"),
+      payload: {
+        itemType: "dynamic_tool_call",
+        title: "Query",
+        individualTaskControl: { ...control, taskId: "separate-control" },
+      },
+    });
+    harness.emit({
+      ...base,
+      type: "task.started",
+      eventId: asEventId("independent-task"),
+      payload: { taskId: control.taskId, taskType: "local_bash", individualTaskControl: control },
+    });
+    await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.id === "independent-task"),
+    );
+    expect((await harness.readThreadShell(threadId))?.liveWork?.taskCount).toBe(2);
+  });
+
+  it("retains gemini-workflow-record workflows, deduplicates detached liveWork counts, and rejects unattributed or mismatched sources", async () => {
+    const harness = await createHarness();
+    const provider = ProviderDriverKind.make("gemini");
+    const providerInstanceId = ProviderInstanceId.make("gemini");
+    const subagentRuntimeId = SubagentRuntimeId.make("10000000-0000-4000-8000-000000000009");
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("turn-gemini-workflow");
+    const callId = "call_gemini_wf";
+    const taskId = RuntimeTaskId.make(callId);
+    const createdAt = "2026-10-09T00:00:00.000Z";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("gemini-wf-runtime-binding"),
+        threadId,
+        createdAt,
+        session: {
+          threadId,
+          providerName: provider,
+          providerInstanceId,
+          subagentRuntimeId,
+          status: "ready",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: createdAt,
+        },
+      }),
+    );
+    const workflow = {
+      runtimeId: subagentRuntimeId,
+      providerInstanceId,
+      source: "gemini-workflow-record" as const,
+      name: "Audit sections",
+      phases: [{ index: 1, title: "Discovery" }],
+      agents: [
+        { index: 1, phaseIndex: 1, label: "auditor", model: "self", status: "running" as const },
+      ],
+    };
+    const base = { provider, providerInstanceId, subagentRuntimeId, threadId, turnId, createdAt };
+
+    // Detached ACP tool update followed by promoted Gemini workflow on the same callId.
+    harness.emit({
+      ...base,
+      type: "item.updated",
+      raw: { source: "acp.jsonrpc", method: "session/update", payload: {} },
+      eventId: asEventId("gemini-wf-detached-tool"),
+      itemId: RuntimeItemId.make(callId),
+      payload: {
+        itemType: "command_execution",
+        status: "inProgress",
+        title: "Run run_workflow",
+        data: { geminiDetachedToolVersion: 1 },
+      },
+    });
+    const detached = await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.id === "gemini-wf-detached-tool"),
+    );
+    expect(
+      detached.activities.find((activity) => activity.id === "gemini-wf-detached-tool")?.payload,
+    ).toMatchObject({
+      itemId: callId,
+      geminiDetachedToolVersion: 1,
+      nativeWorkRuntimeId: subagentRuntimeId,
+    });
+    expect((await harness.readThreadShell(threadId))?.liveWork?.taskCount).toBe(1);
+    harness.emit({
+      ...base,
+      type: "task.started",
+      eventId: asEventId("gemini-wf-start"),
+      payload: { taskId, taskType: "workflow", description: "Audit sections", workflow },
+    });
+    await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.id === "gemini-wf-start"),
+    );
+    expect((await harness.readThreadShell(threadId))?.liveWork?.taskCount).toBe(1);
+
+    // Mismatched source stamps are stripped: Gemini without source, Claude with gemini source.
+    harness.emit({
+      ...base,
+      type: "task.progress",
+      eventId: asEventId("gemini-wf-missing-source"),
+      payload: {
+        taskId: RuntimeTaskId.make("missing-source"),
+        description: "Missing source",
+        workflow: { runtimeId: subagentRuntimeId, providerInstanceId, name: "Spoofed" },
+      },
+    });
+    harness.emit({
+      ...base,
+      provider: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      type: "task.progress",
+      eventId: asEventId("claude-with-gemini-source"),
+      payload: {
+        taskId: RuntimeTaskId.make("claude-mismatch"),
+        description: "Mismatched source",
+        workflow: {
+          runtimeId: subagentRuntimeId,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          source: "gemini-workflow-record",
+          name: "Spoofed",
+        },
+      },
+    });
+    harness.emit({
+      ...base,
+      type: "item.completed",
+      raw: { source: "acp.jsonrpc", method: "session/update", payload: {} },
+      eventId: asEventId("gemini-wf-tool-done"),
+      itemId: RuntimeItemId.make(callId),
+      payload: {
+        itemType: "command_execution",
+        status: "completed",
+        title: "Run run_workflow",
+        data: { geminiDetachedToolVersion: 1 },
+      },
+    });
+    harness.emit({
+      ...base,
+      type: "task.completed",
+      eventId: asEventId("gemini-wf-completed"),
+      payload: {
+        taskId,
+        status: "completed",
+        workflow: {
+          ...workflow,
+          agents: [{ ...workflow.agents[0]!, status: "completed" as const }],
+        },
+      },
+    });
+    const thread = await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.id === "gemini-wf-completed"),
+    );
+    expect((await harness.readThreadShell(threadId))?.liveWork?.taskCount).toBe(0);
+    const startRow = thread.activities.find((a) => a.id === "gemini-wf-start");
+    expect((startRow?.payload as Record<string, unknown> | undefined)?.workflow).toEqual(workflow);
+    expect((startRow?.payload as Record<string, unknown> | undefined)?.workflowRetentionId).toMatch(
+      /^sha256:workflow:/u,
+    );
+    for (const id of ["gemini-wf-missing-source", "claude-with-gemini-source"]) {
+      const row = thread.activities.find((a) => a.id === id);
+      expect(row?.payload).not.toHaveProperty("workflow");
+      expect(row?.payload).not.toHaveProperty("workflowRetentionId");
+    }
+  });
+
   it("does not reopen a settled root turn for ambient task visibility", async () => {
     const harness = await createHarness();
     const threadId = asThreadId("thread-1");

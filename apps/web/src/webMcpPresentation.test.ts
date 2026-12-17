@@ -36,7 +36,26 @@ describe("search-service MCP history presentation", () => {
       },
     },
     {
+      item: {
+        server: "codex_apps",
+        tool: "search_service__service2.web_run",
+        arguments: { search_query: [{ q: "ORAM" }] },
+      },
+    },
+    {
+      item: {
+        server: "codex_apps",
+        tool: "search_service.legal_search",
+        appContext: { connectorId: "connector_openai_search_service" },
+        arguments: { search_query: [{ q: "ORAM" }] },
+      },
+    },
+    {
       toolName: "mcp__codex_apps__search_service.web_run",
+      input: { system2_search_query: [{ q: "ORAM" }] },
+    },
+    {
+      toolName: "mcp__codex_apps__search_service__service2.web_run",
       input: { system2_search_query: [{ q: "ORAM" }] },
     },
     {

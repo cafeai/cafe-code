@@ -220,7 +220,6 @@ class ProviderDaemonListenError extends Data.TaggedError("ProviderDaemonListenEr
 export interface ProviderDaemonServerOptions {
   readonly mode?: ProviderRuntimeProcessMode;
   readonly daemonId?: ProviderDaemonId;
-  readonly drainingDaemonIds?: ReadonlyArray<ProviderDaemonId>;
   readonly transport?: ProviderDaemonTransport;
   readonly host?: string;
   readonly port?: number;

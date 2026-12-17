@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   DevicePreferencesPatch,
   DevicePreferencesSchema,
+  extractDevicePreferences,
   MAX_INLINE_RENDER_PLUGIN_BYTES,
 } from "./devicePreferences.ts";
 import {
@@ -31,6 +32,7 @@ import {
   DEFAULT_INTERFACE_SCALE_PERCENT,
   DEFAULT_POWER_SAVE_BLOCKER_MODE,
   DEFAULT_SHOW_SIDEBAR_ATTRIBUTION,
+  DEFAULT_SHOW_SIDEBAR_DEV_BADGE,
   DEFAULT_SIDEBAR_BRAND_IMAGE_DATA_URL,
   DEFAULT_SIDEBAR_BRAND_IMAGE,
   DEFAULT_SIDEBAR_STAR_SPEED,
@@ -55,6 +57,8 @@ import {
 } from "./settings.ts";
 
 const decodeClientSettings = Schema.decodeSync(ClientSettingsSchema);
+const decodeDevicePreferences = Schema.decodeSync(DevicePreferencesSchema);
+const decodeDevicePreferencesPatch = Schema.decodeSync(DevicePreferencesPatch);
 
 describe("default Axiom account", () => {
   it.each([{}, { providerInstances: {} }])(
@@ -254,6 +258,7 @@ describe("client settings", () => {
       DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
     );
     expect(DEFAULT_CLIENT_SETTINGS.showSidebarSearch).toBe(DEFAULT_SHOW_SIDEBAR_SEARCH);
+    expect(DEFAULT_CLIENT_SETTINGS.showSidebarDevBadge).toBe(DEFAULT_SHOW_SIDEBAR_DEV_BADGE);
     expect(DEFAULT_CLIENT_SETTINGS.showSidebarMascot).toBe(DEFAULT_SHOW_SIDEBAR_MASCOT);
     expect(DEFAULT_CLIENT_SETTINGS.showSidebarAttribution).toBe(DEFAULT_SHOW_SIDEBAR_ATTRIBUTION);
     expect(DEFAULT_CLIENT_SETTINGS.brandWordmarkPrefix).toBe(DEFAULT_BRAND_WORDMARK_PREFIX);
@@ -270,6 +275,15 @@ describe("client settings", () => {
     expect(decodeClientSettings({}).continueBackgroundAnimations).toBe(false);
     expect(decodeClientSettings({}).interfaceScalePercent).toBe(100);
     expect(decodeClientSettings({}).showSidebarSearch).toBe(true);
+    expect(decodeClientSettings({}).showSidebarDevBadge).toBe(true);
+    expect(decodeDevicePreferences({}).showSidebarDevBadge).toBe(true);
+    expect(decodeDevicePreferencesPatch({ showSidebarDevBadge: false })).toEqual({
+      showSidebarDevBadge: false,
+    });
+    expect(
+      extractDevicePreferences(decodeClientSettings({ showSidebarDevBadge: false }))
+        .showSidebarDevBadge,
+    ).toBe(false);
     expect(decodeClientSettings({}).showSidebarMascot).toBe(false);
     expect(decodeClientSettings({ showSidebarMascot: true }).showSidebarMascot).toBe(true);
     expect(decodeClientSettings({}).showSidebarAttribution).toBe(true);
@@ -387,6 +401,7 @@ describe("client settings", () => {
       decodeClientSettingsPatch({
         continueBackgroundAnimations: true,
         showSidebarSearch: false,
+        showSidebarDevBadge: false,
         showSidebarMascot: false,
         showSidebarAttribution: false,
         brandWordmarkPrefix: "  Acme  ",
@@ -406,6 +421,7 @@ describe("client settings", () => {
     ).toEqual({
       continueBackgroundAnimations: true,
       showSidebarSearch: false,
+      showSidebarDevBadge: false,
       showSidebarMascot: false,
       showSidebarAttribution: false,
       brandWordmarkPrefix: "Acme",

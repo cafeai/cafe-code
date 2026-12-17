@@ -12,7 +12,6 @@ import {
   getComposerTraitModels,
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
-  renderProviderTraitsPicker,
 } from "./composerProviderState";
 
 // Everything in composerProviderState is now data-driven by the model's
@@ -435,7 +434,6 @@ describe("provider traits render guards", () => {
       onPromptChange: () => {},
     };
 
-    expect(renderProviderTraitsPicker(args)).toBeNull();
     expect(renderProviderTraitsMenuContent(args)).toBeNull();
   });
 });

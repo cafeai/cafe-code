@@ -66,9 +66,6 @@ export const Tickets = Schema.Struct({
   ),
 });
 export const EmptyControl = Schema.Struct({});
-export const FixedError = Schema.Struct({
-  code: Schema.Literals(["UNAVAILABLE", "BUSY", "PROTOCOL_ERROR", "EXPIRED", "AUTH_DENIED"]),
-});
 export const Lookup = Schema.Struct({ networkId: Id32, locator: Id32 });
 export const DirectoryRecord = Schema.Struct({
   locator: Id32,

@@ -4,13 +4,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { RpcClient } from "effect/unstable/rpc";
 
 import { ClientTracingLive } from "../observability/clientTracing";
-import { clearAllTrackedRpcRequests } from "./requestLatencyState";
 import {
   createWsRpcProtocolLayer,
   makeWsRpcProtocolClient,
@@ -19,7 +17,7 @@ import {
   type WsRpcProtocolSocketUrlProvider,
 } from "./protocol";
 import { isTransportConnectionErrorMessage } from "./transportError";
-import { resetWsReconnectBackoff } from "./wsConnectionState";
+import { recordWsConnectionTerminalError, resetWsReconnectBackoff } from "./wsConnectionState";
 
 interface SubscribeOptions {
   readonly retryDelay?: Duration.Input;
@@ -28,14 +26,21 @@ interface SubscribeOptions {
   readonly tag?: string;
 }
 
-interface RequestOptions {
-  readonly timeout?: Option.Option<Duration.Input>;
-}
-
 const DEFAULT_SUBSCRIPTION_RETRY_DELAY_MS = Duration.millis(250);
 const MAX_NON_TRANSPORT_SUBSCRIPTION_RETRY_DELAY_MS = 10_000;
 const NON_TRANSPORT_SUBSCRIPTION_BACKOFF_RESET_MS = 30_000;
+const WS_CONNECTION_FAILURE_MESSAGE = "Unable to connect to the Cafe Code server WebSocket.";
+const WS_TRANSPORT_TERMINAL_LISTENER_ERROR = Symbol.for(
+  "cafecode.wsTransport.terminalListenerError",
+);
 const NOOP: () => void = () => undefined;
+
+function isTerminalStreamListenerError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    Object.getOwnPropertyDescriptor(error, WS_TRANSPORT_TERMINAL_LISTENER_ERROR)?.value === true
+  );
+}
 
 export function computeNonTransportSubscriptionRetryDelayMs(
   baseDelayMs: number,
@@ -74,6 +79,8 @@ export class WsTransport {
   private readonly url: WsRpcProtocolSocketUrlProvider;
   private readonly lifecycleHandlers: WsProtocolLifecycleHandlers | undefined;
   private disposed = false;
+  private disposePromise: Promise<void> | null = null;
+  private reportedTerminalListenerError = false;
   private hasReportedTransportDisconnect = false;
   private intentionalCloseDepth = 0;
   private reconnectChain: Promise<void> = Promise.resolve();
@@ -96,7 +103,6 @@ export class WsTransport {
 
   async request<TSuccess>(
     execute: (client: WsRpcProtocolClient) => Effect.Effect<TSuccess, Error, never>,
-    _options?: RequestOptions,
   ): Promise<TSuccess> {
     if (this.disposed) {
       throw new Error("Transport disposed");
@@ -105,29 +111,6 @@ export class WsTransport {
     const session = this.session;
     const client = await session.clientPromise;
     return await session.runtime.runPromise(Effect.suspend(() => execute(client)));
-  }
-
-  async requestStream<TValue>(
-    connect: (client: WsRpcProtocolClient) => Stream.Stream<TValue, Error, never>,
-    listener: (value: TValue) => void,
-  ): Promise<void> {
-    if (this.disposed) {
-      throw new Error("Transport disposed");
-    }
-
-    const session = this.session;
-    const client = await session.clientPromise;
-    await session.runtime.runPromise(
-      Stream.runForEach(connect(client), (value) =>
-        Effect.sync(() => {
-          try {
-            listener(value);
-          } catch {
-            // Swallow listener errors so the stream can finish cleanly.
-          }
-        }),
-      ),
-    );
   }
 
   /** Account-changing streams belong to one gesture and one socket lifetime.
@@ -285,11 +268,18 @@ export class WsTransport {
         throw new Error("Transport disposed");
       }
 
-      clearAllTrackedRpcRequests();
       this.lastHeartbeatPongAt = 0;
       const previousSession = this.session;
-      this.session = this.createSession();
+      const nextSession = this.createSession();
+      if (this.disposed) {
+        await this.closeSession(nextSession);
+        throw new Error("Transport disposed");
+      }
+      this.session = nextSession;
       await this.closeSession(previousSession);
+      if (this.disposed) {
+        throw new Error("Transport disposed");
+      }
     });
 
     this.reconnectChain = reconnectOperation.catch(() => undefined);
@@ -317,12 +307,37 @@ export class WsTransport {
   }
 
   async dispose() {
+    if (this.disposePromise) {
+      return this.disposePromise;
+    }
     if (this.disposed) {
       return;
     }
     this.disposed = true;
     this.openListeners.clear();
-    await this.closeSession(this.session);
+    this.streamRequestStartListeners?.clear();
+    const closePromise = this.closeSession(this.session);
+    this.disposePromise = closePromise;
+    await closePromise;
+  }
+
+  private retireFromTerminalListener(session: TransportSession): void {
+    if (this.session !== session || this.reportedTerminalListenerError) {
+      return;
+    }
+    this.reportedTerminalListenerError = true;
+    if (this.lifecycleHandlers?.trackGlobalConnectionStatus !== false) {
+      recordWsConnectionTerminalError(WS_CONNECTION_FAILURE_MESSAGE, {
+        connectionLabel: this.lifecycleHandlers?.getConnectionLabel?.() ?? null,
+        versionMismatchHint: this.lifecycleHandlers?.getVersionMismatchHint?.() ?? null,
+      });
+    }
+    try {
+      this.lifecycleHandlers?.onTerminalError?.(WS_CONNECTION_FAILURE_MESSAGE);
+    } catch {
+      // A renderer status observer must never prevent transport retirement.
+    }
+    void this.dispose().catch(() => undefined);
   }
 
   private closeSession(session: TransportSession) {
@@ -428,7 +443,7 @@ export class WsTransport {
     let requestStartListener: ((info: StreamRequestStartInfo) => void) | null = null;
     if (requestStart.onStarted) {
       requestStartListener = (info) => {
-        if (!isActive() || !info.stream) {
+        if (!isActive() || this.disposed || this.session !== session || !info.stream) {
           return;
         }
         if (requestStart.tag !== undefined && info.tag !== requestStart.tag) {
@@ -447,15 +462,18 @@ export class WsTransport {
         Effect.flatMap((client) =>
           Stream.runForEach(connect(client), (value) =>
             Effect.sync(() => {
-              if (!isActive()) {
+              if (!isActive() || this.disposed || this.session !== session) {
                 return;
               }
 
               markValueReceived();
               try {
                 listener(value);
-              } catch {
-                // Swallow listener errors so the stream stays live.
+              } catch (error) {
+                if (isTerminalStreamListenerError(error)) {
+                  this.retireFromTerminalListener(session);
+                }
+                // Swallow unrelated listener errors so the stream stays live.
               }
             }),
           ),

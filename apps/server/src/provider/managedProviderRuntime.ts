@@ -54,8 +54,20 @@ const PROVIDER_RUNTIME_METADATA = {
   },
 } as const;
 
+function readWindowsEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const target = name.toUpperCase();
+  const key = Object.keys(env)
+    .toSorted()
+    .find((entry) => entry.toUpperCase() === target && typeof env[entry] === "string");
+  return key === undefined ? undefined : env[key];
+}
+
 function readEnvValue(env: NodeJS.ProcessEnv, key: string): string | null {
-  const value = env[key];
+  const direct = env[key];
+  if (typeof direct === "string" && direct.trim().length > 0) {
+    return direct.trim();
+  }
+  const value = readWindowsEnvCaseInsensitive(env, key);
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
@@ -72,19 +84,32 @@ function resolveManagedRuntimeRoot(env: NodeJS.ProcessEnv): string | null {
   return localAppData ? windowsPathFromSegments(localAppData, "CafeCode", "managed") : null;
 }
 
+function setWindowsEnvCaseInsensitive(
+  env: NodeJS.ProcessEnv,
+  updates: Readonly<Record<string, string>>,
+): NodeJS.ProcessEnv {
+  const blocked = new Set(Object.keys(updates).map((key) => key.toUpperCase()));
+  const next: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!blocked.has(key.toUpperCase())) {
+      next[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(updates)) {
+    next[key] = value;
+  }
+  return next;
+}
+
 function prependWindowsPathEntries(
   env: NodeJS.ProcessEnv,
   entries: ReadonlyArray<string>,
 ): NodeJS.ProcessEnv {
-  const currentPath = env.PATH ?? env.Path ?? "";
+  const currentPath = readWindowsEnvCaseInsensitive(env, "PATH") ?? "";
   const nextPath = [...entries.filter((entry) => entry.trim().length > 0), currentPath]
     .filter((entry) => entry.trim().length > 0)
     .join(";");
-  return {
-    ...env,
-    PATH: nextPath,
-    Path: undefined,
-  };
+  return setWindowsEnvCaseInsensitive(env, { PATH: nextPath });
 }
 
 function providerRuntimeMetadata(provider: ProviderDriverKind) {
@@ -126,7 +151,7 @@ export function resolveManagedProviderRuntimeLayout(input: {
   let selectedRoot = managedRoot;
   let activeGeneration = false;
   try {
-    const activationPath = windowsPathFromSegments(managedRoot, "active-runtime.json");
+    const activationPath = path.join(managedRoot, "active-runtime.json");
     const entry = lstatSync(activationPath);
     if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 1024) return null;
     const activation = JSON.parse(readFileSync(activationPath, "utf8")) as {
@@ -155,12 +180,26 @@ export function resolveManagedProviderRuntimeLayout(input: {
     ? providerRoot
     : windowsPathFromSegments(providerRoot, "current");
   const binaryDir = windowsPathFromSegments(installRoot, "node_modules", ".bin");
+  // Sealed active generations stage Claude's native Windows executable directly
+  // at `@anthropic-ai/claude-code/bin/claude.exe`. Launch it natively instead
+  // of routing login, quota, health and SDK sessions through `claude.cmd`.
+  const binaryPath =
+    activeGeneration && input.provider === "claudeAgent"
+      ? windowsPathFromSegments(
+          installRoot,
+          "node_modules",
+          "@anthropic-ai",
+          "claude-code",
+          "bin",
+          "claude.exe",
+        )
+      : windowsPathFromSegments(binaryDir, `${metadata.binaryName}.cmd`);
 
   return {
     providerRoot,
     installRoot,
     binaryDir,
-    binaryPath: windowsPathFromSegments(binaryDir, `${metadata.binaryName}.cmd`),
+    binaryPath,
     nodeDir,
     npmPath,
     npmCacheDir: windowsPathFromSegments(managedRoot, "npm-cache"),
@@ -171,6 +210,7 @@ export function resolveManagedProviderRuntimeLayout(input: {
 export function makeManagedProviderMaintenanceCapabilities(input: {
   readonly definition: PackageManagedProviderMaintenanceDefinition;
   readonly layout: ManagedProviderRuntimeLayout | null;
+  readonly env?: NodeJS.ProcessEnv | undefined;
 }): ProviderMaintenanceCapabilities {
   if (!input.layout) {
     return makeManualOnlyProviderMaintenanceCapabilities({
@@ -191,6 +231,8 @@ export function makeManagedProviderMaintenanceCapabilities(input: {
       `${input.definition.npmPackageName}@latest`,
     ],
     updateLockKey: `managed-npm:${String(input.definition.provider)}`,
+    executionExecutable: input.layout.npmPath,
+    executionEnv: input.env,
   });
 }
 
@@ -245,14 +287,14 @@ export function resolveProviderRuntimeEnvironment(
   }
 
   const nextEnv = prependWindowsPathEntries(env, [layout.binaryDir, layout.nodeDir]);
+  const managedEnv = setWindowsEnvCaseInsensitive(nextEnv, {
+    npm_config_prefix: layout.npmPrefixDir,
+    npm_config_cache: layout.npmCacheDir,
+  });
   return {
     runtimeSource: "bundled",
     binaryPath: layout.binaryPath,
-    env: {
-      ...nextEnv,
-      npm_config_prefix: layout.npmPrefixDir,
-      npm_config_cache: layout.npmCacheDir,
-    },
+    env: managedEnv,
     maintenanceCapabilities:
       layout.installRoot === layout.providerRoot
         ? makeManualOnlyProviderMaintenanceCapabilities({
@@ -262,6 +304,7 @@ export function resolveProviderRuntimeEnvironment(
         : makeManagedProviderMaintenanceCapabilities({
             definition: input.packageMaintenance,
             layout,
+            env: managedEnv,
           }),
     layout,
     unavailableReason: null,

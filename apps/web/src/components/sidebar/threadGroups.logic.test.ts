@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadGroupId, ThreadId } from "@cafecode/contracts";
+import { EnvironmentId, ProjectId, ThreadGroupId, ThreadId } from "@cafecode/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import { describe, expect, it } from "vitest";
 
@@ -6,11 +6,13 @@ import type { SidebarThreadSummary } from "../../types";
 import {
   buildSidebarThreadGroupIndex,
   collectSidebarGroupDescendants,
+  collectVisibleThreadsFromRoots,
   layoutSidebarThreadGroupRows,
   sidebarCollapsedGroupVisibleMembers,
   sidebarGroupKeysContaining,
   sidebarRootThreadKey,
   sidebarThreadGroupKey,
+  type SidebarThreadGroupNode,
 } from "./threadGroups.logic";
 
 const environmentId = EnvironmentId.make("env");
@@ -164,6 +166,190 @@ describe("sidebar thread group index", () => {
         ["second", true, 1],
         ["third", false, 0],
       ]);
+    });
+  });
+
+  describe("archived and unrenderable membership boundaries", () => {
+    it("never exposes archived children in group membership, descendants, or layout", () => {
+      const archivedChild = summary("archived-child", {
+        groupId: ThreadGroupId.make("wave"),
+        archivedAt: "2026-11-11T00:00:00.000Z",
+      });
+      const soloParent = summary("solo-parent", { ownedGroups: [group("solo", "Solo")] });
+      const onlyArchivedMember = summary("only-archived", {
+        groupId: ThreadGroupId.make("solo"),
+        archivedAt: "2026-11-11T00:00:00.000Z",
+      });
+
+      const index = buildSidebarThreadGroupIndex([
+        coordinator,
+        a,
+        archivedChild,
+        soloParent,
+        onlyArchivedMember,
+      ]);
+
+      const wave = index.groupsByOwnerKey.get(key("coordinator"))?.[0];
+      expect(wave?.members.map((member) => member.id)).toEqual(["a"]);
+      expect(index.nestedThreadKeys.has(key("archived-child"))).toBe(false);
+      expect(index.parentGroupByMemberKey.has(key("archived-child"))).toBe(false);
+      expect(collectSidebarGroupDescendants(index, wave!).map((member) => member.id)).toEqual([
+        "a",
+      ]);
+      // A group whose only member is archived is omitted entirely.
+      expect(index.groupsByOwnerKey.has(key("solo-parent"))).toBe(false);
+
+      // Even a manually constructed node containing an archived member cannot leak it.
+      const poisonedNode: SidebarThreadGroupNode = {
+        ...wave!,
+        members: [a, archivedChild],
+      };
+      expect(collectSidebarGroupDescendants(index, poisonedNode).map((m) => m.id)).toEqual(["a"]);
+      expect(
+        layoutSidebarThreadGroupRows(index, [poisonedNode], [true], null)[0]?.visibleMembers.map(
+          (member) => member.id,
+        ),
+      ).toEqual(["a"]);
+      expect(
+        layoutSidebarThreadGroupRows(index, [poisonedNode], [false], key("archived-child"))[0]
+          ?.visibleMembers,
+      ).toEqual([]);
+    });
+
+    it("does not strand active standalone or project members under an archived parent", () => {
+      const archivedParent = summary("archived-parent", {
+        projectId: ProjectId.make("project-1"),
+        archivedAt: "2026-11-11T00:00:00.000Z",
+        ownedGroups: [group("wave", "Wave")],
+      });
+      const activeStandalone = summary("standalone-child", {
+        projectId: null,
+        groupId: ThreadGroupId.make("wave"),
+      });
+      const activeSubOwner = summary("standalone-mid", {
+        projectId: null,
+        groupId: ThreadGroupId.make("wave"),
+        ownedGroups: [group("sub", "Sub")],
+      });
+      const activeGrandchild = summary("standalone-leaf", {
+        projectId: null,
+        groupId: ThreadGroupId.make("sub"),
+      });
+
+      const index = buildSidebarThreadGroupIndex([
+        archivedParent,
+        activeStandalone,
+        activeSubOwner,
+        activeGrandchild,
+      ]);
+
+      expect(index.groupsByOwnerKey.has(key("archived-parent"))).toBe(false);
+      // Both direct active standalone children remain top-level instead of vanishing.
+      expect(index.nestedThreadKeys.has(key("standalone-child"))).toBe(false);
+      expect(index.nestedThreadKeys.has(key("standalone-mid"))).toBe(false);
+      // Grandchild still nests cleanly under its now top-level active parent.
+      expect(index.nestedThreadKeys.has(key("standalone-leaf"))).toBe(true);
+      expect(
+        index.groupsByOwnerKey.get(key("standalone-mid"))?.[0]?.members.map((m) => m.id),
+      ).toEqual(["standalone-leaf"]);
+    });
+
+    it("promotes active standalone descendants when an intermediate member is archived", () => {
+      const archivedMid = summary("bb", {
+        groupId: ThreadGroupId.make("wave"),
+        archivedAt: "2026-11-11T00:00:00.000Z",
+        ownedGroups: [group("sub", "Sub")],
+      });
+      const activeLeaf = summary("leaf", {
+        projectId: null,
+        groupId: ThreadGroupId.make("sub"),
+      });
+
+      const index = buildSidebarThreadGroupIndex([coordinator, archivedMid, activeLeaf]);
+
+      expect(index.groupsByOwnerKey.has(key("coordinator"))).toBe(false);
+      expect(index.nestedThreadKeys.has(key("leaf"))).toBe(false);
+    });
+
+    it("promotes active standalone members when an orphan project root is not renderable", () => {
+      const missingProjectParent = summary("orphan-project-parent", {
+        projectId: ProjectId.make("project-missing"),
+        ownedGroups: [group("wave", "Wave")],
+      });
+      const activeStandalone = summary("standalone-member", {
+        projectId: null,
+        groupId: ThreadGroupId.make("wave"),
+        ownedGroups: [group("sub", "Sub")],
+      });
+      const nestedLeaf = summary("standalone-leaf", {
+        projectId: null,
+        groupId: ThreadGroupId.make("sub"),
+      });
+
+      const index = buildSidebarThreadGroupIndex(
+        [missingProjectParent, activeStandalone, nestedLeaf],
+        {
+          isTopLevelRootVisible: (thread) => thread.projectId === null,
+        },
+      );
+
+      expect(index.groupsByOwnerKey.has(key("orphan-project-parent"))).toBe(false);
+      expect(index.nestedThreadKeys.has(key("standalone-member"))).toBe(false);
+      expect(index.nestedThreadKeys.has(key("standalone-leaf"))).toBe(true);
+    });
+
+    it("collects only expanded or active-path visible threads from roots with environment scope", () => {
+      const foreignEnv = EnvironmentId.make("env-foreign");
+      const foreignRoot = summary("foreign", { environmentId: foreignEnv });
+      const index = buildSidebarThreadGroupIndex([coordinator, a, b, c, unrelated]);
+      const waveKey = sidebarThreadGroupKey(environmentId, ThreadGroupId.make("wave"));
+      const subKey = sidebarThreadGroupKey(environmentId, ThreadGroupId.make("sub"));
+
+      // Collapsed groups exclude hidden members.
+      const collapsed = collectVisibleThreadsFromRoots({
+        roots: [coordinator, unrelated, foreignRoot],
+        threadGroupIndex: index,
+        expandedThreadGroupKeys: [],
+        activeThreadKey: null,
+        environmentId,
+      });
+      expect([...collapsed.keys()].toSorted()).toEqual(
+        [key("coordinator"), key("unrelated")].toSorted(),
+      );
+
+      // Active deeply nested chat pins its path (bb and c) without exposing sibling a.
+      const activePath = collectVisibleThreadsFromRoots({
+        roots: [coordinator],
+        threadGroupIndex: index,
+        expandedThreadGroupKeys: [],
+        activeThreadKey: key("c"),
+        environmentId,
+      });
+      expect([...activePath.keys()].toSorted()).toEqual(
+        [key("coordinator"), key("bb"), key("c")].toSorted(),
+      );
+
+      // Expanded groups expose direct and nested visible members.
+      const expanded = collectVisibleThreadsFromRoots({
+        roots: [coordinator],
+        threadGroupIndex: index,
+        expandedThreadGroupKeys: [waveKey, subKey],
+        activeThreadKey: null,
+        environmentId,
+      });
+      expect([...expanded.keys()].toSorted()).toEqual(
+        [key("coordinator"), key("a"), key("bb"), key("c")].toSorted(),
+      );
+
+      // Null environment fails closed.
+      const missingEnv = collectVisibleThreadsFromRoots({
+        roots: [coordinator],
+        threadGroupIndex: index,
+        expandedThreadGroupKeys: [waveKey],
+        activeThreadKey: null,
+        environmentId: null,
+      });
+      expect(missingEnv.size).toBe(0);
     });
   });
 });

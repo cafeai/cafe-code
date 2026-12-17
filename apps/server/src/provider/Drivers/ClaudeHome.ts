@@ -1,4 +1,8 @@
 import * as NodeOS from "node:os";
+// Windows path normalization is required when resolving simulated Windows
+// provider configuration paths on foreign hosts.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { win32 as win32Path } from "node:path";
 
 import {
   CLAUDE_MAX_CONCURRENT_SUBAGENTS,
@@ -9,13 +13,43 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
 import { expandHomePath } from "../../pathExpansion.ts";
+import {
+  deletePlatformEnvKey,
+  readPlatformEnvValue,
+  setPlatformEnvValue,
+} from "../ProviderInstanceEnvironment.ts";
+
+const WINDOWS_ABSOLUTE_PATH_PATTERN = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
+
+function resolvePathForPlatform(
+  path: Path.Path,
+  targetPath: string,
+  platform: NodeJS.Platform,
+): string {
+  return platform === "win32" && WINDOWS_ABSOLUTE_PATH_PATTERN.test(targetPath)
+    ? win32Path.resolve(targetPath)
+    : path.resolve(targetPath);
+}
+
+function joinPathForPlatform(
+  path: Path.Path,
+  baseDir: string,
+  segment: string,
+  platform: NodeJS.Platform,
+): string {
+  return platform === "win32" && WINDOWS_ABSOLUTE_PATH_PATTERN.test(baseDir)
+    ? win32Path.join(baseDir, segment)
+    : path.join(baseDir, segment);
+}
 
 export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
+  platform: NodeJS.Platform = process.platform,
 ): Effect.fn.Return<string, never, Path.Path> {
   const path = yield* Path.Path;
   const homePath = config.homePath.trim();
-  return path.resolve(homePath.length > 0 ? expandHomePath(homePath) : NodeOS.homedir());
+  const target = homePath.length > 0 ? expandHomePath(homePath) : NodeOS.homedir();
+  return resolvePathForPlatform(path, target, platform);
 });
 
 export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function* (
@@ -24,8 +58,8 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
   platform: NodeJS.Platform = process.platform,
 ): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
   const path = yield* Path.Path;
-  const resolvedHomePath = yield* resolveClaudeHomePath(config);
-  const configuredConfigDir = baseEnv.CLAUDE_CONFIG_DIR?.trim();
+  const resolvedHomePath = yield* resolveClaudeHomePath(config, platform);
+  const configuredConfigDir = readPlatformEnvValue(baseEnv, "CLAUDE_CONFIG_DIR", platform)?.trim();
   const maxConcurrentSubagents = config.maxConcurrentSubagents;
   const maxOutputTokens = config.maxOutputTokens;
 
@@ -72,25 +106,38 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
   // Explicit config directories and custom account homes retain their selection.
   // https://code.claude.com/docs/en/authentication#credential-management
   // https://github.com/anthropics/claude-code/issues/92252
-  const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
-    HOME: resolvedHomePath,
-    // Omission preserves user-owned inherited configuration. Explicit instance
-    // settings win only for newly created environments; they cannot change a
-    // running query or a sibling instance that shares the same base object.
-    ...(maxConcurrentSubagents !== undefined
-      ? { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(maxConcurrentSubagents) }
-      : {}),
-    ...(maxOutputTokens !== undefined
-      ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOutputTokens) }
-      : {}),
-  };
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  setPlatformEnvValue(env, "HOME", resolvedHomePath, platform);
+  // Omission preserves user-owned inherited configuration. Explicit instance
+  // settings win only for newly created environments; they cannot change a
+  // running query or a sibling instance that shares the same base object.
+  if (maxConcurrentSubagents !== undefined) {
+    setPlatformEnvValue(
+      env,
+      "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+      String(maxConcurrentSubagents),
+      platform,
+    );
+  }
+  if (maxOutputTokens !== undefined) {
+    setPlatformEnvValue(env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS", String(maxOutputTokens), platform);
+  }
   if (configuredConfigDir) {
-    env.CLAUDE_CONFIG_DIR = path.resolve(configuredConfigDir);
+    setPlatformEnvValue(
+      env,
+      "CLAUDE_CONFIG_DIR",
+      resolvePathForPlatform(path, configuredConfigDir, platform),
+      platform,
+    );
   } else if (platform === "darwin" && config.homePath.trim().length === 0) {
-    delete env.CLAUDE_CONFIG_DIR;
+    deletePlatformEnvKey(env, "CLAUDE_CONFIG_DIR", platform);
   } else {
-    env.CLAUDE_CONFIG_DIR = path.join(resolvedHomePath, ".claude");
+    setPlatformEnvValue(
+      env,
+      "CLAUDE_CONFIG_DIR",
+      joinPathForPlatform(path, resolvedHomePath, ".claude", platform),
+      platform,
+    );
   }
   return env;
 });

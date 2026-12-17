@@ -124,14 +124,30 @@ export function deriveActiveProviderTasks(context: ProviderTasksContext): Active
         ...readProviderTaskPresentation(activity, entry?.command ?? entry?.detail ?? entry?.label),
       });
     }
-  for (const activity of deriveForegroundTools(
+  const foregroundTools = deriveForegroundTools(
     context.activities,
     context.activeTurnId ?? null,
     context.activeTurnRunning === true,
-  )) {
+  );
+  if (!foregroundTools.length) return [...current.values()];
+  const geminiWorkflowTools = new Set(
+    deriveWorkflowTasks(context)
+      .filter(
+        (task) => task.workflow.source === "gemini-workflow-record" && task.status === "running",
+      )
+      .map((task) => JSON.stringify(["tool", task.turnId, task.taskId])),
+  );
+  for (const activity of foregroundTools) {
     const payload = activity.payload as Record<string, unknown>;
     const key = JSON.stringify(["tool", activity.turnId, payload.itemId]);
-    if (current.has(key) || !activity.turnId) continue;
+    if (
+      current.has(key) ||
+      !activity.turnId ||
+      (geminiWorkflowTools.has(key) &&
+        (payload.nativeWorkRuntimeId === undefined ||
+          payload.nativeWorkRuntimeId === context.runtimeSession?.subagentRuntimeId))
+    )
+      continue;
     const entry = deriveWorkLogEntries([{ ...activity, kind: "tool.updated" }], activity.turnId)[0];
     current.set(key, {
       key,

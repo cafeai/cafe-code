@@ -853,7 +853,6 @@ function PairDeviceRow({
   return (
     <SettingsNestedRow
       title={uiText("Pair a device", undefined, undefined, uiLocale)}
-      className="pb-2"
       control={
         <>
           {availableEndpoints.length > 1 && selectedEndpoint ? (
@@ -1320,7 +1319,6 @@ const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
     <>
       <SettingsRow
         searchId="connections.adminPassword"
-        className="pb-3.5"
         title={uiText("Admin password", undefined, undefined, uiLocale)}
         description={uiText("Sign in from the pairing screen.", undefined, undefined, uiLocale)}
         status={
@@ -2074,7 +2072,7 @@ export function ConnectionsSettings() {
     uiLocale,
   );
   const renderNetworkAccessNested = () => (
-    <SettingsNested open={isLocalBackendNetworkAccessible} className="mb-0">
+    <SettingsNested open={isLocalBackendNetworkAccessible}>
       <ReachableAddressChips
         endpoints={visibleDesktopNetworkAdvertisedEndpoints}
         defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
@@ -2102,7 +2100,6 @@ export function ConnectionsSettings() {
   const renderNetworkAccessRow = () => (
     <SettingsRow
       searchId="connections.networkAccess"
-      className="pb-3.5"
       title={networkAccessTitle}
       description={desktopServerExposureState ? networkAccessDescription : exposureSkeleton}
       status={
@@ -2130,7 +2127,6 @@ export function ConnectionsSettings() {
   const renderDisabledNetworkAccessRow = () => (
     <SettingsRow
       searchId="connections.networkAccess"
-      className="pb-3.5"
       title={
         <>
           {networkAccessTitle}

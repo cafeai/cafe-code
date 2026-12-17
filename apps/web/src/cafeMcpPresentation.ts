@@ -1,4 +1,6 @@
 import { uiText } from "@cafecode/shared/i18n";
+import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import { isMcpToolPayloadFailed } from "./codexMcpPresentation";
 
 /** Presentation only. Recognizing an invocation name never authenticates its
  * server, grants management authority or confirms native/provider adoption. */
@@ -47,12 +49,20 @@ const ACTIONS = {
   list_scheduled_followups: "schedules",
   request_scheduled_followup: "schedule",
   pause_scheduled_followup: "pauseSchedule",
+  publish_visualization: "publishVisualization",
 } as const;
 export type CafeMcpTool = keyof typeof ACTIONS;
 export interface CafeMcpHistoryAction {
   readonly tool: CafeMcpTool;
+  readonly preview?: string;
   readonly state: "running" | "completed" | "failed";
 }
+
+const SCHEDULING_TOOLS = new Set<string>([
+  "list_scheduled_followups",
+  "request_scheduled_followup",
+  "pause_scheduled_followup",
+]);
 
 function own(value: unknown, key: string): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -66,16 +76,60 @@ function own(value: unknown, key: string): unknown {
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 && value.length <= 512 ? value : undefined;
 }
-const namespace = /^cafe[-_]code(?:[-_][a-f0-9]{16})?$/u;
-const encoded =
+const managementNamespace = /^cafe[-_]code(?:[-_][a-f0-9]{16})?$/u;
+// Session-scoped scheduling attaches as `cafe-<22 base64url chars>` (see
+// apps/server/src/scheduledFollowups/sessionRuntime.ts).
+const schedulingNamespace = /^cafe[-_][A-Za-z0-9_-]{22}$/u;
+// Session-scoped visualizations attach as `cafe-visualizations-<22 base64url chars>`
+// (see apps/server/src/visualizations/sessionRuntime.ts).
+const visualizationNamespace = /^cafe[-_]visualizations[-_][A-Za-z0-9_-]{22}$/u;
+const encodedManagement =
   /^(?:mcp__)?(?<server>cafe[-_]code(?:[-_][a-f0-9]{16})?)(?:__|[._])(?<tool>[a-z][a-z0-9_]{0,95})$/u;
+const encodedScheduling =
+  /^(?:mcp__)?(?<server>cafe[-_][A-Za-z0-9_-]{22})(?:__|[._])(?<tool>list_scheduled_followups|request_scheduled_followup|pause_scheduled_followup)$/u;
+const encodedVisualization =
+  /^(?:mcp__)?(?<server>cafe[-_]visualizations[-_][A-Za-z0-9_-]{22})(?:__|[._])(?<tool>publish_visualization)$/u;
+
+function resolveCafeToolForServer(server: string, tool: string): CafeMcpTool | null {
+  if (managementNamespace.test(server)) {
+    return tool !== "publish_visualization" && Object.hasOwn(ACTIONS, tool)
+      ? (tool as CafeMcpTool)
+      : null;
+  }
+  if (visualizationNamespace.test(server)) {
+    return tool === "publish_visualization" ? "publish_visualization" : null;
+  }
+  if (schedulingNamespace.test(server)) {
+    return SCHEDULING_TOOLS.has(tool) ? (tool as CafeMcpTool) : null;
+  }
+  return null;
+}
+
+function readVisualizationTitlePreview(
+  item: unknown,
+  data: unknown,
+  rawInput: unknown,
+): string | undefined {
+  let args = own(item, "arguments") ?? own(data, "input") ?? own(rawInput, "tool_input");
+  if (typeof args === "string") {
+    try {
+      args = args.length <= 65_536 ? JSON.parse(args) : null;
+    } catch {
+      args = null;
+    }
+  }
+  const title = own(args, "title");
+  if (typeof title !== "string") return undefined;
+  const bounded = title.slice(0, 1_024).trim();
+  return bounded ? summarizeToolArguments(bounded, 120) : undefined;
+}
 
 /** Read only retained invocation metadata: Codex's structured item, Claude's
  * toolName, OpenCode's tool, or ACP's rawInput.tool_name. Titles, arguments,
  * result prose and root completion cannot invent an invocation or success. */
 export function readCafeMcpInvocation(
   payload: unknown,
-): { tool: CafeMcpTool | null; failed: boolean } | undefined {
+): { tool: CafeMcpTool | null; preview?: string; failed: boolean } | undefined {
   const itemType = own(payload, "itemType");
   if (itemType !== "mcp_tool_call" && itemType !== "dynamic_tool_call") return undefined;
   const data = own(payload, "data");
@@ -86,20 +140,27 @@ export function readCafeMcpInvocation(
   const itemTool = text(own(item, "tool"));
   const name =
     text(own(data, "toolName")) ?? text(own(data, "tool")) ?? text(own(rawInput, "tool_name"));
-  let candidate: string | undefined;
-  if (server && itemTool && namespace.test(server)) candidate = itemTool;
-  else if (rawServer === undefined && itemTool === undefined && name)
-    candidate = encoded.exec(name)?.groups?.tool;
+  let resolved: CafeMcpTool | null = null;
+  if (server && itemTool) {
+    resolved = resolveCafeToolForServer(server, itemTool);
+  } else if (rawServer === undefined && itemTool === undefined && name) {
+    const match =
+      encodedManagement.exec(name) ??
+      encodedVisualization.exec(name) ??
+      encodedScheduling.exec(name);
+    if (match?.groups?.server && match.groups.tool) {
+      resolved = resolveCafeToolForServer(match.groups.server, match.groups.tool);
+    }
+  }
   if (server === undefined && itemTool === undefined && name === undefined) return undefined;
-  const result = own(item, "result");
-  const error = own(item, "error");
+  const preview =
+    resolved === "publish_visualization"
+      ? readVisualizationTitlePreview(item, data, rawInput)
+      : undefined;
   return {
-    tool: candidate && Object.hasOwn(ACTIONS, candidate) ? (candidate as CafeMcpTool) : null,
-    failed:
-      own(payload, "status") === "declined" ||
-      own(result, "isError") === true ||
-      (typeof error === "string" && error.length > 0) ||
-      (error !== null && typeof error === "object"),
+    tool: resolved,
+    ...(preview ? { preview } : {}),
+    failed: isMcpToolPayloadFailed(payload, item, server),
   };
 }
 
@@ -326,6 +387,11 @@ export function cafeMcpHistoryTitle({ tool, state }: CafeMcpHistoryAction): stri
     case "pauseSchedule":
       return uiText(
         "{state, select, running {Pausing Cafe Code scheduled follow-up} completed {Paused Cafe Code scheduled follow-up} other {Could not pause Cafe Code scheduled follow-up}}",
+        { state },
+      );
+    case "publishVisualization":
+      return uiText(
+        "{state, select, running {Publishing visualization} completed {Published visualization} other {Could not publish visualization}}",
         { state },
       );
   }

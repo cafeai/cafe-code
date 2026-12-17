@@ -27,6 +27,7 @@ import rootPackageJson from "../../../package.json" with { type: "json" };
 import desktopPackageJson from "../../desktop/package.json" with { type: "json" };
 import serverPackageJson from "../package.json" with { type: "json" };
 import { publishPortableSourceDebugBuild } from "@cafecode/shared/sourceDebugBuild";
+import { makeWindowsSafeCommand } from "../src/provider/windowsCommand.ts";
 
 interface PackageJson {
   name: string;
@@ -656,12 +657,10 @@ const publishCmd = Command.make(
 
             yield* Effect.log(`[cli] Running: npm ${args.join(" ")}`);
             yield* runCommand(
-              ChildProcess.make("npm", [...args], {
+              makeWindowsSafeCommand("npm", [...args], {
                 cwd: serverDir,
                 stdout: config.verbose ? "inherit" : "ignore",
                 stderr: "inherit",
-                // Windows needs shell mode to resolve .cmd shims.
-                shell: process.platform === "win32",
               }),
             );
           }),
@@ -699,11 +698,10 @@ const packCmd = Command.make(
             const args = ["pack", "--pack-destination", packDestination];
             yield* Effect.log(`[cli] Running: npm ${args.join(" ")}`);
             yield* runCommand(
-              ChildProcess.make("npm", args, {
+              makeWindowsSafeCommand("npm", args, {
                 cwd: serverDir,
                 stdout: "inherit",
                 stderr: "inherit",
-                shell: process.platform === "win32",
               }),
             );
           }),

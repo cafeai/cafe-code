@@ -27,10 +27,6 @@ export function formatTimestamp(isoDate: string, timestampFormat: TimestampForma
   return uiFormatDateTime(new Date(isoDate), getTimestampFormatOptions(timestampFormat, true));
 }
 
-export function formatShortTimestamp(isoDate: string, timestampFormat: TimestampFormat): string {
-  return uiFormatDateTime(new Date(isoDate), getTimestampFormatOptions(timestampFormat, false));
-}
-
 /** Recorded diagnostic instants use the viewer's native date/zone, never now. */
 export function getDiagnosticTimestampFormatOptions(
   timestampFormat: TimestampFormat,

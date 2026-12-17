@@ -48,6 +48,7 @@ import {
   __setEnvironmentApiOverrideForTests,
   readEnvironmentApi,
 } from "../environmentApi";
+import { updateDevicePreferences } from "../hooks/devicePreferencesState";
 import { applyClientSettingsUpdated, getServerConfig } from "../rpc/serverState";
 import { useUiStateStore } from "../uiStateStore";
 import { createFollowUpQueuePersistence } from "./chat/followUpQueuePersistence";
@@ -474,6 +475,57 @@ describe("ChatView full app (desk)", () => {
     } finally {
       await mounted.cleanup();
     }
+  });
+
+  it("omits italic preview styling on the top title when Desk and Chat tabs are both off", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "desk-preview",
+    });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: withSecondThread(
+          createSnapshotForTargetUser({
+            targetMessageId: MessageId.make("single-view-title-style"),
+            targetText: "Single-view title styling fixture",
+          }),
+        ),
+      });
+      updateDevicePreferences({ deskEnabled: false, showDeskTabs: false });
+      await owner.own("config", () =>
+        vi.waitFor(() => {
+          expect(useDeskStore.getState().openPolicy).toBe("single");
+          expect(document.querySelector('[role="tablist"]')).toBeNull();
+        }),
+      );
+      await owner.own("second-row", () => page.getByTestId(`thread-row-${secondId}`).click());
+      await owner.own("preview", () =>
+        vi.waitFor(() => {
+          expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBe(secondKey);
+          const heading = document.querySelector<HTMLElement>(
+            ".desk-title-header [data-chat-header-title]",
+          );
+          expect(heading?.textContent).toBe("Second Desk chat");
+          expect(heading?.closest<HTMLElement>(".desk-title-header")?.dataset.preview).toBe(
+            "false",
+          );
+          expect(getComputedStyle(heading!).fontStyle).toBe("normal");
+        }),
+      );
+
+      // Re-enabling Desk while keeping Chat tabs hidden restores the preview distinction.
+      updateDevicePreferences({ deskEnabled: true });
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          expect(useDeskStore.getState().openPolicy).toBe("tabs");
+          const heading = document.querySelector<HTMLElement>(
+            ".desk-title-header [data-chat-header-title]",
+          );
+          expect(heading?.closest<HTMLElement>(".desk-title-header")?.dataset.preview).toBe("true");
+          expect(getComputedStyle(heading!).fontStyle).toBe("italic");
+        }),
+      );
+    });
   });
 
   it.for(["before switching", "while away"] as const)(
@@ -1446,21 +1498,12 @@ describe("ChatView full app (desk)", () => {
       scroller.scrollTop = 300;
       scroller.dispatchEvent(new Event("scroll"));
       await owner.own("layout", waitForLayout);
-      await owner.own("controls", () =>
-        vi.waitFor(() => expect(document.body.textContent).toContain("Scroll to bottom")),
-      );
+      const scrollControl = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+      await owner.own("controls", () => expect.element(scrollControl).toBeVisible());
+      expect(scrollControl.element().textContent?.trim()).toBe("");
+      expect(document.querySelector('[data-chat-timeline-scroll-slot="true"]')).not.toBeNull();
       const reviewOffset = scroller.scrollTop;
       expect(reviewOffset).toBeLessThan(scroller.scrollHeight - scroller.clientHeight - 100);
-      const scrollControl = page.getByRole("button", { name: "Scroll to bottom", exact: true });
-      await owner.own("controls", () => scrollControl.hover());
-      const hideScrollControl = page.getByRole("button", {
-        name: "Hide until bottom",
-        exact: true,
-      });
-      await owner.own("controls", () => expect.element(hideScrollControl).toBeVisible());
-      await owner.own("controls", () => hideScrollControl.click());
-      await owner.own("closed", () => expect.element(scrollControl).not.toBeInTheDocument());
-      expect(scroller.scrollTop).toBe(reviewOffset);
       owner.assertActive();
       useDeskStore.getState().dispatch({ type: "open", target: secondTarget });
       await owner.own("tab", () => vi.waitFor(() => expect(scroller.isConnected).toBe(false)));
@@ -1485,6 +1528,15 @@ describe("ChatView full app (desk)", () => {
         vi.waitFor(() => expect(Math.abs(restored.scrollTop - reviewOffset)).toBeLessThan(100)),
       );
       expect(restored.scrollTop).toBeLessThan(restored.scrollHeight - restored.clientHeight - 100);
+      await owner.own("controls", () => expect.element(scrollControl).toBeVisible());
+      await owner.own("controls", () => scrollControl.click());
+      await owner.own("layout", () =>
+        vi.waitFor(() =>
+          expect(
+            Math.abs(restored.scrollHeight - restored.clientHeight - restored.scrollTop),
+          ).toBeLessThanOrEqual(16),
+        ),
+      );
       await owner.own("closed", () => expect.element(scrollControl).not.toBeInTheDocument());
     });
   });
@@ -1750,7 +1802,7 @@ describe("ChatView full app (desk)", () => {
     });
   });
 
-  it("shows Scroll to bottom only once the current message scrolls offscreen below and without options dots", async (context) => {
+  it("switches between Scroll to top of current message and Scroll to bottom across a tall message in the timeline top-right corner", async (context) => {
     const owner = createChatViewCallerOwner(context, mountChatView, {
       label: "desk-scroll-current-message-offscreen",
     });
@@ -1815,7 +1867,32 @@ describe("ChatView full app (desk)", () => {
       );
       await owner.own("layout", waitForLayout);
 
+      const scrollTopControl = page.getByRole("button", {
+        name: "Scroll to top of current message",
+        exact: true,
+      });
+      const scrollBottomControl = page.getByRole("button", {
+        name: "Scroll to bottom",
+        exact: true,
+      });
+
+      // At the bottom of a tall current message, the top-right timeline square jumps to its start.
+      await owner.own("controls", () => expect.element(scrollTopControl).toBeVisible());
+      await owner.own("controls", () =>
+        expect.element(scrollBottomControl).not.toBeInTheDocument(),
+      );
+      expect(scrollTopControl.element().textContent?.trim()).toBe("");
+      const slot = document.querySelector<HTMLElement>('[data-chat-timeline-scroll-slot="true"]');
+      expect(slot).not.toBeNull();
+      expect(document.querySelector('[data-chat-composer-scroll-slot="true"]')).toBeNull();
+
       const scrollerRect = scroller.getBoundingClientRect();
+      const buttonRect = scrollTopControl.element().getBoundingClientRect();
+      expect(Math.abs(buttonRect.width - buttonRect.height)).toBeLessThanOrEqual(1);
+      expect(buttonRect.top).toBeGreaterThanOrEqual(scrollerRect.top);
+      expect(buttonRect.right).toBeLessThanOrEqual(scrollerRect.right);
+      expect(buttonRect.bottom).toBeLessThanOrEqual(scrollerRect.top + 60);
+
       const lastRect = lastMessageElement.getBoundingClientRect();
       const lastMessageOffsetTop = scroller.scrollTop + (lastRect.top - scrollerRect.top);
       const stillOnscreenTop = Math.round(lastMessageOffsetTop + 200);
@@ -1823,16 +1900,33 @@ describe("ChatView full app (desk)", () => {
         scroller.clientHeight,
       );
 
+      // Clicking "Scroll to top of current message" jumps to the message top and flips to Scroll to bottom.
+      await owner.own("controls", () => scrollTopControl.click());
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          const currentTop = lastMessageElement.getBoundingClientRect().top;
+          const viewportTop = scroller.getBoundingClientRect().top;
+          expect(currentTop).toBeGreaterThanOrEqual(viewportTop - 8);
+          expect(currentTop).toBeLessThanOrEqual(viewportTop + 32);
+        }),
+      );
+      await owner.own("controls", () => expect.element(scrollBottomControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollTopControl).not.toBeInTheDocument());
+
+      // Scrolling partway down the tall message switches back to Scroll to top of current message.
       owner.assertActive();
-      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 200, bubbles: true }));
       scroller.scrollTop = stillOnscreenTop;
       scroller.dispatchEvent(new Event("scroll"));
       await owner.own("layout", () =>
         vi.waitFor(() => expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true")),
       );
-      const scrollControl = page.getByRole("button", { name: "Scroll to bottom", exact: true });
-      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+      await owner.own("controls", () => expect.element(scrollTopControl).toBeVisible());
+      await owner.own("controls", () =>
+        expect.element(scrollBottomControl).not.toBeInTheDocument(),
+      );
 
+      // Scrolling strictly above the current message switches to Scroll to bottom.
       const offscreenBelowTop = Math.max(
         0,
         Math.floor(lastMessageOffsetTop - scroller.clientHeight - 300),
@@ -1840,19 +1934,28 @@ describe("ChatView full app (desk)", () => {
       owner.assertActive();
       scroller.scrollTop = offscreenBelowTop;
       scroller.dispatchEvent(new Event("scroll"));
-      await owner.own("controls", () => expect.element(scrollControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollBottomControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollTopControl).not.toBeInTheDocument());
       expect(document.querySelector("[data-scroll-to-bottom-options]")).toBeNull();
       expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
 
-      owner.assertActive();
-      scroller.scrollTop = stillOnscreenTop;
-      scroller.dispatchEvent(new Event("scroll"));
-      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
-      expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
+      // Clicking Scroll to bottom returns to the bottom of the tall message and restores Scroll to top.
+      await owner.own("controls", () => scrollBottomControl.click());
+      await owner.own("layout", () =>
+        vi.waitFor(() =>
+          expect(
+            Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop),
+          ).toBeLessThanOrEqual(16),
+        ),
+      );
+      await owner.own("controls", () => expect.element(scrollTopControl).toBeVisible());
+      await owner.own("controls", () =>
+        expect.element(scrollBottomControl).not.toBeInTheDocument(),
+      );
     });
   });
 
-  it("keeps Scroll to bottom hidden across a multi-row active turn until scrolling above its start", async (context) => {
+  it("targets the final message of a multi-row active turn for Scroll to top of current message and switches to Scroll to bottom above it", async (context) => {
     const owner = createChatViewCallerOwner(context, mountChatView, {
       label: "desk-scroll-current-message-offscreen",
     });
@@ -1974,6 +2077,16 @@ describe("ChatView full app (desk)", () => {
       );
       await owner.own("layout", waitForLayout);
 
+      const scrollTopControl = page.getByRole("button", {
+        name: "Scroll to top of current message",
+        exact: true,
+      });
+      const scrollBottomControl = page.getByRole("button", {
+        name: "Scroll to bottom",
+        exact: true,
+      });
+      await owner.own("controls", () => expect.element(scrollTopControl).toBeVisible());
+
       const initialScrollerRect = scroller.getBoundingClientRect();
       const trailingOffsetTop =
         scroller.scrollTop +
@@ -2010,10 +2123,11 @@ describe("ChatView full app (desk)", () => {
       expect(commentaryRect.top).toBeLessThan(scrollerRect.bottom);
       expect(commentaryRect.bottom).toBeGreaterThan(scrollerRect.top);
       expect(scroller.scrollTop + scroller.clientHeight).toBeLessThan(trailingOffsetTop);
-      const scrollControl = page.getByRole("button", { name: "Scroll to bottom", exact: true });
-      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+      // Above the trailing reply (viewing earlier commentary/work): shows Scroll to bottom.
+      await owner.own("controls", () => expect.element(scrollBottomControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollTopControl).not.toBeInTheDocument());
 
-      // Now scroll above the start of the active turn: Scroll to bottom must appear.
+      // Now scroll even higher above the start of the active turn: Scroll to bottom stays visible.
       const commentaryOffsetTop =
         scroller.scrollTop + (commentaryElement.getBoundingClientRect().top - scrollerRect.top);
       expect(commentaryOffsetTop).toBeGreaterThan(scroller.clientHeight + 200);
@@ -2024,15 +2138,36 @@ describe("ChatView full app (desk)", () => {
       owner.assertActive();
       scroller.scrollTop = offscreenAboveTurnTop;
       scroller.dispatchEvent(new Event("scroll"));
-      await owner.own("controls", () => expect.element(scrollControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollBottomControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollTopControl).not.toBeInTheDocument());
       expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
 
-      // Returning back onto the start of the active turn hides Scroll to bottom again.
+      // Returning past the start of the final trailing message switches back to Scroll to top of current message.
       owner.assertActive();
-      scroller.scrollTop = Math.round(commentaryOffsetTop + 100);
+      scroller.scrollTop = Math.round(trailingOffsetTop + 120);
       scroller.dispatchEvent(new Event("scroll"));
-      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+      await owner.own("controls", () => expect.element(scrollTopControl).toBeVisible());
+      await owner.own("controls", () =>
+        expect.element(scrollBottomControl).not.toBeInTheDocument(),
+      );
       expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
+
+      // Clicking Scroll to top jumps cleanly to the start of the final trailing message and switches to Scroll to bottom.
+      await owner.own("controls", () => scrollTopControl.click());
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          const currentTrailing = document.querySelector<HTMLElement>(
+            `[data-message-id="${trailingMessageId}"]`,
+          );
+          expect(currentTrailing).not.toBeNull();
+          const currentTop = currentTrailing!.getBoundingClientRect().top;
+          const viewportTop = scroller.getBoundingClientRect().top;
+          expect(currentTop).toBeGreaterThanOrEqual(viewportTop - 8);
+          expect(currentTop).toBeLessThanOrEqual(viewportTop + 32);
+        }),
+      );
+      await owner.own("controls", () => expect.element(scrollBottomControl).toBeVisible());
+      await owner.own("controls", () => expect.element(scrollTopControl).not.toBeInTheDocument());
     });
   });
 

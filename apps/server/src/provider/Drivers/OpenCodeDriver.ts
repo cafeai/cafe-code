@@ -12,6 +12,9 @@
  *
  * @module provider/Drivers/OpenCodeDriver
  */
+// Explicit POSIX/Windows path normalizers keep cross-host native layout checks exact.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { posix as posixPath, win32 as win32Path } from "node:path";
 import { OpenCodeSettings, ProviderDriverKind, type ServerProvider } from "@cafecode/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -51,17 +54,44 @@ const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 const DRIVER_KIND = ProviderDriverKind.make("opencode");
 const SNAPSHOT_REFRESH_INTERVAL = Duration.minutes(5);
 
-function isOpenCodeNativeCommandPath(commandPath: string): boolean {
-  const normalized = normalizeCommandPath(commandPath);
-  return (
-    normalized.endsWith("/.opencode/bin/opencode") ||
-    normalized.endsWith("/.opencode/bin/opencode.exe")
-  );
+const OPENCODE_NATIVE_WINDOWS_PATH_PATTERN =
+  /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/)(?:.+\/)?\.opencode\/bin\/opencode\.exe$/u;
+const OPENCODE_NATIVE_POSIX_PATH_PATTERN = /^\/(?:.+\/)?\.opencode\/bin\/opencode$/u;
+
+function isOpenCodeNativeCommandPath(
+  commandPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (
+    commandPath.length === 0 ||
+    commandPath.includes("\u0000") ||
+    commandPath.includes("\r") ||
+    commandPath.includes("\n")
+  ) {
+    return false;
+  }
+  const canonical =
+    platform === "win32" ? win32Path.normalize(commandPath) : posixPath.normalize(commandPath);
+  const normalized = normalizeCommandPath(canonical);
+  if (normalized.includes("/node_modules/")) {
+    return false;
+  }
+  return platform === "win32"
+    ? OPENCODE_NATIVE_WINDOWS_PATH_PATTERN.test(normalized)
+    : OPENCODE_NATIVE_POSIX_PATH_PATTERN.test(normalized);
 }
 
 const UPDATE = makePackageManagedProviderMaintenanceResolver({
   provider: DRIVER_KIND,
   npmPackageName: "opencode-ai",
+  binaryNames: ["opencode"],
+  packageEntryPoints: [
+    "bin/opencode",
+    "bin/opencode.js",
+    "bin/opencode.mjs",
+    "bin/opencode.cjs",
+    "bin/opencode.exe",
+  ],
   homebrewFormula: "anomalyco/tap/opencode",
   nativeUpdate: {
     executable: "opencode",

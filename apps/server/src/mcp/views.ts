@@ -11,6 +11,9 @@ import type { ThreadOrganizationRecord } from "../persistence/threadOrganization
 
 export const nonEmptyString = z.string().trim().min(1);
 export const entityId = nonEmptyString.describe("Stable Cafe Code entity identifier.");
+export const threadIdInput = nonEmptyString.describe(
+  "Cafe Code thread ID (format: cafe_thread_<uuid>; older threads may be a bare UUID).",
+);
 export const providerInstanceId = nonEmptyString.regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/);
 export const runtimeMode = z.enum(["approval-required", "auto-accept-edits", "full-access"]);
 export const interactionMode = z.enum(["default", "plan", "auto"]);

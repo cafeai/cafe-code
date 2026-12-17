@@ -14,7 +14,6 @@ import {
   axiomAccountKey,
   axiomAccountRateLimitsFromBilling,
   axiomConfigurationKey,
-  axiomCreditBalance,
   axiomUsdCreditBalance,
   applyAxiomSelection,
   axiomSpawnInput,
@@ -304,9 +303,6 @@ describe("Axiom native protocol admission", () => {
         { name: "ORDER", value: "second" },
       ]),
     );
-    expect(axiomCreditBalance(1000001)).toBe("1.000001");
-    expect(axiomCreditBalance(-1)).toBe("-0.000001");
-    expect(axiomCreditBalance(Number.MAX_SAFE_INTEGER)).toBe("9007199254.740991");
     expect(axiomUsdCreditBalance(1307440200n, 100_000_000n)).toBe("$13.07");
     expect(axiomUsdCreditBalance(500_000n, 100_000_000n)).toBe("<$0.01");
     expect(axiomUsdCreditBalance(0n, 100_000_000n)).toBe("$0.00");

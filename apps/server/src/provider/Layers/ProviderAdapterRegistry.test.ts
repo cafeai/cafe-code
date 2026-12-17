@@ -3,20 +3,24 @@ import {
   ProviderDriverKind,
   type ServerProvider,
 } from "@cafecode/contracts";
-import { it, assert, vi } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import { ProviderUnsupportedError } from "../Errors.ts";
+import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import type { ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
 import type { CodexAdapterShape } from "../Services/CodexAdapter.ts";
 import { ProviderAdapterRegistry } from "../Services/ProviderAdapterRegistry.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
-import type { TextGenerationShape } from "../../textGeneration/TextGeneration.ts";
 import { ProviderAdapterRegistryLive } from "./ProviderAdapterRegistry.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
@@ -83,7 +87,17 @@ const makeFakeInstance = (
         provider: driverKind,
         packageName: null,
       }),
-      getSnapshot: Effect.succeed({
+      getSnapshot: Effect.succeed<ServerProvider>({
+        instanceId: defaultInstanceIdForDriver(driverKind),
+        driver: driverKind,
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-04-10T00:00:00.000Z",
+        slashCommands: [],
+        skills: [],
         models: [
           {
             slug: `${driverKindString}-model`,
@@ -92,12 +106,12 @@ const makeFakeInstance = (
             capabilities: null,
           },
         ],
-      } as unknown as ServerProvider),
+      }),
       refresh: Effect.die("Inventory reads must not refresh a provider"),
       streamChanges: Stream.empty,
     },
     adapter,
-    textGeneration: {} as unknown as TextGenerationShape,
+    textGeneration: { generateThreadTitle: () => Effect.die("unused") },
   };
 };
 
@@ -167,4 +181,78 @@ it.layer(layer)("ProviderAdapterRegistryLive", (it) => {
       const providers = yield* registry.listProviders();
       assert.deepStrictEqual(providers, [CODEX_DRIVER, CLAUDE_AGENT_DRIVER]);
     }));
+});
+
+it.layer(fakeInstanceRegistryLayer)("passive model inventory", (it) => {
+  it("reads the current owner without applying settings or waiting for an in-flight refresh", () =>
+    Effect.gen(function* () {
+      const instances = yield* ProviderInstanceRegistry;
+      const instance = makeFakeInstance("codex", fakeCodexAdapter);
+      const { instanceId } = instance;
+      const initial = yield* instance.snapshot.getSnapshot;
+      const refreshed = {
+        ...initial,
+        models: initial.models.map((model) => ({ ...model, slug: "updated" })),
+      };
+      const settings = yield* Ref.make(1);
+      const reads = yield* Ref.make(0);
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const snapshot = yield* makeManagedServerProvider<number>({
+        maintenanceCapabilities: instance.snapshot.maintenanceCapabilities,
+        getSettings: Ref.update(reads, (count) => count + 1).pipe(
+          Effect.andThen(Ref.get(settings)),
+        ),
+        streamSettings: Stream.never,
+        haveSettingsChanged: (previous, next) => previous !== next,
+        initialSnapshot: () => Effect.succeed(initial),
+        checkProvider: Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(refreshed),
+        ),
+        refreshInterval: null,
+        probePolicy: { initialRefresh: "external" },
+      });
+      const current = yield* Ref.make<ProviderInstance | undefined>({ ...instance, snapshot });
+      const registry = yield* Effect.service(ProviderAdapterRegistry).pipe(
+        Effect.provide(
+          Layer.provide(
+            ProviderAdapterRegistryLive,
+            Layer.succeed(ProviderInstanceRegistry, {
+              ...instances,
+              getInstance: (id) =>
+                id === instanceId ? Ref.get(current) : Effect.succeed(undefined),
+            }),
+          ),
+        ),
+      );
+
+      yield* Ref.set(settings, 2);
+      const readsAtStart = yield* Ref.get(reads);
+      assert.deepEqual(yield* registry.getModels(instanceId), initial.models);
+      assert.strictEqual(yield* Ref.get(reads), readsAtStart);
+      const refresh = yield* Effect.forkChild(snapshot.refresh);
+      yield* Deferred.await(started);
+      const readsDuringRefresh = yield* Ref.get(reads);
+      assert.deepEqual(yield* registry.getModels(instanceId), initial.models);
+      assert.strictEqual(yield* Ref.get(reads), readsDuringRefresh);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(refresh);
+      assert.deepEqual(yield* registry.getModels(instanceId), refreshed.models);
+
+      // An owner replacement can reuse the same instance ID and expose different models.
+      yield* Ref.set(current, {
+        ...instance,
+        snapshot: {
+          ...instance.snapshot,
+          getCurrentSnapshot: Effect.succeed(initial),
+          getSnapshot: Effect.die("passive reads cannot probe a replacement"),
+        },
+      });
+      assert.deepEqual(yield* registry.getModels(instanceId), initial.models);
+      yield* Ref.set(current, undefined);
+      const missing = yield* Effect.flip(registry.getModels(instanceId));
+      assert.instanceOf(missing, ProviderUnsupportedError);
+      assert.strictEqual(missing.provider, instanceId);
+    }).pipe(Effect.scoped));
 });

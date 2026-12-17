@@ -1000,8 +1000,6 @@ export function FollowUpQueueShelf(props: {
 // --------------------------------------------------------------------------
 
 export interface ChatComposerProps extends ComposerInteractionCallbacks {
-  /** Anchored to the input frame rather than the message viewport above it. */
-  scrollToBottomControl?: ReactNode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   routeKind: "server" | "draft";
@@ -1074,7 +1072,6 @@ export interface ChatComposerProps extends ComposerInteractionCallbacks {
   activeThreadActivities: Thread["activities"] | undefined;
 
   // Misc
-  resolvedTheme: "light" | "dark";
   settings: UnifiedSettings;
   keybindings: ResolvedKeybindingsConfig;
   gitCwd: string | null;
@@ -1194,7 +1191,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     skillsProjectId,
     activeThreadModelSelection,
     activeThreadActivities,
-    resolvedTheme,
     settings,
     keybindings,
     gitCwd,
@@ -1335,11 +1331,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   //   1. The composer draft's `activeProvider` — the user's unsaved pick
   //      from the model picker (must win, otherwise the UI appears to
   //      ignore picker selections).
-  //   2. Thread's persisted instance id (server-side saved selection).
-  //   3. The global default provider from settings.
-  //   4. Project default's instance id.
-  //   5. First enabled entry matching the current driver kind.
-  //   6. First enabled entry overall / default instance for the kind.
+  //   2. Active/retained session's provider instance id (`sessionInstanceId`).
+  //   3. Thread's persisted instance id (server-side saved selection).
+  //   4. The global default provider from settings.
+  //   5. Project default's instance id.
+  //   6. First enabled entry matching the current driver kind.
+  //   7. First enabled entry overall / default instance for the kind.
   //
   const selectedInstanceId = useMemo<ProviderInstanceId>(() => {
     return resolveComposerProviderInstance({
@@ -1886,7 +1883,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerMenuItemsRef = useRef<ComposerCommandItem[]>([]);
   const activeComposerMenuItemRef = useRef<ComposerCommandItem | null>(null);
   const composerBlurFrameRef = useRef<number | null>(null);
-  const mobileComposerExpandFrameRef = useRef<number | null>(null);
   const mobileComposerExpandReleaseFrameRef = useRef<number | null>(null);
   const mobileComposerExpandInFlightRef = useRef(false);
   const dragDepthRef = useRef(0);
@@ -3114,9 +3110,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       window.cancelAnimationFrame(composerBlurFrameRef.current);
       composerBlurFrameRef.current = null;
     }
-    if (mobileComposerExpandFrameRef.current !== null) {
-      window.cancelAnimationFrame(mobileComposerExpandFrameRef.current);
-    }
     if (mobileComposerExpandReleaseFrameRef.current !== null) {
       window.cancelAnimationFrame(mobileComposerExpandReleaseFrameRef.current);
     }
@@ -3696,14 +3689,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   useEffect(() => {
     const composerBlurFrameRefForCleanup = composerBlurFrameRef;
-    const mobileComposerExpandFrameRefForCleanup = mobileComposerExpandFrameRef;
     const mobileComposerExpandReleaseFrameRefForCleanup = mobileComposerExpandReleaseFrameRef;
     return () => {
       if (composerBlurFrameRefForCleanup.current !== null) {
         window.cancelAnimationFrame(composerBlurFrameRefForCleanup.current);
-      }
-      if (mobileComposerExpandFrameRefForCleanup.current !== null) {
-        window.cancelAnimationFrame(mobileComposerExpandFrameRefForCleanup.current);
       }
       if (mobileComposerExpandReleaseFrameRefForCleanup.current !== null) {
         window.cancelAnimationFrame(mobileComposerExpandReleaseFrameRefForCleanup.current);
@@ -3918,11 +3907,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onDragLeave={onComposerDragLeave}
         onDrop={onComposerDrop}
       >
-        {props.scrollToBottomControl ? (
-          <div className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 flex w-max max-w-full -translate-x-1/2 justify-center">
-            {props.scrollToBottomControl}
-          </div>
-        ) : null}
         {activity || showAxiomComposerTools ? (
           <div
             data-chat-composer-tab={showAxiomComposerTools ? "true" : undefined}
@@ -4330,7 +4314,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div className="absolute inset-x-0 bottom-full z-20 mb-2 origin-bottom animate-enter-rise px-1">
                 <ComposerCommandMenu
                   items={composerMenuItems}
-                  resolvedTheme={resolvedTheme}
                   isLoading={isComposerMenuLoading}
                   triggerKind={composerTriggerKind}
                   groupSlashCommandSections={

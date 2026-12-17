@@ -602,6 +602,301 @@ describe("MessagesTimeline file open helpers", () => {
   );
 
   it(
+    "measures top-offscreen state, current-message top targets, and dual-mode scroll control mode",
+    async () => {
+      const {
+        measureTimelineCurrentMessagePosition,
+        resolveTimelineCurrentMessageTopTarget,
+        resolveTimelineScrollControlMode,
+      } = await import("./MessagesTimeline.helpers");
+
+      const tallData = [
+        { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+        { kind: "message", id: "a1", message: { role: "assistant", turnId: "t1" } },
+      ];
+
+      // At the bottom of a tall current message: not offscreen below, top IS offscreen above.
+      expect(
+        measureTimelineCurrentMessagePosition(
+          {
+            isAtEnd: true,
+            data: tallData,
+            contentLength: 3_000,
+            scroll: 2_500,
+            scrollLength: 500,
+            positionAtIndex: (index) => [0, 400][index]!,
+          },
+          { headerOffset: 16 },
+        ),
+      ).toEqual({ offscreenBelow: false, topOffscreenAbove: true });
+
+      // At the bottom of a short message: neither offscreen below nor top offscreen above.
+      expect(
+        measureTimelineCurrentMessagePosition(
+          {
+            isAtEnd: true,
+            data: tallData,
+            contentLength: 600,
+            scroll: 100,
+            scrollLength: 500,
+            positionAtIndex: (index) => [0, 300][index]!,
+          },
+          { headerOffset: 16 },
+        ),
+      ).toEqual({ offscreenBelow: false, topOffscreenAbove: false });
+
+      // Partway down a tall current message (within 8px tolerance stays false; past -8px turns true).
+      expect(
+        measureTimelineCurrentMessagePosition(
+          {
+            isAtEnd: false,
+            data: tallData,
+            contentLength: 3_000,
+            scroll: 424,
+            scrollLength: 500,
+            positionAtIndex: (index) => [0, 400][index]!,
+          },
+          { headerOffset: 16 },
+        ),
+      ).toEqual({ offscreenBelow: false, topOffscreenAbove: false });
+      expect(
+        measureTimelineCurrentMessagePosition(
+          {
+            isAtEnd: false,
+            data: tallData,
+            contentLength: 3_000,
+            scroll: 425,
+            scrollLength: 500,
+            positionAtIndex: (index) => [0, 400][index]!,
+          },
+          { headerOffset: 16 },
+        ),
+      ).toEqual({ offscreenBelow: false, topOffscreenAbove: true });
+
+      // Scrolled strictly above the current message: offscreenBelow is true, topOffscreenAbove is false.
+      expect(
+        measureTimelineCurrentMessagePosition(
+          {
+            isAtEnd: false,
+            data: tallData,
+            contentLength: 3_000,
+            scroll: 100,
+            scrollLength: 500,
+            positionAtIndex: (index) => [0, 1_200][index]!,
+          },
+          { headerOffset: 16 },
+        ),
+      ).toEqual({ offscreenBelow: true, topOffscreenAbove: false });
+
+      // Virtualized start/end fallback when positionAtIndex is unavailable.
+      expect(
+        measureTimelineCurrentMessagePosition({
+          isAtEnd: false,
+          data: tallData,
+          contentLength: 5_000,
+          scroll: 3_500,
+          scrollLength: 500,
+          start: 2,
+          end: 2,
+          positionAtIndex: () => undefined as unknown as number,
+        }),
+      ).toEqual({ offscreenBelow: false, topOffscreenAbove: true });
+
+      // DOM fast path checks verified containers and computes exact top offset minus headerOffset.
+      const scroller = {
+        scrollTop: 2_000,
+        getBoundingClientRect: () => ({ top: 100, bottom: 600, height: 500 }) as DOMRect,
+      };
+      const mountedTopAbove = {
+        isConnected: true,
+        style: { top: "50px" },
+        getAttribute: (name: string) => (name === "data-index" ? "1" : null),
+        dataset: { timelineRowId: "a1" },
+        getBoundingClientRect: () => ({ top: -350, width: 300, height: 1_800 }) as DOMRect,
+      } as unknown as HTMLElement;
+      expect(
+        measureTimelineCurrentMessagePosition(
+          {
+            isAtEnd: true,
+            data: tallData,
+            contentLength: 3_000,
+            scroll: 2_000,
+            scrollLength: 500,
+            elementAtIndex: () => mountedTopAbove,
+            positionAtIndex: () => 400,
+          },
+          { scroller, headerOffset: 16 },
+        ),
+      ).toEqual({ offscreenBelow: false, topOffscreenAbove: true });
+      expect(
+        resolveTimelineCurrentMessageTopTarget(
+          {
+            data: tallData,
+            elementAtIndex: () => mountedTopAbove,
+            positionAtIndex: () => 400,
+          },
+          { scroller, headerOffset: 16 },
+        ),
+      ).toEqual({ index: 1, offset: 1_534 });
+
+      // Multi-row turn virtualized fallback when last message IS the only assistant row.
+      const singleAssistantTurn = [
+        { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+        { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+        { kind: "message", id: "a1", message: { role: "assistant", turnId: "t1" } },
+      ];
+      expect(
+        resolveTimelineCurrentMessageTopTarget({
+          data: singleAssistantTurn,
+          positionAtIndex: (index) => [0, 420, 1_100][index]!,
+        }),
+      ).toEqual({ index: 2, offset: 1_100 });
+      expect(resolveTimelineCurrentMessageTopTarget({ data: [] })).toBeNull();
+
+      // Multi-message turn: findLastTimelineMessageIndex anchors on final substantive reply,
+      // so reviewing earlier commentary/work above the final reply keeps "bottom" mode.
+      const { findLastTimelineMessageIndex } = await import("./MessagesTimeline.helpers");
+      const multiMessageTurn = [
+        { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+        {
+          kind: "message",
+          id: "a1",
+          message: { role: "assistant", turnId: "t1", streaming: false, text: "Commentary" },
+        },
+        { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+        {
+          kind: "message",
+          id: "a2",
+          message: { role: "assistant", turnId: "t1", streaming: false, text: "Final reply" },
+        },
+        { kind: "completion-divider", id: "cd1" },
+      ];
+      expect(findLastTimelineMessageIndex(multiMessageTurn)).toBe(3);
+      // Empty streaming placeholder is skipped in favor of the latest substantive message.
+      expect(
+        findLastTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          {
+            kind: "message",
+            id: "a1",
+            message: { role: "assistant", turnId: "t1", streaming: false, text: "Commentary" },
+          },
+          { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+          {
+            kind: "message",
+            id: "a2",
+            message: { role: "assistant", turnId: "t1", streaming: true, text: "  " },
+          },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(1);
+      // User + work only anchors on user; work-only falls back to work.
+      expect(
+        findLastTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(0);
+      expect(
+        findLastTimelineMessageIndex([
+          { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(0);
+      // Scrolled onto Commentary/Work above Final reply -> topOffscreenAbove stays false ("bottom").
+      const scrolledAboveFinalReply = measureTimelineCurrentMessagePosition(
+        {
+          isAtEnd: false,
+          data: multiMessageTurn,
+          contentLength: 3_000,
+          scroll: 500,
+          scrollLength: 500,
+          positionAtIndex: (index) => [0, 300, 900, 1_400, 2_800][index]!,
+        },
+        { headerOffset: 16 },
+      );
+      expect(scrolledAboveFinalReply).toEqual({ offscreenBelow: false, topOffscreenAbove: false });
+      expect(
+        resolveTimelineScrollControlMode({
+          showScrollToBottom: true,
+          currentMessageTopOffscreenAbove: scrolledAboveFinalReply.topOffscreenAbove,
+        }),
+      ).toBe("bottom");
+      // Scrolled past the start of Final reply -> topOffscreenAbove is true ("current-message-top")
+      // and top target resolves directly to Final reply (index 3).
+      const pastFinalReplyStart = measureTimelineCurrentMessagePosition(
+        {
+          isAtEnd: true,
+          data: multiMessageTurn,
+          contentLength: 3_000,
+          scroll: 2_500,
+          scrollLength: 500,
+          positionAtIndex: (index) => [0, 300, 900, 1_400, 2_800][index]!,
+        },
+        { headerOffset: 16 },
+      );
+      expect(pastFinalReplyStart).toEqual({ offscreenBelow: false, topOffscreenAbove: true });
+      expect(
+        resolveTimelineCurrentMessageTopTarget({
+          data: multiMessageTurn,
+          positionAtIndex: (index) => [0, 300, 900, 1_400, 2_800][index]!,
+        }),
+      ).toEqual({ index: 3, offset: 1_400 });
+      // Short final reply already onscreen after a tall earlier turn work/commentary falls back to turn start.
+      expect(
+        resolveTimelineCurrentMessageTopTarget({
+          data: multiMessageTurn,
+          scroll: 2_000,
+          positionAtIndex: (index) => [0, 300, 900, 2_100, 2_800][index]!,
+        }),
+      ).toEqual({ index: 1, offset: 300 });
+      // Tall final reply whose top is offscreen above still targets the final reply itself.
+      expect(
+        resolveTimelineCurrentMessageTopTarget({
+          data: multiMessageTurn,
+          scroll: 2_500,
+          positionAtIndex: (index) => [0, 300, 900, 1_400, 2_800][index]!,
+        }),
+      ).toEqual({ index: 3, offset: 1_400 });
+
+      // Dual-mode resolution.
+      expect(
+        resolveTimelineScrollControlMode({
+          showScrollToBottom: false,
+          currentMessageTopOffscreenAbove: false,
+          hasMessages: false,
+        }),
+      ).toBeNull();
+      expect(
+        resolveTimelineScrollControlMode({
+          showScrollToBottom: false,
+          currentMessageTopOffscreenAbove: false,
+        }),
+      ).toBe("current-message-top");
+      expect(
+        resolveTimelineScrollControlMode({
+          showScrollToBottom: true,
+          currentMessageTopOffscreenAbove: false,
+        }),
+      ).toBe("bottom");
+      expect(
+        resolveTimelineScrollControlMode({
+          showScrollToBottom: false,
+          currentMessageTopOffscreenAbove: true,
+        }),
+      ).toBe("current-message-top");
+      expect(
+        resolveTimelineScrollControlMode({
+          showScrollToBottom: true,
+          currentMessageTopOffscreenAbove: true,
+        }),
+      ).toBe("current-message-top");
+    },
+    DYNAMIC_IMPORT_TEST_TIMEOUT_MS,
+  );
+
+  it(
     "requires finite physical bottom geometry rather than optimistic list state",
     async () => {
       const { isTimelinePhysicallyAtEnd } = await import("./MessagesTimeline.helpers");
@@ -1035,5 +1330,686 @@ describe("MessagesTimeline", () => {
         "/Users/mike/selia",
       ),
     ).toEqual(["/Users/mike/selia/selia/.selene/adrs/0110-deferred-coverage.md"]);
+  });
+
+  it("resolves and extracts Windows drive and UNC workspace paths while rejecting escapes and schemes", async () => {
+    const { extractOpenablePathTokens, resolveWorkspaceFilePath } =
+      await import("./MessagesTimeline.helpers");
+
+    expect(resolveWorkspaceFilePath("src\\app.ts", "C:\\Work\\App")).toBe(
+      "C:\\Work\\App\\src\\app.ts",
+    );
+    expect(resolveWorkspaceFilePath(".\\src\\..\\index.ts", "C:\\Work\\App")).toBe(
+      "C:\\Work\\App\\index.ts",
+    );
+    expect(resolveWorkspaceFilePath("c:/work/app/src/App.ts", "C:\\Work\\App")).toBe(
+      "C:\\work\\app\\src\\App.ts",
+    );
+    expect(resolveWorkspaceFilePath("C:\\Work\\App\\src\\a.ts", "C:\\Work\\App")).toBe(
+      "C:\\Work\\App\\src\\a.ts",
+    );
+    expect(resolveWorkspaceFilePath("C:\\Work\\App2\\src\\a.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("D:\\Work\\App\\src\\a.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("..\\secret.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("C:relative.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("\\Work\\App\\src\\a.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("C:\\Work\\App\\a.ts:stream", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("file:///C:/Work/App/a.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("https://example.com/a.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath(".", "C:\\Work\\App")).toBeNull();
+
+    expect(resolveWorkspaceFilePath("src\\app.ts", "\\\\Host\\Share\\Work")).toBe(
+      "\\\\Host\\Share\\Work\\src\\app.ts",
+    );
+    expect(
+      resolveWorkspaceFilePath("\\\\host\\share\\work\\src\\app.ts", "\\\\Host\\Share\\Work"),
+    ).toBe("\\\\host\\share\\work\\src\\app.ts");
+    expect(resolveWorkspaceFilePath("//host/share/work/src/app.ts", "\\\\Host\\Share\\Work")).toBe(
+      "\\\\host\\share\\work\\src\\app.ts",
+    );
+    expect(
+      resolveWorkspaceFilePath("\\\\other\\share\\work\\src\\app.ts", "\\\\Host\\Share\\Work"),
+    ).toBeNull();
+    expect(
+      resolveWorkspaceFilePath("\\\\host\\other\\work\\src\\app.ts", "\\\\Host\\Share\\Work"),
+    ).toBeNull();
+    expect(resolveWorkspaceFilePath("\\\\.\\pipe\\cafe", undefined)).toBeNull();
+    expect(resolveWorkspaceFilePath("\\\\?\\C:\\Work\\App\\a.ts", "C:\\Work\\App")).toBeNull();
+    expect(resolveWorkspaceFilePath("\\\\host", undefined)).toBeNull();
+
+    expect(
+      extractOpenablePathTokens(
+        "type C:\\Work\\App\\src\\main.ts src\\util.ts .\\nested\\file.ts ..\\secret.txt C:\\Work\\App\\src\\main.ts:12 README.md .",
+        "C:\\Work\\App",
+      ),
+    ).toEqual(["C:\\Work\\App\\src\\main.ts", "src\\util.ts", ".\\nested\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "type \\\\Host\\Share\\Work\\src\\main.ts src\\util.ts",
+        "\\\\Host\\Share\\Work",
+      ),
+    ).toEqual(["\\\\Host\\Share\\Work\\src\\main.ts", "src\\util.ts"]);
+
+    // Quoted paths with spaces must remain whole rather than splitting into bogus destinations.
+    expect(extractOpenablePathTokens('type "C:\\work\\my app\\file.ts"', "C:\\work")).toEqual([
+      "C:\\work\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type "C:\\my work\\src\\file.ts"', "C:\\my work")).toEqual([
+      "C:\\my work\\src\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type "src\\my file.txt"', "C:\\work")).toEqual([
+      "src\\my file.txt",
+    ]);
+    expect(
+      extractOpenablePathTokens(
+        'type "\\\\host\\share\\work\\sub folder\\test.txt"',
+        "\\\\host\\share\\work",
+      ),
+    ).toEqual(["\\\\host\\share\\work\\sub folder\\test.txt"]);
+    expect(
+      extractOpenablePathTokens('type --file="C:\\work\\my app\\file.ts"', "C:\\work"),
+    ).toEqual(["C:\\work\\my app\\file.ts"]);
+    // Unterminated quotes must not fabricate partial destinations.
+    expect(extractOpenablePathTokens('type "C:\\work\\my app\\file.ts', "C:\\work")).toEqual([]);
+    // Internal filename brackets and independently bracketed path segments must
+    // be preserved while true balanced outer wrappers are stripped.
+    expect(
+      extractOpenablePathTokens(
+        "type C:\\work\\[config] [assets]\\[id] ([assets]\\[id]) (C:\\work\\src\\a.ts), [C:\\work\\src\\b.ts]",
+        "C:\\work",
+      ),
+    ).toEqual([
+      "C:\\work\\[config]",
+      "[assets]\\[id]",
+      "C:\\work\\src\\a.ts",
+      "C:\\work\\src\\b.ts",
+    ]);
+    // Partially quoted Windows arguments must stay one complete path token.
+    expect(extractOpenablePathTokens('type "C:\\work\\my app"\\file.ts', "C:\\work")).toEqual([
+      "C:\\work\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type src\\"my app"\\file.ts', "C:\\work")).toEqual([
+      "src\\my app\\file.ts",
+    ]);
+    // Unquoted outer wrappers around quoted paths must be stripped while literal
+    // parentheses inside quotes remain intact.
+    expect(extractOpenablePathTokens('type ("src\\my app\\file.ts")', "C:\\work")).toEqual([
+      "src\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type (src\\"my app"\\file.ts)', "C:\\work")).toEqual([
+      "src\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type ("C:\\work\\my app\\file.ts")', "C:\\work")).toEqual([
+      "C:\\work\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type ["C:\\work\\my app\\file.ts"]', "C:\\work")).toEqual([
+      "C:\\work\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type "(src\\my app\\file.ts)"', "C:\\work")).toEqual([
+      "(src\\my app\\file.ts)",
+    ]);
+    expect(extractOpenablePathTokens('type ("(src\\my app\\file.ts)")', "C:\\work")).toEqual([
+      "(src\\my app\\file.ts)",
+    ]);
+    expect(extractOpenablePathTokens('type [("C:\\work\\my app\\file.ts")],', "C:\\work")).toEqual([
+      "C:\\work\\my app\\file.ts",
+    ]);
+    expect(extractOpenablePathTokens('type ("src\\a)b\\file.ts")', "C:\\work")).toEqual([
+      "src\\a)b\\file.ts",
+    ]);
+    expect(
+      extractOpenablePathTokens(
+        'type ("\\\\host\\share\\work\\my app\\file.ts")',
+        "\\\\host\\share\\work",
+      ),
+    ).toEqual(["\\\\host\\share\\work\\my app\\file.ts"]);
+    expect(
+      extractOpenablePathTokens('type --file=("C:\\work\\my app\\file.ts")', "C:\\work"),
+    ).toEqual(["C:\\work\\my app\\file.ts"]);
+    expect(
+      extractOpenablePathTokens('type (--file="C:\\work\\my app\\file.ts")', "C:\\work"),
+    ).toEqual(["C:\\work\\my app\\file.ts"]);
+    expect(extractOpenablePathTokens('type --file="(src\\my app\\file.ts)"', "C:\\work")).toEqual([
+      "(src\\my app\\file.ts)",
+    ]);
+    // PowerShell doubled-apostrophe quoting inside single-quoted paths must
+    // decode to a literal apostrophe rather than silently deleting it.
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath 'C:\\work\\O''Brien\\file.ts'",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\O'Brien\\file.ts"]);
+    expect(
+      extractOpenablePathTokens("Get-Content ('C:\\work\\O''Brien\\file.ts')", "C:\\work"),
+    ).toEqual(["C:\\work\\O'Brien\\file.ts"]);
+    expect(
+      extractOpenablePathTokens("Get-Content 'C:\\work\\O''Brien\\file.ts", "C:\\work"),
+    ).toEqual([]);
+    // PowerShell comma-separated path lists must extract each path individually
+    // without fabricating composite filenames, while literal commas stay intact.
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath 'src\\O''Brien\\one.ts','src\\O''Brien\\two.ts'",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\O'Brien\\one.ts", "src\\O'Brien\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath 'C:\\work\\one.ts','C:\\work\\two.ts'",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\one.ts", "C:\\work\\two.ts"]);
+    expect(
+      extractOpenablePathTokens("Get-Content -LiteralPath src\\one.ts,src\\two.ts", "C:\\work"),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath 'C:\\work\\a,b.ts','C:\\work\\c,d.ts'",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\a,b.ts", "C:\\work\\c,d.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @('src\\O''Brien\\one.ts','src\\O''Brien\\two.ts')",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\O'Brien\\one.ts", "src\\O'Brien\\two.ts"]);
+    // PowerShell arrays and parenthesized lists with ordinary separator spaces
+    // must extract every constituent path without retaining wrapper delimiters.
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @('src\\one.ts', 'src\\two.ts')",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @('C:\\work\\one.ts', 'C:\\work\\two.ts') -Raw",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\one.ts", "C:\\work\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @( 'C:\\work\\a,b.ts' , 'C:\\work\\O''Brien\\c)d.ts' )",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\a,b.ts", "C:\\work\\O'Brien\\c)d.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @('src\\one.ts'; 'src\\two.ts')",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath ('src\\one.ts', 'src\\two.ts')",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @('src\\one.ts', 'src\\two.ts'",
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    // Native commands (including hyphenated tool names) must preserve literal
+    // commas inside filenames rather than treating them as PowerShell lists.
+    expect(extractOpenablePathTokens("type C:\\work\\a,b.ts", "C:\\work")).toEqual([
+      "C:\\work\\a,b.ts",
+    ]);
+    expect(extractOpenablePathTokens("clang-format -i C:\\work\\a,b.ts", "C:\\work")).toEqual([
+      "C:\\work\\a,b.ts",
+    ]);
+    expect(extractOpenablePathTokens("git-lfs smudge C:\\work\\a,b.ts", "C:\\work")).toEqual([
+      "C:\\work\\a,b.ts",
+    ]);
+    expect(extractOpenablePathTokens("docker-compose -f C:\\work\\a,b.yml", "C:\\work")).toEqual([
+      "C:\\work\\a,b.yml",
+    ]);
+    // PowerShell-hosted native commands must still preserve literal commas,
+    // while PowerShell-hosted cmdlets retain PowerShell list splitting.
+    expect(
+      extractOpenablePathTokens(
+        "pwsh -NoProfile -Command clang-format -i C:\\work\\a,b.ts",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\a,b.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command Get-Content -LiteralPath src\\one.ts,src\\two.ts",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    // Multiline LF/CRLF and nested PowerShell array subexpressions must decode
+    // each element cleanly without fabricating composite tokens or keeping `@(`.
+    for (const eol of ["\n", "\r\n"]) {
+      expect(
+        extractOpenablePathTokens(
+          ["Get-Content -LiteralPath @(", "    'src\\one.ts'", "    'src\\two.ts'", ")"].join(eol),
+          "C:\\work",
+        ),
+      ).toEqual(["src\\one.ts", "src\\two.ts"]);
+      expect(
+        extractOpenablePathTokens(
+          [
+            "Get-Content -LiteralPath @(",
+            "    'C:\\work\\one.ts'",
+            "    'C:\\work\\two.ts'",
+            ")",
+          ].join(eol),
+          "C:\\work",
+        ),
+      ).toEqual(["C:\\work\\one.ts", "C:\\work\\two.ts"]);
+    }
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @(@('src\\one.ts', 'src\\two.ts'); 'src\\three.ts')",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts", "src\\three.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath @(@('C:\\work\\a,b.ts', 'C:\\work\\c,d.ts'), 'C:\\work\\e.ts')",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\a,b.ts", "C:\\work\\c,d.ts", "C:\\work\\e.ts"]);
+    // Quoted PowerShell `-Command` strings must decode inner commands rather than
+    // fabricating filenames containing the command text, and chained commands must
+    // determine cmdlet vs native comma semantics independently.
+    expect(
+      extractOpenablePathTokens('pwsh -Command "Get-Content src\\file.ts"', "C:\\work"),
+    ).toEqual(["src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "pwsh -NoProfile -Command \"Get-Content -LiteralPath 'src\\one.ts','src\\two.ts'\"",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "pwsh -NoProfile -Command \"Get-Content -LiteralPath 'C:\\work\\one.ts','C:\\work\\two.ts'\"",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\one.ts", "C:\\work\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "Get-Content -LiteralPath 'src\\one.ts'; clang-format -i C:\\work\\a,b.ts",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "C:\\work\\a,b.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        "pwsh -NoProfile -Command \"Get-Content -LiteralPath 'src\\one.ts'; clang-format -i C:\\work\\a,b.ts\"",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "C:\\work\\a,b.ts"]);
+    expect(
+      extractOpenablePathTokens('pwsh -Command "Get-Content src\\file.ts', "C:\\work"),
+    ).toEqual([]);
+    // Outer PowerShell operators, chained host invocations, quoted host option
+    // values, redirections, and independent timeline fields must never fabricate
+    // filenames or lose extracted paths.
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -Command "Get-Content src\\file.ts" | Select-String pattern',
+        "C:\\work",
+      ),
+    ).toEqual(["src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -Command "Get-Content src\\one.ts" && pwsh -Command "Get-Content src\\two.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -WorkingDirectory "C:\\work\\My App" -Command "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\My App\\src\\file.ts"]);
+    expect(
+      resolveWorkspaceFilePath(
+        extractOpenablePathTokens(
+          'pwsh -WorkingDirectory "C:\\work\\My App" -Command "Get-Content src\\file.ts"',
+          "C:\\work",
+        )[0]!,
+        "C:\\work",
+      ),
+    ).toBe("C:\\work\\My App\\src\\file.ts");
+    expect(
+      extractOpenablePathTokens(
+        "pwsh -WorkingDirectory 'C:\\work\\My App' -NoProfile -Command \"Get-Content src\\one.ts,src\\two.ts\"",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\My App\\src\\one.ts", "C:\\work\\My App\\src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -WorkingDirectory:"C:\\work\\My App" -Command:"Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\My App\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens('pwsh -wo "My App" -Command "Get-Content ..\\root.ts"', "C:\\work"),
+    ).toEqual(["C:\\work\\root.ts"]);
+    // Relative targets resolved under an outside-workspace or unresolvable
+    // `-WorkingDirectory` must be omitted rather than redirected into `workspaceRoot`.
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -WorkingDirectory "D:\\Other App" -Command "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -WorkingDirectory "C:\\my work" -Command "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -WorkingDirectory "D:\\Other App" -Command "Get-Content C:\\work\\src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -WorkingDirectory "~" -Command "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    // PowerShell `&` call operator before host executable must still unwrap `-Command`.
+    expect(
+      extractOpenablePathTokens(
+        "& 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' -Command \"Get-Content src\\file.ts\"",
+        "C:\\work",
+      ),
+    ).toEqual(["src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens('& pwsh -Command "Get-Content src\\file.ts"', "C:\\work"),
+    ).toEqual(["src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -Command "Get-Content src\\one.ts" | & pwsh -Command "Get-Content src\\two.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        '&"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -wd "C:\\work\\Sub" -Command "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\Sub\\src\\file.ts"]);
+    // M-04.2a: current-directory working bases (`.`, `"."`, `.\`, `".\"`, `"App\.."`)
+    // and double-quoted directory paths ending in a literal trailing backslash
+    // resolve cleanly without misinterpreting `\"` as an escaped quote.
+    for (const currentDirWd of [".", '"."', ".\\", '".\\"', "'.\\'", '"App\\.."']) {
+      expect(
+        extractOpenablePathTokens(
+          `& pwsh -wd ${currentDirWd} -c "Get-Content src\\file.ts"`,
+          "C:\\work",
+        ),
+        `drive wd=${currentDirWd}`,
+      ).toEqual(["C:\\work\\src\\file.ts"]);
+      expect(
+        extractOpenablePathTokens(
+          `pwsh -wd ${currentDirWd} -Command "Get-Content src\\file.ts"`,
+          "\\\\files\\work",
+        ),
+        `unc wd=${currentDirWd}`,
+      ).toEqual(["\\\\files\\work\\src\\file.ts"]);
+    }
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd "C:\\work\\My App\\" -c "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\My App\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -wd:"C:\\work\\My App\\" -c:"Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\My App\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -wd "C:\\work\\My App\\" -c "Get-Content \\"src\\my file.ts\\""',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\My App\\src\\my file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd ".\\" -c "Get-Content `"src\\my file.ts`""',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\src\\my file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd ".\\" -c "Get-Content ""src\\my file.ts"""',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\src\\my file.ts"]);
+    // M-04.2b: embedded PowerShell variable / env expansions (ASCII, Unicode
+    // letters, digits, braced, subexpression, and automatic variables) in
+    // expandable `-WorkingDirectory` strings fail closed, while single-quoted,
+    // backtick-escaped, and non-PowerShell literal `$` paths remain intact.
+    for (const variableExpr of [
+      "$project",
+      "$项目",
+      "$π",
+      "$1",
+      "${项目}",
+      "$(Get-Name)",
+      "$?",
+      "$$",
+      "$^",
+    ]) {
+      expect(
+        extractOpenablePathTokens(
+          `$项目 = 'red'; & pwsh -wd "C:\\work\\apps\\${variableExpr}" -c "Get-Content src\\file.ts"`,
+          "C:\\work",
+        ),
+        `quoted expandable ${variableExpr}`,
+      ).toEqual([]);
+      expect(
+        extractOpenablePathTokens(
+          `& pwsh -wd C:\\work\\apps\\${variableExpr} -c "Get-Content src\\file.ts"`,
+          "C:\\work",
+        ),
+        `unquoted expandable ${variableExpr}`,
+      ).toEqual([]);
+    }
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -wd "C:\\work\\apps\\%PROJECT%" -c "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    expect(
+      extractOpenablePathTokens(
+        "pwsh -wd 'C:\\work\\apps\\$项目' -c \"Get-Content src\\file.ts\"",
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\apps\\$项目\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -wd "C:\\work\\apps\\`$项目" -c "Get-Content src\\file.ts"',
+        "C:\\work",
+      ),
+    ).toEqual(["C:\\work\\apps\\$项目\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens("Edited apps\\web\\src\\routes\\$threadId.tsx", "C:\\work"),
+    ).toEqual(["apps\\web\\src\\routes\\$threadId.tsx"]);
+    // M-04.2c: unquoted PowerShell backtick escapes (`\`$project`, ``My` App``)
+    // must never swallow outer redirections or pipelines, while Markdown inline
+    // backtick spans still decode cleanly.
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd C:\\work\\apps\\`$project -c "Get-Content src\\file.ts" > logs\\output.txt',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\apps\\$project\\src\\file.ts", "C:\\work\\logs\\output.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd C:\\work\\apps\\`$a\\sub\\`$b -c "Get-Content src\\file.ts" > logs\\output.txt',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\apps\\$a\\sub\\$b\\src\\file.ts", "C:\\work\\logs\\output.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd C:\\work\\My` App -c "Get-Content src\\file.ts" > logs\\output.txt',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\My App\\src\\file.ts", "C:\\work\\logs\\output.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd C:\\work\\apps\\`$project -c "Get-Content src\\one.ts" | & pwsh -c "Get-Content src\\other.ts"',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\apps\\$project\\src\\one.ts", "C:\\work\\src\\other.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        '& pwsh -wd ".\\" -c "Get-Content src\\file.ts">logs\\output.txt',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\src\\file.ts", "C:\\work\\logs\\output.txt"]);
+    expect(
+      extractOpenablePathTokens("Updated `src\\my file.ts` and `src\\other.ts`", "C:\\work"),
+    ).toEqual(["src\\my file.ts", "src\\other.ts"]);
+    // M-04 nested PowerShell expansion provenance and mixed literal/expandable comma lists:
+    // outer double-quoted `-c` expansions must stay unresolved inside inner single quotes
+    // and inner redirections while preserving outer redirections and independently literal items.
+    expect(
+      extractOpenablePathTokens(
+        `$project = 'red'; & pwsh -wd App -c "Get-Content 'src\\$project\\file.ts'"`,
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    expect(
+      extractOpenablePathTokens(
+        `$项目 = 'red'; & pwsh -wd App -c "Get-Content 'src\\$项目\\file.ts'"`,
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    expect(
+      extractOpenablePathTokens(
+        `$project = 'red'; & pwsh -wd App -c "Get-Content 'src\\$project\\file.ts' > 'logs\\$project\\out.txt'" > logs\\outer.txt`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\logs\\outer.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c "Get-Content 'src\\literal.ts' 'src\\$project\\file.ts' > 'logs\\$project\\out.txt'" > logs\\outer.txt`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\literal.ts", "C:\\work\\logs\\outer.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c "Get-Content 'src\\\`$project\\file.ts' > 'logs\\\`$project\\out.txt'" > logs\\outer.txt`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual([
+      "C:\\work\\App\\src\\$project\\file.ts",
+      "C:\\work\\App\\logs\\$project\\out.txt",
+      "C:\\work\\logs\\outer.txt",
+    ]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c "Get-Content src\\\`$project\\file.ts"`,
+        "C:\\work",
+      ),
+    ).toEqual([]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c 'Get-Content src\\one.ts,src\\$project\\two.ts' >logs\\out.txt`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\one.ts", "C:\\work\\logs\\out.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c 'Get-Content -LiteralPath=src\\one.ts,src\\$项目\\two.ts,src\\three.ts'`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\one.ts", "C:\\work\\App\\src\\three.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c 'Get-Content @("src\\one.ts","src\\$project\\two.ts")'`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\one.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        `$project = 'red'; & pwsh -wd App -c "Get-Content 'src\\one.ts','src\\$project\\two.ts'" > logs\\outer.txt`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\one.ts", "C:\\work\\logs\\outer.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        `& pwsh -wd App -c "pwsh -wd Sub -c 'Get-Content src\\file.ts'"`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\Sub\\src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        `$project = 'red'; & pwsh -wd App -c "pwsh -wd 'sub\\$project' -c 'Get-Content src\\file.ts' > logs\\mid.txt" > logs\\outer.txt`,
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\logs\\mid.txt", "C:\\work\\logs\\outer.txt"]);
+    // M-04.2c: outer redirection operators (attached or space-separated, quoted
+    // or unquoted `-c`) separate cleanly from filenames and resolve in the outer
+    // workspace rather than inheriting the inner `-wd`.
+    for (const redir of [
+      "> logs\\output.txt",
+      ">logs\\output.txt",
+      "2>logs\\output.txt",
+      "2>>logs\\output.txt",
+    ]) {
+      const tokens = extractOpenablePathTokens(
+        `pwsh -wd "App" -c "Get-Content src\\one.ts" ${redir}`,
+        "C:\\work",
+      );
+      expect(
+        tokens.map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+        redir,
+      ).toEqual(["C:\\work\\App\\src\\one.ts", "C:\\work\\logs\\output.txt"]);
+    }
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -wd "App" -c Get-Content src\\one.ts > logs\\output.txt',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\one.ts", "C:\\work\\logs\\output.txt"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -wd "App" -c "Get-Content src\\one.ts > inner\\output.txt"',
+        "C:\\work",
+      ).map((token) => resolveWorkspaceFilePath(token, "C:\\work")),
+    ).toEqual(["C:\\work\\App\\src\\one.ts", "C:\\work\\App\\inner\\output.txt"]);
+    expect(
+      extractOpenablePathTokens('pwsh -Command "Get-Content src\\file.ts" 2>&1', "C:\\work"),
+    ).toEqual(["src\\file.ts"]);
+    expect(
+      extractOpenablePathTokens(
+        'pwsh -Command "Get-Content \\"src\\my file.ts\\"" | Select-String pattern',
+        "C:\\work",
+      ),
+    ).toEqual(["src\\my file.ts"]);
+    const { extractOpenablePathTokensFromFields } = await import("./MessagesTimeline.helpers");
+    expect(
+      extractOpenablePathTokensFromFields(
+        ['pwsh -Command "Get-Content src\\file.ts"', undefined, "Finished reading file"],
+        "C:\\work",
+      ),
+    ).toEqual(["src\\file.ts"]);
+    expect(
+      extractOpenablePathTokensFromFields(
+        [
+          'pwsh -Command "Get-Content src\\one.ts"',
+          'pwsh -Command "Get-Content src\\one.ts"',
+          "Also inspected src\\two.ts",
+        ],
+        "C:\\work",
+      ),
+    ).toEqual(["src\\one.ts", "src\\two.ts"]);
   });
 });

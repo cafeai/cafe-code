@@ -1312,7 +1312,7 @@ function applyRecoveredEventBatch(
   reconcileThreadDetailSubscriptionEvictionForEnvironment(environmentId);
 }
 
-export function applyEnvironmentThreadDetailEvent(
+function applyEnvironmentThreadDetailEvent(
   event: OrchestrationEvent,
   environmentId: EnvironmentId,
 ) {

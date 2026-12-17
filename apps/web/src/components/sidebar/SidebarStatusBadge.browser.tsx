@@ -1,6 +1,11 @@
 import "../../index.css";
 
-import { EnvironmentId, type DesktopSourceUpdateState } from "@cafecode/contracts";
+import {
+  EnvironmentId,
+  type DesktopBridge,
+  type DesktopSourceUpdateState,
+} from "@cafecode/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CSSProperties } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -8,6 +13,7 @@ import { render } from "vitest-browser-react";
 
 const fixture = vi.hoisted(() => ({
   sourceUpdate: null as DesktopSourceUpdateState | null,
+  checkSourceUpdate: vi.fn<() => Promise<DesktopSourceUpdateState>>(),
   retryPrimary: vi.fn(async () => {}),
   retrySaved: vi.fn(async () => {}),
 }));
@@ -22,6 +28,7 @@ vi.mock("../../localApi", () => ({
 }));
 vi.mock("../../environments/runtime", async () => ({
   ...(await import("../../environments/runtime/catalog")),
+  readEnvironmentConnection: () => null,
   getPrimaryEnvironmentConnection: () => ({ reconnect: fixture.retryPrimary }),
   reconnectSavedEnvironment: fixture.retrySaved,
 }));
@@ -38,6 +45,10 @@ import {
   resetWorkspaceEnvironmentForTests,
   selectWorkspaceEnvironment,
 } from "../../environments/workspace";
+import {
+  __resetDevicePreferencesForTests,
+  updateDevicePreferences,
+} from "../../hooks/devicePreferencesState";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import {
   recordWsConnectionClosed,
@@ -63,6 +74,16 @@ const behindState: DesktopSourceUpdateState = {
   checkedAt: NOW,
   message: null,
 };
+const currentState: DesktopSourceUpdateState = {
+  ...behindState,
+  status: "current",
+  remoteHash: "1111111111111111111111111111111111111111",
+};
+const rebuildState: DesktopSourceUpdateState = {
+  ...behindState,
+  status: "current",
+  localHash: "2222222222222222222222222222222222222222",
+};
 
 let originalFontSize: string;
 let originalDark: boolean;
@@ -72,7 +93,12 @@ beforeEach(async () => {
   originalDark = document.documentElement.classList.contains("dark");
   resetWsConnectionStateForTests();
   resetWorkspaceEnvironmentForTests();
+  __resetDevicePreferencesForTests();
   fixture.sourceUpdate = behindState;
+  fixture.checkSourceUpdate = vi.fn(async () => fixture.sourceUpdate ?? behindState);
+  window.desktopBridge = {
+    checkSourceUpdate: fixture.checkSourceUpdate,
+  } as unknown as DesktopBridge;
   fixture.retryPrimary.mockClear();
   fixture.retrySaved.mockClear();
   writePrimaryEnvironmentDescriptor({
@@ -105,6 +131,8 @@ beforeEach(async () => {
 afterEach(() => {
   document.documentElement.style.fontSize = originalFontSize;
   document.documentElement.classList.toggle("dark", originalDark);
+  delete window.desktopBridge;
+  __resetDevicePreferencesForTests();
   resetWsConnectionStateForTests();
   resetWorkspaceEnvironmentForTests();
   resetPrimaryEnvironmentDescriptorForTests();
@@ -113,30 +141,33 @@ afterEach(() => {
 });
 
 async function mountFooter(width = 320) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = document.createElement("div");
   host.style.width = `${width}px`;
   host.style.height = "600px";
   document.body.append(host);
   const screen = await render(
-    <AppAtomRegistryProvider>
-      <SidebarProvider
-        className="h-full min-h-0"
-        style={{ "--sidebar-width": `${width}px` } as CSSProperties}
-      >
-        <Sidebar collapsible="none">
-          <SidebarFooter className="mt-auto p-2">
-            <SidebarFooterNavigation
-              atriumEnabled={false}
-              atriumOpen={false}
-              settingsActive={false}
-              onOpenAtrium={vi.fn()}
-              onOpenSettings={vi.fn()}
-              settingsTrailing={<SidebarStatusBadge />}
-            />
-          </SidebarFooter>
-        </Sidebar>
-      </SidebarProvider>
-    </AppAtomRegistryProvider>,
+    <QueryClientProvider client={queryClient}>
+      <AppAtomRegistryProvider>
+        <SidebarProvider
+          className="h-full min-h-0"
+          style={{ "--sidebar-width": `${width}px` } as CSSProperties}
+        >
+          <Sidebar collapsible="none">
+            <SidebarFooter className="mt-auto p-2">
+              <SidebarFooterNavigation
+                atriumEnabled={false}
+                atriumOpen={false}
+                settingsActive={false}
+                onOpenAtrium={vi.fn()}
+                onOpenSettings={vi.fn()}
+                settingsTrailing={<SidebarStatusBadge />}
+              />
+            </SidebarFooter>
+          </Sidebar>
+        </SidebarProvider>
+      </AppAtomRegistryProvider>
+    </QueryClientProvider>,
     { container: host },
   );
   return {
@@ -144,6 +175,7 @@ async function mountFooter(width = 320) {
     screen,
     async cleanup() {
       await screen.unmount();
+      queryClient.clear();
       host.remove();
     },
   };
@@ -157,6 +189,7 @@ async function waitForReconnect(host: HTMLElement) {
   await vi.waitFor(
     () => {
       expect(connectionChip(host)?.textContent).toBe("Reconnecting…");
+      expect(host.querySelector("[data-cafe-dev-badge]")).toBeNull();
       expect(host.querySelector("[data-cafe-source-update-badge]")).toBeNull();
     },
     { timeout: 5_000 },
@@ -250,19 +283,116 @@ describe("SidebarStatusBadge", () => {
   });
 
   it("shows connection issues even without an available build badge", async () => {
+    delete window.desktopBridge;
     fixture.sourceUpdate = null;
     const mounted = await mountFooter();
     try {
+      expect(mounted.host.querySelector("[data-cafe-dev-badge]")).toBeNull();
+      expect(mounted.host.querySelector("[data-cafe-source-update-badge]")).toBeNull();
       recordWsConnectionClosed();
       await waitForReconnect(mounted.host);
       recordWsConnectionOpened();
       await vi.waitFor(
         () => {
           expect(connectionChip(mounted.host)).toBeNull();
+          expect(mounted.host.querySelector("[data-cafe-dev-badge]")).toBeNull();
           expect(mounted.host.querySelector("[data-cafe-source-update-badge]")).toBeNull();
         },
         { timeout: 5_000 },
       );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("renders the interactive Dev badge beside Settings and opens build details upward", async () => {
+    fixture.sourceUpdate = currentState;
+    const mounted = await mountFooter();
+    try {
+      const trigger = mounted.host.querySelector<HTMLButtonElement>("[data-cafe-dev-badge]")!;
+      expect(trigger).not.toBeNull();
+      expect(trigger.textContent?.trim()).toBe("Dev");
+      expect(mounted.host.querySelector("[data-cafe-source-update-badge]")).toBeNull();
+      expect(trigger.closest('[data-sidebar="menu-item"]')?.textContent).toContain("Settings");
+
+      const triggerBounds = trigger.getBoundingClientRect();
+      await mounted.screen.getByRole("button", { name: "Dev build details", exact: true }).click();
+      await expect.element(page.getByText("Development build")).toBeVisible();
+      await vi.waitFor(() => {
+        const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+        expect(popup.getBoundingClientRect().bottom).toBeLessThanOrEqual(triggerBounds.top);
+      });
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("combines behind status into the Dev badge and supports refreshing inside its popover", async () => {
+    fixture.sourceUpdate = behindState;
+    const mounted = await mountFooter();
+    try {
+      const trigger = mounted.host.querySelector<HTMLButtonElement>(
+        "[data-cafe-source-update-badge]",
+      )!;
+      expect(trigger).not.toBeNull();
+      expect(trigger).toHaveAttribute("data-cafe-dev-badge");
+      expect(trigger.textContent?.trim()).toBe("Newer dev");
+      expect(trigger.getAttribute("title")).toBe("Newer origin/dev commit available: 222222222222");
+
+      await mounted.screen
+        .getByRole("button", { name: "Newer dev — Dev build details", exact: true })
+        .click();
+      await expect
+        .element(page.getByText("Newer origin/dev commit available: 222222222222"))
+        .toBeVisible();
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      expect(fixture.checkSourceUpdate).toHaveBeenCalledOnce();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("shows rebuild status on the combined Dev badge beside Settings", async () => {
+    fixture.sourceUpdate = rebuildState;
+    const mounted = await mountFooter();
+    try {
+      const trigger = mounted.host.querySelector<HTMLButtonElement>(
+        "[data-cafe-source-update-badge]",
+      )!;
+      expect(trigger).not.toBeNull();
+      expect(trigger.textContent?.trim()).toBe("Rebuild to apply (dev)");
+      expect(trigger.getAttribute("title")).toContain("Rebuild and restart to apply dev");
+      expect(trigger.closest('[data-sidebar="menu-item"]')?.textContent).toContain("Settings");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("shows or hides the combined footer badge according to showSidebarDevBadge", async () => {
+    fixture.sourceUpdate = behindState;
+    const mounted = await mountFooter();
+    try {
+      await expect
+        .element(
+          mounted.screen.getByRole("button", {
+            name: "Newer dev — Dev build details",
+            exact: true,
+          }),
+        )
+        .toBeVisible();
+
+      updateDevicePreferences({ showSidebarDevBadge: false });
+      await vi.waitFor(() => {
+        expect(mounted.host.querySelector("[data-cafe-dev-badge]")).toBeNull();
+        expect(mounted.host.querySelector("[data-cafe-source-update-badge]")).toBeNull();
+      });
+
+      updateDevicePreferences({ showSidebarDevBadge: true });
+      await vi.waitFor(() => {
+        expect(
+          mounted.host.querySelector("[data-cafe-source-update-badge]")?.textContent?.trim(),
+        ).toBe("Newer dev");
+      });
     } finally {
       await mounted.cleanup();
     }
@@ -278,18 +408,36 @@ describe("SidebarStatusBadge", () => {
     async (dark, scale) => {
       document.documentElement.classList.toggle("dark", dark);
       document.documentElement.style.fontSize = `${scale}%`;
+      fixture.sourceUpdate = rebuildState;
       const mounted = await mountFooter(208);
       try {
-        recordWsConnectionClosed();
-        await waitForReconnect(mounted.host);
         const settings = mounted.screen.getByRole("button", { name: "Settings", exact: true });
         await expect.element(settings).toBeVisible();
-        const chip = connectionChip(mounted.host)!;
+        const badge = mounted.host.querySelector<HTMLButtonElement>("[data-cafe-dev-badge]")!;
+        expect(badge).not.toBeNull();
         const settingsBounds = settings.element().getBoundingClientRect();
-        const chipBounds = chip.getBoundingClientRect();
+        const badgeBounds = badge.getBoundingClientRect();
         const hostBounds = mounted.host.getBoundingClientRect();
         expect(settingsBounds.width).toBeGreaterThan(40);
-        expect(settingsBounds.right).toBeLessThanOrEqual(chipBounds.left);
+        expect(settingsBounds.right).toBeLessThanOrEqual(badgeBounds.left);
+        expect(badgeBounds.right).toBeLessThanOrEqual(hostBounds.right);
+        badge.focus();
+        await userEvent.keyboard("{Enter}");
+        await expect.element(page.getByText("Development build")).toBeVisible();
+        await vi.waitFor(() => {
+          const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+          expect(popup.getBoundingClientRect().bottom).toBeLessThanOrEqual(badgeBounds.top);
+        });
+        await userEvent.keyboard("{Escape}");
+        await expect.element(page.getByText("Development build")).not.toBeInTheDocument();
+
+        recordWsConnectionClosed();
+        await waitForReconnect(mounted.host);
+        const chip = connectionChip(mounted.host)!;
+        const chipBounds = chip.getBoundingClientRect();
+        const nextSettingsBounds = settings.element().getBoundingClientRect();
+        expect(nextSettingsBounds.width).toBeGreaterThan(40);
+        expect(nextSettingsBounds.right).toBeLessThanOrEqual(chipBounds.left);
         expect(chipBounds.right).toBeLessThanOrEqual(hostBounds.right);
         chip.focus();
         await userEvent.keyboard("{Enter}");

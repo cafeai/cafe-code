@@ -299,4 +299,66 @@ describe("private device login access", () => {
         expect(ownedLoginIds.has(loginId)).toBe(false);
       }),
   );
+
+  it.effect("binds Claude oauth-code login and code submission to the owning connection", () =>
+    Effect.gen(function* () {
+      const claudeId = ProviderInstanceId.make("claude_work");
+      const claudeAccount: ProviderInstanceConfig = {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+      };
+      const ownedLoginIds = new Set<string>();
+      const gotOAuth = yield* Deferred.make<string>();
+      const codeReceived = yield* Deferred.make<string>();
+      const stream = providerDeviceLogin(
+        { instanceId: claudeId, loginMethod: "console" },
+        {
+          role: "client",
+          secureSecretTransport: true,
+          validateSession: Effect.void,
+          getAccount: Effect.succeed(claudeAccount),
+          invalidations: [],
+          ownedLoginIds,
+          listSessions: Effect.succeed([]),
+          login: () =>
+            Stream.concat(
+              Stream.make({
+                type: "oauth-code" as const,
+                loginId: "claude-login-uuid-1",
+                authorizationUrl: "https://platform.claude.com/oauth/authorize?T-state",
+              }),
+              Stream.fromEffect(
+                Deferred.await(codeReceived).pipe(Effect.as({ type: "authenticated" as const })),
+              ),
+            ),
+        },
+      );
+
+      const fiber = yield* stream.pipe(
+        Stream.runForEach((event) =>
+          event.type === "oauth-code" ? Deferred.succeed(gotOAuth, event.loginId) : Effect.void,
+        ),
+        Effect.forkChild,
+      );
+
+      const loginId = yield* Deferred.await(gotOAuth);
+      expect(ownedLoginIds.has(loginId)).toBe(true);
+
+      yield* submitProviderLoginCode(
+        { instanceId: claudeId, loginId, code: "claude-code-1" },
+        {
+          role: "client",
+          secureSecretTransport: true,
+          validateSession: Effect.void,
+          getAccount: Effect.succeed(claudeAccount),
+          ownedLoginIds,
+          submit: (submitted) => Deferred.succeed(codeReceived, submitted.code).pipe(Effect.asVoid),
+        },
+      );
+
+      yield* Fiber.join(fiber);
+      expect(yield* Deferred.await(codeReceived)).toBe("claude-code-1");
+      expect(ownedLoginIds.has(loginId)).toBe(false);
+    }),
+  );
 });

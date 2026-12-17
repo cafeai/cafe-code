@@ -236,7 +236,6 @@ describe("ProviderSessionReaper", () => {
             return Effect.succeed(found ? Option.some(found) : Option.none());
           },
           getPostTerminalStaleSteerCandidates: () => Effect.die("unused"),
-          getPostTerminalStaleSteerCandidateThreadIds: () => Effect.die("unused"),
           getCodexSteerAcceptanceEvidence: () => Effect.die("unused"),
           getUnsettledCodexSteerIntentEvents: () => Effect.die("unused"),
           getCodexSteerIntentRecoveryBarriers: () => Effect.die("unused"),

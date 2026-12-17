@@ -75,10 +75,6 @@ export function mergeClaudePublicSummarySnapshot(
  * spellings and render control/bidi characters visibly; never execute it.
  * The native tool input/result itself is untouched for provider roundtrips.
  */
-export function claudeCommandInspectionText(text: string, limit: number): string {
-  return claudeCommandInspectionPreview(text, limit).text;
-}
-
 export function claudeCommandInspectionPreview(
   text: string,
   limit: number,

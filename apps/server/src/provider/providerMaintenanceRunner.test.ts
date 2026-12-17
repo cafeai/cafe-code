@@ -26,10 +26,12 @@ import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import { ServerConfig } from "../config.ts";
 import {
   clearLatestProviderVersionCacheForTests,
+  makePackageManagedProviderMaintenanceResolver,
   makeProviderMaintenanceCapabilities,
   resolveLatestProviderVersion,
   type ProviderMaintenanceCapabilities,
 } from "./providerMaintenance.ts";
+import { CLAUDE_PROVIDER_MAINTENANCE } from "./claudeMaintenance.ts";
 
 const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
@@ -44,11 +46,16 @@ afterEach(() => {
   clearLatestProviderVersionCacheForTests();
 });
 
+// Mock-spawner tests use explicit absolute `.exe` spellings on Windows so
+// command preparation stays independent of host PATH lookups and batch escaping.
+const mockUpdateExecutable = (name: string) =>
+  process.platform === "win32" ? `C:\\cafecode-fixture-missing\\${name}.exe` : name;
+
 function lifecycleFor(provider: ProviderDriverKind): ProviderMaintenanceCapabilities {
   return makeProviderMaintenanceCapabilities({
     provider,
     packageName: provider === CLAUDE_DRIVER ? "@anthropic-ai/claude-code" : "@openai/codex",
-    updateExecutable: "npm",
+    updateExecutable: mockUpdateExecutable("npm"),
     updateArgs:
       provider === CLAUDE_DRIVER
         ? ["install", "-g", "@anthropic-ai/claude-code@latest"]
@@ -417,7 +424,7 @@ describe("providerMaintenanceRunner", () => {
               return makeProviderMaintenanceCapabilities({
                 provider,
                 packageName: "@anthropic-ai/claude-code",
-                updateExecutable: "claude",
+                updateExecutable: mockUpdateExecutable("claude"),
                 updateArgs: ["update"],
                 updateLockKey: "claude-native",
               });
@@ -434,7 +441,9 @@ describe("providerMaintenanceRunner", () => {
         assert.deepStrictEqual(lookups, [
           { instanceId: CLAUDE_INSTANCE_ID, provider: CLAUDE_DRIVER },
         ]);
-        assert.deepStrictEqual(calls, [{ command: "claude", args: ["update"] }]);
+        assert.deepStrictEqual(calls, [
+          { command: mockUpdateExecutable("claude"), args: ["update"] },
+        ]);
         assert.deepStrictEqual(refreshed, [CLAUDE_INSTANCE_ID]);
         assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
         assert.deepStrictEqual(
@@ -525,7 +534,7 @@ describe("providerMaintenanceRunner", () => {
       const result = yield* updater.updateProvider(CODEX_DRIVER);
       assert.deepStrictEqual(calls, [
         {
-          command: "npm",
+          command: mockUpdateExecutable("npm"),
           args: ["install", "-g", "@openai/codex@0.0.0"],
         },
       ]);
@@ -637,7 +646,7 @@ describe("providerMaintenanceRunner", () => {
             makeProviderMaintenanceCapabilities({
               provider: CODEX_DRIVER,
               packageName: "@openai/codex",
-              updateExecutable: "pnpm",
+              updateExecutable: mockUpdateExecutable("pnpm"),
               updateArgs: ["add", "-g", "@openai/codex@latest"],
               updateLockKey: "pnpm-global",
             }),
@@ -647,7 +656,7 @@ describe("providerMaintenanceRunner", () => {
       yield* updater.updateProvider(CODEX_DRIVER);
       assert.deepStrictEqual(calls, [
         {
-          command: "pnpm",
+          command: mockUpdateExecutable("pnpm"),
           args: ["add", "-g", "@openai/codex@0.0.0"],
         },
       ]);
@@ -676,7 +685,7 @@ describe("providerMaintenanceRunner", () => {
 
         assert.deepStrictEqual(calls, [
           {
-            command: "npm",
+            command: mockUpdateExecutable("npm"),
             args: ["install", "-g", "@openai/codex@0.0.0"],
           },
         ]);
@@ -720,7 +729,7 @@ describe("providerMaintenanceRunner", () => {
             makeProviderMaintenanceCapabilities({
               provider,
               packageName: "@openai/codex-instance-test",
-              updateExecutable: "vp",
+              updateExecutable: mockUpdateExecutable("vp"),
               updateArgs: ["i", "-g", "@openai/codex"],
               updateLockKey: "vite-plus-global",
             }),
@@ -744,7 +753,7 @@ describe("providerMaintenanceRunner", () => {
 
       assert.deepStrictEqual(calls, [
         {
-          command: "vp",
+          command: mockUpdateExecutable("vp"),
           args: ["i", "-g", "@openai/codex@0.124.0"],
         },
       ]);
@@ -1072,7 +1081,7 @@ describe("providerMaintenanceRunner", () => {
               provider,
               packageName:
                 provider === CLAUDE_DRIVER ? "@anthropic-ai/claude-code" : "@openai/codex",
-              updateExecutable: "npm",
+              updateExecutable: mockUpdateExecutable("npm"),
               updateArgs:
                 provider === CLAUDE_DRIVER
                   ? ["install", "-g", "@anthropic-ai/claude-code@latest"]
@@ -1135,7 +1144,7 @@ describe("providerMaintenanceRunner", () => {
             makeProviderMaintenanceCapabilities({
               provider,
               packageName: "@openai/codex",
-              updateExecutable: "npm",
+              updateExecutable: mockUpdateExecutable("npm"),
               updateArgs: ["install", "-g", "@openai/codex@latest"],
               updateLockKey: "unknown-lock-key",
             }),
@@ -1321,5 +1330,174 @@ describe("providerMaintenanceRunner", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "runs native Claude updates against the qualified installation path rather than an unrelated PATH sibling",
+    () => {
+      const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+      const configuredBinary = "D:\\Users\\One\\.local\\bin\\claude.exe";
+      const claudeResolver = makePackageManagedProviderMaintenanceResolver(
+        CLAUDE_PROVIDER_MAINTENANCE,
+      );
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseClaudeProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () =>
+            Effect.succeed(
+              claudeResolver.resolve({
+                binaryPath: configuredBinary,
+                realCommandPath: configuredBinary,
+                platform: "win32",
+                env: { PATH: "C:\\Tools", PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+                probeFile: (target) => target.toLowerCase() === configuredBinary.toLowerCase(),
+              }),
+            ),
+        });
+
+        const result = yield* updater.updateProvider({
+          provider: CLAUDE_DRIVER,
+          instanceId: CLAUDE_INSTANCE_ID,
+        });
+        assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+        assert.deepStrictEqual(calls, [
+          {
+            command: configuredBinary,
+            args: ["update"],
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            latestVersionHttpClient("0.0.0"),
+            mockSpawnerLayer((command, args) => {
+              calls.push({ command, args });
+              return { stdout: "updated" };
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "aborts pnpm-global updates in preflight when pnpm root -g disagrees with the bound layout root",
+    () => {
+      const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+      const pnpmExecutable = mockUpdateExecutable("pnpm");
+      const boundCapabilities = makeProviderMaintenanceCapabilities({
+        provider: CLAUDE_DRIVER,
+        packageName: "@anthropic-ai/claude-code",
+        updateExecutable: "pnpm",
+        updateArgs: ["add", "-g", "@anthropic-ai/claude-code@latest"],
+        updateLockKey: "pnpm-global",
+        executionExecutable: pnpmExecutable,
+        expectedPnpmGlobalRoot: "C:\\Users\\Amy\\AppData\\Local\\pnpm\\global\\4\\node_modules",
+        executionPlatform: "win32",
+      });
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseClaudeProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(boundCapabilities),
+        });
+
+        const result = yield* updater.updateProvider({
+          provider: CLAUDE_DRIVER,
+          instanceId: CLAUDE_INSTANCE_ID,
+        });
+        assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+        assert.strictEqual(result.providers[0]?.updateState?.diagnostics?.phase, "preflight");
+        assert.deepStrictEqual(calls, [
+          {
+            command: pnpmExecutable,
+            args: ["root", "-g"],
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            latestVersionHttpClient("0.0.0"),
+            mockSpawnerLayer((command, args) => {
+              calls.push({ command, args });
+              return {
+                stdout: "C:\\Users\\Amy\\AppData\\Local\\pnpm\\global\\5\\node_modules\r\n",
+              };
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "runs pnpm root -g preflight for qualified Windows pnpm shims targeting an older layout",
+    () => {
+      const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+      const claudeResolver = makePackageManagedProviderMaintenanceResolver(
+        CLAUDE_PROVIDER_MAINTENANCE,
+      );
+      const shimPath = "C:\\Users\\Amy\\AppData\\Local\\pnpm\\claude.cmd";
+      const targetPath =
+        "C:\\Users\\Amy\\AppData\\Local\\pnpm\\global\\4\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe";
+      // Use `.EXE` for the mocked pnpm executable so native Windows CI runs
+      // `makeWindowsSafeCommand` without probing a nonexistent batch file on disk.
+      const pnpmExecutable = "C:\\Tools\\pnpm.EXE";
+      const shimFiles = new Set([
+        shimPath.toLowerCase(),
+        targetPath.toLowerCase(),
+        pnpmExecutable.toLowerCase(),
+      ]);
+      const shimCapabilities = claudeResolver.resolve({
+        binaryPath: shimPath,
+        platform: "win32",
+        env: {
+          LOCALAPPDATA: "C:\\Users\\Amy\\AppData\\Local",
+          PATH: "C:\\Tools",
+          PATHEXT: ".COM;.EXE;.BAT;.CMD",
+        },
+        probeFile: (candidate) => shimFiles.has(candidate.toLowerCase()),
+        readShimFile: (candidate) =>
+          candidate.toLowerCase() === shimPath.toLowerCase()
+            ? '@SETLOCAL\r\n@"%~dp0\\global\\4\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n'
+            : null,
+        resolveRealPath: (candidate) => (shimFiles.has(candidate.toLowerCase()) ? candidate : null),
+      });
+
+      return Effect.gen(function* () {
+        assert.notStrictEqual(shimCapabilities.update, null);
+        const { registry } = yield* makeRegistry(baseClaudeProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(shimCapabilities),
+        });
+
+        const result = yield* updater.updateProvider({
+          provider: CLAUDE_DRIVER,
+          instanceId: CLAUDE_INSTANCE_ID,
+        });
+        assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+        assert.strictEqual(result.providers[0]?.updateState?.diagnostics?.phase, "preflight");
+        assert.deepStrictEqual(calls, [
+          {
+            command: pnpmExecutable,
+            args: ["root", "-g"],
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            latestVersionHttpClient("0.0.0"),
+            mockSpawnerLayer((command, args) => {
+              calls.push({ command, args });
+              return {
+                stdout: "C:\\Users\\Amy\\AppData\\Local\\pnpm\\global\\5\\node_modules\r\n",
+              };
+            }),
+          ),
+        ),
+      );
+    },
   );
 });

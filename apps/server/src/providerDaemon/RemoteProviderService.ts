@@ -2001,5 +2001,3 @@ export const RemoteProviderServiceLive = Layer.effect(
   Layer.provide(ProjectionStateRepositoryLive),
   Layer.provide(ProviderSessionRuntimeRepositoryLive),
 );
-
-export type RemoteProviderServiceError = ProviderServiceError;

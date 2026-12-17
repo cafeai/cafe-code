@@ -68,8 +68,8 @@ describe("provider login authorization", () => {
     });
   }
 
-  it("admits only authenticated Owner and Client roles to secure enabled Codex and Gemini remote login", () => {
-    for (const driver of ["codex", "gemini"]) {
+  it("admits only authenticated Owner and Client roles to secure enabled Codex, Gemini, and Claude remote login", () => {
+    for (const driver of ["codex", "gemini", "claudeAgent"]) {
       const instance = { driver: ProviderDriverKind.make(driver), enabled: true };
       for (const role of ["owner", "client"]) {
         expect(canLoginProviderDeviceCode({ role, secureSecretTransport: true, instance })).toBe(
@@ -98,7 +98,7 @@ describe("provider login authorization", () => {
       );
     }
     for (const role of ["owner", "client"]) {
-      for (const driver of ["claudeAgent", "axiom"])
+      for (const driver of ["axiom"])
         expect(
           canLoginProviderDeviceCode({
             role,

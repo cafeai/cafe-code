@@ -43,7 +43,10 @@ it("never logs rejected private metadata wire JSON through the real disposable d
   await Effect.runPromise(
     withCodexMetadataClient(
       {
-        binaryPath: "/test-only/synthetic-no-process.exe",
+        binaryPath:
+          process.platform === "win32"
+            ? "C:\\test-only\\synthetic-no-process.exe"
+            : "/test-only/synthetic-no-process.exe",
         cwd: "synthetic-cwd",
         environment: {},
       },

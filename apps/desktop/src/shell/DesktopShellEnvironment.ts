@@ -12,7 +12,6 @@ type EnvironmentPatch = Record<string, string>;
 interface ShellEnvironmentConfig {
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
-  readonly userShell: Option.Option<string>;
 }
 
 interface WindowsProbeOptions {
@@ -93,11 +92,7 @@ const listLoginShellCandidates = (config: ShellEnvironmentConfig): ReadonlyArray
   const seen = new Set<string>();
   const candidates: string[] = [];
 
-  for (const candidate of [
-    trimNonEmpty(config.env.SHELL),
-    config.userShell,
-    trimNonEmpty(fallback),
-  ]) {
+  for (const candidate of [trimNonEmpty(config.env.SHELL), trimNonEmpty(fallback)]) {
     if (Option.isNone(candidate) || seen.has(candidate.value)) continue;
     seen.add(candidate.value);
     candidates.push(candidate.value);
@@ -372,7 +367,6 @@ export const layer = Layer.effect(
       installIntoProcess: installShellEnvironment({
         env: process.env,
         platform: environment.platform,
-        userShell: Option.none(),
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.withSpan("desktop.shellEnvironment.installIntoProcess"),

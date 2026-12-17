@@ -153,10 +153,6 @@ export const VisualizationHostRevokeInput = Schema.Struct({
 }).annotate(strict);
 /** Authenticated backend cancellation releases only this unused ticket. */
 export const VisualizationHostDiscardInput = Schema.Struct({ ticket: capability }).annotate(strict);
-export const VisualizationHostDiscardResult = Schema.Struct({ discarded: Schema.Boolean }).annotate(
-  strict,
-);
-
 /** Trusted owner-page CSS geometry, not native DIP or physical raster pixels.
  * Main alone reads the exact owning WebContents zoom and maps it into its View
  * coordinate system. The full viewport must not shrink when history scrolls. */

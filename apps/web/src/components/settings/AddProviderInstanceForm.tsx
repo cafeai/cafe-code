@@ -25,6 +25,7 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS } from "./providerDriverMeta";
 import {
+  PrivateGeminiProfileDescription,
   ProviderAccentColorPicker,
   useHiddenProviderSettingsFieldKeys,
 } from "./ProviderInstanceCard";
@@ -98,10 +99,11 @@ export interface AddedProviderAccount {
   readonly driver: ProviderDriverKind;
   readonly displayName: string;
   readonly startLogin: boolean;
+  readonly instance: ProviderInstanceConfig;
 }
 
 function supportsInAppAccountLogin(driver: ProviderDriverKind): boolean {
-  return driver === "gemini" || driver === "grok" || driver === "codex";
+  return driver === "gemini" || driver === "grok" || driver === "codex" || driver === "claudeAgent";
 }
 
 export function AddProviderInstanceForm({
@@ -195,6 +197,7 @@ export function AddProviderInstanceForm({
         instanceId: brandedId,
         driver,
         displayName: trimmedLabel || driverOption.label,
+        instance: nextInstance,
         startLogin: startLogin && canAddAndLogIn,
       });
       onClose();
@@ -251,6 +254,21 @@ export function AddProviderInstanceForm({
         </RadioGroup>
       </div>
 
+      {driver === "gemini" ? (
+        <p className="text-xs text-muted-foreground">
+          {privateHome ? (
+            <PrivateGeminiProfileDescription />
+          ) : (
+            uiText(
+              "This account uses the server’s existing Antigravity sign-in, history and quota.",
+              undefined,
+              undefined,
+              uiLocale,
+            )
+          )}
+        </p>
+      ) : null}
+
       <label className="grid gap-1.5">
         <span className="text-xs font-medium">
           <UiMessage message={"Display name <slot1></slot1>"} slots={{ slot1: <OptionalMark /> }} />
@@ -277,7 +295,7 @@ export function AddProviderInstanceForm({
             {driver === "gemini" ? (
               <p className="text-xs text-muted-foreground">
                 {uiText(
-                  "Antigravity CLI doesn’t show account emails, so a display name and color help tell Gemini accounts apart.",
+                  "Antigravity CLI 1.5.28 or newer shows the signed-in email; a display name and color still help tell Gemini accounts apart.",
                   undefined,
                   undefined,
                   uiLocale,
@@ -322,33 +340,32 @@ export function AddProviderInstanceForm({
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1">
                   <label htmlFor="add-provider-private-home" className="text-xs font-medium">
-                    {uiText("Create a private provider home", undefined, undefined, uiLocale)}
+                    {driver === "gemini"
+                      ? uiText("Create a separate Gemini profile", undefined, undefined, uiLocale)
+                      : uiText("Create a private provider home", undefined, undefined, uiLocale)}
                   </label>
                   <p className="text-xs text-muted-foreground">
-                    {privateHome
+                    {driver === "gemini"
                       ? uiText(
-                          "Keep this account’s sign-in, history, and usage limits separate from your other accounts.",
+                          "Separate profiles require Antigravity CLI 1.5.16 or newer. Turn this off to use the same Google login as the terminal.",
                           undefined,
                           undefined,
                           uiLocale,
                         )
-                      : uiText(
-                          "Use existing native sign-in and history, including any custom home you specify.",
-                          undefined,
-                          undefined,
-                          uiLocale,
-                        )}
+                      : privateHome
+                        ? uiText(
+                            "Keep this account’s sign-in, history, and usage limits separate from your other accounts.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )
+                        : uiText(
+                            "Use existing native sign-in and history, including any custom home you specify.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )}
                   </p>
-                  {privateHome && driver === "gemini" ? (
-                    <p className="text-xs text-muted-foreground">
-                      {uiText(
-                        "Uses an isolated Antigravity folder and file-based sign-in so multiple Gemini accounts stay logged in at once. Requires Antigravity CLI 1.5.16 or newer.",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
-                    </p>
-                  ) : null}
                 </div>
                 <Switch
                   id="add-provider-private-home"
@@ -368,7 +385,6 @@ export function AddProviderInstanceForm({
               definition={driverOption}
               value={configDraft}
               idPrefix={`add-provider-${driver}`}
-              variant="card"
               hiddenFieldKeys={hiddenSettingsFieldKeys}
               onChange={(config) =>
                 setConfigByDriver((current) => ({

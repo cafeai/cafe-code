@@ -113,18 +113,6 @@ function sourceForBinding(binding: ResolvedKeybindingRule): KeybindingSource {
   return isDefault ? "Default" : "Custom";
 }
 
-/** Keep the row's source identity stable for default/reset behavior. */
-export function keybindingSourceLabel(source: KeybindingSource): string {
-  switch (source) {
-    case "Default":
-      return uiText("Default");
-    case "Custom":
-      return uiText("Custom");
-    case "Project":
-      return uiText("Project");
-  }
-}
-
 function defaultBindingForBinding(
   binding: ResolvedKeybindingRule,
 ): ResolvedKeybindingRule | undefined {

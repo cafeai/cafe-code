@@ -13,6 +13,9 @@ import {
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(() => ({})) }));
 
+const mockExecutable = (name: string) =>
+  process.platform === "win32" ? `C:\\cafecode-fixture\\${name}` : `/cafecode-fixture/${name}`;
+
 function childFixture(pid: number | undefined = 123) {
   return Object.assign(new EventEmitter(), {
     pid: pid as number | undefined,
@@ -70,13 +73,20 @@ describe("Claude exact query process observation", () => {
     const env = { ONLY_SYNTHETIC: "literal" };
     const args = ["--resume=literal-id", "argument with spaces", "$(inert)"];
     const hook = forwarded.options!.spawnClaudeCodeProcess!;
-    expect(hook({ command: "synthetic command", args, cwd: options.cwd!, env, signal })).toBe(
-      child,
-    );
-    expect(spawn).toHaveBeenLastCalledWith("synthetic command", args, {
+    expect(
+      hook({
+        command: mockExecutable("synthetic-command.exe"),
+        args,
+        cwd: options.cwd!,
+        env,
+        signal,
+      }),
+    ).toBe(child);
+    expect(spawn).toHaveBeenLastCalledWith(mockExecutable("synthetic-command.exe"), args, {
       cwd: options.cwd,
       env,
       signal,
+      shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -94,9 +104,9 @@ describe("Claude exact query process observation", () => {
     child.emit("exit", null, "SIGTERM");
     await runtime.waitForExit();
     expect(exited).toBe(true);
-    expect(() => hook({ command: "replacement", args: [], env: {}, signal })).toThrow(
-      "replace its bound process",
-    );
+    expect(() =>
+      hook({ command: mockExecutable("replacement.exe"), args: [], env: {}, signal }),
+    ).toThrow("replace its bound process");
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();
@@ -108,7 +118,7 @@ describe("Claude exact query process observation", () => {
     vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcessWithoutNullStreams);
     const observer = makeClaudeQueryProcessObserver(undefined);
     observer.spawnClaudeCodeProcess({
-      command: "absent synthetic command",
+      command: mockExecutable("absent-synthetic-command.exe"),
       args: [],
       env: {},
       signal: new AbortController().signal,
@@ -116,6 +126,64 @@ describe("Claude exact query process observation", () => {
     const failure = new Error("Synthetic ENOENT");
     child.emit("error", failure);
     await expect(observer.waitForExit()).rejects.toBe(failure);
+    await observer.waitForSpawnedHandleExit();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  });
+
+  it("rejects waitForExit immediately on synchronous Windows command resolution failure", async () => {
+    vi.mocked(spawn).mockClear();
+    const observer = makeClaudeQueryProcessObserver(undefined, {
+      platform: "win32",
+      probeFile: () => false,
+    });
+    expect(() =>
+      observer.spawnClaudeCodeProcess({
+        command: "missing-claude",
+        args: ["--version"],
+        cwd: "C:\\work",
+        env: { PATH: "C:\\empty" },
+        signal: new AbortController().signal,
+      }),
+    ).toThrow(/ENOENT/u);
+    expect(spawn).not.toHaveBeenCalled();
+    await expect(observer.waitForExit()).rejects.toThrow(/ENOENT/u);
+    await observer.waitForSpawnedHandleExit();
+  });
+
+  it("refuses to treat Windows shell-wrapper exit as exact Claude native exit proof", async () => {
+    const child = childFixture();
+    vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcessWithoutNullStreams);
+    const batchPath = "C:\\Custom\\claude.cmd";
+    const observer = makeClaudeQueryProcessObserver(undefined, {
+      platform: "win32",
+      probeFile: (candidate) => candidate.toLowerCase() === batchPath.toLowerCase(),
+      readShimFile: () => "@echo off\r\nset WRAPPER=1\r\nclaude-real.exe %*\r\n",
+    });
+    observer.spawnClaudeCodeProcess({
+      command: batchPath,
+      args: ["--version"],
+      cwd: "C:\\work",
+      env: {},
+      signal: new AbortController().signal,
+    });
+    expect(spawn).toHaveBeenLastCalledWith(
+      batchPath,
+      ['^^^"--version^^^"'],
+      expect.objectContaining({ shell: true }),
+    );
+    await expect(observer.waitForExit()).rejects.toThrow(/Windows shell wrapper/u);
+
+    let handleSettled = false;
+    const handleExitPromise = observer.waitForSpawnedHandleExit().then(() => {
+      handleSettled = true;
+    });
+    await Promise.resolve();
+    expect(handleSettled).toBe(false);
+    child.emit("exit", 0, null);
+    await handleExitPromise;
+    expect(handleSettled).toBe(true);
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();

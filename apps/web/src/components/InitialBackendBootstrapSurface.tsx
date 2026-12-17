@@ -1,4 +1,4 @@
-import { useUiLocale, useUiPresentation } from "~/i18n";
+import { useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import * as Schema from "effect/Schema";
 import {

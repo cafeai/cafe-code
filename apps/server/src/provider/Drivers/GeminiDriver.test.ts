@@ -17,7 +17,8 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { ServerConfig } from "../../config.ts";
-import { GeminiDriver } from "./GeminiDriver.ts";
+import { prepareProviderHome, resolveProviderProfileAdmission } from "../debugProviderProfile.ts";
+import { GeminiDriver, geminiQuotaSourceFromStat } from "./GeminiDriver.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), {
   prefix: "cafecode-gemini-driver-test-",
@@ -25,15 +26,36 @@ const configLayer = ServerConfig.layerTest(process.cwd(), {
 const fixture = fileURLToPath(new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url));
 
 it.live(
-  "uses its admitted private home for every Gemini command and refuses a foreign resume",
+  "shares the tool home while using one private profile for every Gemini command and refusing foreign resume",
   () =>
     Effect.gen(function* () {
       const native = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fs = yield* FileSystem.FileSystem;
       const { cwd } = yield* ServerConfig;
-      const nativeHome = yield* fs.makeTempDirectoryScoped({
+      const baseDir = yield* fs.makeTempDirectoryScoped({
         prefix: "cafe-gemini-private-fixture-",
       });
+      const toolHome = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-gemini-tools-" });
+      const instanceId = ProviderInstanceId.make("private-gemini");
+      const profile = { baseDir, dataProfile: "debug" as const };
+      const config = { ...GeminiDriver.defaultConfig(), binaryPath: process.execPath };
+      const admission = resolveProviderProfileAdmission({
+        instanceId,
+        profile,
+        config,
+        enabled: true,
+        entry: {
+          driver: GeminiDriver.driverKind,
+          nativeHomeMode: "private",
+          debugStateSharing: true,
+        },
+        baseEnvironment: { HOME: toolHome, XDG_CONFIG_HOME: toolHome, GEMINI_API_KEY: "ambient" },
+      });
+      if (admission.kind !== "admitted" || !admission.nativeHome) {
+        throw new Error("Expected a private Gemini profile");
+      }
+      const { nativeHome, processEnvironment } = admission;
+      yield* Effect.promise(() => prepareProviderHome(profile, nativeHome));
       const launches: Array<{ args: ReadonlyArray<string>; forceFile: string | undefined }> = [];
       let version = "1.5.15";
       const spawner = ChildProcessSpawner.make((command) => {
@@ -41,6 +63,9 @@ it.live(
           return native.spawn(command);
         }
         if (!command.args.includes("--version")) {
+          assert.equal(command.options.env?.HOME, toolHome);
+          assert.equal(command.options.env?.XDG_CONFIG_HOME, toolHome);
+          assert.isUndefined(command.options.env?.GEMINI_API_KEY);
           launches.push({
             args: command.args,
             forceFile: command.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
@@ -53,14 +78,14 @@ it.live(
           }),
         );
       });
-      const instanceId = ProviderInstanceId.make("private-gemini");
       const instance = yield* GeminiDriver.create({
         instanceId,
         displayName: undefined,
         nativeHome,
+        processEnvironment,
         enabled: true,
         environment: [],
-        config: { ...GeminiDriver.defaultConfig(), binaryPath: process.execPath },
+        config,
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
       const unqualified = yield* instance.snapshot.refresh;
       assert.include(
@@ -91,9 +116,9 @@ it.live(
       assert.equal(ready.auth.status, "authenticated");
       assert.isDefined(ready.accountRateLimits);
 
-      version = "1.5.17";
+      version = "1.5.28";
       const newerReady = yield* instance.snapshot.refresh;
-      assert.equal(newerReady.version, "1.5.17");
+      assert.equal(newerReady.version, "1.5.28");
       assert.equal(newerReady.auth.status, "authenticated");
       assert.isDefined(newerReady.accountRateLimits);
       const gotOAuth = yield* Deferred.make<string>();
@@ -115,6 +140,7 @@ it.live(
       yield* instance.adapter.stopSession(threadId);
       assert.isTrue(launches.some(({ args }) => args.includes("--login")));
       assert.isTrue(launches.some(({ args }) => args.includes("--print")));
+      assert.isTrue(launches.some(({ args }) => args.includes("--status")));
       for (const { args, forceFile } of launches) {
         const homeIndex = args.indexOf("--gemini_dir");
         assert.isAtLeast(homeIndex, 0);
@@ -400,3 +426,269 @@ it.live(
       assert.deepEqual(verified.authActions, { login: true, deviceCodeLogin: true });
     }).pipe(Effect.provide(configLayer)),
 );
+
+it.live(
+  "sets runtimeCapabilities.cafeSecrets only after live discovery confirms systemPrompt.append",
+  () =>
+    Effect.gen(function* () {
+      const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+      let supportsSystemPromptAppend = false;
+      let catalogErrorCode: number | undefined;
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+          return native.spawn(command);
+        }
+        return native.spawn(
+          ChildProcess.make(command.command, [fixture, ...command.args], {
+            ...command.options,
+            env: {
+              ...command.options.env,
+              ...(supportsSystemPromptAppend
+                ? { CAFE_GEMINI_FIXTURE_SUPPORTS_SYSTEM_PROMPT_APPEND: "true" }
+                : {}),
+              ...(catalogErrorCode === undefined
+                ? {}
+                : { CAFE_GEMINI_FIXTURE_CATALOG_ERROR_CODE: String(catalogErrorCode) }),
+            },
+          }),
+        );
+      });
+      const instance = yield* GeminiDriver.create({
+        instanceId: ProviderInstanceId.make("test-antigravity-secrets-cap"),
+        displayName: undefined,
+        enabled: true,
+        environment: [],
+        processEnvironment: { CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.28" },
+        config: { ...GeminiDriver.defaultConfig(), binaryPath: process.execPath },
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      const initial = yield* instance.snapshot.getSnapshot;
+      assert.isUndefined(initial.runtimeCapabilities?.cafeSecrets);
+
+      const olderCli = yield* instance.snapshot.refresh;
+      assert.equal(olderCli.status, "ready");
+      assert.equal(olderCli.runtimeCapabilities?.cafeSecrets, false);
+
+      supportsSystemPromptAppend = true;
+      const supportedCli = yield* instance.snapshot.refresh;
+      assert.equal(supportedCli.status, "ready");
+      assert.equal(supportedCli.runtimeCapabilities?.cafeSecrets, true);
+
+      catalogErrorCode = -32603;
+      const failedProbe = yield* instance.snapshot.refresh;
+      assert.equal(failedProbe.status, "error");
+      assert.isUndefined(failedProbe.runtimeCapabilities?.cafeSecrets);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "reads signed-in email and tier on 1.5.28+, degrades gracefully on status failure, and clears stale quota across account changes",
+  () =>
+    Effect.gen(function* () {
+      const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
+      const nativeHome = yield* fs.makeTempDirectoryScoped({
+        prefix: "cafe-gemini-email-fixture-",
+      });
+      let version = "1.5.27";
+      let accountEmail: string | undefined = "alice@example.com";
+      let tierName: string | undefined = "Google AI Ultra";
+      let loginStatusExitCode: string | undefined;
+      let usageReplyCommand = "usage";
+      let usageErrorMessage: string | undefined;
+      const loginStatusLaunches: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly forceFile: string | undefined;
+      }> = [];
+
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+          return native.spawn(command);
+        }
+        if (command.args.includes("login") && command.args.includes("--status")) {
+          loginStatusLaunches.push({
+            args: command.args,
+            forceFile: command.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+          });
+        }
+        return native.spawn(
+          ChildProcess.make(command.command, [fixture, ...command.args], {
+            ...command.options,
+            env: {
+              ...command.options.env,
+              CAFE_GEMINI_FIXTURE_NATIVE_VERSION: version,
+              CAFE_GEMINI_FIXTURE_REPLY_COMMAND: usageReplyCommand,
+              ...(accountEmail !== undefined
+                ? { CAFE_GEMINI_FIXTURE_ACCOUNT_EMAIL: accountEmail }
+                : {}),
+              ...(tierName !== undefined ? { CAFE_GEMINI_FIXTURE_TIER_NAME: tierName } : {}),
+              ...(loginStatusExitCode !== undefined
+                ? { CAFE_GEMINI_FIXTURE_LOGIN_STATUS_EXIT_CODE: loginStatusExitCode }
+                : {}),
+              ...(usageErrorMessage !== undefined
+                ? { CAFE_GEMINI_FIXTURE_USAGE_ERROR_MESSAGE: usageErrorMessage }
+                : {}),
+            },
+          }),
+        );
+      });
+
+      const instance = yield* GeminiDriver.create({
+        instanceId: ProviderInstanceId.make("test-antigravity-email"),
+        displayName: undefined,
+        nativeHome,
+        enabled: true,
+        environment: [],
+        config: { ...GeminiDriver.defaultConfig(), binaryPath: process.execPath },
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      // Before 1.5.28: skip login --status, still surface tier label from ACP session/new.
+      const pre1528 = yield* instance.snapshot.refresh;
+      assert.equal(pre1528.auth.status, "authenticated");
+      assert.isUndefined(pre1528.auth.email);
+      assert.equal(pre1528.auth.label, "Google AI Ultra");
+      assert.deepEqual(loginStatusLaunches, []);
+
+      // On 1.5.28+: populates auth.email and auth.label, passing --gemini_dir before login --status.
+      version = "1.5.28";
+      const aliceReady = yield* instance.snapshot.refresh;
+      assert.equal(aliceReady.auth.status, "authenticated");
+      assert.equal(aliceReady.auth.email, "alice@example.com");
+      assert.equal(aliceReady.auth.label, "Google AI Ultra");
+      assert.isDefined(aliceReady.accountRateLimits);
+      assert.isUndefined(aliceReady.accountRateLimits?.stale);
+      assert.lengthOf(loginStatusLaunches, 1);
+      const loginLaunch = loginStatusLaunches[0]!;
+      const homeIndex = loginLaunch.args.indexOf("--gemini_dir");
+      const loginIndex = loginLaunch.args.indexOf("login");
+      assert.isAtLeast(homeIndex, 0);
+      assert.equal(loginLaunch.args[homeIndex + 1], nativeHome);
+      assert.isAbove(loginIndex, homeIndex);
+      assert.equal(loginLaunch.forceFile, "1");
+
+      // Polling refreshAccountUsage must not spawn login --status and retains Alice's stale quota.
+      usageReplyCommand = "stats";
+      const aliceStalePoll = yield* instance.snapshot.refreshAccountUsage!;
+      assert.equal(aliceStalePoll.auth.email, "alice@example.com");
+      assert.equal(aliceStalePoll.accountRateLimits?.stale, true);
+      assert.lengthOf(loginStatusLaunches, 1);
+
+      // Full refresh while still Alice and /usage still inconclusive retains Alice's stale quota.
+      const aliceStaleRefresh = yield* instance.snapshot.refresh;
+      assert.equal(aliceStaleRefresh.auth.email, "alice@example.com");
+      assert.equal(aliceStaleRefresh.accountRateLimits?.stale, true);
+      assert.lengthOf(loginStatusLaunches, 2);
+
+      // Account switches to Bob while /usage stays inconclusive: must clear Alice's stale quota.
+      accountEmail = "bob@example.com";
+      tierName = "Google AI Pro";
+      const bobInconclusive = yield* instance.snapshot.refresh;
+      assert.equal(bobInconclusive.auth.status, "authenticated");
+      assert.equal(bobInconclusive.auth.email, "bob@example.com");
+      assert.equal(bobInconclusive.auth.label, "Google AI Pro");
+      assert.isUndefined(bobInconclusive.accountRateLimits);
+      assert.lengthOf(loginStatusLaunches, 3);
+
+      // Graceful degradation when login --status fails while ACP succeeds.
+      loginStatusExitCode = "1";
+      const withoutEmail = yield* instance.snapshot.refresh;
+      assert.equal(withoutEmail.auth.status, "authenticated");
+      assert.isUndefined(withoutEmail.auth.email);
+      assert.equal(withoutEmail.auth.label, "Google AI Pro");
+      assert.lengthOf(loginStatusLaunches, 4);
+
+      // Verification-required from /usage skips login --status and omits email and tier label.
+      loginStatusExitCode = undefined;
+      usageErrorMessage =
+        "Verify your account: https://accounts.google.com/v3/signin/continue?plt=fresh-token";
+      const verificationRequired = yield* instance.snapshot.refresh;
+      assert.equal(verificationRequired.auth.status, "unauthenticated");
+      assert.isUndefined(verificationRequired.auth.email);
+      assert.isUndefined(verificationRequired.auth.label);
+      assert.isTrue(verificationRequired.authActions?.verificationRequired);
+      assert.lengthOf(loginStatusLaunches, 4);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it("preserves exact 64-bit Windows NTFS File IDs when identifying the Gemini quota source", () => {
+  const cli = { binaryPath: "C:\\Users\\Alice\\bin\\agy.exe", version: "1.5.28" };
+  // NTFS 64-bit File ID: (MFT_sequence << 48) | fileRef — exceeds Number.MAX_SAFE_INTEGER.
+  const firstNtfsIno = (512n << 48n) | 123_456n;
+  const adjacentNtfsIno = firstNtfsIno + 1n;
+  assert.isTrue(firstNtfsIno > BigInt(Number.MAX_SAFE_INTEGER));
+  // Demonstrating why JS Number loses precision for these two distinct NTFS File IDs:
+  assert.equal(Number(firstNtfsIno), Number(adjacentNtfsIno));
+
+  const firstSource = geminiQuotaSourceFromStat(cli, {
+    isFile: () => true,
+    dev: 0x1a2b3c4dn,
+    ino: firstNtfsIno,
+    mtimeNs: 1_776_000_000_000_000_123n,
+    size: 42_000_000n,
+  });
+  const secondSource = geminiQuotaSourceFromStat(cli, {
+    isFile: () => true,
+    dev: 0x1a2b3c4dn,
+    ino: adjacentNtfsIno,
+    mtimeNs: 1_776_000_000_000_000_123n,
+    size: 42_000_000n,
+  });
+
+  assert.isNotNull(firstSource);
+  assert.isNotNull(secondSource);
+  assert.notEqual(firstSource, secondSource);
+
+  // Node 24's promise bigint stat returns signed 64-bit ints on Windows, so
+  // MFT sequences >= 32768 produce negative bigint `ino` values.
+  const signedHighBitFirst = BigInt.asIntN(64, (32_768n << 48n) | 123_456n);
+  const signedHighBitAdjacent = BigInt.asIntN(64, (32_768n << 48n) | 123_457n);
+  const signedMaxSequence = BigInt.asIntN(64, (65_535n << 48n) | 123_456n);
+  assert.isTrue(signedHighBitFirst < 0n);
+  assert.isTrue(signedMaxSequence < 0n);
+
+  const signedFirstSource = geminiQuotaSourceFromStat(cli, {
+    isFile: () => true,
+    dev: 0x1a2b3c4dn,
+    ino: signedHighBitFirst,
+    mtimeNs: 1_776_000_000_000_000_123n,
+    size: 42_000_000n,
+  });
+  const signedAdjacentSource = geminiQuotaSourceFromStat(cli, {
+    isFile: () => true,
+    dev: 0x1a2b3c4dn,
+    ino: signedHighBitAdjacent,
+    mtimeNs: 1_776_000_000_000_000_123n,
+    size: 42_000_000n,
+  });
+  const signedMaxSource = geminiQuotaSourceFromStat(cli, {
+    isFile: () => true,
+    dev: 0x1a2b3c4dn,
+    ino: signedMaxSequence,
+    mtimeNs: 1_776_000_000_000_000_123n,
+    size: 42_000_000n,
+  });
+  assert.isNotNull(signedFirstSource);
+  assert.isNotNull(signedAdjacentSource);
+  assert.isNotNull(signedMaxSource);
+  assert.notEqual(signedFirstSource, signedAdjacentSource);
+  assert.notEqual(signedFirstSource, signedMaxSource);
+
+  assert.isNull(
+    geminiQuotaSourceFromStat(cli, {
+      isFile: () => false,
+      dev: 1n,
+      ino: firstNtfsIno,
+      mtimeNs: 1_776_000_000_000_000_123n,
+      size: 42_000_000n,
+    }),
+  );
+  assert.isNull(
+    geminiQuotaSourceFromStat(cli, {
+      isFile: () => true,
+      dev: 1n,
+      ino: 0n,
+      mtimeNs: 1_776_000_000_000_000_123n,
+      size: 42_000_000n,
+    }),
+  );
+});

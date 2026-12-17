@@ -2,10 +2,11 @@ import {
   CommandId,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  makeCafeThreadId,
   type ModelSelection,
   ProjectId,
   ProviderInstanceId,
-  ThreadId,
+  type ThreadId,
 } from "@cafecode/contracts";
 import { stopStartupCpuProfiler } from "@cafecode/shared/startupProfiler";
 import * as Data from "effect/Data";
@@ -182,7 +183,7 @@ export const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
         yield* projectionReadModelQuery.getFirstActiveThreadIdByProjectId(nextProjectId);
       if (Option.isNone(existingThreadId)) {
         const createdAt = DateTime.formatIso(yield* DateTime.now);
-        const createdThreadId = ThreadId.make(crypto.randomUUID());
+        const createdThreadId = makeCafeThreadId(crypto.randomUUID());
         const [serverSettingsOption, providerRegistryOption] = yield* Effect.all([
           Effect.serviceOption(ServerSettingsService),
           Effect.serviceOption(ProviderRegistry),

@@ -15,7 +15,6 @@ import {
 import { selectSourceControlCloneUrl } from "@cafecode/shared/sourceControl";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import * as Option from "effect/Option";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -244,37 +243,23 @@ function sourceProviderKind(source: AddProjectRemoteSource): AddProjectRemotePro
   return source === "url" ? null : source;
 }
 
-function sortAddProjectProviderSources(
-  readinessBySource: AddProjectRemoteSourceReadiness,
-): ReadonlyArray<AddProjectRemoteProviderKind> {
-  return REMOTE_PROJECT_PROVIDER_SOURCES.toSorted((left, right) => {
-    const leftReady = readinessBySource[left].ready;
-    const rightReady = readinessBySource[right].ready;
-    if (leftReady !== rightReady) {
-      return leftReady ? -1 : 1;
-    }
-    return remoteProjectSourceLabel(left).localeCompare(remoteProjectSourceLabel(right));
-  });
+function sortAddProjectProviderSources(): ReadonlyArray<AddProjectRemoteProviderKind> {
+  return REMOTE_PROJECT_PROVIDER_SOURCES.toSorted((left, right) =>
+    remoteProjectSourceLabel(left).localeCompare(remoteProjectSourceLabel(right)),
+  );
 }
 
-type AddProjectRemoteSourceReadiness = Record<
-  AddProjectRemoteSource,
-  { readonly ready: boolean; readonly hint: string | null }
->;
+type AddProjectRemoteSourceReadiness = Record<AddProjectRemoteSource, boolean>;
 
 function buildAddProjectRemoteSourceReadiness(
   discovery: SourceControlDiscoveryResult | null,
 ): AddProjectRemoteSourceReadiness {
-  const unavailable = {
-    ready: false,
-    hint: uiText("Provider status unavailable. Open Settings -'>' Source Control and rescan."),
-  } as const;
   const defaultReadiness: AddProjectRemoteSourceReadiness = {
-    url: { ready: true, hint: null },
-    github: unavailable,
-    gitlab: unavailable,
-    bitbucket: unavailable,
-    "azure-devops": unavailable,
+    url: true,
+    github: false,
+    gitlab: false,
+    bitbucket: false,
+    "azure-devops": false,
   };
 
   if (!discovery) {
@@ -290,27 +275,10 @@ function buildAddProjectRemoteSourceReadiness(
     const kind = sourceProviderKind(source);
     if (!kind) continue;
     const provider = providerByKind.get(kind);
-    if (!provider) {
-      readiness[source] = unavailable;
-      continue;
-    }
-    if (provider.status !== "available") {
-      readiness[source] = { ready: false, hint: provider.installHint };
-      continue;
-    }
-    if (provider.auth.status === "unauthenticated") {
-      readiness[source] = {
-        ready: false,
-        hint:
-          Option.getOrNull(provider.auth.detail) ??
-          uiText(
-            "{provider} is not authenticated. Open Settings -'>' Source Control for setup guidance.",
-            { provider: provider.label },
-          ),
-      };
-      continue;
-    }
-    readiness[source] = { ready: true, hint: null };
+    readiness[source] =
+      provider !== undefined &&
+      provider.status === "available" &&
+      provider.auth.status !== "unauthenticated";
   }
 
   return readiness;
@@ -776,10 +744,13 @@ function OpenCommandPaletteDialog() {
 
       const orderedSources: ReadonlyArray<AddProjectRemoteSource> = [
         "url",
-        ...uiPresentation.sortAddProjectProviderSources(readinessBySource),
+        ...uiPresentation.sortAddProjectProviderSources(),
       ];
 
       for (const source of orderedSources) {
+        if (!readinessBySource[source]) {
+          continue;
+        }
         const label = uiPresentation.remoteProjectSourceLabel(source);
         const title =
           source === "url"
@@ -797,11 +768,6 @@ function OpenCommandPaletteDialog() {
                 undefined,
                 uiLocale,
               );
-        const readiness = readinessBySource[source];
-
-        if (!readiness.ready) {
-          continue;
-        }
 
         sourceItems.push({
           kind: "action",
@@ -838,7 +804,7 @@ function OpenCommandPaletteDialog() {
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
         groups: buildAddProjectSourceGroups(
           environmentId,
-          uiPresentation.buildAddProjectRemoteSourceReadiness(initialDiscovery),
+          buildAddProjectRemoteSourceReadiness(initialDiscovery),
         ),
       });
 
@@ -858,14 +824,14 @@ function OpenCommandPaletteDialog() {
               addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
               groups: buildAddProjectSourceGroups(
                 environmentId,
-                uiPresentation.buildAddProjectRemoteSourceReadiness(discovery),
+                buildAddProjectRemoteSourceReadiness(discovery),
               ),
             },
           ];
         });
       });
     },
-    [buildAddProjectSourceGroups, uiPresentation],
+    [buildAddProjectSourceGroups],
   );
 
   const openAddProjectFlow = useCallback(() => {
@@ -1828,7 +1794,6 @@ function OpenCommandPaletteDialog() {
 
 // Finite source-owned labels/helpers only; no received or user data.
 const UI_PRESENTATION_SOURCES = {
-  buildAddProjectRemoteSourceReadiness,
   buildBrowseGroups,
   buildRootGroups,
   buildThreadActionItems,

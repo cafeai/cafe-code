@@ -18,7 +18,7 @@ import {
 } from "@cafecode/contracts/visualizations";
 import type { LegendListRef } from "@legendapp/list/react";
 import * as Schema from "effect/Schema";
-import { createRef, useCallback, useState, type ComponentProps } from "react";
+import { createRef, useCallback, useRef, useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { cdp, page } from "vitest/browser";
@@ -28,9 +28,12 @@ import {
   __setEnvironmentApiOverrideForTests,
 } from "../../environmentApi";
 import { MessagesTimeline } from "./MessagesTimeline";
+import {
+  resolveTimelineCurrentMessageTopTarget,
+  resolveTimelineScrollControlMode,
+} from "./MessagesTimeline.helpers";
 import { refreshScheduledFollowups } from "./scheduledFollowupsResource";
 import { ScrollToBottomControl } from "./ScrollToBottomControl";
-import { useScrollToBottomDismissal } from "./useScrollToBottomDismissal";
 
 type TimelineProps = ComponentProps<typeof MessagesTimeline>;
 type TimelineEntries = TimelineProps["timelineEntries"];
@@ -136,6 +139,26 @@ function messages(scope: string, count = 40): TimelineEntries {
   }));
 }
 
+function tallLastMessage(entries: TimelineEntries): TimelineEntries {
+  const tallLines = Array.from(
+    { length: 60 },
+    (_, lineIndex) =>
+      `Tall current message paragraph ${lineIndex + 1} for real virtualizer scroll.`,
+  ).join("\n\n");
+  return entries.map((entry, index) =>
+    index === entries.length - 1 && entry.kind === "message"
+      ? {
+          ...entry,
+          message: {
+            ...entry.message,
+            role: "assistant" as const,
+            text: `${entry.message.text}\n\n${tallLines}`,
+          },
+        }
+      : entry,
+  );
+}
+
 function growLastMessage(entries: TimelineEntries): TimelineEntries {
   return entries.map((entry, index) =>
     index === entries.length - 1 && entry.kind === "message"
@@ -207,26 +230,56 @@ function TimelineFixture({
   hydrating?: boolean;
 }) {
   const [following, setFollowing] = useState(true);
+  const [topOffscreenAbove, setTopOffscreenAbove] = useState(false);
+  const cancelStickToEndRef = useRef<(() => void) | null>(null);
+  const programmaticReviewUntilMsRef = useRef(0);
   const stopFollowing = useCallback(() => setFollowing(false), []);
-  const dismissal = useScrollToBottomDismissal(`real-list:${scope}`);
   const observeBottom = useCallback(() => {
-    dismissal.observeBottom();
     onBottomObservation?.();
-  }, [dismissal.observeBottom, onBottomObservation]);
+  }, [onBottomObservation]);
   const observeEndChange = useCallback(
     (atEnd: boolean) => {
       onEndChange?.(atEnd);
+      if (atEnd && Date.now() <= programmaticReviewUntilMsRef.current) {
+        return;
+      }
+      if (!atEnd) {
+        programmaticReviewUntilMsRef.current = 0;
+      }
       if (scrollControl) setFollowing(atEnd);
     },
     [onEndChange, scrollControl],
   );
+  const scrollControlMode = scrollControl
+    ? resolveTimelineScrollControlMode({
+        showScrollToBottom: !following,
+        currentMessageTopOffscreenAbove: topOffscreenAbove,
+        hasMessages: entries.length > 0,
+      })
+    : null;
+  const scrollToCurrentMessageTop = useCallback(() => {
+    const list = listRef.current;
+    const state = list?.getState?.();
+    const scroller = list?.getScrollableNode?.() ?? null;
+    const target = state ? resolveTimelineCurrentMessageTopTarget(state, { scroller }) : null;
+    if (!target || !list) return;
+    const currentScroll =
+      scroller && typeof scroller.scrollTop === "number" && Number.isFinite(scroller.scrollTop)
+        ? scroller.scrollTop
+        : typeof state?.scroll === "number" && Number.isFinite(state.scroll)
+          ? state.scroll
+          : null;
+    if (currentScroll !== null && target.offset >= currentScroll - 8) {
+      return;
+    }
+    cancelStickToEndRef.current?.();
+    programmaticReviewUntilMsRef.current = Date.now() + 1_000;
+    setFollowing(false);
+    void list.scrollToOffset({ offset: target.offset, animated: true });
+  }, [listRef]);
 
   return (
-    <div
-      className="relative h-full min-h-0"
-      data-real-list-following={following}
-      data-scroll-control-dismissed={dismissal.dismissed}
-    >
+    <div className="relative h-full min-h-0" data-real-list-following={following}>
       <MessagesTimeline
         activeThreadId={ThreadId.make(scope)}
         activeThreadEnvironmentId={EnvironmentId.make("real-list-fixture")}
@@ -242,28 +295,35 @@ function TimelineFixture({
         isWorking={liveTurn !== null}
         showWorkingIndicator={false}
         listRef={listRef}
+        cancelStickToEndRef={cancelStickToEndRef}
         markdownCwd={undefined}
         onImageExpand={ignore}
         onIsAtEndChange={observeEndChange}
-        onObservedBottom={scrollControl || onBottomObservation ? observeBottom : undefined}
+        onCurrentMessageTopOffscreenAboveChange={scrollControl ? setTopOffscreenAbove : undefined}
+        onObservedBottom={onBottomObservation ? observeBottom : undefined}
         onRevertUserMessage={ignore}
         onUserScrollIntent={stopFollowing}
         {...(onDebugScrollEvent ? { onDebugScrollEvent } : {})}
         revertTurnCountByUserMessageId={EMPTY_REVERT_COUNTS}
         {...(scheduledFollowups ? { scheduledFollowups } : {})}
+        scrollControl={
+          scrollControlMode !== null ? (
+            <ScrollToBottomControl
+              mode={scrollControlMode}
+              onScrollToBottom={() => {
+                programmaticReviewUntilMsRef.current = 0;
+                setFollowing(true);
+                void listRef.current?.scrollToEnd({ animated: true });
+              }}
+              onScrollToCurrentMessageTop={scrollToCurrentMessageTop}
+            />
+          ) : undefined
+        }
         stickToEndRevision={stickRevision}
         timelineEntries={entries}
         timestampFormat="24-hour"
         workspaceRoot={undefined}
       />
-      {scrollControl && !following && !dismissal.dismissed ? (
-        <div className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2">
-          <ScrollToBottomControl
-            onScrollToBottom={() => void listRef.current?.scrollToEnd({ animated: true })}
-            onHideUntilBottom={dismissal.hideUntilBottom}
-          />
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -443,7 +503,7 @@ async function expectTail(
 }
 
 describe("MessagesTimeline with real LegendList", () => {
-  it("hides the scroll control without moving review and restores it only after native bottom then review", async (context) => {
+  it("jumps to the top of a tall current message without snapping back to the tail and returns to bottom", async (context) => {
     const owner = createScrollControlOwner(context);
     const scope = "scroll-control-review";
     owner.assertActive();
@@ -460,11 +520,12 @@ describe("MessagesTimeline with real LegendList", () => {
       )
         loadedScroller = listRef.current?.getScrollableNode() ?? undefined;
     };
+    const tallEntries = tallLastMessage(messages(scope));
     try {
       const view = await owner.own(() => {
         const rendering = render(
           <TimelineFixture
-            entries={messages(scope)}
+            entries={tallEntries}
             listRef={listRef}
             scope={scope}
             scrollControl
@@ -478,7 +539,7 @@ describe("MessagesTimeline with real LegendList", () => {
       await owner.own(() => expectTail(host, listRef, `${scope}-message-39`));
       // Physical tail pixels can precede LegendList's supported bootstrap
       // completion, during which it still owns its initial target. Admit the
-      // original review gesture only after this exact list's public load and
+      // original action only after this exact list's public load and
       // actual mounted-size/identity receipts, never after a guessed frame count.
       await owner.waitFor(() => {
         const observation = readProposalListObservation(
@@ -488,9 +549,6 @@ describe("MessagesTimeline with real LegendList", () => {
         );
         expect(loadedScroller).toBe(readScroller(listRef));
         expect(observation.initialLoadObserved).toBe(true);
-        // LegendList can retain an end target above the browser's clamped
-        // maximum. The original physical-tail assertion below owns that
-        // boundary; equality with the requested public target is not readiness.
         expect(observation.startBuffered).toBeGreaterThanOrEqual(0);
         expect(observation.start).toBeGreaterThanOrEqual(observation.startBuffered);
         expect(observation.end).toBeGreaterThanOrEqual(observation.start);
@@ -512,22 +570,36 @@ describe("MessagesTimeline with real LegendList", () => {
           throw new Error("The exact scroll-control input target was retired.");
       };
       await owner.waitFor(() => expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8));
-      await owner.own(() => reviewWithNativeWheel(scroller, -500, assertScrollerActive));
-      await owner.waitFor(() => expect(tailDistance(scroller)).toBeGreaterThan(100));
-      const jump = page.getByRole("button", { name: "Scroll to bottom", exact: true });
-      await owner.own(() => expect.element(jump).toBeVisible());
-      await owner.own(() => jump.hover());
-      const hide = page.getByRole("button", { name: "Hide until bottom", exact: true });
-      await owner.own(() => expect.element(hide).toBeVisible());
-      const reviewOffset = scroller.scrollTop;
-      await owner.own(() => hide.click());
-      await owner.waitFor(() =>
-        expect(host.querySelector("[data-scroll-control-dismissed=true]")).not.toBeNull(),
-      );
-      await owner.own(() => expect.element(jump).not.toBeInTheDocument());
-      expect(scroller.scrollTop).toBe(reviewOffset);
-      expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
-      const grown = growLastMessage(messages(scope, 41));
+
+      const jumpTop = page.getByRole("button", {
+        name: "Scroll to top of current message",
+        exact: true,
+      });
+      const jumpBottom = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+      await owner.own(() => expect.element(jumpTop).toBeVisible());
+      await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
+
+      const jumpTopSettled = new Promise<void>((resolve) => {
+        scroller.addEventListener("scrollend", () => resolve(), {
+          once: true,
+          signal: context.signal,
+        });
+      });
+      await owner.own(() => jumpTop.click());
+      await owner.own(() => jumpTopSettled);
+      await owner.waitFor(() => {
+        expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
+        expect(tailDistance(scroller)).toBeGreaterThan(100);
+        const lastMessageRect = readMessage(host, `${scope}-message-39`).getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
+        expect(lastMessageRect.top).toBeGreaterThanOrEqual(scrollerRect.top - 8);
+        expect(lastMessageRect.top).toBeLessThanOrEqual(scrollerRect.top + 32);
+      });
+      await owner.own(() => expect.element(jumpBottom).toBeVisible());
+      await owner.own(() => expect.element(jumpTop).not.toBeInTheDocument());
+
+      const topReviewOffset = scroller.scrollTop;
+      const grown = growLastMessage(tallEntries);
       await owner.own(() =>
         view.rerender(
           <TimelineFixture
@@ -539,36 +611,25 @@ describe("MessagesTimeline with real LegendList", () => {
           />,
         ),
       );
-      await owner.waitFor(() => expect(listRef.current!.getState().data.length).toBe(41));
-      expect(host.querySelector("[data-scroll-control-dismissed=true]")).not.toBeNull();
-      expect(scroller.scrollTop).toBe(reviewOffset);
-      expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
-      // Physical native movement is the reset witness, not an appended message
-      // or optimistic isAtEnd request. Returning to review exposes the control.
-      // Traverse the measured tail in ordinary finite wheel steps. A single
-      // estimated-content jump is not proof that newly visible rows have
-      // finished measuring, just as in the longer artifact review fixture.
-      for (let gesture = 0; gesture < 4; gesture += 1) {
-        await owner.own(() => reviewWithNativeWheel(scroller, 300, assertScrollerActive));
-        await owner.own(
-          () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())),
-        );
-      }
-      await owner.waitFor(() => {
-        expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8);
-        expect(host.querySelector("[data-scroll-control-dismissed=false]")).not.toBeNull();
-      });
-      await owner.own(() => reviewWithNativeWheel(scroller, -500, assertScrollerActive));
-      await owner.waitFor(() => expect(tailDistance(scroller)).toBeGreaterThan(100));
-      await owner.own(() => expect.element(jump).toBeVisible());
-      await owner.own(() => jump.hover());
-      await owner.own(() => expect.element(hide).toBeVisible());
-      await owner.own(() => hide.click());
       await owner.waitFor(() =>
-        expect(host.querySelector("[data-scroll-control-dismissed=true]")).not.toBeNull(),
+        expect(readMessage(host, `${scope}-message-39`).textContent).toContain(
+          "The final measured line.",
+        ),
       );
-      // A real content shrink can reach bottom without another wheel event.
-      // Observe the native clamp; do not manufacture a bottom flag or scroll.
+      expect(Math.abs(scroller.scrollTop - topReviewOffset)).toBeLessThanOrEqual(4);
+      expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
+
+      await owner.own(() => reviewWithNativeWheel(scroller, -400, assertScrollerActive));
+      await owner.waitFor(() => expect(scroller.scrollTop).toBeLessThan(topReviewOffset - 50));
+      await owner.own(() => expect.element(jumpBottom).toBeVisible());
+
+      await owner.own(() => jumpBottom.click());
+      await owner.waitFor(() => expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8));
+      await owner.own(() => expect.element(jumpTop).toBeVisible());
+      await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
+
+      // Shrinking to short messages at the bottom still shows "Scroll to top of current message"
+      // anytime "Scroll to bottom" is not shown, and clicking it stays cleanly at the bottom.
       await owner.own(() =>
         view.rerender(
           <TimelineFixture
@@ -576,7 +637,6 @@ describe("MessagesTimeline with real LegendList", () => {
             listRef={listRef}
             scope={scope}
             scrollControl
-            hydrating
             onDebugScrollEvent={observeInitialLoad}
           />,
         ),
@@ -585,13 +645,18 @@ describe("MessagesTimeline with real LegendList", () => {
         expect(listRef.current!.getState().data.length).toBe(3);
         expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8);
       });
-      // An intermediate short/empty hydration projection is not a completed
-      // view. It cannot consume the exact chat's dismissal while loading.
-      expect(host.querySelector("[data-scroll-control-dismissed=true]")).not.toBeNull();
+      await owner.own(() => expect.element(jumpTop).toBeVisible());
+      await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
+      await owner.own(() => jumpTop.click());
+      expect(host.querySelector("[data-real-list-following=true]")).not.toBeNull();
+      await owner.own(() => expect.element(jumpTop).toBeVisible());
+      await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
+
+      // Empty timeline hides both controls.
       await owner.own(() =>
         view.rerender(
           <TimelineFixture
-            entries={messages(scope, 3)}
+            entries={[]}
             listRef={listRef}
             scope={scope}
             scrollControl
@@ -599,10 +664,8 @@ describe("MessagesTimeline with real LegendList", () => {
           />,
         ),
       );
-      await owner.waitFor(() => {
-        expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8);
-        expect(host.querySelector("[data-scroll-control-dismissed=false]")).not.toBeNull();
-      });
+      await owner.own(() => expect.element(jumpTop).not.toBeInTheDocument());
+      await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
     } finally {
       await owner.cleanup();
     }

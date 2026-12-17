@@ -1,5 +1,6 @@
 import { uiText } from "@cafecode/shared/i18n";
 import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import { isMcpToolPayloadFailed } from "./codexMcpPresentation";
 
 type WebMcpAction =
   | "search"
@@ -31,11 +32,10 @@ function own(value: unknown, key: string): unknown {
   }
 }
 
-const encodedNames = new Set([
-  "codex_apps.search_service.web_run",
-  "mcp__codex_apps__search_service.web_run",
-  "mcp__codex_apps__search_service_web_run",
-]);
+const encodedSearchServicePattern =
+  /^(?:mcp__)?codex_apps(?:__|\.)search_service(?:__service[a-z0-9_]*)?[._]web_run$/u;
+const structuredSearchToolPattern = /^search_service(?:__service[a-z0-9_]*)?\.web_run$/u;
+const structuredSearchServerPattern = /^codex_apps\.search_service(?:__service[a-z0-9_]*)?$/u;
 const commands = [
   ["system2_search_query", "search", "q"],
   ["search_query", "search", "q"],
@@ -58,22 +58,27 @@ export function readWebMcpInvocation(payload: unknown): WebMcpInvocation | null 
   const rawInput = own(data, "rawInput");
   const server = own(item, "server") ?? own(item, "namespace");
   const tool = own(item, "tool");
+  const appContext = own(item, "appContext");
+  const connectorId = own(appContext, "connectorId");
   const name = own(data, "toolName") ?? own(data, "tool") ?? own(rawInput, "tool_name");
   if (server === undefined && tool === undefined && name === undefined) return undefined;
   const recognized =
     server !== undefined || tool !== undefined
-      ? (server === "codex_apps" && tool === "search_service.web_run") ||
-        (server === "codex_apps.search_service" && tool === "web_run")
-      : typeof name === "string" && encodedNames.has(name);
+      ? (server === "codex_apps" &&
+          ((typeof tool === "string" && structuredSearchToolPattern.test(tool)) ||
+            connectorId === "connector_openai_search_service")) ||
+        (typeof server === "string" &&
+          structuredSearchServerPattern.test(server) &&
+          tool === "web_run")
+      : typeof name === "string" && encodedSearchServicePattern.test(name);
   if (!recognized) return null;
 
-  const result = own(item, "result");
-  const error = own(item, "error");
-  const failed =
-    own(payload, "status") === "declined" ||
-    own(result, "isError") === true ||
-    (typeof error === "string" && error.length > 0) ||
-    (error !== null && typeof error === "object");
+  const effectiveServer =
+    server ??
+    (typeof name === "string" && /^(?:mcp__)?codex_apps(?:__|\.)/u.test(name)
+      ? "codex_apps"
+      : undefined);
+  const failed = isMcpToolPayloadFailed(payload, item, effectiveServer);
   let args = own(item, "arguments") ?? own(data, "input") ?? own(rawInput, "tool_input");
   // Some retained providers encode arguments as JSON. Bound parsing and never
   // reconstruct an invocation by parsing its already-truncated display detail.

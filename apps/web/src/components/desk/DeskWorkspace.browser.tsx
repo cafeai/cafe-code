@@ -271,6 +271,7 @@ beforeEach(async () => {
     desk: createDeskState(environmentId),
     draftEditors: {},
     activeDraftId: null,
+    openPolicy: "tabs",
   });
   mocks.params = {};
   mocks.primaryEnvironmentId = environmentId;
@@ -309,7 +310,12 @@ afterEach(async () => {
   restoreFixture = undefined;
   selectWorkspaceEnvironment(null);
   localStorage.removeItem("cafe-code:desk:v1:remote-workspace-fixture");
-  useDeskStore.setState({ desk: createDeskState(), draftEditors: {}, activeDraftId: null });
+  useDeskStore.setState({
+    desk: createDeskState(),
+    draftEditors: {},
+    activeDraftId: null,
+    openPolicy: "tabs",
+  });
   localStorage.removeItem(`cafe-code:desk:v1:${environmentId}`);
 });
 
@@ -1401,6 +1407,44 @@ describe("Desk workspace navigation chrome", () => {
     }
   });
 
+  it.for([
+    {
+      label: "Desk enabled (keeps italic preview styling)",
+      deskEnabled: true,
+      openPolicy: "tabs" as const,
+      expectedPreviewAttr: "true",
+      expectedFontStyle: "italic",
+    },
+    {
+      label: "Desk disabled (uses normal title styling in single-view mode)",
+      deskEnabled: false,
+      openPolicy: "single" as const,
+      expectedPreviewAttr: "false",
+      expectedFontStyle: "normal",
+    },
+  ])(
+    "styles hidden-tab preview titles with $label",
+    async ({ deskEnabled, openPolicy, expectedPreviewAttr, expectedFontStyle }, context) => {
+      const fixture = createScopedBrowserRender(context);
+      restoreFixture = fixture;
+      mocks.settings = { deskEnabled, showDeskTabs: false };
+      useDeskStore.getState().setOpenPolicy(openPolicy);
+      useDeskStore.getState().dispatch({ type: "open", target: target("one"), preview: false });
+      useDeskStore.getState().dispatch({ type: "open", target: target("two"), preview: true });
+      const screen = await fixture.render(
+        <SidebarProvider defaultOpen={false}>
+          <DeskWorkspace />
+        </SidebarProvider>,
+      );
+      const heading = screen.getByRole("heading", { name: "Chat two" });
+      await expect.element(heading).toBeVisible();
+      expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBe(key("two"));
+      const header = heading.element().closest<HTMLElement>(".desk-title-header");
+      expect(header?.dataset.preview).toBe(expectedPreviewAttr);
+      expect(getComputedStyle(heading.element()).fontStyle).toBe(expectedFontStyle);
+    },
+  );
+
   it("moves a tab to another pane center without accidentally splitting", async () => {
     const { screen, cleanup } = await setup();
     try {
@@ -1574,10 +1618,6 @@ describe("Desk workspace navigation chrome", () => {
         );
       }
       expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth + 1);
-      // Screenshots are opt-in local evidence; CI/default runs do not create
-      // private exploration artifacts or write outside their checkout.
-      if (import.meta.env.VITE_DESK_CAPTURE_PRIVATE === "1") {
-      }
     } finally {
       await cleanup();
       document.documentElement.style.fontSize = previous;
@@ -2398,7 +2438,12 @@ describe("Desk workspace navigation chrome", () => {
       useDeskStore.getState().dispatch({ type: "sessionRail", groupId: "g1", docked: true });
       useDeskStore.getState().dispatch({ type: "sessionRail", groupId: "g2", docked: false });
       const saved = localStorage.getItem(`cafe-code:desk:v1:${environmentId}`);
-      useDeskStore.setState({ desk: createDeskState(), draftEditors: {}, activeDraftId: null });
+      useDeskStore.setState({
+        desk: createDeskState(),
+        draftEditors: {},
+        activeDraftId: null,
+        openPolicy: "tabs",
+      });
       useDeskStore.getState().bindEnvironment(environmentId);
       const hydrated = useDeskStore.getState().desk;
       const { screen, host, cleanup } = await setup([]);

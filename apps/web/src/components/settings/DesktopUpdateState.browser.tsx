@@ -299,6 +299,10 @@ it("checks the source branch only on request and updates the open Dev disclosure
   await expect.element(page.getByText("bbbbbbbbb")).toBeVisible();
   await expect.element(page.getByText("Builds differ.", { exact: false })).toBeVisible();
   if (owned.retired()) return;
+  owned.publish(sourceBehind);
+  await expect.element(trigger).toHaveTextContent("Newer dev");
+  await expect.element(page.getByText("Newer origin/dev commit available: bbb")).toBeVisible();
+  if (owned.retired()) return;
   await userEvent.keyboard("{Escape}");
   if (owned.retired()) return;
   await expect.element(trigger).toHaveFocus();

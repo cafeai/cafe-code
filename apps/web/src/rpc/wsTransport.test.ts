@@ -8,11 +8,6 @@ import {
   __resetClientTracingForTests,
 } from "../observability/clientTracing";
 import {
-  getSlowRpcAckRequests,
-  resetRequestLatencyStateForTests,
-  setSlowRpcAckThresholdMsForTests,
-} from "../rpc/requestLatencyState";
-import {
   getWsConnectionStatus,
   getWsConnectionUiState,
   getWsReconnectDelayMsForRetry,
@@ -99,6 +94,23 @@ function getSocket(): MockWebSocket {
   return socket;
 }
 
+const makeWelcome = (sequence: number) => ({
+  version: 1,
+  sequence,
+  type: "welcome",
+  payload: {
+    environment: {
+      environmentId: "environment-local",
+      label: "Local environment",
+      platform: { os: "darwin", arch: "arm64" },
+      serverVersion: "0.0.0-test",
+      capabilities: { repositoryIdentity: true },
+    },
+    cwd: "/tmp/workspace",
+    projectName: "workspace",
+  },
+});
+
 async function waitFor(assertion: () => void): Promise<void> {
   let lastError: unknown;
   for (let turn = 0; turn < 20; turn += 1) {
@@ -133,7 +145,6 @@ beforeEach(() => {
   vi.useRealTimers();
   sockets.length = 0;
   transports.length = 0;
-  resetRequestLatencyStateForTests();
   resetWsConnectionStateForTests();
 
   Object.defineProperty(globalThis, "window", {
@@ -161,7 +172,6 @@ afterEach(async () => {
   transports.length = 0;
   globalThis.WebSocket = originalWebSocket;
   globalThis.fetch = originalFetch;
-  resetRequestLatencyStateForTests();
   resetWsConnectionStateForTests();
   await __resetClientTracingForTests();
   vi.restoreAllMocks();
@@ -1338,111 +1348,6 @@ describe("WsTransport", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("marks unary requests as slow until the first server ack arrives", async () => {
-    const slowAckThresholdMs = 25;
-    setSlowRpcAckThresholdMsForTests(slowAckThresholdMs);
-    const transport = createTransport("ws://localhost:3020");
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    const socket = getSocket();
-    socket.open();
-    vi.useFakeTimers();
-    const requestPromise = transport.request((client) =>
-      client[WS_METHODS.serverUpsertKeybinding]({
-        command: "commandPalette.toggle",
-        key: "ctrl+k",
-      }),
-    );
-
-    await waitFor(() => {
-      expect(socket.sent).toHaveLength(1);
-    });
-
-    const requestMessage = JSON.parse(socket.sent[0] ?? "{}") as { id: string };
-    await vi.advanceTimersByTimeAsync(slowAckThresholdMs);
-    expect(getSlowRpcAckRequests()).toMatchObject([
-      {
-        requestId: requestMessage.id,
-        tag: WS_METHODS.serverUpsertKeybinding,
-      },
-    ]);
-
-    socket.serverMessage(
-      JSON.stringify({
-        _tag: "Exit",
-        requestId: requestMessage.id,
-        exit: {
-          _tag: "Success",
-          value: {
-            keybindings: [],
-            issues: [],
-          },
-        },
-      }),
-    );
-
-    await expect(requestPromise).resolves.toEqual({
-      keybindings: [],
-      issues: [],
-    });
-    expect(getSlowRpcAckRequests()).toEqual([]);
-
-    await transport.dispose();
-  }, 5_000);
-
-  it("clears slow unary request tracking when the transport reconnects", async () => {
-    const slowAckThresholdMs = 25;
-    setSlowRpcAckThresholdMsForTests(slowAckThresholdMs);
-    const transport = createTransport("ws://localhost:3020");
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    const firstSocket = getSocket();
-    firstSocket.open();
-    vi.useFakeTimers();
-    const requestPromise = transport.request((client) =>
-      client[WS_METHODS.serverUpsertKeybinding]({
-        command: "commandPalette.toggle",
-        key: "ctrl+k",
-      }),
-    );
-
-    await waitFor(() => {
-      expect(firstSocket.sent).toHaveLength(1);
-    });
-
-    const firstRequest = JSON.parse(firstSocket.sent[0] ?? "{}") as { id: string };
-
-    await vi.advanceTimersByTimeAsync(slowAckThresholdMs);
-    expect(getSlowRpcAckRequests()).toMatchObject([
-      {
-        requestId: firstRequest.id,
-        tag: WS_METHODS.serverUpsertKeybinding,
-      },
-    ]);
-
-    void requestPromise.catch(() => undefined);
-
-    vi.useRealTimers();
-    await transport.reconnect();
-
-    expect(getSlowRpcAckRequests()).toEqual([]);
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(2);
-    });
-
-    const secondSocket = getSocket();
-    secondSocket.open();
-
-    await transport.dispose();
-  }, 5_000);
-
   it("sends unary RPC requests and resolves successful exits", async () => {
     const transport = createTransport("ws://localhost:3020");
 
@@ -2128,5 +2033,224 @@ describe("WsTransport", () => {
 
     await expect(requestPromise).resolves.toEqual(DEFAULT_SERVER_SETTINGS);
     await transport.dispose();
+  });
+
+  it("isolates ordinary stream listener throws so the stream and transport stay live", async () => {
+    const onTerminalError = vi.fn();
+    const transport = createTransport("ws://localhost:3020", { onTerminalError });
+    let calls = 0;
+    const listener = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error("unrelated listener throw");
+      }
+    });
+
+    const unsubscribe = transport.subscribe(
+      (client) => client[WS_METHODS.subscribeServerLifecycle]({}),
+      listener,
+    );
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = getSocket();
+    socket.open();
+    await waitFor(() => expect(socket.sent).toHaveLength(1));
+    const request = JSON.parse(socket.sent[0] ?? "{}") as { id: string };
+    socket.serverMessage(
+      JSON.stringify({ _tag: "Chunk", requestId: request.id, values: [makeWelcome(1)] }),
+    );
+    socket.serverMessage(
+      JSON.stringify({ _tag: "Chunk", requestId: request.id, values: [makeWelcome(2)] }),
+    );
+
+    await waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
+    expect(onTerminalError).not.toHaveBeenCalled();
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    expect(getWsConnectionStatus().phase).toBe("connected");
+
+    unsubscribe();
+    await transport.dispose();
+  });
+
+  it("retires only the owning transport on a marked terminal listener error without exposing untrusted error text", async () => {
+    vi.useFakeTimers();
+    const primary = createTransport("ws://localhost:3020", {
+      getConnectionLabel: () => "Primary workspace",
+    });
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    const primarySocket = getSocket();
+    primarySocket.open();
+    await waitFor(() => expect(getWsConnectionStatus().phase).toBe("connected"));
+
+    const onTerminalError = vi.fn();
+    const auxiliary = createTransport("wss://saved.example.test", {
+      trackGlobalConnectionStatus: false,
+      onTerminalError,
+    });
+    const terminalSymbol = Symbol.for("cafecode.wsTransport.terminalListenerError");
+    const auxiliaryListener = vi.fn(() => {
+      const error = new Error("Untrusted remote payload secret-env-id");
+      Object.defineProperty(error, terminalSymbol, { value: true });
+      throw error;
+    });
+    const siblingListener = vi.fn();
+    const unsubMain = auxiliary.subscribe(
+      (client) => client[WS_METHODS.subscribeServerLifecycle]({}),
+      auxiliaryListener,
+    );
+    const unsubSibling = auxiliary.subscribe(
+      (client) => client[WS_METHODS.subscribeServerLifecycle]({}),
+      siblingListener,
+    );
+
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    const auxiliarySocket = getSocket();
+    auxiliarySocket.open();
+    await waitFor(() => expect(auxiliarySocket.sent).toHaveLength(2));
+    const firstRequest = JSON.parse(auxiliarySocket.sent[0] ?? "{}") as { id: string };
+    const secondRequest = JSON.parse(auxiliarySocket.sent[1] ?? "{}") as { id: string };
+    const welcome = {
+      version: 1,
+      sequence: 1,
+      type: "welcome",
+      payload: {
+        environment: {
+          environmentId: "env-other",
+          label: "Other environment",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0-test",
+          capabilities: { repositoryIdentity: true },
+        },
+        cwd: "/tmp/workspace",
+        projectName: "workspace",
+      },
+    };
+
+    auxiliarySocket.serverMessage(
+      JSON.stringify({ _tag: "Chunk", requestId: firstRequest.id, values: [welcome] }),
+    );
+    await waitFor(() => expect(onTerminalError).toHaveBeenCalledOnce());
+    await waitFor(() => expect(auxiliarySocket.readyState).toBe(MockWebSocket.CLOSED));
+    expect(JSON.stringify(onTerminalError.mock.calls)).not.toContain("secret-env-id");
+
+    // Late frames on sibling streams are dropped immediately after disposal.
+    auxiliarySocket.serverMessage(
+      JSON.stringify({ _tag: "Chunk", requestId: secondRequest.id, values: [welcome] }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(siblingListener).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(2);
+    await expect(auxiliary.reconnect()).rejects.toThrow("Transport disposed");
+
+    // Primary transport and singleton status stay connected and unaffected.
+    expect(primarySocket.readyState).toBe(MockWebSocket.OPEN);
+    expect(getWsConnectionStatus()).toMatchObject({
+      connectionLabel: "Primary workspace",
+      phase: "connected",
+      reconnectPhase: "idle",
+    });
+
+    unsubMain();
+    unsubSibling();
+    await primary.dispose();
+    // Advancing timers after closing primary proves the retired auxiliary
+    // transport schedules no replacement socket.
+    await vi.advanceTimersByTimeAsync(128_000);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("rejects an in-flight reconnect if the transport is disposed before the prior session finishes closing", async () => {
+    let resolvePreviousClose!: () => void;
+    const previousClosePromise = new Promise<void>((resolve) => {
+      resolvePreviousClose = resolve;
+    });
+    const closedSessions: string[] = [];
+    const makeFakeSession = (label: string, closePromise?: Promise<void>) => ({
+      clientScope: {} as never,
+      clientPromise: Promise.resolve({} as never),
+      runtime: {
+        runPromise: vi.fn(async () => {
+          if (closePromise) {
+            await closePromise;
+          }
+          closedSessions.push(label);
+          return undefined;
+        }),
+        dispose: vi.fn(async () => undefined),
+      },
+    });
+    const firstSession = makeFakeSession("first", previousClosePromise);
+    const secondSession = makeFakeSession("second");
+    const transport = {
+      disposed: false,
+      disposePromise: null,
+      intentionalCloseDepth: 0,
+      lastHeartbeatPongAt: 1,
+      reconnectChain: Promise.resolve(),
+      openListeners: new Set(),
+      streamRequestStartListeners: new Set(),
+      session: firstSession,
+      createSession: vi.fn(() => secondSession),
+      closeSession: (
+        WsTransport.prototype as unknown as {
+          closeSession: (session: ReturnType<typeof makeFakeSession>) => Promise<void>;
+        }
+      ).closeSession,
+    } as unknown as WsTransport;
+
+    const reconnectPromise = WsTransport.prototype.reconnect.call(transport);
+    await Promise.resolve();
+    const disposePromise = WsTransport.prototype.dispose.call(transport);
+    await disposePromise;
+    resolvePreviousClose();
+
+    await expect(reconnectPromise).rejects.toThrow("Transport disposed");
+    expect(closedSessions).toEqual(["second", "first"]);
+  });
+
+  it("joins concurrent dispose calls to the same close operation", async () => {
+    let resolveClose!: () => void;
+    const closePromise = new Promise<void>((resolve) => {
+      resolveClose = resolve;
+    });
+    const runtime = {
+      runPromise: vi.fn(async () => {
+        await closePromise;
+        return undefined;
+      }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const transport = {
+      disposed: false,
+      disposePromise: null,
+      openListeners: new Set(),
+      streamRequestStartListeners: new Set(),
+      session: {
+        clientScope: {} as never,
+        runtime,
+      },
+      closeSession: (
+        WsTransport.prototype as unknown as {
+          closeSession: (session: {
+            clientScope: unknown;
+            runtime: { dispose: () => Promise<void>; runPromise: () => Promise<void> };
+          }) => Promise<void>;
+        }
+      ).closeSession,
+    } as unknown as WsTransport;
+
+    let secondResolved = false;
+    const firstDispose = WsTransport.prototype.dispose.call(transport);
+    const secondDispose = WsTransport.prototype.dispose.call(transport).then(() => {
+      secondResolved = true;
+    });
+
+    await Promise.resolve();
+    expect(runtime.runPromise).toHaveBeenCalledTimes(1);
+    expect(secondResolved).toBe(false);
+
+    resolveClose();
+    await Promise.all([firstDispose, secondDispose]);
+    expect(secondResolved).toBe(true);
+    expect(runtime.dispose).toHaveBeenCalledTimes(1);
   });
 });

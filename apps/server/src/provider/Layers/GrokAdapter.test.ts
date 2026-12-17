@@ -5,17 +5,15 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it, vi } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import * as EffectAcpErrors from "effect-acp/errors";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -307,12 +305,10 @@ function makeSchedulingRuntimeFixture(failGeneration?: number, failActivationGen
         getEvents: () => Stream.never,
         drainEvents: Effect.void,
         finishPromptEvents: Effect.void,
-        getModeState: unexpected(),
         getConfigOptions: unexpected(),
         getAvailableCommands: unexpected(),
         prompt: unexpected,
         cancel: unexpected(),
-        setMode: unexpected,
         setConfigOption: unexpected,
         setModel: unexpected,
         setSessionModel: unexpected,
@@ -2818,7 +2814,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
               getEvents: () => Stream.never,
               drainEvents: Effect.void,
               finishPromptEvents: Effect.void,
-              getModeState: Effect.succeed(undefined),
               getConfigOptions: Effect.succeed([]),
               getAvailableCommands: Effect.succeed([]),
               prompt: () =>
@@ -2828,7 +2823,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
                   ),
                 ),
               cancel: Effect.void,
-              setMode: unexpected,
               setConfigOption: unexpected,
               setModel: unexpected,
               setSessionModel: unexpected,
@@ -3123,7 +3117,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
               getEvents: () => Stream.never,
               drainEvents: Effect.void,
               finishPromptEvents: Effect.void,
-              getModeState: Effect.succeed(undefined),
               getConfigOptions: Effect.succeed([]),
               getAvailableCommands: Effect.succeed([]),
               prompt: () => {
@@ -3133,7 +3126,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
                   : Effect.succeed({ stopReason: "end_turn" as const });
               },
               cancel: Effect.void,
-              setMode: unexpected,
               setConfigOption: unexpected,
               setModel: unexpected,
               setSessionModel: unexpected,
@@ -3244,12 +3236,10 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
               getEvents: () => Stream.never,
               drainEvents: Effect.void,
               finishPromptEvents: Effect.void,
-              getModeState: Effect.succeed(undefined),
               getConfigOptions: Effect.succeed([]),
               getAvailableCommands: Effect.succeed([]),
               prompt: () => Effect.succeed({ stopReason: "end_turn" as const }),
               cancel: Effect.void,
-              setMode: unexpected,
               setConfigOption: unexpected,
               setModel: unexpected,
               setSessionModel: unexpected,

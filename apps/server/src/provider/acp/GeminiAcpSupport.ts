@@ -1,3 +1,6 @@
+// Native opaque-object boundary: reject proxies before reflective inspection.
+import { types } from "node:util";
+
 import type {
   ModelSelection,
   ProviderOptionChoice,
@@ -6,7 +9,11 @@ import type {
 } from "@cafecode/contracts";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import type { PromptCapabilities, SessionConfigOption } from "effect-acp/schema";
+import type {
+  InitializeResponse,
+  PromptCapabilities,
+  SessionConfigOption,
+} from "effect-acp/schema";
 import type { AcpSessionRuntime } from "./AcpSessionRuntime.ts";
 
 type SelectOption = Extract<SessionConfigOption, { readonly type: "select" }>;
@@ -16,6 +23,7 @@ type SelectionRuntime = Pick<AcpSessionRuntime["Service"], "getConfigOptions" | 
 const REASONING_OPTION_ID = "reasoningEffort";
 const MAX_CONFIG_OPTIONS = 128;
 const MAX_CHOICES = 256;
+const MAX_TIER_LABEL_LENGTH = 96;
 const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}]/u;
 
 // Only locally sourced selection failures may be rendered in the user’s
@@ -36,6 +44,44 @@ function validId(value: string): boolean {
 function displayText(value: string | null | undefined): string | undefined {
   const text = value?.trim();
   return text && text.length <= 512 && !CONTROL_CHARACTERS.test(text) ? text : undefined;
+}
+
+function ownDataProperty(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object" || types.isProxy(value) || Array.isArray(value))
+    return undefined;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor && "value" in descriptor ? descriptor.value : undefined;
+}
+
+/**
+ * Antigravity CLI advertises custom system-prompt append support through
+ * `agentCapabilities._meta.antigravity.systemPrompt.append === true`.
+ * Inspect only own data properties so getters/prototypes cannot forge support.
+ */
+export function supportsGeminiSystemPromptAppend(initializeResult: InitializeResponse): boolean {
+  const meta = initializeResult.agentCapabilities?._meta;
+  const antigravity = ownDataProperty(meta, "antigravity");
+  const systemPrompt = ownDataProperty(antigravity, "systemPrompt");
+  return ownDataProperty(systemPrompt, "append") === true;
+}
+
+export function readGeminiAcpTierLabel(
+  sessionSetupResult:
+    | { readonly _meta?: { readonly [x: string]: unknown } | null }
+    | null
+    | undefined,
+): string | undefined {
+  const meta = ownDataProperty(sessionSetupResult, "_meta");
+  const antigravity = ownDataProperty(meta, "antigravity");
+  const tier = ownDataProperty(antigravity, "tier");
+  const rawName = ownDataProperty(tier, "name");
+  if (typeof rawName !== "string") return undefined;
+  const name = rawName.trim();
+  return name.length > 0 && name.length <= MAX_TIER_LABEL_LENGTH && !CONTROL_CHARACTERS.test(name)
+    ? name
+    : undefined;
 }
 
 function findSelector(

@@ -43,6 +43,7 @@ import {
 } from "../../lib/desktopUpdateReactQuery";
 import { canCheckForUpdate, getDesktopUpdateStatus } from "../desktopUpdate.logic";
 import { DesktopUpdateActions } from "../sidebar/SidebarUpdatePill";
+import { isSidebarDevBadgeAvailable } from "../sidebar/SidebarDevBadge";
 import { ensureWorkspaceApi, readWorkspaceApi } from "../../environments/workspaceApi";
 import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
@@ -98,18 +99,6 @@ const THEME_OPTIONS = [
 ] as const;
 
 const DEFAULT_APP_ACCENT_PICKER_COLOR = "#2563eb";
-
-const TIMESTAMP_FORMAT_LABELS = {
-  get locale() {
-    return uiText("System default");
-  },
-  get "12-hour"() {
-    return uiText("12-hour");
-  },
-  get "24-hour"() {
-    return uiText("24-hour");
-  },
-} as const;
 
 const CHAT_COPY_FORMAT_LABELS = {
   get markdown() {
@@ -435,6 +424,7 @@ export function useSettingsRestore(onRestored?: () => void, pathname = "/setting
       macKeepAwake:
         typeof window.desktopBridge?.getMacKeepAwakeState === "function" &&
         typeof window.desktopBridge?.setMacKeepAwakeIntent === "function",
+      devBadge: isSidebarDevBadgeAvailable(),
     },
     uiLocale,
   );
@@ -1022,10 +1012,6 @@ export function ChatSettingsPanel() {
   );
 }
 
-export function FilesSettingsPanel() {
-  return <GeneralSettingsPanel />;
-}
-
 /** "Open file links in": the editor that opens file links from chats. */
 function DefaultEditorSettingsRow() {
   const uiLocale = useUiLocale();
@@ -1106,10 +1092,6 @@ function DefaultEditorSettingsRow() {
       }
     />
   );
-}
-
-export function SystemSettingsPanel() {
-  return <GeneralSettingsPanel />;
 }
 
 function SystemSettingsSections() {
@@ -1200,7 +1182,6 @@ const UI_PRESENTATION_SOURCES = {
   CHAT_COPY_FORMAT_LABELS,
   POWER_SAVE_BLOCKER_LABELS,
   THEME_OPTIONS,
-  TIMESTAMP_FORMAT_LABELS,
   formatDiagnosticsDescription,
   getDesktopUpdateStatus,
   getSourceUpdateBranchLabel,

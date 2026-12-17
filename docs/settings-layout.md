@@ -5,7 +5,7 @@ The Settings sidebar groups pages by what they control.
 | Group  | Page (route)                            | Controls                                                                                                |
 | ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | App    | General (`/settings/general`)           | Language & region, new-chat defaults (start in, project folder, file links), This computer, About       |
-| App    | Appearance (`/settings/appearance`)     | Theme, accent, interface size, sidebar (image, name, search, app icon), effects, stars                  |
+| App    | Appearance (`/settings/appearance`)     | Theme, accent, interface size, sidebar (image, name, search, Dev badge, app icon), effects, stars       |
 | App    | Plugins (`/settings/plugins`)           | Import, preview, enable, replace and remove device-local visual plugins                                 |
 | App    | Chats & tabs (`/settings/chat-threads`) | Desk, tab bar, clicking a chat, Atrium button, reply streaming, plan panel, selection copy              |
 | App    | Chat history (`/settings/archived`)     | Archive and Trash tabs; Trash keeps its own `/settings/recently-deleted` route                          |

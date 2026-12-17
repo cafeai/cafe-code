@@ -1404,6 +1404,18 @@ code {
   background: rgba(255, 255, 255, 0.18);
 }
 
+/* Shorten the timeline scrollbar track from the top to leave room for the
+   top-right scroll control without clipping message content below the header. */
+.cafe-timeline-scroller::-webkit-scrollbar-track {
+  margin-top: 3rem;
+}
+
+@media (width >= 40rem) {
+  .cafe-timeline-scroller::-webkit-scrollbar-track {
+    margin-top: 2.75rem;
+  }
+}
+
 .turn-chip-strip {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -2008,18 +2020,6 @@ code {
 
 .provider-update-pill-progress {
   animation: provider-update-pill-countdown var(--provider-update-pill-dismiss-ms) linear forwards;
-}
-
-/* Diffs theme bridge (match diff surfaces to app palette) */
-.diff-panel-viewport {
-  background: color-mix(in srgb, var(--background) 94%, var(--card));
-}
-
-.diff-render-file {
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  overflow: clip;
-  background: color-mix(in srgb, var(--card) 92%, var(--background));
 }
 
 @keyframes ultrathink-rainbow {

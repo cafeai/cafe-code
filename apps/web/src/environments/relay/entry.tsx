@@ -7,17 +7,23 @@ import {
   SelectContent,
   SelectItem,
 } from "../../components/ui/select";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { uiText } from "@cafecode/shared/i18n";
-import { parseInvitationUrl, type RelayInvitation } from "@cafecode/relay/invitation";
+import { parseInvitationUrl } from "@cafecode/relay/invitation";
 import { concatenate, utf8, opaque, unopaque } from "@cafecode/relay/bytes";
 import { createIdentity, sha256 } from "@cafecode/relay/crypto";
 import { connectBrowser } from "@cafecode/relay/browserWire";
 import { connectViewer } from "@cafecode/relay/client";
 import { discoverNetwork } from "@cafecode/relay/discovery";
-import { epochNow, Lifetime } from "@cafecode/relay/lifetime";
+import { epochNow, type Lifetime } from "@cafecode/relay/lifetime";
 import { RelayError } from "@cafecode/relay/errors";
-import { ActiveRelay, installPrimaryRelay, savedTransportTickets } from "./active";
+import {
+  ActiveRelay,
+  closePrimaryRelay,
+  installPrimaryRelay,
+  readPrimaryRelay,
+  savedTransportTickets,
+} from "./active";
 import {
   RELAY_ACTIVE_SESSION_KEY,
   formatRelayTargetLabel,
@@ -26,16 +32,16 @@ import {
   removeRelayTargetLastPath,
   takeRelayEntryMode,
 } from "./androidMetadata";
+import {
+  RelayEntryCoordinator,
+  type RelayEntryIntent,
+  type RelayEntryReadyFailureRecovery,
+} from "./entryCoordinator";
 import { listRelayTargetIds, loadRelayTarget, removeRelayTarget, saveRelayTarget } from "./storage";
 import { takeRelayIntent } from "./intent";
 import { diagnoseAndroidRelayInvitation, readAndroidBridge } from "../android/bridge";
 
-type Intent =
-  | { readonly invitation: RelayInvitation }
-  | { readonly savedId: string }
-  | { readonly choose: true }
-  | { readonly invalid: true };
-function readInitialIntent(): Intent | undefined {
+function readInitialIntent(): RelayEntryIntent | undefined {
   const captured = takeRelayIntent();
   if (captured && "href" in captured) {
     try {
@@ -53,6 +59,38 @@ function readInitialIntent(): Intent | undefined {
   return captured;
 }
 let initial = readInitialIntent();
+
+function readSessionActiveId(): string | null {
+  try {
+    return sessionStorage.getItem(RELAY_ACTIVE_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function readBrowserLocation(): string {
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+}
+
+function restoreBrowserLocation(previousLocation: string): void {
+  const safeLocation =
+    !previousLocation || previousLocation.includes("#cafe-relay=")
+      ? "/relay/connect"
+      : previousLocation;
+  window.history.replaceState(null, "", safeLocation);
+}
+
+async function closeOwnedPrimary(relay: ActiveRelay): Promise<void> {
+  try {
+    if (readPrimaryRelay() === relay) {
+      await closePrimaryRelay();
+    } else {
+      await relay.close();
+    }
+  } catch {
+    /* Cleanup errors must not mask ready() failures or wedge retry recovery. */
+  }
+}
 
 function raceLifetime<T>(lifetime: Lifetime, promise: Promise<T>): Promise<T> {
   if (!lifetime.active) return Promise.reject(new RelayError("UNAVAILABLE"));
@@ -90,7 +128,10 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
         : null,
     ),
     [secondFactor, setSecondFactor] = useState("");
-  const setErrorMessage = (text: string) => setStatusMessage({ tone: "error", text });
+  const setErrorMessage = useCallback(
+    (text: string) => setStatusMessage({ tone: "error", text }),
+    [],
+  );
   const setInfoMessage = (text: string) => setStatusMessage({ tone: "info", text });
   const clearStatusMessage = () => setStatusMessage(null);
   const [secondFactorRequired, setSecondFactorRequired] = useState(false);
@@ -110,20 +151,52 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
   const [progress, setProgress] = useState("");
   const android = readAndroidBridge();
   const [androidReady, setAndroidReady] = useState(() => android === undefined);
-  const owner = useRef<{ view: Lifetime; pairing: Lifetime } | undefined>(undefined);
-  const connectAttemptRef = useRef<
-    { readonly attempt: Lifetime; readonly abort: () => Promise<void> } | undefined
-  >(undefined);
+  const coordinatorRef = useRef<RelayEntryCoordinator | undefined>(undefined);
   const autoConnectAttempted = useRef(false);
   const expiryCleanup = useRef<(() => void) | undefined>(undefined);
   const busyRef = useRef(false);
-  busyRef.current = busy;
   const connection = useRef<Awaited<ReturnType<typeof connectViewer>> | undefined>(undefined);
-  const complete = useRef(false);
-  const intent = useRef(initial);
+  const intentRef = useRef<RelayEntryIntent | undefined>(initial);
+  const pairIdentity = useRef<Awaited<ReturnType<typeof createIdentity>> | undefined>(undefined);
+  const pairNetwork = useRef<Awaited<ReturnType<typeof discoverNetwork>> | undefined>(undefined);
+  const scheduleInvitationExpiry = (
+    coordinator: RelayEntryCoordinator,
+    pairingLifetime: Lifetime,
+    expiresAt: number,
+  ) => {
+    expiryCleanup.current?.();
+    expiryCleanup.current = coordinator.viewLifetime.later(
+      Math.max(1, expiresAt - epochNow()),
+      () => {
+        const expired = coordinator.expireInvitation(pairingLifetime);
+        if (!expired) return;
+        expiryCleanup.current = undefined;
+        intentRef.current = undefined;
+        initial = undefined;
+        void connection.current?.close();
+        connection.current = undefined;
+        pairIdentity.current = undefined;
+        pairNetwork.current = undefined;
+        if (expired.cancelledAttempt) {
+          busyRef.current = false;
+          setBusy(false);
+        }
+        setPairing(false);
+        setNeedsInvitation(true);
+        setSecondFactor("");
+        setSecondFactorRequired(false);
+        setProgress("");
+        setErrorMessage(
+          uiText(
+            "This invitation has expired. Create a new pairing link in Cafe on your computer.",
+          ),
+        );
+      },
+    );
+  };
   const acceptInvitationUrl = (raw: string): boolean => {
-    const scope = owner.current;
-    if (!scope?.view.active || complete.current) return false;
+    const coordinator = coordinatorRef.current;
+    if (!coordinator?.canAcceptInvitation()) return false;
     const diagnosis = diagnoseAndroidRelayInvitation(raw, epochNow());
     if (!diagnosis.ok) {
       const errorMessage =
@@ -151,16 +224,17 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
       return false;
     }
     const invitation = diagnosis.invitation;
+    const accepted = coordinator.acceptInvitation(invitation);
+    if (!accepted) return false;
+    autoConnectAttempted.current = true;
     expiryCleanup.current?.();
     expiryCleanup.current = undefined;
-    scope.pairing.retire();
-    scope.pairing = new Lifetime();
     void connection.current?.close();
     connection.current = undefined;
     pairIdentity.current = undefined;
     pairNetwork.current = undefined;
-    intent.current = { invitation };
-    initial = { invitation };
+    intentRef.current = coordinator.getIntent();
+    initial = coordinator.getIntent();
     setPairing(true);
     setNeedsInvitation(false);
     setShowAddForm(false);
@@ -169,64 +243,38 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
     setSecondFactorRequired(false);
     clearStatusMessage();
     setProgress("");
-    expiryCleanup.current = scope.view.later(Math.max(1, invitation.expiresAt - epochNow()), () => {
-      if (!complete.current) {
-        intent.current = undefined;
-        initial = undefined;
-        scope.pairing.retire();
-        void connection.current?.close();
-        setPairing(false);
-        setNeedsInvitation(true);
-        setSecondFactor("");
-        setSecondFactorRequired(false);
-        setProgress("");
-        setErrorMessage(
-          uiText(
-            "This invitation has expired. Create a new pairing link in Cafe on your computer.",
-          ),
-        );
-      }
-    });
+    scheduleInvitationExpiry(coordinator, accepted.pairingLifetime, invitation.expiresAt);
     return true;
   };
+  const receiveInvitation = useEffectEvent(acceptInvitationUrl);
+  const scheduleInitialExpiry = useEffectEvent(scheduleInvitationExpiry);
   useEffect(() => {
-    const lifetime = new Lifetime();
-    const pairingLifetime = new Lifetime();
-    const scope = { view: lifetime, pairing: pairingLifetime };
-    owner.current = scope;
-    const pending = intent.current;
-    if (pending && "invitation" in pending)
-      expiryCleanup.current = lifetime.later(
-        Math.max(1, pending.invitation.expiresAt - epochNow()),
-        () => {
-          if (!complete.current) {
-            intent.current = undefined;
-            initial = undefined;
-            scope.pairing.retire();
-            void connection.current?.close();
-            setPairing(false);
-            setNeedsInvitation(true);
-            setSecondFactor("");
-            setSecondFactorRequired(false);
-            setErrorMessage(
-              uiText(
-                "This invitation has expired. Create a new pairing link in Cafe on your computer.",
-              ),
-            );
-          }
-        },
+    const coordinator = new RelayEntryCoordinator({
+      initialIntent: intentRef.current,
+      choosing,
+      autoConnectSuppressed: autoConnectAttempted.current,
+    });
+    coordinatorRef.current = coordinator;
+    const lifetime = coordinator.viewLifetime;
+    const pending = coordinator.getIntent();
+    if (pending && "invitation" in pending) {
+      scheduleInitialExpiry(
+        coordinator,
+        coordinator.currentPairingLifetime,
+        pending.invitation.expiresAt,
       );
+    }
     const unsubAndroid = android?.onNativeEvent((event) => {
-      if (event.type === "invitation" && lifetime.active && !complete.current && !busyRef.current) {
-        acceptInvitationUrl(event.url);
+      if (event.type === "invitation" && coordinator.canAcceptInvitation() && !busyRef.current) {
+        receiveInvitation(event.url);
       }
     });
     if (android) {
       void android
         .consumePendingInvitationUrl()
         .then((pendingUrl) => {
-          if (pendingUrl && lifetime.active && !complete.current) {
-            acceptInvitationUrl(pendingUrl);
+          if (pendingUrl && coordinator.canAcceptInvitation() && !busyRef.current) {
+            receiveInvitation(pendingUrl);
           }
         })
         .catch(() => {})
@@ -234,7 +282,7 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
           if (lifetime.active) setAndroidReady(true);
         });
     }
-    if (intent.current && "choose" in intent.current)
+    if (pending && "choose" in pending)
       void Promise.all([
         listRelayTargetIds(),
         android ? android.getActiveRelayTargetId().catch(() => null) : Promise.resolve(null),
@@ -258,126 +306,172 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
           }
         });
     return () => {
-      if (owner.current === scope) owner.current = undefined;
+      if (coordinatorRef.current === coordinator) coordinatorRef.current = undefined;
       unsubAndroid?.();
       expiryCleanup.current?.();
       expiryCleanup.current = undefined;
-      connectAttemptRef.current?.attempt.retire();
-      void connectAttemptRef.current?.abort();
-      connectAttemptRef.current = undefined;
-      lifetime.retire();
-      if (!complete.current) {
-        scope.pairing.retire();
+      if (coordinator.dispose()) {
         void connection.current?.close();
+        connection.current = undefined;
+        pairIdentity.current = undefined;
+        pairNetwork.current = undefined;
       }
     };
-  }, []);
+  }, [android, choosing, setErrorMessage]);
   const cancelConnect = () => {
-    const held = connectAttemptRef.current;
-    if (!held) return;
-    connectAttemptRef.current = undefined;
-    held.attempt.retire();
-    void held.abort();
+    const coordinator = coordinatorRef.current;
+    const cancelled = coordinator?.cancelConnect();
+    if (!cancelled) return;
+    autoConnectAttempted.current = true;
+    busyRef.current = false;
+    void cancelled.abort().catch(() => {});
+    if (cancelled.restoreLocation) {
+      restoreBrowserLocation(cancelled.restoreLocation);
+    }
     setBusy(false);
     setProgress("");
     clearStatusMessage();
   };
   const connect = async () => {
-    const scope = owner.current;
-    if (!scope?.view.active || busy) return;
-    const { view: lifetime, pairing: pairingLifetime } = scope;
-    const attempt = new Lifetime();
-    connectAttemptRef.current = { attempt, abort: async () => {} };
+    const coordinator = coordinatorRef.current;
+    if (!coordinator || busy || busyRef.current) return;
+    const target = coordinator.resolveConnectTarget(selectedId);
+    const attempt = coordinator.beginConnect(target?.kind ?? "saved");
+    if (!attempt) return;
+    autoConnectAttempted.current = true;
+    const lifetime = coordinator.viewLifetime;
+    const pairingLifetime = attempt.pairingLifetime;
     const submittedSecondFactor = secondFactor;
+    busyRef.current = true;
     setSecondFactor("");
     setBusy(true);
     clearStatusMessage();
     setProgress("");
     try {
-      const current =
-        intent.current && "choose" in intent.current ? { savedId: selectedId } : intent.current;
-      if (!current || "invalid" in current) throw new RelayError("AUTH_REQUIRED");
+      const applyReadyFailureRecovery = (recovery: RelayEntryReadyFailureRecovery) => {
+        intentRef.current = recovery.intent;
+        initial = recovery.intent;
+        if (recovery.kind === "choose") {
+          setSavedIds((currentIds) =>
+            currentIds.includes(recovery.savedId) ? currentIds : [...currentIds, recovery.savedId],
+          );
+          setSelectedId(recovery.savedId);
+          setNeedsInvitation(false);
+          setShowAddForm(false);
+        } else if (recovery.kind === "needs-invitation") {
+          setNeedsInvitation(true);
+          setShowAddForm(false);
+        } else {
+          setNeedsInvitation(false);
+          setShowAddForm(false);
+        }
+        setPairing(false);
+      };
+      if (!target) throw new RelayError("AUTH_REQUIRED");
+      let installedRelay: ActiveRelay;
       let connectedId: string;
       let connectedEnvironmentId: string;
-      if ("savedId" in current) {
+      if (target.kind === "saved") {
         setProgress(uiText("Connecting to host…"));
         const saved = await raceLifetime(
-          attempt,
-          loadRelayTarget(current.savedId).catch(() => {
-            if (lifetime.active && attempt.active) {
+          attempt.lifetime,
+          loadRelayTarget(target.savedId).catch(() => {
+            if (coordinator.isAttemptCurrent(attempt)) {
               setPairing(false);
               setNeedsInvitation(true);
             }
             throw new RelayError("AUTH_REQUIRED");
           }),
         );
-        if (!lifetime.active || !attempt.active) return;
+        if (!coordinator.isAttemptCurrent(attempt)) return;
         const active = new ActiveRelay(saved.target, saved.identity);
-        connectAttemptRef.current = { attempt, abort: () => active.close() };
+        if (!coordinator.setPreInstallAbort(attempt, () => closeOwnedPrimary(active))) {
+          await active.close().catch(() => {});
+          return;
+        }
         try {
-          await raceLifetime(attempt, active.session());
-          if (!lifetime.active || !attempt.active) throw new RelayError("UNAVAILABLE");
-          sessionStorage.setItem(RELAY_ACTIVE_SESSION_KEY, current.savedId);
-          void android?.setActiveRelayTargetId(current.savedId).catch(() => {});
-          await raceLifetime(attempt, installPrimaryRelay(active));
-          connectedId = current.savedId;
+          await raceLifetime(attempt.lifetime, active.session());
+          if (!coordinator.isAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
+          sessionStorage.setItem(RELAY_ACTIVE_SESSION_KEY, target.savedId);
+          void android?.setActiveRelayTargetId(target.savedId).catch(() => {});
+          await raceLifetime(attempt.lifetime, installPrimaryRelay(active));
+          if (!coordinator.isAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
+          installedRelay = active;
+          connectedId = target.savedId;
           connectedEnvironmentId = saved.target.environmentId;
         } catch (error) {
-          await active.close();
+          await closeOwnedPrimary(active);
           throw error;
         }
       } else {
-        const invitation = current.invitation;
+        const invitation = target.invitation;
         let identity = pairIdentity.current;
         if (!identity) {
-          identity = await createIdentity();
+          identity = await raceLifetime(attempt.lifetime, createIdentity());
+          if (!coordinator.isPairingAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
           pairIdentity.current = identity;
         }
         if (!connection.current?.session.active) {
           setProgress(uiText("Discovering relay network…"));
-          const network = await discoverNetwork({
-            bootstrapUrls: invitation.bootstrapUrls,
-            rootPublicKey: invitation.networkRootPublicKey,
-            minimumRevision: invitation.minimumRevision,
-            lifetime: pairingLifetime,
-          });
-          if (!lifetime.active) throw new RelayError("UNAVAILABLE");
+          const network = await raceLifetime(
+            attempt.lifetime,
+            discoverNetwork({
+              bootstrapUrls: invitation.bootstrapUrls,
+              rootPublicKey: invitation.networkRootPublicKey,
+              minimumRevision: invitation.minimumRevision,
+              lifetime: pairingLifetime,
+            }),
+          );
+          if (!coordinator.isPairingAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
           setProgress(uiText("Connecting to host…"));
-          const admission = await createIdentity();
-          connection.current = await connectViewer({
-            lifetime: pairingLifetime,
-            target: {
-              network,
-              hostPublicKey: invitation.hostPublicKey,
-              environmentId: invitation.environmentId,
-              locator: invitation.locator,
-              preferredNodeId: invitation.nodeId,
-              deviceIdentity: identity,
-              tickets: [
-                {
-                  nodeId: invitation.nodeId,
-                  registrationId: invitation.registrationId,
-                  token: invitation.inviteTicket,
-                  expiresAt: invitation.expiresAt,
-                  admissionIdentity: admission,
-                },
-              ],
-              paired: false,
-            },
-            dial: (node, resources) => connectBrowser(node.url, resources),
-          });
+          const admission = await raceLifetime(attempt.lifetime, createIdentity());
+          if (!coordinator.isPairingAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
+          const openedConnection = await raceLifetime(
+            attempt.lifetime,
+            connectViewer({
+              lifetime: pairingLifetime,
+              target: {
+                network,
+                hostPublicKey: invitation.hostPublicKey,
+                environmentId: invitation.environmentId,
+                locator: invitation.locator,
+                preferredNodeId: invitation.nodeId,
+                deviceIdentity: identity,
+                tickets: [
+                  {
+                    nodeId: invitation.nodeId,
+                    registrationId: invitation.registrationId,
+                    token: invitation.inviteTicket,
+                    expiresAt: invitation.expiresAt,
+                    admissionIdentity: admission,
+                  },
+                ],
+                paired: false,
+              },
+              dial: (node, resources) => connectBrowser(node.url, resources),
+            }).then((opened) => {
+              if (!coordinator.isPairingAttemptCurrent(attempt)) {
+                void opened.close().catch(() => {});
+                throw new RelayError("UNAVAILABLE");
+              }
+              return opened;
+            }),
+          );
+          if (!coordinator.isPairingAttemptCurrent(attempt)) {
+            await openedConnection.close().catch(() => {});
+            throw new RelayError("UNAVAILABLE");
+          }
+          connection.current = openedConnection;
           pairNetwork.current = network;
-          const pendingConnection = connection.current;
+          const pendingConnection = openedConnection;
           void pendingConnection.session.closed.then(() => {
             if (
-              !lifetime.active ||
-              complete.current ||
               connection.current !== pendingConnection ||
-              !intent.current ||
-              !("invitation" in intent.current)
+              !coordinator.handlePendingConnectionClosed(pairingLifetime)
             )
               return;
-            intent.current = undefined;
+            connection.current = undefined;
+            intentRef.current = undefined;
             initial = undefined;
             pairIdentity.current = undefined;
             pairNetwork.current = undefined;
@@ -395,15 +489,20 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
         }
         const held = connection.current,
           network = pairNetwork.current;
-        if (!held || !network) throw new RelayError("UNAVAILABLE");
+        if (!held || !network || !coordinator.isPairingAttemptCurrent(attempt)) {
+          throw new RelayError("UNAVAILABLE");
+        }
         setProgress(uiText("Authenticating…"));
-        const auth = await held.session.authenticate({
-          environmentId: invitation.environmentId,
-          operation: "pair",
-          credential: invitation.pairingSecret,
-          ...(submittedSecondFactor ? { secondFactor: submittedSecondFactor } : {}),
-        });
-        if (!lifetime.active) throw new RelayError("UNAVAILABLE");
+        const auth = await raceLifetime(
+          attempt.lifetime,
+          held.session.authenticate({
+            environmentId: invitation.environmentId,
+            operation: "pair",
+            credential: invitation.pairingSecret,
+            ...(submittedSecondFactor ? { secondFactor: submittedSecondFactor } : {}),
+          }),
+        );
+        if (!coordinator.isPairingAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
         const id = opaque(
           sha256(
             concatenate(
@@ -413,7 +512,7 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
             ),
           ),
         );
-        const target = {
+        const savedTarget = {
           id,
           networkId: invitation.networkId,
           rootPublicKey: invitation.networkRootPublicKey,
@@ -427,25 +526,67 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
           tickets: savedTransportTickets(held),
         };
         try {
-          await saveRelayTarget(target, identity, lifetime.signal);
+          await saveRelayTarget(savedTarget, identity, lifetime.signal);
           sessionStorage.setItem(RELAY_ACTIVE_SESSION_KEY, id);
           void android?.setActiveRelayTargetId(id).catch(() => {});
         } catch {
           await held.close();
           throw new RelayError("AUTH_INDETERMINATE");
         }
-        if (!lifetime.active || !pairingLifetime.active || !attempt.active)
+        if (!coordinator.isPairingAttemptCurrent(attempt)) {
+          await held.close().catch(() => {});
+          if (connection.current === held) connection.current = undefined;
           throw new RelayError("UNAVAILABLE");
-        await installPrimaryRelay(
-          new ActiveRelay(target, identity, held, pairingLifetime, undefined, network),
+        }
+        const active = new ActiveRelay(
+          savedTarget,
+          identity,
+          held,
+          pairingLifetime,
+          undefined,
+          network,
         );
+        try {
+          await raceLifetime(attempt.lifetime, installPrimaryRelay(active));
+          if (!coordinator.isPairingAttemptCurrent(attempt)) throw new RelayError("UNAVAILABLE");
+        } catch (error) {
+          await closeOwnedPrimary(active);
+          if (connection.current === held) connection.current = undefined;
+          pairIdentity.current = undefined;
+          pairNetwork.current = undefined;
+          expiryCleanup.current?.();
+          expiryCleanup.current = undefined;
+          coordinator.retirePairing(pairingLifetime);
+          const recovery = coordinator.failReady(attempt, {
+            connectedId: id,
+            sessionSavedId: readSessionActiveId(),
+            hasAndroidBridge: android !== undefined,
+          });
+          if (recovery) applyReadyFailureRecovery(recovery);
+          throw error;
+        }
+        expiryCleanup.current?.();
+        expiryCleanup.current = undefined;
+        if (connection.current === held) connection.current = undefined;
+        pairIdentity.current = undefined;
+        pairNetwork.current = undefined;
+        installedRelay = active;
         connectedId = id;
         connectedEnvironmentId = invitation.environmentId;
       }
-      if (!lifetime.active || !attempt.active) return;
-      complete.current = true;
-      intent.current = undefined;
-      initial = undefined;
+      const previousLocation = readBrowserLocation();
+      if (
+        !coordinator.handoffToReady(attempt, {
+          connectedId,
+          closeInstalledRelay: () => closeOwnedPrimary(installedRelay),
+          restoreLocation: previousLocation,
+        })
+      ) {
+        await closeOwnedPrimary(installedRelay);
+        return;
+      }
+      intentRef.current = coordinator.getIntent();
+      initial = coordinator.getIntent();
       setSecondFactor("");
       setSecondFactorRequired(false);
       setProgress(uiText("Opening Cafe…"));
@@ -453,11 +594,19 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
       window.history.replaceState(null, "", savedPath ?? "/");
       try {
         await ready();
+        if (!coordinator.completeReady(attempt)) return;
+        intentRef.current = undefined;
+        initial = undefined;
       } catch (error) {
-        if (!lifetime.active) return;
-        const savedId = sessionStorage.getItem(RELAY_ACTIVE_SESSION_KEY);
-        if (savedId) intent.current = { savedId };
-        setPairing(false);
+        await closeOwnedPrimary(installedRelay);
+        const recovery = coordinator.failReady(attempt, {
+          connectedId,
+          sessionSavedId: readSessionActiveId(),
+          hasAndroidBridge: android !== undefined,
+        });
+        if (!recovery) return;
+        restoreBrowserLocation(previousLocation);
+        applyReadyFailureRecovery(recovery);
         setErrorMessage(
           error instanceof RelayError && error.code === "NOT_FOUND"
             ? uiText("Update Cafe Code on the host computer to open its web app.")
@@ -465,7 +614,7 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
         );
       }
     } catch (error) {
-      if (!lifetime.active || !attempt.active) return;
+      if (!coordinator.isAttemptCurrent(attempt)) return;
       if (
         error instanceof RelayError &&
         ["SECOND_FACTOR_REQUIRED", "SECOND_FACTOR_REJECTED", "SECOND_FACTOR_LOCKED"].includes(
@@ -487,10 +636,16 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
           );
         }
       } else if (error instanceof RelayError && error.code === "AUTH_INDETERMINATE") {
-        intent.current = undefined;
-        initial = undefined;
-        void connection.current?.close();
-        connection.current = undefined;
+        if (coordinator.handleIndeterminateAuth(attempt)) {
+          expiryCleanup.current?.();
+          expiryCleanup.current = undefined;
+          intentRef.current = undefined;
+          initial = undefined;
+          void connection.current?.close();
+          connection.current = undefined;
+          pairIdentity.current = undefined;
+          pairNetwork.current = undefined;
+        }
         setPairing(false);
         setNeedsInvitation(true);
         setErrorMessage(
@@ -549,18 +704,18 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
         );
       }
     } finally {
-      attempt.retire();
-      if (connectAttemptRef.current?.attempt === attempt) {
-        connectAttemptRef.current = undefined;
-      }
-      if (lifetime.active) {
+      if (coordinator.finishAttempt(attempt)) {
+        busyRef.current = false;
         setBusy(false);
         setProgress("");
       }
     }
   };
+  const autoConnect = useEffectEvent(connect);
   useEffect(() => {
+    const coordinator = coordinatorRef.current;
     if (
+      !coordinator ||
       !android ||
       !androidReady ||
       !choosing ||
@@ -570,13 +725,14 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
       showAddForm ||
       pairing ||
       busy ||
-      complete.current ||
-      autoConnectAttempted.current
+      autoConnectAttempted.current ||
+      !coordinator.canAutoConnect()
     ) {
       return;
     }
     autoConnectAttempted.current = true;
-    void connect();
+    coordinator.suppressAutoConnect();
+    void autoConnect();
   }, [
     android,
     androidReady,
@@ -588,16 +744,15 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
     selectedId,
     showAddForm,
   ]);
-  const pairIdentity = useRef<Awaited<ReturnType<typeof createIdentity>> | undefined>(undefined);
-  const pairNetwork = useRef<Awaited<ReturnType<typeof discoverNetwork>> | undefined>(undefined);
   const pasteFromClipboard = async () => {
-    const scope = owner.current;
-    if (!android || !scope?.view.active || busy) return;
+    const coordinator = coordinatorRef.current;
+    if (!android || !coordinator?.canAcceptInvitation() || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     clearStatusMessage();
     try {
       const text = await android.readClipboardText();
-      if (!scope.view.active) return;
+      if (!coordinator.viewLifetime.active) return;
       if (!text) {
         setErrorMessage(uiText("Clipboard is empty. Copy a relay invitation link first."));
         return;
@@ -605,39 +760,55 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
       setInvitationText(text);
       acceptInvitationUrl(text);
     } catch {
-      if (scope.view.active) {
+      if (coordinator.viewLifetime.active) {
         setErrorMessage(
           uiText("Could not read clipboard. Paste the invitation link or scan the QR code."),
         );
       }
     } finally {
-      if (scope.view.active) setBusy(false);
+      if (coordinator.viewLifetime.active && !coordinator.hasActiveConnectAttempt()) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const scanQrCode = async () => {
-    const scope = owner.current;
-    if (!android || !scope?.view.active || busy) return;
+    const coordinator = coordinatorRef.current;
+    if (!android || !coordinator?.canAcceptInvitation() || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     clearStatusMessage();
     try {
       const scanned = await android.scanQrCode();
-      if (scanned && scope.view.active) {
+      if (scanned && coordinator.viewLifetime.active) {
         acceptInvitationUrl(scanned);
       }
     } catch {
-      if (scope.view.active) {
+      if (coordinator.viewLifetime.active) {
         setErrorMessage(
           uiText("QR scanning could not be completed. Paste the invitation link instead."),
         );
       }
     } finally {
-      if (scope.view.active) setBusy(false);
+      if (coordinator.viewLifetime.active && !coordinator.hasActiveConnectAttempt()) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const removeSelectedTarget = async () => {
-    const scope = owner.current;
-    if (!scope?.view.active || busy || !selectedId) return;
+    const coordinator = coordinatorRef.current;
+    if (
+      !coordinator?.viewLifetime.active ||
+      coordinator.hasActiveConnectAttempt() ||
+      busy ||
+      busyRef.current ||
+      !selectedId
+    ) {
+      return;
+    }
     const targetToRemove = selectedId;
+    busyRef.current = true;
     setBusy(true);
     clearStatusMessage();
     try {
@@ -650,7 +821,7 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
           await android.setActiveRelayTargetId(null).catch(() => {});
         }
       }
-      if (!scope.view.active) return;
+      if (!coordinator.viewLifetime.active) return;
       const nextIds = savedIds.filter((id) => id !== targetToRemove);
       setSavedIds(nextIds);
       setSelectedId(nextIds[0] ?? "");
@@ -658,11 +829,14 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
         setNeedsInvitation(true);
       }
     } catch {
-      if (scope.view.active) {
+      if (coordinator.viewLifetime.active) {
         setErrorMessage(uiText("Could not remove the saved connection."));
       }
     } finally {
-      if (scope.view.active) setBusy(false);
+      if (coordinator.viewLifetime.active && !coordinator.hasActiveConnectAttempt()) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const checkingSaved = !androidReady || (choosing && !pairing && savedState === "loading");
@@ -924,12 +1098,17 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
                 variant="ghost"
                 disabled={busy}
                 onClick={() => {
+                  const cancelled = coordinatorRef.current?.cancelPairing(savedIds.length > 0);
+                  if (!cancelled) return;
+                  autoConnectAttempted.current = true;
                   expiryCleanup.current?.();
                   expiryCleanup.current = undefined;
-                  owner.current?.pairing.retire();
                   void connection.current?.close();
                   connection.current = undefined;
-                  intent.current = savedIds.length > 0 ? { choose: true } : undefined;
+                  pairIdentity.current = undefined;
+                  pairNetwork.current = undefined;
+                  intentRef.current = cancelled.intent;
+                  initial = cancelled.intent;
                   setPairing(false);
                   setSecondFactor("");
                   setSecondFactorRequired(false);

@@ -193,14 +193,53 @@ export function streamProviderDaemonNdjson(
     );
     const maxPendingBytes = Math.max(maxLineBytes, configuredMaxPendingBytes);
     let settled = false;
-    const settleReject = (cause: unknown): void => {
+    let activeRequest: http.ClientRequest | undefined;
+    let activeResponse: http.IncomingMessage | undefined;
+    let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    let pauseStartedAt: number | undefined;
+
+    const finishPause = (): void => {
+      if (pauseStartedAt === undefined) return;
+      addProviderBackendBridgeDiagnostics({ pausedMs: performance.now() - pauseStartedAt });
+      pauseStartedAt = undefined;
+    };
+
+    const setPending = (nextPending: Buffer<ArrayBufferLike>): void => {
+      pending = nextPending;
+      setProviderBackendBridgeDiagnostics({ pendingBytes: nextPending.byteLength });
+    };
+
+    const clearPending = (): void => {
+      if (pending.byteLength > 0) setPending(Buffer.alloc(0));
+    };
+
+    const destroyTransport = (): void => {
+      if (activeResponse !== undefined && !activeResponse.destroyed) {
+        activeResponse.destroy();
+      }
+      if (activeRequest !== undefined && !activeRequest.destroyed) {
+        activeRequest.destroy();
+      }
+    };
+
+    const settleReject = (
+      cause: unknown,
+      teardown: "destroy" | "drain-response" = "destroy",
+    ): void => {
       if (settled) return;
       settled = true;
+      clearPending();
+      finishPause();
+      if (teardown === "destroy") {
+        destroyTransport();
+      }
       reject(cause);
     };
     const settleResolve = (): void => {
       if (settled) return;
       settled = true;
+      clearPending();
+      finishPause();
       resolve();
     };
     const request = http.request(
@@ -210,8 +249,20 @@ export function streamProviderDaemonNdjson(
         ...options.headers,
       }),
       (response) => {
+        response.on("error", (cause) => {
+          settleReject(cause);
+        });
+        if (settled) {
+          response.destroy();
+          return;
+        }
+        activeResponse = response;
+
         if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
-          settleReject(new ProviderDaemonHttpStatusError(response.statusCode ?? 0));
+          settleReject(
+            new ProviderDaemonHttpStatusError(response.statusCode ?? 0),
+            "drain-response",
+          );
           response.resume();
           return;
         }
@@ -219,134 +270,151 @@ export function streamProviderDaemonNdjson(
         try {
           options.onOpen?.();
         } catch (cause) {
-          response.destroy();
-          request.destroy();
           settleReject(cause);
           return;
         }
+        if (settled) return;
 
-        let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
         let processing = false;
+        let rerunRequested = false;
         let ended = false;
-        let pauseStartedAt = 0;
 
         const beginPause = (): void => {
           response.pause();
-          if (pauseStartedAt !== 0) return;
+          if (pauseStartedAt !== undefined) return;
           pauseStartedAt = performance.now();
           addProviderBackendBridgeDiagnostics({ pauseCount: 1 });
         };
-        const finishPause = (): void => {
-          if (pauseStartedAt === 0) return;
-          addProviderBackendBridgeDiagnostics({ pausedMs: performance.now() - pauseStartedAt });
-          pauseStartedAt = 0;
-        };
 
         const processPending = async (): Promise<void> => {
-          if (processing || settled) return;
+          if (settled) return;
+          if (processing) {
+            rerunRequested = true;
+            return;
+          }
           processing = true;
           try {
             let turnRecords = 0;
             let turnBytes = 0;
             let turnStartedAt = performance.now();
-            while (true) {
-              const lineEnd = pending.indexOf(0x0a);
-              if (lineEnd < 0) break;
-              if (lineEnd > maxLineBytes) {
-                throw new RangeError(`provider daemon NDJSON line exceeds ${maxLineBytes} bytes`);
-              }
-              const lineBuffer = pending.subarray(0, lineEnd);
-              pending = pending.subarray(lineEnd + 1);
-              setProviderBackendBridgeDiagnostics({ pendingBytes: pending.byteLength });
-              recordProviderBackendBridgeLine(lineBuffer.byteLength);
-              const line = lineBuffer.toString("utf8").trim();
-              if (line.length > 0) {
-                await options.onLine(line);
-                addProviderBackendBridgeDiagnostics({ decodedRecordCount: 1 });
-                turnRecords += 1;
-                turnBytes += lineBuffer.byteLength;
-              }
-              if (
-                turnRecords >= PROVIDER_PIPELINE_POLICY.workTurnMaxRecords ||
-                turnBytes >= PROVIDER_PIPELINE_POLICY.workTurnMaxBytes ||
-                performance.now() - turnStartedAt >= PROVIDER_PIPELINE_POLICY.workTurnMaxElapsedMs
-              ) {
-                await yieldToEventLoop();
-                turnRecords = 0;
-                turnBytes = 0;
-                turnStartedAt = performance.now();
-              }
-            }
-            if (pending.indexOf(0x0a) < 0 && pending.byteLength > maxLineBytes) {
-              throw new RangeError(`provider daemon NDJSON line exceeds ${maxLineBytes} bytes`);
-            }
-            if (pending.byteLength > maxPendingBytes) {
-              throw new RangeError(
-                `provider daemon NDJSON pending data exceeds ${maxPendingBytes} bytes`,
-              );
-            }
-            if (ended) {
-              if (pending.byteLength > 0) {
-                if (pending.byteLength > maxLineBytes) {
+            do {
+              rerunRequested = false;
+              while (pending.byteLength > 0) {
+                if (settled) return;
+                const lineEnd = pending.indexOf(0x0a);
+                if (lineEnd < 0) break;
+                if (lineEnd > maxLineBytes) {
                   throw new RangeError(`provider daemon NDJSON line exceeds ${maxLineBytes} bytes`);
                 }
-                recordProviderBackendBridgeLine(pending.byteLength);
-                const trailing = pending.toString("utf8").trim();
-                pending = Buffer.alloc(0);
-                setProviderBackendBridgeDiagnostics({ pendingBytes: 0 });
-                if (trailing.length > 0) {
-                  await options.onLine(trailing);
+                const lineBuffer = pending.subarray(0, lineEnd);
+                setPending(
+                  lineEnd + 1 === pending.byteLength
+                    ? Buffer.alloc(0)
+                    : pending.subarray(lineEnd + 1),
+                );
+                recordProviderBackendBridgeLine(lineBuffer.byteLength);
+                const line = lineBuffer.toString("utf8").trim();
+                if (line.length > 0) {
+                  await options.onLine(line);
+                  if (settled) return;
                   addProviderBackendBridgeDiagnostics({ decodedRecordCount: 1 });
+                  turnRecords += 1;
+                  turnBytes += lineBuffer.byteLength;
+                }
+                if (
+                  turnRecords >= PROVIDER_PIPELINE_POLICY.workTurnMaxRecords ||
+                  turnBytes >= PROVIDER_PIPELINE_POLICY.workTurnMaxBytes ||
+                  performance.now() - turnStartedAt >= PROVIDER_PIPELINE_POLICY.workTurnMaxElapsedMs
+                ) {
+                  await yieldToEventLoop();
+                  if (settled) return;
+                  turnRecords = 0;
+                  turnBytes = 0;
+                  turnStartedAt = performance.now();
                 }
               }
-              finishPause();
-              settleResolve();
-              return;
-            }
-            if (
-              pauseStartedAt !== 0 &&
-              pending.byteLength <= PROVIDER_PIPELINE_POLICY.bridgeQueueLowWaterBytes
-            ) {
-              finishPause();
-              response.resume();
-            }
+              if (settled) return;
+              if (pending.indexOf(0x0a) < 0 && pending.byteLength > maxLineBytes) {
+                throw new RangeError(`provider daemon NDJSON line exceeds ${maxLineBytes} bytes`);
+              }
+              if (pending.byteLength > maxPendingBytes) {
+                throw new RangeError(
+                  `provider daemon NDJSON pending data exceeds ${maxPendingBytes} bytes`,
+                );
+              }
+              if (ended) {
+                if (pending.byteLength > 0) {
+                  if (pending.byteLength > maxLineBytes) {
+                    throw new RangeError(
+                      `provider daemon NDJSON line exceeds ${maxLineBytes} bytes`,
+                    );
+                  }
+                  recordProviderBackendBridgeLine(pending.byteLength);
+                  const trailing = pending.toString("utf8").trim();
+                  setPending(Buffer.alloc(0));
+                  if (trailing.length > 0) {
+                    await options.onLine(trailing);
+                    if (settled) return;
+                    addProviderBackendBridgeDiagnostics({ decodedRecordCount: 1 });
+                  }
+                }
+                if (settled) return;
+                settleResolve();
+                return;
+              }
+              if (
+                pauseStartedAt !== undefined &&
+                pending.byteLength <= PROVIDER_PIPELINE_POLICY.bridgeQueueLowWaterBytes
+              ) {
+                finishPause();
+                response.resume();
+              }
+              if (settled) return;
+            } while (rerunRequested);
           } catch (cause) {
-            addProviderBackendBridgeDiagnostics({ decodeFailureCount: 1 });
-            finishPause();
-            response.destroy();
-            request.destroy();
-            settleReject(cause);
+            if (!settled) {
+              addProviderBackendBridgeDiagnostics({ decodeFailureCount: 1 });
+              settleReject(cause);
+            }
           } finally {
             processing = false;
           }
         };
 
         response.on("data", (chunk: Buffer) => {
-          pending = pending.byteLength === 0 ? chunk : Buffer.concat([pending, chunk]);
-          setProviderBackendBridgeDiagnostics({ pendingBytes: pending.byteLength });
-          if (pending.byteLength > maxPendingBytes) {
-            const error = new RangeError(
-              `provider daemon NDJSON pending data exceeds ${maxPendingBytes} bytes`,
+          if (settled) return;
+          if (pending.byteLength + chunk.byteLength > maxPendingBytes) {
+            settleReject(
+              new RangeError(
+                `provider daemon NDJSON pending data exceeds ${maxPendingBytes} bytes`,
+              ),
             );
-            response.destroy();
-            request.destroy();
-            settleReject(error);
             return;
           }
+          setPending(pending.byteLength === 0 ? chunk : Buffer.concat([pending, chunk]));
           if (pending.byteLength >= PROVIDER_PIPELINE_POLICY.bridgeQueueHighWaterBytes) {
             beginPause();
           }
           void processPending();
         });
-        response.on("error", settleReject);
         response.on("end", () => {
+          if (settled) return;
           ended = true;
           void processPending();
         });
+        response.on("close", () => {
+          if (settled || ended || response.complete) return;
+          settleReject(new Error("provider daemon NDJSON stream closed prematurely"));
+        });
       },
     );
+    activeRequest = request;
 
-    request.on("error", settleReject);
-    request.end();
+    request.on("error", (cause) => {
+      settleReject(cause);
+    });
+    if (!settled) {
+      request.end();
+    }
   });
 }

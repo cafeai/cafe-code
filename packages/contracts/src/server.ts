@@ -19,7 +19,11 @@ import {
 } from "./keybindings.ts";
 import { EditorId, TerminalAvailability } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
-import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderAccountGeneration,
+} from "./providerInstance.ts";
 import { ClientSettingsSchema, ServerSettings } from "./settings.ts";
 import { ProviderPipelineDiagnostics } from "./providerPipelineDiagnostics.ts";
 import { WorkspaceStateSnapshot } from "./workspaceState.ts";
@@ -277,6 +281,10 @@ export const ServerProviderRuntimeCapabilities = Schema.Struct({
   /** Explicit priority is qualified against the configured native CLI. */
   deliveryPriority: Schema.optional(Schema.Boolean),
   taskControls: Schema.optional(Schema.Boolean),
+  // Qualified against the configured native CLI's instruction-delivery
+  // capability (e.g., Gemini ACP _meta.antigravity.systemPrompt.append).
+  // Absence on an older build or unprobed Gemini instance is unconfirmed.
+  cafeSecrets: Schema.optional(Schema.Boolean),
   liveSteer: ServerProviderLiveSteerSupport.pipe(
     Schema.withDecodingDefault(Effect.succeed("unsupported" as const)),
   ),
@@ -429,6 +437,8 @@ export const ServerProvider = Schema.Struct({
   accentColor: Schema.optional(TrimmedNonEmptyString),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
+  // Correlates status with settings across delete and re-add. Never used for routing.
+  accountGeneration: Schema.optionalKey(ProviderAccountGeneration),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),
   enabled: Schema.Boolean,
   installed: Schema.Boolean,
@@ -926,6 +936,9 @@ export type ServerSignalProcessResult = typeof ServerSignalProcessResult.Type;
 /** Owner-facing startup policy, not proof of a live native owner or login. */
 export const ServerProviderDataProfile = Schema.Struct({
   scope: Schema.Literals(["profile-local", "shared", "unconfigured"]),
+  // The native account directory and shell defaults can differ. Older
+  // servers omit this policy, so clients must not infer it from nativeHome.
+  toolHome: Schema.optionalKey(Schema.Literals(["user", "profile-local"])),
   // A proposed private home is useful for deliberate manual sign-in even when
   // its disabled provider has not created the directory. Never include tokens.
   nativeHome: Schema.optionalKey(TrimmedNonEmptyString),
@@ -1158,9 +1171,13 @@ export const ServerProviderUpdateInput = Schema.Struct({
 });
 export type ServerProviderUpdateInput = typeof ServerProviderUpdateInput.Type;
 
+export const ServerProviderLoginMethod = Schema.Literals(["claudeai", "console", "sso"]);
+export type ServerProviderLoginMethod = typeof ServerProviderLoginMethod.Type;
+
 export const ServerProviderLoginInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   forceLogin: Schema.optionalKey(Schema.Boolean),
+  loginMethod: Schema.optionalKey(ServerProviderLoginMethod),
 });
 export type ServerProviderLoginInput = typeof ServerProviderLoginInput.Type;
 

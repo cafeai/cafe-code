@@ -46,7 +46,7 @@ import { readLocalApi } from "../localApi";
 import { getLocalShellCapabilities } from "../localCapabilities";
 import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { cn, isMacPlatform, isWindowsPlatform } from "../lib/utils";
-import { normalizeChatMarkdownMath } from "../lib/chatMarkdownMath";
+import { normalizeChatMarkdownMath, remarkPreserveWindowsPaths } from "../lib/chatMarkdownMath";
 import { getChatCodeHighlighter } from "../lib/chatCodeHighlighter";
 import { normalizeAroundMermaidFences } from "../lib/chatMarkdownMermaid";
 import { layoutStreamingMarkdown } from "../lib/streamingMarkdown";
@@ -913,6 +913,7 @@ const MarkdownPiece = memo(function MarkdownPiece({
         [remarkGfm, { singleTilde: false }],
         remarkChatMath,
         remarkMermaid,
+        remarkPreserveWindowsPaths,
         [remarkNativeFileDestinations, { cwd }],
       ]}
       rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, trust: false }]]}

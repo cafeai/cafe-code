@@ -1,6 +1,5 @@
 import { useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import {
-  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   type ClientSettings,
   type EditorId,
@@ -18,7 +17,7 @@ import {
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@cafecode/shared/keybindings";
 import { uiText } from "@cafecode/shared/i18n";
 import { Atom } from "effect/unstable/reactivity";
-import { useCallback, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 import type { WsRpcClient } from "./wsRpcClient";
 import { appAtomRegistry, resetAppAtomRegistryForTests } from "./atomRegistry";
@@ -80,9 +79,6 @@ const selectProviders = (config: ServerConfig | null) =>
   config?.providers ?? EMPTY_SERVER_PROVIDERS;
 const selectSettings = (config: ServerConfig | null): ServerSettings =>
   config?.settings ?? DEFAULT_SERVER_SETTINGS;
-const selectClientSettings = (config: ServerConfig | null): ClientSettings =>
-  config?.clientSettings ?? DEFAULT_CLIENT_SETTINGS;
-
 export const welcomeAtom = makeStateAtom<ServerLifecycleWelcomePayload | null>(
   "server-welcome",
   null,
@@ -361,18 +357,17 @@ export function useServerSettings(environmentId?: EnvironmentId | null): ServerS
   return selectSettings(useServerConfig(environmentId));
 }
 
-export function useServerClientSettings(): ClientSettings {
-  return selectClientSettings(useServerConfig());
-}
-
-export function useWorkspaceStateSnapshot(
-  environmentId?: EnvironmentId | null,
-): WorkspaceStateSnapshot | null {
-  return useServerConfig(environmentId)?.workspaceState ?? null;
-}
-
 export function useServerProviders(): ReadonlyArray<ServerProvider> {
-  return selectProviders(useServerConfig());
+  const config = useServerConfig();
+  const providers = selectProviders(config);
+  const instances = config?.settings.providerInstances;
+  // Settings and status arrive independently. Keep the original snapshots
+  // available if a new owner's status arrives before its settings update.
+  return useMemo(() => {
+    const matches = (provider: ServerProvider) =>
+      provider.accountGeneration === instances?.[provider.instanceId]?.accountGeneration;
+    return providers.every(matches) ? providers : providers.filter(matches);
+  }, [instances, providers]);
 }
 
 export function useServerKeybindings(): ServerConfig["keybindings"] {

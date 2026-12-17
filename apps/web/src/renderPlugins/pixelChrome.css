@@ -161,3 +161,11 @@
 :root.dark [data-settings-nav-item]:hover svg.lucide {
   color: var(--theme-highlight);
 }
+
+:root.dark [data-scroll-to-bottom-control] {
+  border-radius: var(--radius-sm);
+}
+
+:root.dark .cafe-timeline-scroller::-webkit-scrollbar-thumb {
+  border-radius: var(--pixel-radius);
+}

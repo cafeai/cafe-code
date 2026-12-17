@@ -25,6 +25,7 @@ import { makeManualOnlyProviderMaintenanceCapabilities } from "./providerMainten
 import {
   loginBoundProviderAccount,
   loginBoundProviderDeviceAccount,
+  submitBoundProviderLoginCode,
 } from "./providerAccountLogin.ts";
 
 const fixture = Effect.fn("accountLogin.fixture")(function* (driver = "axiom") {
@@ -207,7 +208,7 @@ describe("backend-owned account login", () => {
       expect(yield* Deferred.isDone(retired)).toBe(true);
     }),
   );
-  for (const driver of ["axiom", "codex"]) {
+  for (const driver of ["axiom", "codex", "claudeAgent"]) {
     it.effect(
       `publishes ${driver} login completion through the backend registry without manual refresh`,
       () =>
@@ -337,6 +338,67 @@ describe("backend-owned account login", () => {
       }).pipe(Effect.exit);
       expect(result._tag).toBe("Failure");
       expect(f.state.starts).toBe(0);
+    }),
+  );
+
+  it.effect("forwards loginMethod and submits login codes for Claude instances", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture("claudeAgent");
+      const receivedMethods: Array<string | undefined> = [];
+      const submittedCodes: Array<{ readonly loginId: string; readonly code: string }> = [];
+      const claudeInstance: ProviderInstance = {
+        ...f.instance,
+        adapter: {
+          ...f.instance.adapter,
+          login: (_hasOwnedSessions, options) =>
+            Effect.sync(() => {
+              receivedMethods.push(options?.loginMethod);
+              return "started" as const;
+            }),
+          loginDeviceCode: (_hasOwnedSessions, options) =>
+            Stream.make({
+              type: "oauth-code" as const,
+              loginId: "claude-login-1",
+              authorizationUrl: `https://claude.ai/oauth/authorize?m=${options?.loginMethod ?? "default"}`,
+            }),
+          submitLoginCode: (input) =>
+            Effect.sync(() => {
+              submittedCodes.push(input);
+            }),
+        },
+      };
+
+      const localResult = yield* loginBoundProviderAccount({
+        instanceId: claudeInstance.instanceId,
+        loginMethod: "sso",
+        getInstance: () => Effect.succeed(claudeInstance),
+        listSessions: Effect.succeed([]),
+      });
+      expect(localResult.command).toBe("claude auth login");
+      expect(localResult.outcome).toBe("started");
+      expect(receivedMethods).toEqual(["sso"]);
+
+      const deviceEvents = yield* loginBoundProviderDeviceAccount({
+        instanceId: claudeInstance.instanceId,
+        loginMethod: "console",
+        getInstance: () => Effect.succeed(claudeInstance),
+        listSessions: Effect.succeed([]),
+      }).pipe(Stream.runCollect);
+      expect([...deviceEvents]).toEqual([
+        {
+          type: "oauth-code",
+          loginId: "claude-login-1",
+          authorizationUrl: "https://claude.ai/oauth/authorize?m=console",
+        },
+      ]);
+
+      yield* submitBoundProviderLoginCode({
+        instanceId: claudeInstance.instanceId,
+        loginId: "claude-login-1",
+        code: "code-xyz",
+        getInstance: () => Effect.succeed(claudeInstance),
+      });
+      expect(submittedCodes).toEqual([{ loginId: "claude-login-1", code: "code-xyz" }]);
     }),
   );
 });

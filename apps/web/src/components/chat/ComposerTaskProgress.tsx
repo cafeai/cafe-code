@@ -19,6 +19,7 @@ import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popov
 import { SessionPlacementButton } from "./SessionRail";
 import { TaskProgressDetails } from "./TaskProgressDetails";
 import { ScheduledFollowups, type ScheduledFollowupsContext } from "./ScheduledFollowups";
+import { deriveWorkflowTasks } from "../../workflowTaskActivity";
 import {
   ProviderTasks,
   deriveActiveProviderTasks,
@@ -78,7 +79,11 @@ export const ComposerTaskProgress = memo(function ComposerTaskProgress(props: {
   const hasSubagents = subagents.length > 0;
   const taskCount = Math.max(
     props.activeTaskCount ?? 0,
-    props.providerTasks ? deriveActiveProviderTasks(props.providerTasks).length : 0,
+    props.providerTasks
+      ? deriveActiveProviderTasks(props.providerTasks).length +
+          deriveWorkflowTasks(props.providerTasks).filter((task) => task.status === "running")
+            .length
+      : 0,
   );
   const agentCount = Math.max(props.activeAgentCount ?? 0, subagents.length);
   const activeCount = taskCount + agentCount;

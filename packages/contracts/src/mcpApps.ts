@@ -10,7 +10,6 @@ import {
 // Implement the stable extension directly without installing an SDK. These are
 // data shapes, not permission to invoke a native MCP server or execute HTML.
 export const MCP_APP_PROTOCOL_VERSION = "2026-01-26";
-export const MCP_APP_EXTENSION_ID = "io.modelcontextprotocol/ui";
 export const MCP_APP_RESOURCE_MIME = "text/html;profile=mcp-app";
 export const MCP_APP_MAX_MESSAGE_BYTES = 128 * 1024;
 export const MCP_APP_MAX_CONTEXT_BYTES = 16 * 1024;

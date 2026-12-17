@@ -2,7 +2,7 @@ import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { type ProviderInstanceId } from "@cafecode/contracts";
 import { memo, useMemo } from "react";
-import { SparklesIcon, StarIcon } from "lucide-react";
+import { StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -36,9 +36,6 @@ function describeUnavailableInstance(entry: ProviderInstanceEntry): string {
 const SELECTED_BUTTON_CLASS = "bg-background text-foreground shadow-sm";
 const SELECTED_INDICATOR_CLASS =
   "pointer-events-none absolute -right-1 top-1/2 z-10 h-5 w-0.5 -translate-y-1/2 rounded-l-full bg-primary";
-const BADGE_BASE_CLASS =
-  "pointer-events-none absolute -right-0.5 top-0.5 z-10 flex size-3.5 items-center justify-center rounded-full bg-transparent shadow-sm ";
-const NEW_BADGE_CLASS = `${BADGE_BASE_CLASS} text-warning-foreground`;
 
 /** Opens toward the rail so the list stays readable (not over the model names). */
 const PICKER_TOOLTIP_SIDE = "left" as const;
@@ -56,12 +53,6 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   /** Render the favorites rail entry. Hidden for locked-provider instance switching. */
   showFavorites?: boolean;
-  /**
-   * Instance id values that should render the "new" sparkle badge. Callers
-   * pass the subset of default built-in ids they want flagged (custom
-   * instances are never flagged — the user just made them).
-   */
-  newBadgeInstanceIds?: ReadonlySet<ProviderInstanceId>;
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -131,15 +122,12 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
         {props.instanceEntries.map((entry) => {
           const isDisabled = !entry.isAvailable || entry.status !== "ready";
           const isSelected = props.selectedInstanceId === entry.instanceId;
-          const showNewBadge = props.newBadgeInstanceIds?.has(entry.instanceId) ?? false;
           const showInstanceBadge =
             Boolean(entry.accentColor) || (duplicateDriverCounts.get(entry.driverKind) ?? 0) > 1;
 
           const tooltip = isDisabled
             ? uiPresentation.describeUnavailableInstance(entry)
-            : showNewBadge
-              ? uiText("{name} — New", { name: entry.displayName }, undefined, uiLocale)
-              : entry.displayName;
+            : entry.displayName;
 
           const button = (
             <button
@@ -153,13 +141,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               onClick={() => !isDisabled && handleSelect(entry.instanceId)}
               disabled={isDisabled}
               type="button"
-              aria-label={
-                isDisabled
-                  ? tooltip
-                  : showNewBadge
-                    ? uiText("{value0}, new", { value0: entry.displayName }, undefined, uiLocale)
-                    : entry.displayName
-              }
+              aria-label={isDisabled ? tooltip : entry.displayName}
             >
               <ProviderInstanceIcon
                 driverKind={entry.driverKind}
@@ -169,11 +151,6 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                 className="size-6"
                 iconClassName="size-5"
               />
-              {showNewBadge ? (
-                <span className={NEW_BADGE_CLASS} aria-hidden>
-                  <SparklesIcon className="size-2" />
-                </span>
-              ) : null}
             </button>
           );
 

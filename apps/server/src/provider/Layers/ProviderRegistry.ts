@@ -172,11 +172,10 @@ export const mergeProviderSnapshot = (
   }
   if (
     !previousProvider ||
-    (nextProvider.driver === "gemini" &&
-      !isCachedProviderCorrelated({
-        cachedProvider: previousProvider,
-        fallbackProvider: nextProvider,
-      }))
+    !isCachedProviderCorrelated({
+      cachedProvider: previousProvider,
+      fallbackProvider: nextProvider,
+    })
   ) {
     return nextProvider;
   }
@@ -246,30 +245,6 @@ export const mergeProviderSnapshot = (
       : {}),
   };
 };
-
-export const mergeProviderSnapshots = (
-  previousProviders: ReadonlyArray<ServerProvider>,
-  nextProviders: ReadonlyArray<ServerProvider>,
-): ReadonlyArray<ServerProvider> => {
-  const mergedProviders = new Map(
-    previousProviders.map((provider) => [snapshotInstanceKey(provider), provider] as const),
-  );
-
-  for (const provider of nextProviders) {
-    mergedProviders.set(
-      snapshotInstanceKey(provider),
-      mergeProviderSnapshot(mergedProviders.get(snapshotInstanceKey(provider)), provider),
-    );
-  }
-
-  return orderProviderSnapshots([...mergedProviders.values()]);
-};
-
-export const selectProvidersByKind = (
-  providers: ReadonlyArray<ServerProvider>,
-  providerKinds: ReadonlySet<ProviderDriverKind>,
-): ReadonlyArray<ServerProvider> =>
-  providers.filter((provider) => providerKinds.has(provider.driver));
 
 /**
  * Merge one sparse, named rate-limit snapshot into a provider's most recent full
@@ -497,7 +472,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
                 // One cache file per configured instance. For the default
                 // instance of a built-in kind the path equals `<kind>.json` —
                 // identical to the legacy filename. We still require the cache
-                // payload to carry matching instance id + driver kind; old
+                // payload to match the instance, driver and generation. Old
                 // identity-less payloads are discarded and the awaited refresh
                 // below repopulates the cache.
                 const filePath = yield* resolveProviderStatusCachePath({
@@ -1368,6 +1343,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         loginBoundProviderDeviceAccount({
           instanceId: input.instanceId,
           ...(input.forceLogin ? { forceLogin: true } : {}),
+          ...(input.loginMethod ? { loginMethod: input.loginMethod } : {}),
           getInstance: () => instanceRegistry.getInstance(input.instanceId),
           listSessions,
         }),
@@ -1381,6 +1357,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
       loginProvider: (input, listSessions) =>
         loginBoundProviderAccount({
           instanceId: input.instanceId,
+          ...(input.loginMethod ? { loginMethod: input.loginMethod } : {}),
           getInstance: () => instanceRegistry.getInstance(input.instanceId),
           listSessions,
         }),

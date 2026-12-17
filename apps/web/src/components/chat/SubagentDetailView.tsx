@@ -4,7 +4,6 @@ import { UiMessage } from "~/i18n";
 import {
   type EnvironmentId,
   type EnvironmentApi,
-  type ProviderDriverKind,
   type ServerProviderSkill,
   type ThreadId,
   type TurnId,
@@ -66,7 +65,6 @@ interface SubagentDetailViewProps {
   readonly selection: SubagentDetailSelection;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId | null;
-  readonly provider: ProviderDriverKind | null;
   readonly markdownCwd: string | undefined;
   readonly additionalWorkspaceRoots: ReadonlyArray<string>;
   readonly skills: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
@@ -674,7 +672,6 @@ function BoundSubagentDetailView({
         ref={detailScrollRef}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-3 py-4 [scrollbar-gutter:stable] sm:px-5 sm:py-6"
         data-subagent-detail-scroll="true"
-        data-subagent-detail-following={followingTailRef.current ? "true" : "false"}
         onScroll={(event) => {
           const node = event.currentTarget;
           const atTail =

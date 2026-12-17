@@ -180,7 +180,20 @@ describe("settings search ranking", () => {
     expect(webIds).not.toContain("connections.https");
     expect(webIds).not.toContain("dictation.global");
     expect(webIds).not.toContain("mcp.computerUse");
+    expect(webIds).not.toContain("appearance.sidebarDevBadge");
     expect(webIds).toContain("appearance.theme");
+
+    const devEntries = settingsSearchStaticEntries({
+      keepAwake: true,
+      desktop: true,
+      macDesktop: true,
+      devBadge: true,
+    });
+    expect(
+      search("dev badge", "en", devEntries).flatMap((group) =>
+        group.results.map((result) => result.entry.id),
+      ),
+    ).toEqual(["appearance.sidebarDevBadge"]);
   });
 
   it("finds Computer Use by its native name on a Mac provider host from a web client", () => {

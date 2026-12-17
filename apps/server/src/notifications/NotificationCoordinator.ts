@@ -9,8 +9,10 @@ import {
   type ServerNotificationStreamEvent,
 } from "@cafecode/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -20,6 +22,7 @@ import * as PubSub from "effect/PubSub";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -32,7 +35,7 @@ import {
 } from "../persistence/threadFollowUpQueue.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
-import { ClientPresenceRegistry } from "./ClientPresenceRegistry.ts";
+import { ClientPresenceRegistry, type DesktopActivitySnapshot } from "./ClientPresenceRegistry.ts";
 import { NativeMobilePushTransport, NativePushRegistry } from "./NativePushRegistry.ts";
 import { ThreadReadStateService } from "./ThreadReadState.ts";
 import { WebPushNotifications } from "./WebPushNotifications.ts";
@@ -91,6 +94,41 @@ function defaultBodyForKind(kind: NotificationKind): string {
   }
 }
 
+interface ScheduledCatchUp {
+  readonly token: number;
+  readonly targetAtMs: number;
+  readonly phase: "sleeping" | "flushing";
+  readonly fiber: Fiber.Fiber<void, never>;
+}
+
+interface CatchUpTimerState {
+  readonly nextToken: number;
+  readonly current: ScheduledCatchUp | null;
+  readonly retired: boolean;
+}
+
+function computeNextCatchUpTargetAtMs(
+  snapshot: DesktopActivitySnapshot,
+  delayMs: number,
+  nowMs: number,
+): number {
+  if (snapshot.isAnyDesktopActive) {
+    // While Desktop is active, phones cannot be notified until Desktop both
+    // goes stale (`activeUntilMs + 1`) and has been inactive for `delayMs`
+    // since its recorded last active instant.
+    const staleAtMs = (snapshot.activeUntilMs ?? nowMs) + 1;
+    const inactiveDeadlineAtMs =
+      snapshot.lastDesktopActiveAtMs > 0
+        ? snapshot.lastDesktopActiveAtMs + delayMs
+        : nowMs + delayMs;
+    return Math.max(nowMs + 1, staleAtMs, inactiveDeadlineAtMs);
+  }
+  if (snapshot.inactiveMs >= delayMs) {
+    return nowMs;
+  }
+  return Math.max(nowMs + 1, snapshot.lastDesktopActiveAtMs + delayMs);
+}
+
 export interface NotificationCoordinatorConfig {
   readonly desktopInactivityDelayMs?: number;
 }
@@ -117,15 +155,65 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
       : undefined;
 
     const broadcastPubSub = yield* PubSub.unbounded<CoordinatorStreamBroadcast>();
-    const catchUpFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+    const catchUpStateRef = yield* Ref.make<CatchUpTimerState>({
+      nextToken: 0,
+      current: null,
+      retired: false,
+    });
+    const timerControlLock = yield* Semaphore.make(1);
     const runtimeScopeRef = yield* Ref.make<Scope.Scope | null>(null);
 
-    const cancelCatchUpTimer = Effect.gen(function* () {
-      const existing = yield* Ref.getAndSet(catchUpFiberRef, null);
-      if (existing !== null) {
-        yield* Fiber.interrupt(existing);
-      }
-    });
+    const isCurrentCatchUpToken = (token: number) =>
+      Ref.get(catchUpStateRef).pipe(
+        Effect.map((state) => !state.retired && state.current?.token === token),
+      );
+
+    const hasPendingUnnotifiedNotifications = sql<{ readonly present: number }>`
+      SELECT 1 AS "present"
+      FROM pending_notifications
+      WHERE resolved_at IS NULL
+        AND phone_notified_at IS NULL
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+
+    const rollbackPhoneNotified = (ids: ReadonlyArray<string>, phoneNotifiedAt: IsoDateTime) =>
+      Effect.forEach(
+        ids,
+        (id) =>
+          sql`
+            UPDATE pending_notifications
+            SET phone_notified_at = NULL
+            WHERE id = ${id}
+              AND resolved_at IS NULL
+              AND phone_notified_at = ${phoneNotifiedAt}
+          `.pipe(
+            Effect.asVoid,
+            Effect.catch(() => Effect.void),
+          ),
+        { discard: true },
+      );
+
+    const cancelCatchUpTimerUnlocked = (retire = false) =>
+      Effect.gen(function* () {
+        const existing = yield* Ref.modify(
+          catchUpStateRef,
+          (state) =>
+            [
+              state.current,
+              {
+                nextToken: state.nextToken + 1,
+                current: null,
+                retired: retire || state.retired,
+              },
+            ] as const,
+        );
+        if (existing !== null) {
+          yield* Fiber.interrupt(existing.fiber);
+        }
+      });
 
     const dispatchToPhones = (notification: ServerNotificationPayload) =>
       Effect.gen(function* () {
@@ -149,148 +237,330 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
         }
       });
 
-    const flushPhoneCatchUp: Effect.Effect<void> = Effect.gen(function* () {
-      if (yield* presence.isAnyDesktopActive) {
-        return;
-      }
-      const inactiveMs = yield* presence.getDesktopInactiveMs;
-      if (inactiveMs < delayMs) {
-        // Desktop became active briefly and went inactive again; reschedule for
-        // the exact remaining window.
-        yield* scheduleCatchUp(Math.max(1, delayMs - inactiveMs));
-        return;
-      }
-
-      const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-      const pendingRows = yield* sql<{
-        readonly id: string;
-        readonly threadId: string;
-        readonly kind: string;
-        readonly tag: string;
-        readonly title: string;
-        readonly body: string;
-        readonly createdAt: string;
-        readonly lastReadAt: string | null;
-        readonly deletedAt: string | null;
-        readonly archivedAt: string | null;
-      }>`
-        SELECT
-          pn.id,
-          pn.thread_id AS "threadId",
-          pn.kind,
-          pn.tag,
-          pn.title,
-          pn.body,
-          pn.created_at AS "createdAt",
-          rs.last_read_at AS "lastReadAt",
-          t.deleted_at AS "deletedAt",
-          t.archived_at AS "archivedAt"
-        FROM pending_notifications AS pn
-        LEFT JOIN projection_thread_read_state AS rs ON rs.thread_id = pn.thread_id
-        LEFT JOIN projection_threads AS t ON t.thread_id = pn.thread_id
-        WHERE pn.resolved_at IS NULL
-          AND pn.phone_notified_at IS NULL
-        ORDER BY pn.created_at ASC
-      `.pipe(Effect.catch(() => Effect.succeed([] as const)));
-
-      if (pendingRows.length === 0) return;
-
-      // Coalesce per thread to the latest still-unread/still-unresolved item,
-      // and resolve rows that were already read/archived/deleted during the
-      // 15-minute window so they are never sent as stale catch-up pushes.
-      const resolvedIds: string[] = [];
-      const latestByThread = new Map<string, ServerNotificationPayload>();
-      const notifiedIds: string[] = [];
-
-      for (const row of pendingRows) {
-        const isDeletedOrArchived = row.deletedAt !== null || row.archivedAt !== null;
-        const alreadyRead =
-          row.kind === "completion" && row.lastReadAt !== null && row.lastReadAt >= row.createdAt;
-        if (isDeletedOrArchived || alreadyRead) {
-          resolvedIds.push(row.id);
-          continue;
+    const flushPhoneCatchUp = (token: number): Effect.Effect<number | null> =>
+      Effect.gen(function* () {
+        if (!(yield* isCurrentCatchUpToken(token))) {
+          return null;
         }
-        const supersededByQueuedOrActiveWork =
-          row.kind === "completion" &&
-          (yield* hasActiveWorkOrImmediateFollowUp({
-            sql,
-            threadId: ThreadId.make(row.threadId),
-            hasActiveEditHold,
-          }));
-        if (supersededByQueuedOrActiveWork) {
-          resolvedIds.push(row.id);
-          continue;
+        const initialSnapshot = yield* presence.getDesktopActivitySnapshot;
+        if (initialSnapshot.isAnyDesktopActive || initialSnapshot.inactiveMs < delayMs) {
+          // Keep catch-up armed only while unresolved un-notified work still exists.
+          if (!(yield* hasPendingUnnotifiedNotifications)) {
+            return null;
+          }
+          if (!(yield* isCurrentCatchUpToken(token))) {
+            return null;
+          }
+          const latestNowMs = yield* Clock.currentTimeMillis;
+          const latestSnapshot = yield* presence.getDesktopActivitySnapshot;
+          if (latestSnapshot.isAnyDesktopActive || latestSnapshot.inactiveMs < delayMs) {
+            return computeNextCatchUpTargetAtMs(latestSnapshot, delayMs, latestNowMs);
+          }
         }
-        const kind: NotificationKind =
-          row.kind === "user-input"
-            ? "user-input"
-            : row.kind === "approval"
-              ? "approval"
-              : "completion";
-        notifiedIds.push(row.id);
-        latestByThread.set(row.threadId, {
-          id: row.id,
-          threadId: ThreadId.make(row.threadId),
-          kind,
-          tag: row.tag,
-          title: row.title,
-          body: row.body,
-          createdAt: IsoDateTime.make(row.createdAt),
-          isCatchUp: true,
-        });
-      }
 
-      if (resolvedIds.length > 0) {
-        for (const id of resolvedIds) {
-          yield* sql`
-            UPDATE pending_notifications
-            SET resolved_at = ${nowIso}
-            WHERE id = ${id} AND resolved_at IS NULL
-          `.pipe(
-            Effect.asVoid,
-            Effect.catch(() => Effect.void),
-          );
+        const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+        const pendingRows = yield* sql<{
+          readonly id: string;
+          readonly threadId: string;
+          readonly kind: string;
+          readonly tag: string;
+          readonly title: string;
+          readonly body: string;
+          readonly createdAt: string;
+          readonly lastReadAt: string | null;
+          readonly deletedAt: string | null;
+          readonly archivedAt: string | null;
+        }>`
+          SELECT
+            pn.id,
+            pn.thread_id AS "threadId",
+            pn.kind,
+            pn.tag,
+            pn.title,
+            pn.body,
+            pn.created_at AS "createdAt",
+            rs.last_read_at AS "lastReadAt",
+            t.deleted_at AS "deletedAt",
+            t.archived_at AS "archivedAt"
+          FROM pending_notifications AS pn
+          LEFT JOIN projection_thread_read_state AS rs ON rs.thread_id = pn.thread_id
+          LEFT JOIN projection_threads AS t ON t.thread_id = pn.thread_id
+          WHERE pn.resolved_at IS NULL
+            AND pn.phone_notified_at IS NULL
+          ORDER BY pn.created_at ASC
+        `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+
+        if (pendingRows.length === 0) return null;
+
+        // Coalesce per thread to the latest still-unread/still-unresolved item,
+        // and resolve rows that were already read/archived/deleted during the
+        // 15-minute window so they are never sent as stale catch-up pushes.
+        const resolvedIds: string[] = [];
+        const candidates: Array<{
+          readonly id: string;
+          readonly payload: ServerNotificationPayload;
+        }> = [];
+
+        for (const row of pendingRows) {
+          if (!(yield* isCurrentCatchUpToken(token))) {
+            return null;
+          }
+          const isDeletedOrArchived = row.deletedAt !== null || row.archivedAt !== null;
+          const alreadyRead =
+            row.kind === "completion" && row.lastReadAt !== null && row.lastReadAt >= row.createdAt;
+          if (isDeletedOrArchived || alreadyRead) {
+            resolvedIds.push(row.id);
+            continue;
+          }
+          const supersededByQueuedOrActiveWork =
+            row.kind === "completion" &&
+            (yield* hasActiveWorkOrImmediateFollowUp({
+              sql,
+              threadId: ThreadId.make(row.threadId),
+              hasActiveEditHold,
+            }));
+          if (supersededByQueuedOrActiveWork) {
+            resolvedIds.push(row.id);
+            continue;
+          }
+          const kind: NotificationKind =
+            row.kind === "user-input"
+              ? "user-input"
+              : row.kind === "approval"
+                ? "approval"
+                : "completion";
+          candidates.push({
+            id: row.id,
+            payload: {
+              id: row.id,
+              threadId: ThreadId.make(row.threadId),
+              kind,
+              tag: row.tag,
+              title: row.title,
+              body: row.body,
+              createdAt: IsoDateTime.make(row.createdAt),
+              isCatchUp: true,
+            },
+          });
         }
-      }
 
-      if (notifiedIds.length > 0) {
-        for (const id of notifiedIds) {
-          yield* sql`
+        if (resolvedIds.length > 0) {
+          for (const id of resolvedIds) {
+            yield* sql`
+              UPDATE pending_notifications
+              SET resolved_at = ${nowIso}
+              WHERE id = ${id} AND resolved_at IS NULL
+            `.pipe(
+              Effect.asVoid,
+              Effect.catch(() => Effect.void),
+            );
+          }
+        }
+
+        if (candidates.length === 0) {
+          return null;
+        }
+
+        if (!(yield* isCurrentCatchUpToken(token))) {
+          return null;
+        }
+        const preClaimNowMs = yield* Clock.currentTimeMillis;
+        const preClaimSnapshot = yield* presence.getDesktopActivitySnapshot;
+        if (preClaimSnapshot.isAnyDesktopActive || preClaimSnapshot.inactiveMs < delayMs) {
+          return computeNextCatchUpTargetAtMs(preClaimSnapshot, delayMs, preClaimNowMs);
+        }
+
+        // Atomically claim rows that are still unresolved and un-notified so a
+        // concurrent read/resolve or immediate dispatch cannot emit stale or
+        // duplicate alerts.
+        const claimedIdsByThread = new Map<string, string[]>();
+        const latestByThread = new Map<string, ServerNotificationPayload>();
+        const allClaimedIds: string[] = [];
+
+        for (const candidate of candidates) {
+          const claimed = yield* sql<{ readonly id: string }>`
             UPDATE pending_notifications
             SET phone_notified_at = ${nowIso}
-            WHERE id = ${id} AND resolved_at IS NULL AND phone_notified_at IS NULL
-          `.pipe(
-            Effect.asVoid,
-            Effect.catch(() => Effect.void),
-          );
+            WHERE id = ${candidate.id}
+              AND resolved_at IS NULL
+              AND phone_notified_at IS NULL
+            RETURNING id
+          `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+          if (claimed.length === 0) {
+            continue;
+          }
+          allClaimedIds.push(candidate.id);
+          const existingIds = claimedIdsByThread.get(candidate.payload.threadId);
+          if (existingIds) {
+            existingIds.push(candidate.id);
+          } else {
+            claimedIdsByThread.set(candidate.payload.threadId, [candidate.id]);
+          }
+          latestByThread.set(candidate.payload.threadId, candidate.payload);
         }
-      }
 
-      for (const notification of latestByThread.values()) {
-        yield* dispatchToPhones(notification);
-      }
-    });
+        if (latestByThread.size === 0) {
+          return null;
+        }
 
-    const scheduleCatchUp = (waitMs: number): Effect.Effect<void> =>
+        if (!(yield* isCurrentCatchUpToken(token))) {
+          yield* rollbackPhoneNotified(allClaimedIds, nowIso);
+          return null;
+        }
+        const preDispatchNowMs = yield* Clock.currentTimeMillis;
+        const preDispatchSnapshot = yield* presence.getDesktopActivitySnapshot;
+        if (preDispatchSnapshot.isAnyDesktopActive || preDispatchSnapshot.inactiveMs < delayMs) {
+          yield* rollbackPhoneNotified(allClaimedIds, nowIso);
+          return computeNextCatchUpTargetAtMs(preDispatchSnapshot, delayMs, preDispatchNowMs);
+        }
+
+        const entries = [...latestByThread.entries()];
+        for (const [index, entry] of entries.entries()) {
+          if (!(yield* isCurrentCatchUpToken(token))) {
+            const remainingIds = entries
+              .slice(index)
+              .flatMap(([threadId]) => claimedIdsByThread.get(threadId) ?? []);
+            yield* rollbackPhoneNotified(remainingIds, nowIso);
+            return null;
+          }
+          const loopNowMs = yield* Clock.currentTimeMillis;
+          const loopSnapshot = yield* presence.getDesktopActivitySnapshot;
+          if (loopSnapshot.isAnyDesktopActive || loopSnapshot.inactiveMs < delayMs) {
+            const remainingIds = entries
+              .slice(index)
+              .flatMap(([threadId]) => claimedIdsByThread.get(threadId) ?? []);
+            yield* rollbackPhoneNotified(remainingIds, nowIso);
+            return computeNextCatchUpTargetAtMs(loopSnapshot, delayMs, loopNowMs);
+          }
+          yield* dispatchToPhones(entry[1]);
+        }
+        return null;
+      });
+
+    const runTimer = (token: number, initialTargetAtMs: number): Effect.Effect<void> =>
       Effect.gen(function* () {
-        const scope = yield* Ref.get(runtimeScopeRef);
-        const existing = yield* Ref.get(catchUpFiberRef);
-        if (existing !== null) {
+        let targetAtMs = initialTargetAtMs;
+        while (true) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const remainingMs = targetAtMs - nowMs;
+          if (remainingMs > 0) {
+            yield* Effect.sleep(Duration.millis(Math.ceil(remainingMs)));
+          }
+
+          const enteredFlush = yield* Ref.modify(catchUpStateRef, (state) => {
+            if (state.retired || state.current?.token !== token) {
+              return [false, state] as const;
+            }
+            return [
+              true,
+              {
+                ...state,
+                current: { ...state.current, phase: "flushing" as const },
+              },
+            ] as const;
+          });
+          if (!enteredFlush) {
+            return;
+          }
+
+          const nextTargetAtMs = yield* flushPhoneCatchUp(token);
+          if (nextTargetAtMs === null) {
+            return;
+          }
+
+          const resumedSleep = yield* Ref.modify(catchUpStateRef, (state) => {
+            if (state.retired || state.current?.token !== token) {
+              return [false, state] as const;
+            }
+            return [
+              true,
+              {
+                ...state,
+                current: {
+                  ...state.current,
+                  targetAtMs: nextTargetAtMs,
+                  phase: "sleeping" as const,
+                },
+              },
+            ] as const;
+          });
+          if (!resumedSleep) {
+            return;
+          }
+          targetAtMs = nextTargetAtMs;
+        }
+      });
+
+    const scheduleCatchUpUnlocked = (targetAtMs: number): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const state = yield* Ref.get(catchUpStateRef);
+        if (state.retired) {
           return;
         }
-        const runTimer = Effect.sleep(Duration.millis(Math.max(1, Math.trunc(waitMs)))).pipe(
-          Effect.andThen(Ref.set(catchUpFiberRef, null)),
-          Effect.andThen(flushPhoneCatchUp),
+        if (
+          state.current !== null &&
+          state.current.phase === "sleeping" &&
+          state.current.targetAtMs === targetAtMs
+        ) {
+          return;
+        }
+        if (state.current !== null) {
+          yield* cancelCatchUpTimerUnlocked(false);
+        }
+        const afterCancel = yield* Ref.get(catchUpStateRef);
+        if (afterCancel.retired) {
+          return;
+        }
+        const token = afterCancel.nextToken + 1;
+        const scope = yield* Ref.get(runtimeScopeRef);
+        const ready = yield* Deferred.make<void>();
+        const timerEffect = Deferred.await(ready).pipe(
+          Effect.andThen(runTimer(token, targetAtMs)),
           Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.void,
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void,
+          ),
+          Effect.ensuring(
+            Ref.update(catchUpStateRef, (currentState) =>
+              currentState.current?.token === token
+                ? { ...currentState, current: null }
+                : currentState,
+            ),
           ),
         );
-        const fiber =
-          scope !== null
-            ? yield* Effect.forkIn(runTimer, scope)
-            : yield* Effect.forkDetach(runTimer);
-        yield* Ref.set(catchUpFiberRef, fiber);
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const interruptibleTimer = Effect.interruptible(timerEffect);
+            const fiber =
+              scope !== null
+                ? yield* Effect.forkIn(interruptibleTimer, scope)
+                : yield* Effect.forkDetach(interruptibleTimer);
+            yield* Ref.set(catchUpStateRef, {
+              nextToken: token,
+              current: { token, targetAtMs, phase: "sleeping", fiber },
+              retired: false,
+            });
+            yield* Deferred.succeed(ready, undefined);
+          }),
+        );
       });
+
+    const reconcileCatchUpScheduleUnlocked: Effect.Effect<void> = Effect.gen(function* () {
+      const state = yield* Ref.get(catchUpStateRef);
+      if (state.retired) {
+        return;
+      }
+      const hasPending = yield* hasPendingUnnotifiedNotifications;
+      if (!hasPending) {
+        if (state.current?.phase === "sleeping") {
+          yield* cancelCatchUpTimerUnlocked(false);
+        }
+        return;
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const snapshot = yield* presence.getDesktopActivitySnapshot;
+      const targetAtMs = computeNextCatchUpTargetAtMs(snapshot, delayMs, nowMs);
+      yield* scheduleCatchUpUnlocked(targetAtMs);
+    });
 
     const dismissThread: NotificationCoordinatorShape["dismissThread"] = (
       threadId,
@@ -342,6 +612,18 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
           },
         });
 
+        yield* timerControlLock.withPermits(1)(
+          Effect.gen(function* () {
+            const state = yield* Ref.get(catchUpStateRef);
+            if (state.current?.phase === "sleeping") {
+              const stillPending = yield* hasPendingUnnotifiedNotifications;
+              if (!stillPending) {
+                yield* cancelCatchUpTimerUnlocked(false);
+              }
+            }
+          }),
+        );
+
         if (nativePushTransport.isConfigured) {
           const subscriptions = yield* nativePushRegistry
             .listActiveSubscriptions()
@@ -353,53 +635,72 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
       });
 
     const handleDesktopResumed = Effect.gen(function* () {
-      // Cancel any pending 15-minute phone catch-up timer immediately.
-      yield* cancelCatchUpTimer;
+      const dismissTags = yield* timerControlLock.withPermits(1)(
+        Effect.gen(function* () {
+          // Cancel any pending or in-flight phone catch-up flush immediately.
+          yield* cancelCatchUpTimerUnlocked(false);
 
-      // Clear all notifications that were already dispatched to phones!
-      const phoneRows = yield* sql<{
-        readonly id: string;
-        readonly tag: string;
-      }>`
-        SELECT id, tag
-        FROM pending_notifications
-        WHERE resolved_at IS NULL
-          AND phone_notified_at IS NOT NULL
-      `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+          // Clear all notifications that were already dispatched to phones!
+          const phoneRows = yield* sql<{
+            readonly id: string;
+            readonly tag: string;
+          }>`
+            SELECT id, tag
+            FROM pending_notifications
+            WHERE resolved_at IS NULL
+              AND phone_notified_at IS NOT NULL
+          `.pipe(Effect.catch(() => Effect.succeed([] as const)));
 
-      if (phoneRows.length === 0) return;
+          let tags: string[] = [];
+          if (phoneRows.length > 0) {
+            tags = [...new Set(phoneRows.map((row) => row.tag))];
+            yield* sql`
+              UPDATE pending_notifications
+              SET phone_notified_at = NULL
+              WHERE resolved_at IS NULL
+                AND phone_notified_at IS NOT NULL
+            `.pipe(
+              Effect.asVoid,
+              Effect.catch(() => Effect.void),
+            );
 
-      const tags = [...new Set(phoneRows.map((row) => row.tag))];
-      yield* sql`
-        UPDATE pending_notifications
-        SET phone_notified_at = NULL
-        WHERE resolved_at IS NULL
-          AND phone_notified_at IS NOT NULL
-      `.pipe(
-        Effect.asVoid,
-        Effect.catch(() => Effect.void),
+            // Dismiss on mobile devices ONLY (Desktop still keeps unread indicator
+            // and its own banners until the user actually reads the thread).
+            yield* PubSub.publish(broadcastPubSub, {
+              audience: "mobile",
+              event: {
+                type: "dismiss",
+                tags,
+                reason: "desktop-active",
+              },
+            });
+          }
+
+          // Re-arm bounded catch-up tracking if unresolved un-notified items
+          // remain (including those just cleared from phones) so later Desktop
+          // inactivity or silent staleness cannot strand them.
+          yield* reconcileCatchUpScheduleUnlocked;
+          return tags;
+        }),
       );
 
-      // Dismiss on mobile devices ONLY (Desktop still keeps unread indicator
-      // and its own banners until the user actually reads the thread).
-      yield* PubSub.publish(broadcastPubSub, {
-        audience: "mobile",
-        event: {
-          type: "dismiss",
-          tags,
-          reason: "desktop-active",
-        },
-      });
-
-      if (nativePushTransport.isConfigured) {
+      if (dismissTags.length > 0 && nativePushTransport.isConfigured) {
         const subscriptions = yield* nativePushRegistry
           .listActiveSubscriptions()
           .pipe(Effect.catch(() => Effect.succeed([])));
         if (subscriptions.length > 0) {
-          yield* nativePushTransport.sendDismiss({ subscriptions, tags, reason: "desktop-active" });
+          yield* nativePushTransport.sendDismiss({
+            subscriptions,
+            tags: dismissTags,
+            reason: "desktop-active",
+          });
         }
       }
     });
+
+    const handleDesktopBecameInactive = timerControlLock.withPermits(1)(
+      reconcileCatchUpScheduleUnlocked,
+    );
 
     const notifyEvent: NotificationCoordinatorShape["notifyEvent"] = Effect.fn(
       "notifications.notifyEvent",
@@ -439,53 +740,91 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
       }
 
       const descriptor = yield* serverEnvironment.getDescriptor;
-      const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-      const id = yield* Random.nextUUIDv4;
       const tag = serverThreadNotificationTag(descriptor.environmentId, input.threadId);
       const title = input.title ?? shellOption.value.title;
       const body = input.body ?? defaultBodyForKind(input.kind);
 
-      const desktopActive = yield* presence.isAnyDesktopActive;
-      const inactiveMs = yield* presence.getDesktopInactiveMs;
-      const shouldNotifyPhonesNow = !desktopActive && inactiveMs >= delayMs;
+      const dispatchPlan = yield* timerControlLock.withPermits(1)(
+        Effect.gen(function* () {
+          const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+          const id = yield* Random.nextUUIDv4;
+          const snapshot = yield* presence.getDesktopActivitySnapshot;
+          const shouldNotifyPhonesNow =
+            !snapshot.isAnyDesktopActive && snapshot.inactiveMs >= delayMs;
 
-      const phoneNotifiedAt = shouldNotifyPhonesNow ? nowIso : null;
+          const phoneNotifiedAt = shouldNotifyPhonesNow ? nowIso : null;
 
-      yield* sql`
-        INSERT INTO pending_notifications (
-          id, thread_id, kind, tag, title, body, created_at, resolved_at, phone_notified_at
-        ) VALUES (
-          ${id}, ${input.threadId}, ${input.kind}, ${tag}, ${title}, ${body},
-          ${nowIso}, NULL, ${phoneNotifiedAt}
-        )
-      `.pipe(
-        Effect.asVoid,
-        Effect.catch(() => Effect.void),
+          yield* sql`
+            INSERT INTO pending_notifications (
+              id, thread_id, kind, tag, title, body, created_at, resolved_at, phone_notified_at
+            ) VALUES (
+              ${id}, ${input.threadId}, ${input.kind}, ${tag}, ${title}, ${body},
+              ${nowIso}, NULL, ${phoneNotifiedAt}
+            )
+          `.pipe(
+            Effect.asVoid,
+            Effect.catch(() => Effect.void),
+          );
+
+          const claimedPhoneIds: string[] = [];
+          if (shouldNotifyPhonesNow) {
+            claimedPhoneIds.push(id);
+            const supersededRows = yield* sql<{ readonly id: string }>`
+              UPDATE pending_notifications
+              SET phone_notified_at = ${nowIso}
+              WHERE thread_id = ${input.threadId}
+                AND id <> ${id}
+                AND resolved_at IS NULL
+                AND phone_notified_at IS NULL
+              RETURNING id
+            `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+            for (const row of supersededRows) {
+              claimedPhoneIds.push(row.id);
+            }
+          }
+
+          const notification: ServerNotificationPayload = {
+            id,
+            threadId: input.threadId,
+            kind: input.kind,
+            tag,
+            title,
+            body,
+            createdAt: nowIso,
+          };
+
+          // Always push immediately to Desktop clients (per-connection filtering
+          // ensures a Desktop viewing this thread still does not get a banner).
+          yield* PubSub.publish(broadcastPubSub, {
+            audience: "desktop",
+            event: { type: "notify", notification },
+          });
+
+          if (!shouldNotifyPhonesNow) {
+            yield* reconcileCatchUpScheduleUnlocked;
+          }
+
+          return {
+            shouldNotifyPhonesNow,
+            notification,
+            nowIso,
+            claimedPhoneIds,
+          };
+        }),
       );
 
-      const notification: ServerNotificationPayload = {
-        id,
-        threadId: input.threadId,
-        kind: input.kind,
-        tag,
-        title,
-        body,
-        createdAt: nowIso,
-      };
-
-      // Always push immediately to Desktop clients (per-connection filtering
-      // ensures a Desktop viewing this thread still does not get a banner).
-      yield* PubSub.publish(broadcastPubSub, {
-        audience: "desktop",
-        event: { type: "notify", notification },
-      });
-
-      if (shouldNotifyPhonesNow) {
-        yield* dispatchToPhones(notification);
-      } else {
-        // Schedule the 15-minute catch-up flush from the last Desktop active instant.
-        const remainingMs = desktopActive ? delayMs : Math.max(1, delayMs - inactiveMs);
-        yield* scheduleCatchUp(remainingMs);
+      if (dispatchPlan.shouldNotifyPhonesNow) {
+        const latestSnapshot = yield* presence.getDesktopActivitySnapshot;
+        if (latestSnapshot.isAnyDesktopActive || latestSnapshot.inactiveMs < delayMs) {
+          yield* timerControlLock.withPermits(1)(
+            Effect.gen(function* () {
+              yield* rollbackPhoneNotified(dispatchPlan.claimedPhoneIds, dispatchPlan.nowIso);
+              yield* reconcileCatchUpScheduleUnlocked;
+            }),
+          );
+        } else {
+          yield* dispatchToPhones(dispatchPlan.notification);
+        }
       }
     });
 
@@ -551,9 +890,16 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
     const start: NotificationCoordinatorShape["start"] = () =>
       Effect.gen(function* () {
         const scope = yield* Effect.scope;
-        yield* Ref.set(runtimeScopeRef, scope);
+        yield* timerControlLock.withPermits(1)(
+          Effect.gen(function* () {
+            yield* Ref.set(runtimeScopeRef, scope);
+            yield* Ref.update(catchUpStateRef, (state) => ({ ...state, retired: false }));
+          }),
+        );
         yield* Effect.addFinalizer(() =>
-          cancelCatchUpTimer.pipe(Effect.andThen(Ref.set(runtimeScopeRef, null))),
+          timerControlLock.withPermits(1)(
+            cancelCatchUpTimerUnlocked(true).pipe(Effect.andThen(Ref.set(runtimeScopeRef, null))),
+          ),
         );
 
         // Start native push session reconciliation.
@@ -566,9 +912,12 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
           ),
         );
 
-        // 2. Desktop inactive -> active transitions -> cancel catch-up timer & clear phones.
+        // 2. Desktop active/inactive transitions -> cancel catch-up & clear phones
+        //    on resume, and re-arm catch-up for still-unread work on inactivity.
         yield* Effect.forkScoped(
-          Stream.runForEach(presence.streamDesktopResumed, () => handleDesktopResumed),
+          Stream.runForEach(presence.streamDesktopTransitions, (transition) =>
+            transition.type === "resumed" ? handleDesktopResumed : handleDesktopBecameInactive,
+          ),
         );
 
         // 3. Provider runtime events -> trigger notifications & resolve approvals/inputs.
@@ -632,15 +981,7 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
 
         // 4. On startup, if there are pending un-notified items from before a
         //    restart, schedule catch-up for the remaining Desktop inactivity window.
-        const pendingCountRows = yield* sql<{ readonly count: number }>`
-          SELECT COUNT(*) AS "count"
-          FROM pending_notifications
-          WHERE resolved_at IS NULL AND phone_notified_at IS NULL
-        `.pipe(Effect.catch(() => Effect.succeed([] as const)));
-        if ((pendingCountRows[0]?.count ?? 0) > 0) {
-          const inactiveMs = yield* presence.getDesktopInactiveMs;
-          yield* scheduleCatchUp(Math.max(1, delayMs - inactiveMs));
-        }
+        yield* timerControlLock.withPermits(1)(reconcileCatchUpScheduleUnlocked);
       });
 
     return NotificationCoordinator.of({

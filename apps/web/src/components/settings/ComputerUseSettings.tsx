@@ -104,7 +104,7 @@ export function ComputerUseSettings({
       }
     >
       {!installed ? (
-        <div className="my-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted px-3 py-2.5">
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted px-3 py-2.5">
           <div className="flex min-w-0 flex-1 basis-56 items-start gap-2 text-xs text-muted-foreground">
             <MonitorCogIcon aria-hidden className="size-4 shrink-0 text-foreground" />
             <span>

@@ -88,18 +88,31 @@ directory in the account's Settings. Antigravity's private mode requires
 Antigravity CLI 1.5.16 or newer and works across macOS, Linux, and Windows. See
 [Gemini setup](gemini-provider.md) for the exact launch policy and limits.
 
+Deleting and re-adding an account creates a new server-assigned generation,
+even when the name and routing ID match. Cafe uses that generation to separate
+cached sign-in status for all providers and to select a fresh directory for
+each private home, including Debug Codex. Older configured accounts keep their
+existing directories through renames, edits and restarts. Removing an account
+leaves its private files on disk. A shared login or an explicitly chosen
+external directory can still supply the same credentials.
+
 Provider account configuration is not wholly inside SQLite: native CLIs also
 have their own homes and authentication stores. A separate Cafe DB alone would
 not separate those. Debug removes inherited provider-home/auth selectors from
 private launches; explicit account credentials remain a deliberate setup choice.
-The provider child's `HOME`/`USERPROFILE`, XDG and AppData selectors are private
-too, so its Git/SSH/tool defaults may differ. The parent shell is unchanged; no
-Git configuration, SSH keys or other credentials are copied automatically.
+For private Codex, Claude and Grok accounts, the provider child's
+`HOME`/`USERPROFILE`, XDG and AppData selectors are private too, so its Git and
+SSH defaults may differ. Private Gemini profiles use Antigravity's own account
+directory and keep the server user's ordinary home for tools. All Gemini
+profiles can therefore use that user's Git, SSH and other tool credentials.
+Cafe leaves the parent shell unchanged and copies no credentials.
 Claude native account/Keychain selection follows its supported config-home
 policy; a different desktop bundle name alone is not Keychain isolation proof.
 
 External native homes, unsupported/custom native-state contracts and external
 provider servers require the explicit **shared native provider state** setting.
+For Gemini, only legacy and existing-home accounts can use this setting.
+An old sharing flag on a private Gemini card cannot select the terminal login.
 That mode can share credentials, histories, quota and native configuration. The
 UI must not call it private. Even separate local logins to the same remote
 account share that account's service limits.

@@ -68,10 +68,6 @@
       "types": "./src/visualizationJson.ts",
       "import": "./src/visualizationJson.ts"
     },
-    "./visualizationExecutionLane": {
-      "types": "./src/visualizationExecutionLane.ts",
-      "import": "./src/visualizationExecutionLane.ts"
-    },
     "./providerDiagnostic": {
       "types": "./src/providerDiagnostic.ts",
       "import": "./src/providerDiagnostic.ts"
@@ -196,10 +192,6 @@
       "types": "./src/DrainableWorker.ts",
       "import": "./src/DrainableWorker.ts"
     },
-    "./KeyedCoalescingWorker": {
-      "types": "./src/KeyedCoalescingWorker.ts",
-      "import": "./src/KeyedCoalescingWorker.ts"
-    },
     "./schemaJson": {
       "types": "./src/schemaJson.ts",
       "import": "./src/schemaJson.ts"
@@ -231,10 +223,6 @@
     "./String": {
       "types": "./src/String.ts",
       "import": "./src/String.ts"
-    },
-    "./projectScripts": {
-      "types": "./src/projectScripts.ts",
-      "import": "./src/projectScripts.ts"
     },
     "./searchRanking": {
       "types": "./src/searchRanking.ts",

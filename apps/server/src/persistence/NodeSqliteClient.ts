@@ -7,7 +7,6 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import * as Cache from "effect/Cache";
-import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -36,10 +35,6 @@ export { makeSqliteStatementDiagnosticReporter } from "./sqliteError.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 const SQLITE_STATEMENT_DIAGNOSTICS_ENV = "CAFE_CODE_SQL_STATEMENT_DIAGNOSTICS";
-
-export const TypeId: TypeId = "~local/sqlite-node/SqliteClient";
-
-export type TypeId = "~local/sqlite-node/SqliteClient";
 
 /**
  * SqliteClient - Effect service tag for the sqlite SQL client.
@@ -380,20 +375,6 @@ const makeMemory = (
     ),
   );
 };
-
-export const layerConfig = (
-  config: Config.Wrap<SqliteClientConfig>,
-): Layer.Layer<Client.SqlClient, Config.ConfigError> =>
-  Layer.effectContext(
-    Config.unwrap(config)
-      .asEffect()
-      .pipe(
-        Effect.flatMap(make),
-        Effect.map((client) =>
-          Context.make(SqliteClient, client).pipe(Context.add(Client.SqlClient, client)),
-        ),
-      ),
-  ).pipe(Layer.provide(Reactivity.layer));
 
 /** Filename-based runtime clients always isolate native SQLite execution. */
 export const layer = (config: SqliteClientConfig): Layer.Layer<Client.SqlClient> =>

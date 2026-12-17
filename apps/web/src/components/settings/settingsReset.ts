@@ -7,7 +7,7 @@ import * as Equal from "effect/Equal";
 export function getSettingsPageReset(
   pathname: string,
   settings: UnifiedSettings,
-  capabilities: { desktop: boolean; macKeepAwake?: boolean },
+  capabilities: { desktop: boolean; macKeepAwake?: boolean; devBadge?: boolean },
   locale?: UiLocale,
 ) {
   // Labels are the visible row titles, so the confirmation names what the
@@ -34,6 +34,9 @@ export function getSettingsPageReset(
     showSidebarAttribution: uiText("Show image credit", undefined, undefined, locale),
     brandWordmarkPrefix: uiText("Name", undefined, "sidebar wordmark", locale),
     showSidebarSearch: uiText("Search button", undefined, undefined, locale),
+    ...(capabilities.devBadge
+      ? { showSidebarDevBadge: uiText("Dev badge", undefined, undefined, locale) }
+      : {}),
     sidebarStarMotion: uiText("Sidebar stars", undefined, undefined, locale),
     // The star speed control was removed; resetting the stars also restores
     // any speed saved by an older version.

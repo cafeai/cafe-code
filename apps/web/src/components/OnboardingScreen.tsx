@@ -90,7 +90,7 @@ function providerGuidance(
     case "claudeAgent":
       return {
         installUrl: "https://code.claude.com/docs/en/quickstart",
-        loginCommand: "claude /login",
+        loginCommand: "claude auth login",
       };
     default:
       return null;
@@ -136,22 +136,36 @@ function ProviderLoginGuidance({
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const canLogIn = provider.authActions?.login === true;
   const instanceId = provider.instanceId;
-  const displayName = provider.displayName ?? String(provider.driver);
+  const driver = provider.driver;
+  const displayName = provider.displayName ?? String(driver);
 
   const logIn = useCallback(() => {
     setIsLoggingIn(true);
     ensureLocalApi()
       .server.loginProvider({ instanceId })
-      .then(() => {
+      .then((result) => {
         toastManager.add({
           type: "success",
-          title: uiText("{value0} login opened", { value0: displayName }, undefined, uiLocale),
-          description: uiText(
-            "Complete the login in the window that opened, then refresh status.",
-            undefined,
-            undefined,
-            uiLocale,
-          ),
+          title:
+            result.outcome === "authenticated"
+              ? uiText("{value0} is signed in", { value0: displayName }, undefined, uiLocale)
+              : uiText("{value0} login opened", { value0: displayName }, undefined, uiLocale),
+          description:
+            result.outcome === "authenticated"
+              ? uiText("Provider status has been refreshed.", undefined, undefined, uiLocale)
+              : driver === "codex" || driver === "claudeAgent" || driver === "axiom"
+                ? uiText(
+                    "Complete sign-in in your browser. Provider status refreshes automatically when sign-in succeeds.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+                : uiText(
+                    "Complete the login in the window that opened, then refresh status.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  ),
         });
       })
       .catch((error) => {
@@ -179,7 +193,7 @@ function ProviderLoginGuidance({
       .finally(() => {
         setIsLoggingIn(false);
       });
-  }, [displayName, instanceId, uiLocale]);
+  }, [displayName, driver, instanceId, uiLocale]);
 
   return (
     <div className="mt-2 grid gap-1.5">

@@ -341,4 +341,94 @@ describe("ordinary provider task controls", () => {
       ),
     ).toEqual(["sibling-control"]);
   });
+
+  it("deduplicates foreground and detached tool rows for admitted workflow tasks while keeping fallback tools for malformed workflows", () => {
+    const foregroundTool: OrchestrationThreadActivity = {
+      ...activity("tool.started", {
+        itemId: "call_wf_1",
+        itemType: "other",
+        detail: "Run run_workflow",
+      }),
+      id: EventId.make("fg-wf-tool"),
+      sequence: 1,
+    };
+    const detachedTool: OrchestrationThreadActivity = {
+      ...activity("tool.updated", {
+        itemId: "call_wf_1",
+        itemType: "other",
+        status: "inProgress",
+        nativeWorkRuntimeId: runtimeId,
+        geminiDetachedToolVersion: 1,
+        detail: "Run run_workflow",
+      }),
+      id: EventId.make("detached-wf-tool"),
+      sequence: 2,
+    };
+    const admittedWorkflow: OrchestrationThreadActivity = {
+      ...activity("task.started", {
+        taskId: "call_wf_1",
+        workflow: {
+          runtimeId,
+          providerInstanceId: context.providerInstanceId,
+          source: "gemini-workflow-record",
+          name: "Audit sections",
+          phases: [],
+          agents: [],
+        },
+      }),
+      id: EventId.make("admitted-wf"),
+      sequence: 3,
+    };
+    expect(
+      deriveActiveProviderTasks({
+        ...context,
+        activeTurnId: TurnId.make("turn"),
+        activeTurnRunning: true,
+        activities: [foregroundTool, detachedTool, admittedWorkflow],
+      }),
+    ).toEqual([]);
+    expect(
+      hasProviderTaskContent({
+        ...context,
+        activities: [admittedWorkflow],
+      }),
+    ).toBe(true);
+
+    for (const workflow of [
+      { runtimeId, providerInstanceId: context.providerInstanceId, name: "Independent workflow" },
+      {
+        runtimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000003"),
+        providerInstanceId: context.providerInstanceId,
+        source: "gemini-workflow-record",
+        name: "Earlier runtime",
+      },
+    ]) {
+      const independent = activity("task.started", { taskId: "call_wf_1", workflow });
+      expect(
+        deriveActiveProviderTasks({
+          ...context,
+          activeTurnId: TurnId.make("turn"),
+          activeTurnRunning: true,
+          activities: [foregroundTool, independent],
+        }),
+      ).toHaveLength(1);
+    }
+
+    const malformedWorkflow: OrchestrationThreadActivity = {
+      ...activity("task.started", {
+        taskId: "call_wf_1",
+        workflow: { runtimeId, providerInstanceId: context.providerInstanceId, phases: [] },
+      }),
+      id: EventId.make("malformed-wf"),
+      sequence: 3,
+    };
+    expect(
+      deriveActiveProviderTasks({
+        ...context,
+        activeTurnId: TurnId.make("turn"),
+        activeTurnRunning: true,
+        activities: [foregroundTool, malformedWorkflow],
+      }),
+    ).toHaveLength(1);
+  });
 });

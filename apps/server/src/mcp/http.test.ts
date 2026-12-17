@@ -2,9 +2,11 @@ import { meterZip } from "@cafecode/shared/test/pluginZip";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type OrchestrationThreadShell,
+  type ServerProvider,
 } from "@cafecode/contracts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -14,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import { HttpRouter } from "effect/unstable/http";
-import { describe, expect, it, type TestContext } from "vitest";
+import { describe, expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
 
 import { ServerAuthLive } from "../auth/Layers/ServerAuth.ts";
@@ -37,6 +39,7 @@ import type { CafeMcpDependencies } from "./CafeMcpServer.ts";
 import { cafeMcpRouteLayer } from "./http.ts";
 import { makeMcpOperations, operationReferenceSchema } from "./operations.ts";
 import { installManagementSessionRuntime, makeManagementSessionRuntime } from "./sessionRuntime.ts";
+import { MAX_STATUS_WAITERS } from "./statusWait.ts";
 import type { IssuedSession } from "../auth/Services/SessionCredentialService.ts";
 
 const threadId = ThreadId.make("http-launch-chat");
@@ -126,6 +129,13 @@ async function harness(
   context: TestContext,
   restart?: () => boolean,
   manage?: DesktopPluginHandler,
+  overrides?: {
+    readonly getThreadWorkStatusById?: CafeMcpDependencies["projectionSnapshotQuery"]["getThreadWorkStatusById"];
+    readonly getProviders?: CafeMcpDependencies["providerRegistry"]["getProviders"];
+    readonly readInstanceAccountQuota?: NonNullable<
+      CafeMcpDependencies["providerRegistry"]["readInstanceAccountQuota"]
+    >;
+  },
 ) {
   const configLayer = ServerConfig.layerTest(process.cwd(), {
     prefix: "cafe-management-http-test-",
@@ -143,8 +153,19 @@ async function harness(
       // defecting if an unrelated operation is accidentally used. Authentication
       // and signed credential storage remain the actual production layers.
       Layer.mock(OrchestrationEngineService)(dependencies.orchestrationEngine),
-      Layer.mock(ProjectionSnapshotQuery)(dependencies.projectionSnapshotQuery),
-      Layer.mock(ProviderRegistry)(dependencies.providerRegistry),
+      Layer.mock(ProjectionSnapshotQuery)({
+        ...dependencies.projectionSnapshotQuery,
+        ...(overrides?.getThreadWorkStatusById
+          ? { getThreadWorkStatusById: overrides.getThreadWorkStatusById }
+          : {}),
+      }),
+      Layer.mock(ProviderRegistry)({
+        ...dependencies.providerRegistry,
+        ...(overrides?.getProviders ? { getProviders: overrides.getProviders } : {}),
+        ...(overrides?.readInstanceAccountQuota
+          ? { readInstanceAccountQuota: overrides.readInstanceAccountQuota }
+          : {}),
+      }),
       Layer.mock(ProviderService)(dependencies.providerService),
       Layer.mock(ServerSettingsService)(dependencies.serverSettings),
       Layer.mock(ServerRuntimeStartup)(dependencies.startup),
@@ -240,7 +261,12 @@ async function harness(
   };
   const revoke = (id: Parameters<typeof issuer.revoke>[0]) =>
     track(runtime.runPromise(issuer.revoke(id), { signal: context.signal }));
-  const raw = (token: string) =>
+  const postTool = (
+    token: string,
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) =>
     fetchRequest("http://localhost/mcp", {
       method: "POST",
       headers: {
@@ -253,11 +279,13 @@ async function harness(
         id: 7,
         method: "tools/call",
         params: {
-          name: "get_thread_usage",
-          arguments: {},
+          name,
+          arguments: args,
         },
       }),
+      ...(signal ? { signal } : {}),
     });
+  const raw = (token: string) => postTool(token, "get_thread_usage", {});
   const call = (client: Client, input: Parameters<Client["callTool"]>[0]) =>
     track(client.callTool(input));
   const list = (client: Client) => track(client.listTools());
@@ -280,7 +308,7 @@ async function harness(
         { signal: context.signal },
       ),
     );
-  return { issue, revoke, connect, raw, call, list, text, close, seedOperation };
+  return { issue, revoke, connect, raw, postTool, call, list, text, close, seedOperation };
 }
 
 describe("desktop plugins over management HTTP", () => {
@@ -637,6 +665,240 @@ describe("management usage HTTP ownership", () => {
     } finally {
       uninstall();
       ephemeralRuntime.close();
+      await h.close();
+    }
+  });
+});
+
+describe("management HTTP request lifetimes", () => {
+  it("retires waiting wait_for_thread calls and frees status-wait capacity on caller cancellation", async (context) => {
+    const waitIds = Array.from({ length: MAX_STATUS_WAITERS }, (_, index) =>
+      ThreadId.make(`http-wait-chat-${index}`),
+    );
+    const waitIdSet = new Set<ThreadId>(waitIds);
+    const enteredWaits = new Set<ThreadId>();
+    const allWaiting = Promise.withResolvers<void>();
+    let trackingWaits = false;
+    const h = await harness(context, undefined, undefined, {
+      getThreadWorkStatusById: (id) =>
+        Effect.sync(() => {
+          if (!waitIdSet.has(id)) return Option.none();
+          if (trackingWaits) {
+            enteredWaits.add(id);
+            if (enteredWaits.size === MAX_STATUS_WAITERS) allWaiting.resolve();
+          }
+          const base = shell(id);
+          return Option.some({
+            thread: {
+              ...base,
+              session: base.session ? { ...base.session, status: "running" as const } : null,
+            },
+            pendingTurnStart: null,
+          });
+        }),
+    });
+    const controllers: AbortController[] = [];
+    const waitRequests: Promise<Response>[] = [];
+    try {
+      const owner = await h.issue({ role: "owner", method: "bearer-session-token" });
+      const client = await h.connect(owner.token);
+      const tokenSchema = z.object({ observationToken: z.string() });
+      const tokens = await Promise.all(
+        waitIds.map(async (id) => {
+          const status = await h.call(client, {
+            name: "get_thread_status",
+            arguments: { threadId: id },
+          });
+          return tokenSchema.parse(status.structuredContent).observationToken;
+        }),
+      );
+
+      trackingWaits = true;
+      for (const [index, id] of waitIds.entries()) {
+        const controller = new AbortController();
+        controllers.push(controller);
+        waitRequests.push(
+          h.postTool(
+            owner.token,
+            "wait_for_thread",
+            { threadId: id, observationToken: tokens[index]!, timeoutMs: 25_000 },
+            controller.signal,
+          ),
+        );
+      }
+      await allWaiting.promise;
+
+      const saturated = await h.call(client, {
+        name: "wait_for_thread",
+        arguments: { threadId: waitIds[0]!, observationToken: tokens[0]!, timeoutMs: 0 },
+      });
+      expect(saturated.isError).toBe(true);
+      expect(saturated.structuredContent).toMatchObject({ error: { code: "capacity" } });
+
+      controllers[0]!.abort();
+      const cancelled = await waitRequests[0]!;
+      expect(cancelled.status).toBe(499);
+
+      const freed = await h.call(client, {
+        name: "wait_for_thread",
+        arguments: { threadId: waitIds[0]!, observationToken: tokens[0]!, timeoutMs: 0 },
+      });
+      expect(freed.isError).not.toBe(true);
+      expect(freed.structuredContent).toMatchObject({ reason: "timeout" });
+    } finally {
+      for (const controller of controllers) controller.abort();
+      await Promise.allSettled(waitRequests);
+      await h.close();
+    }
+  });
+
+  it("interrupts an in-flight get_provider_usage quota probe on caller cancellation and skips already-aborted requests", async (context) => {
+    const claudeProvider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claude-http-cancel"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude HTTP cancel",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: now,
+      availability: "available",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const started = Promise.withResolvers<void>();
+    const retired = Promise.withResolvers<void>();
+    let readCalls = 0;
+    const h = await harness(context, undefined, undefined, {
+      getProviders: Effect.succeed([claudeProvider]),
+      readInstanceAccountQuota: () =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            readCalls++;
+            started.resolve();
+          }),
+          () => Effect.never,
+          () => Effect.sync(() => retired.resolve()),
+        ),
+    });
+    const controller = new AbortController();
+    let pending: Promise<Response> | undefined;
+    try {
+      const owner = await h.issue({ role: "owner", method: "bearer-session-token" });
+      const preAborted = await h.postTool(
+        owner.token,
+        "get_provider_usage",
+        {},
+        AbortSignal.abort(),
+      );
+      expect(preAborted.status).toBeGreaterThanOrEqual(400);
+      expect(readCalls).toBe(0);
+
+      pending = h.postTool(owner.token, "get_provider_usage", {}, controller.signal);
+      await started.promise;
+      expect(readCalls).toBe(1);
+
+      controller.abort();
+      const response = await pending;
+      expect(response.status).toBe(499);
+      await retired.promise;
+    } finally {
+      controller.abort();
+      await pending?.catch(() => undefined);
+      await h.close();
+    }
+  });
+
+  it("preserves an admitted server-owned mutation and settles its receipt after caller cancellation without replay", async (context) => {
+    const sha256 = "c".repeat(64);
+    const id = "cancel-safe";
+    const archiveBase64 = Buffer.from(meterZip(id, "Cancel Safe", [{ paint: "#aaffcc" }])).toString(
+      "base64",
+    );
+    const requestId = "3b6c6a3d-7d53-42d0-9b40-1b6a2c4f8f10";
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const onContextAbort = () => release.resolve();
+    context.signal.addEventListener("abort", onContextAbort, { once: true });
+    let installCalls = 0;
+    const h = await harness(context, undefined, (command) => {
+      if (command.kind !== "install") return Effect.die("Unexpected plugin command.");
+      installCalls++;
+      started.resolve();
+      return Effect.promise(async () => {
+        await release.promise;
+        return {
+          kind: "saved",
+          id,
+          sha256,
+          enabled: false,
+          installed: true,
+        } as const;
+      });
+    });
+    const controller = new AbortController();
+    let pending: Promise<Response> | undefined;
+    try {
+      const owner = await h.issue({ role: "owner", method: "bearer-session-token" });
+      const client = await h.connect(owner.token);
+
+      pending = h.postTool(
+        owner.token,
+        "install_plugin",
+        { requestId, id, archiveBase64 },
+        controller.signal,
+      );
+      await started.promise;
+
+      controller.abort();
+      const aborted = await pending;
+      expect(aborted.status).toBe(499);
+
+      const inFlight = await h.call(client, { name: "get_operation", arguments: { requestId } });
+      expect(inFlight.structuredContent).toMatchObject({
+        found: true,
+        operation: { state: "unconfirmed", requestId },
+      });
+
+      const duplicate = await h.call(client, {
+        name: "install_plugin",
+        arguments: { requestId, id, archiveBase64 },
+      });
+      expect(duplicate.isError).toBe(true);
+      expect(duplicate.structuredContent).toMatchObject({ error: { code: "conflict" } });
+      expect(installCalls).toBe(1);
+
+      release.resolve();
+      await vi.waitFor(async () => {
+        const settled = await h.call(client, { name: "get_operation", arguments: { requestId } });
+        expect(settled.structuredContent).toMatchObject({
+          found: true,
+          operation: { state: "completed", requestId },
+          result: { id, sha256, installed: true, enabled: false, phase: "completed" },
+        });
+      });
+
+      const replayed = await h.call(client, {
+        name: "install_plugin",
+        arguments: { requestId, id, archiveBase64 },
+      });
+      expect(replayed.isError).not.toBe(true);
+      expect(replayed.structuredContent).toMatchObject({
+        id,
+        sha256,
+        installed: true,
+        enabled: false,
+        phase: "completed",
+        operation: { state: "completed", requestId },
+      });
+      expect(installCalls).toBe(1);
+    } finally {
+      context.signal.removeEventListener("abort", onContextAbort);
+      controller.abort();
+      release.resolve();
+      await pending?.catch(() => undefined);
       await h.close();
     }
   });

@@ -2,23 +2,6 @@ import * as Schema from "effect/Schema";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 
 /**
- * CheckpointUnavailableError - Expected conversation rewind boundary does not exist.
- */
-export class CheckpointUnavailableError extends Schema.TaggedErrorClass<CheckpointUnavailableError>()(
-  "CheckpointUnavailableError",
-  {
-    threadId: Schema.String,
-    turnCount: Schema.Number,
-    detail: Schema.String,
-    cause: Schema.optional(Schema.Defect),
-  },
-) {
-  override get message(): string {
-    return `Checkpoint unavailable for thread ${this.threadId} turn ${this.turnCount}: ${this.detail}`;
-  }
-}
-
-/**
  * CheckpointInvariantError - Inconsistent provider/catalog state.
  */
 export class CheckpointInvariantError extends Schema.TaggedErrorClass<CheckpointInvariantError>()(
@@ -34,6 +17,4 @@ export class CheckpointInvariantError extends Schema.TaggedErrorClass<Checkpoint
   }
 }
 
-export type CheckpointStoreError = CheckpointInvariantError | CheckpointUnavailableError;
-
-export type CheckpointServiceError = CheckpointStoreError | ProjectionRepositoryError;
+export type CheckpointServiceError = CheckpointInvariantError | ProjectionRepositoryError;

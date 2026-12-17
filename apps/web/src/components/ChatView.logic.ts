@@ -4,10 +4,8 @@ import {
   type ChatFileAttachment,
   type MessageId,
   type OrchestrationThreadActivity,
-  ProjectId,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ModelSelection,
-  type ProviderDriverKind,
   ProviderInstanceId,
   AxiomCommand,
   type ScopedThreadRef,
@@ -17,7 +15,6 @@ import {
 import { type ChatMessage, type SessionPhase, type Thread, type ThreadSession } from "../types";
 import { type ComposerImageAttachment, type DraftThreadState } from "../composerDraftStore";
 import * as Schema from "effect/Schema";
-import { selectThreadByRef, useStore } from "../store";
 import {
   CLAUDE_STEER_PROCESSING_TASK_PREFIX,
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
@@ -25,8 +22,6 @@ import {
   readCodexRoutineWarningStatus,
 } from "@cafecode/shared/providerWorkLog";
 
-export const LAST_INVOKED_SCRIPT_BY_PROJECT_KEY = "cafe-code:last-invoked-script-by-project";
-export const LEGACY_LAST_INVOKED_SCRIPT_BY_PROJECT_KEY = "cafecode:last-invoked-script-by-project";
 const INLINE_CONTEXT_PLACEHOLDER = "\uFFFC";
 const AxiomWebConsent = Schema.Struct({ instanceId: ProviderInstanceId, enabled: Schema.Boolean });
 const AxiomCommandSelection = Schema.Struct({
@@ -44,8 +39,6 @@ const AxiomMcpSelection = Schema.Struct({
 });
 const isAxiomMcpSelection = Schema.is(AxiomMcpSelection);
 const isAxiomWebConsent = Schema.is(AxiomWebConsent);
-
-export const LastInvokedScriptByProjectSchema = Schema.Record(ProjectId, Schema.String);
 
 export function buildLocalDraftThread(
   threadId: ThreadId,
@@ -96,10 +89,6 @@ export function shouldWriteThreadErrorToCurrentServerThread(input: {
   );
 }
 
-export function shouldPinTimelineToEndForLocalMessage(): true {
-  return true;
-}
-
 export function revokeBlobPreviewUrl(previewUrl: string | undefined): void {
   if (!previewUrl || typeof URL === "undefined" || !previewUrl.startsWith("blob:")) {
     return;
@@ -130,11 +119,6 @@ export function collectUserMessageBlobPreviewUrls(message: ChatMessage): string[
     previewUrls.push(attachment.previewUrl);
   }
   return previewUrls;
-}
-
-export interface PullRequestDialogState {
-  initialReference: string | null;
-  key: number;
 }
 
 export function readFileAsDataUrl(file: File): Promise<string> {
@@ -1215,65 +1199,6 @@ export function threadHasStarted(thread: Thread | null | undefined): boolean {
   return Boolean(
     thread && (thread.latestTurn !== null || thread.messages.length > 0 || thread.session !== null),
   );
-}
-
-// Existing threads used to lock the picker to the provider driver that created
-// the current session. Cafe's durable thread history is provider-agnostic,
-// while live provider sessions are not; the backend now handles that boundary
-// by starting a fresh provider session whenever the user selects an
-// incompatible provider/instance. Keep the composer unlocked so users can move
-// a thread to any configured provider without rewriting historical context.
-export function deriveLockedProvider(input: {
-  thread: Thread | null | undefined;
-  selectedProvider: string | null;
-  threadProvider: string | null;
-}): ProviderDriverKind | null {
-  void input;
-  return null;
-}
-
-export async function waitForStartedServerThread(
-  threadRef: ScopedThreadRef,
-  timeoutMs = 1_000,
-): Promise<boolean> {
-  const getThread = () => selectThreadByRef(useStore.getState(), threadRef);
-  const thread = getThread();
-
-  if (threadHasStarted(thread)) {
-    return true;
-  }
-
-  return await new Promise<boolean>((resolve) => {
-    let settled = false;
-    let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
-    const finish = (result: boolean) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (timeoutId !== null) {
-        globalThis.clearTimeout(timeoutId);
-      }
-      unsubscribe();
-      resolve(result);
-    };
-
-    const unsubscribe = useStore.subscribe((state) => {
-      if (!threadHasStarted(selectThreadByRef(state, threadRef))) {
-        return;
-      }
-      finish(true);
-    });
-
-    if (threadHasStarted(getThread())) {
-      finish(true);
-      return;
-    }
-
-    timeoutId = globalThis.setTimeout(() => {
-      finish(false);
-    }, timeoutMs);
-  });
 }
 
 export interface LocalDispatchSnapshot {

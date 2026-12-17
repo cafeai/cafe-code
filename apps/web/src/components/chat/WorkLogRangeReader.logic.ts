@@ -29,6 +29,7 @@ export interface WorkLogRangeRequest {
   readonly workRange: WorkLogRange;
   readonly offset: number;
   readonly limit: number;
+  readonly failedOnly?: boolean;
 }
 
 /** Match the range query's timestamp-first order. For simultaneous receipts
@@ -48,6 +49,8 @@ export function validateWorkLogRangePage(
   request: WorkLogRangeRequest,
 ): void {
   const { threadId, turnId, workRange, limit, offset } = request;
+  const expectedFailedOnly = request.failedOnly === undefined ? undefined : request.failedOnly;
+  const expectedTotal = request.failedOnly ? page?.failedCount : page?.totalCount;
   if (
     !Number.isSafeInteger(offset) ||
     limit > WORK_LOG_BATCH ||
@@ -61,9 +64,11 @@ export function validateWorkLogRangePage(
     page.workRange.endAt !== workRange.endAt ||
     page.offset !== offset ||
     page.limit !== limit ||
+    page.failedOnly !== expectedFailedOnly ||
     !Number.isSafeInteger(page.totalCount) ||
     !Number.isSafeInteger(page.failedCount) ||
-    page.activities.length !== Math.min(limit, Math.max(0, page.totalCount - offset))
+    expectedTotal === undefined ||
+    page.activities.length !== Math.min(limit, Math.max(0, expectedTotal - offset))
   )
     throw new Error("Invalid work range page");
 
@@ -156,11 +161,12 @@ export function appendWorkLogRangePage(
   page: OrchestrationThreadTurnActivityPage,
   summaryCount: number | undefined,
 ): WorkLogRangeHistory {
-  const end = Math.max(0, page.totalCount - page.offset);
+  const pageTotal = page.failedOnly ? page.failedCount! : page.totalCount;
+  const end = Math.max(0, pageTotal - page.offset);
   const start = end - page.activities.length;
-  if (!history) return { start, rows: page.activities, total: page.totalCount, summaryCount };
+  if (!history) return { start, rows: page.activities, total: pageTotal, summaryCount };
   const savedEnd = history.start + history.rows.length;
-  if (page.totalCount < history.total || (end !== history.start && start !== savedEnd))
+  if (pageTotal < history.total || (end !== history.start && start !== savedEnd))
     throw new Error("Work range changed while paging");
   const rows =
     end === history.start
@@ -169,7 +175,7 @@ export function appendWorkLogRangePage(
   return {
     start: Math.min(start, history.start),
     rows: rows.slice(0, WORK_LOG_RETAINED_LIMIT),
-    total: page.totalCount,
+    total: pageTotal,
     summaryCount,
   };
 }
@@ -211,12 +217,14 @@ export async function readWorkLogRangeBatch(
   const page = await read(request);
   if (!ownsRead()) return null;
   validateWorkLogRangePage(page, request);
-  if (expectedEnd === null || page.totalCount - page.offset === expectedEnd) return page;
-  if (page.totalCount < expectedEnd) throw new Error("Work range shrank while paging");
-  const adjusted = { ...request, offset: page.totalCount - expectedEnd };
+  const pageTotal = request.failedOnly ? page.failedCount! : page.totalCount;
+  if (expectedEnd === null || pageTotal - page.offset === expectedEnd) return page;
+  if (pageTotal < expectedEnd) throw new Error("Work range shrank while paging");
+  const adjusted = { ...request, offset: pageTotal - expectedEnd };
   const corrected = await read(adjusted);
   if (!ownsRead()) return null;
   validateWorkLogRangePage(corrected, adjusted);
-  if (corrected.totalCount !== page.totalCount) throw new Error("Work range moved while paging");
+  const correctedTotal = request.failedOnly ? corrected.failedCount! : corrected.totalCount;
+  if (correctedTotal !== pageTotal) throw new Error("Work range moved while paging");
   return corrected;
 }

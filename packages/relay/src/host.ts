@@ -1,8 +1,9 @@
+import { Budget } from "./budget.ts";
 import type { RelayIdentity } from "./crypto.ts";
 import type { NetworkDescriptor, RelayNode } from "./descriptor.ts";
 import { relayEndpoint } from "./descriptor.ts";
 import { RelayError, requireRelay } from "./errors.ts";
-import { RelayLeg } from "./leg.ts";
+import { RelayLeg, type EndpointCircuit } from "./leg.ts";
 import { epochNow, Lifetime } from "./lifetime.ts";
 import { RELAY_LIMITS } from "./limits.ts";
 import { OUTER } from "./protocol.ts";
@@ -53,8 +54,9 @@ export class RelayHost {
   private readonly acquiring = new Set<string>();
   private readonly connections = new Set<PacketConnection>();
   private readonly sessions = new Set<RelaySession>();
-  private pendingHandshakes = 0;
+  private readonly pendingHandshakes = new Budget(RELAY_LIMITS.hostPendingHandshakes);
   private readonly openings = new Set<Promise<void>>();
+  private readonly sessionCleanups = new Set<Promise<void>>();
   private primaryNodeId: string | undefined;
   private readonly observations = new Map<string, RelayObservation>();
   private lastProbe = 0;
@@ -313,71 +315,87 @@ export class RelayHost {
     leg.onOffer((id, offer) => {
       requireRelay(
         this.lifetime.active &&
+          connection.active &&
           offer.locator === credential.locator &&
           this.serving.get(node.id)?.connection === connection &&
           this.serving.get(node.id)?.registrationId === offer.registrationId,
       );
-      if (this.pendingHandshakes >= RELAY_LIMITS.hostPendingHandshakes) {
+      const releasePreauth = this.pendingHandshakes.reserve();
+      if (!releasePreauth) {
         leg.send(OUTER.CLOSE, id, {});
         return;
       }
-      const circuit = leg.circuit(id, offer, "host");
-      const jobOwner = this.resources.owners.reserve();
-      if (!jobOwner) {
-        circuit.retire();
-        return;
-      }
-      this.pendingHandshakes++;
-      circuit.accept();
-      let heldPreauth = true;
-      const releasePreauth = () => {
-        if (!heldPreauth) return;
-        heldPreauth = false;
-        this.pendingHandshakes--;
-      };
-      const ownedHandlers: SessionHandlers = {
-        authenticate: async (auth, devicePublicKey) => {
-          requireRelay(!offer.recovery || auth.operation === "resume", "AUTH_REJECTED");
-          requireRelay(this.handlers.authenticate);
-          return this.handlers.authenticate(auth, devicePublicKey);
-        },
-        ...(this.handlers.open ? { open: this.handlers.open } : {}),
-        ...(this.handlers.validate ? { validate: this.handlers.validate } : {}),
-        tickets: () => this.mintResumeTickets(offer.admissionPublicKey),
-      };
-      let adopted = false;
-      const opening = RelaySession.open({
-        circuit,
-        direction: "host",
-        identity: this.identity,
-        handlers: ownedHandlers,
-      })
-        .then(async (opened) => {
-          if (!this.lifetime.active || !connection.active) {
-            await opened.close();
-            return;
-          }
-          adopted = true;
-          this.sessions.add(opened);
-          void opened.authorized.then(releasePreauth, () => {});
-          void opened.closed
-            .then(() => opened.close())
-            .then(() => {
+      let circuit: EndpointCircuit | undefined;
+      let jobOwner: (() => void) | undefined;
+      let handoff = false;
+      try {
+        circuit = leg.circuit(id, offer, "host");
+        jobOwner = this.resources.owners.reserve();
+        if (!jobOwner) return;
+        circuit.accept();
+        const heldCircuit = circuit;
+        const heldJobOwner = jobOwner;
+        const ownedHandlers: SessionHandlers = {
+          authenticate: async (auth, devicePublicKey) => {
+            requireRelay(!offer.recovery || auth.operation === "resume", "AUTH_REJECTED");
+            requireRelay(this.handlers.authenticate);
+            return this.handlers.authenticate(auth, devicePublicKey);
+          },
+          ...(this.handlers.open ? { open: this.handlers.open } : {}),
+          ...(this.handlers.validate ? { validate: this.handlers.validate } : {}),
+          tickets: () => this.mintResumeTickets(offer.admissionPublicKey),
+        };
+        let adopted = false;
+        const opening: Promise<void> = RelaySession.open({
+          circuit: heldCircuit,
+          direction: "host",
+          identity: this.identity,
+          handlers: ownedHandlers,
+        })
+          .then(async (opened) => {
+            if (
+              !this.lifetime.active ||
+              !connection.active ||
+              this.serving.get(node.id)?.connection !== connection ||
+              !heldCircuit.isActive ||
+              !opened.active
+            ) {
+              await opened.close();
+              return;
+            }
+            this.sessions.add(opened);
+            void opened.authorized.then(releasePreauth, () => {});
+            const cleanup: Promise<void> = opened.closed
+              .then(() => opened.close())
+              .catch(() => this.retire())
+              .finally(() => {
+                releasePreauth();
+                this.sessions.delete(opened);
+                heldJobOwner();
+                this.sessionCleanups.delete(cleanup);
+              });
+            this.sessionCleanups.add(cleanup);
+            adopted = true;
+          })
+          .catch(() => {
+            heldCircuit.retire();
+          })
+          .finally(() => {
+            this.openings.delete(opening);
+            if (!adopted) {
               releasePreauth();
-              this.sessions.delete(opened);
-              jobOwner();
-            })
-            .catch(() => this.retire());
-        })
-        .catch(() => {
-          circuit.retire();
+              heldJobOwner();
+            }
+          });
+        this.openings.add(opening);
+        handoff = true;
+      } finally {
+        if (!handoff) {
+          circuit?.retire();
           releasePreauth();
-        })
-        .finally(() => {
-          this.openings.delete(opening);
-          if (!adopted) jobOwner();
-        });
-      this.openings.add(opening);
+          jobOwner?.();
+        }
+      }
       // Crypto and app-auth admission have distinct bounds. The circuit owns
       // its unauthenticated deadline independently of provider/session work.
     });
@@ -471,6 +489,7 @@ export class RelayHost {
     await Promise.all(this.workJobs);
     await Promise.all(this.openings);
     await Promise.all([...this.sessions].map((session) => session.close()));
+    await Promise.all(this.sessionCleanups);
     await this.lifetime.close();
   }
   stats(): {
@@ -482,7 +501,7 @@ export class RelayHost {
       servingNodes: [...this.serving.keys()].sort(
         (a, b) => Number(b === this.primaryNodeId) - Number(a === this.primaryNodeId),
       ),
-      pendingHandshakes: this.pendingHandshakes,
+      pendingHandshakes: this.pendingHandshakes.current,
       sessions: this.sessions.size,
     };
   }

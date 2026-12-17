@@ -1012,6 +1012,55 @@ export function useHiddenProviderSettingsFieldKeys(
   return hidden;
 }
 
+export function PrivateGeminiProfileDescription() {
+  return (
+    <UiMessage message="This profile has its own Google sign-in and Gemini history. Git and other shell tools use the server user’s home directory and can access saved credentials." />
+  );
+}
+
+function ProviderHomeHelp(props: {
+  readonly driver: ProviderDriverKind | null;
+  readonly usesUserHome: boolean;
+}) {
+  const uiLocale = useUiLocale();
+  switch (props.driver) {
+    case "codex":
+      return uiText(
+        "For manual sign-in, set CODEX_HOME to this folder when running codex login. Cafe creates the private home only after you enable the provider.",
+        undefined,
+        undefined,
+        uiLocale,
+      );
+    case "claudeAgent":
+      return uiText(
+        "For manual sign-in, set HOME to this folder and CLAUDE_CONFIG_DIR to its .claude subfolder. Cafe does not reuse your default terminal login. Enable the provider first to create its private home.",
+        undefined,
+        undefined,
+        uiLocale,
+      );
+    case "gemini":
+      return props.usesUserHome ? (
+        <PrivateGeminiProfileDescription />
+      ) : (
+        uiText(
+          "Use Log in on this provider to sign in to its private home.",
+          undefined,
+          undefined,
+          uiLocale,
+        )
+      );
+    case "grok":
+      return uiText(
+        "Use Log in on this provider, or set GROK_HOME to this folder when running grok login. Enable the provider first to create its private home.",
+        undefined,
+        undefined,
+        uiLocale,
+      );
+    default:
+      return null;
+  }
+}
+
 interface ProviderInstanceCardProps {
   readonly quotaContext?: ProviderQuotaContext | undefined;
   readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
@@ -1053,6 +1102,7 @@ interface ProviderInstanceCardProps {
   readonly onRunUpdate?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
   readonly onLogIn?: (() => void) | undefined;
+  readonly onLogInWithOptions?: (() => void) | undefined;
   readonly loginDisabledReason?: string | undefined;
   readonly isLoggingIn?: boolean | undefined;
   readonly onRestartRuntime?: (() => void) | undefined;
@@ -1107,6 +1157,7 @@ export function ProviderInstanceCard({
   onRunUpdate,
   isUpdating = false,
   onLogIn,
+  onLogInWithOptions,
   loginDisabledReason,
   isLoggingIn = false,
   onRestartRuntime,
@@ -1118,11 +1169,14 @@ export function ProviderInstanceCard({
   const serverConfiguration = useServerConfig();
   const isDebugDataProfile = serverConfiguration?.dataProfile === "debug";
   const providerDataProfile = serverConfiguration?.providerDataProfiles?.[instanceId];
-  const nativeHome = isDebugDataProfile
-    ? instance.debugStateSharing === true
-      ? undefined
-      : providerDataProfile?.nativeHome
-    : instance.nativeHomeMode === "private"
+  const privateGemini = instance.driver === "gemini" && instance.nativeHomeMode === "private";
+  // A legacy server may still report a shared login for a private Gemini
+  // card. Keep its opt-out available until it reports a private target.
+  const showDebugSharing =
+    isDebugDataProfile && (!privateGemini || providerDataProfile?.scope === "shared");
+  const sharesNativeState = showDebugSharing && instance.debugStateSharing === true;
+  const nativeHome =
+    !sharesNativeState && (isDebugDataProfile || instance.nativeHomeMode === "private")
       ? providerDataProfile?.nativeHome
       : undefined;
 
@@ -1287,7 +1341,7 @@ export function ProviderInstanceCard({
   const hiddenSettingsFieldKeys = useHiddenProviderSettingsFieldKeys(
     instance.config,
     instance.nativeHomeMode === "private" &&
-      !(isDebugDataProfile && instance.debugStateSharing === true) &&
+      !sharesNativeState &&
       !readProviderConfigString(instance.config, "homePath"),
   );
 
@@ -1576,7 +1630,8 @@ export function ProviderInstanceCard({
                 {uiText("Restart", undefined, undefined, uiLocale)}
               </Button>
             ) : null}
-            {onAddAccount ||
+            {onLogInWithOptions ||
+            onAddAccount ||
             onDelete ||
             (!isSettingsOpen && onRestartRuntime) ||
             isDefaultProvider ||
@@ -1626,6 +1681,12 @@ export function ProviderInstanceCard({
                         undefined,
                         uiLocale,
                       )}
+                    </MenuItem>
+                  ) : null}
+                  {onLogInWithOptions ? (
+                    <MenuItem onClick={onLogInWithOptions}>
+                      <LogInIcon aria-hidden />
+                      {uiText("Sign in with Console, SSO, or code", undefined, undefined, uiLocale)}
                     </MenuItem>
                   ) : null}
                   {onAddAccount ? (
@@ -1814,48 +1875,27 @@ export function ProviderInstanceCard({
             )}
           </Tabs.Panel>
           <Tabs.Panel value="advanced" keepMounted className="pb-2 outline-none">
-            {nativeHome || isDebugDataProfile ? (
+            {nativeHome || showDebugSharing ? (
               <div className={ACCOUNT_SECTION_CLASS_NAME}>
                 {nativeHome ? (
                   <div className="mb-3 space-y-1 text-xs">
                     <p className="font-medium">
-                      {isDebugDataProfile
-                        ? uiText("Private Debug native home", undefined, undefined, uiLocale)
-                        : uiText("Private provider home", undefined, undefined, uiLocale)}
+                      {privateGemini
+                        ? uiText("Private Gemini profile", undefined, undefined, uiLocale)
+                        : isDebugDataProfile
+                          ? uiText("Private Debug native home", undefined, undefined, uiLocale)
+                          : uiText("Private provider home", undefined, undefined, uiLocale)}
                     </p>
                     <code className="block break-all text-muted-foreground">{nativeHome}</code>
                     <p className="text-muted-foreground">
-                      {driverKind === "codex"
-                        ? uiText(
-                            "For manual sign-in, set CODEX_HOME to this folder when running codex login. Cafe creates the private home only after you enable the provider.",
-                            undefined,
-                            undefined,
-                            uiLocale,
-                          )
-                        : driverKind === "claudeAgent"
-                          ? uiText(
-                              "For manual sign-in, set HOME to this folder and CLAUDE_CONFIG_DIR to its .claude subfolder. Cafe does not reuse your default terminal login. Enable the provider first to create its private home.",
-                              undefined,
-                              undefined,
-                              uiLocale,
-                            )
-                          : driverKind === "gemini"
-                            ? uiText(
-                                "Use Log in on this provider to sign in to its private home.",
-                                undefined,
-                                undefined,
-                                uiLocale,
-                              )
-                            : uiText(
-                                "Use Log in on this provider, or set GROK_HOME to this folder when running grok login. Enable the provider first to create its private home.",
-                                undefined,
-                                undefined,
-                                uiLocale,
-                              )}
+                      <ProviderHomeHelp
+                        driver={driverKind}
+                        usesUserHome={providerDataProfile?.toolHome === "user"}
+                      />
                     </p>
                   </div>
                 ) : null}
-                {isDebugDataProfile ? (
+                {showDebugSharing ? (
                   <>
                     <div className="flex items-start justify-between gap-4">
                       <div className="space-y-1">
@@ -1936,7 +1976,6 @@ export function ProviderInstanceCard({
                   definition={driverOption}
                   value={instance.config}
                   idPrefix={`provider-instance-${instanceId}`}
-                  variant="card"
                   hiddenFieldKeys={hiddenSettingsFieldKeys}
                   onChange={updateConfig}
                 />

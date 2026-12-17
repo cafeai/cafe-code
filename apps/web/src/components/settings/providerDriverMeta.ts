@@ -1,4 +1,3 @@
-import { uiText } from "@cafecode/shared/i18n";
 import {
   AxiomSettings,
   ClaudeSettings,

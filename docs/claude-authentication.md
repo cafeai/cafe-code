@@ -1,10 +1,29 @@
 # Claude authentication selection
 
+Sign in directly from **Settings → Agents** (or **Add & log in** when adding an
+account, or Onboarding):
+
+- **Local desktop:** clicking **Log in** launches `claude auth login` with the
+  account's resolved environment and opens your browser directly to Anthropic's
+  OAuth page with automatic localhost callback completion, then invalidates
+  local capability/environment probe caches and refreshes provider status.
+- **Remote servers, Console, or SSO:** clicking **Log in** on a remote
+  connection (or choosing **Sign in with Console, SSO, or code** from the card
+  menu locally) starts `claude auth login` with `BROWSER=none`, validates the
+  `claude.ai` / `claude.com` / `platform.claude.com` authorization link, and
+  streams it privately to the in-app sign-in dialog so you can choose
+  **Claude.ai**, **Anthropic Console** (`--console`), or **SSO** (`--sso`) and
+  paste the authorization code back to `claude`'s stdin.
+
 New Claude instances added in Settings default to a Cafe-owned home. Find that
 directory in the account's Settings. For manual login, run `claude auth login`
 with `HOME` set to the shown directory and `CLAUDE_CONFIG_DIR` set to its
 `.claude` subdirectory. The existing-home option preserves access to a custom
-home or the normal Claude home. [Claude settings files](https://code.claude.com/docs/en/settings#find-or-create-your-settings-files)
+home or the normal Claude home. When an unresolved default macOS instance starts
+an in-app login before either Keychain store is pinned, Cafe omits
+`CLAUDE_CONFIG_DIR` so the new sign-in lands in the standard macOS Keychain
+entry shared with ordinary terminal `claude` sessions.
+[Claude settings files](https://code.claude.com/docs/en/settings#find-or-create-your-settings-files)
 
 On macOS, Claude Code can select different Keychain entries depending on whether `CLAUDE_CONFIG_DIR` is explicitly set, even when its value equals the default `~/.claude` directory. Cafe previously always set that variable, so an ordinary terminal login could work while Cafe reported "Not logged in". The discrepancy was reproduced locally with Claude Code 2.1.291 and is also reported in [upstream issue 92252](https://github.com/anthropics/claude-code/issues/92252). See [Claude's credential management](https://code.claude.com/docs/en/authentication#credential-management).
 

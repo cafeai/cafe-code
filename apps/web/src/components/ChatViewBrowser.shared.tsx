@@ -241,14 +241,19 @@ function createSnapshotForTargetUser(options: {
   targetText: string;
   targetAttachmentCount?: number;
   sessionStatus?: OrchestrationSessionStatus;
-  provider?: "codex" | "claudeAgent";
+  provider?: "codex" | "claudeAgent" | "gemini";
   runtimeMode?: RuntimeMode;
   /** Policy-only journeys retain the exact target and tail pairs, not filler history. */
   history?: "full" | "essential";
 }): OrchestrationReadModel {
   const provider = ProviderDriverKind.make(options.provider ?? "codex");
   const instanceId = ProviderInstanceId.make(options.provider ?? "codex");
-  const model = provider === "claudeAgent" ? "claude-opus-4-8" : "gpt-5";
+  const model =
+    provider === "claudeAgent"
+      ? "claude-opus-4-8"
+      : provider === "gemini"
+        ? "gemini-4-neon"
+        : "gpt-5";
   const runtimeMode = options.runtimeMode ?? "full-access";
   const targetPairIndex = 3;
   const messages: Array<OrchestrationReadModel["threads"][number]["messages"][number]> = [];
@@ -1730,7 +1735,12 @@ export function registerChatViewBrowserHooks(): void {
     await setViewport(DEFAULT_VIEWPORT);
     useDeskStore.getState().bindEnvironment(null);
     localStorage.clear();
-    useDeskStore.setState({ desk: createDeskState(), draftEditors: {}, activeDraftId: null });
+    useDeskStore.setState({
+      desk: createDeskState(),
+      draftEditors: {},
+      activeDraftId: null,
+      openPolicy: "tabs",
+    });
     document.body.innerHTML = "";
     wsRequests.length = 0;
     customWsRpcResolver = null;
@@ -1836,7 +1846,6 @@ export {
   findComposerTaskProgressScroller,
   findSessionRail,
   expectEmptyScheduledSessionRailTasks,
-  findButtonByText,
   waitForButtonByText,
   waitForServerConfigToApply,
   createDesktopBridgeForChatViewTests,

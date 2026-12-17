@@ -4,6 +4,7 @@ import {
   ProjectId,
   type ClientOrchestrationCommand,
 } from "@cafecode/contracts";
+import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
@@ -15,11 +16,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag, GlobalFlag } from "effect/unstable/cli";
 import {
   FetchHttpClient,
   HttpClient,
+  HttpClientError,
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/unstable/http";
@@ -27,7 +30,7 @@ import {
 import { AuthControlPlaneRuntimeLive } from "../auth/Layers/AuthControlPlane.ts";
 import { AuthControlPlane } from "../auth/Services/AuthControlPlane.ts";
 import type { AuthControlPlaneShape } from "../auth/Services/AuthControlPlane.ts";
-import { ServerConfig, type ServerConfigShape } from "../config.ts";
+import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { OrchestrationLayerLive } from "../orchestration/runtimeLayer.ts";
@@ -35,6 +38,7 @@ import { layerConfig as SqlitePersistenceLayerLive } from "../persistence/Layers
 import { RepositoryIdentityResolverLive } from "../project/Layers/RepositoryIdentityResolver.ts";
 import {
   clearPersistedServerRuntimeState,
+  type PersistedServerRuntimeState,
   readPersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { WorkspacePathsLive } from "../workspace/Layers/WorkspacePaths.ts";
@@ -223,28 +227,138 @@ const getOfflineSnapshot = Effect.fn("getOfflineSnapshot")(function* () {
   return yield* projectionSnapshotQuery.getSnapshot();
 });
 
-const tryResolveLiveProjectExecutionMode = Effect.fn("tryResolveLiveProjectExecutionMode")(
-  function* (authControlPlane: AuthControlPlaneShape, config: ServerConfigShape) {
-    const runtimeState = yield* readPersistedServerRuntimeState(config.serverRuntimeStatePath);
-    if (Option.isNone(runtimeState)) {
-      return Option.none<{ readonly origin: string }>();
+const isLoopbackOrigin = (origin: string): boolean => {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
     }
-
-    const attempt = withProjectCliSessionToken(authControlPlane, (token) =>
-      fetchLiveOrchestrationSnapshot(runtimeState.value.origin, token).pipe(
-        Effect.as({
-          origin: runtimeState.value.origin,
-        }),
-      ),
+    const hostname = parsed.hostname.toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "::1" ||
+      hostname === "[::1]" ||
+      /^127(?:\.\d{1,3}){3}$/.test(hostname)
     );
+  } catch {
+    return false;
+  }
+};
 
-    const attempted = yield* Effect.exit(attempt);
-    if (Exit.isSuccess(attempted)) {
-      return Option.some(attempted.value);
+const hasErrorList = (value: object): value is { readonly errors: ReadonlyArray<unknown> } =>
+  "errors" in value && Array.isArray(value.errors);
+
+const hasStringCode = (value: object): value is { readonly code: string } =>
+  "code" in value && typeof value.code === "string";
+
+const hasCauseProperty = (value: object): value is { readonly cause: unknown } =>
+  "cause" in value && value.cause !== undefined;
+
+const isConnectionRefusedCause = (cause: unknown, visited = new Set<unknown>()): boolean => {
+  if (typeof cause !== "object" || cause === null || visited.has(cause)) {
+    return false;
+  }
+  visited.add(cause);
+
+  if (hasErrorList(cause)) {
+    return (
+      cause.errors.length > 0 &&
+      cause.errors.every((entry) => isConnectionRefusedCause(entry, visited))
+    );
+  }
+
+  if (hasStringCode(cause)) {
+    return cause.code === "ECONNREFUSED";
+  }
+
+  if (hasCauseProperty(cause)) {
+    return isConnectionRefusedCause(cause.cause, visited);
+  }
+
+  return false;
+};
+
+const isConfirmedOfflineLiveProbeError = (origin: string, error: unknown): boolean => {
+  if (!isLoopbackOrigin(origin)) {
+    return false;
+  }
+  if (!HttpClientError.isHttpClientError(error)) {
+    return false;
+  }
+  return error.reason._tag === "TransportError" && isConnectionRefusedCause(error.reason.cause);
+};
+
+const isSamePersistedServerRuntimeState = (
+  left: PersistedServerRuntimeState,
+  right: PersistedServerRuntimeState,
+): boolean =>
+  left.version === right.version &&
+  left.pid === right.pid &&
+  left.host === right.host &&
+  left.port === right.port &&
+  left.origin === right.origin &&
+  left.httpsPort === right.httpsPort &&
+  left.httpsOrigin === right.httpsOrigin &&
+  left.startedAt === right.startedAt;
+
+const toInconclusiveLiveProbeError = (origin: string, error: unknown): ProjectCommandError => {
+  if (Cause.isTimeoutError(error)) {
+    return new ProjectCommandError({
+      message: `Timed out probing the running Cafe Code server at ${origin}; refusing to modify projects offline while it may still be running.`,
+    });
+  }
+  if (error instanceof ProjectCommandError) {
+    return new ProjectCommandError({
+      message: `Live Cafe Code server at ${origin} returned an error (${error.message}); refusing to modify projects offline while it may still be running.`,
+    });
+  }
+  return new ProjectCommandError({
+    message: `Could not confirm whether the Cafe Code server at ${origin} is offline; refusing to modify projects offline.`,
+  });
+};
+
+const readPersistedServerRuntimeStateOrConfirmOffline = Effect.fn(
+  "readPersistedServerRuntimeStateOrConfirmOffline",
+)(function* (runtimeStatePath: string) {
+  const runtimeState = yield* readPersistedServerRuntimeState(runtimeStatePath);
+  if (Option.isSome(runtimeState)) {
+    return runtimeState;
+  }
+
+  const fs = yield* FileSystem.FileSystem;
+  const existsResult = yield* Effect.result(fs.exists(runtimeStatePath));
+  if (Result.isFailure(existsResult) || existsResult.success) {
+    return yield* new ProjectCommandError({
+      message:
+        "Could not verify whether a Cafe Code server is running from its runtime state file; refusing to modify projects offline.",
+    });
+  }
+
+  return Option.none<PersistedServerRuntimeState>();
+});
+
+const clearConfirmedStaleServerRuntimeState = Effect.fn("clearConfirmedStaleServerRuntimeState")(
+  function* (runtimeStatePath: string, probedState: PersistedServerRuntimeState) {
+    const currentState = yield* readPersistedServerRuntimeState(runtimeStatePath);
+    if (Option.isSome(currentState)) {
+      if (!isSamePersistedServerRuntimeState(currentState.value, probedState)) {
+        return yield* new ProjectCommandError({
+          message:
+            "Server runtime state changed while probing the Cafe Code server; refusing to clear it or modify projects offline.",
+        });
+      }
+      yield* clearPersistedServerRuntimeState(runtimeStatePath);
+      return;
     }
 
-    yield* clearPersistedServerRuntimeState(config.serverRuntimeStatePath);
-    return Option.none<{ readonly origin: string }>();
+    const fs = yield* FileSystem.FileSystem;
+    const existsResult = yield* Effect.result(fs.exists(runtimeStatePath));
+    if (Result.isFailure(existsResult) || existsResult.success) {
+      return yield* new ProjectCommandError({
+        message:
+          "Server runtime state changed while probing the Cafe Code server; refusing to clear it or modify projects offline.",
+      });
+    }
   },
 );
 
@@ -266,49 +380,70 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
   const config = yield* resolveCliAuthConfig(flags, logLevel);
   const minimumLogLevel = config.logLevel;
 
-  return yield* Effect.gen(function* () {
-    const authControlPlane = yield* AuthControlPlane;
-    const liveMode = yield* tryResolveLiveProjectExecutionMode(authControlPlane, config);
+  const runtimeState = yield* readPersistedServerRuntimeStateOrConfirmOffline(
+    config.serverRuntimeStatePath,
+  );
 
-    if (Option.isSome(liveMode)) {
-      return yield* withProjectCliSessionToken(authControlPlane, (token) =>
-        Effect.gen(function* () {
-          const snapshot = yield* fetchLiveOrchestrationSnapshot(liveMode.value.origin, token);
-          const output = yield* run({
-            snapshot,
-            dispatch: (command) =>
-              dispatchLiveOrchestrationCommand(liveMode.value.origin, token, command),
-            mode: "live",
-          });
-          yield* Console.log(output);
-        }),
-      );
-    }
-
-    const offlineRuntimeLayer = ProjectCliRuntimeLive.pipe(
+  if (Option.isSome(runtimeState)) {
+    const liveRuntimeLayer = Layer.mergeAll(AuthControlPlaneRuntimeLive, WorkspacePathsLive).pipe(
+      Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(Layer.succeed(ServerConfig, config)),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
     );
 
-    return yield* Effect.gen(function* () {
-      const snapshot = yield* getOfflineSnapshot();
-      const orchestrationEngine = yield* OrchestrationEngineService;
-      const output = yield* run({
-        snapshot,
-        dispatch: (command) => orchestrationEngine.dispatch(command),
-        mode: "offline",
-      });
-      yield* Console.log(output);
-    }).pipe(Effect.provide(offlineRuntimeLayer));
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(AuthControlPlaneRuntimeLive, WorkspacePathsLive).pipe(
-        Layer.provideMerge(FetchHttpClient.layer),
-        Layer.provide(Layer.succeed(ServerConfig, config)),
-        Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
-      ),
-    ),
+    const liveAttempt = yield* Effect.gen(function* () {
+      const authControlPlane = yield* AuthControlPlane;
+      return yield* withProjectCliSessionToken(authControlPlane, (token) =>
+        Effect.gen(function* () {
+          const snapshotResult = yield* Effect.result(
+            fetchLiveOrchestrationSnapshot(runtimeState.value.origin, token),
+          );
+          if (Result.isFailure(snapshotResult)) {
+            return {
+              _tag: "probe-failed" as const,
+              error: snapshotResult.failure,
+            };
+          }
+
+          const output = yield* run({
+            snapshot: snapshotResult.success,
+            dispatch: (command) =>
+              dispatchLiveOrchestrationCommand(runtimeState.value.origin, token, command),
+            mode: "live",
+          });
+          yield* Console.log(output);
+          return { _tag: "live-completed" as const };
+        }),
+      );
+    }).pipe(Effect.provide(liveRuntimeLayer));
+
+    if (liveAttempt._tag === "live-completed") {
+      return;
+    }
+
+    if (!isConfirmedOfflineLiveProbeError(runtimeState.value.origin, liveAttempt.error)) {
+      return yield* toInconclusiveLiveProbeError(runtimeState.value.origin, liveAttempt.error);
+    }
+
+    yield* clearConfirmedStaleServerRuntimeState(config.serverRuntimeStatePath, runtimeState.value);
+  }
+
+  const offlineRuntimeLayer = ProjectCliRuntimeLive.pipe(
+    Layer.provideMerge(FetchHttpClient.layer),
+    Layer.provide(Layer.succeed(ServerConfig, config)),
+    Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
   );
+
+  return yield* Effect.gen(function* () {
+    const snapshot = yield* getOfflineSnapshot();
+    const orchestrationEngine = yield* OrchestrationEngineService;
+    const output = yield* run({
+      snapshot,
+      dispatch: (command) => orchestrationEngine.dispatch(command),
+      mode: "offline",
+    });
+    yield* Console.log(output);
+  }).pipe(Effect.provide(offlineRuntimeLayer));
 });
 
 const projectAddCommand = Command.make("add", {

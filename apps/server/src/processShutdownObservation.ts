@@ -42,10 +42,6 @@ export function markProcessShutdownRequested(): void {
   for (const waiter of waiters) waiter();
 }
 
-export function isProcessShutdownRequested(): boolean {
-  return shutdownRequestedAtMs !== null;
-}
-
 /**
  * A child usually observes the same signal a few milliseconds before or after
  * its owner. Exit observers wait at most this long for the owner's own signal

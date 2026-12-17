@@ -3,7 +3,6 @@ import { useShallow } from "zustand/react/shallow";
 import {
   selectProjectsForEnvironment,
   selectSidebarThreadsForEnvironment,
-  selectThreadsForEnvironment,
   useStore,
 } from "../store";
 import { useWorkspaceEnvironmentId } from "./workspace";
@@ -19,10 +18,4 @@ export function useWorkspaceProjects(environmentId?: EnvironmentId | null) {
 export function useWorkspaceSidebarThreads() {
   const selected = useWorkspaceEnvironmentId();
   return useStore(useShallow((state) => selectSidebarThreadsForEnvironment(state, selected)));
-}
-
-export function useWorkspaceThreads(environmentId?: EnvironmentId | null) {
-  const selected = useWorkspaceEnvironmentId();
-  const target = environmentId === undefined ? selected : environmentId;
-  return useStore(useShallow((state) => selectThreadsForEnvironment(state, target)));
 }

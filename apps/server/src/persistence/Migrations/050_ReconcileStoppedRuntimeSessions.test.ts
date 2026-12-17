@@ -299,3 +299,248 @@ layer("050_ReconcileStoppedRuntimeSessions", (it) => {
     }),
   );
 });
+
+it.effect(
+  "050_ReconcileStoppedRuntimeSessions interrupts pre-stop null-ID pending placeholders alongside named turns inside the migration transaction",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* runMigrations({ toMigrationInclusive: 49 });
+
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id,
+          project_id,
+          title,
+          branch,
+          worktree_path,
+          latest_turn_id,
+          created_at,
+          updated_at
+        )
+        VALUES
+          (
+            'thread-pending-stopped',
+            'project',
+            'pending stopped',
+            NULL,
+            NULL,
+            'turn-named-running',
+            '2026-06-01T09:00:00.000Z',
+            '2026-06-01T09:51:00.000Z'
+          ),
+          (
+            'thread-pending-active',
+            'project',
+            'pending active',
+            NULL,
+            NULL,
+            NULL,
+            '2026-06-01T09:00:00.000Z',
+            '2026-06-01T09:51:00.000Z'
+          )
+      `;
+
+      yield* sql`
+        INSERT INTO projection_thread_sessions (
+          thread_id,
+          status,
+          provider_name,
+          provider_instance_id,
+          runtime_mode,
+          active_turn_id,
+          last_error,
+          updated_at
+        )
+        VALUES
+          (
+            'thread-pending-stopped',
+            'stopped',
+            'codex',
+            'codex',
+            'full-access',
+            NULL,
+            NULL,
+            '2026-06-01T09:51:00.000Z'
+          ),
+          (
+            'thread-pending-active',
+            'running',
+            'codex',
+            'codex',
+            'full-access',
+            NULL,
+            NULL,
+            '2026-06-01T09:51:00.000Z'
+          )
+      `;
+
+      yield* sql`
+        INSERT INTO provider_session_runtime (
+          thread_id,
+          provider_name,
+          adapter_key,
+          runtime_mode,
+          status,
+          last_seen_at,
+          resume_cursor_json,
+          runtime_payload_json,
+          provider_instance_id
+        )
+        VALUES
+          (
+            'thread-pending-stopped',
+            'codex',
+            'codex',
+            'full-access',
+            'stopped',
+            '2026-06-01T09:51:00.000Z',
+            '{"threadId":"codex-thread-pending"}',
+            '{"activeTurnId":null,"lastRuntimeEvent":"provider.stopAll"}',
+            'codex'
+          ),
+          (
+            'thread-pending-active',
+            'codex',
+            'codex',
+            'full-access',
+            'running',
+            '2026-06-01T09:51:00.000Z',
+            '{"threadId":"codex-thread-active"}',
+            '{"activeTurnId":null,"lastRuntimeEvent":"session.started"}',
+            'codex'
+          )
+      `;
+
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id,
+          turn_id,
+          pending_message_id,
+          assistant_message_id,
+          state,
+          requested_at,
+          started_at,
+          completed_at,
+          checkpoint_turn_count,
+          checkpoint_ref,
+          checkpoint_status,
+          checkpoint_files_json
+        )
+        VALUES
+          (
+            'thread-pending-stopped',
+            'turn-named-running',
+            'user-named-running',
+            NULL,
+            'running',
+            '2026-06-01T09:20:00.000Z',
+            '2026-06-01T09:20:01.000Z',
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            '[]'
+          ),
+          (
+            'thread-pending-stopped',
+            NULL,
+            'user-null-pending-before-stop',
+            NULL,
+            'pending',
+            '2026-06-01T09:30:00.000Z',
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            '[]'
+          ),
+          (
+            'thread-pending-stopped',
+            NULL,
+            'user-null-pending-after-stop',
+            NULL,
+            'pending',
+            '2026-06-01T09:52:00.000Z',
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            '[]'
+          ),
+          (
+            'thread-pending-active',
+            NULL,
+            'user-null-pending-active',
+            NULL,
+            'pending',
+            '2026-06-01T09:30:00.000Z',
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            '[]'
+          )
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 50 });
+
+      const turns = yield* sql<{
+        readonly threadId: string;
+        readonly turnId: string | null;
+        readonly pendingMessageId: string | null;
+        readonly state: string;
+        readonly startedAt: string | null;
+        readonly completedAt: string | null;
+      }>`
+        SELECT
+          thread_id AS "threadId",
+          turn_id AS "turnId",
+          pending_message_id AS "pendingMessageId",
+          state,
+          started_at AS "startedAt",
+          completed_at AS "completedAt"
+        FROM projection_turns
+        ORDER BY thread_id ASC, pending_message_id ASC
+      `;
+
+      assert.deepStrictEqual(turns, [
+        {
+          threadId: "thread-pending-active",
+          turnId: null,
+          pendingMessageId: "user-null-pending-active",
+          state: "pending",
+          startedAt: null,
+          completedAt: null,
+        },
+        {
+          threadId: "thread-pending-stopped",
+          turnId: "turn-named-running",
+          pendingMessageId: "user-named-running",
+          state: "interrupted",
+          startedAt: "2026-06-01T09:20:01.000Z",
+          completedAt: "2026-06-01T09:51:00.000Z",
+        },
+        {
+          threadId: "thread-pending-stopped",
+          turnId: null,
+          pendingMessageId: "user-null-pending-after-stop",
+          state: "pending",
+          startedAt: null,
+          completedAt: null,
+        },
+        {
+          threadId: "thread-pending-stopped",
+          turnId: null,
+          pendingMessageId: "user-null-pending-before-stop",
+          state: "interrupted",
+          startedAt: "2026-06-01T09:30:00.000Z",
+          completedAt: "2026-06-01T09:51:00.000Z",
+        },
+      ]);
+    }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);

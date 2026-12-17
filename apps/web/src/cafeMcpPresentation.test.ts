@@ -18,6 +18,80 @@ describe("Cafe MCP history presentation", () => {
     },
   );
 
+  it("recognizes session-scoped scheduling and visualization MCP servers with strict tool scoping", () => {
+    const schedulingServer = "cafe-AbCdEfGhIjKlMnOpQrStUv";
+    const visualizationServer = "cafe-visualizations-AbCdEfGhIjKlMnOpQrStUv";
+
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: { item: { server: schedulingServer, tool: "request_scheduled_followup" } },
+      }),
+    ).toEqual({ tool: "request_scheduled_followup", failed: false });
+    expect(
+      readCafeMcpInvocation({
+        itemType: "dynamic_tool_call",
+        data: { toolName: `mcp__${schedulingServer}__list_scheduled_followups` },
+      }),
+    ).toEqual({ tool: "list_scheduled_followups", failed: false });
+    // Session scheduling servers never acquire management or visualization labels.
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: { item: { server: schedulingServer, tool: "delete_project" } },
+      })?.tool,
+    ).toBeNull();
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: { item: { server: schedulingServer, tool: "publish_visualization" } },
+      })?.tool,
+    ).toBeNull();
+
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: {
+          item: {
+            server: visualizationServer,
+            tool: "publish_visualization",
+            arguments: { title: "Latency comparison" },
+          },
+        },
+      }),
+    ).toEqual({ tool: "publish_visualization", preview: "Latency comparison", failed: false });
+    expect(
+      readCafeMcpInvocation({
+        itemType: "dynamic_tool_call",
+        data: {
+          toolName: `mcp__${visualizationServer}__publish_visualization`,
+          input: { title: "Breakdown" },
+        },
+      }),
+    ).toEqual({ tool: "publish_visualization", preview: "Breakdown", failed: false });
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: { item: { server: visualizationServer, tool: "list_threads" } },
+      })?.tool,
+    ).toBeNull();
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: { item: { server: "cafe-code-0123456789abcdef", tool: "publish_visualization" } },
+      })?.tool,
+    ).toBeNull();
+    expect(cafeMcpHistoryTitle({ tool: "publish_visualization", state: "running" })).toBe(
+      "Publishing visualization",
+    );
+    expect(cafeMcpHistoryTitle({ tool: "publish_visualization", state: "completed" })).toBe(
+      "Published visualization",
+    );
+    expect(cafeMcpHistoryTitle({ tool: "publish_visualization", state: "failed" })).toBe(
+      "Could not publish visualization",
+    );
+  });
+
   it("keeps foreign/unknown tools and received title or argument prose out of Cafe action labels", () => {
     expect(
       readCafeMcpInvocation({

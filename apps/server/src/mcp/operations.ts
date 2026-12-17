@@ -1,5 +1,6 @@
 // Native hashing boundary: inputs are hashed in memory and never stored/logged.
 import { createHash } from "node:crypto";
+import { makeCafeThreadId } from "@cafecode/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -145,7 +146,8 @@ export function plannedTargetId(
     .digest("hex");
   // UUID-shaped (version 8, RFC 9562 custom) for readability; not a secret.
   const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  return tool === "create_thread" ? makeCafeThreadId(uuid) : uuid;
 }
 
 /** Deterministic command ID so engine receipts also dedupe a re-dispatch. */

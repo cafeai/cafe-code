@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useUiPresentation } from "~/i18n";
 import { readEnvironmentApi } from "../../environmentApi";
 import { deriveWorkLogEntries, type WorkLogEntry } from "../../session-logic";
+import { workEntryFailed } from "./inlineWorkLog";
 import {
   appendWorkLogRangePage,
   mergeWorkLogRangeEntries,
@@ -15,21 +16,38 @@ import {
   type WorkLogRangeRequest,
 } from "./WorkLogRangeReader.logic";
 
+export type WorkLogBookmarkMode = "all" | "failures";
+type SavedBookmarkPage = Pick<ReaderState, "scope" | "start" | "localDepth" | "error">;
+
 // Virtualized cards can unmount at any time. Keep only the reader's intent
 // and the visible command's offset in the mounted timeline, never command
 // payloads or a pending request. A remount revalidates data against the server.
 export function createWorkLogBookmark() {
-  let page: Pick<ReaderState, "scope" | "start" | "localDepth" | "error"> | undefined;
-  let position: { id: string; top: number } | null = null;
+  let expanded = false;
+  let failuresOnly = false;
+  const pages: Record<WorkLogBookmarkMode, SavedBookmarkPage | undefined> = {
+    all: undefined,
+    failures: undefined,
+  };
+  const positions: Record<WorkLogBookmarkMode, { id: string; top: number } | null> = {
+    all: null,
+    failures: null,
+  };
   return {
-    readPage: () => page,
-    readPosition: () => position,
-    savePage: (state: ReaderState) => {
-      const { scope, start, localDepth, error } = state;
-      page = { scope, start, localDepth, error };
+    readExpanded: () => expanded,
+    readFailuresOnly: () => failuresOnly,
+    saveViewState: (nextExpanded: boolean, nextFailuresOnly: boolean) => {
+      expanded = nextExpanded;
+      failuresOnly = nextFailuresOnly;
     },
-    savePosition: (next: typeof position) => {
-      position = next;
+    readPage: (mode: WorkLogBookmarkMode = "all") => pages[mode],
+    readPosition: (mode: WorkLogBookmarkMode = "all") => positions[mode],
+    savePage: (state: ReaderState, mode: WorkLogBookmarkMode = "all") => {
+      const { scope, start, localDepth, error } = state;
+      pages[mode] = { scope, start, localDepth, error };
+    },
+    savePosition: (next: { id: string; top: number } | null, mode: WorkLogBookmarkMode = "all") => {
+      positions[mode] = next;
     },
   };
 }
@@ -43,6 +61,8 @@ interface WorkLogRangeReaderInput {
   readonly range: WorkLogRange | undefined;
   readonly liveEntries: ReadonlyArray<WorkLogEntry>;
   readonly summaryCount: number | undefined;
+  readonly allRangeTotal?: number | undefined;
+  readonly failedOnly?: boolean;
   readonly expanded: boolean;
   readonly owner: string;
 }
@@ -75,6 +95,15 @@ function recent(scope: string): ReaderState {
   };
 }
 
+function initialReaderState(
+  scope: string,
+  bookmark: WorkLogBookmark,
+  mode: WorkLogBookmarkMode,
+): ReaderState {
+  const page = bookmark.readPage(mode);
+  return page?.scope === scope ? { ...recent(scope), ...page } : recent(scope);
+}
+
 /** Explicit disclosure owns a bounded, read-only projection. No history row
  * changes live thread state, marks a turn complete or authorizes a callback. */
 export function useWorkLogRangeReader({
@@ -84,21 +113,22 @@ export function useWorkLogRangeReader({
   range,
   liveEntries,
   summaryCount,
+  allRangeTotal,
+  failedOnly = false,
   expanded,
   owner,
   bookmark,
 }: WorkLogRangeReaderInput) {
+  const mode: WorkLogBookmarkMode = failedOnly ? "failures" : "all";
   const scope = JSON.stringify([
     owner,
     environmentId,
     threadId,
     turnId,
     range ? [range.startAt, range.endAt] : null,
+    failedOnly,
   ]);
-  const [state, setState] = useState(() => {
-    const page = bookmark.readPage();
-    return page?.scope === scope ? { ...recent(scope), ...page } : recent(scope);
-  });
+  const [state, setState] = useState(() => initialReaderState(scope, bookmark, mode));
   // Never render the last chat's private details while waiting for cleanup.
   // A smaller durable summary also invalidates the saved ordinals. Dismiss
   // that cache before paint, even for a repaired range with unchanged times.
@@ -106,18 +136,23 @@ export function useWorkLogRangeReader({
     state.history?.summaryCount !== undefined &&
     summaryCount !== undefined &&
     summaryCount < state.history.summaryCount;
-  const current = state.scope === scope && !shrank ? state : recent(scope);
+  const current =
+    state.scope === scope
+      ? shrank
+        ? recent(scope)
+        : state
+      : initialReaderState(scope, bookmark, mode);
   const { history, pending } = current;
   useLayoutEffect(() => {
     if (!expanded) return;
-    bookmark.savePage(current);
-  }, [bookmark, expanded, current]);
+    bookmark.savePage(current, mode);
+  }, [bookmark, expanded, current, mode]);
   const deriveEntries = useUiPresentation(deriveWorkLogEntries);
   const saved = useMemo(
     () => (history ? deriveEntries(history.rows, turnId) : []),
     [history, deriveEntries, turnId],
   );
-  const live = useMemo(
+  const allLive = useMemo(
     () =>
       range && turnId
         ? mergeWorkLogRangeEntries([], liveEntries, turnId).filter(
@@ -127,6 +162,10 @@ export function useWorkLogRangeReader({
           )
         : liveEntries,
     [liveEntries, turnId, range],
+  );
+  const live = useMemo(
+    () => (failedOnly ? allLive.filter(workEntryFailed) : allLive),
+    [allLive, failedOnly],
   );
   // A page count supersedes the summary which triggered that exact read. A
   // later summary can expose new work beyond the compact projection again.
@@ -138,9 +177,15 @@ export function useWorkLogRangeReader({
   const total = Math.max(live.length, canRead ? remoteCount : 0);
   const localStart = Math.max(0, total - current.localDepth);
   const start = Math.min(total, current.start ?? Math.min(history?.start ?? total, localStart));
+  const liveSuffix =
+    !failedOnly || history !== null
+      ? workLogLiveSuffix(history, live)
+      : allRangeTotal !== undefined && allLive.length >= allRangeTotal
+        ? live.length
+        : 0;
   const batch =
     expanded && canRead && !current.error
-      ? nextWorkLogRangeBatch(history, total, start, workLogLiveSuffix(history, live))
+      ? nextWorkLogRangeBatch(history, total, start, liveSuffix)
       : null;
   const offset = batch?.offset;
   const limit = batch?.limit;
@@ -169,7 +214,14 @@ export function useWorkLogRangeReader({
     )
       return;
     const read: RangeRead = {
-      input: { threadId, turnId, workRange: range, offset, limit },
+      input: {
+        threadId,
+        turnId,
+        workRange: range,
+        offset,
+        limit,
+        ...(failedOnly ? { failedOnly: true } : {}),
+      },
       expectedEnd: !history && current.start === null && offset === 0 ? null : total - offset,
       summaryCount,
     };
@@ -178,6 +230,7 @@ export function useWorkLogRangeReader({
     state,
     current,
     expanded,
+    failedOnly,
     pending,
     offset,
     limit,

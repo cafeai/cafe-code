@@ -61,7 +61,10 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
     interactionMode: "default" as const,
     createdAt: "2026-11-10T00:00:00.000Z",
   });
-  const registry = (driver: string | (() => string)) => {
+  const registry = (
+    driver: string | (() => string),
+    runtimeCapabilities?: ServerProvider["runtimeCapabilities"],
+  ) => {
     const provider: ServerProvider = {
       instanceId: ProviderInstanceId.make("company_account"),
       driver: ProviderDriverKind.make(typeof driver === "string" ? driver : "codex"),
@@ -74,6 +77,7 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
       models: [],
       slashCommands: [],
       skills: [],
+      ...(runtimeCapabilities ? { runtimeCapabilities } : {}),
     };
     return Layer.mock(ProviderRegistry)({
       getProviders: Effect.sync(() => [
@@ -208,6 +212,92 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         { secrets: [] },
       );
     }),
+  );
+
+  it.effect(
+    "gates Gemini Cafe Secrets on runtimeCapabilities.cafeSecrets across turns and native questions",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig;
+        const supportedThreadId = ThreadId.make("gemini-supported-secret-chat");
+        yield* seedThread(supportedThreadId);
+
+        const supportedTurn = yield* normalizeDispatchCommand({
+          ...secretCommand("Use [sec:synthetic-gemini-turn]"),
+          threadId: supportedThreadId,
+        }).pipe(
+          Effect.provide(
+            registry("gemini", {
+              liveSteer: "supported",
+              threadGoals: "unsupported",
+              cafeSecrets: true,
+            }),
+          ),
+        );
+        assert.equal(supportedTurn.type, "thread.turn.start");
+        if (supportedTurn.type !== "thread.turn.start")
+          return assert.fail("Expected a turn start.");
+        assert.notInclude(supportedTurn.message.text, "synthetic-gemini-turn");
+        assert.match(supportedTurn.message.text, /^Use \[CAFE_SECRET_[a-f0-9]{32}\]$/);
+
+        const supportedQuestion = yield* normalizeDispatchCommand(
+          questionCommand({ q1: "[sec:synthetic-gemini-answer]" }),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              registry("gemini", {
+                liveSteer: "supported",
+                threadGoals: "unsupported",
+                cafeSecrets: true,
+              }),
+              questionOwner,
+            ),
+          ),
+        );
+        assert.equal(supportedQuestion.type, "thread.user-input.respond");
+        if (supportedQuestion.type !== "thread.user-input.respond")
+          return assert.fail("Expected a question reply.");
+        assert.match(supportedQuestion.answers.q1 as string, /^\[CAFE_SECRET_[a-f0-9]{32}\]$/);
+
+        for (const runtimeCapabilities of [
+          {
+            liveSteer: "supported" as const,
+            threadGoals: "unsupported" as const,
+            cafeSecrets: false,
+          },
+          { liveSteer: "supported" as const, threadGoals: "unsupported" as const },
+        ]) {
+          const blockedTurnThreadId = ThreadId.make("gemini-blocked-turn-secret");
+          yield* seedThread(blockedTurnThreadId);
+          const turnError = yield* normalizeDispatchCommand({
+            ...secretCommand("Use [sec:blocked-gemini-turn]"),
+            threadId: blockedTurnThreadId,
+          }).pipe(Effect.provide(registry("gemini", runtimeCapabilities)), Effect.flip);
+          assert.include(turnError.message, "not supported");
+          assert.deepEqual(
+            yield* Effect.promise(() =>
+              getThreadSecretsStore(config.secretsDir).list(blockedTurnThreadId),
+            ),
+            { secrets: [] },
+          );
+
+          const blockedQuestionThreadId = ThreadId.make("gemini-blocked-question-secret");
+          const questionError = yield* normalizeDispatchCommand({
+            ...questionCommand({ q1: "[sec:blocked-gemini-answer]" }),
+            threadId: blockedQuestionThreadId,
+          }).pipe(
+            Effect.provide(Layer.merge(registry("gemini", runtimeCapabilities), questionOwner)),
+            Effect.flip,
+          );
+          assert.include(questionError.message, "not supported");
+          assert.deepEqual(
+            yield* Effect.promise(() =>
+              getThreadSecretsStore(config.secretsDir).list(blockedQuestionThreadId),
+            ),
+            { secrets: [] },
+          );
+        }
+      }),
   );
 
   it.effect(

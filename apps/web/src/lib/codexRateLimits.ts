@@ -191,13 +191,7 @@ export function selectCodexRateLimitBuckets(
   }));
 }
 
-export function selectCodexRateLimitSnapshot(
-  rateLimits: ServerProviderAccountRateLimits | null | undefined,
-): ServerProviderAccountRateLimitSnapshot | null {
-  return selectCodexRateLimitBuckets(rateLimits)[0]?.snapshot ?? null;
-}
-
-export function formatCodexRateLimitResetAvailability(
+function formatCodexRateLimitResetAvailability(
   rateLimits: ServerProviderAccountRateLimits | null | undefined,
   compact = false,
 ): string | null {
@@ -416,7 +410,7 @@ function formatSnapshot(
   };
 }
 
-export function formatCodexRateLimitBuckets(
+function formatCodexRateLimitBuckets(
   rateLimits: ServerProviderAccountRateLimits | null | undefined,
   options: FormatOptions = {},
 ): readonly CodexRateLimitBucketSummary[] {
@@ -424,13 +418,6 @@ export function formatCodexRateLimitBuckets(
     const summary = formatSnapshot(snapshot, options);
     return summary ? [{ id, label, ...summary }] : [];
   });
-}
-
-export function formatCodexRateLimitSummary(
-  rateLimits: ServerProviderAccountRateLimits | null | undefined,
-  options: FormatOptions = {},
-): CodexRateLimitSummary | null {
-  return formatCodexRateLimitBuckets(rateLimits, options)[0] ?? null;
 }
 
 export function formatCodexRateLimitPresentation(
@@ -458,26 +445,4 @@ export function formatCodexRateLimitPresentation(
       resetTimes,
     },
   };
-}
-
-export function formatCodexRateLimitInlineText(
-  rateLimits: ServerProviderAccountRateLimits | null | undefined,
-  options: FormatOptions = {},
-): string | null {
-  const buckets = formatCodexRateLimitBuckets(rateLimits, options);
-  const parts = buckets.map((summary) => {
-    const text = [
-      summary.primary?.text,
-      summary.secondary?.text,
-      summary.primaryReset,
-      summary.secondaryReset,
-      ...summary.details.map((line) => line.text),
-    ]
-      .filter((part): part is string => Boolean(part))
-      .join(" · ");
-    return buckets.length > 1 || summary.id !== "codex"
-      ? uiText("{label}: {value}", { label: summary.label, value: text })
-      : text;
-  });
-  return parts.length > 0 ? parts.join(" · ") : null;
 }

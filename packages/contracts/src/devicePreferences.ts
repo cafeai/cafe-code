@@ -29,6 +29,7 @@ import {
   DEFAULT_DESK_ENABLED,
   DEFAULT_INTERFACE_SCALE_PERCENT,
   DEFAULT_POWER_SAVE_BLOCKER_MODE,
+  DEFAULT_SHOW_SIDEBAR_DEV_BADGE,
   DEFAULT_SHOW_SIDEBAR_SEARCH,
   DEFAULT_SIDEBAR_STAR_MOTION,
   DEFAULT_SIDEBAR_STAR_SPEED,
@@ -198,6 +199,9 @@ export const DevicePreferencesSchema = Schema.Struct({
   showSidebarSearch: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHOW_SIDEBAR_SEARCH)),
   ),
+  showSidebarDevBadge: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHOW_SIDEBAR_DEV_BADGE)),
+  ),
   sidebarStarSpeed: SidebarStarSpeed.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_STAR_SPEED)),
   ),
@@ -265,6 +269,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   interfaceScalePercent: Schema.optionalKey(InterfaceScalePercent),
   continueBackgroundAnimations: Schema.optionalKey(Schema.Boolean),
   showSidebarSearch: Schema.optionalKey(Schema.Boolean),
+  showSidebarDevBadge: Schema.optionalKey(Schema.Boolean),
   sidebarStarSpeed: Schema.optionalKey(SidebarStarSpeed),
   sidebarStarMotion: Schema.optionalKey(SidebarStarMotion),
   ambianceEnabled: Schema.optionalKey(Schema.Boolean),
@@ -328,6 +333,7 @@ export function extractDevicePreferences(
     interfaceScalePercent: source.interfaceScalePercent,
     continueBackgroundAnimations: source.continueBackgroundAnimations,
     showSidebarSearch: source.showSidebarSearch,
+    showSidebarDevBadge: source.showSidebarDevBadge,
     sidebarStarSpeed: source.sidebarStarSpeed,
     sidebarStarMotion: source.sidebarStarMotion,
     ambianceEnabled: source.ambianceEnabled,

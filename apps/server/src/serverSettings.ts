@@ -68,36 +68,66 @@ const textDecoder = new TextDecoder();
 
 const isClaudeMaxOutputTokens = Schema.is(ClaudeMaxOutputTokens);
 
-function defaultNewProviderHomes(
+function resolveProviderHomeMode(
+  id: string,
+  entry: ProviderInstanceConfig,
+  previous: ProviderInstanceConfig | undefined,
+): ProviderInstanceConfig["nativeHomeMode"] {
+  if (entry.nativeHomeMode !== undefined || !supportsPrivateProviderHome(entry.driver)) {
+    return entry.nativeHomeMode;
+  }
+  // A whole-map edit from an older client must preserve the saved selection,
+  // including a legacy account with no explicit mode.
+  if (previous?.driver === entry.driver) return previous.nativeHomeMode;
+  // Gemini has no homePath setting. A leftover field from another driver
+  // cannot select Antigravity's shared login for a new account.
+  if (entry.driver === "gemini") return "private";
+  const legacySlot =
+    (entry.driver === "claudeAgent" || entry.driver === "grok") &&
+    id === defaultInstanceIdForDriver(entry.driver);
+  const explicitHome =
+    typeof entry.config === "object" &&
+    entry.config !== null &&
+    "homePath" in entry.config &&
+    typeof entry.config.homePath === "string" &&
+    entry.config.homePath.trim().length > 0;
+  return legacySlot || explicitHome ? undefined : "private";
+}
+
+function reconcileProviderAccounts(
   current: ServerSettings,
   patch: ServerSettingsPatch,
 ): ServerSettingsPatch {
   if (patch.providerInstances === undefined) return patch;
-  const entries = Object.entries(patch.providerInstances).map(([id, entry]) => {
-    if (entry.nativeHomeMode !== undefined || !supportsPrivateProviderHome(entry.driver)) {
-      return [id, entry] as const;
-    }
-    const previous = current.providerInstances[ProviderInstanceId.make(id)];
-    // Whole-map edits from older clients omit the new field. An existing
-    // account, including a synthesized primary slot, keeps its native home.
-    if (previous?.driver === entry.driver) {
-      return [
-        id,
-        previous.nativeHomeMode ? { ...entry, nativeHomeMode: previous.nativeHomeMode } : entry,
-      ] as const;
-    }
-    const legacySlot =
-      (entry.driver === "claudeAgent" || entry.driver === "grok") &&
-      id === defaultInstanceIdForDriver(entry.driver);
-    const explicitHome =
-      typeof entry.config === "object" &&
-      entry.config !== null &&
-      "homePath" in entry.config &&
-      typeof entry.config.homePath === "string" &&
-      entry.config.homePath.trim().length > 0;
+  const entries = Object.entries(patch.providerInstances).map(([id, proposed]) => {
+    // Slugs can be reused after deletion. Only the current server-side entry
+    // can retain a home, even if a client echoes an entire deleted envelope.
+    const { accountGeneration: _ignored, ...entry } = proposed;
+    const instanceId = ProviderInstanceId.make(id);
+    const previous = current.providerInstances[instanceId];
+    const nativeHomeMode = resolveProviderHomeMode(id, entry, previous);
+    // Materializing a permanent built-in card from its defaults is an edit.
+    // Gemini has no such card, even when its user-created ID is "gemini".
+    const builtIn =
+      (id === defaultInstanceIdForDriver(entry.driver) &&
+        Object.hasOwn(DEFAULT_SERVER_SETTINGS.providers, entry.driver)) ||
+      DEFAULT_SERVER_SETTINGS.providerInstances[instanceId]?.driver === entry.driver;
+    const enteringPrivateHome =
+      nativeHomeMode === "private" && previous?.nativeHomeMode !== "private";
+    const newAccount = previous?.driver !== entry.driver && !builtIn;
+    const accountGeneration =
+      newAccount || enteringPrivateHome
+        ? globalThis.crypto.randomUUID()
+        : previous?.driver === entry.driver
+          ? previous.accountGeneration
+          : undefined;
     return [
       id,
-      legacySlot || explicitHome ? entry : { ...entry, nativeHomeMode: "private" as const },
+      {
+        ...entry,
+        ...(nativeHomeMode ? { nativeHomeMode } : {}),
+        ...(accountGeneration ? { accountGeneration } : {}),
+      },
     ] as const;
   });
   return { ...patch, providerInstances: Object.fromEntries(entries) };
@@ -939,7 +969,7 @@ const makeServerSettings = Effect.gen(function* () {
             : patch;
         const candidate = yield* validateClaudeOutputCaps(
           stripRetiredProviderInstances(
-            applyServerSettingsPatch(current, defaultNewProviderHomes(current, profilePatch)),
+            applyServerSettingsPatch(current, reconcileProviderAccounts(current, profilePatch)),
           ),
           settingsPath,
         );

@@ -1,6 +1,6 @@
 import type { DesktopSourceUpdateState } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
-import { compareDevelopmentBuild } from "./developmentBuild";
+import { compareDevelopmentBuild, resolveDevelopmentBuildBadgeStatus } from "./developmentBuild";
 
 const revision = "a".repeat(40);
 const previous = "a".repeat(39) + "b";
@@ -49,5 +49,63 @@ describe("development build comparison", () => {
         .complete,
     ).toBe(false);
     expect(compareDevelopmentBuild(undefined, current, current).complete).toBe(false);
+  });
+});
+
+describe("development build badge status", () => {
+  it("falls back to dev when state is missing or the branch is untracked", () => {
+    expect(resolveDevelopmentBuildBadgeStatus(null)).toEqual({ kind: "dev" });
+    expect(resolveDevelopmentBuildBadgeStatus(undefined)).toEqual({ kind: "dev" });
+    expect(
+      resolveDevelopmentBuildBadgeStatus({
+        ...checkout,
+        trackedBranch: null,
+        status: "behind",
+        remoteHash: previous,
+      }),
+    ).toEqual({ kind: "dev" });
+  });
+
+  it("prioritizes behind over rebuild on tracked branches", () => {
+    expect(
+      resolveDevelopmentBuildBadgeStatus({
+        ...checkout,
+        trackedBranch: "dev",
+        status: "behind",
+        runtimeHash: previous,
+        remoteHash: "b".repeat(40),
+      }),
+    ).toEqual({ kind: "behind", branch: "dev", remoteHash: "b".repeat(40) });
+
+    expect(
+      resolveDevelopmentBuildBadgeStatus({
+        ...checkout,
+        trackedBranch: "main",
+        status: "behind",
+        remoteHash: null,
+      }),
+    ).toEqual({ kind: "behind", branch: "main", remoteHash: null });
+  });
+
+  it("reports rebuild when the checkout hash differs from the running build", () => {
+    expect(
+      resolveDevelopmentBuildBadgeStatus({
+        ...checkout,
+        trackedBranch: "dev",
+        status: "current",
+        runtimeHash: previous,
+      }),
+    ).toEqual({ kind: "rebuild", branch: "dev" });
+  });
+
+  it("returns dev for current, ahead, diverged, checking, or error when runtime matches", () => {
+    for (const status of ["current", "ahead", "diverged", "checking", "error"] as const) {
+      expect(
+        resolveDevelopmentBuildBadgeStatus({
+          ...checkout,
+          status,
+        }),
+      ).toEqual({ kind: "dev" });
+    }
   });
 });

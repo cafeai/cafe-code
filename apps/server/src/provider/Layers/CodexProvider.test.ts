@@ -20,15 +20,14 @@ import {
   CODEX_MODEL_LIST_MAX_MODELS,
   CODEX_MODEL_LIST_MAX_PAGES,
   checkCodexCliProviderStatus,
-  checkCodexProviderStatus,
   fallbackCodexModelsFromSettings,
   finalizeCodexModelListRefresh,
   makeCodexHealthProbeCommand,
   makeCodexModelListCommand,
   makePendingCodexProvider,
+  readCodexAppServerModels,
   requestAllCodexModelsWithClient,
   readCodexUsageIdentity,
-  type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { terminateProbeChild } from "../providerSnapshot.ts";
 
@@ -36,6 +35,12 @@ const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJson
 const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
+const SYNTHETIC_CODEX_BINARY =
+  process.platform === "win32"
+    ? "C:\\test-only\\synthetic-codex.exe"
+    : "/test-only/synthetic-codex.exe";
+const OPT_CODEX_BINARY =
+  process.platform === "win32" ? "C:\\opt\\codex\\bin\\codex.exe" : "/opt/codex/bin/codex.exe";
 
 describe("private reset account identity", () => {
   const identity = (accountId: string | undefined, tokenRevision: number) => {
@@ -215,7 +220,7 @@ describe("Codex account-scoped fallback catalogue", () => {
       const spawner = ChildProcessSpawner.make((command) => {
         if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
         commands.push(command.args);
-        expect(command.command).toBe("/test-only/synthetic-codex.exe");
+        expect(command.command).toBe(SYNTHETIC_CODEX_BINARY);
         expect(command.options.env).toEqual({ CAFE_TEST_ONLY: "catalogue" });
         const stdout =
           command.args.length === 1 && command.args[0] === "--version"
@@ -244,7 +249,7 @@ describe("Codex account-scoped fallback catalogue", () => {
       });
       const snapshot = await Effect.runPromise(
         checkCodexCliProviderStatus(
-          decodeCodexSettings({ binaryPath: "/test-only/synthetic-codex.exe", homePath: "" }),
+          decodeCodexSettings({ binaryPath: SYNTHETIC_CODEX_BINARY, homePath: "" }),
           { CAFE_TEST_ONLY: "catalogue" },
         ).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -286,123 +291,36 @@ describe("Codex account-scoped fallback catalogue", () => {
       expect(snapshot).not.toHaveProperty("versionAdvisory");
     }
   });
-});
-
-describe("Codex catalogue producer provenance", () => {
-  const models = [{ slug: "gpt-5.5", name: "Native GPT-5.5", isCustom: false, capabilities: null }];
-  const makeSnapshot = (): CodexAppServerProviderSnapshot => ({
-    account: {
-      account: { type: "chatgpt", email: "synthetic@example.invalid", planType: "plus" },
-      requiresOpenaiAuth: true,
-    },
-    version: "0.162.1",
-    models,
-    skills: [],
-  });
-  const status = (snapshot: CodexAppServerProviderSnapshot) =>
-    Effect.runPromise(
-      checkCodexProviderStatus(decodeCodexSettings({}), () => Effect.succeed(snapshot), {}).pipe(
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(() => Effect.die("Injected snapshot must not launch a process")),
-        ),
-      ),
-    );
-
-  it.each(["native", "fallback"] as const)(
-    "carries explicit own %s provenance without filtering native rows",
-    async (source) => {
-      const snapshot = await status({ ...makeSnapshot(), codexModelCatalogSource: source });
-      expect(snapshot.codexModelCatalogSource).toBe(source);
-      expect(snapshot.models).toEqual(models);
-      expect(snapshot).not.toHaveProperty("versionAdvisory");
-    },
-  );
-
-  it("keeps missing, inherited, accessor and malformed provenance unknown", async () => {
-    let getterCalls = 0;
-    const inherited = makeSnapshot();
-    Object.setPrototypeOf(inherited, { codexModelCatalogSource: "native" });
-    const accessor = Object.defineProperty(makeSnapshot(), "codexModelCatalogSource", {
-      get: () => {
-        getterCalls += 1;
-        return "native";
-      },
-    });
-    const malformed = Object.defineProperty(makeSnapshot(), "codexModelCatalogSource", {
-      value: "provider-defined-native",
-    });
-    for (const native of [makeSnapshot(), inherited, accessor, malformed]) {
-      const snapshot = await status(native);
-      expect(snapshot).not.toHaveProperty("codexModelCatalogSource");
-      expect(snapshot.models).toEqual(models);
-    }
-    expect(getterCalls).toBe(0);
-  });
-
-  it("marks full-status disabled custom-only fallback without executing its probe", async () => {
-    let probes = 0;
+  it("marks disabled CLI status fallback without launching a process", async () => {
+    const disabledSettings = decodeCodexSettings({ enabled: false, customModels: ["gpt-5.5"] });
     const snapshot = await Effect.runPromise(
-      checkCodexProviderStatus(
-        decodeCodexSettings({ enabled: false, customModels: ["gpt-5.5"] }),
-        () => {
-          probes += 1;
-          return Effect.succeed(makeSnapshot());
-        },
-        {},
-      ).pipe(
+      checkCodexCliProviderStatus(disabledSettings, {}).pipe(
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make(() => Effect.die("Disabled status must not launch a process")),
         ),
+        Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+        Effect.provide(Path.layer),
       ),
     );
-    expect(probes).toBe(0);
+    expect(snapshot.enabled).toBe(false);
+    expect(snapshot.status).toBe("disabled");
     expect(snapshot.codexModelCatalogSource).toBe("fallback");
-    expect(snapshot.models).toEqual([
-      { slug: "gpt-5.5", name: "gpt-5.5", isCustom: true, capabilities: null },
-    ]);
+    expect(snapshot.models).toEqual(fallbackCodexModelsFromSettings(disabledSettings));
   });
+});
 
+describe("Codex disposable app-server model discovery", () => {
   it.each([
-    { label: "ChatGPT native", type: "chatgpt", requiresAuth: true, empty: false, failed: false },
-    { label: "API native", type: "apiKey", requiresAuth: true, empty: false, failed: false },
-    { label: "GCP native", type: "gcp", requiresAuth: false, empty: false, failed: false },
-    { label: "unknown native", type: "unknown", requiresAuth: false, empty: false, failed: false },
-    { label: "native empty", type: "chatgpt", requiresAuth: true, empty: true, failed: false },
-    {
-      label: "unauthenticated early return",
-      type: "unknown",
-      requiresAuth: true,
-      empty: false,
-      failed: false,
-    },
-    {
-      label: "failed model discovery",
-      type: "chatgpt",
-      requiresAuth: true,
-      empty: false,
-      failed: true,
-    },
+    { label: "non-empty native catalogue", empty: false },
+    { label: "empty native catalogue", empty: true },
   ])(
-    "labels $label only after the real typed native model/list exchange",
-    async ({ type, requiresAuth, empty, failed }) => {
+    "reads $label through the live disposable metadata client and JSONL codec",
+    async ({ empty }) => {
       const methods: string[] = [];
       const commands: ReadonlyArray<string>[] = [];
-      const account =
-        type === "chatgpt"
-          ? { type: "chatgpt", email: "synthetic@example.invalid", planType: "plus" }
-          : type === "apiKey"
-            ? { type: "apiKey" }
-            : type === "gcp"
-              ? { type: "gcp" }
-              : null;
-      const earlyReturn = account === null && requiresAuth;
-      const snapshot = await Effect.runPromise(
+      const models = await Effect.runPromise(
         Effect.gen(function* () {
-          // Exercise the production full probe and JSONL codec, not a callback
-          // invocation as proof. The peer owns only these finite metadata replies;
-          // no native provider, profile, filesystem, HTTP or paid turn is involved.
           const output = yield* Queue.unbounded<Uint8Array>();
           const decoder = new TextDecoder();
           const encoder = new TextEncoder();
@@ -416,7 +334,7 @@ describe("Codex catalogue producer provenance", () => {
           let pending = "";
           const spawner = ChildProcessSpawner.make((command) => {
             if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
-            expect(command.command).toBe("/test-only/synthetic-codex.exe");
+            expect(command.command).toBe(SYNTHETIC_CODEX_BINARY);
             commands.push(command.args);
             return Effect.succeed(
               ChildProcessSpawner.makeHandle({
@@ -447,17 +365,6 @@ describe("Codex catalogue producer provenance", () => {
                             platformOs: "synthetic",
                           };
                           break;
-                        case "account/read":
-                          expect(request.params).toEqual({});
-                          result = { account, requiresOpenaiAuth: requiresAuth };
-                          break;
-                        case "account/rateLimits/read":
-                          result = { rateLimits: {} };
-                          break;
-                        case "skills/list":
-                          expect(request.params).toEqual({ cwds: [process.cwd()] });
-                          result = { data: [] };
-                          break;
                         case "model/list":
                           expect(request.params).toEqual({ limit: 100 });
                           result = { data: empty ? [] : [makeModel("gpt-5.5")] };
@@ -470,14 +377,7 @@ describe("Codex catalogue producer provenance", () => {
                         encoder.encode(
                           `${encodeProviderJsonString({
                             id: request.id,
-                            ...(failed && request.method === "model/list"
-                              ? {
-                                  error: {
-                                    code: -32603,
-                                    message: "Synthetic model discovery refused",
-                                  },
-                                }
-                              : { result }),
+                            result,
                           })}\n`,
                         ),
                       );
@@ -492,44 +392,28 @@ describe("Codex catalogue producer provenance", () => {
               }),
             );
           });
-          return yield* checkCodexProviderStatus(
-            decodeCodexSettings({
-              binaryPath: "/test-only/synthetic-codex.exe",
-              homePath: "",
-              customModels: ["custom-model"],
-            }),
-            undefined,
-            { CAFE_TEST_ONLY: "native-catalogue" },
-          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+          return yield* readCodexAppServerModels({
+            binaryPath: SYNTHETIC_CODEX_BINARY,
+            homePath: "",
+            cwd: process.cwd(),
+            customModels: ["custom-model"],
+            environment: { CAFE_TEST_ONLY: "native-catalogue" },
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
         }).pipe(Effect.scoped),
       );
       expect(commands).toEqual([["app-server"]]);
-      expect(methods.slice(0, 3)).toEqual(["initialize", "initialized", "account/read"]);
-      expect(methods.slice(3).sort()).toEqual(
-        earlyReturn
-          ? []
-          : [...(account ? ["account/rateLimits/read"] : []), "model/list", "skills/list"].sort(),
-      );
-      expect(snapshot.codexModelCatalogSource).toBe(earlyReturn || failed ? "fallback" : "native");
-      expect(snapshot.models.map((row) => row.slug)).toEqual(
-        earlyReturn || failed || empty ? ["custom-model"] : ["gpt-5.5", "custom-model"],
-      );
-      expect(snapshot.models.find((row) => row.slug === "custom-model")?.isCustom).toBe(true);
-      if (type === "gcp") {
-        expect(snapshot.auth).toEqual({
-          status: "authenticated",
-          type: "gcp",
-          label: "Google Cloud",
-        });
-        expect(snapshot.auth).not.toHaveProperty("email");
-      }
-      if (!earlyReturn && !failed && !empty) {
-        expect(snapshot.models[0]).toMatchObject({
+      expect(methods).toEqual(["initialize", "initialized", "model/list"]);
+      if (empty) {
+        expect(models).toBeUndefined();
+      } else {
+        expect(models?.map((row) => row.slug)).toEqual(["gpt-5.5", "custom-model"]);
+        expect(models?.find((row) => row.slug === "custom-model")?.isCustom).toBe(true);
+        expect(models?.[0]).toMatchObject({
           slug: "gpt-5.5",
           name: "GPT-5.5",
           isCustom: false,
         });
-        const options = snapshot.models[0]?.capabilities?.optionDescriptors;
+        const options = models?.[0]?.capabilities?.optionDescriptors;
         expect(options?.find((entry) => entry.id === "reasoningEffort")).toMatchObject({
           currentValue: "medium",
           options: [{ id: "medium", isDefault: true }],
@@ -540,10 +424,6 @@ describe("Codex catalogue producer provenance", () => {
           options: [{ id: "default", label: "Standard", isDefault: true }],
         });
       }
-      if (earlyReturn || failed) expect(snapshot.status).toBe("error");
-      else expect(snapshot.status).toBe("ready");
-      // Only the diagnostic full catalogue can be known empty. The model-only
-      // producer's existing empty-as-inconclusive rule remains unchanged.
       expect(finalizeCodexModelListRefresh([], ["custom-model"])).toBeUndefined();
     },
   );
@@ -657,14 +537,14 @@ describe("Codex CLI health probe command", () => {
   it("isolates POSIX descendants and gives scope cleanup a SIGKILL backstop", () => {
     const command = makeCodexHealthProbeCommand(
       decodeCodexSettings({
-        binaryPath: "/opt/codex/bin/codex.exe",
+        binaryPath: OPT_CODEX_BINARY,
         homePath: "/private/codex-home",
       }),
       ["--version"],
       { PATH: "/usr/bin" },
     );
 
-    expect(command.command).toBe("/opt/codex/bin/codex.exe");
+    expect(command.command).toBe(OPT_CODEX_BINARY);
     expect(command.args).toEqual(["--version"]);
     expect(command.options.detached).toBe(process.platform !== "win32");
     expect(command.options.killSignal).toBe("SIGKILL");
@@ -676,13 +556,13 @@ describe("Codex CLI health probe command", () => {
 
   it("uses the same isolated child-tree ownership for picker model/list", () => {
     const command = makeCodexModelListCommand({
-      binaryPath: "/opt/codex/bin/codex.exe",
+      binaryPath: OPT_CODEX_BINARY,
       homePath: "/private/codex-home",
       cwd: "/private/cafe-state",
       environment: { PATH: "/usr/bin" },
     });
 
-    expect(command.command).toBe("/opt/codex/bin/codex.exe");
+    expect(command.command).toBe(OPT_CODEX_BINARY);
     expect(command.args).toEqual(["app-server"]);
     expect(command.options.cwd).toBe("/private/cafe-state");
     expect(command.options.detached).toBe(process.platform !== "win32");

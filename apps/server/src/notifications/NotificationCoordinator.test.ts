@@ -18,6 +18,7 @@ import {
   type ServerNotificationStreamEvent,
 } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -50,7 +51,11 @@ import type { ProviderInstance } from "../provider/ProviderDriver.ts";
 import { ProviderInstanceRegistry } from "../provider/Services/ProviderInstanceRegistry.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
-import { ClientPresenceRegistry, ClientPresenceRegistryLive } from "./ClientPresenceRegistry.ts";
+import {
+  CLIENT_PRESENCE_STALE_MS,
+  ClientPresenceRegistry,
+  ClientPresenceRegistryLive,
+} from "./ClientPresenceRegistry.ts";
 import { NativeMobilePushTransport, NativePushRegistryLive } from "./NativePushRegistry.ts";
 import {
   makeNotificationCoordinator,
@@ -105,6 +110,7 @@ function makeHarness(
   options?: {
     readonly providerEvents?: Stream.Stream<ProviderRuntimeEvent>;
     readonly followUpQueueReactor?: FollowUpQueueReactorShape;
+    readonly desktopInactivityDelayMs?: number;
   },
 ) {
   const webPushSent: Array<{ readonly threadId: ThreadId; readonly kind: string }> = [];
@@ -155,7 +161,9 @@ function makeHarness(
 
   const notifLayer = Layer.effect(
     NotificationCoordinator,
-    makeNotificationCoordinator({ desktopInactivityDelayMs: 15 * 60 * 1_000 }),
+    makeNotificationCoordinator({
+      desktopInactivityDelayMs: options?.desktopInactivityDelayMs ?? 15 * 60 * 1_000,
+    }),
   ).pipe(
     Layer.provideMerge(NativePushRegistryLive),
     Layer.provideMerge(ClientPresenceRegistryLive),
@@ -1102,6 +1110,482 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
           yield* Fiber.interrupt(desktopFiber);
         }),
       ).pipe(Effect.provide(e2eLayer)),
+    );
+  });
+
+  it("wakes phone catch-up after Desktop stays active past the initial delay and later blurs, disconnects, or goes stale without duplicates", async () => {
+    const t1 = ThreadId.make("thread-catchup-read");
+    const t2 = ThreadId.make("thread-catchup-unread");
+    const { layer, webPushSent } = makeHarness([
+      { id: t1, title: "Read On Desktop" },
+      { id: t2, title: "Left Unread" },
+    ]);
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const presence = yield* ClientPresenceRegistry;
+          const readState = yield* ThreadReadStateService;
+          const coordinator = yield* NotificationCoordinator;
+
+          yield* TestClock.setTime(Date.parse("2026-01-01T10:00:00.000Z"));
+          yield* seedThreadRow(t1, "Read On Desktop", "2026-01-01T09:50:00.000Z");
+          yield* seedThreadRow(t2, "Left Unread", "2026-01-01T09:50:00.000Z");
+          yield* coordinator.start();
+          yield* Effect.yieldNow;
+
+          const desktopSession = AuthSessionId.make("sess-desktop");
+          const mobileSession = AuthSessionId.make("sess-mobile");
+
+          const reportDesktop = (connectionId: string, active: boolean) =>
+            presence.reportPresence({
+              connectionId,
+              sessionId: desktopSession,
+              presence: {
+                clientKind: "desktop",
+                focused: active,
+                userActive: active,
+                visibleThreadIds: [],
+              },
+            });
+
+          yield* reportDesktop("conn-desktop-1", true);
+          yield* presence.reportPresence({
+            connectionId: "conn-mobile",
+            sessionId: mobileSession,
+            presence: {
+              clientKind: "mobile",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+
+          const mobileEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const mobileFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-mobile", fallbackKind: "mobile" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(mobileEvents, ev)),
+              Effect.forkScoped,
+            );
+          yield* Effect.yieldNow;
+          expect((yield* Queue.take(mobileEvents)).type).toBe("snapshot");
+
+          // Both notifications arrive while Desktop is active (not viewing either thread).
+          yield* coordinator.notifyEvent({ threadId: t1, kind: "completion" });
+          yield* coordinator.notifyEvent({ threadId: t2, kind: "completion" });
+
+          // Keep Desktop continuously active for 20 minutes (past the initial 15m timer),
+          // reading t1 at minute 10 so only t2 remains unread.
+          for (let minute = 1; minute <= 20; minute++) {
+            yield* TestClock.adjust("1 minute");
+            yield* reportDesktop("conn-desktop-1", true);
+            if (minute === 10) {
+              yield* readState.markThreadRead({
+                threadId: t1,
+                readAt: IsoDateTime.make("2026-01-01T10:10:00.000Z"),
+              });
+              const readDismiss = yield* Queue.take(mobileEvents);
+              expect(readDismiss.type === "dismiss" && readDismiss.threadId === t1).toBe(true);
+            }
+          }
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([]);
+
+          // 1. Explicit active -> inactive (blur/idle) at 10:20 must wake catch-up at 10:35 for t2 only.
+          yield* reportDesktop("conn-desktop-1", false);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("14 minutes");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([]);
+
+          yield* TestClock.adjust("1 minute");
+          const catchUpAfterBlur = yield* Queue.take(mobileEvents);
+          expect(catchUpAfterBlur.type).toBe("notify");
+          if (catchUpAfterBlur.type === "notify") {
+            expect(catchUpAfterBlur.notification.threadId).toBe(t2);
+            expect(catchUpAfterBlur.notification.isCatchUp).toBe(true);
+          }
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([{ threadId: t2, kind: "completion" }]);
+
+          // No duplicate alert after additional idle time.
+          yield* TestClock.adjust("20 minutes");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toHaveLength(1);
+
+          // 2. Desktop resumes (clearing phone banner & resetting phone_notified_at = NULL),
+          //    stays active past another 15m window, then disconnects while t2 is still unread.
+          yield* reportDesktop("conn-desktop-1", true);
+          const desktopActiveDismiss1 = yield* Queue.take(mobileEvents);
+          expect(
+            desktopActiveDismiss1.type === "dismiss" &&
+              desktopActiveDismiss1.reason === "desktop-active",
+          ).toBe(true);
+
+          for (let minute = 1; minute <= 16; minute++) {
+            yield* TestClock.adjust("1 minute");
+            yield* reportDesktop("conn-desktop-1", true);
+          }
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+
+          yield* presence.disconnect("conn-desktop-1");
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("14 minutes");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+
+          yield* TestClock.adjust("1 minute");
+          const catchUpAfterDisconnect = yield* Queue.take(mobileEvents);
+          expect(
+            catchUpAfterDisconnect.type === "notify" &&
+              catchUpAfterDisconnect.notification.threadId === t2 &&
+              catchUpAfterDisconnect.notification.isCatchUp === true,
+          ).toBe(true);
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toHaveLength(2);
+
+          // 3. Desktop resumes, flaps briefly, then stops heartbeating silently (no blur/disconnect).
+          //    Catch-up must wait 15m from the latest active instant and fire once upon staleness.
+          yield* reportDesktop("conn-desktop-2", true);
+          const desktopActiveDismiss2 = yield* Queue.take(mobileEvents);
+          expect(
+            desktopActiveDismiss2.type === "dismiss" &&
+              desktopActiveDismiss2.reason === "desktop-active",
+          ).toBe(true);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* presence.disconnect("conn-desktop-2");
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 minutes");
+          yield* reportDesktop("conn-desktop-3", true);
+          yield* Effect.yieldNow;
+
+          // Silence from conn-desktop-3: 14m after conn-desktop-3's last active heartbeat is still early
+          // (even though 16m have elapsed since conn-desktop-2 disconnected).
+          yield* TestClock.adjust("14 minutes");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+
+          yield* TestClock.adjust("1 minute");
+          const catchUpAfterStale = yield* Queue.take(mobileEvents);
+          expect(
+            catchUpAfterStale.type === "notify" &&
+              catchUpAfterStale.notification.threadId === t2 &&
+              catchUpAfterStale.notification.isCatchUp === true,
+          ).toBe(true);
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toHaveLength(3);
+
+          yield* TestClock.adjust("20 minutes");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toHaveLength(3);
+
+          yield* Fiber.interrupt(mobileFiber);
+        }),
+      ).pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
+    );
+  });
+
+  it("interrupts an in-flight catch-up flush when Desktop resumes and re-arms catch-up once Desktop becomes inactive again", async () => {
+    const t1 = ThreadId.make("thread-cancel-race");
+    const heldItemId = FollowUpQueueItemId.make("fu-cancel-race");
+    const flushEntered = Effect.runSync(Deferred.make<void>());
+    const releaseFlush = Effect.runSync(Deferred.make<void>());
+    let holdCheckCount = 0;
+    let flushWasInterrupted = false;
+
+    const { layer, webPushSent } = makeHarness([{ id: t1, title: "In-Flight Race Chat" }], {
+      followUpQueueReactor: {
+        start: () => Effect.void,
+        drain: Effect.void,
+        requestEvaluation: () => Effect.void,
+        setEditHold: () => Effect.void,
+        releaseConnectionEditHolds: () => Effect.void,
+        clearThreadEditHolds: () => Effect.void,
+        hasActiveEditHold: (threadId, itemId) =>
+          Effect.gen(function* () {
+            if (threadId !== t1 || itemId !== heldItemId) return false;
+            holdCheckCount += 1;
+            if (holdCheckCount === 2) {
+              // Pause inside flushPhoneCatchUp before it claims phone_notified_at or dispatches.
+              yield* Deferred.succeed(flushEntered, undefined);
+              return yield* Deferred.await(releaseFlush).pipe(
+                Effect.as(true),
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    flushWasInterrupted = true;
+                  }),
+                ),
+              );
+            }
+            return true;
+          }),
+      },
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const presence = yield* ClientPresenceRegistry;
+          const coordinator = yield* NotificationCoordinator;
+
+          yield* TestClock.setTime(Date.parse("2026-01-01T10:00:00.000Z"));
+          yield* seedThreadRow(t1, "In-Flight Race Chat", "2026-01-01T09:50:00.000Z");
+          yield* seedFollowUpRow({ threadId: t1, itemId: heldItemId, sortOrder: 0 });
+          yield* coordinator.start();
+          yield* Effect.yieldNow;
+
+          const desktopSession = AuthSessionId.make("sess-desktop");
+          const mobileSession = AuthSessionId.make("sess-mobile");
+
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: true,
+              userActive: true,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-mobile",
+            sessionId: mobileSession,
+            presence: {
+              clientKind: "mobile",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+
+          const mobileEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const mobileFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-mobile", fallbackKind: "mobile" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(mobileEvents, ev)),
+              Effect.forkScoped,
+            );
+          yield* Effect.yieldNow;
+          expect((yield* Queue.take(mobileEvents)).type).toBe("snapshot");
+
+          // Call 1 to hasActiveEditHold (true -> completion is recorded and catch-up scheduled).
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: TurnId.make("turn-race-cancel"),
+          });
+
+          // Trigger catch-up at 10:15 and wait until flushPhoneCatchUp suspends mid-flight.
+          yield* TestClock.adjust("15 minutes");
+          yield* Deferred.await(flushEntered);
+
+          // Desktop resumes while flushPhoneCatchUp is in flight -> must interrupt the flush.
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: true,
+              userActive: true,
+              visibleThreadIds: [],
+            },
+          });
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(releaseFlush, undefined);
+          yield* Effect.yieldNow;
+
+          expect(flushWasInterrupted).toBe(true);
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([]);
+
+          const rowsAfterCancel = yield* sql<{
+            readonly resolvedAt: string | null;
+            readonly phoneNotifiedAt: string | null;
+          }>`
+            SELECT resolved_at AS "resolvedAt", phone_notified_at AS "phoneNotifiedAt"
+            FROM pending_notifications
+            WHERE thread_id = ${t1}
+          `;
+          expect(rowsAfterCancel).toEqual([{ resolvedAt: null, phoneNotifiedAt: null }]);
+
+          // Once Desktop later becomes inactive again, the still-unread item catches up cleanly once.
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("15 minutes");
+          const delayedCatchUp = yield* Queue.take(mobileEvents);
+          expect(
+            delayedCatchUp.type === "notify" &&
+              delayedCatchUp.notification.threadId === t1 &&
+              delayedCatchUp.notification.isCatchUp === true,
+          ).toBe(true);
+          expect(webPushSent).toEqual([{ threadId: t1, kind: "completion" }]);
+
+          yield* Fiber.interrupt(mobileFiber);
+        }),
+      ).pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
+    );
+  });
+
+  it("tracks multiple Desktop connections and honors short inactivity delays vs staleness bounds", async () => {
+    const t1 = ThreadId.make("thread-multi-desktop");
+    const t2 = ThreadId.make("thread-short-stale");
+    const shortDelayMs = 5_000;
+    const { layer, webPushSent } = makeHarness(
+      [
+        { id: t1, title: "Multi Desktop Chat" },
+        { id: t2, title: "Stale Fallback Chat" },
+      ],
+      { desktopInactivityDelayMs: shortDelayMs },
+    );
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const presence = yield* ClientPresenceRegistry;
+          const coordinator = yield* NotificationCoordinator;
+
+          yield* TestClock.setTime(Date.parse("2026-01-01T10:00:00.000Z"));
+          yield* seedThreadRow(t1, "Multi Desktop Chat", "2026-01-01T09:50:00.000Z");
+          yield* seedThreadRow(t2, "Stale Fallback Chat", "2026-01-01T09:50:00.000Z");
+          yield* coordinator.start();
+          yield* Effect.yieldNow;
+
+          const desktopSession = AuthSessionId.make("sess-desktop");
+          const mobileSession = AuthSessionId.make("sess-mobile");
+
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop-a",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: true,
+              userActive: true,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop-b",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: true,
+              userActive: true,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-mobile",
+            sessionId: mobileSession,
+            presence: {
+              clientKind: "mobile",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+
+          const mobileEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const mobileFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-mobile", fallbackKind: "mobile" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(mobileEvents, ev)),
+              Effect.forkScoped,
+            );
+          yield* Effect.yieldNow;
+          expect((yield* Queue.take(mobileEvents)).type).toBe("snapshot");
+
+          yield* coordinator.notifyEvent({ threadId: t1, kind: "completion" });
+
+          // Blurring only one of two active Desktop connections must NOT trigger catch-up.
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop-a",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+          yield* TestClock.adjust("10 seconds");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+
+          // Disconnecting the last active Desktop connection must re-anchor the timer to shortDelayMs (5s),
+          // NOT wait for the 90s staleness deadline.
+          yield* presence.disconnect("conn-desktop-b");
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("4 seconds");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+
+          yield* TestClock.adjust("1 second");
+          const multiDesktopCatchUp = yield* Queue.take(mobileEvents);
+          expect(
+            multiDesktopCatchUp.type === "notify" &&
+              multiDesktopCatchUp.notification.threadId === t1 &&
+              multiDesktopCatchUp.notification.isCatchUp === true,
+          ).toBe(true);
+          expect(webPushSent).toEqual([{ threadId: t1, kind: "completion" }]);
+
+          // When a Desktop connection stays silent instead of disconnecting, catch-up waits until
+          // presence actually crosses CLIENT_PRESENCE_STALE_MS (not 1ms earlier).
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop-c",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: true,
+              userActive: true,
+              visibleThreadIds: [],
+            },
+          });
+          const resumeDismiss = yield* Queue.take(mobileEvents);
+          expect(
+            resumeDismiss.type === "dismiss" && resumeDismiss.reason === "desktop-active",
+          ).toBe(true);
+          yield* coordinator.notifyEvent({ threadId: t2, kind: "completion" });
+
+          yield* TestClock.adjust(`${CLIENT_PRESENCE_STALE_MS} millis`);
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+
+          yield* TestClock.adjust("1 millis");
+          const staleNotifs = yield* Queue.takeN(mobileEvents, 2);
+          expect(
+            staleNotifs
+              .map((event) => (event.type === "notify" ? event.notification.threadId : event.type))
+              .toSorted(),
+          ).toEqual([t1, t2].toSorted());
+
+          yield* Fiber.interrupt(mobileFiber);
+        }),
+      ).pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
     );
   });
 });

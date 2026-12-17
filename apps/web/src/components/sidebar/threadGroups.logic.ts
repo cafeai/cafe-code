@@ -56,14 +56,63 @@ function compareMembers(left: SidebarThreadSummary, right: SidebarThreadSummary)
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
+export interface BuildSidebarThreadGroupIndexOptions {
+  /**
+   * Optional predicate identifying which unparented threads are rendered at
+   * top level by the caller (e.g., excluding project threads whose project is
+   * absent from the current sidebar). Unrenderable roots are pruned so their
+   * active children fall back to top level instead of vanishing.
+   */
+  readonly isTopLevelRootVisible?: (thread: SidebarThreadSummary) => boolean;
+}
+
 export function buildSidebarThreadGroupIndex(
   threads: readonly SidebarThreadSummary[],
+  options?: BuildSidebarThreadGroupIndexOptions,
 ): SidebarThreadGroupIndex {
+  // Archived chats never render in the sidebar: they cannot own groups or
+  // appear as group members, so archiving a child never exposes it under an
+  // active parent and archiving a parent never strands active children.
+  let eligibleThreads = threads.filter((thread) => thread.archivedAt === null);
+  if (eligibleThreads.length === 0) return EMPTY_SIDEBAR_THREAD_GROUP_INDEX;
+
+  if (options?.isTopLevelRootVisible) {
+    const isTopLevelRootVisible = options.isTopLevelRootVisible;
+    while (eligibleThreads.length > 0) {
+      const ownedGroupOwnerKeys = new Map<string, string>();
+      for (const thread of eligibleThreads) {
+        for (const group of thread.ownedGroups ?? []) {
+          ownedGroupOwnerKeys.set(
+            sidebarThreadGroupKey(thread.environmentId, group.id),
+            threadKeyOf(thread),
+          );
+        }
+      }
+      let removedAny = false;
+      const nextEligible: SidebarThreadSummary[] = [];
+      for (const thread of eligibleThreads) {
+        const key = threadKeyOf(thread);
+        const ownerKey = thread.groupId
+          ? ownedGroupOwnerKeys.get(sidebarThreadGroupKey(thread.environmentId, thread.groupId))
+          : undefined;
+        const hasParent = ownerKey !== undefined && ownerKey !== key;
+        if (!hasParent && !isTopLevelRootVisible(thread)) {
+          removedAny = true;
+          continue;
+        }
+        nextEligible.push(thread);
+      }
+      eligibleThreads = nextEligible;
+      if (!removedAny) break;
+    }
+    if (eligibleThreads.length === 0) return EMPTY_SIDEBAR_THREAD_GROUP_INDEX;
+  }
+
   const ownerKeyByGroupKey = new Map<string, string>();
   const ownerIdByGroupKey = new Map<string, ThreadId>();
   const titleByGroupKey = new Map<string, string>();
   const createdAtByGroupKey = new Map<string, string>();
-  for (const thread of threads) {
+  for (const thread of eligibleThreads) {
     for (const group of thread.ownedGroups ?? []) {
       const key = sidebarThreadGroupKey(thread.environmentId, group.id);
       ownerKeyByGroupKey.set(key, threadKeyOf(thread));
@@ -76,7 +125,7 @@ export function buildSidebarThreadGroupIndex(
 
   const membersByGroupKey = new Map<string, SidebarThreadSummary[]>();
   const candidateKeys = new Set<string>();
-  for (const thread of threads) {
+  for (const thread of eligibleThreads) {
     if (!thread.groupId) continue;
     const groupKey = sidebarThreadGroupKey(thread.environmentId, thread.groupId);
     const ownerKey = ownerKeyByGroupKey.get(groupKey);
@@ -106,7 +155,7 @@ export function buildSidebarThreadGroupIndex(
 
   // Walk downward from top-level parents (chats that are not candidates).
   const nestedThreadKeys = new Set<string>();
-  let frontier = threads.map(threadKeyOf).filter((key) => !candidateKeys.has(key));
+  let frontier = eligibleThreads.map(threadKeyOf).filter((key) => !candidateKeys.has(key));
   for (let depth = 0; depth < MAX_THREAD_GROUP_DEPTH && frontier.length > 0; depth += 1) {
     const next: string[] = [];
     for (const ownerKey of frontier) {
@@ -158,6 +207,7 @@ export function collectSidebarGroupDescendants(
   const visit = (current: SidebarThreadGroupNode, depth: number) => {
     if (depth > MAX_THREAD_GROUP_DEPTH) return;
     for (const member of current.members) {
+      if (member.archivedAt !== null) continue;
       const key = threadKeyOf(member);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -200,6 +250,7 @@ export function sidebarCollapsedGroupVisibleMembers(
 ): readonly SidebarThreadSummary[] {
   if (!activeThreadKey || !containingGroupKeys.has(node.key)) return [];
   return node.members.filter((member) => {
+    if (member.archivedAt !== null) return false;
     const key = threadKeyOf(member);
     return (
       key === activeThreadKey ||
@@ -234,12 +285,62 @@ export function layoutSidebarThreadGroupRows(
   return nodes.map((node, position) => {
     const isExpanded = expanded[position] === true;
     const visibleMembers = isExpanded
-      ? node.members
+      ? node.members.filter((member) => member.archivedAt === null)
       : sidebarCollapsedGroupVisibleMembers(index, node, activeThreadKey, containingGroupKeys);
     const attached = !previousShowsMembers;
     previousShowsMembers = visibleMembers.length > 0;
     return { node, expanded: isExpanded, visibleMembers, attached };
   });
+}
+
+/**
+ * Collect every active chat currently rendered from visible top-level roots,
+ * including nested group members whose group is expanded or pinned along the
+ * path to `activeThreadKey`. Mirrors `SidebarThreadGroups`.
+ */
+export function collectVisibleThreadsFromRoots(input: {
+  readonly roots: readonly SidebarThreadSummary[];
+  readonly threadGroupIndex: SidebarThreadGroupIndex;
+  readonly expandedThreadGroupKeys: ReadonlySet<string> | readonly string[];
+  readonly activeThreadKey: string | null;
+  readonly environmentId?: EnvironmentId | null | undefined;
+}): Map<string, SidebarThreadSummary> {
+  const { activeThreadKey, environmentId, roots, threadGroupIndex } = input;
+  const expandedGroupKeySet =
+    input.expandedThreadGroupKeys instanceof Set
+      ? input.expandedThreadGroupKeys
+      : new Set(input.expandedThreadGroupKeys);
+  const visibleByKey = new Map<string, SidebarThreadSummary>();
+
+  const visitGroups = (ownerThread: SidebarThreadSummary, depth: number) => {
+    if (depth >= MAX_THREAD_GROUP_DEPTH * 2) return;
+    const ownerKey = threadKeyOf(ownerThread);
+    const nodes = threadGroupIndex.groupsByOwnerKey.get(ownerKey);
+    if (!nodes || nodes.length === 0) return;
+    const expanded = nodes.map((node) => expandedGroupKeySet.has(node.key));
+    const rows = layoutSidebarThreadGroupRows(threadGroupIndex, nodes, expanded, activeThreadKey);
+    for (const row of rows) {
+      for (const member of row.visibleMembers) {
+        if (member.archivedAt !== null) continue;
+        if (environmentId !== undefined && member.environmentId !== environmentId) continue;
+        const memberKey = threadKeyOf(member);
+        if (visibleByKey.has(memberKey)) continue;
+        visibleByKey.set(memberKey, member);
+        visitGroups(member, depth + 2);
+      }
+    }
+  };
+
+  for (const root of roots) {
+    if (root.archivedAt !== null) continue;
+    if (environmentId !== undefined && root.environmentId !== environmentId) continue;
+    const rootKey = threadKeyOf(root);
+    if (visibleByKey.has(rootKey)) continue;
+    visibleByKey.set(rootKey, root);
+    visitGroups(root, 0);
+  }
+
+  return visibleByKey;
 }
 
 /** Top-level chat whose group tree contains `threadKey` (itself when top level). */

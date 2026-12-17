@@ -82,7 +82,7 @@ vi.mock("@legendapp/list/react", async () => {
   };
 });
 
-type Provider = "codex" | "claudeAgent";
+type Provider = "codex" | "claudeAgent" | "gemini";
 const TURN_ID = TurnId.make("synthetic-long-running-turn");
 const BASE_TIME = Date.parse("2026-10-10T12:00:00.000Z");
 const time = (sequence: number) => new Date(BASE_TIME + sequence * 1_000).toISOString();
@@ -369,10 +369,41 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
         !isExcludedWorkLogOperation(activity, input.excludeOperations) &&
         !input.excludeActivityIds?.includes(activity.id),
     );
+  const isFailedActivity = (row: OrchestrationThreadActivity) => {
+    const payload =
+      row.payload && typeof row.payload === "object" && !Array.isArray(row.payload)
+        ? (row.payload as Record<string, unknown>)
+        : null;
+    const data =
+      payload?.data && typeof payload.data === "object" && !Array.isArray(payload.data)
+        ? (payload.data as Record<string, unknown>)
+        : null;
+    const item =
+      data?.item && typeof data.item === "object" && !Array.isArray(data.item)
+        ? (data.item as Record<string, unknown>)
+        : null;
+    const rawOutput =
+      data?.rawOutput && typeof data.rawOutput === "object" && !Array.isArray(data.rawOutput)
+        ? (data.rawOutput as Record<string, unknown>)
+        : null;
+    return (
+      row.tone === "error" ||
+      row.kind === "runtime.error" ||
+      payload?.status === "failed" ||
+      (payload?.itemType === "command_execution" &&
+        (item?.status === "failed" ||
+          item?.status === "declined" ||
+          (typeof item?.exitCode === "number" && item.exitCode !== 0) ||
+          (typeof data?.exitCode === "number" && data.exitCode !== 0) ||
+          (typeof rawOutput?.exitCode === "number" && rawOutput.exitCode !== 0) ||
+          (typeof rawOutput?.exit_code === "number" &&
+            Number.isSafeInteger(rawOutput.exit_code) &&
+            rawOutput.exit_code !== 0)))
+    );
+  };
   // Range fixtures have one receipt per command. Only their public summaries
   // can travel with presence, even when all the older detail is available here.
-  const failures = (rows: OrchestrationThreadActivity[]) =>
-    rows.filter((row) => row.tone === "error").length;
+  const failures = (rows: OrchestrationThreadActivity[]) => rows.filter(isFailedActivity).length;
   const getThreadTurnWorkLogPresence = vi.fn(
     async (
       input: OrchestrationThreadTurnWorkLogPresenceInput,
@@ -387,15 +418,13 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
                 ...lookup,
                 totalCount: rows.length,
                 failedCount: failures(rows),
-                preview: rows
-                  .slice(-WORK_LOG_PREVIEW_LIMIT)
-                  .map(({ id, createdAt, kind, tone, summary }) => ({
-                    id,
-                    createdAt,
-                    kind,
-                    failed: tone === "error",
-                    label: summary,
-                  })),
+                preview: rows.slice(-WORK_LOG_PREVIEW_LIMIT).map((row) => ({
+                  id: row.id,
+                  createdAt: row.createdAt,
+                  kind: row.kind,
+                  failed: isFailedActivity(row),
+                  label: row.summary,
+                })),
               };
             }),
           }
@@ -407,8 +436,9 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
   );
   const validPage = (input: OrchestrationThreadTurnActivityPageInput) => {
     const eligible = eligibleActivities(input);
+    const selected = input.failedOnly ? eligible.filter(isFailedActivity) : eligible;
     // Range offsets skip newest operations but each response remains chronological.
-    const end = Math.max(0, eligible.length - input.offset);
+    const end = Math.max(0, selected.length - input.offset);
     return {
       threadId: data.threadId,
       turnId: input.turnId,
@@ -416,11 +446,12 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
       limit: input.limit,
       totalCount: eligible.length,
       activities: input.workRange
-        ? eligible.slice(Math.max(0, end - input.limit), end)
+        ? selected.slice(Math.max(0, end - input.limit), end)
         : input.before
           ? eligible.slice(-input.limit)
           : eligible.slice(input.offset, input.offset + input.limit),
       ...(input.workRange ? { workRange: input.workRange, failedCount: failures(eligible) } : {}),
+      ...(input.failedOnly !== undefined ? { failedOnly: input.failedOnly } : {}),
       ...(input.before ? { before: input.before } : {}),
       ...(input.excludeActivityIds ? { excludeActivityIds: input.excludeActivityIds } : {}),
       ...(input.excludeOperations ? { excludeOperations: input.excludeOperations } : {}),
@@ -620,6 +651,406 @@ describe("Earlier work in a retained current turn", () => {
       ),
     ).toEqual(upper.map((row) => `Inspect command: ${row.summary}`));
     await owner.run(() => expect.element(showLower).toBeVisible());
+  });
+
+  it("opens an evicted Claude Bash failure directly when clicking 1 failed", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    const upper = Array.from({ length: 91 }, (_, i) =>
+      toolActivity(
+        "claudeAgent",
+        i + 1,
+        `Upper ${i + 1}`,
+        `upper-${i + 1}`,
+        "tool.completed",
+        i === 0,
+      ),
+    );
+    const data = seedFixture(
+      "claudeAgent",
+      "claude-failure",
+      upper,
+      [...upper, ...Array.from({ length: 420 }, (_, i) => contextActivity(92 + i))],
+      { messageTimes: [0, 92] },
+    );
+    const api = installApi(data, "ranges");
+    await owner.render(<TimelineFixture data={data} />);
+    await owner.run(() =>
+      expect.element(page.getByRole("button", { name: "1 failed", exact: true })).toBeVisible(),
+    );
+    expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+
+    const failBtn = page.getByRole("button", { name: "1 failed", exact: true });
+    await owner.run(() => failBtn.click());
+    const upper1Btn = page.getByRole("button", { name: "Inspect command: Upper 1", exact: true });
+    await owner.run(() => expect.element(upper1Btn).toBeVisible());
+    await owner.run(() => expect.element(upper1Btn).toHaveAttribute("aria-expanded", "true"));
+    await owner.run(() => expect.element(failBtn).toHaveAttribute("aria-pressed", "true"));
+    await owner.run(() =>
+      expect.element(page.getByText("Synthetic output for Upper 1", { exact: true })).toBeVisible(),
+    );
+    await owner.run(() =>
+      expect.element(page.getByText("echo Upper 1", { exact: true })).toBeVisible(),
+    );
+    expect(page.getByText(/Upper 91/).elements()).toHaveLength(0);
+    expect(api.getThreadTurnActivityPage).toHaveBeenCalledExactlyOnceWith({
+      threadId: data.threadId,
+      turnId: TURN_ID,
+      workRange: { startAt: null, endAt: time(92) },
+      offset: 0,
+      limit: 50,
+      failedOnly: true,
+    });
+
+    await owner.run(() => failBtn.click());
+    await owner.run(() => expect.element(failBtn).toHaveAttribute("aria-pressed", "false"));
+    await owner.run(() => expect.element(page.getByText(/Upper 91/).first()).toBeVisible());
+    expect(commandRows("Upper 1")).toHaveLength(0);
+  });
+
+  it("shows Codex command failure details with zero RPCs when live and one failedOnly RPC when evicted", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    const codexFailedCmd = (
+      sequence: number,
+      command: string,
+      detail: string,
+    ): OrchestrationThreadActivity => ({
+      id: EventId.make(`codex-fail-${sequence}`),
+      turnId: TURN_ID,
+      sequence,
+      createdAt: time(sequence),
+      tone: "tool",
+      kind: "tool.completed",
+      summary: "Ran command",
+      payload: {
+        itemId: `codex-fail-op-${sequence}`,
+        itemType: "command_execution",
+        status: "completed",
+        data: {
+          item: {
+            type: "commandExecution",
+            command,
+            status: "failed",
+            exitCode: 1,
+            aggregatedOutput: detail,
+          },
+        },
+      },
+    });
+    const liveOnly = [
+      codexFailedCmd(1, "yarn test", "Assertion failed at line 42"),
+      toolActivity("codex", 2, "Pass 1", "pass-1"),
+      toolActivity("codex", 3, "Pass 2", "pass-2"),
+    ];
+    const liveData = seedFixture("codex", "codex-live-fail", liveOnly, liveOnly, {
+      messageTimes: [0, 4],
+    });
+    const liveApi = installApi(liveData, "ranges");
+    const screen = await owner.render(<TimelineFixture data={liveData} />);
+    const liveFailBtn = page.getByRole("button", { name: "1 failed", exact: true });
+    await owner.run(() => expect.element(liveFailBtn).toBeVisible());
+    await owner.run(() => liveFailBtn.click());
+    await owner.run(() =>
+      expect.element(page.getByText("Assertion failed at line 42", { exact: true })).toBeVisible(),
+    );
+    expect(document.querySelector('[data-work-failure-command="true"]')?.textContent).toBe(
+      "yarn test",
+    );
+    expect(document.querySelector('[data-work-failure-exit-code="true"]')?.textContent).toBe(
+      "Exit code 1",
+    );
+    expect(liveApi.getThreadTurnActivityPage).not.toHaveBeenCalled();
+
+    const evictedRows = [
+      codexFailedCmd(1, "yarn verify", "Typecheck failed in app.ts"),
+      ...Array.from({ length: 79 }, (_, i) =>
+        toolActivity("codex", i + 2, `Codex pass ${i + 2}`, `codex-pass-${i + 2}`),
+      ),
+    ];
+    const evictedData = seedFixture(
+      "codex",
+      "codex-evicted-fail",
+      evictedRows,
+      [...evictedRows, ...Array.from({ length: 430 }, (_, i) => contextActivity(81 + i))],
+      { messageTimes: [0, 81] },
+    );
+    const evictedApi = installApi(evictedData, "ranges");
+    await owner.run(() => screen.rerender(<TimelineFixture data={evictedData} />));
+    const evictedFailBtn = page.getByRole("button", { name: "1 failed", exact: true });
+    await owner.run(() => expect.element(evictedFailBtn).toBeVisible());
+    await owner.run(() => evictedFailBtn.click());
+    await owner.run(() =>
+      expect.element(page.getByText("Typecheck failed in app.ts", { exact: true })).toBeVisible(),
+    );
+    expect(document.querySelector('[data-work-failure-command="true"]')?.textContent).toBe(
+      "yarn verify",
+    );
+    expect(document.querySelector('[data-work-failure-exit-code="true"]')?.textContent).toBe(
+      "Exit code 1",
+    );
+    expect(evictedApi.getThreadTurnActivityPage).toHaveBeenCalledExactlyOnceWith({
+      threadId: evictedData.threadId,
+      turnId: TURN_ID,
+      workRange: { startAt: null, endAt: time(81) },
+      offset: 0,
+      limit: 50,
+      failedOnly: true,
+    });
+  });
+
+  it("shows Gemini snake_case exit_code command output and bare-string file_change failure details", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    const geminiRows: OrchestrationThreadActivity[] = [
+      {
+        id: EventId.make("gemini-cmd-fail-1"),
+        turnId: TURN_ID,
+        sequence: 1,
+        createdAt: time(1),
+        tone: "tool",
+        kind: "tool.completed",
+        summary: "Ran command",
+        payload: {
+          itemId: "call_gemini_127",
+          itemType: "command_execution",
+          status: "completed",
+          detail: "rg -n foo src",
+          data: {
+            toolCallId: "call_gemini_127",
+            kind: "execute",
+            command: "rg -n foo src",
+            rawOutput: {
+              output:
+                "Command exited with code 127.\n\nCommand output:\nzsh:1: command not found: rg",
+              outputTruncated: false,
+              exit_code: 127,
+            },
+          },
+        },
+      },
+      {
+        id: EventId.make("gemini-edit-fail-2"),
+        turnId: TURN_ID,
+        sequence: 2,
+        createdAt: time(2),
+        tone: "tool",
+        kind: "tool.completed",
+        summary: "Changed files",
+        payload: {
+          itemId: "call_gemini_edit",
+          itemType: "file_change",
+          status: "failed",
+          detail: "/repo/src/engine.rs",
+          data: {
+            toolCallId: "call_gemini_edit",
+            kind: "edit",
+            rawOutput: "target content not found in the file",
+          },
+        },
+      },
+      toolActivity("gemini", 3, "Pass 1", "gemini-pass-1"),
+    ];
+    const data = seedFixture("gemini", "gemini-failures", geminiRows, geminiRows, {
+      messageTimes: [0, 4],
+    });
+    installApi(data, "ranges");
+    await owner.render(<TimelineFixture data={data} />);
+
+    const failBtn = page.getByRole("button", { name: "2 failed", exact: true });
+    await owner.run(() => expect.element(failBtn).toBeVisible());
+    await owner.run(() => failBtn.click());
+    await owner.run(() =>
+      expect
+        .element(
+          page.getByText(
+            "Command exited with code 127.\n\nCommand output:\nzsh:1: command not found: rg",
+            { exact: true },
+          ),
+        )
+        .toBeVisible(),
+    );
+    await owner.run(() =>
+      expect
+        .element(page.getByText("target content not found in the file", { exact: true }))
+        .toBeVisible(),
+    );
+    expect(document.querySelector('[data-work-failure-exit-code="true"]')?.textContent).toBe(
+      "Exit code 127",
+    );
+  });
+
+  it("reveals a live hidden failure without RPCs and exits failures view via Show N more or Show all", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    const eight = Array.from({ length: 8 }, (_, i) =>
+      toolActivity("claudeAgent", i + 1, `Cmd ${i + 1}`, `cmd-${i + 1}`, "tool.completed", i === 0),
+    );
+    const data = seedFixture("claudeAgent", "live-hidden", eight, eight, { messageTimes: [0, 9] });
+    const api = installApi(data, "ranges");
+    const screen = await owner.render(<TimelineFixture data={data} />);
+
+    const failBtn = page.getByRole("button", { name: "1 failed", exact: true });
+    await owner.run(() => expect.element(failBtn).toBeVisible());
+    expect(commandRows("Cmd 1")).toHaveLength(0);
+
+    await owner.run(() => failBtn.click());
+    await owner.run(() =>
+      expect.element(page.getByText("Synthetic output for Cmd 1", { exact: true })).toBeVisible(),
+    );
+    expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+
+    const showMore = page.getByRole("button", { name: "Show 2 more", exact: true });
+    await owner.run(() => showMore.click());
+    await owner.run(() =>
+      expect.element(page.getByRole("button", { name: "Show less", exact: true })).toBeVisible(),
+    );
+    expect(commandRows("Cmd 1")).toHaveLength(1);
+    expect(commandRows("Cmd 8")).toHaveLength(1);
+
+    const small = eight.slice(0, 3);
+    const smallData = seedFixture("claudeAgent", "live-small", small, small, {
+      messageTimes: [0, 4],
+    });
+    installApi(smallData, "ranges");
+    await owner.run(() => screen.rerender(<TimelineFixture data={smallData} />));
+    const smallFailBtn = page.getByRole("button", { name: "1 failed", exact: true });
+    await owner.run(() => smallFailBtn.click());
+    await owner.run(() =>
+      expect.element(page.getByText("Synthetic output for Cmd 1", { exact: true })).toBeVisible(),
+    );
+    expect(commandRows("Cmd 3")).toHaveLength(0);
+    const showAll = page.getByRole("button", { name: "Show all", exact: true });
+    await owner.run(() => showAll.click());
+    await owner.run(() => expect.element(smallFailBtn).toHaveAttribute("aria-pressed", "false"));
+    expect(commandRows("Cmd 3")).toHaveLength(1);
+  });
+
+  it("rejects a legacy server page that omits the failedOnly echo instead of displaying passing rows", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    const upper = Array.from({ length: 91 }, (_, i) =>
+      toolActivity(
+        "claudeAgent",
+        i + 1,
+        `Legacy ${i + 1}`,
+        `legacy-${i + 1}`,
+        "tool.completed",
+        i === 0,
+      ),
+    );
+    const data = seedFixture(
+      "claudeAgent",
+      "legacy-failed-echo",
+      upper,
+      [...upper, ...Array.from({ length: 420 }, (_, i) => contextActivity(92 + i))],
+      { messageTimes: [0, 92] },
+    );
+    const api = installApi(data, "ranges");
+    api.getThreadTurnActivityPage.mockImplementationOnce(async (input) => {
+      const valid = api.validPage(input);
+      const { failedOnly: _omitted, ...legacy } = valid;
+      return legacy;
+    });
+    await owner.render(<TimelineFixture data={data} />);
+    await owner.run(() => page.getByRole("button", { name: "1 failed", exact: true }).click());
+    await owner.run(() =>
+      expect.element(page.getByText("Could not load work history.", { exact: true })).toBeVisible(),
+    );
+    expect(page.getByText(/Legacy 91/).elements()).toHaveLength(0);
+    await owner.run(() => page.getByRole("button", { name: "Retry", exact: true }).click());
+    await owner.run(() =>
+      expect
+        .element(page.getByText("Synthetic output for Legacy 1", { exact: true }))
+        .toBeVisible(),
+    );
+  });
+
+  it("discards a delayed failedOnly response after the owning thread changes", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    const prevUpper = Array.from({ length: 91 }, (_, i) =>
+      toolActivity(
+        "claudeAgent",
+        i + 1,
+        `PrevFail ${i + 1}`,
+        `prev-fail-${i + 1}`,
+        "tool.completed",
+        i === 0,
+      ),
+    );
+    const previous = seedFixture(
+      "claudeAgent",
+      "prev-fail-owner",
+      prevUpper,
+      [...prevUpper, ...Array.from({ length: 420 }, (_, i) => contextActivity(92 + i))],
+      { messageTimes: [0, 92] },
+    );
+    const prevApi = installApi(previous, "ranges");
+
+    const nextUpper = Array.from({ length: 91 }, (_, i) =>
+      toolActivity(
+        "claudeAgent",
+        i + 1,
+        `NextFail ${i + 1}`,
+        `next-fail-${i + 1}`,
+        "tool.completed",
+        i === 0,
+      ),
+    );
+    const next = seedFixture(
+      "claudeAgent",
+      "next-fail-owner",
+      nextUpper,
+      [...nextUpper, ...Array.from({ length: 420 }, (_, i) => contextActivity(92 + i))],
+      { messageTimes: [0, 92] },
+    );
+    const nextApi = installApi(next, "ranges");
+
+    let release: ((value: ReturnType<typeof prevApi.validPage>) => void) | undefined;
+    let heldInput: OrchestrationThreadTurnActivityPageInput | undefined;
+    let settledHeld = false;
+    const settleHeld = () => {
+      if (settledHeld || !release || !heldInput) return;
+      settledHeld = true;
+      release(prevApi.validPage(heldInput));
+    };
+    context.onTestFinished(settleHeld);
+    prevApi.getThreadTurnActivityPage.mockImplementationOnce(
+      (input) =>
+        new Promise((resolve) => {
+          heldInput = input;
+          release = resolve;
+        }),
+    );
+
+    const screen = await owner.render(<TimelineFixture data={previous} />);
+    await owner.run(() =>
+      expect.element(page.getByRole("button", { name: "1 failed", exact: true })).toBeVisible(),
+    );
+    await owner.run(() => page.getByRole("button", { name: "1 failed", exact: true }).click());
+    await owner.run(() =>
+      vi.waitFor(() => expect(prevApi.getThreadTurnActivityPage).toHaveBeenCalledTimes(1)),
+    );
+    await owner.run(() => screen.rerender(<TimelineFixture data={next} />));
+    settleHeld();
+    await owner.run(() =>
+      expect
+        .element(page.getByText("Synthetic next-fail-owner message 0", { exact: true }))
+        .toBeVisible(),
+    );
+    const nextFailBtn = page.getByRole("button", { name: "1 failed", exact: true });
+    await owner.run(() => expect.element(nextFailBtn).toBeVisible());
+    expect(page.getByText(/PrevFail/).elements()).toHaveLength(0);
+    await owner.run(() => nextFailBtn.click());
+    await owner.run(() =>
+      expect
+        .element(page.getByText("Synthetic output for NextFail 1", { exact: true }))
+        .toBeVisible(),
+    );
+    expect(page.getByText(/PrevFail/).elements()).toHaveLength(0);
+    expect(nextApi.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
+    expect(nextApi.getThreadTurnActivityPage.mock.calls[0]?.[0].threadId).toBe(next.threadId);
   });
 
   it.each(["claudeAgent", "codex"] as const)(

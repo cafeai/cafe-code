@@ -13,10 +13,16 @@ import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import { ServerConfig } from "./config.ts";
 import { computerUseOptedIn } from "./provider/codexComputerUseInstallation.ts";
+import {
+  describeProviderDataProfiles,
+  prepareProviderHome,
+  providerHome,
+} from "./provider/debugProviderProfile.ts";
 import { patchProviderEnvironment, patchProviderConfig } from "./mcp/providerSettings.ts";
 import {
   redactServerSettingsForClient,
@@ -58,6 +64,131 @@ const makeServerSettingsLayer = (dataProfile?: "production" | "debug") =>
 
 it.layer(NodeServices.layer)("server settings", (it) => {
   for (const profile of ["debug", "production"] as const) {
+    it.effect(
+      `separates recreated ${profile} accounts for every driver and preserves ordinary edits`,
+      () =>
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const config = yield* ServerConfig;
+          const accounts = ["codex", "claudeAgent", "grok", "gemini", "opencode", "axiom"].map(
+            (driver) => ({
+              id: ProviderInstanceId.make(`${driver}_personal`),
+              driver: ProviderDriverKind.make(driver),
+              privateHome:
+                ["claudeAgent", "grok", "gemini"].includes(driver) ||
+                (profile === "debug" && driver === "codex"),
+            }),
+          );
+          const providerInstances = Object.fromEntries(
+            accounts.map(({ id, driver }) => [
+              id,
+              {
+                driver,
+                enabled: true,
+                ...(profile === "debug" && (driver === "opencode" || driver === "axiom")
+                  ? { debugStateSharing: true }
+                  : {}),
+              },
+            ]),
+          );
+          const created = yield* service.updateSettings({ providerInstances });
+          const edited = yield* service.updateSettings({ providerInstances });
+          yield* service.updateSettings({ providerInstances: {} });
+          // A full envelope can carry an old generation. The server owns allocation.
+          const added = yield* service.updateSettings({
+            providerInstances: created.providerInstances,
+          });
+          yield* service.start;
+          const reloaded = yield* service.getSettings;
+          const before = describeProviderDataProfiles(config, created.providerInstances);
+          const after = describeProviderDataProfiles(config, reloaded.providerInstances);
+          for (const { id, driver, privateHome } of accounts) {
+            const original = created.providerInstances[id]?.accountGeneration;
+            const replacement = added.providerInstances[id]?.accountGeneration;
+            assert.isDefined(original);
+            assert.strictEqual(edited.providerInstances[id]?.accountGeneration, original);
+            assert.isDefined(replacement);
+            assert.notStrictEqual(replacement, original);
+            assert.strictEqual(reloaded.providerInstances[id]?.accountGeneration, replacement);
+            if (privateHome) {
+              assert.isDefined(before?.[id]?.nativeHome);
+              assert.isDefined(after?.[id]?.nativeHome);
+              assert.notStrictEqual(after?.[id]?.nativeHome, before?.[id]?.nativeHome);
+              assert.notStrictEqual(after?.[id]?.nativeHome, providerHome(config, driver, id));
+            } else {
+              assert.isUndefined(after?.[id]?.nativeHome);
+              if (profile === "debug") assert.strictEqual(after?.[id]?.scope, "shared");
+            }
+          }
+        }).pipe(Effect.provide(makeServerSettingsLayer(profile))),
+    );
+
+    it.effect(
+      `isolates a re-added private Gemini account from retained ${profile} sign-ins under the same ID`,
+      () =>
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const config = yield* ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const id = ProviderInstanceId.make("gemini");
+          const gemini = { driver: ProviderDriverKind.make("gemini"), enabled: true };
+          const privateEntry = { ...gemini, nativeHomeMode: "private" as const };
+          const homeOf = (settings: ServerSettings) => {
+            const home = describeProviderDataProfiles(config, settings.providerInstances)?.[id]
+              ?.nativeHome;
+            if (!home) throw new Error("Expected a private Gemini home");
+            return home;
+          };
+
+          // Simulate an account saved before private homes had their own identity.
+          yield* fs.writeFileString(
+            config.settingsPath,
+            encodeJsonText({ providerInstances: { [id]: privateEntry } }),
+          );
+          const legacy = providerHome(config, "gemini", id);
+          assert.strictEqual(homeOf(yield* service.getSettings), legacy);
+          yield* Effect.promise(() => prepareProviderHome(config, legacy));
+          const nativeDir = path.join(legacy, "antigravity-cli");
+          yield* fs.makeDirectory(nativeDir);
+          const token = path.join(nativeDir, "antigravity-oauth-token");
+          yield* fs.writeFileString(token, "synthetic-sign-in", { mode: 0o600 });
+          const edited = yield* service.updateSettings({ providerInstances: { [id]: gemini } });
+          assert.strictEqual(homeOf(edited), legacy);
+
+          yield* service.updateSettings({ providerInstances: {} });
+          const added = yield* service.updateSettings({
+            providerInstances: { [id]: privateEntry },
+          });
+          const fresh = homeOf(added);
+          assert.notStrictEqual(fresh, legacy);
+          yield* Effect.promise(() => prepareProviderHome(config, fresh));
+          assert.deepEqual(yield* fs.readDirectory(fresh), []);
+          assert.strictEqual(yield* fs.readFileString(token), "synthetic-sign-in");
+
+          // Reload from disk, then round-trip a whole-map edit from an older client.
+          yield* service.start;
+          assert.strictEqual(homeOf(yield* service.getSettings), fresh);
+          yield* service.updateSettings({
+            providerInstances: { [id]: { ...gemini, enabled: false } },
+          });
+          const enabled = yield* service.updateSettings({ providerInstances: { [id]: gemini } });
+          assert.strictEqual(homeOf(enabled), fresh);
+
+          // Even a stale map containing the deleted account's full envelope cannot revive it.
+          yield* service.updateSettings({ providerInstances: {} });
+          const replacement = yield* service.updateSettingsWith(() =>
+            Effect.succeed({ providerInstances: added.providerInstances }),
+          );
+          assert.notStrictEqual(homeOf(replacement), fresh);
+          assert.notStrictEqual(homeOf(replacement), legacy);
+          const staleEdit = yield* service.updateSettings({
+            providerInstances: added.providerInstances,
+          });
+          assert.strictEqual(homeOf(staleEdit), homeOf(replacement));
+        }).pipe(Effect.provide(makeServerSettingsLayer(profile))),
+    );
+
     it.effect(
       `publishes Computer Use consent to fresh ${profile} openings independently of management access`,
       () =>
@@ -117,6 +248,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         assert.isUndefined(providerInstances[id]?.nativeHomeMode);
       }
       assert.strictEqual(providerInstances[sharedGemini]?.nativeHomeMode, "existing");
+      assert.isDefined(providerInstances[sharedGemini]?.accountGeneration);
+      assert.isDefined(providerInstances[newGemini]?.accountGeneration);
       assert.isUndefined(providerInstances[newGemini]?.config);
     }).pipe(Effect.provide(makeServerSettingsLayer("production"))),
   );

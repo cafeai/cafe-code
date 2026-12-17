@@ -221,6 +221,46 @@ describe("message-bounded work-log requests", () => {
     }
   });
 
+  it("restricts failedOnly to workRange pages and bounds returned rows to failedCount", () => {
+    const activity = {
+      id: "failed-row-1",
+      tone: "error" as const,
+      kind: "tool.completed",
+      summary: "Command failed",
+      payload: {},
+      turnId: request.turnId,
+      sequence: 1,
+      createdAt: before.createdAt,
+    };
+    const input = decodePageInput({ ...request, workRange, failedOnly: true });
+    expect(input.failedOnly).toBe(true);
+    expect(
+      decodePage({ ...input, totalCount: 5, failedCount: 1, activities: [activity] }),
+    ).toMatchObject({ failedOnly: true, failedCount: 1 });
+    expect(
+      decodePage({
+        ...input,
+        failedOnly: false,
+        totalCount: 5,
+        failedCount: 0,
+        activities: [activity],
+      }).failedOnly,
+    ).toBe(false);
+    expect(() =>
+      decodePage({
+        ...input,
+        totalCount: 5,
+        failedCount: 1,
+        activities: [activity, { ...activity, id: "failed-row-2", sequence: 2 }],
+      }),
+    ).toThrow();
+    expect(() => decodePageInput({ ...request, failedOnly: true })).toThrow();
+    expect(() => decodePageInput({ ...request, before, failedOnly: true })).toThrow();
+    expect(() =>
+      decodePage({ ...request, totalCount: 1, activities: [], failedOnly: true }),
+    ).toThrow();
+  });
+
   it("rejects invalid range dates, oversized batches and undeclared turns", () => {
     for (const startAt of [
       "2026-02-30T00:00:00.000Z",

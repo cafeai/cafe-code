@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,7 @@ import {
   type ProviderRuntimeEvent,
   type UsageAccountingSnapshot,
 } from "@cafecode/contracts";
+import { cafeSecretReference } from "@cafecode/shared/cafeSecrets";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -30,11 +32,21 @@ import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore
 import { ServerConfig } from "../../config.ts";
 import { fileAttachmentStoragePaths, storeFileAttachment } from "../../fileAttachmentStore.ts";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
+import { inspectSecretRunnerInstructions } from "../../secrets/runnerInstructions.test.fixture.ts";
+import { readSecretRunnerConnection } from "../../secrets/session.ts";
+import * as SecretSession from "../../secrets/session.ts";
+import { buildCafeInstructions } from "../CafeInstructions.ts";
 import * as GeminiRecords from "../acp/GeminiSubagentRecords.ts";
+import * as GeminiWorkflowRecords from "../acp/GeminiWorkflowRecords.ts";
 import {
   updateGeminiSubagentFixtureStatus,
   writeGeminiSubagentFixture,
 } from "../testUtils/geminiSubagentRecords.ts";
+import {
+  upsertGeminiWorkflowFixtureStep,
+  upsertGeminiWorkflowFixtureSummary,
+  writeGeminiWorkflowFixture,
+} from "../testUtils/geminiWorkflowRecords.ts";
 import { makeGeminiAdapter } from "./GeminiAdapter.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), {
@@ -973,6 +985,220 @@ it.live(
 );
 
 it.live(
+  "observes live Gemini workflow records across turn settlement and blocks idle reap until completion",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const geminiDir = path.join(config.stateDir, "private-gemini");
+      const sessionId = "00000000-0000-4000-8000-000000000021";
+      const childA = "00000000-0000-4000-8000-000000000022";
+      const childB = "00000000-0000-4000-8000-000000000023";
+      yield* Effect.sync(() =>
+        writeGeminiWorkflowFixture({
+          geminiDir,
+          sessionId,
+          steps: [
+            {
+              stepIndex: 10,
+              callId: "call_wf_1",
+              stepStatus: 2,
+              headerTitle: "Audit sections workflow",
+              badgeText: "Running",
+              blocks: [
+                { kind: "markdown", text: "### Discovery" },
+                { kind: "agent", childId: childA, label: "auditor", subtitle: "Running · self" },
+              ],
+            },
+            {
+              stepIndex: 11,
+              callId: "call_wf_2",
+              stepStatus: 2,
+              headerTitle: "Pre-settle workflow",
+              badgeText: "Running",
+              blocks: [
+                { kind: "markdown", text: "### Verify" },
+                { kind: "agent", childId: childB, label: "verifier", subtitle: "Running · flash" },
+              ],
+            },
+          ],
+          summaries: [
+            { childId: childA, status: "CASCADE_RUN_STATUS_RUNNING", agentName: "self" },
+            { childId: childB, status: "CASCADE_RUN_STATUS_RUNNING", agentName: "flash" },
+          ],
+        }),
+      );
+      const { adapter, threadId, instanceId, start } = yield* makeFixtureAdapter(
+        {
+          CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.28",
+          CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION: sessionId,
+        },
+        geminiDir,
+      );
+      const received = yield* Queue.unbounded<void>();
+      const events: ProviderRuntimeEvent[] = [];
+      yield* Stream.runForEach(adapter.streamEvents, (event) => {
+        events.push(event);
+        return Queue.offer(received, undefined);
+      }).pipe(Effect.forkScoped({ startImmediately: true }));
+      const until = (condition: () => boolean) =>
+        Effect.gen(function* () {
+          while (!condition()) yield* Queue.take(received);
+        });
+      const workflowsFor = (callId: string) =>
+        events.filter(
+          (
+            event,
+          ): event is Extract<
+            ProviderRuntimeEvent,
+            { readonly type: "task.started" | "task.progress" | "task.completed" }
+          > =>
+            (event.type === "task.started" ||
+              event.type === "task.progress" ||
+              event.type === "task.completed") &&
+            event.payload.taskId === callId,
+        );
+
+      const opened = yield* adapter.startSession(start);
+      if (!opened.subagentRuntimeId) throw new Error("Expected a Gemini runtime owner.");
+
+      // Turn 1 starts call_wf_1 and settles immediately while call_wf_1 runs in background.
+      const turn1 = yield* adapter.sendTurn({ threadId, input: "Launch background workflow" });
+      yield* until(() => workflowsFor("call_wf_1").some((e) => e.type === "task.started"));
+      const started1 = workflowsFor("call_wf_1")[0]!;
+      assert.equal(started1.providerInstanceId, instanceId);
+      assert.equal(started1.subagentRuntimeId, opened.subagentRuntimeId);
+      assert.equal(started1.turnId, turn1.turnId);
+      assert.equal(started1.payload.workflow?.source, "gemini-workflow-record");
+      assert.equal(started1.payload.workflow?.name, "Audit sections");
+      assert.deepEqual(started1.payload.workflow?.agents, [
+        { index: 1, phaseIndex: 1, label: "auditor", model: "self", status: "running" },
+      ]);
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+
+      // Progress update emitted when SQLite workflow snapshot advances.
+      yield* Effect.sync(() => {
+        upsertGeminiWorkflowFixtureSummary({
+          geminiDir,
+          summary: {
+            childId: childA,
+            status: "CASCADE_RUN_STATUS_IDLE",
+            notFullyIdle: 0,
+            agentName: "self",
+          },
+        });
+        upsertGeminiWorkflowFixtureStep({
+          geminiDir,
+          sessionId,
+          step: {
+            stepIndex: 10,
+            callId: "call_wf_1",
+            stepStatus: 2,
+            headerTitle: "Audit sections workflow",
+            badgeText: "Running",
+            blocks: [
+              { kind: "markdown", text: "### Discovery" },
+              { kind: "agent", childId: childA, label: "auditor", subtitle: "Done · self" },
+            ],
+          },
+        });
+      });
+      yield* until(() => workflowsFor("call_wf_1").some((e) => e.type === "task.progress"));
+
+      // Turn 2 opens call_wf_2 and waits on fixture-approval so workflow start publishes before settle.
+      const turn2 = yield* adapter.sendTurn({ threadId, input: "Launch workflow before settle" });
+      const turn2Approval = () =>
+        events.find((e) => e.type === "request.opened" && e.turnId === turn2.turnId)?.requestId;
+      yield* until(
+        () =>
+          turn2Approval() !== undefined &&
+          workflowsFor("call_wf_2").some((e) => e.type === "task.started"),
+      );
+      yield* adapter.respondToRequest(threadId, ApprovalRequestId.make(turn2Approval()!), "accept");
+      yield* until(() =>
+        events.some((e) => e.type === "turn.completed" && e.turnId === turn2.turnId),
+      );
+      // Because call_wf_2 was already published before turn 2 settled, no detached tool fallback was emitted.
+      assert.isFalse(
+        events.some(
+          (e) =>
+            e.type === "item.updated" &&
+            e.turnId === turn2.turnId &&
+            e.itemId === "call_wf_2" &&
+            (e.payload.data as Record<string, unknown> | undefined)?.geminiDetachedToolVersion ===
+              1,
+        ),
+      );
+
+      // Complete both workflows in SQLite and close both ACP tool calls.
+      yield* Effect.sync(() => {
+        upsertGeminiWorkflowFixtureStep({
+          geminiDir,
+          sessionId,
+          step: { stepIndex: 10, callId: "call_wf_1", stepStatus: 3, badgeText: "Completed" },
+        });
+        upsertGeminiWorkflowFixtureStep({
+          geminiDir,
+          sessionId,
+          step: { stepIndex: 11, callId: "call_wf_2", stepStatus: 3, badgeText: "Completed" },
+        });
+      });
+      const turn3 = yield* adapter.sendTurn({ threadId, input: "Complete workflows" });
+      yield* until(
+        () =>
+          events.some((e) => e.type === "turn.completed" && e.turnId === turn3.turnId) &&
+          workflowsFor("call_wf_1").some((e) => e.type === "task.completed") &&
+          workflowsFor("call_wf_2").some((e) => e.type === "task.completed"),
+      );
+      assert.isTrue(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      assert.isFalse(yield* adapter.hasSession(threadId));
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live("does not poll Gemini workflow records on runtimes older than 1.5.28", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    const { adapter, threadId, start } = yield* makeFixtureAdapter(
+      {
+        CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.27",
+        CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION: "00000000-0000-4000-8000-000000000024",
+      },
+      path.join(config.stateDir, "private-gemini"),
+    );
+    const read = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        vi.spyOn(GeminiWorkflowRecords, "readGeminiWorkflowRecords").mockResolvedValue([]),
+      ),
+      (spy) => Effect.sync(() => void spy.mockRestore()),
+    );
+    const events: ProviderRuntimeEvent[] = [];
+    let completedTurns = 0;
+    const turn1Completed = yield* Deferred.make<void>();
+    const twoTurnsCompleted = yield* Deferred.make<void>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        events.push(event);
+        if (event.type === "turn.completed") {
+          completedTurns += 1;
+          if (completedTurns === 1) yield* Deferred.succeed(turn1Completed, undefined);
+          if (completedTurns >= 2) yield* Deferred.succeed(twoTurnsCompleted, undefined);
+        }
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* adapter.startSession(start);
+    yield* adapter.sendTurn({ threadId, input: "Launch background workflow" });
+    yield* Deferred.await(turn1Completed);
+    yield* adapter.sendTurn({ threadId, input: "Complete workflows" });
+    yield* Deferred.await(twoTurnsCompleted);
+    yield* adapter.stopSession(threadId);
+    assert.isTrue(
+      events.some((event) => event.type === "item.completed" && event.itemId === "call_wf_1"),
+    );
+    assert.isFalse(events.some((event) => event.type === "task.started"));
+    assert.lengthOf(read.mock.calls, 0);
+  }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
   "handles native ACP form elicitation questions in bypass mode and routes custom and multi-select answers",
   () =>
     Effect.gen(function* () {
@@ -1289,5 +1515,332 @@ it.live(
       }
 
       yield* multimodal.adapter.stopSession(multimodal.threadId);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live("stops all active and idle sessions on stopAll and remains resumable afterward", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter();
+    const idleThreadId = ThreadId.make("gemini-idle-thread");
+
+    const approvalOpened = yield* Deferred.make<void>();
+    const events: ProviderRuntimeEvent[] = [];
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        events.push(event);
+        if (event.type === "request.opened" && event.threadId === threadId) {
+          yield* Deferred.succeed(approvalOpened, undefined);
+        }
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    const opened = yield* adapter.startSession(start);
+    yield* adapter.startSession({ ...start, threadId: idleThreadId });
+    assert.lengthOf(yield* adapter.listSessions(), 2);
+
+    const activeTurn = yield* adapter.sendTurn({
+      threadId,
+      input: "Hello Gemini",
+      modelSelection,
+    });
+    yield* Deferred.await(approvalOpened);
+
+    yield* adapter.stopAll();
+    assert.deepEqual(yield* adapter.listSessions(), []);
+    assert.isFalse(yield* adapter.hasSession(threadId));
+    assert.isFalse(yield* adapter.hasSession(idleThreadId));
+
+    yield* Effect.gen(function* () {
+      while (
+        !(
+          events.some(
+            (event) =>
+              event.type === "request.resolved" &&
+              event.threadId === threadId &&
+              event.payload.decision === "cancel",
+          ) &&
+          events.some(
+            (event) =>
+              event.type === "turn.completed" &&
+              event.threadId === threadId &&
+              event.turnId === activeTurn.turnId &&
+              event.payload.state === "cancelled",
+          ) &&
+          events.some(
+            (event) =>
+              event.type === "session.exited" &&
+              event.threadId === threadId &&
+              event.payload.exitKind === "graceful",
+          ) &&
+          events.some(
+            (event) =>
+              event.type === "session.exited" &&
+              event.threadId === idleThreadId &&
+              event.payload.exitKind === "graceful",
+          )
+        )
+      ) {
+        yield* Effect.sleep("20 millis");
+      }
+    }).pipe(Effect.timeout("5 seconds"));
+
+    const resumed = yield* adapter.startSession({
+      ...start,
+      resumeCursor: opened.resumeCursor,
+    });
+    assert.equal(resumed.threadId, threadId);
+    assert.isTrue(yield* adapter.hasSession(threadId));
+
+    yield* adapter.sendTurn({ threadId, input: "Continue" });
+    yield* Effect.gen(function* () {
+      while (
+        !events.some(
+          (event) =>
+            event.type === "content.delta" &&
+            event.threadId === threadId &&
+            event.payload.delta === "Resumed foreground turn is running.",
+        )
+      ) {
+        yield* Effect.sleep("20 millis");
+      }
+    }).pipe(Effect.timeout("5 seconds"));
+
+    yield* adapter.stopSession(threadId);
+  }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "delivers a fresh Cafe Secrets runner on Gemini open and resume and cleans up on stop or failure",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const secretId = "0123456789abcdef0123456789abcdef";
+      const reference = cafeSecretReference(secretId);
+      const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_SUPPORTS_SYSTEM_PROMPT_APPEND: "true",
+        CAFE_GEMINI_FIXTURE_ECHO_SYSTEM_PROMPT_APPEND: "true",
+      });
+
+      const deltas: string[] = [];
+      let completed = yield* Deferred.make<void>();
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          if (event.type === "content.delta") deltas.push(event.payload.delta);
+          if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+        }),
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+      const opened = yield* adapter.startSession(start);
+      yield* adapter.sendTurn({ threadId, input: `Use ${reference}`, modelSelection });
+      yield* Deferred.await(completed);
+
+      const firstEcho = decodeJsonText(deltas.join("")) as {
+        readonly systemPromptAppend: string | null;
+        readonly prompt: ReadonlyArray<{ readonly text?: string }>;
+      };
+      const firstRunner = inspectSecretRunnerInstructions(
+        firstEcho.systemPromptAppend ?? undefined,
+      );
+      assert.equal(firstRunner.withoutRunner, buildCafeInstructions({ cwd: start.cwd }));
+      assert.deepEqual(
+        yield* Effect.promise(() => readSecretRunnerConnection(firstRunner.connectionPath)),
+        { version: 1, threadId, secretsDir: path.resolve(config.secretsDir) },
+      );
+      assert.equal(firstEcho.prompt[0]?.text, `Use ${reference}`);
+
+      yield* adapter.stopSession(threadId);
+      assert.isFalse(existsSync(firstRunner.connectionPath));
+
+      deltas.length = 0;
+      completed = yield* Deferred.make<void>();
+      yield* adapter.startSession({ ...start, resumeCursor: opened.resumeCursor });
+      yield* adapter.sendTurn({ threadId, input: `Resumed ${reference}`, modelSelection });
+      yield* Deferred.await(completed);
+
+      const secondEcho = decodeJsonText(deltas.join("")) as {
+        readonly systemPromptAppend: string | null;
+        readonly prompt: ReadonlyArray<{ readonly text?: string }>;
+      };
+      const secondRunner = inspectSecretRunnerInstructions(
+        secondEcho.systemPromptAppend ?? undefined,
+      );
+      assert.equal(secondRunner.withoutRunner, buildCafeInstructions({ cwd: start.cwd }));
+      assert.notEqual(secondRunner.connectionPath, firstRunner.connectionPath);
+      assert.deepEqual(
+        yield* Effect.promise(() => readSecretRunnerConnection(secondRunner.connectionPath)),
+        { version: 1, threadId, secretsDir: path.resolve(config.secretsDir) },
+      );
+
+      yield* adapter.stopSession(threadId);
+      assert.isFalse(existsSync(secondRunner.connectionPath));
+
+      // A failed startSession must also clean up its acquired runner connection file.
+      const capturedPaths: string[] = [];
+      const realMakeSecretRunner = SecretSession.makeSecretRunnerSession;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi.spyOn(SecretSession, "makeSecretRunnerSession").mockImplementation(async (input) => {
+            const session = await realMakeSecretRunner(input);
+            capturedPaths.push(session.connectionPath);
+            return session;
+          }),
+        ),
+        (spy) => Effect.sync(() => void spy.mockRestore()),
+      );
+      const failing = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_SUPPORTS_SYSTEM_PROMPT_APPEND: "true",
+        CAFE_GEMINI_FIXTURE_CATALOG_ERROR_CODE: "-32000",
+      });
+      yield* failing.adapter.startSession(failing.start).pipe(Effect.flip);
+      assert.lengthOf(capturedPaths, 1);
+      assert.isFalse(existsSync(capturedPaths[0]!));
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "routes prepared Cafe Secret references through Gemini elicitation answers when supported",
+  () =>
+    Effect.gen(function* () {
+      const reference = cafeSecretReference("0123456789abcdef0123456789abcdef");
+      const { adapter, threadId, start } = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_SUPPORTS_SYSTEM_PROMPT_APPEND: "true",
+        CAFE_GEMINI_FIXTURE_QUESTION_EXPECTED_Q1_OTHER: reference,
+      });
+      const requested =
+        yield* Deferred.make<
+          Extract<ProviderRuntimeEvent, { readonly type: "user-input.requested" }>
+        >();
+      const completed = yield* Deferred.make<void>();
+      const deltas: string[] = [];
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          if (event.type === "user-input.requested") yield* Deferred.succeed(requested, event);
+          if (event.type === "content.delta") deltas.push(event.payload.delta);
+          if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+        }),
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+      yield* adapter.startSession({ ...start, interactionMode: "gemini-bypass" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Ask structured questions",
+        interactionMode: "gemini-bypass",
+      });
+      const promptEvent = yield* Deferred.await(requested);
+      const requestId = ApprovalRequestId.make(promptEvent.requestId!);
+      const rawRejected = yield* adapter
+        .respondToUserInput(threadId, requestId, {
+          q1: "[sec:raw-must-not-pass]",
+          q2: ["Apple", "Pear"],
+        })
+        .pipe(Effect.flip);
+      assert.include(rawRejected.message, "prepared");
+      yield* adapter.respondToUserInput(threadId, requestId, {
+        q1: reference,
+        q2: ["Apple", "Pear"],
+      });
+      yield* Deferred.await(completed);
+      assert.deepEqual(deltas, [`Received ${reference} and Apple, Pear.`]);
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "disposes unused runner immediately on older Gemini CLI without systemPrompt.append and blocks secrets while keeping ordinary turns working",
+  () =>
+    Effect.gen(function* () {
+      const reference = cafeSecretReference("0123456789abcdef0123456789abcdef");
+      const capturedPaths: string[] = [];
+      const realMakeSecretRunner = SecretSession.makeSecretRunnerSession;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi.spyOn(SecretSession, "makeSecretRunnerSession").mockImplementation(async (input) => {
+            const session = await realMakeSecretRunner(input);
+            capturedPaths.push(session.connectionPath);
+            return session;
+          }),
+        ),
+        (spy) => Effect.sync(() => void spy.mockRestore()),
+      );
+      const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter();
+
+      const initialOutput = yield* Deferred.make<void>();
+      const requested =
+        yield* Deferred.make<
+          Extract<ProviderRuntimeEvent, { readonly type: "user-input.requested" }>
+        >();
+      const completed = yield* Deferred.make<void>();
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          if (
+            event.type === "content.delta" &&
+            event.payload.delta === "Initial foreground output."
+          ) {
+            yield* Deferred.succeed(initialOutput, undefined);
+          }
+          if (event.type === "user-input.requested") yield* Deferred.succeed(requested, event);
+          if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+        }),
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+      yield* adapter.startSession(start);
+      assert.lengthOf(capturedPaths, 1);
+      assert.isFalse(existsSync(capturedPaths[0]!));
+
+      const rawTurnError = yield* adapter
+        .sendTurn({ threadId, input: "[sec:raw-secret]", modelSelection })
+        .pipe(Effect.flip);
+      assert.include(rawTurnError.message, "prepared");
+      const refTurnError = yield* adapter
+        .sendTurn({ threadId, input: `Use ${reference}`, modelSelection })
+        .pipe(Effect.flip);
+      assert.include(refTurnError.message, "does not support Cafe Secrets");
+
+      const active = yield* adapter.sendTurn({
+        threadId,
+        input: "Start the steering fixture",
+        modelSelection,
+      });
+      yield* Deferred.await(initialOutput);
+      const rawSteerError = yield* adapter
+        .steerTurn({
+          threadId,
+          expectedTurnId: active.turnId,
+          input: "[sec:raw-steer]",
+        })
+        .pipe(Effect.flip);
+      assert.include(rawSteerError.message, "prepared");
+      const refSteerError = yield* adapter
+        .steerTurn({
+          threadId,
+          expectedTurnId: active.turnId,
+          input: `Steer ${reference}`,
+        })
+        .pipe(Effect.flip);
+      assert.include(refSteerError.message, "does not support Cafe Secrets");
+      yield* adapter.stopSession(threadId);
+
+      // Also verify respondToUserInput rejects references on an older CLI.
+      yield* adapter.startSession({ ...start, interactionMode: "gemini-bypass" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "Ask structured questions",
+        interactionMode: "gemini-bypass",
+      });
+      const promptEvent = yield* Deferred.await(requested);
+      const requestId = ApprovalRequestId.make(promptEvent.requestId!);
+      const refQuestionError = yield* adapter
+        .respondToUserInput(threadId, requestId, {
+          q1: reference,
+          q2: ["Apple", "Pear"],
+        })
+        .pipe(Effect.flip);
+      assert.include(refQuestionError.message, "does not support Cafe Secrets");
+      yield* adapter.respondToUserInput(threadId, requestId, {
+        q1: "Purple",
+        q2: ["Apple", "Pear"],
+      });
+      yield* Deferred.await(completed);
+      yield* adapter.stopSession(threadId);
     }).pipe(Effect.provide(configLayer)),
 );

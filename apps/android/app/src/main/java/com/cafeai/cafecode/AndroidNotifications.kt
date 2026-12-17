@@ -12,15 +12,72 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
+internal class RecentAlertDeduplicator(
+    private val dedupeWindowMs: Long = DEFAULT_DEDUPE_WINDOW_MS,
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val clockMs: () -> Long,
+) {
+    companion object {
+        const val DEFAULT_DEDUPE_WINDOW_MS = 5_000L
+        const val DEFAULT_MAX_ENTRIES = 128
+    }
+
+    init {
+        require(dedupeWindowMs >= 0L) { "dedupeWindowMs must be non-negative" }
+        require(maxEntries >= 1) { "maxEntries must be at least 1" }
+    }
+
+    private val lock = Any()
+    private val recentAlertByTag = LinkedHashMap<String, Long>()
+
+    fun post(
+        tag: String,
+        deliver: (shouldSilenceDuplicate: Boolean) -> Unit,
+    ): Boolean {
+        synchronized(lock) {
+            val shouldSilenceDuplicate = isRecentLocked(tag, clockMs())
+            try {
+                deliver(shouldSilenceDuplicate)
+            } catch (_: Exception) {
+                return false
+            }
+            recordLocked(tag, clockMs())
+            return true
+        }
+    }
+
+    fun clearAfter(tag: String, action: () -> Unit) {
+        synchronized(lock) {
+            action()
+            recentAlertByTag.remove(tag)
+        }
+    }
+
+    private fun isRecentLocked(tag: String, nowMs: Long): Boolean {
+        val previous = recentAlertByTag[tag] ?: return false
+        return (nowMs - previous) in 0L..dedupeWindowMs
+    }
+
+    private fun recordLocked(tag: String, recordedAtMs: Long) {
+        recentAlertByTag.remove(tag)
+        recentAlertByTag[tag] = recordedAtMs
+        if (recentAlertByTag.size > maxEntries) {
+            val iterator = recentAlertByTag.entries.iterator()
+            while (iterator.hasNext() && recentAlertByTag.size > maxEntries) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+    }
+}
+
 object AndroidNotifications {
     const val NOTIFICATION_CHANNEL_ID = "cafe_chat_updates"
     const val EXTRA_NOTIFICATION_TAG = "com.cafeai.cafecode.EXTRA_NOTIFICATION_TAG"
 
-    private const val RECENT_ALERT_DEDUPE_MS = 5_000L
-    private const val MAX_RECENT_ALERT_ENTRIES = 128
-
-    private val recentAlertLock = Any()
-    private val recentAlertByTag = LinkedHashMap<String, Long>()
+    private val recentAlerts = RecentAlertDeduplicator(
+        clockMs = { SystemClock.elapsedRealtime() },
+    )
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -55,7 +112,6 @@ object AndroidNotifications {
     ): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         ensureChannel(context)
-        val shouldSilenceDuplicate = recordAndCheckRecentAlert(tag)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -68,33 +124,29 @@ object AndroidNotifications {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = Notification.Builder(context, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .apply {
-                if (body.isNotEmpty()) {
-                    setContentText(body)
-                    setStyle(Notification.BigTextStyle().bigText(body))
+        return recentAlerts.post(tag) { shouldSilenceDuplicate ->
+            val notification = Notification.Builder(context, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .apply {
+                    if (body.isNotEmpty()) {
+                        setContentText(body)
+                        setStyle(Notification.BigTextStyle().bigText(body))
+                    }
                 }
-            }
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(shouldSilenceDuplicate)
-            .setContentIntent(pendingIntent)
-            .build()
-        return try {
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(shouldSilenceDuplicate)
+                .setContentIntent(pendingIntent)
+                .build()
             manager.notify(tag, 0, notification)
-            true
-        } catch (_: Exception) {
-            false
         }
     }
 
     fun cancelNotification(context: Context, tag: String) {
         try {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
-            manager.cancel(tag, 0)
-            synchronized(recentAlertLock) {
-                recentAlertByTag.remove(tag)
+            recentAlerts.clearAfter(tag) {
+                manager.cancel(tag, 0)
             }
         } catch (_: Exception) {
             // Best-effort dismissal only.
@@ -107,30 +159,13 @@ object AndroidNotifications {
             for (statusBarNotification in manager.activeNotifications) {
                 val existingTag = statusBarNotification.tag ?: continue
                 if (!activeTags.contains(existingTag)) {
-                    manager.cancel(existingTag, statusBarNotification.id)
-                    synchronized(recentAlertLock) {
-                        recentAlertByTag.remove(existingTag)
+                    recentAlerts.clearAfter(existingTag) {
+                        manager.cancel(existingTag, statusBarNotification.id)
                     }
                 }
             }
         } catch (_: Exception) {
             // Best-effort reconciliation only.
-        }
-    }
-
-    private fun recordAndCheckRecentAlert(tag: String): Boolean {
-        val nowMs = SystemClock.elapsedRealtime()
-        synchronized(recentAlertLock) {
-            val previous = recentAlertByTag[tag]
-            recentAlertByTag[tag] = nowMs
-            if (recentAlertByTag.size > MAX_RECENT_ALERT_ENTRIES) {
-                val iterator = recentAlertByTag.entries.iterator()
-                while (iterator.hasNext() && recentAlertByTag.size > MAX_RECENT_ALERT_ENTRIES) {
-                    iterator.next()
-                    iterator.remove()
-                }
-            }
-            return previous != null && (nowMs - previous) in 0L..RECENT_ALERT_DEDUPE_MS
         }
     }
 }

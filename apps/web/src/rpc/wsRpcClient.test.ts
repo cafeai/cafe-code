@@ -14,7 +14,6 @@ vi.mock("./wsTransport", () => ({
     reconnect = vi.fn(async () => undefined);
     resetReconnectBackoff = vi.fn();
     request = vi.fn();
-    requestStream = vi.fn();
     subscribe = vi.fn(() => () => undefined);
   },
 }));
@@ -57,7 +56,6 @@ describe("wsRpcClient", () => {
       dispose: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
       request: vi.fn(),
-      requestStream: vi.fn(),
       subscribe: subscribe as unknown as WsTransport["subscribe"],
     };
     const listener = vi.fn();
@@ -70,7 +68,6 @@ describe("wsRpcClient", () => {
     client.server.subscribeProviderQuota({ instanceId: input.instanceId }, listener);
     expect(quota).toHaveBeenLastCalledWith({ instanceId: input.instanceId });
     expect(transport.request).not.toHaveBeenCalled();
-    expect(transport.requestStream).not.toHaveBeenCalled();
   });
 
   it("opts nullable-aware clients into every chat catalog and detail read", async () => {
@@ -97,15 +94,11 @@ describe("wsRpcClient", () => {
         async (execute: (client: WsRpcProtocolClient) => Effect.Effect<unknown, Error>) =>
           Effect.runPromise(execute(protocol)),
       ) as unknown as WsTransport["request"],
-      requestStream: vi.fn(),
       subscribe: vi.fn((execute: (client: WsRpcProtocolClient) => unknown) => {
         execute(protocol);
         return () => undefined;
       }) as unknown as WsTransport["subscribe"],
-    } satisfies Pick<
-      WsTransport,
-      "dispose" | "reconnect" | "request" | "requestStream" | "subscribe"
-    >;
+    } satisfies Pick<WsTransport, "dispose" | "reconnect" | "request" | "subscribe">;
     const client = createWsRpcClient(transport as unknown as WsTransport);
     await client.orchestration.getArchivedShellSnapshot();
     await client.orchestration.getDeletedShellSnapshot();
@@ -156,12 +149,8 @@ describe("wsRpcClient", () => {
       dispose: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
       request: requestMock as unknown as WsTransport["request"],
-      requestStream: vi.fn(),
       subscribe: vi.fn(() => () => undefined),
-    } satisfies Pick<
-      WsTransport,
-      "dispose" | "reconnect" | "request" | "requestStream" | "subscribe"
-    >;
+    } satisfies Pick<WsTransport, "dispose" | "reconnect" | "request" | "subscribe">;
 
     const client = createWsRpcClient(transport as unknown as WsTransport);
     await expect(client.dictation.getStatus()).resolves.toEqual({
@@ -222,12 +211,8 @@ describe("wsRpcClient", () => {
       dispose: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
       request: requestMock as unknown as WsTransport["request"],
-      requestStream: vi.fn(),
       subscribe: vi.fn(() => () => undefined),
-    } satisfies Pick<
-      WsTransport,
-      "dispose" | "reconnect" | "request" | "requestStream" | "subscribe"
-    >;
+    } satisfies Pick<WsTransport, "dispose" | "reconnect" | "request" | "subscribe">;
     const command = {
       type: "thread.turn.steer" as const,
       commandId: "command-steer-1" as never,
@@ -272,12 +257,8 @@ describe("wsRpcClient", () => {
       dispose: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
       request: requestMock as unknown as WsTransport["request"],
-      requestStream: vi.fn(),
       subscribe: vi.fn(() => () => undefined),
-    } satisfies Pick<
-      WsTransport,
-      "dispose" | "reconnect" | "request" | "requestStream" | "subscribe"
-    >;
+    } satisfies Pick<WsTransport, "dispose" | "reconnect" | "request" | "subscribe">;
 
     const client = createWsRpcClient(transport as unknown as WsTransport);
     await client.orchestration.repairAssistantMessageFromProviderJournal({
@@ -328,12 +309,8 @@ describe("wsRpcClient", () => {
       dispose: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
       request: requestMock as unknown as WsTransport["request"],
-      requestStream: vi.fn(),
       subscribe: vi.fn(() => () => undefined),
-    } satisfies Pick<
-      WsTransport,
-      "dispose" | "reconnect" | "request" | "requestStream" | "subscribe"
-    >;
+    } satisfies Pick<WsTransport, "dispose" | "reconnect" | "request" | "subscribe">;
 
     const client = createWsRpcClient(transport as unknown as WsTransport);
     await client.orchestration.repairThreadAssistantMessages({

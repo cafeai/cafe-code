@@ -18,7 +18,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import {
-  createProviderDaemonEventJournal,
   makePersistentProviderDaemonEventJournal,
   TURN_DIFF_JOURNAL_COMPACT_THRESHOLD_CHARS,
 } from "./EventJournal.ts";
@@ -353,60 +352,21 @@ describe("ProviderDaemonEventJournal", () => {
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistenceTest)),
     );
   });
-  it("assigns monotonic cursors and replays events after a cursor", () => {
-    const journal = createProviderDaemonEventJournal({ capacity: 10 });
-    const first = journal.publish(makeRuntimeEvent("event-1"));
-    const second = journal.publish(makeRuntimeEvent("event-2"));
+  it("stops notifying listeners after unsubscribe", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const journal = yield* makePersistentProviderDaemonEventJournal({ capacity: 10 });
+        const received: number[] = [];
+        const unsubscribe = journal.subscribe((record) => {
+          received.push(record.cursor);
+        });
 
-    expect(first.cursor).toBe(1);
-    expect(second.cursor).toBe(2);
-    expect(journal.replayAfter(1)).toEqual([second]);
-    expect(journal.snapshot()).toMatchObject({
-      eventCursor: 2,
-      retainedEventCount: 2,
-      oldestCursor: 1,
-      newestCursor: 2,
-    });
-  });
+        yield* journal.publish(makeRuntimeEvent("event-1"));
+        unsubscribe();
+        yield* journal.publish(makeRuntimeEvent("event-2"));
 
-  it("retains only the configured capacity while preserving cursor sequence", () => {
-    const journal = createProviderDaemonEventJournal({ capacity: 2 });
-    journal.publish(makeRuntimeEvent("event-1"));
-    const second = journal.publish(makeRuntimeEvent("event-2"));
-    const third = journal.publish(makeRuntimeEvent("event-3"));
-
-    expect(journal.replayAfter(0)).toEqual([second, third]);
-    expect(journal.snapshot()).toMatchObject({
-      eventCursor: 3,
-      retainedEventCount: 2,
-      oldestCursor: 2,
-      newestCursor: 3,
-    });
-  });
-
-  it("stops notifying listeners after unsubscribe", () => {
-    const journal = createProviderDaemonEventJournal();
-    const received: number[] = [];
-    const unsubscribe = journal.subscribe((record) => {
-      received.push(record.cursor);
-    });
-
-    journal.publish(makeRuntimeEvent("event-1"));
-    unsubscribe();
-    journal.publish(makeRuntimeEvent("event-2"));
-
-    expect(received).toEqual([1]);
-  });
-
-  it("compacts oversized command events before they enter the in-memory journal", () => {
-    const journal = createProviderDaemonEventJournal();
-    journal.publish(makeCommandEvent("event-large-memory-command", "x".repeat(2_000_000)));
-
-    const event = journal.replayAfter(0)[0]?.event;
-    expect(event?.eventId).toBe(EventId.make("event-large-memory-command"));
-    expect(event?.compaction?.originalEncodedBytes).toBeGreaterThan(1_000_000);
-    expect(encodedRuntimeEventBytes(event)).toBeLessThanOrEqual(
-      PROVIDER_PIPELINE_POLICY.canonicalEventMaxBytes,
+        expect(received).toEqual([1]);
+      }).pipe(Effect.scoped, Effect.provide(SqlitePersistenceTest)),
     );
   });
 

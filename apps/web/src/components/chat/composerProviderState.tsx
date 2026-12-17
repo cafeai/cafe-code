@@ -24,7 +24,6 @@ import {
   shouldRenderTraitsControls,
   TraitsMenuContent,
   type TraitsMenuContentProps,
-  TraitsPicker,
 } from "./TraitsPicker";
 
 export type ComposerProviderStateInput = {
@@ -178,10 +177,7 @@ export function getComposerProviderState(input: ComposerProviderStateInput): Com
   };
 }
 
-function renderTraitsControl(
-  Component: typeof TraitsMenuContent | typeof TraitsPicker,
-  input: TraitsRenderInput,
-): ReactNode {
+export function renderProviderTraitsMenuContent(input: TraitsRenderInput): ReactNode {
   const {
     provider,
     providerInstanceId,
@@ -202,7 +198,7 @@ function renderTraitsControl(
     return null;
   }
   return (
-    <Component
+    <TraitsMenuContent
       provider={provider}
       providerInstanceId={providerInstanceId}
       models={models}
@@ -216,12 +212,4 @@ function renderTraitsControl(
       onPromptChange={onPromptChange}
     />
   );
-}
-
-export function renderProviderTraitsMenuContent(input: TraitsRenderInput): ReactNode {
-  return renderTraitsControl(TraitsMenuContent, input);
-}
-
-export function renderProviderTraitsPicker(input: TraitsRenderInput): ReactNode {
-  return renderTraitsControl(TraitsPicker, input);
 }

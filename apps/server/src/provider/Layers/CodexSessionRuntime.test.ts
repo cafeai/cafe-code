@@ -103,8 +103,10 @@ import {
   commitCodexAggregateRootCompletion,
   commitCodexChildConversationNotification,
   commitCodexRootErrorLifecycleBoundary,
+  countUnsettledCodexPendingSteersForIdle,
   isCodexChildConversationWorkNotification,
   isCodexContextCompactionItemType,
+  isCodexPendingSteerSettledForIdle,
   isCodexPrivateMetadataNotification,
   isCodexUserMessageItemType,
   isTerminalCodexChildThreadReadError,
@@ -485,7 +487,10 @@ for (const request of [
         let accessorReads = 0;
         const runtimeOptions = {
           threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-          binaryPath: "/test-only/never-launched-provider.exe",
+          binaryPath:
+            process.platform === "win32"
+              ? "C:\\test-only\\never-launched-provider.exe"
+              : "/test-only/never-launched-provider.exe",
           environment: {},
           cwd: process.cwd(),
           runtimeMode: "full-access",
@@ -3228,7 +3233,10 @@ describe("Codex subagent thread ownership validation", () => {
           );
         });
         const failure = yield* readCodexSubagentThreadTransient({
-          binaryPath: "/test-only/synthetic-provider-never-spawned.exe",
+          binaryPath:
+            process.platform === "win32"
+              ? "C:\\test-only\\synthetic-provider-never-spawned.exe"
+              : "/test-only/synthetic-provider-never-spawned.exe",
           appServerCwd: "synthetic-cwd",
           rootProviderThreadId: root.id,
           subagentThreadId: nestedChild.id,
@@ -9076,6 +9084,366 @@ describe("Codex steer processing diagnostics", () => {
     assert.equal(result.pending, undefined);
     assert.equal(result.next.get("steer-1")?.processedAt, undefined);
   });
+
+  it("requires steer RPC acknowledgement plus pickup or terminal turn before closeIfIdle", () => {
+    const turnId = TurnId.make("turn-idle-check");
+    const base: CodexPendingSteerProcessing = {
+      steerId: "steer-idle-base",
+      clientCorrelationId: buildCodexSteerClientCorrelationId("message-idle"),
+      providerThreadId: "provider-thread-idle",
+      turnId,
+      requestedAt: "2026-12-14T10:46:11.600Z",
+      promptByteLength: 42,
+      attachmentCount: 0,
+      warningCount: 0,
+    };
+
+    const unackedUnprocessed: CodexPendingSteerProcessing = { ...base, steerId: "s1" };
+    const unackedProcessed: CodexPendingSteerProcessing = {
+      ...base,
+      steerId: "s2",
+      processedAt: "2026-12-14T10:46:11.700Z",
+    };
+    const unackedTerminal: CodexPendingSteerProcessing = {
+      ...base,
+      steerId: "s3",
+      terminalObservedAt: "2026-12-14T10:49:15.562Z",
+      terminalState: "completed",
+    };
+    const ackedUnprocessedActive: CodexPendingSteerProcessing = {
+      ...base,
+      steerId: "s4",
+      acknowledgedAt: "2026-12-14T10:46:11.666Z",
+      acknowledgedAtMs: 66,
+      ackLatencyMs: 66,
+    };
+    const ackedProcessed: CodexPendingSteerProcessing = {
+      ...ackedUnprocessedActive,
+      steerId: "s5",
+      processedAt: "2026-12-14T10:46:11.768Z",
+      processedAtMs: 168,
+    };
+    const ackedTerminal: CodexPendingSteerProcessing = {
+      ...ackedUnprocessedActive,
+      steerId: "s6",
+      terminalObservedAt: "2026-12-14T10:49:15.562Z",
+      terminalState: "completed",
+    };
+
+    assert.equal(isCodexPendingSteerSettledForIdle(unackedUnprocessed), false);
+    assert.equal(isCodexPendingSteerSettledForIdle(unackedProcessed), false);
+    assert.equal(isCodexPendingSteerSettledForIdle(unackedTerminal), false);
+    assert.equal(isCodexPendingSteerSettledForIdle(ackedUnprocessedActive), false);
+    assert.equal(isCodexPendingSteerSettledForIdle(ackedProcessed), true);
+    assert.equal(isCodexPendingSteerSettledForIdle(ackedTerminal), true);
+
+    assert.equal(
+      countUnsettledCodexPendingSteersForIdle(
+        new Map([
+          [ackedProcessed.steerId, ackedProcessed],
+          [ackedTerminal.steerId, ackedTerminal],
+        ]),
+      ),
+      0,
+    );
+    assert.equal(
+      countUnsettledCodexPendingSteersForIdle(
+        new Map([
+          [unackedUnprocessed.steerId, unackedUnprocessed],
+          [unackedProcessed.steerId, unackedProcessed],
+          [unackedTerminal.steerId, unackedTerminal],
+          [ackedUnprocessedActive.steerId, ackedUnprocessedActive],
+          [ackedProcessed.steerId, ackedProcessed],
+          [ackedTerminal.steerId, ackedTerminal],
+        ]),
+      ),
+      4,
+    );
+  });
+
+  effectIt.effect(
+    "allows closeIfIdle after turn completion when steered correlations are settled, and blocks while a steer RPC is still in flight",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "synthetic-idle-steer-thread";
+        const activeTurnId = TurnId.make("turn-idle-steer-1");
+        const secondTurnId = TurnId.make("turn-idle-steer-2");
+        const encoder = new TextEncoder();
+
+        const createHarness = (options: {
+          readonly threadSuffix: string;
+          readonly turnId: TurnId;
+          readonly holdSteerAck?: boolean;
+        }) =>
+          Effect.gen(function* () {
+            const output = yield* Queue.unbounded<Uint8Array>();
+            const steerAckGate = yield* Deferred.make<void>();
+            const steerRequestEntered = yield* Deferred.make<void>();
+            const scope = yield* Scope.make("sequential");
+
+            yield* Effect.addFinalizer(() =>
+              Deferred.succeed(steerAckGate, undefined).pipe(
+                Effect.andThen(Scope.close(scope, Exit.void)),
+                Effect.andThen(Queue.shutdown(output)),
+                Effect.ignore,
+              ),
+            );
+
+            const opened = {
+              cwd: process.cwd(),
+              model: "gpt-6.3-astra",
+              modelProvider: "openai",
+              approvalPolicy: "never",
+              approvalsReviewer: "user",
+              sandbox: { type: "dangerFullAccess" },
+              thread: {
+                id: nativeThreadId,
+                cliVersion: "0.162.1",
+                createdAt: 1,
+                updatedAt: 1,
+                cwd: process.cwd(),
+                ephemeral: false,
+                modelProvider: "openai",
+                preview: "",
+                projectId: null,
+                sessionId: `synthetic-idle-steer-session-${options.threadSuffix}`,
+                source: "appServer",
+                turns: [],
+                status: { type: "idle" },
+              },
+            };
+
+            const emitNative = (frame: unknown) =>
+              Queue.offer(
+                output,
+                encoder.encode(
+                  `${encodeProviderJsonString(decodeNativeNotificationForDiagnostics(frame))}\n`,
+                ),
+              );
+
+            let pending = "";
+            const spawner = ChildProcessSpawner.make(() =>
+              Effect.succeed(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(7003),
+                  exitCode: Effect.never,
+                  isRunning: Effect.succeed(true),
+                  kill: () => Effect.void,
+                  unref: Effect.succeed(Effect.void),
+                  stdin: Sink.forEach((chunk: Uint8Array) =>
+                    Effect.gen(function* () {
+                      pending += new TextDecoder().decode(chunk);
+                      const lines = pending.split("\n");
+                      pending = lines.pop() ?? "";
+                      for (const line of lines) {
+                        const req = decodeProviderJsonString(line) as {
+                          id?: string | number;
+                          method?: string;
+                        };
+                        if (req.id === undefined || req.method === undefined) continue;
+                        if (req.method === "turn/steer") {
+                          if (options.holdSteerAck) {
+                            const requestId = req.id;
+                            yield* Deferred.succeed(steerRequestEntered, undefined);
+                            yield* Effect.gen(function* () {
+                              yield* Deferred.await(steerAckGate);
+                              yield* Queue.offer(
+                                output,
+                                encoder.encode(
+                                  `${encodeProviderJsonString({
+                                    id: requestId,
+                                    result: { turnId: options.turnId },
+                                  })}\n`,
+                                ),
+                              );
+                            }).pipe(Effect.forkChild);
+                            continue;
+                          }
+                          yield* Queue.offer(
+                            output,
+                            encoder.encode(
+                              `${encodeProviderJsonString({
+                                id: req.id,
+                                result: { turnId: options.turnId },
+                              })}\n`,
+                            ),
+                          );
+                          continue;
+                        }
+                        const result =
+                          req.method === "initialize"
+                            ? {
+                                userAgent: "synthetic",
+                                codexHome: process.cwd(),
+                                platformFamily: "synthetic",
+                                platformOs: "synthetic",
+                              }
+                            : req.method === "thread/start"
+                              ? opened
+                              : req.method === "turn/start"
+                                ? { turn: { id: options.turnId, status: "inProgress", items: [] } }
+                                : req.method === "thread/read"
+                                  ? { thread: { ...opened.thread, turns: [] } }
+                                  : {};
+                        yield* Queue.offer(
+                          output,
+                          encoder.encode(`${encodeProviderJsonString({ id: req.id, result })}\n`),
+                        );
+                      }
+                    }),
+                  ),
+                  stdout: Stream.fromQueue(output),
+                  stderr: Stream.empty,
+                  all: Stream.empty,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                }),
+              ),
+            );
+
+            const runtime = yield* makeCodexSessionRuntime({
+              threadId: ThreadId.make(`synthetic-idle-steer-${options.threadSuffix}`),
+              binaryPath:
+                process.platform === "win32"
+                  ? "C:\\test-only\\never-launched-provider.exe"
+                  : "/test-only/never-launched-provider.exe",
+              environment: {},
+              cwd: process.cwd(),
+              runtimeMode: "full-access",
+            }).pipe(
+              Effect.provideService(Scope.Scope, scope),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            );
+
+            const turnDone = yield* Deferred.make<void>();
+            const eventsFiber = yield* runtime.events.pipe(
+              Stream.runForEach((event) =>
+                event.method === "turn/completed"
+                  ? Deferred.succeed(turnDone, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+              ),
+              Effect.forkChild,
+            );
+            yield* Effect.addFinalizer(() => Fiber.interrupt(eventsFiber));
+
+            return { runtime, emitNative, turnDone, steerAckGate, steerRequestEntered };
+          });
+
+        // Phase 1: A steer that was acknowledged and processed (or whose turn
+        // completed) must NOT block closeIfIdle once the turn finishes.
+        const settled = yield* createHarness({ threadSuffix: "settled", turnId: activeTurnId });
+        yield* settled.runtime.start();
+        yield* settled.runtime.sendTurn({ input: "first prompt" });
+        yield* settled.emitNative({
+          method: "turn/started",
+          params: {
+            threadId: nativeThreadId,
+            turn: { id: activeTurnId, status: "inProgress", items: [] },
+          },
+        });
+        const corr1 = buildCodexSteerClientCorrelationId("steer-msg-1");
+        yield* settled.runtime.steerTurn({
+          expectedTurnId: activeTurnId,
+          clientCorrelationId: corr1,
+          input: "steer prompt 1",
+        });
+        yield* settled.emitNative({
+          method: "item/started",
+          params: {
+            threadId: nativeThreadId,
+            turnId: activeTurnId,
+            startedAtMs: 1_800_000_000_000,
+            item: { type: "userMessage", id: "user-steer-item-1", clientId: corr1, content: [] },
+          },
+        });
+        yield* settled.emitNative({
+          method: "item/completed",
+          params: {
+            threadId: nativeThreadId,
+            turnId: activeTurnId,
+            completedAtMs: 1_800_000_000_001,
+            item: { type: "userMessage", id: "user-steer-item-1", clientId: corr1, content: [] },
+          },
+        });
+
+        // While turn is still active, closeIfIdle must refuse.
+        assert.equal(yield* settled.runtime.closeIfIdle!, false);
+
+        yield* settled.emitNative({
+          method: "turn/completed",
+          params: {
+            threadId: nativeThreadId,
+            turn: { id: activeTurnId, status: "completed", items: [] },
+          },
+        });
+        yield* Deferred.await(settled.turnDone);
+        // Yield to let notificationRetirementFence.handle's ensuring finalizer decrement.
+        yield* TestClock.adjust("1 millis");
+
+        assert.equal((yield* settled.runtime.getSession).status, "ready");
+        assert.equal(yield* settled.runtime.closeIfIdle!, true);
+        assert.equal((yield* settled.runtime.getSession).status, "closed");
+
+        // Phase 2: An in-flight steer RPC whose userMessage + turn/completed
+        // notifications already arrived must still block closeIfIdle until the
+        // steer JSON-RPC response itself returns.
+        const inflight = yield* createHarness({
+          threadSuffix: "inflight",
+          turnId: secondTurnId,
+          holdSteerAck: true,
+        });
+        yield* inflight.runtime.start();
+        yield* inflight.runtime.sendTurn({ input: "second prompt" });
+        yield* inflight.emitNative({
+          method: "turn/started",
+          params: {
+            threadId: nativeThreadId,
+            turn: { id: secondTurnId, status: "inProgress", items: [] },
+          },
+        });
+        const corr2 = buildCodexSteerClientCorrelationId("steer-msg-2");
+        const inFlightSteerFiber = yield* inflight.runtime
+          .steerTurn({
+            expectedTurnId: secondTurnId,
+            clientCorrelationId: corr2,
+            input: "steer prompt 2",
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(inflight.steerRequestEntered);
+
+        yield* inflight.emitNative({
+          method: "item/started",
+          params: {
+            threadId: nativeThreadId,
+            turnId: secondTurnId,
+            startedAtMs: 1_800_000_000_002,
+            item: { type: "userMessage", id: "user-steer-item-2", clientId: corr2, content: [] },
+          },
+        });
+        yield* inflight.emitNative({
+          method: "turn/completed",
+          params: {
+            threadId: nativeThreadId,
+            turn: { id: secondTurnId, status: "completed", items: [] },
+          },
+        });
+        yield* Deferred.await(inflight.turnDone);
+        yield* TestClock.adjust("1 millis");
+
+        assert.equal((yield* inflight.runtime.getSession).status, "ready");
+        // Even though userMessage + turn/completed were observed, turn/steer ACK is
+        // still pending so closeIfIdle MUST return false.
+        assert.equal(yield* inflight.runtime.closeIfIdle!, false);
+
+        yield* Deferred.succeed(inflight.steerAckGate, undefined);
+        yield* Fiber.join(inFlightSteerFiber);
+        yield* TestClock.adjust("1 millis");
+
+        assert.equal((yield* inflight.runtime.getSession).status, "ready");
+        assert.equal(yield* inflight.runtime.closeIfIdle!, true);
+        assert.equal((yield* inflight.runtime.getSession).status, "closed");
+      }),
+  );
 });
 
 describe("buildCodexThreadSnapshotBackfillEvents", () => {

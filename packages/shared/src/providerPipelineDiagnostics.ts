@@ -283,10 +283,6 @@ export function releaseProviderWebSocketFrame(bytes: number): void {
   });
 }
 
-export function setProviderWebSocketDiagnostics(values: WebSocketDelta): void {
-  setNumericFields(webSocket, values);
-}
-
 export function snapshotProviderPipelineDiagnostics(): ProviderPipelineDiagnostics {
   const sorted = eventLoopLagSamples.toSorted((left, right) => left - right);
   return {

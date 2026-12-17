@@ -49,6 +49,7 @@ export const DEFAULT_POWER_SAVE_BLOCKER_MODE: PowerSaveBlockerMode = "off";
 
 export const DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS = false;
 export const DEFAULT_SHOW_SIDEBAR_SEARCH = true;
+export const DEFAULT_SHOW_SIDEBAR_DEV_BADGE = true;
 export const DEFAULT_SHOW_SIDEBAR_MASCOT = false;
 export const DEFAULT_SHOW_SIDEBAR_ATTRIBUTION = true;
 export const DEFAULT_DESK_ENABLED = true;
@@ -385,6 +386,9 @@ export const ClientSettingsSchema = Schema.Struct({
   showSidebarSearch: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHOW_SIDEBAR_SEARCH)),
   ),
+  showSidebarDevBadge: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHOW_SIDEBAR_DEV_BADGE)),
+  ),
   showSidebarMascot: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHOW_SIDEBAR_MASCOT)),
   ),
@@ -516,41 +520,6 @@ export type ClientSettings = typeof ClientSettingsSchema.Type;
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientSettingsSchema)({});
 
 export type ClientSettingsKey = keyof ClientSettings;
-
-export const CLIENT_SETTINGS_KEYS = Object.keys(
-  ClientSettingsSchema.fields,
-) as ReadonlyArray<ClientSettingsKey>;
-
-export const CLIENT_SETTINGS_CAPABILITY_DEPENDENT_KEYS = [
-  "defaultEditor",
-  "powerSaveBlockerMode",
-  "keepAwakeWithLidClosed",
-] as const satisfies ReadonlyArray<ClientSettingsKey>;
-
-const CLIENT_SETTINGS_CAPABILITY_DEPENDENT_KEY_SET = new Set<ClientSettingsKey>(
-  CLIENT_SETTINGS_CAPABILITY_DEPENDENT_KEYS,
-);
-
-export function isClientSettingsKey(value: string): value is ClientSettingsKey {
-  return CLIENT_SETTINGS_KEYS.includes(value as ClientSettingsKey);
-}
-
-export function isCapabilityDependentClientSettingsKey(
-  value: ClientSettingsKey,
-): value is (typeof CLIENT_SETTINGS_CAPABILITY_DEPENDENT_KEYS)[number] {
-  return CLIENT_SETTINGS_CAPABILITY_DEPENDENT_KEY_SET.has(value);
-}
-
-export const CLIENT_SETTINGS_EXCLUDED_SECRET_STORES = [
-  "auth-cookies",
-  "bearer-sessions",
-  "pairing-bootstrap-tokens",
-  "provider-credentials",
-  "provider-api-keys",
-  "provider-environment-secrets",
-  "openai-realtime-api-key",
-  "tls-private-keys",
-] as const;
 
 export class ClientSettingsError extends Schema.TaggedErrorClass<ClientSettingsError>()(
   "ClientSettingsError",
@@ -1292,6 +1261,7 @@ export const ClientSettingsPatch = Schema.Struct({
   interfaceScalePercent: Schema.optionalKey(InterfaceScalePercent),
   continueBackgroundAnimations: Schema.optionalKey(Schema.Boolean),
   showSidebarSearch: Schema.optionalKey(Schema.Boolean),
+  showSidebarDevBadge: Schema.optionalKey(Schema.Boolean),
   showSidebarMascot: Schema.optionalKey(Schema.Boolean),
   showSidebarAttribution: Schema.optionalKey(Schema.Boolean),
   brandWordmarkPrefix: Schema.optionalKey(

@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as References from "effect/References";
 import * as Stream from "effect/Stream";
+import { CLAUDE_LOGIN_ERRORS, claudeLoginFailureMessage } from "../provider/claudeLogin.ts";
 import { codexLoginFailureMessage } from "../provider/codexLogin.ts";
 import { GEMINI_LOGIN_ERRORS, geminiLoginFailureMessage } from "../provider/geminiLogin.ts";
 import { grokLoginFailureMessage } from "../provider/grokLogin.ts";
@@ -23,7 +24,9 @@ function deniedReasonForDriver(driver: string | undefined): string {
     ? "Provider sign-in requires the enabled Gemini account and a current authenticated connection over HTTPS or the same machine."
     : driver === "grok"
       ? "Provider sign-in requires the enabled Grok account and a current authenticated connection over HTTPS or the same machine."
-      : "Provider sign-in requires the enabled Codex account and a current authenticated connection over HTTPS or the same machine.";
+      : driver === "claudeAgent"
+        ? "Provider sign-in requires the enabled Claude account and a current authenticated connection over HTTPS or the same machine."
+        : "Provider sign-in requires the enabled Codex account and a current authenticated connection over HTTPS or the same machine.";
 }
 
 /** Private, non-replaying RPC. No device code, OAuth link, or verification link
@@ -108,7 +111,9 @@ export function providerDeviceLogin<AccountError, SessionError>(
               ? "Update the Cafe server to use remote Gemini sign-in."
               : account?.driver === "grok"
                 ? "Update the Cafe server to use Grok device-code sign-in."
-                : "Update the Cafe server to use Codex device-code sign-in.",
+                : account?.driver === "claudeAgent"
+                  ? "Update the Cafe server to use remote Claude sign-in."
+                  : "Update the Cafe server to use Codex device-code sign-in.",
         });
       const inventory = Effect.gen(function* () {
         yield* validate;
@@ -130,7 +135,9 @@ export function providerDeviceLogin<AccountError, SessionError>(
                   ? geminiLoginFailureMessage(error)
                   : account?.driver === "grok"
                     ? grokLoginFailureMessage(error)
-                    : codexLoginFailureMessage(error),
+                    : account?.driver === "claudeAgent"
+                      ? claudeLoginFailureMessage(error)
+                      : codexLoginFailureMessage(error),
             }),
         ),
         Stream.mapEffect((event) =>
@@ -168,10 +175,11 @@ export function submitProviderLoginCode<AccountError, SessionError>(
     ) => Effect.Effect<void, ProviderAdapterError>;
   },
 ) {
+  let accountDriver: string | undefined;
   const denied = () =>
     new ServerProviderLoginError({
       instanceId: input.instanceId,
-      reason: deniedReasonForDriver("gemini"),
+      reason: deniedReasonForDriver(accountDriver ?? "gemini"),
     });
   return Effect.gen(function* () {
     if ((options.role !== "owner" && options.role !== "client") || !options.secureSecretTransport) {
@@ -182,8 +190,9 @@ export function submitProviderLoginCode<AccountError, SessionError>(
       return yield* denied();
     }
     const account = yield* options.getAccount.pipe(Effect.mapError(denied));
+    accountDriver = account?.driver;
     if (
-      account?.driver !== "gemini" ||
+      (account?.driver !== "gemini" && account?.driver !== "claudeAgent") ||
       !canLoginProviderDeviceCode({
         role: options.role,
         secureSecretTransport: options.secureSecretTransport,
@@ -195,13 +204,19 @@ export function submitProviderLoginCode<AccountError, SessionError>(
     if (!options.ownedLoginIds.has(input.loginId)) {
       return yield* new ServerProviderLoginError({
         instanceId: input.instanceId,
-        reason: GEMINI_LOGIN_ERRORS.expired,
+        reason:
+          account.driver === "claudeAgent"
+            ? CLAUDE_LOGIN_ERRORS.expired
+            : GEMINI_LOGIN_ERRORS.expired,
       });
     }
     if (!options.submit) {
       return yield* new ServerProviderLoginError({
         instanceId: input.instanceId,
-        reason: "Update the Cafe server to use remote Gemini sign-in.",
+        reason:
+          account.driver === "claudeAgent"
+            ? "Update the Cafe server to use remote Claude sign-in."
+            : "Update the Cafe server to use remote Gemini sign-in.",
       });
     }
     yield* options.submit(input).pipe(
@@ -209,7 +224,10 @@ export function submitProviderLoginCode<AccountError, SessionError>(
         (error) =>
           new ServerProviderLoginError({
             instanceId: input.instanceId,
-            reason: geminiLoginFailureMessage(error),
+            reason:
+              account.driver === "claudeAgent"
+                ? claudeLoginFailureMessage(error)
+                : geminiLoginFailureMessage(error),
           }),
       ),
     );

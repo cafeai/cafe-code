@@ -72,18 +72,14 @@ function formatShare(percent: number, tokens: number): string {
 }
 
 /**
- * Compare the plotted subtotal with the selected scope. All-time may include
- * tokens predating the daily ledger, and recorded days may lack model rates.
- * Both count against coverage. A priced zero still has a real dollar value.
+ * Show "Unpriced" when recorded volume has no usable rate; a priced zero
+ * still has a real dollar value.
  */
 function formatDailyCost(value: number, tokens: number, pricedTokens: number, locale: UiLocale) {
   if (tokens > 0 && pricedTokens === 0 && value === 0) {
     return uiText("Unpriced", undefined, undefined, locale);
   }
-  const amount = formatUsd(value);
-  return pricedTokens < tokens
-    ? `${amount} · ${uiText("Partial", undefined, undefined, locale)}`
-    : amount;
+  return formatUsd(value);
 }
 
 type Mode = "cost" | "tokens";
@@ -1664,7 +1660,6 @@ function UsageDashboardMetrics({
       </div>
 
       <SettingsSection
-        searchId="usage.chart"
         title={
           mode === "cost"
             ? uiText("Daily cost", undefined, undefined, uiLocale)
@@ -1706,10 +1701,7 @@ function UsageDashboardMetrics({
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        searchId="usage.models"
-        title={uiText("By model", undefined, undefined, uiLocale)}
-      >
+      <SettingsSection title={uiText("By model", undefined, undefined, uiLocale)}>
         {view.providers.length > 0 ? (
           <div
             className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-6 gap-y-4 border-b border-border-subtle px-4 py-4 sm:px-5"

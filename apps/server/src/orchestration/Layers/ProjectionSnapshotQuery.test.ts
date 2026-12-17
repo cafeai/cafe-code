@@ -27,7 +27,10 @@ import {
   THREAD_DETAIL_ACTIVITY_LIMIT,
   THREAD_DETAIL_MESSAGE_LIMIT,
 } from "./ProjectionSnapshotQuery.ts";
-import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import {
+  ProjectionSnapshotQuery,
+  type ProjectionSnapshotQueryShape,
+} from "../Services/ProjectionSnapshotQuery.ts";
 import { hydrateSubagentLifecycleForThread } from "../subagentLifecycleRetention.ts";
 
 const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
@@ -39,6 +42,21 @@ const asMessageId = (value: string): MessageId => MessageId.make(value);
 const asEventId = (value: string): EventId => EventId.make(value);
 const asCheckpointRef = (value: string): CheckpointRef => CheckpointRef.make(value);
 const codexClientCorrelationId = `cafe-steer-v1:${"a".repeat(64)}`;
+
+const getPostTerminalCandidateThreadIds = (
+  snapshotQuery: ProjectionSnapshotQueryShape,
+  activeCodexThreadIds?: ReadonlyArray<ThreadId>,
+  legacyCandidateThreadIds?: ReadonlyArray<ThreadId>,
+) =>
+  snapshotQuery
+    .getPostTerminalStaleSteerCandidates(activeCodexThreadIds, legacyCandidateThreadIds)
+    .pipe(
+      Effect.map((candidates) =>
+        [...new Set(candidates.map((candidate) => candidate.threadId))].toSorted((left, right) =>
+          left.localeCompare(right),
+        ),
+      ),
+    );
 
 function captureThreadDetailStatements(sql: SqlClient.SqlClient) {
   const activityStatements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
@@ -1851,7 +1869,8 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
 
         const shellDerivedLegacyCandidates = [ThreadId.make("thread-stale-steer-candidate")];
         assert.deepStrictEqual(
-          yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(
+          yield* getPostTerminalCandidateThreadIds(
+            snapshotQuery,
             undefined,
             shellDerivedLegacyCandidates,
           ),
@@ -2016,7 +2035,8 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
         assert.deepStrictEqual(
-          yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(
+          yield* getPostTerminalCandidateThreadIds(
+            snapshotQuery,
             undefined,
             shellDerivedLegacyCandidates,
           ),
@@ -2084,7 +2104,8 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
         assert.deepStrictEqual(
-          yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(
+          yield* getPostTerminalCandidateThreadIds(
+            snapshotQuery,
             undefined,
             shellDerivedLegacyCandidates,
           ),
@@ -2576,7 +2597,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         // The candidate scan includes historical terminal evidence even when
         // a newer turn is latest/running. Manual interrupt remains a candidate
         // fact so startup can move it to the retryable queue instead of replay.
-        assert.deepStrictEqual(yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(), [
+        assert.deepStrictEqual(yield* getPostTerminalCandidateThreadIds(snapshotQuery), [
           ThreadId.make("thread-historical-steer"),
         ]);
         const exactCandidates = yield* snapshotQuery.getPostTerminalStaleSteerCandidates();
@@ -2669,7 +2690,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           messageId: MessageId.make("message-retargeted"),
         });
         assert.equal(forgedRecoveryEvidence[0]?.recoveryObserved, false);
-        assert.deepStrictEqual(yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(), [
+        assert.deepStrictEqual(yield* getPostTerminalCandidateThreadIds(snapshotQuery), [
           ThreadId.make("thread-historical-steer"),
         ]);
 
@@ -2734,7 +2755,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           messageId: MessageId.make("message-retargeted"),
         });
         assert.equal(delayedOldRecoveryEvidence[0]?.recoveryObserved, false);
-        assert.deepStrictEqual(yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(), [
+        assert.deepStrictEqual(yield* getPostTerminalCandidateThreadIds(snapshotQuery), [
           ThreadId.make("thread-historical-steer"),
         ]);
 
@@ -2762,10 +2783,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         assert.equal(exactTrustedRecoveryEvidence[0]?.recoveryObserved, true);
         assert.equal(exactTrustedRecoveryEvidence[0]?.interruptRequested, true);
         assert.equal(exactTrustedRecoveryEvidence[0]?.sessionStopRequested, true);
-        assert.deepStrictEqual(
-          yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(),
-          [],
-        );
+        assert.deepStrictEqual(yield* getPostTerminalCandidateThreadIds(snapshotQuery), []);
 
         yield* sql`
         INSERT INTO projection_thread_activities (
@@ -2815,10 +2833,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             })}, '{}'
           )
         `;
-        assert.deepStrictEqual(
-          yield* snapshotQuery.getPostTerminalStaleSteerCandidateThreadIds(),
-          [],
-        );
+        assert.deepStrictEqual(yield* getPostTerminalCandidateThreadIds(snapshotQuery), []);
         const processedRetargeted = yield* snapshotQuery.getCodexSteerAcceptanceEvidence({
           threadId: ThreadId.make("thread-historical-steer"),
           acceptedTurnId: TurnId.make("turn-retargeted-acceptance"),

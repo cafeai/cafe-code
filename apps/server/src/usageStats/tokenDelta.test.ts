@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { selectOutputCounter, tokenDelta } from "./tokenDelta.ts";
+import { selectCounter, tokenDelta } from "./tokenDelta.ts";
 
 function accumulate(values: ReadonlyArray<number>, countFirstObservation: boolean): number {
   let watermark: number | undefined;
@@ -44,21 +44,21 @@ describe("tokenDelta", () => {
   });
 });
 
-describe("selectOutputCounter", () => {
+describe("selectCounter", () => {
   it("prefers the session-cumulative counter when present", () => {
     expect(
-      selectOutputCounter({ usedTokens: 500, totalOutputTokens: 42, outputTokens: 7 }),
+      selectCounter({ usedTokens: 500, totalOutputTokens: 42, outputTokens: 7 }, "outputTokens"),
     ).toEqual({ value: 42, kind: "session-cumulative" });
   });
 
   it("falls back to the per-message counter", () => {
-    expect(selectOutputCounter({ usedTokens: 500, outputTokens: 7 })).toEqual({
+    expect(selectCounter({ usedTokens: 500, outputTokens: 7 }, "outputTokens")).toEqual({
       value: 7,
       kind: "per-message",
     });
   });
 
-  it("returns undefined when no output counter is reported", () => {
-    expect(selectOutputCounter({ usedTokens: 500, inputTokens: 400 })).toBeUndefined();
+  it("returns undefined when no counter for the requested field is reported", () => {
+    expect(selectCounter({ usedTokens: 500, inputTokens: 400 }, "outputTokens")).toBeUndefined();
   });
 });

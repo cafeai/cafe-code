@@ -64,7 +64,6 @@ import {
   ThreadId,
   TurnId,
   ProviderSendTurnInput,
-  type ProviderPrepareFailedRootRecoveryInput,
   type ProviderReadFailedRootRecoveryInput,
   type ProviderFailedRootRecoveryPreparation,
   type ProviderFailedRootRecoverySession,
@@ -5463,7 +5462,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         if (Exit.isFailure(closed)) return yield* Effect.failCause(closed.cause);
       }
     });
-  const manualCompactions = new Set<ThreadId>();
   // A detail click is read-only but still spawns a short-lived app-server when
   // the root is not already live. Bound that resource amplification per
   // configured adapter; retries remain safe and deterministic.
@@ -5613,7 +5611,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         session.stopped = true;
         if (sessions.get(session.threadId) === session) {
           sessions.delete(session.threadId);
-          manualCompactions.delete(session.threadId);
         }
         const exit = yield* Effect.gen(function* () {
           // Revoke management authority before the exact native owner retires.
@@ -6347,16 +6344,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ),
                 );
 
-                if (
-                  sessions.get(input.threadId)?.subagentRuntimeId === event.subagentRuntimeId &&
-                  runtimeEvents.some(
-                    (v) =>
-                      v.threadId === input.threadId &&
-                      (v.type === "turn.completed" || v.type === "session.exited"),
-                  )
-                ) {
-                  manualCompactions.delete(input.threadId);
-                }
                 if (runtimeEvents.length === 0) {
                   const context = bridgeEventLogContext(event, {
                     stage: "map",
@@ -7735,19 +7722,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
   const compactThread: NonNullable<CodexAdapterShape["compactThread"]> = (threadId) =>
     requireSession(threadId).pipe(
-      Effect.flatMap((session) =>
-        Effect.gen(function* () {
-          // Compaction only summarizes native context; it does not own a desktop.
-          manualCompactions.add(threadId);
-          yield* session.runtime.compactThread.pipe(
-            Effect.tapError(() =>
-              Effect.sync(() => {
-                manualCompactions.delete(threadId);
-              }),
-            ),
-          );
-        }),
-      ),
+      // Compaction only summarizes native context; it does not own a desktop.
+      Effect.flatMap((session) => session.runtime.compactThread),
       Effect.mapError((cause) =>
         cause._tag === "ProviderAdapterSessionNotFoundError"
           ? cause

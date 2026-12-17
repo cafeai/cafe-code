@@ -257,6 +257,57 @@ describe("prepareCafeSecretsForSend", () => {
     });
     await expect(prepare("key [sec:abc]")).resolves.toEqual({ ok: false, issue: "failed" });
   });
+
+  it("gates gemini on server capabilities across composer sends and question replies", async () => {
+    const reference = "[CAFE_SECRET_0123456789abcdef0123456789abcdef]";
+    const prepareRpc = vi.fn().mockResolvedValue({ text: `key ${reference}` });
+    install({ capabilities: vi.fn().mockResolvedValue({ supported: true }), prepare: prepareRpc });
+
+    await expect(prepare("key [sec:gemini-ok]", "gemini")).resolves.toEqual({
+      ok: true,
+      text: `key ${reference}`,
+      prepared: true,
+    });
+    await expect(
+      prepareCafeSecretAnswersForSend({
+        environmentId,
+        threadId,
+        instanceId,
+        driver: "gemini",
+        answers: { q1: "key [sec:gemini-ok]" },
+        isCurrent: () => true,
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      answers: { q1: `key ${reference}` },
+    });
+
+    resetCafeSecretsCapabilityCacheForTests();
+    const prepareBlocked = vi.fn();
+    install({
+      capabilities: vi.fn().mockResolvedValue({ supported: false }),
+      prepare: prepareBlocked,
+    });
+    await expect(prepare("key [sec:gemini-blocked]", "gemini")).resolves.toEqual({
+      ok: false,
+      issue: "unsupported",
+    });
+    await expect(
+      prepareCafeSecretAnswersForSend({
+        environmentId,
+        threadId,
+        instanceId,
+        driver: "gemini",
+        answers: { q1: "key [sec:gemini-blocked]" },
+        isCurrent: () => true,
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      issue: "unsupported",
+      questionId: "q1",
+    });
+    expect(prepareBlocked).not.toHaveBeenCalled();
+  });
 });
 
 describe("capability ownership", () => {

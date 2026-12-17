@@ -133,17 +133,6 @@ export const AxiomCreditBillingSummaryResponse = Schema.Struct({
   }),
 });
 export type AxiomCreditBillingSummaryResponse = typeof AxiomCreditBillingSummaryResponse.Type;
-/** Preserve the native integer microUSD balance without floating-point rounding. */
-export const axiomCreditBalance = (microusd: number) => {
-  const amount = BigInt(microusd);
-  const positive = amount < 0n ? -amount : amount;
-  return (
-    (amount < 0n ? "-" : "") +
-    String(positive / 1000000n) +
-    "." +
-    String(positive % 1000000n).padStart(6, "0")
-  );
-};
 /** Format a scaled integer USD amount to whole cents without overstating spendable credit. */
 export const axiomUsdCreditBalance = (units: bigint, scale: bigint): string => {
   const centScale = scale / 100n;

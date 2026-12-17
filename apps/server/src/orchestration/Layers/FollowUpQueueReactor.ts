@@ -9,6 +9,7 @@ import {
 import {
   findCafeSecretReferenceRanges,
   hasCafeSecretReference,
+  serverProviderSupportsCafeSecrets,
   supportsCafeSecrets,
 } from "@cafecode/shared/cafeSecrets";
 import { makeDrainableWorker } from "@cafecode/shared/DrainableWorker";
@@ -95,12 +96,14 @@ const make = Effect.gen(function* () {
     return [...woken];
   };
 
+  // Pure read-only check: expired leases are deleted only by the reaper (which
+  // enqueues every woken thread) so querying one thread never consumes another
+  // thread's pending expiry wake.
   const hasActiveEditHold = (
     threadId: ThreadId,
     itemId: FollowUpQueueItemId,
     nowMs: number,
   ): boolean => {
-    pruneExpiredEditHolds(nowMs);
     for (const threadHolds of editHoldsByConnection.values()) {
       const lease = threadHolds.get(threadId);
       if (lease && lease.itemId === itemId && lease.expiresAtMs > nowMs) {
@@ -117,7 +120,6 @@ const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
-      pruneExpiredEditHolds(nowMs);
       for (const [holderConnectionId, threadHolds] of editHoldsByConnection) {
         if (holderConnectionId === connectionId) continue;
         const lease = threadHolds.get(threadId);
@@ -180,7 +182,15 @@ const make = Effect.gen(function* () {
       }
 
       if (hasCafeSecretReference(head.promptText)) {
-        if (!supportsCafeSecrets(instance.driverKind)) {
+        let providerSupported = supportsCafeSecrets(instance.driverKind);
+        if (providerSupported && instance.driverKind === "gemini") {
+          providerSupported = instance.snapshot
+            ? serverProviderSupportsCafeSecrets(
+                yield* instance.snapshot.getCurrentSnapshot ?? instance.snapshot.getSnapshot,
+              )
+            : false;
+        }
+        if (!providerSupported) {
           yield* blockHeadItem({
             threadId,
             item: head,
@@ -521,6 +531,7 @@ const make = Effect.gen(function* () {
           ),
         ),
       ),
+      { startImmediately: true },
     );
 
     const pendingThreads = yield* sql<{ readonly threadId: ThreadId }>`

@@ -19,6 +19,7 @@ import type {
   OrchestrationThreadShell,
   OrchestrationThreadActivity,
   ProjectId,
+  ProviderThreadGoal,
   ScopedProjectRef,
   ScopedThreadRef,
 } from "@cafecode/contracts";
@@ -116,6 +117,8 @@ export interface EnvironmentState {
   activityByThreadId: Record<ThreadId, Record<string, OrchestrationThreadActivity>>;
   /** Detail-only display omission; absence on a legacy snapshot stays unknown. */
   pendingRequestRetentionTruncatedByThreadId?: Record<ThreadId, boolean | undefined>;
+  /** Detail-only provider-owned goal state; shell snapshots intentionally omit objectives. */
+  threadGoalById?: Record<ThreadId, ProviderThreadGoal | null>;
   /** Detail-only origin/description/provenance, read by the metadata dialog. */
   threadOrganizationById?: Record<ThreadId, ThreadOrganizationDetail>;
   /** Server-owned follow-up queue items per thread. */
@@ -161,6 +164,7 @@ const initialEnvironmentState: EnvironmentState = {
   activityIdsByThreadId: {},
   activityByThreadId: {},
   pendingRequestRetentionTruncatedByThreadId: {},
+  threadGoalById: {},
   proposedPlanIdsByThreadId: {},
   proposedPlanByThreadId: {},
   turnDiffIdsByThreadId: {},
@@ -360,7 +364,10 @@ function mapThread(thread: OrchestrationThread, environmentId: EnvironmentId): T
     turnDiffSummaries: thread.checkpoints.map(mapTurnDiffSummary),
     activities: thread.activities.map((activity) => ({ ...activity })),
     pendingRequestRetentionTruncated: thread.pendingRequestRetentionTruncated,
-    goal: thread.goal ?? null,
+    goal:
+      thread.goal !== undefined && thread.goal !== null && thread.goal.threadId === thread.id
+        ? { ...thread.goal }
+        : null,
     ...(thread.queuedFollowUps !== undefined && thread.queuedFollowUps.length > 0
       ? { queuedFollowUps: thread.queuedFollowUps }
       : {}),
@@ -949,6 +956,24 @@ function threadOrganizationsEqual(
   );
 }
 
+function threadGoalsEqual(
+  left: ProviderThreadGoal | null | undefined,
+  right: ProviderThreadGoal | null | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left == null || right == null) return false;
+  return (
+    left.threadId === right.threadId &&
+    left.objective === right.objective &&
+    left.status === right.status &&
+    left.tokenBudget === right.tokenBudget &&
+    left.tokensUsed === right.tokensUsed &&
+    left.timeUsedSeconds === right.timeUsedSeconds &&
+    left.createdAt === right.createdAt &&
+    left.updatedAt === right.updatedAt
+  );
+}
+
 function writeThreadState(
   state: EnvironmentState,
   nextThread: Thread,
@@ -1099,6 +1124,28 @@ function writeThreadState(
         [nextThread.id]: nextThread.pendingRequestRetentionTruncated,
       },
     };
+  }
+
+  const previousGoal = nextState.threadGoalById?.[nextThread.id];
+  if (!threadGoalsEqual(previousGoal, nextThread.goal)) {
+    if (nextThread.goal !== undefined) {
+      nextState = {
+        ...nextState,
+        threadGoalById: {
+          ...nextState.threadGoalById,
+          [nextThread.id]: nextThread.goal,
+        },
+      };
+    } else if (
+      nextState.threadGoalById !== undefined &&
+      Object.hasOwn(nextState.threadGoalById, nextThread.id)
+    ) {
+      const { [nextThread.id]: _removedGoal, ...rest } = nextState.threadGoalById;
+      nextState = {
+        ...nextState,
+        threadGoalById: rest,
+      };
+    }
   }
 
   if (previousThread?.proposedPlans !== nextThread.proposedPlans) {
@@ -1277,6 +1324,7 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     [threadId]: _removedPendingRequestRetention,
     ...pendingRequestRetentionTruncatedByThreadId
   } = state.pendingRequestRetentionTruncatedByThreadId ?? {};
+  const { [threadId]: _removedGoal, ...threadGoalById } = state.threadGoalById ?? {};
   const { [threadId]: _removedPlanIds, ...proposedPlanIdsByThreadId } =
     state.proposedPlanIdsByThreadId;
   const { [threadId]: _removedPlans, ...proposedPlanByThreadId } = state.proposedPlanByThreadId;
@@ -1306,6 +1354,7 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     activityIdsByThreadId,
     activityByThreadId,
     pendingRequestRetentionTruncatedByThreadId,
+    threadGoalById,
     proposedPlanIdsByThreadId,
     proposedPlanByThreadId,
     turnDiffIdsByThreadId,
@@ -2146,6 +2195,7 @@ function syncEnvironmentShellSnapshot(
       state.pendingRequestRetentionTruncatedByThreadId ?? {},
       nextThreadIds,
     ),
+    threadGoalById: retainThreadScopedRecord(state.threadGoalById ?? {}, nextThreadIds),
     threadOrganizationById: retainThreadScopedRecord(
       state.threadOrganizationById ?? {},
       nextThreadIds,
@@ -2251,6 +2301,8 @@ export function evictServerThreadDetail(
     Object.hasOwn(environmentState.activityByThreadId, threadId) ||
     (environmentState.pendingRequestRetentionTruncatedByThreadId !== undefined &&
       Object.hasOwn(environmentState.pendingRequestRetentionTruncatedByThreadId, threadId)) ||
+    (environmentState.threadGoalById !== undefined &&
+      Object.hasOwn(environmentState.threadGoalById, threadId)) ||
     (environmentState.threadOrganizationById !== undefined &&
       Object.hasOwn(environmentState.threadOrganizationById, threadId)) ||
     Object.hasOwn(environmentState.proposedPlanIdsByThreadId, threadId) ||
@@ -2287,6 +2339,12 @@ export function evictServerThreadDetail(
     pendingRequestRetentionTruncatedByThreadId = rest;
   }
 
+  let threadGoalById = environmentState.threadGoalById;
+  if (threadGoalById !== undefined && Object.hasOwn(threadGoalById, threadId)) {
+    const { [threadId]: _removedGoal, ...rest } = threadGoalById;
+    threadGoalById = rest;
+  }
+
   let threadOrganizationById = environmentState.threadOrganizationById;
   if (threadOrganizationById !== undefined && Object.hasOwn(threadOrganizationById, threadId)) {
     const { [threadId]: _removedOrg, ...rest } = threadOrganizationById;
@@ -2301,6 +2359,7 @@ export function evictServerThreadDetail(
     ...(pendingRequestRetentionTruncatedByThreadId !== undefined
       ? { pendingRequestRetentionTruncatedByThreadId }
       : {}),
+    ...(threadGoalById !== undefined ? { threadGoalById } : {}),
     ...(threadOrganizationById !== undefined ? { threadOrganizationById } : {}),
     proposedPlanIdsByThreadId,
     proposedPlanByThreadId,
@@ -2715,9 +2774,12 @@ function applyEnvironmentOrchestrationEvent(
     }
 
     case "thread.goal-synced":
+      if (event.payload.goal !== null && event.payload.goal.threadId !== event.payload.threadId) {
+        return state;
+      }
       return updateThreadState(state, event.payload.threadId, (thread) => ({
         ...thread,
-        goal: event.payload.goal,
+        goal: event.payload.goal === null ? null : { ...event.payload.goal },
         updatedAt: event.occurredAt,
       }));
 
@@ -3630,16 +3692,6 @@ export function selectSidebarThreadSummaryByRef(
   return ref
     ? selectEnvironmentState(state, ref.environmentId).sidebarThreadSummaryById[ref.threadId]
     : undefined;
-}
-
-export function selectThreadIdsByProjectRef(
-  state: AppState,
-  ref: ScopedProjectRef | null | undefined,
-): ThreadId[] {
-  return ref
-    ? (selectEnvironmentState(state, ref.environmentId).threadIdsByProjectId[ref.projectId] ??
-        EMPTY_THREAD_IDS)
-    : EMPTY_THREAD_IDS;
 }
 
 export function setError(

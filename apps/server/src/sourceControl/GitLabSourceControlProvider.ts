@@ -1,5 +1,4 @@
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import { SourceControlProviderError } from "@cafecode/contracts";
 
 import * as GitLabCli from "./GitLabCli.ts";
@@ -73,5 +72,3 @@ export const make = Effect.fn("makeGitLabSourceControlProvider")(function* () {
         .pipe(Effect.mapError((error) => providerError("getRepositoryCloneUrls", error))),
   });
 });
-
-export const layer = Layer.effect(SourceControlProvider.SourceControlProvider, make());

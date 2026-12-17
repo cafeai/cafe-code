@@ -460,7 +460,7 @@ export const deleteThreadFollowUpState = Effect.fn("deleteThreadFollowUpState")(
   `;
 });
 
-export function collectAttachmentRelativePathsForAttachments(
+function collectAttachmentRelativePathsForAttachments(
   attachments: readonly ChatAttachment[],
 ): Set<string> {
   const relativePaths = new Set<string>();
@@ -485,14 +485,6 @@ export function collectFollowUpAttachmentRelativePaths(
   return relativePaths;
 }
 
-function collectAttachmentIds(attachments: readonly ChatAttachment[]): Set<string> {
-  const ids = new Set<string>();
-  for (const attachment of attachments) {
-    ids.add(attachment.id);
-  }
-  return ids;
-}
-
 /**
  * Remove attachment content commitments for queued attachments that are no
  * longer referenced by any transcript message or remaining follow-up item on
@@ -506,9 +498,8 @@ export const pruneUnreferencedFollowUpAttachments = Effect.fn(
   threadId: ThreadId,
   candidateAttachments: readonly ChatAttachment[],
 ) {
-  if (candidateAttachments.length === 0) {
-    return [] as string[];
-  }
+  const relativePathsToDelete: string[] = [];
+  if (candidateAttachments.length === 0) return relativePathsToDelete;
 
   const candidateById = new Map<string, ChatAttachment>();
   for (const attachment of candidateAttachments) {
@@ -517,41 +508,27 @@ export const pruneUnreferencedFollowUpAttachments = Effect.fn(
 
   const referencedIds = new Set<string>();
 
-  const messageRows = yield* sql<{ readonly attachments_json: string | null }>`
+  const references = yield* sql<{ readonly attachments_json: string }>`
     SELECT attachments_json
     FROM projection_thread_messages
     WHERE thread_id = ${threadId} AND attachments_json IS NOT NULL
-  `;
-  for (const row of messageRows) {
-    if (!row.attachments_json) continue;
-    try {
-      const parsed = decodeAttachmentsJson(row.attachments_json);
-      for (const id of collectAttachmentIds(parsed)) {
-        referencedIds.add(id);
-      }
-    } catch {
-      // Malformed historical attachment payloads cannot release candidate paths.
-    }
-  }
-
-  const followUpRows = yield* sql<{ readonly attachments_json: string }>`
+    UNION ALL
     SELECT attachments_json
     FROM projection_thread_follow_ups
     WHERE thread_id = ${threadId}
   `;
-  for (const row of followUpRows) {
+  for (const row of references) {
     try {
-      const parsed = decodeAttachmentsJson(row.attachments_json);
-      for (const id of collectAttachmentIds(parsed)) {
-        referencedIds.add(id);
+      for (const attachment of decodeAttachmentsJson(row.attachments_json)) {
+        referencedIds.add(attachment.id);
       }
     } catch {
-      // Fail closed if follow-up JSON is unreadable.
+      // An unreadable row could reference any candidate. Keep its files and commitments.
+      return relativePathsToDelete;
     }
   }
 
   const unreferencedIds: string[] = [];
-  const relativePathsToDelete: string[] = [];
   for (const [attachmentId, attachment] of candidateById) {
     if (referencedIds.has(attachmentId)) continue;
     unreferencedIds.push(attachmentId);

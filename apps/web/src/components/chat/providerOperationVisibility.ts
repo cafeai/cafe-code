@@ -85,6 +85,17 @@ function boundedText(
   };
 }
 
+/** Keep extracted failure prose inert, bounded, and free of control/bidi characters. */
+export function sanitizeWorkLogFailureText(
+  value: unknown,
+  limit = 2_048,
+): { text: string; truncated: boolean } | undefined {
+  const result = boundedText(value, limit);
+  if (!result) return undefined;
+  const trimmed = result.text.trim();
+  return trimmed.length > 0 ? { text: trimmed, truncated: result.truncated } : undefined;
+}
+
 export function mergeClaudeCommandInspections(
   previous: ClaudeCommandInspection,
   next: ClaudeCommandInspection,

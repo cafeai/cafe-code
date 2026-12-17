@@ -36,7 +36,8 @@ import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
-import { storeFileAttachment } from "../../fileAttachmentStore.ts";
+import { readStoredFileAttachment, storeFileAttachment } from "../../fileAttachmentStore.ts";
+import { deleteThreadAttachments } from "../threadHardDelete.ts";
 import {
   computeAttachmentContentSha256,
   insertAttachmentContentCommitment,
@@ -2856,7 +2857,277 @@ it.layer(
 it.layer(Layer.fresh(makeProjectionPipelinePrefixedTestLayer("t3-projection-attachments-revert-")))(
   "OrchestrationProjectionPipeline",
   (it) => {
-    it.effect("removes thread attachment directory when thread is deleted", () =>
+    it.effect(
+      "preserves thread attachments through soft delete and restore while cancelling queued follow-ups",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sql = yield* SqlClient.SqlClient;
+          const projectionPipeline = yield* OrchestrationProjectionPipeline;
+          const eventStore = yield* OrchestrationEventStore;
+          const { attachmentsDir } = yield* ServerConfig;
+          const now = "2026-01-01T00:00:00.000Z";
+          const deletedAt = "2026-01-01T00:01:00.000Z";
+          const restoredAt = "2026-01-01T00:02:00.000Z";
+          const threadId = ThreadId.make("Thread Delete.Files");
+          const attachmentId = "thread-delete-files-00000000-0000-4000-8000-000000000001";
+          const otherThreadAttachmentId =
+            "thread-delete-files-extra-00000000-0000-4000-8000-000000000002";
+
+          const appendAndProject = (event: Parameters<typeof eventStore.append>[0]) =>
+            eventStore
+              .append(event)
+              .pipe(Effect.flatMap((savedEvent) => projectionPipeline.projectEvent(savedEvent)));
+
+          yield* appendAndProject({
+            type: "project.created",
+            eventId: EventId.make("evt-delete-files-1"),
+            aggregateKind: "project",
+            aggregateId: ProjectId.make("project-delete-files"),
+            occurredAt: now,
+            commandId: CommandId.make("cmd-delete-files-1"),
+            causationEventId: null,
+            correlationId: CorrelationId.make("cmd-delete-files-1"),
+            metadata: {},
+            payload: {
+              projectId: ProjectId.make("project-delete-files"),
+              title: "Project Delete Files",
+              workspaceRoot: "/tmp/project-delete-files",
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+
+          yield* appendAndProject({
+            type: "thread.created",
+            eventId: EventId.make("evt-delete-files-2"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: now,
+            commandId: CommandId.make("cmd-delete-files-2"),
+            causationEventId: null,
+            correlationId: CorrelationId.make("cmd-delete-files-2"),
+            metadata: {},
+            payload: {
+              threadId,
+              projectId: ProjectId.make("project-delete-files"),
+              title: "Thread Delete Files",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5-codex",
+              },
+              runtimeMode: "full-access",
+              branch: null,
+              worktreePath: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+
+          const threadAttachmentPath = path.join(attachmentsDir, `${attachmentId}.png`);
+          const otherThreadAttachmentPath = path.join(
+            attachmentsDir,
+            `${otherThreadAttachmentId}.png`,
+          );
+          const imageBytes = new TextEncoder().encode("image");
+          const ownFileBytes = new TextEncoder().encode("own");
+          yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
+          yield* fileSystem.writeFile(threadAttachmentPath, imageBytes);
+          yield* fileSystem.writeFileString(otherThreadAttachmentPath, "other-thread");
+          const ownFile = yield* Effect.promise(() =>
+            storeFileAttachment({
+              attachmentsDir,
+              threadId,
+              name: "own.tex",
+              mimeType: "text/plain",
+              bytes: ownFileBytes,
+            }),
+          );
+          const collisionFile = yield* Effect.promise(() =>
+            storeFileAttachment({
+              attachmentsDir,
+              threadId: "thread-delete-files",
+              name: "other.tex",
+              mimeType: "text/plain",
+              bytes: new TextEncoder().encode("other"),
+            }),
+          );
+          const ownSidecar = path.join(attachmentsDir, `${ownFile.id}.provider.tex`);
+          yield* fileSystem.writeFileString(ownSidecar, "own");
+
+          yield* insertAttachmentContentCommitment({
+            sql,
+            attachmentId,
+            threadId,
+            contentSha256: computeAttachmentContentSha256(imageBytes),
+            sizeBytes: imageBytes.byteLength,
+          });
+          yield* insertAttachmentContentCommitment({
+            sql,
+            attachmentId: ownFile.id,
+            threadId,
+            contentSha256: computeAttachmentContentSha256(ownFileBytes),
+            sizeBytes: ownFileBytes.byteLength,
+          });
+
+          yield* appendAndProject({
+            type: "thread.message-sent",
+            eventId: EventId.make("evt-delete-files-3"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: now,
+            commandId: CommandId.make("cmd-delete-files-3"),
+            causationEventId: null,
+            correlationId: CorrelationId.make("cmd-delete-files-3"),
+            metadata: {},
+            payload: {
+              threadId,
+              messageId: MessageId.make("message-delete-files"),
+              role: "user",
+              text: "Keep across Trash and Restore",
+              attachments: [
+                {
+                  type: "image",
+                  id: attachmentId,
+                  name: "delete.png",
+                  mimeType: "image/png",
+                  sizeBytes: imageBytes.byteLength,
+                },
+                ownFile,
+              ],
+              turnId: null,
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+
+          yield* appendAndProject({
+            type: "thread.follow-up-enqueued",
+            eventId: EventId.make("evt-delete-files-queue"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: now,
+            commandId: CommandId.make("cmd-delete-files-queue"),
+            causationEventId: null,
+            correlationId: CorrelationId.make("cmd-delete-files-queue"),
+            metadata: {},
+            payload: {
+              threadId,
+              item: {
+                id: FollowUpQueueItemId.make("fu-delete-files-1"),
+                sortOrder: 0,
+                revision: 1,
+                promptText: "Do not replay after restore",
+                attachments: [],
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5-codex",
+                },
+                runtimeMode: "full-access",
+                interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                queuedAt: now,
+                updatedAt: now,
+                blockedCode: null,
+                blockedReason: null,
+              },
+            },
+          });
+          assert.equal((yield* readThreadFollowUpState(sql, threadId)).items.length, 1);
+
+          yield* appendAndProject({
+            type: "thread.deleted",
+            eventId: EventId.make("evt-delete-files-4"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: deletedAt,
+            commandId: CommandId.make("cmd-delete-files-4"),
+            causationEventId: null,
+            correlationId: CorrelationId.make("cmd-delete-files-4"),
+            metadata: {},
+            payload: {
+              threadId,
+              deletedAt,
+            },
+          });
+
+          // Soft delete cancels queued follow-ups while keeping image/file
+          // attachments, metadata, sidecars, and commitments intact for Undo.
+          const trashedFollowUpState = yield* readThreadFollowUpState(sql, threadId);
+          assert.deepEqual(trashedFollowUpState, { items: [], paused: false });
+          assert.isTrue(yield* exists(threadAttachmentPath));
+          assert.isTrue(yield* exists(otherThreadAttachmentPath));
+          assert.isTrue(yield* exists(path.join(attachmentsDir, `${ownFile.id}.bin`)));
+          assert.isTrue(yield* exists(path.join(attachmentsDir, `${ownFile.id}.metadata.json`)));
+          assert.isTrue(yield* exists(ownSidecar));
+          assert.isTrue(yield* exists(path.join(attachmentsDir, `${collisionFile.id}.bin`)));
+          assert.isTrue(
+            yield* exists(path.join(attachmentsDir, `${collisionFile.id}.metadata.json`)),
+          );
+          const trashedCommitments = yield* sql<{ readonly attachmentId: string }>`
+            SELECT attachment_id AS "attachmentId"
+            FROM attachment_content_commitments
+            WHERE thread_id = ${threadId}
+            ORDER BY attachment_id
+          `;
+          assert.equal(trashedCommitments.length, 2);
+
+          yield* appendAndProject({
+            type: "thread.restored",
+            eventId: EventId.make("evt-delete-files-5"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: restoredAt,
+            commandId: CommandId.make("cmd-delete-files-5"),
+            causationEventId: null,
+            correlationId: CorrelationId.make("cmd-delete-files-5"),
+            metadata: {},
+            payload: {
+              threadId,
+              updatedAt: restoredAt,
+            },
+          });
+
+          const restoredThreadRows = yield* sql<{ readonly deletedAt: string | null }>`
+            SELECT deleted_at AS "deletedAt"
+            FROM projection_threads
+            WHERE thread_id = ${threadId}
+          `;
+          assert.deepEqual(restoredThreadRows, [{ deletedAt: null }]);
+          assert.deepEqual(yield* readThreadFollowUpState(sql, threadId), {
+            items: [],
+            paused: false,
+          });
+          assert.isTrue(yield* exists(threadAttachmentPath));
+          assert.isTrue(yield* exists(ownSidecar));
+          const restoredStoredFile = yield* Effect.promise(() =>
+            readStoredFileAttachment({
+              attachmentsDir,
+              attachment: ownFile,
+              threadId,
+            }),
+          );
+          assert.equal(new TextDecoder().decode(restoredStoredFile.bytes), "own");
+
+          // Permanent-delete cleanup removes only this thread's attachments and
+          // preserves colliding-segment files owned by another thread.
+          yield* deleteThreadAttachments(threadId);
+          assert.isFalse(yield* exists(threadAttachmentPath));
+          assert.isTrue(yield* exists(otherThreadAttachmentPath));
+          assert.isFalse(yield* exists(path.join(attachmentsDir, `${ownFile.id}.bin`)));
+          assert.isFalse(yield* exists(path.join(attachmentsDir, `${ownFile.id}.metadata.json`)));
+          assert.isFalse(yield* exists(ownSidecar));
+          assert.isTrue(yield* exists(path.join(attachmentsDir, `${collisionFile.id}.bin`)));
+          assert.isTrue(
+            yield* exists(path.join(attachmentsDir, `${collisionFile.id}.metadata.json`)),
+          );
+        }),
+    );
+
+    it.effect("preserves shared forked image attachments when the source thread reverts", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -2864,10 +3135,11 @@ it.layer(Layer.fresh(makeProjectionPipelinePrefixedTestLayer("t3-projection-atta
         const eventStore = yield* OrchestrationEventStore;
         const { attachmentsDir } = yield* ServerConfig;
         const now = "2026-01-01T00:00:00.000Z";
-        const threadId = ThreadId.make("Thread Delete.Files");
-        const attachmentId = "thread-delete-files-00000000-0000-4000-8000-000000000001";
-        const otherThreadAttachmentId =
-          "thread-delete-files-extra-00000000-0000-4000-8000-000000000002";
+        const projectId = ProjectId.make("project-shared-revert");
+        const sourceThreadId = ThreadId.make("source-shared-revert");
+        const forkThreadId = ThreadId.make("fork-shared-revert");
+        const keepId = "source-shared-revert-00000000-0000-4000-8000-000000000001";
+        const sharedId = "source-shared-revert-00000000-0000-4000-8000-000000000002";
 
         const appendAndProject = (event: Parameters<typeof eventStore.append>[0]) =>
           eventStore
@@ -2876,18 +3148,18 @@ it.layer(Layer.fresh(makeProjectionPipelinePrefixedTestLayer("t3-projection-atta
 
         yield* appendAndProject({
           type: "project.created",
-          eventId: EventId.make("evt-delete-files-1"),
+          eventId: EventId.make("evt-shared-rev-1"),
           aggregateKind: "project",
-          aggregateId: ProjectId.make("project-delete-files"),
+          aggregateId: projectId,
           occurredAt: now,
-          commandId: CommandId.make("cmd-delete-files-1"),
+          commandId: CommandId.make("cmd-shared-rev-1"),
           causationEventId: null,
-          correlationId: CorrelationId.make("cmd-delete-files-1"),
+          correlationId: CorrelationId.make("cmd-shared-rev-1"),
           metadata: {},
           payload: {
-            projectId: ProjectId.make("project-delete-files"),
-            title: "Project Delete Files",
-            workspaceRoot: "/tmp/project-delete-files",
+            projectId,
+            title: "Project Shared Revert",
+            workspaceRoot: "/tmp/project-shared-revert",
             defaultModelSelection: null,
             scripts: [],
             createdAt: now,
@@ -2895,119 +3167,132 @@ it.layer(Layer.fresh(makeProjectionPipelinePrefixedTestLayer("t3-projection-atta
           },
         });
 
-        yield* appendAndProject({
-          type: "thread.created",
-          eventId: EventId.make("evt-delete-files-2"),
-          aggregateKind: "thread",
-          aggregateId: threadId,
-          occurredAt: now,
-          commandId: CommandId.make("cmd-delete-files-2"),
-          causationEventId: null,
-          correlationId: CorrelationId.make("cmd-delete-files-2"),
-          metadata: {},
-          payload: {
-            threadId,
-            projectId: ProjectId.make("project-delete-files"),
-            title: "Thread Delete Files",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("codex"),
-              model: "gpt-5-codex",
-            },
-            runtimeMode: "full-access",
-            branch: null,
-            worktreePath: null,
-            createdAt: now,
-            updatedAt: now,
-          },
-        });
-
-        yield* appendAndProject({
-          type: "thread.message-sent",
-          eventId: EventId.make("evt-delete-files-3"),
-          aggregateKind: "thread",
-          aggregateId: threadId,
-          occurredAt: now,
-          commandId: CommandId.make("cmd-delete-files-3"),
-          causationEventId: null,
-          correlationId: CorrelationId.make("cmd-delete-files-3"),
-          metadata: {},
-          payload: {
-            threadId,
-            messageId: MessageId.make("message-delete-files"),
-            role: "user",
-            text: "Delete",
-            attachments: [
-              {
-                type: "image",
-                id: attachmentId,
-                name: "delete.png",
-                mimeType: "image/png",
-                sizeBytes: 5,
+        for (const [index, threadId] of [sourceThreadId, forkThreadId].entries()) {
+          yield* appendAndProject({
+            type: "thread.created",
+            eventId: EventId.make(`evt-shared-rev-thread-${index}`),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: now,
+            commandId: CommandId.make(`cmd-shared-rev-thread-${index}`),
+            causationEventId: null,
+            correlationId: CorrelationId.make(`cmd-shared-rev-thread-${index}`),
+            metadata: {},
+            payload: {
+              threadId,
+              projectId,
+              title: `Thread ${index}`,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5-codex",
               },
-            ],
-            turnId: null,
-            streaming: false,
-            createdAt: now,
-            updatedAt: now,
-          },
-        });
+              runtimeMode: "full-access",
+              branch: null,
+              worktreePath: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+        }
 
-        const threadAttachmentPath = path.join(attachmentsDir, `${attachmentId}.png`);
-        const otherThreadAttachmentPath = path.join(
-          attachmentsDir,
-          `${otherThreadAttachmentId}.png`,
-        );
+        for (const [turnCount, turnId, messageId, id] of [
+          [1, TurnId.make("turn-keep"), MessageId.make("msg-keep"), keepId],
+          [2, TurnId.make("turn-shared"), MessageId.make("msg-shared"), sharedId],
+        ] as const) {
+          yield* appendAndProject({
+            type: "thread.turn-diff-completed",
+            eventId: EventId.make(`evt-shared-rev-turn-${turnCount}`),
+            aggregateKind: "thread",
+            aggregateId: sourceThreadId,
+            occurredAt: now,
+            commandId: CommandId.make(`cmd-shared-rev-turn-${turnCount}`),
+            causationEventId: null,
+            correlationId: CorrelationId.make(`cmd-shared-rev-turn-${turnCount}`),
+            metadata: {},
+            payload: {
+              threadId: sourceThreadId,
+              turnId,
+              checkpointTurnCount: turnCount,
+              checkpointRef: CheckpointRef.make(`refs/t3/checkpoints/shared-rev/turn/${turnCount}`),
+              status: "ready",
+              files: [],
+              assistantMessageId: messageId,
+              completedAt: now,
+            },
+          });
+          yield* appendAndProject({
+            type: "thread.message-sent",
+            eventId: EventId.make(`evt-shared-rev-msg-${turnCount}`),
+            aggregateKind: "thread",
+            aggregateId: sourceThreadId,
+            occurredAt: now,
+            commandId: CommandId.make(`cmd-shared-rev-msg-${turnCount}`),
+            causationEventId: null,
+            correlationId: CorrelationId.make(`cmd-shared-rev-msg-${turnCount}`),
+            metadata: {},
+            payload: {
+              threadId: sourceThreadId,
+              messageId,
+              role: "user",
+              text: `Turn ${turnCount}`,
+              attachments: [
+                {
+                  type: "image",
+                  id,
+                  name: `${turnCount}.png`,
+                  mimeType: "image/png",
+                  sizeBytes: 6,
+                },
+              ],
+              turnId,
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+        }
+
+        const keepPath = path.join(attachmentsDir, `${keepId}.png`);
+        const sharedPath = path.join(attachmentsDir, `${sharedId}.png`);
         yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
-        yield* fileSystem.writeFileString(threadAttachmentPath, "delete");
-        yield* fileSystem.writeFileString(otherThreadAttachmentPath, "other-thread");
-        const ownFile = yield* Effect.promise(() =>
-          storeFileAttachment({
-            attachmentsDir,
-            threadId,
-            name: "own.tex",
-            mimeType: "text/plain",
-            bytes: new TextEncoder().encode("own"),
-          }),
-        );
-        const collisionFile = yield* Effect.promise(() =>
-          storeFileAttachment({
-            attachmentsDir,
-            threadId: "thread-delete-files",
-            name: "other.tex",
-            mimeType: "text/plain",
-            bytes: new TextEncoder().encode("other"),
-          }),
-        );
-        const ownSidecar = path.join(attachmentsDir, `${ownFile.id}.provider.tex`);
-        yield* fileSystem.writeFileString(ownSidecar, "own");
-        assert.isTrue(yield* exists(threadAttachmentPath));
-        assert.isTrue(yield* exists(otherThreadAttachmentPath));
+        yield* fileSystem.writeFileString(keepPath, "keep!!");
+        yield* fileSystem.writeFileString(sharedPath, "shared");
 
         yield* appendAndProject({
-          type: "thread.deleted",
-          eventId: EventId.make("evt-delete-files-4"),
+          type: "thread.duplicated",
+          eventId: EventId.make("evt-shared-rev-dup"),
           aggregateKind: "thread",
-          aggregateId: threadId,
+          aggregateId: forkThreadId,
           occurredAt: now,
-          commandId: CommandId.make("cmd-delete-files-4"),
+          commandId: CommandId.make("cmd-shared-rev-dup"),
           causationEventId: null,
-          correlationId: CorrelationId.make("cmd-delete-files-4"),
+          correlationId: CorrelationId.make("cmd-shared-rev-dup"),
           metadata: {},
           payload: {
-            threadId,
-            deletedAt: now,
+            sourceThreadId,
+            targetThreadId: forkThreadId,
+            duplicatedAt: now,
           },
         });
 
-        assert.isFalse(yield* exists(threadAttachmentPath));
-        assert.isTrue(yield* exists(otherThreadAttachmentPath));
-        assert.isFalse(yield* exists(path.join(attachmentsDir, `${ownFile.id}.bin`)));
-        assert.isFalse(yield* exists(path.join(attachmentsDir, `${ownFile.id}.metadata.json`)));
-        assert.isFalse(yield* exists(ownSidecar));
-        assert.isTrue(yield* exists(path.join(attachmentsDir, `${collisionFile.id}.bin`)));
-        assert.isTrue(
-          yield* exists(path.join(attachmentsDir, `${collisionFile.id}.metadata.json`)),
-        );
+        yield* appendAndProject({
+          type: "thread.reverted",
+          eventId: EventId.make("evt-shared-rev-revert"),
+          aggregateKind: "thread",
+          aggregateId: sourceThreadId,
+          occurredAt: now,
+          commandId: CommandId.make("cmd-shared-rev-revert"),
+          causationEventId: null,
+          correlationId: CorrelationId.make("cmd-shared-rev-revert"),
+          metadata: {},
+          payload: {
+            threadId: sourceThreadId,
+            turnCount: 1,
+          },
+        });
+
+        assert.isTrue(yield* exists(keepPath));
+        assert.isTrue(yield* exists(sharedPath));
       }),
     );
   },

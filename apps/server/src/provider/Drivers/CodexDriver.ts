@@ -82,6 +82,7 @@ import { resolveProviderRuntimeEnvironment } from "../managedProviderRuntime.ts"
 import {
   codexContinuationIdentity,
   codexLoginHomePath,
+  describeCodexSqliteHomeEnvironment,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
   withCodexHomeLayoutEnvironment,
@@ -102,6 +103,8 @@ const CODEX_MODEL_LIST_REFRESH_TIMEOUT = Duration.seconds(15);
 const UPDATE_DEFINITION = {
   provider: DRIVER_KIND,
   npmPackageName: "@openai/codex",
+  binaryNames: ["codex"],
+  packageEntryPoints: ["bin/codex.js", "bin/codex.mjs", "bin/codex.cjs", "bin/codex.exe"],
   homebrewFormula: "codex",
   nativeUpdate: null,
 } as const;
@@ -254,12 +257,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         effectiveHomePath: homeLayout.effectiveHomePath ?? null,
         defaultShadowHomeApplied: layoutConfig !== config,
         authSource,
-        sqliteHomeEnvironment:
-          homeLayout.mode !== "authOverlay"
-            ? "unchanged"
-            : processEnv.CODEX_SQLITE_HOME?.trim()
-              ? "preserved"
-              : "shared-home-default",
+        sqliteHomeEnvironment: describeCodexSqliteHomeEnvironment(homeLayout, processEnv),
       });
       const runtime = resolveProviderRuntimeEnvironment({
         provider: DRIVER_KIND,

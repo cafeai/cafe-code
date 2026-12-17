@@ -97,7 +97,6 @@ function groupCommandItems(
 
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   items: ComposerCommandItem[];
-  resolvedTheme: "light" | "dark";
   isLoading: boolean;
   triggerKind: ComposerTriggerKind | null;
   groupSlashCommandSections?: boolean;
@@ -157,7 +156,6 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                   <ComposerCommandMenuItem
                     key={item.id}
                     item={item}
-                    resolvedTheme={props.resolvedTheme}
                     isActive={props.activeItemId === item.id}
                     onHighlight={props.onHighlightedItemChange}
                     onSelect={props.onSelect}
@@ -206,7 +204,6 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
 
 const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   item: ComposerCommandItem;
-  resolvedTheme: "light" | "dark";
   isActive: boolean;
   onHighlight: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;

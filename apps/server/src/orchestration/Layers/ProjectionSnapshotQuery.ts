@@ -844,8 +844,31 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       LEFT JOIN known_native_agent_bindings AS anchor
         ON anchor.thread_id = work.thread_id AND anchor.runtime_id = work.runtime_id
           AND anchor.work_id = work.work_id AND work.lane = 'task' AND work.is_agent = 1
-      WHERE anchor.activity_id IS NULL OR
-        (anchor.source_current = 1 AND COALESCE(anchor.turn_id, '') = work.turn_id)
+      WHERE (anchor.activity_id IS NULL OR
+        (anchor.source_current = 1 AND COALESCE(anchor.turn_id, '') = work.turn_id))
+        AND NOT (
+          work.lane = 'tool'
+          AND EXISTS (
+            -- Look up the exact sibling slot first. Only a Gemini workflow
+            -- replaces its detached tool. Other lanes can reuse an ID.
+            SELECT 1 FROM projection_live_work AS task_work
+            JOIN projection_thread_activities AS task_activity
+              ON task_activity.activity_id = task_work.activity_id
+                AND task_activity.thread_id = task_work.thread_id
+            JOIN projection_thread_activities AS tool_activity
+              ON tool_activity.activity_id = work.activity_id
+                AND tool_activity.thread_id = work.thread_id
+            WHERE task_work.thread_id = work.thread_id
+              AND task_work.runtime_id = work.runtime_id
+              AND task_work.turn_id = work.turn_id
+              AND task_work.lane = 'task'
+              AND task_work.active = 1
+              AND task_work.is_agent = 0
+              AND task_work.work_id = work.work_id
+              AND json_extract(task_activity.payload_json, '$.workflow.source') = 'gemini-workflow-record'
+              AND json_extract(tool_activity.payload_json, '$.geminiDetachedToolVersion') = 1
+          )
+        )
     )`;
   const listLiveWorkRows = SqlSchema.findAll({
     Request: Schema.NullOr(ThreadId),
@@ -1336,8 +1359,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           status,
           provider_name AS "providerName",
           provider_instance_id AS "providerInstanceId",
-          provider_session_id AS "providerSessionId",
-          provider_thread_id AS "providerThreadId",
           runtime_mode AS "runtimeMode",
           max_concurrent_subagents AS "maxConcurrentSubagents",
           subagent_runtime_id AS "subagentRuntimeId",
@@ -1383,8 +1404,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sessions.status,
           sessions.provider_name AS "providerName",
           sessions.provider_instance_id AS "providerInstanceId",
-          sessions.provider_session_id AS "providerSessionId",
-          sessions.provider_thread_id AS "providerThreadId",
           sessions.runtime_mode AS "runtimeMode",
           sessions.max_concurrent_subagents AS "maxConcurrentSubagents",
           sessions.subagent_runtime_id AS "subagentRuntimeId",
@@ -1415,8 +1434,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sessions.status,
           sessions.provider_name AS "providerName",
           sessions.provider_instance_id AS "providerInstanceId",
-          sessions.provider_session_id AS "providerSessionId",
-          sessions.provider_thread_id AS "providerThreadId",
           sessions.runtime_mode AS "runtimeMode",
           sessions.max_concurrent_subagents AS "maxConcurrentSubagents",
           sessions.subagent_runtime_id AS "subagentRuntimeId",
@@ -1447,8 +1464,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sessions.status,
           sessions.provider_name AS "providerName",
           sessions.provider_instance_id AS "providerInstanceId",
-          sessions.provider_session_id AS "providerSessionId",
-          sessions.provider_thread_id AS "providerThreadId",
           sessions.runtime_mode AS "runtimeMode",
           sessions.max_concurrent_subagents AS "maxConcurrentSubagents",
           sessions.subagent_runtime_id AS "subagentRuntimeId",
@@ -3818,38 +3833,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     AND COALESCE(checkpoint_completed_at, completed_at) IS NOT NULL
   `;
 
-  const getThreadCheckpointBaselineRow = SqlSchema.findOneOption({
-    Request: ThreadIdLookupInput,
-    Result: Schema.Struct({
-      threadId: ThreadId,
-      projectId: ProjectId,
-      worktreePath: Schema.NullOr(Schema.String),
-      currentTurnCount: NonNegativeInt,
-    }),
-    execute: ({ threadId }) =>
-      sql`
-        SELECT
-          threads.thread_id AS "threadId",
-          threads.project_id AS "projectId",
-          threads.worktree_path AS "worktreePath",
-          -- Walk the (thread_id, checkpoint_turn_count) index backwards
-          -- and stop on the first qualifying row. Only the count crosses
-          -- the SQLite worker boundary, even for very large file lists.
-          COALESCE((
-            SELECT checkpoint_turn_count FROM projection_turns
-            WHERE thread_id = threads.thread_id AND ${completeCheckpoint}
-            ORDER BY checkpoint_turn_count DESC
-            LIMIT 1
-          ), 0) AS "currentTurnCount"
-        FROM projection_threads AS threads
-        WHERE threads.thread_id = ${threadId}
-          AND threads.deleted_at IS NULL
-          AND threads.archived_at IS NULL
-          AND threads.project_id IS NOT NULL
-        LIMIT 1
-      `,
-  });
-
   const listCheckpointRowsByThread = SqlSchema.findAll({
     Request: ThreadIdLookupInput,
     Result: ProjectionCheckpointDbRowSchema,
@@ -5042,23 +5025,12 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         Effect.map(Option.map((row) => row.threadId)),
       );
 
-  const getThreadCheckpointBaseline: NonNullable<
-    ProjectionSnapshotQueryShape["getThreadCheckpointBaseline"]
-  > = (threadId) =>
-    getThreadCheckpointBaselineRow({ threadId }).pipe(
-      Effect.mapError(
-        toPersistenceSqlOrDecodeError(
-          "ProjectionSnapshotQuery.getThreadCheckpointBaseline:query",
-          "ProjectionSnapshotQuery.getThreadCheckpointBaseline:decodeRow",
-        ),
-      ),
-    );
-
   // Keep one interpretation of the workspace and the exact-turn retirement
   // and eligibility witnesses for both pre-turn baselines and full diffs.
-  const getThreadCheckpointWorkspace: NonNullable<
-    ProjectionSnapshotQueryShape["getThreadCheckpointWorkspace"]
-  > = (threadId, checkpointTurnId) =>
+  const getThreadCheckpointWorkspace = (
+    threadId: ThreadId,
+    checkpointTurnId?: TurnId,
+  ): Effect.Effect<Option.Option<ProjectionThreadCheckpointWorkspace>, ProjectionRepositoryError> =>
     Effect.gen(function* () {
       const threadRow = yield* getThreadCheckpointContextThreadRow({
         threadId,
@@ -5499,16 +5471,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         });
       });
 
-  const getPostTerminalStaleSteerCandidateThreadIds: ProjectionSnapshotQueryShape["getPostTerminalStaleSteerCandidateThreadIds"] =
-    (activeCodexThreadIds, legacyCandidateThreadIds) =>
-      getPostTerminalStaleSteerCandidates(activeCodexThreadIds, legacyCandidateThreadIds).pipe(
-        Effect.map((candidates) =>
-          [...new Set(candidates.map((candidate) => candidate.threadId))].toSorted((left, right) =>
-            left.localeCompare(right),
-          ),
-        ),
-      );
-
   const getCodexSteerAcceptanceEvidence: ProjectionSnapshotQueryShape["getCodexSteerAcceptanceEvidence"] =
     (input: ProjectionCodexSteerAcceptanceEvidenceInput = {}) => {
       const exactAcceptedBarrier = input.exactAcceptedBarrier;
@@ -5771,6 +5733,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 offset,
                 limit,
                 excludeStartAck,
+                failedOnly: input.failedOnly === true,
               })
               .pipe(Effect.mapError(rangeError));
             const rows =
@@ -5789,6 +5752,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               limit,
               totalCount,
               failedCount,
+              ...(input.failedOnly === undefined ? {} : { failedOnly: input.failedOnly }),
               activities: rows.map(mapActivityRow),
             };
           }
@@ -6513,8 +6477,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ),
       ),
     getFirstActiveThreadIdByProjectId,
-    getThreadCheckpointBaseline,
-    getThreadCheckpointWorkspace,
     getThreadCheckpointContext,
     getThreadShellById,
     getThreadRuntimeShellById,
@@ -6533,7 +6495,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getThreadAsyncQuestionActivitiesPage,
     getThreadAsyncQuestionActivity,
     getPostTerminalStaleSteerCandidates,
-    getPostTerminalStaleSteerCandidateThreadIds,
     getCodexSteerAcceptanceEvidence,
     getUnsettledCodexSteerIntentEvents,
     getCodexSteerIntentRecoveryBarriers,

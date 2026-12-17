@@ -69,13 +69,3 @@ export function requestInAppConfirm(message: string): Promise<boolean> {
     notify();
   });
 }
-
-export function resetConfirmDialogForTests(): void {
-  const pending = queue;
-  queue = [];
-  mountedHosts = 0;
-  notify();
-  for (const request of pending) {
-    request.resolve(false);
-  }
-}

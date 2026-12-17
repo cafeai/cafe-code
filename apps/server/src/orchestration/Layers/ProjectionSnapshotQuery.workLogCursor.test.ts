@@ -991,7 +991,298 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
           expected.map((id) => EventId.make(id)),
         );
       }
+
+      const failedFirst = yield* query.getThreadTurnActivityPage({
+        threadId,
+        turnId,
+        workRange,
+        offset: 0,
+        limit: 2,
+        failedOnly: true,
+      });
+      assert.equal(failedFirst.failedOnly, true);
+      assert.equal(failedFirst.totalCount, 8);
+      assert.equal(failedFirst.failedCount, 3);
+      assert.deepStrictEqual(
+        failedFirst.activities.map((row) => row.id),
+        [EventId.make("range-command"), EventId.make("range-error")],
+      );
+
+      const failedSecond = yield* query.getThreadTurnActivityPage({
+        threadId,
+        turnId,
+        workRange,
+        offset: 2,
+        limit: 2,
+        failedOnly: true,
+      });
+      assert.equal(failedSecond.failedOnly, true);
+      assert.equal(failedSecond.totalCount, 8);
+      assert.equal(failedSecond.failedCount, 3);
+      assert.deepStrictEqual(
+        failedSecond.activities.map((row) => row.id),
+        [EventId.make("range-tool")],
+      );
     }),
+  );
+
+  it.effect(
+    "counts and pages failed Codex command, file-change, and MCP rows in work-log ranges",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const query = yield* ProjectionSnapshotQuery;
+        const turnId = TurnId.make("range-codex-failures");
+        const workRange = { startAt: null, endAt: null };
+        const rows = [
+          [
+            "ok-cmd",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: { item: { type: "commandExecution", exitCode: 0, status: "completed" } },
+            }),
+            1,
+          ],
+          [
+            "fail-cmd-exit",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                item: {
+                  type: "commandExecution",
+                  exitCode: 1,
+                  status: "completed",
+                  aggregatedOutput: "exit 1",
+                },
+              },
+            }),
+            2,
+          ],
+          [
+            "fail-cmd-status",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: { item: { type: "commandExecution", status: "failed" } },
+            }),
+            3,
+          ],
+          [
+            "fail-file-change",
+            "tool.completed",
+            "File change",
+            encodeJsonString({
+              itemType: "file_change",
+              status: "completed",
+              data: { item: { type: "fileChange", status: "failed" } },
+            }),
+            4,
+          ],
+          [
+            "fail-mcp-error",
+            "tool.completed",
+            "MCP tool call",
+            encodeJsonString({
+              itemType: "mcp_tool_call",
+              status: "completed",
+              data: { item: { type: "mcpToolCall", server: "custom", error: { message: "boom" } } },
+            }),
+            5,
+          ],
+          [
+            "fail-mcp-is-error",
+            "tool.completed",
+            "MCP tool call",
+            encodeJsonString({
+              itemType: "mcp_tool_call",
+              status: "completed",
+              data: { item: { type: "mcpToolCall", server: "custom", result: { isError: true } } },
+            }),
+            6,
+          ],
+          [
+            "fail-codex-apps-nested",
+            "tool.completed",
+            "MCP tool call",
+            encodeJsonString({
+              itemType: "mcp_tool_call",
+              status: "completed",
+              data: {
+                item: {
+                  type: "mcpToolCall",
+                  server: "codex_apps",
+                  tool: "video_understanding.get_metadata",
+                  result: {
+                    structuredContent: {
+                      isError: true,
+                      content: [{ type: "text", text: "expired" }],
+                    },
+                  },
+                },
+              },
+            }),
+            7,
+          ],
+          [
+            "ok-other-server-nested",
+            "tool.completed",
+            "MCP tool call",
+            encodeJsonString({
+              itemType: "mcp_tool_call",
+              status: "completed",
+              data: {
+                item: {
+                  type: "mcpToolCall",
+                  server: "other_server",
+                  result: {
+                    structuredContent: {
+                      isError: true,
+                      content: [{ type: "text", text: "ignored unless codex_apps" }],
+                    },
+                  },
+                },
+              },
+            }),
+            8,
+          ],
+          [
+            "fail-gemini-snake-exit",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                kind: "execute",
+                command: "rg foo src",
+                rawOutput: {
+                  output: "Command exited with code 127.",
+                  outputTruncated: false,
+                  exit_code: 127,
+                },
+              },
+            }),
+            9,
+          ],
+          [
+            "fail-gemini-neg-exit",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                kind: "execute",
+                rawOutput: { output: "Command was terminated.", exit_code: -1 },
+              },
+            }),
+            10,
+          ],
+          [
+            "ok-gemini-zero-exit",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                kind: "execute",
+                rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+              },
+            }),
+            11,
+          ],
+          [
+            "ok-gemini-non-integer-exit",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                kind: "execute",
+                rawOutput: { output: "malformed", exit_code: 1.5 },
+              },
+            }),
+            12,
+          ],
+          [
+            "ok-gemini-unsafe-integer-exit",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                kind: "execute",
+                rawOutput: { output: "malformed", exit_code: 9007199254740992 },
+              },
+            }),
+            13,
+          ],
+          [
+            "ok-gemini-zero-precedence",
+            "tool.completed",
+            "Ran command",
+            encodeJsonString({
+              itemType: "command_execution",
+              status: "completed",
+              data: {
+                exitCode: 0,
+                rawOutput: { output: "ignored", exit_code: 1 },
+              },
+            }),
+            14,
+          ],
+        ] as const;
+
+        for (const [id, kind, summary, payloadJson, sequence] of rows) {
+          yield* sql`INSERT INTO projection_thread_activities
+            (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+            VALUES (${id},${threadId},${turnId},'tool',${kind},${summary},${payloadJson},${sequence},${timestamp(sequence)})`;
+        }
+
+        const presence = yield* query.getThreadTurnWorkLogPresence({
+          threadId,
+          turnIds: [turnId],
+          workRanges: [{ turnId, workRange }],
+        });
+        assert.equal(presence.workSummaries?.[0]?.totalCount, 14);
+        assert.equal(presence.workSummaries?.[0]?.failedCount, 8);
+
+        const failedPage = yield* query.getThreadTurnActivityPage({
+          threadId,
+          turnId,
+          workRange,
+          offset: 0,
+          limit: 10,
+          failedOnly: true,
+        });
+        assert.equal(failedPage.failedOnly, true);
+        assert.equal(failedPage.totalCount, 14);
+        assert.equal(failedPage.failedCount, 8);
+        assert.deepStrictEqual(
+          failedPage.activities.map((row) => row.id),
+          [
+            "fail-cmd-exit",
+            "fail-cmd-status",
+            "fail-file-change",
+            "fail-mcp-error",
+            "fail-mcp-is-error",
+            "fail-codex-apps-nested",
+            "fail-gemini-snake-exit",
+            "fail-gemini-neg-exit",
+          ].map((id) => EventId.make(id)),
+        );
+      }),
   );
 
   it.effect("keeps invalid native ids separate even when a matching legacy item id exists", () =>

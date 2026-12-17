@@ -26,6 +26,8 @@ export interface SettingsSearchAvailability {
   readonly macProviderHost?: boolean;
   /** Desktop shell that can change this computer's app icon. */
   readonly appIcon?: boolean;
+  /** Source desktop build that renders the sidebar Dev badge. */
+  readonly devBadge?: boolean;
   readonly macKeepAwake?: boolean;
 }
 
@@ -252,6 +254,21 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     section: section.sidebar,
     keywords: (locale) =>
       uiText("sidebar search, command palette", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "appearance.sidebarDevBadge",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Dev badge", undefined, undefined, locale),
+    section: section.sidebar,
+    keywords: (locale) =>
+      uiText(
+        "dev badge, development build, sidebar footer",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+    available: (availability) => availability.devBadge === true,
   },
   {
     id: "appearance.appIcon",

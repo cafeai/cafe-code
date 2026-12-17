@@ -132,7 +132,13 @@ function withFakeClaudeEnv<A, E, R>(
   effectFn: (textGeneration: TextGenerationShape) => Effect.Effect<A, E, R>,
 ) {
   return Effect.gen(function* () {
-    const config = decodeClaudeSettings(input.claudeConfig ?? {});
+    const config = decodeClaudeSettings({
+      binaryPath:
+        process.platform === "win32"
+          ? "C:\\cafecode-fixture-missing\\claude.exe"
+          : "/cafecode-fixture-missing/claude.exe",
+      ...input.claudeConfig,
+    });
     const spawner = ChildProcessSpawner.make((unknownCommand) =>
       Effect.gen(function* () {
         const command = unknownCommand as unknown as CapturedClaudeCommand;

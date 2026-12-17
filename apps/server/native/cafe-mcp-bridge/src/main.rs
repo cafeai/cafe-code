@@ -1639,74 +1639,199 @@ mod stdio_unix {
     }
 }
 
-#[cfg(not(unix))]
-mod stdio_generic {
+#[cfg(any(not(unix), test))]
+mod generic_io {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
 
-    pub fn ignore_sigpipe() {}
+    const LINE_BUF_INITIAL_CAP: usize = 8192;
+    pub(super) const LINE_BUF_SHRINK_THRESHOLD: usize = 64 * 1024;
 
-    pub fn probe_socket() -> bool {
-        true
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum ReadLineOutcome {
+        Line,
+        Eof,
+        Oversize,
+        IoError,
     }
 
-    pub async fn run_event_loop(
+    /// Cancel-safe, size-bounded `\n`-delimited line reader for non-Unix stdio.
+    ///
+    /// Partial line bytes stay inside `line_buf` across `tokio::select!`
+    /// cancellations, and incoming chunks are checked against `max_line_bytes`
+    /// incrementally before appending so an unterminated line cannot grow
+    /// unboundedly.
+    pub(super) struct BoundedLineReader<R> {
+        reader: R,
+        line_buf: Vec<u8>,
+        initial_cap: usize,
+        max_line_bytes: usize,
+    }
+
+    impl<R: AsyncBufRead + Unpin> BoundedLineReader<R> {
+        pub(super) fn new(reader: R, max_line_bytes: usize) -> Self {
+            let initial_cap = max_line_bytes.min(LINE_BUF_INITIAL_CAP);
+            Self {
+                reader,
+                line_buf: Vec::with_capacity(initial_cap),
+                initial_cap,
+                max_line_bytes,
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn buffered_len(&self) -> usize {
+            self.line_buf.len()
+        }
+
+        #[cfg(test)]
+        pub(super) fn buffer_capacity(&self) -> usize {
+            self.line_buf.capacity()
+        }
+
+        /// Reads the next `\n`-delimited line into `out` (without the trailing
+        /// `\n`). Cancel-safe: if dropped while awaiting `fill_buf`, all
+        /// already-consumed partial bytes remain in `self.line_buf` and `out`
+        /// is untouched.
+        pub(super) async fn next_line_into(&mut self, out: &mut Vec<u8>) -> ReadLineOutcome {
+            loop {
+                let available = match self.reader.fill_buf().await {
+                    Ok(buf) => buf,
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        clear_and_shrink(&mut self.line_buf, self.initial_cap);
+                        clear_and_shrink(out, self.initial_cap);
+                        return ReadLineOutcome::IoError;
+                    }
+                };
+
+                if available.is_empty() {
+                    // Match `stdio_unix` and `localBridge.ts` strict `\n`-delimited
+                    // framing: discard any unterminated trailing fragment on EOF.
+                    clear_and_shrink(&mut self.line_buf, self.initial_cap);
+                    clear_and_shrink(out, self.initial_cap);
+                    return ReadLineOutcome::Eof;
+                }
+
+                let remaining = self.max_line_bytes.saturating_sub(self.line_buf.len());
+                if let Some(nl_idx) = available.iter().position(|&b| b == b'\n') {
+                    if nl_idx > remaining {
+                        self.reader.consume(nl_idx + 1);
+                        clear_and_shrink(&mut self.line_buf, self.initial_cap);
+                        clear_and_shrink(out, self.initial_cap);
+                        return ReadLineOutcome::Oversize;
+                    }
+                    append_bounded(
+                        &mut self.line_buf,
+                        &available[..nl_idx],
+                        self.max_line_bytes,
+                    );
+                    self.reader.consume(nl_idx + 1);
+                    clear_and_shrink(out, self.initial_cap);
+                    std::mem::swap(&mut self.line_buf, out);
+                    return ReadLineOutcome::Line;
+                }
+
+                let chunk_len = available.len();
+                if chunk_len > remaining {
+                    self.reader.consume(chunk_len);
+                    clear_and_shrink(&mut self.line_buf, self.initial_cap);
+                    clear_and_shrink(out, self.initial_cap);
+                    return ReadLineOutcome::Oversize;
+                }
+                append_bounded(&mut self.line_buf, available, self.max_line_bytes);
+                self.reader.consume(chunk_len);
+            }
+        }
+    }
+
+    fn append_bounded(buf: &mut Vec<u8>, slice: &[u8], max_line_bytes: usize) {
+        let new_len = buf.len() + slice.len();
+        if new_len > buf.capacity() {
+            let target_cap = buf
+                .capacity()
+                .saturating_mul(2)
+                .max(new_len)
+                .min(max_line_bytes);
+            buf.reserve_exact(target_cap - buf.len());
+        }
+        buf.extend_from_slice(slice);
+    }
+
+    fn clear_and_shrink(buf: &mut Vec<u8>, initial_cap: usize) {
+        buf.clear();
+        if buf.capacity() > LINE_BUF_SHRINK_THRESHOLD {
+            buf.shrink_to(initial_cap);
+        }
+    }
+
+    pub(super) async fn run_event_loop_with_io<R, W>(
         state: &mut BridgeState,
         result_rx: &mut mpsc::UnboundedReceiver<TaskResult>,
-    ) -> Result<(), ()> {
-        let mut stdin = BufReader::new(tokio::io::stdin());
-        let mut stdout = tokio::io::stdout();
-        let mut raw_line = Vec::with_capacity(8192);
+        stdin: R,
+        mut stdout: W,
+        max_line_bytes: usize,
+    ) -> Result<(), ()>
+    where
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let mut line_reader = BoundedLineReader::new(stdin, max_line_bytes);
+        let initial_cap = max_line_bytes.min(LINE_BUF_INITIAL_CAP);
+        let mut raw_line = Vec::with_capacity(initial_cap);
+        let mut result_rx_open = true;
         let mut fatal_error = false;
 
         loop {
+            let mut wrote_any = false;
             while let Some(chunk) = state.wq.chunks.pop_front() {
                 state.wq.queued_bytes -= chunk.len();
+                wrote_any = true;
                 if stdout.write_all(&chunk).await.is_err() {
                     state.cancel_all();
                     return Ok(());
                 }
             }
-            if stdout.flush().await.is_err() {
+            if wrote_any && stdout.flush().await.is_err() {
                 state.cancel_all();
                 return Ok(());
             }
 
-            raw_line.clear();
             tokio::select! {
                 biased;
-                maybe_res = result_rx.recv() => {
-                    if let Some(res) = maybe_res {
-                        state.apply_task_result(res);
-                        if state.wq.failed {
-                            fatal_error = true;
-                            break;
-                        }
-                    }
-                }
-                read_res = stdin.read_until(b'\n', &mut raw_line) => {
-                    match read_res {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            if raw_line.last() == Some(&b'\n') {
-                                raw_line.pop();
-                            }
-                            if raw_line.len() > MAX_MESSAGE_BYTES {
-                                fatal_error = true;
-                                break;
-                            }
-                            match std::str::from_utf8(&raw_line) {
-                                Ok(line) => state.process_line(line),
-                                Err(_) => {
-                                    state.wq.push(build_error_reply(None, "Invalid MCP request."));
-                                }
-                            }
+                maybe_res = result_rx.recv(), if result_rx_open => {
+                    match maybe_res {
+                        Some(res) => {
+                            state.apply_task_result(res);
                             if state.wq.failed {
                                 fatal_error = true;
                                 break;
                             }
                         }
-                        Err(_) => {
+                        None => {
+                            result_rx_open = false;
+                        }
+                    }
+                }
+                outcome = line_reader.next_line_into(&mut raw_line) => {
+                    match outcome {
+                        ReadLineOutcome::Eof => break,
+                        ReadLineOutcome::Line => {
+                            match std::str::from_utf8(&raw_line) {
+                                Ok(line) => state.process_line(line),
+                                Err(_) => {
+                                    state
+                                        .wq
+                                        .push(build_error_reply(None, "Invalid MCP request."));
+                                }
+                            }
+                            clear_and_shrink(&mut raw_line, initial_cap);
+                            if state.wq.failed {
+                                fatal_error = true;
+                                break;
+                            }
+                        }
+                        ReadLineOutcome::Oversize | ReadLineOutcome::IoError => {
                             fatal_error = true;
                             break;
                         }
@@ -1723,6 +1848,35 @@ mod stdio_generic {
         }
     }
 }
+
+#[cfg(not(unix))]
+mod stdio_generic {
+    use super::*;
+    use tokio::io::BufReader;
+
+    pub fn ignore_sigpipe() {}
+
+    pub fn probe_socket() -> bool {
+        true
+    }
+
+    pub async fn run_event_loop(
+        state: &mut BridgeState,
+        result_rx: &mut mpsc::UnboundedReceiver<TaskResult>,
+    ) -> Result<(), ()> {
+        generic_io::run_event_loop_with_io(
+            state,
+            result_rx,
+            BufReader::new(tokio::io::stdin()),
+            tokio::io::stdout(),
+            MAX_MESSAGE_BYTES,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod generic_io_tests;
 
 #[cfg(not(unix))]
 use stdio_generic as stdio;

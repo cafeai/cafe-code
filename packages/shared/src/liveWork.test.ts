@@ -110,6 +110,75 @@ describe("current native work presentation", () => {
     ).toBe(false);
   });
 
+  it("treats validated read-only workflow presentations as active tasks until completed, ambient, or malformed", () => {
+    const workflow = {
+      runtimeId,
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      source: "gemini-workflow-record",
+      name: "Audit 32 sections",
+    };
+    const started = activity("task.started", 1, {
+      taskId: "call_workflow_1",
+      taskType: "local_workflow",
+      workflow,
+    });
+    const startedObservation = readLiveWorkObservation(started);
+    expect(startedObservation).toEqual({
+      runtimeId,
+      lane: "task",
+      workId: "call_workflow_1",
+      agent: false,
+      active: true,
+    });
+    expect(deriveLiveWorkObservations([started], session)).toHaveLength(1);
+    const progress = activity("task.progress", 2, {
+      taskId: "call_workflow_1",
+      description: "Wave 1",
+      workflow,
+    });
+    expect(deriveLiveWorkObservations([started, progress], session)).toHaveLength(1);
+    expect(
+      deriveLiveWorkObservations(
+        [
+          started,
+          activity("task.progress", 3, {
+            taskId: "call_workflow_1",
+            workflow,
+            visibility: "ambient",
+          }),
+        ],
+        session,
+      ),
+    ).toEqual([]);
+    expect(
+      deriveLiveWorkObservations(
+        [
+          started,
+          activity("task.completed", 4, {
+            taskId: "call_workflow_1",
+            status: "completed",
+            workflow,
+          }),
+        ],
+        session,
+      ),
+    ).toEqual([]);
+    expect(
+      deriveLiveWorkObservations([started], {
+        ...session,
+        subagentRuntimeId: "00000000-0000-4000-8000-000000000003",
+      }),
+    ).toEqual([]);
+    expect(
+      readLiveWorkObservation(
+        activity("task.started", 5, {
+          taskId: "call_workflow_2",
+          workflow: { runtimeId, providerInstanceId: "gemini", phases: [] },
+        }),
+      )?.active,
+    ).toBe(false);
+  });
+
   it("counts only the latest admitted native task binding across root turns, including its retirement", () => {
     const agent = (taskId: string, status: "active" | "completed") => ({
       taskId,
@@ -364,5 +433,57 @@ describe("current native work presentation", () => {
         deriveLiveWorkObservations([later, earlier], session).map(({ activity: head }) => head.id),
       ).toEqual([later.id]);
     }
+  });
+
+  it("keeps unrelated tool and task controls with the same ID in separate lanes", () => {
+    const tool = activity("tool.updated", 1, {
+      itemId: control.taskId,
+      individualTaskControl: { ...control, taskId: "independent-tool" },
+    });
+    const task = activity("task.started", 2, {
+      taskId: control.taskId,
+      individualTaskControl: control,
+    });
+    expect(
+      deriveLiveWorkObservations([tool, task], session).map(({ observation }) => observation.lane),
+    ).toEqual(["tool", "task"]);
+  });
+
+  it("deduplicates an active detached tool when an admitted read-only workflow shares the same slot", () => {
+    const tool = {
+      ...activity("tool.updated", 1, {
+        nativeWorkRuntimeId: runtimeId,
+        geminiDetachedToolVersion: 1,
+        detail: "Continuing in the background",
+      }),
+      kind: "tool.updated" as const,
+      payload: {
+        itemId: "call_wf_1",
+        status: "inProgress",
+        nativeWorkRuntimeId: runtimeId,
+        geminiDetachedToolVersion: 1,
+        detail: "Continuing in the background",
+      },
+    };
+    const workflow = activity("task.started", 2, {
+      taskId: "call_wf_1",
+      workflow: {
+        runtimeId,
+        providerInstanceId: "gemini",
+        source: "gemini-workflow-record",
+        name: "Audit sections",
+        phases: [],
+        agents: [],
+      },
+    });
+    const observed = deriveLiveWorkObservations([tool, workflow], session);
+    expect(observed).toHaveLength(1);
+    expect(observed[0]?.observation).toEqual({
+      runtimeId,
+      lane: "task",
+      workId: "call_wf_1",
+      agent: false,
+      active: true,
+    });
   });
 });

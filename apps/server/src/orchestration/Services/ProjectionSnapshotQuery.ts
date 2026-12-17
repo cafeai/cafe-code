@@ -77,15 +77,6 @@ export interface ProjectionThreadQuestionContext extends OrchestrationThreadShel
   readonly pendingRequestRetentionTruncated: boolean;
 }
 
-/** Identity and highest complete checkpoint at the start of a baseline attempt.
- * A standalone thread cannot supply a checkpoint workspace. */
-export interface ProjectionThreadCheckpointBaseline {
-  readonly threadId: ThreadId;
-  readonly projectId: ProjectId;
-  readonly worktreePath: string | null;
-  readonly currentTurnCount: number;
-}
-
 export interface ProjectionThreadCheckpointWorkspace {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId | null;
@@ -369,19 +360,6 @@ export interface ProjectionSnapshotQueryShape {
     projectId: ProjectId,
   ) => Effect.Effect<Option.Option<ThreadId>, ProjectionRepositoryError>;
 
-  /** A baseline needs the highest eligible count, without the checkpoint files
-   * or the rest of the transcript. Narrow service doubles can use full detail. */
-  readonly getThreadCheckpointBaseline?: (
-    threadId: ThreadId,
-  ) => Effect.Effect<Option.Option<ProjectionThreadCheckpointBaseline>, ProjectionRepositoryError>;
-
-  /** Re-read the current workspace and its turn fences after resolving the
-   * checkpoint directory. Full context provides the same evidence for doubles. */
-  readonly getThreadCheckpointWorkspace?: (
-    threadId: ThreadId,
-    checkpointTurnId?: TurnId,
-  ) => Effect.Effect<Option.Option<ProjectionThreadCheckpointWorkspace>, ProjectionRepositoryError>;
-
   /**
    * Read the checkpoint context needed to resolve a single thread diff.
    */
@@ -457,9 +435,10 @@ export interface ProjectionSnapshotQueryShape {
    * stale-message shape or trusted, unprocessed acceptance evidence on any
    * historical terminal turn. Manual-interrupt candidates remain included so
    * startup can settle them into the retryable queue instead of silently
-   * losing them.
+   * losing them. Accepted candidates carry the exact activity identity so
+   * startup can avoid scanning the thread's complete history.
    */
-  readonly getPostTerminalStaleSteerCandidateThreadIds: (
+  readonly getPostTerminalStaleSteerCandidates: (
     /**
      * Startup already owns a lightweight shell snapshot. Passing its active
      * Codex thread ids avoids rediscovering that bounded set. Other callers
@@ -472,17 +451,6 @@ export interface ProjectionSnapshotQueryShape {
      * already present in its shell snapshot, avoiding a per-thread scan of
      * historical messages and activities during backend bootstrap.
      */
-    legacyCandidateThreadIds?: ReadonlyArray<ThreadId>,
-  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
-
-  /**
-   * Return the exact compact identities behind post-terminal recovery. The
-   * accepted variant is deliberately richer than the compatibility thread-id
-   * view above so startup never has to rediscover an accepted activity by
-   * scanning the thread's complete history.
-   */
-  readonly getPostTerminalStaleSteerCandidates: (
-    activeCodexThreadIds?: ReadonlyArray<ThreadId>,
     legacyCandidateThreadIds?: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<
     ReadonlyArray<ProjectionPostTerminalCodexSteerCandidate>,

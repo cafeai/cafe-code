@@ -13,7 +13,7 @@ messages, queued sends, steering, durable dispatch or provider input. The
 value is stored for that exact server/profile/chat. Repeating the same value
 in a chat reuses its reference. Values are never inferred from API-key shapes.
 
-Codex inline questions and native Codex/Claude text-question replies use the
+Codex inline questions and native Codex/Claude/Gemini text-question replies (including Gemini ACP form elicitation) use the
 same preparation before any durable follow-up queue, response journal or
 provider submission. Unsupported, incomplete or unavailable secrets leave the
 answer editable, with highlighted ranges and literal-escape guidance. Question
@@ -70,7 +70,7 @@ normalization; raw markers never enter its command queue or event journal.
 
 ## Native execution
 
-Fresh Cafe-owned Claude and Codex sessions receive an exact private runner
+Fresh Cafe-owned Claude, Codex, and qualified Gemini sessions receive an exact private runner
 invocation. The model calls it through its ordinary native shell tool. The
 provider retains sandbox, approval, timeout and process ownership. Cafe adds
 no blanket helper approval or alternate native execution authority.
@@ -100,6 +100,8 @@ Claude's exact current query supplies the invocation through `SessionStart` and
 These context hooks need no vault read, add no permission decision, and stop
 publishing when their query retires or the callback is cancelled. They remain
 independent of version-qualified native output replacement.
+
+Gemini receives the current runner invocation through `_meta.antigravity.systemPrompt.append` on `session/new`, `session/resume`, and `session/load` whenever the configured Antigravity CLI advertises that capability during ACP initialization. Older or unconfirmed Gemini CLIs keep ordinary reference-free chats working, immediately dispose any unused runner connection, and fail closed on secret-bearing sends, steers, queued follow-ups, or question replies.
 
 Current guidance explicitly supersedes earlier paths. A missing old connection
 file alone is not evidence that a saved value was lost; the model should use the

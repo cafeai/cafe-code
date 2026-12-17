@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
@@ -176,7 +177,7 @@ const decodeWireMessage = (
     ),
   );
 
-const normalizeIncomingError = (error: unknown, detail: string): CodexError.CodexAppServerError =>
+const normalizeTransportError = (error: unknown, detail: string): CodexError.CodexAppServerError =>
   isCodexAppServerError(error)
     ? error
     : new CodexError.CodexAppServerTransportError({
@@ -323,36 +324,65 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     };
 
     const failAllPending = (error: CodexError.CodexAppServerError) =>
-      Ref.get(pending).pipe(
+      Ref.getAndSet(pending, new Map()).pipe(
         Effect.flatMap((current) =>
           Effect.forEach([...current.values()], (deferred) => Deferred.fail(deferred, error), {
             discard: true,
           }),
         ),
-        Effect.andThen(Ref.set(pending, new Map())),
       );
 
-    const handleTermination = (classify: () => Effect.Effect<CodexError.CodexAppServerError>) =>
-      Ref.modify(terminationHandled, (handled) => {
-        if (handled) {
-          return [Effect.void, true] as const;
-        }
-        return [
-          Effect.gen(function* () {
-            const error = yield* classify();
-            yield* Deferred.fail(terminalFailure, error);
-            yield* failAllPending(error);
-            yield* Queue.end(outgoing);
-            if (options.onTermination) {
-              yield* options.onTermination(error);
+    const handleTermination = (
+      classify: () => Effect.Effect<CodexError.CodexAppServerError>,
+    ): Effect.Effect<void> =>
+      Effect.uninterruptibleMask((restore) =>
+        Ref.modify(terminationHandled, (handled) =>
+          handled ? ([false, true] as const) : ([true, true] as const),
+        ).pipe(
+          Effect.flatMap((shouldHandle) => {
+            if (!shouldHandle) {
+              return Effect.void;
             }
+            return Effect.gen(function* () {
+              // End the outgoing queue before awaiting classification so no send
+              // admitted after termination starts can observe an open queue.
+              yield* Queue.end(outgoing);
+              const error = yield* restore(classify()).pipe(
+                Effect.onExit((exit) => {
+                  if (Exit.isSuccess(exit)) {
+                    return Effect.void;
+                  }
+                  const fallback = Cause.hasInterruptsOnly(exit.cause)
+                    ? new CodexError.CodexAppServerTransportError({
+                        detail: "Codex App Server protocol closed",
+                        cause: new Error("Codex App Server protocol closed"),
+                      })
+                    : normalizeTransportError(
+                        Cause.squash(exit.cause),
+                        "Failed to determine Codex App Server termination error",
+                      );
+                  return Deferred.fail(terminalFailure, fallback).pipe(
+                    Effect.andThen(failAllPending(fallback)),
+                  );
+                }),
+              );
+              yield* Deferred.fail(terminalFailure, error);
+              yield* failAllPending(error);
+              if (options.onTermination) {
+                yield* restore(options.onTermination(error));
+              }
+            });
           }),
-          true,
-        ] as const;
-      }).pipe(Effect.flatten);
+        ),
+      );
 
-    const offerOutgoing = (message: Record<string, unknown>) =>
+    const sendOutgoing = (
+      message: Record<string, unknown>,
+    ): Effect.Effect<void, CodexError.CodexAppServerError> =>
       Effect.gen(function* () {
+        if (yield* Ref.get(terminationHandled)) {
+          return yield* Deferred.await(terminalFailure);
+        }
         yield* logProtocol({
           direction: "outgoing",
           stage: "decoded",
@@ -364,8 +394,16 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
           stage: "raw",
           payload: encoded,
         });
-        yield* Queue.offer(outgoing, encoded).pipe(Effect.asVoid);
+        const offered = yield* Queue.offer(outgoing, encoded);
+        if (!offered) {
+          return yield* Deferred.await(terminalFailure);
+        }
       });
+
+    const offerOutgoing = (
+      message: Record<string, unknown>,
+    ): Effect.Effect<void, CodexError.CodexAppServerError> =>
+      Deferred.await(terminalFailure).pipe(Effect.raceFirst(sendOutgoing(message)));
 
     const removePending = (requestId: string) =>
       Ref.update(pending, (current) => {
@@ -640,7 +678,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       Effect.matchEffect({
         onFailure: (error) =>
           handleTermination(() =>
-            Effect.succeed(normalizeIncomingError(error, "Codex App Server input stream failed")),
+            Effect.succeed(normalizeTransportError(error, "Codex App Server input stream failed")),
           ),
         onSuccess: () =>
           Ref.get(remainder).pipe(
@@ -666,7 +704,33 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       Effect.forkScoped,
     );
 
-    yield* Stream.fromQueue(outgoing).pipe(Stream.run(options.stdio.stdout()), Effect.forkScoped);
+    yield* Effect.suspend(() =>
+      Stream.fromQueue(outgoing).pipe(Stream.run(options.stdio.stdout())),
+    ).pipe(
+      Effect.matchCauseEffect({
+        onFailure: (cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : handleTermination(() =>
+                Effect.succeed(
+                  normalizeTransportError(
+                    Cause.squash(cause),
+                    "Codex App Server output stream failed",
+                  ),
+                ),
+              ),
+        onSuccess: () =>
+          handleTermination(() =>
+            Effect.succeed(
+              new CodexError.CodexAppServerTransportError({
+                detail: "Codex App Server output stream ended",
+                cause: new Error("Codex App Server output stream ended"),
+              }),
+            ),
+          ),
+      }),
+      Effect.forkScoped,
+    );
 
     const request = (method: string, payload?: unknown) =>
       Effect.gen(function* () {
@@ -677,7 +741,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         const deferred = yield* Deferred.make<unknown, CodexError.CodexAppServerError>();
         yield* Ref.update(pending, (current) => new Map(current).set(String(requestId), deferred));
         const sendAndWait = Effect.gen(function* () {
-          yield* offerOutgoing({
+          yield* sendOutgoing({
             id: requestId,
             method,
             ...(payload !== undefined ? { params: payload } : {}),

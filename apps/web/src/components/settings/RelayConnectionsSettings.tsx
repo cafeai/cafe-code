@@ -283,7 +283,6 @@ export function RelayConnectionsSettings({
   return (
     <SettingsRow
       searchId="connections.relay"
-      className="pb-3.5"
       title={uiText("Relay", undefined, undefined, uiLocale)}
       description={uiText(
         "Reach this server from anywhere, without a tunnel.",
@@ -317,7 +316,7 @@ export function RelayConnectionsSettings({
         </>
       }
     >
-      <SettingsNested open={enabled} className="mb-0">
+      <SettingsNested open={enabled}>
         {enabled ? (
           <>
             <SettingsNestedRow
@@ -379,7 +378,7 @@ export function RelayConnectionsSettings({
                 </Button>
               }
             >
-              <div className="space-y-3 pt-2 pb-1">
+              <div className="space-y-3 pt-2">
                 <label className="flex items-start gap-2 text-xs text-foreground">
                   <Checkbox
                     checked={grantOwner}

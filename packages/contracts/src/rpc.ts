@@ -214,9 +214,6 @@ export const WS_METHODS = {
   providerRespondToInteraction: "provider.respondToInteraction",
   providerResolveInteractionUrl: "provider.resolveInteractionUrl",
   // Project registry methods
-  projectsList: "projects.list",
-  projectsAdd: "projects.add",
-  projectsRemove: "projects.remove",
   projectsWriteFile: "projects.writeFile",
 
   // Shell methods

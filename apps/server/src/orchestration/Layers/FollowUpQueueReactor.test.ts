@@ -49,12 +49,37 @@ const DISABLED_INSTANCE_ID = ProviderInstanceId.make("codex-disabled");
 function makeFakeInstance(options: {
   readonly instanceId: ProviderInstanceId;
   readonly enabled: boolean;
-  readonly driver?: "codex" | "claudeAgent";
+  readonly driver?: "codex" | "claudeAgent" | "gemini";
+  readonly cafeSecrets?: boolean;
 }): ProviderInstance {
   return {
     instanceId: options.instanceId,
     driverKind: ProviderDriverKind.make(options.driver ?? "codex"),
     enabled: options.enabled,
+    ...(options.driver === "gemini"
+      ? {
+          snapshot: {
+            getCurrentSnapshot: Effect.succeed({
+              instanceId: options.instanceId,
+              driver: ProviderDriverKind.make("gemini"),
+              enabled: options.enabled,
+              installed: true,
+              version: "1.5.28",
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-11-10T00:00:00.000Z",
+              models: [],
+              slashCommands: [],
+              skills: [],
+              runtimeCapabilities: {
+                liveSteer: "supported",
+                threadGoals: "unsupported",
+                ...(options.cafeSecrets !== undefined ? { cafeSecrets: options.cafeSecrets } : {}),
+              },
+            }),
+          },
+        }
+      : {}),
   } as unknown as ProviderInstance;
 }
 
@@ -896,6 +921,109 @@ describe("FollowUpQueueReactor", () => {
       }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
   );
 
+  it.effect("gates queued Gemini Cafe Secret follow-ups on runtimeCapabilities.cafeSecrets", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const engine = yield* OrchestrationEngineService;
+      const sql = yield* SqlClient.SqlClient;
+      const reactor = yield* FollowUpQueueReactor;
+      yield* reactor.start();
+
+      const supportedGemini = ProviderInstanceId.make("gemini-supported");
+      const unsupportedGemini = ProviderInstanceId.make("gemini-unsupported");
+      const unconfirmedGemini = ProviderInstanceId.make("gemini-unconfirmed");
+
+      // 1. Supported Gemini instance dispatches a secret-bearing follow-up cleanly.
+      const supportedThread = ThreadId.make("reactor-gemini-secrets-supported");
+      yield* seedProjectAndThread({ threadId: supportedThread, instanceId: supportedGemini });
+      const supportedSecret = yield* Effect.promise(() =>
+        getThreadSecretsStore(config.secretsDir).prepare(
+          supportedThread,
+          "Run with [sec:gemini-follow-up-secret]",
+        ),
+      );
+      yield* engine.dispatch({
+        type: "thread.follow-up.enqueue",
+        commandId: CommandId.make("cmd-gemini-sec-supported"),
+        threadId: supportedThread,
+        itemId: FollowUpQueueItemId.make("fu-gemini-sec-supported"),
+        promptText: supportedSecret.text,
+        attachments: [],
+        modelSelection: { instanceId: supportedGemini, model: "gemini-4-neon" },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: "2026-11-10T00:00:05.000Z",
+      });
+      yield* settleReactorUntil(
+        readThreadFollowUpState(sql, supportedThread).pipe(
+          Effect.map((state) => (state.items.length === 0 ? state : null)),
+        ),
+      );
+
+      // 2. Unsupported or unconfirmed Gemini instance blocks with secrets-unavailable.
+      for (const [label, instanceId] of [
+        ["unsupported", unsupportedGemini],
+        ["unconfirmed", unconfirmedGemini],
+      ] as const) {
+        const blockedThread = ThreadId.make(`reactor-gemini-secrets-${label}`);
+        yield* seedProjectAndThread({ threadId: blockedThread, instanceId });
+        const blockedSecret = yield* Effect.promise(() =>
+          getThreadSecretsStore(config.secretsDir).prepare(
+            blockedThread,
+            `Use [sec:gemini-follow-up-${label}]`,
+          ),
+        );
+        yield* engine.dispatch({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make(`cmd-gemini-sec-${label}`),
+          threadId: blockedThread,
+          itemId: FollowUpQueueItemId.make(`fu-gemini-sec-${label}`),
+          promptText: blockedSecret.text,
+          attachments: [],
+          modelSelection: { instanceId, model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-11-10T00:00:06.000Z",
+        });
+        const blockedState = yield* settleReactorUntil(
+          snapshotQuery.getSnapshot().pipe(
+            Effect.map((snap) => {
+              const thread = snap.threads.find((entry) => entry.id === blockedThread);
+              return thread?.queuedFollowUps?.[0]?.blockedCode ? thread : null;
+            }),
+          ),
+        );
+        assert.equal(blockedState.queuedFollowUps?.[0]?.blockedCode, "secrets-unavailable");
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        makeReactorTestLayer({
+          instances: [
+            makeFakeInstance({
+              instanceId: ProviderInstanceId.make("gemini-supported"),
+              enabled: true,
+              driver: "gemini",
+              cafeSecrets: true,
+            }),
+            makeFakeInstance({
+              instanceId: ProviderInstanceId.make("gemini-unsupported"),
+              enabled: true,
+              driver: "gemini",
+              cafeSecrets: false,
+            }),
+            makeFakeInstance({
+              instanceId: ProviderInstanceId.make("gemini-unconfirmed"),
+              enabled: true,
+              driver: "gemini",
+            }),
+          ],
+        }),
+      ),
+    ),
+  );
+
   it.effect(
     "expires stale follow-up edit holds after 60 seconds and reports foreign holds accurately",
     () =>
@@ -979,5 +1107,480 @@ describe("FollowUpQueueReactor", () => {
         thread?.messages.some((message) => message.id === MessageId.make(pausedItemId)),
       );
     }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
+  );
+
+  it.effect(
+    "keeps expired edit holds eligible for reaping across passive queries and evaluations of another thread",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        const reactor = yield* FollowUpQueueReactor;
+
+        const hasActiveEditHold = reactor.hasActiveEditHold;
+        const hasForeignEditHold = reactor.hasForeignEditHold;
+        if (!hasActiveEditHold || !hasForeignEditHold) {
+          return assert.fail("Expected FollowUpQueueReactor edit-hold query methods");
+        }
+
+        yield* reactor.start();
+
+        const threadA1 = ThreadId.make("reactor-expiry-a1");
+        const threadA2 = ThreadId.make("reactor-expiry-a2");
+        const threadA3 = ThreadId.make("reactor-expiry-a3");
+        const threadA4 = ThreadId.make("reactor-expiry-a4");
+        const threadB = ThreadId.make("reactor-expiry-b");
+        const fuA1 = FollowUpQueueItemId.make("fu-expiry-a1");
+        const fuA2 = FollowUpQueueItemId.make("fu-expiry-a2");
+        const fuA3 = FollowUpQueueItemId.make("fu-expiry-a3");
+        const fuA4 = FollowUpQueueItemId.make("fu-expiry-a4");
+        const fuB = FollowUpQueueItemId.make("fu-expiry-b");
+
+        const setupHeldThread = (input: {
+          readonly threadId: ThreadId;
+          readonly itemId: FollowUpQueueItemId;
+          readonly turnId: TurnId;
+          readonly suffix: string;
+        }) =>
+          Effect.gen(function* () {
+            yield* seedProjectAndThread({ threadId: input.threadId });
+            yield* startTurn({
+              threadId: input.threadId,
+              turnId: input.turnId,
+              messageId: MessageId.make(`msg-init-${input.suffix}`),
+              text: `Initial ${input.suffix}`,
+              occurredAt: "2026-11-10T00:00:01.000Z",
+              commandSuffix: input.suffix,
+            });
+            yield* engine.dispatch({
+              type: "thread.follow-up.enqueue",
+              commandId: CommandId.make(`cmd-enq-${input.suffix}`),
+              threadId: input.threadId,
+              itemId: input.itemId,
+              promptText: `Queued ${input.suffix}`,
+              attachments: [],
+              modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5-codex" },
+              runtimeMode: "full-access",
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              createdAt: "2026-11-10T00:00:02.000Z",
+            });
+          });
+
+        yield* setupHeldThread({
+          threadId: threadA1,
+          itemId: fuA1,
+          turnId: TurnId.make("turn-exp-a1"),
+          suffix: "exp-a1",
+        });
+        yield* setupHeldThread({
+          threadId: threadA2,
+          itemId: fuA2,
+          turnId: TurnId.make("turn-exp-a2"),
+          suffix: "exp-a2",
+        });
+        yield* setupHeldThread({
+          threadId: threadA3,
+          itemId: fuA3,
+          turnId: TurnId.make("turn-exp-a3"),
+          suffix: "exp-a3",
+        });
+        yield* setupHeldThread({
+          threadId: threadA4,
+          itemId: fuA4,
+          turnId: TurnId.make("turn-exp-a4"),
+          suffix: "exp-a4",
+        });
+        yield* setupHeldThread({
+          threadId: threadB,
+          itemId: fuB,
+          turnId: TurnId.make("turn-exp-b"),
+          suffix: "exp-b",
+        });
+
+        const queuedIds = (threadId: ThreadId) =>
+          readThreadFollowUpState(sql, threadId).pipe(
+            Effect.map((state) => state.items.map((item) => item.id)),
+          );
+
+        // t = 5s: acquire A1 hold (expires at 65s).
+        yield* TestClock.adjust("5 seconds");
+        yield* reactor.setEditHold("conn-a1", threadA1, fuA1);
+        yield* finishTurn({
+          threadId: threadA1,
+          turnId: TurnId.make("turn-exp-a1"),
+          completedAt: "2026-11-10T00:00:05.000Z",
+          commandSuffix: "exp-a1",
+        });
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA1), [fuA1]);
+
+        // t = 20s: acquire A2 and B holds (expire at 80s).
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.setEditHold("conn-a2", threadA2, fuA2);
+        yield* finishTurn({
+          threadId: threadA2,
+          turnId: TurnId.make("turn-exp-a2"),
+          completedAt: "2026-11-10T00:00:20.000Z",
+          commandSuffix: "exp-a2",
+        });
+        yield* reactor.setEditHold("conn-b", threadB, fuB);
+        yield* finishTurn({
+          threadId: threadB,
+          turnId: TurnId.make("turn-exp-b"),
+          completedAt: "2026-11-10T00:00:20.000Z",
+          commandSuffix: "exp-b",
+        });
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA2), [fuA2]);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+
+        // t = 35s: acquire A3 hold (expires at 95s).
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.setEditHold("conn-a3", threadA3, fuA3);
+        yield* finishTurn({
+          threadId: threadA3,
+          turnId: TurnId.make("turn-exp-a3"),
+          completedAt: "2026-11-10T00:00:35.000Z",
+          commandSuffix: "exp-a3",
+        });
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA3), [fuA3]);
+
+        // t = 50s: acquire A4 hold (expires at 110s) and renew B (expires at 110s).
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.setEditHold("conn-a4", threadA4, fuA4);
+        yield* finishTurn({
+          threadId: threadA4,
+          turnId: TurnId.make("turn-exp-a4"),
+          completedAt: "2026-11-10T00:00:50.000Z",
+          commandSuffix: "exp-a4",
+        });
+        yield* reactor.setEditHold("conn-b", threadB, fuB);
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA4), [fuA4]);
+
+        // Phase 1 (t = 66s): A1 expired at 65s; querying B via hasActiveEditHold must not consume A1's wake.
+        yield* TestClock.adjust("16 seconds");
+        assert.equal(yield* hasActiveEditHold(threadB, fuB), true);
+        yield* TestClock.adjust("9 seconds"); // t = 75s reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA1), []);
+        assert.deepEqual(yield* queuedIds(threadA2), [fuA2]);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+
+        // Phase 2 (t = 81s): A2 expired at 80s; querying B via hasForeignEditHold must not consume A2's wake.
+        yield* TestClock.adjust("6 seconds");
+        assert.equal(yield* hasForeignEditHold("conn-other", threadB, fuB), true);
+        assert.equal(yield* hasForeignEditHold("conn-b", threadB, fuB), false);
+        yield* TestClock.adjust("9 seconds"); // t = 90s reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA2), []);
+        assert.deepEqual(yield* queuedIds(threadA3), [fuA3]);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+
+        // Renew B at t = 90s (expires at 150s) so it stays active through phases 3 and 4.
+        yield* reactor.setEditHold("conn-b", threadB, fuB);
+
+        // Phase 3 (t = 96s): A3 expired at 95s; evaluating B must not consume A3's wake.
+        yield* TestClock.adjust("6 seconds");
+        yield* reactor.requestEvaluation(threadB);
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+        yield* TestClock.adjust("9 seconds"); // t = 105s reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA3), []);
+        assert.deepEqual(yield* queuedIds(threadA4), [fuA4]);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+
+        // Phase 4 (t = 111s): A4 expired at 110s; passive queries on A4 report expiry without consuming A4's wake.
+        yield* TestClock.adjust("6 seconds");
+        assert.equal(yield* hasActiveEditHold(threadA4, fuA4), false);
+        assert.equal(yield* hasForeignEditHold("conn-other", threadA4, fuA4), false);
+        yield* TestClock.adjust("9 seconds"); // t = 120s reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA4), []);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+
+        // Phase 5 (t = 150s -> 165s): B expires at 150s and drains once; extra reap tick sends nothing twice.
+        yield* TestClock.adjust("30 seconds"); // t = 150s reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadB), []);
+
+        yield* TestClock.adjust("15 seconds"); // t = 165s extra reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+
+        const events = yield* engine.readEvents(0).pipe(Stream.runCollect);
+        const dispatchedFor = (threadId: ThreadId, expectedItemId: FollowUpQueueItemId) =>
+          events.flatMap((event) =>
+            event.type === "thread.turn-start-requested" &&
+            event.payload.threadId === threadId &&
+            event.payload.messageId === MessageId.make(expectedItemId)
+              ? [event.payload.messageId]
+              : [],
+          );
+
+        assert.deepEqual(dispatchedFor(threadA1, fuA1), [MessageId.make(fuA1)]);
+        assert.deepEqual(dispatchedFor(threadA2, fuA2), [MessageId.make(fuA2)]);
+        assert.deepEqual(dispatchedFor(threadA3, fuA3), [MessageId.make(fuA3)]);
+        assert.deepEqual(dispatchedFor(threadA4, fuA4), [MessageId.make(fuA4)]);
+        assert.deepEqual(dispatchedFor(threadB, fuB), [MessageId.make(fuB)]);
+      }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
+  );
+
+  it.effect(
+    "preserves expiry wakes across renewals, multi-holder leases, post-expiry hold switches, and pre-reap evaluations without duplicate sends",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        const reactor = yield* FollowUpQueueReactor;
+
+        const hasActiveEditHold = reactor.hasActiveEditHold;
+        const hasForeignEditHold = reactor.hasForeignEditHold;
+        if (!hasActiveEditHold || !hasForeignEditHold) {
+          return assert.fail("Expected FollowUpQueueReactor edit-hold query methods");
+        }
+
+        yield* reactor.start();
+
+        const threadA = ThreadId.make("reactor-renew-a");
+        const threadB = ThreadId.make("reactor-renew-b");
+        const threadC = ThreadId.make("reactor-renew-c");
+        const threadD = ThreadId.make("reactor-renew-d");
+        const threadE = ThreadId.make("reactor-renew-e");
+        const fuA = FollowUpQueueItemId.make("fu-renew-a");
+        const fuB = FollowUpQueueItemId.make("fu-renew-b");
+        const fuC = FollowUpQueueItemId.make("fu-renew-c");
+        const fuD1 = FollowUpQueueItemId.make("fu-renew-d1");
+        const fuD2 = FollowUpQueueItemId.make("fu-renew-d2");
+        const fuE = FollowUpQueueItemId.make("fu-renew-e");
+
+        const seedRunningWithItems = (input: {
+          readonly threadId: ThreadId;
+          readonly turnId: TurnId;
+          readonly items: ReadonlyArray<FollowUpQueueItemId>;
+          readonly suffix: string;
+        }) =>
+          Effect.gen(function* () {
+            yield* seedProjectAndThread({ threadId: input.threadId });
+            yield* startTurn({
+              threadId: input.threadId,
+              turnId: input.turnId,
+              messageId: MessageId.make(`msg-renew-init-${input.suffix}`),
+              text: `Initial ${input.suffix}`,
+              occurredAt: "2026-11-10T00:00:01.000Z",
+              commandSuffix: `renew-${input.suffix}`,
+            });
+            for (const [index, itemId] of input.items.entries()) {
+              yield* engine.dispatch({
+                type: "thread.follow-up.enqueue",
+                commandId: CommandId.make(`cmd-renew-enq-${input.suffix}-${index}`),
+                threadId: input.threadId,
+                itemId,
+                promptText: `Queued ${itemId}`,
+                attachments: [],
+                modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5-codex" },
+                runtimeMode: "full-access",
+                interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                createdAt: `2026-11-10T00:00:0${index + 2}.000Z`,
+              });
+            }
+          });
+
+        yield* seedRunningWithItems({
+          threadId: threadA,
+          turnId: TurnId.make("turn-renew-a"),
+          items: [fuA],
+          suffix: "a",
+        });
+        yield* seedRunningWithItems({
+          threadId: threadB,
+          turnId: TurnId.make("turn-renew-b"),
+          items: [fuB],
+          suffix: "b",
+        });
+        yield* seedRunningWithItems({
+          threadId: threadC,
+          turnId: TurnId.make("turn-renew-c"),
+          items: [fuC],
+          suffix: "c",
+        });
+        yield* seedRunningWithItems({
+          threadId: threadD,
+          turnId: TurnId.make("turn-renew-d"),
+          items: [fuD1, fuD2],
+          suffix: "d",
+        });
+        yield* seedRunningWithItems({
+          threadId: threadE,
+          turnId: TurnId.make("turn-renew-e"),
+          items: [fuE],
+          suffix: "e",
+        });
+
+        const queuedIds = (threadId: ThreadId) =>
+          readThreadFollowUpState(sql, threadId).pipe(
+            Effect.map((state) => state.items.map((item) => item.id)),
+          );
+
+        // 1. Renewing A and B extends their holds; renewing only B after A expires still lets A drain.
+        yield* TestClock.adjust("5 seconds"); // t = 5s
+        yield* reactor.setEditHold("conn-a", threadA, fuA);
+        yield* reactor.setEditHold("conn-a", threadB, fuB);
+        yield* finishTurn({
+          threadId: threadA,
+          turnId: TurnId.make("turn-renew-a"),
+          completedAt: "2026-11-10T00:00:05.000Z",
+          commandSuffix: "renew-a",
+        });
+        yield* finishTurn({
+          threadId: threadB,
+          turnId: TurnId.make("turn-renew-b"),
+          completedAt: "2026-11-10T00:00:05.000Z",
+          commandSuffix: "renew-b",
+        });
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+
+        yield* TestClock.adjust("35 seconds"); // t = 40s: renew both -> expire at 100s
+        yield* reactor.setEditHold("conn-a", threadA, fuA);
+        yield* reactor.setEditHold("conn-a", threadB, fuB);
+
+        yield* TestClock.adjust("35 seconds"); // t = 75s: past original 65s expiry; both stay held
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA), [fuA]);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+        assert.equal(yield* hasActiveEditHold(threadA, fuA), true);
+        assert.equal(yield* hasForeignEditHold("conn-other", threadA, fuA), true);
+        assert.equal(yield* hasForeignEditHold("conn-a", threadA, fuA), false);
+
+        yield* TestClock.adjust("5 seconds"); // t = 80s: renew only B -> expires at 140s
+        yield* reactor.setEditHold("conn-a", threadB, fuB);
+
+        yield* TestClock.adjust("21 seconds"); // t = 101s: A expired at 100s; renew B again (-> 161s) and query
+        yield* reactor.setEditHold("conn-a", threadB, fuB);
+        assert.equal(yield* hasActiveEditHold(threadB, fuB), true);
+        assert.equal(yield* hasActiveEditHold(threadA, fuA), false);
+
+        yield* TestClock.adjust("4 seconds"); // t = 105s reaper tick: A drains, B stays held
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadA), []);
+        assert.deepEqual(yield* queuedIds(threadB), [fuB]);
+
+        // 2. Multi-holder lease on C: conn-1 expires while conn-2 renews, then conn-2 expires.
+        yield* TestClock.adjust("5 seconds"); // t = 110s: conn-1 expires at 170s
+        yield* reactor.setEditHold("conn-1", threadC, fuC);
+        yield* finishTurn({
+          threadId: threadC,
+          turnId: TurnId.make("turn-renew-c"),
+          completedAt: "2026-11-10T00:01:50.000Z",
+          commandSuffix: "renew-c",
+        });
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+
+        yield* TestClock.adjust("15 seconds"); // t = 125s: conn-2 expires at 185s
+        yield* reactor.setEditHold("conn-2", threadC, fuC);
+        yield* TestClock.adjust("30 seconds"); // t = 155s: conn-2 renews -> expires at 215s
+        yield* reactor.setEditHold("conn-2", threadC, fuC);
+
+        yield* TestClock.adjust("16 seconds"); // t = 171s: B drained at 165s; C's conn-1 expired, conn-2 active
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadB), []);
+        assert.equal(yield* hasActiveEditHold(threadC, fuC), true);
+        assert.equal(yield* hasForeignEditHold("conn-2", threadC, fuC), false);
+        assert.equal(yield* hasForeignEditHold("conn-1", threadC, fuC), true);
+
+        yield* TestClock.adjust("9 seconds"); // t = 180s reaper tick: conn-1 reaped, conn-2 still holds C
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadC), [fuC]);
+
+        yield* TestClock.adjust("36 seconds"); // t = 216s: conn-2 expired at 215s; passive queries must not strand C
+        assert.equal(yield* hasActiveEditHold(threadB, fuB), false);
+        assert.equal(yield* hasForeignEditHold("conn-1", threadC, fuC), false);
+
+        yield* TestClock.adjust("9 seconds"); // t = 225s reaper tick: C drains
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadC), []);
+
+        // 3. Post-expiry hold switch on D after querying B still wakes D; pre-reap evaluation on E avoids duplicate sends.
+        yield* TestClock.adjust("5 seconds"); // t = 230s: D and E expire at 290s
+        yield* reactor.setEditHold("conn-d", threadD, fuD1);
+        yield* finishTurn({
+          threadId: threadD,
+          turnId: TurnId.make("turn-renew-d"),
+          completedAt: "2026-11-10T00:03:50.000Z",
+          commandSuffix: "renew-d",
+        });
+        yield* reactor.setEditHold("conn-e", threadE, fuE);
+        yield* finishTurn({
+          threadId: threadE,
+          turnId: TurnId.make("turn-renew-e"),
+          completedAt: "2026-11-10T00:03:50.000Z",
+          commandSuffix: "renew-e",
+        });
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadD), [fuD1, fuD2]);
+        assert.deepEqual(yield* queuedIds(threadE), [fuE]);
+
+        yield* TestClock.adjust("61 seconds"); // t = 291s: D and E expired at 290s
+        assert.equal(yield* hasActiveEditHold(threadB, fuB), false);
+        assert.equal(yield* hasForeignEditHold("conn-other", threadB, fuB), false);
+
+        // Switching from expired fuD1 to fuD2 must still wake threadD to dispatch fuD1 while holding fuD2.
+        yield* reactor.setEditHold("conn-d", threadD, fuD2);
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadD), [fuD2]);
+
+        // Direct evaluation on E after expiry dispatches fuE; the subsequent reaper tick must not duplicate it.
+        yield* reactor.requestEvaluation(threadE);
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadE), []);
+
+        yield* TestClock.adjust("9 seconds"); // t = 300s reaper tick
+        yield* Effect.yieldNow;
+        yield* reactor.drain;
+        assert.deepEqual(yield* queuedIds(threadD), [fuD2]);
+
+        const events = yield* engine.readEvents(0).pipe(Stream.runCollect);
+        const followUpDispatchesFor = (
+          threadId: ThreadId,
+          candidateIds: ReadonlyArray<FollowUpQueueItemId>,
+        ) => {
+          const expected = new Set(candidateIds.map((id) => MessageId.make(id)));
+          return events.flatMap((event) =>
+            event.type === "thread.turn-start-requested" &&
+            event.payload.threadId === threadId &&
+            expected.has(event.payload.messageId)
+              ? [event.payload.messageId]
+              : [],
+          );
+        };
+
+        assert.deepEqual(followUpDispatchesFor(threadA, [fuA]), [MessageId.make(fuA)]);
+        assert.deepEqual(followUpDispatchesFor(threadB, [fuB]), [MessageId.make(fuB)]);
+        assert.deepEqual(followUpDispatchesFor(threadC, [fuC]), [MessageId.make(fuC)]);
+        assert.deepEqual(followUpDispatchesFor(threadD, [fuD1, fuD2]), [MessageId.make(fuD1)]);
+        assert.deepEqual(followUpDispatchesFor(threadE, [fuE]), [MessageId.make(fuE)]);
+      }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
   );
 });

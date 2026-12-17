@@ -13,7 +13,7 @@ import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 import { ProviderDriverKind, type ClaudeSettings, type ModelSelection } from "@cafecode/contracts";
 
@@ -36,6 +36,7 @@ import {
   resolveClaudeEffort,
 } from "../provider/Layers/ClaudeProvider.ts";
 import { makeClaudeNonChatEnvironment } from "../provider/Drivers/ClaudeHome.ts";
+import { makeWindowsSafeCommand } from "../provider/windowsCommand.ts";
 import { AuxiliaryUsage } from "../usageStats/Services/AuxiliaryUsage.ts";
 import { readClaudeAuxiliaryUsage } from "./auxiliaryUsage.ts";
 
@@ -150,43 +151,47 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
     const runClaudeCommand = Effect.fn("runClaudeJson.runClaudeCommand")(function* () {
       const commandEnvironment = resolveEnvironment ? yield* resolveEnvironment : claudeEnvironment;
-      const command = ChildProcess.make(
-        claudeSettings.binaryPath || "claude",
-        [
-          "-p",
-          "--output-format",
-          "json",
-          "--json-schema",
-          jsonSchemaStr,
-          "--model",
-          resolveClaudeApiModelId(modelSelection),
-          ...(cliEffort ? ["--effort", cliEffort] : []),
-          ...(settingsJson ? ["--settings", settingsJson] : []),
-          // These bounded prompts already contain all source material. They
-          // must not turn attachment names, commit patches or user prose into
-          // unattended tool work. The documented --tools flag affects only
-          // built-ins, so MCP tools must also be denied explicitly. Keep the
-          // normal auth/settings path (unlike --bare, which skips OAuth), and
-          // retain --json-schema's provider-owned structured-output machinery.
-          // Use the attached empty value so the existing Windows command shim
-          // cannot discard a standalone empty argv entry. Commander accepts
-          // --option=value; native POSIX children receive the same empty list.
-          // Reference: https://code.claude.com/docs/en/cli-reference
-          "--tools=",
-          "--disallowedTools",
-          "mcp__*",
-          "--permission-mode",
-          "default",
-        ],
-        {
-          env: commandEnvironment,
-          cwd,
-          shell: process.platform === "win32",
-          stdin: {
-            stream: Stream.encodeText(Stream.make(prompt)),
-          },
-        },
-      );
+      const command = yield* Effect.try({
+        try: () =>
+          makeWindowsSafeCommand(
+            claudeSettings.binaryPath || "claude",
+            [
+              "-p",
+              "--output-format",
+              "json",
+              "--json-schema",
+              jsonSchemaStr,
+              "--model",
+              resolveClaudeApiModelId(modelSelection),
+              ...(cliEffort ? ["--effort", cliEffort] : []),
+              ...(settingsJson ? ["--settings", settingsJson] : []),
+              // These bounded prompts already contain all source material. They
+              // must not turn attachment names, commit patches or user prose into
+              // unattended tool work. The documented --tools flag affects only
+              // built-ins, so MCP tools must also be denied explicitly. Keep the
+              // normal auth/settings path (unlike --bare, which skips OAuth), and
+              // retain --json-schema's provider-owned structured-output machinery.
+              // Use the attached empty value so the existing Windows command shim
+              // cannot discard a standalone empty argv entry. Commander accepts
+              // --option=value; native POSIX children receive the same empty list.
+              // Reference: https://code.claude.com/docs/en/cli-reference
+              "--tools=",
+              "--disallowedTools",
+              "mcp__*",
+              "--permission-mode",
+              "default",
+            ],
+            {
+              env: commandEnvironment,
+              cwd,
+              stdin: {
+                stream: Stream.encodeText(Stream.make(prompt)),
+              },
+            },
+          ),
+        catch: (cause) =>
+          normalizeCliError("claude", operation, cause, "Failed to prepare Claude CLI command"),
+      });
 
       const child = yield* commandSpawner
         .spawn(command)

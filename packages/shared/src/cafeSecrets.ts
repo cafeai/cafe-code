@@ -47,7 +47,23 @@ export function parseCafeSecrets(text: string): {
 }
 
 export const supportsCafeSecrets = (driver: string | undefined): boolean =>
-  driver === "codex" || driver === "claudeAgent";
+  driver === "codex" || driver === "claudeAgent" || driver === "gemini";
+
+/**
+ * Backend/provider-instance qualification for Cafe Secrets. Codex and Claude
+ * always attach their private runner through native session options; Gemini
+ * requires an observed CLI advertising `_meta.antigravity.systemPrompt.append`,
+ * failing closed when unconfirmed or unsupported.
+ */
+export function serverProviderSupportsCafeSecrets(provider: {
+  readonly driver: string | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly runtimeCapabilities?: { readonly cafeSecrets?: boolean | undefined } | undefined;
+}): boolean {
+  if (provider.enabled === false || !supportsCafeSecrets(provider.driver)) return false;
+  if (provider.driver === "gemini") return provider.runtimeCapabilities?.cafeSecrets === true;
+  return true;
+}
 
 export const cafeSecretReference = (id: string): string => `[CAFE_SECRET_${id}]`;
 export const CAFE_SECRET_REFERENCE_PATTERN = /\[CAFE_SECRET_([a-f0-9]{32})\]/g;

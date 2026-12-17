@@ -75,14 +75,6 @@ export function projectWorkspaceStateIntoClientSettings(
   };
 }
 
-export function canUseAtomicWorkspaceApi(environmentId: EnvironmentId | null | undefined): boolean {
-  const config = getWorkspaceServerConfig(environmentId ?? undefined);
-  if (!config?.environment.capabilities?.workspaceState) return false;
-  const targetId = resolveTargetEnvironmentId(environmentId);
-  if (!targetId) return false;
-  return readEnvironmentApi(targetId)?.workspace !== undefined;
-}
-
 /**
  * Translates a legacy bulk Tier-3B `ClientSettingsPatch` into atomic
  * `workspace.*` RPCs whenever the target server advertises `workspaceState`.

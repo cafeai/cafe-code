@@ -1,10 +1,16 @@
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -17,11 +23,16 @@ import { makeInMemoryStdio } from "./_internal/stdio.ts";
 const encodeUnknownJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 const isIncomingMessageTooLarge = Schema.is(CodexError.CodexAppServerIncomingMessageTooLargeError);
 const isIncomingBudgetExceeded = Schema.is(CodexError.CodexAppServerIncomingBudgetExceededError);
+const isTransportError = Schema.is(CodexError.CodexAppServerTransportError);
 // Preserve the exact protocol error object while rejecting an unexpected
 // successful raw payload, rather than promoting that unknown payload into
 // Effect's error channel with flip.
 const expectRequestFailure = Effect.match({
   onSuccess: () => assert.fail("Expected the fixture request to fail"),
+  onFailure: (error: CodexError.CodexAppServerError) => error,
+});
+const expectSendFailure = Effect.match({
+  onSuccess: () => assert.fail("Expected the outgoing send to fail"),
   onFailure: (error: CodexError.CodexAppServerError) => error,
 });
 
@@ -1562,5 +1573,372 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       assert.equal(diagnosticPayload["method"], "x/bad");
       assert.equal(String(diagnosticPayload["cause"]).includes("must-not-be-logged"), false);
     }),
+  );
+
+  it.effect(
+    "treats stdout sink failure as terminal, notifies once, settles pending work, and rejects post-termination sends",
+    () =>
+      Effect.gen(function* () {
+        const input = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
+        const stdinDone = yield* Deferred.make<void>();
+        const writeError = PlatformError.systemError({
+          _tag: "WriteZero",
+          module: "Stdio",
+          method: "stdout",
+          syscall: "write",
+          description: "EPIPE: broken pipe, write",
+        });
+        const stdio = Stdio.make({
+          args: Effect.succeed([]),
+          stdin: Stream.fromQueue(input).pipe(
+            Stream.ensuring(Deferred.succeed(stdinDone, undefined).pipe(Effect.asVoid)),
+          ),
+          stdout: () => Sink.forEach(() => Effect.fail(writeError)),
+          stderr: () => Sink.drain,
+        });
+        const terminations = yield* Ref.make<Array<CodexError.CodexAppServerError>>([]);
+        const firstTermination = yield* Deferred.make<CodexError.CodexAppServerError>();
+        const outgoingLogs: CodexProtocol.CodexAppServerProtocolLogEvent[] = [];
+
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio,
+          // A failing stdout sink must not block on child exit classification.
+          terminationError: Effect.never,
+          logOutgoing: true,
+          logger: (event) =>
+            Effect.sync(() => {
+              if (event.direction === "outgoing") {
+                outgoingLogs.push(event);
+              }
+            }),
+          onTermination: (error) =>
+            Ref.update(terminations, (current) => [...current, error]).pipe(
+              Effect.andThen(Deferred.succeed(firstTermination, error)),
+              Effect.asVoid,
+            ),
+        });
+
+        const pendingError = yield* transport.request("x/ping").pipe(expectRequestFailure);
+        assert.equal(isTransportError(pendingError), true);
+        if (isTransportError(pendingError)) {
+          assert.equal(pendingError.detail, "Codex App Server output stream failed");
+          assert.equal(pendingError.cause, writeError);
+        }
+
+        const notifiedError = yield* Deferred.await(firstTermination);
+        assert.equal(notifiedError, pendingError);
+
+        // Subsequent stdin EOF must not emit a duplicate termination callback.
+        yield* Queue.end(input);
+        yield* Deferred.await(stdinDone);
+        yield* Effect.yieldNow;
+        assert.deepEqual(yield* Ref.get(terminations), [pendingError]);
+
+        const outgoingCountBeforePostTermination = outgoingLogs.length;
+        const notifyError = yield* transport.notify("x/after").pipe(expectSendFailure);
+        const respondError = yield* transport.respond(77, { ok: true }).pipe(expectSendFailure);
+        const respondErrFailure = yield* transport
+          .respondError(78, CodexError.CodexAppServerRequestError.internalError("failed"))
+          .pipe(expectSendFailure);
+        const lateRequestError = yield* transport.request("x/after").pipe(expectRequestFailure);
+
+        assert.equal(notifyError, pendingError);
+        assert.equal(respondError, pendingError);
+        assert.equal(respondErrFailure, pendingError);
+        assert.equal(lateRequestError, pendingError);
+        assert.equal(outgoingLogs.length, outgoingCountBeforePostTermination);
+      }),
+  );
+
+  it.effect("treats stdout sink defects and early sink completion as terminal", () =>
+    Effect.gen(function* () {
+      const defect = new Error("synthetic stdout sink defect");
+      const defectInput = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
+      const defectTerminations = yield* Ref.make<Array<CodexError.CodexAppServerError>>([]);
+      const defectNotified = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const defectTransport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio: Stdio.make({
+          args: Effect.succeed([]),
+          stdin: Stream.fromQueue(defectInput),
+          stdout: () => Sink.forEach(() => Effect.die(defect)),
+          stderr: () => Sink.drain,
+        }),
+        onTermination: (error) =>
+          Ref.update(defectTerminations, (current) => [...current, error]).pipe(
+            Effect.andThen(Deferred.succeed(defectNotified, error)),
+            Effect.asVoid,
+          ),
+      });
+
+      const defectRequestError = yield* defectTransport
+        .request("x/defect")
+        .pipe(expectRequestFailure);
+      assert.equal(isTransportError(defectRequestError), true);
+      if (isTransportError(defectRequestError)) {
+        assert.equal(defectRequestError.detail, "Codex App Server output stream failed");
+        assert.equal(defectRequestError.cause, defect);
+      }
+      assert.equal(yield* Deferred.await(defectNotified), defectRequestError);
+      assert.equal((yield* Ref.get(defectTerminations)).length, 1);
+      assert.equal(
+        yield* defectTransport.notify("x/after-defect").pipe(expectSendFailure),
+        defectRequestError,
+      );
+
+      const earlyInput = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
+      const earlyTerminations = yield* Ref.make<Array<CodexError.CodexAppServerError>>([]);
+      const earlyNotified = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const earlyTransport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio: Stdio.make({
+          args: Effect.succeed([]),
+          stdin: Stream.fromQueue(earlyInput),
+          stdout: () => Sink.succeed<void>(undefined),
+          stderr: () => Sink.drain,
+        }),
+        onTermination: (error) =>
+          Ref.update(earlyTerminations, (current) => [...current, error]).pipe(
+            Effect.andThen(Deferred.succeed(earlyNotified, error)),
+            Effect.asVoid,
+          ),
+      });
+
+      const earlyError = yield* Deferred.await(earlyNotified);
+      assert.equal(isTransportError(earlyError), true);
+      if (isTransportError(earlyError)) {
+        assert.equal(earlyError.detail, "Codex App Server output stream ended");
+      }
+      assert.equal((yield* Ref.get(earlyTerminations)).length, 1);
+      assert.equal(
+        yield* earlyTransport.request("x/after-early-end").pipe(expectRequestFailure),
+        earlyError,
+      );
+      assert.equal(
+        yield* earlyTransport.notify("x/after-early-end").pipe(expectSendFailure),
+        earlyError,
+      );
+    }),
+  );
+
+  it.effect(
+    "fails notify, respond, and respondError after stdin termination, during pending exit classification, and while held in outgoing logging",
+    () =>
+      Effect.gen(function* () {
+        // Post-stdin-EOF sends cannot silently succeed after Queue.end(outgoing).
+        const ended = yield* makeInMemoryStdio();
+        const endedNotified = yield* Deferred.make<CodexError.CodexAppServerError>();
+        const endedOutgoingLogs: CodexProtocol.CodexAppServerProtocolLogEvent[] = [];
+        const endedTransport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio: ended.stdio,
+          logOutgoing: true,
+          logger: (event) =>
+            Effect.sync(() => {
+              if (event.direction === "outgoing") {
+                endedOutgoingLogs.push(event);
+              }
+            }),
+          onTermination: (error) => Deferred.succeed(endedNotified, error).pipe(Effect.asVoid),
+        });
+        yield* Queue.end(ended.input);
+        const stdinEndedError = yield* Deferred.await(endedNotified);
+        assert.equal(
+          yield* endedTransport.notify("x/after-eof").pipe(expectSendFailure),
+          stdinEndedError,
+        );
+        assert.equal(
+          yield* endedTransport.respond(1, { ok: true }).pipe(expectSendFailure),
+          stdinEndedError,
+        );
+        assert.equal(
+          yield* endedTransport
+            .respondError(2, CodexError.CodexAppServerRequestError.methodNotFound("x/after-eof"))
+            .pipe(expectSendFailure),
+          stdinEndedError,
+        );
+        assert.equal(endedOutgoingLogs.length, 0);
+
+        // Sends admitted while terminationError is still resolving must wait for
+        // the classified terminal error instead of succeeding on an open queue.
+        const mid = yield* makeInMemoryStdio();
+        const classifyStarted = yield* Deferred.make<void>();
+        const exitDeferred = yield* Deferred.make<CodexError.CodexAppServerError>();
+        const midTransport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio: mid.stdio,
+          terminationError: Deferred.succeed(classifyStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(exitDeferred)),
+          ),
+        });
+        yield* Queue.end(mid.input);
+        yield* Deferred.await(classifyStarted);
+
+        const midNotify = yield* midTransport.notify("x/during-exit").pipe(Effect.forkScoped);
+        const midRespond = yield* midTransport.respond(11, { ok: true }).pipe(Effect.forkScoped);
+        const midRespondError = yield* midTransport
+          .respondError(12, CodexError.CodexAppServerRequestError.internalError("err"))
+          .pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        const exitedError = new CodexError.CodexAppServerProcessExitedError({ code: 17 });
+        yield* Deferred.succeed(exitDeferred, exitedError);
+
+        assert.equal(yield* Fiber.join(midNotify).pipe(expectSendFailure), exitedError);
+        assert.equal(yield* Fiber.join(midRespond).pipe(expectSendFailure), exitedError);
+        assert.equal(yield* Fiber.join(midRespondError).pipe(expectSendFailure), exitedError);
+
+        // A notify suspended in async outgoing logging retires with the stdout failure.
+        const heldInput = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
+        const failGate = yield* Deferred.make<void>();
+        const loggerHeld = yield* Deferred.make<void>();
+        const sinkWriteError = PlatformError.systemError({
+          _tag: "WriteZero",
+          module: "Stdio",
+          method: "stdout",
+          syscall: "write",
+          description: "EPIPE while notify held in logger",
+        });
+        const heldTransport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio: Stdio.make({
+            args: Effect.succeed([]),
+            stdin: Stream.fromQueue(heldInput),
+            stdout: () =>
+              Sink.forEach(() =>
+                Deferred.await(failGate).pipe(Effect.andThen(Effect.fail(sinkWriteError))),
+              ),
+            stderr: () => Sink.drain,
+          }),
+          logOutgoing: true,
+          logger: (event) => {
+            if (
+              event.direction === "outgoing" &&
+              event.stage === "decoded" &&
+              typeof event.payload === "object" &&
+              event.payload !== null &&
+              (event.payload as Record<string, unknown>)["method"] === "x/held"
+            ) {
+              return Deferred.succeed(loggerHeld, undefined).pipe(Effect.andThen(Effect.never));
+            }
+            return Effect.void;
+          },
+        });
+
+        yield* heldTransport.notify("x/trigger-stdout");
+        const heldNotify = yield* heldTransport.notify("x/held").pipe(Effect.forkScoped);
+        yield* Deferred.await(loggerHeld);
+        yield* Deferred.succeed(failGate, undefined);
+
+        const heldError = yield* Fiber.join(heldNotify).pipe(expectSendFailure);
+        assert.equal(isTransportError(heldError), true);
+        if (isTransportError(heldError)) {
+          assert.equal(heldError.detail, "Codex App Server output stream failed");
+          assert.equal(heldError.cause, sinkWriteError);
+        }
+      }),
+  );
+
+  it.effect("notifies once when stdin ends before a buffered stdout write fails", () =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<Uint8Array, Cause.Done<void>>();
+      const stdoutReceived = yield* Deferred.make<void>();
+      const releaseStdoutFailure = yield* Deferred.make<void>();
+      const stdoutFailed = yield* Deferred.make<void>();
+      const writeError = PlatformError.systemError({
+        _tag: "WriteZero",
+        module: "Stdio",
+        method: "stdout",
+        syscall: "write",
+        description: "EPIPE after stdin EOF",
+      });
+      const exitedError = new CodexError.CodexAppServerProcessExitedError({ code: 0 });
+      const terminations = yield* Ref.make<Array<CodexError.CodexAppServerError>>([]);
+      const firstTermination = yield* Deferred.make<CodexError.CodexAppServerError>();
+
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio: Stdio.make({
+          args: Effect.succeed([]),
+          stdin: Stream.fromQueue(input),
+          stdout: () =>
+            Sink.forEach(() =>
+              Deferred.succeed(stdoutReceived, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseStdoutFailure)),
+                Effect.andThen(Deferred.succeed(stdoutFailed, undefined)),
+                Effect.andThen(Effect.fail(writeError)),
+              ),
+            ),
+          stderr: () => Sink.drain,
+        }),
+        terminationError: Effect.succeed(exitedError),
+        onTermination: (error) =>
+          Ref.update(terminations, (current) => [...current, error]).pipe(
+            Effect.andThen(Deferred.succeed(firstTermination, error)),
+            Effect.asVoid,
+          ),
+      });
+
+      yield* transport.notify("x/buffered");
+      yield* Deferred.await(stdoutReceived);
+
+      yield* Queue.end(input);
+      assert.equal(yield* Deferred.await(firstTermination), exitedError);
+
+      yield* Deferred.succeed(releaseStdoutFailure, undefined);
+      yield* Deferred.await(stdoutFailed);
+      yield* Effect.yieldNow;
+
+      assert.deepEqual(yield* Ref.get(terminations), [exitedError]);
+    }),
+  );
+
+  it.effect("preserves normal scope shutdown interruption without invoking onTermination", () =>
+    Effect.gen(function* () {
+      const { stdio, output } = yield* makeInMemoryStdio();
+      const terminationCount = yield* Ref.make(0);
+      const protocolScope = yield* Scope.make();
+
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onTermination: () => Ref.update(terminationCount, (count) => count + 1),
+      }).pipe(Effect.provideService(Scope.Scope, protocolScope));
+
+      yield* transport.notify("initialized");
+      assert.equal(yield* Queue.take(output), '{"method":"initialized"}\n');
+
+      yield* Scope.close(protocolScope, Exit.void);
+      yield* Effect.yieldNow;
+
+      assert.equal(yield* Ref.get(terminationCount), 0);
+    }),
+  );
+
+  it.effect(
+    "settles external sends cleanly when the protocol scope closes during pending termination classification",
+    () =>
+      Effect.gen(function* () {
+        const { stdio, input } = yield* makeInMemoryStdio();
+        const classifyStarted = yield* Deferred.make<void>();
+        const terminationCount = yield* Ref.make(0);
+        const protocolScope = yield* Scope.make();
+
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio,
+          terminationError: Deferred.succeed(classifyStarted, undefined).pipe(
+            Effect.andThen(Effect.never),
+          ),
+          onTermination: () => Ref.update(terminationCount, (count) => count + 1),
+        }).pipe(Effect.provideService(Scope.Scope, protocolScope));
+
+        yield* Queue.end(input);
+        yield* Deferred.await(classifyStarted);
+
+        const externalNotify = yield* transport.notify("x/while-closing").pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        yield* Scope.close(protocolScope, Exit.void);
+
+        const error = yield* Fiber.join(externalNotify).pipe(expectSendFailure);
+        assert.equal(isTransportError(error), true);
+        if (isTransportError(error)) {
+          assert.equal(error.detail, "Codex App Server protocol closed");
+        }
+        assert.equal(yield* Ref.get(terminationCount), 0);
+      }),
   );
 });

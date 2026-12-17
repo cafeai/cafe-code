@@ -23,9 +23,8 @@ export const DEVICE_KEYBINDINGS_STORAGE_KEY = "cafe-code:keybindings:v1";
 
 const encodeKeybindingsRules = Schema.encodeSync(KeybindingsConfig);
 
-export interface DeviceKeybindingsState {
+interface DeviceKeybindingsState {
   readonly keybindings: ResolvedKeybindingsConfig;
-  readonly issues: ReadonlyArray<ServerConfigIssue>;
   readonly configPath: string | null;
   readonly rules: ReadonlyArray<KeybindingRule>;
   readonly hasDeviceRules: boolean;
@@ -34,7 +33,6 @@ export interface DeviceKeybindingsState {
 
 const DEFAULT_STATE: DeviceKeybindingsState = {
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
-  issues: [],
   configPath: null,
   rules: [],
   hasDeviceRules: false,
@@ -66,7 +64,6 @@ function readBrowserKeybindingsState(): DeviceKeybindingsState {
     const parsed = parseKeybindingsDocument(raw);
     return {
       keybindings: parsed.keybindings,
-      issues: parsed.issues,
       configPath: null,
       rules: parsed.rules,
       hasDeviceRules: true,
@@ -109,7 +106,6 @@ function ensureExternalListeners(): void {
       state = {
         ...state,
         keybindings: payload.keybindings,
-        issues: payload.issues,
         hasDeviceRules: true,
         hydrated: true,
       };
@@ -140,7 +136,6 @@ export async function hydrateDeviceKeybindings(): Promise<void> {
         if (writeGeneration === startGeneration) {
           state = {
             keybindings: snapshot.keybindings,
-            issues: snapshot.issues,
             configPath: snapshot.configPath,
             rules: [],
             hasDeviceRules: true,
@@ -179,7 +174,7 @@ function subscribeDeviceKeybindings(listener: () => void): () => void {
   };
 }
 
-export function getDeviceKeybindingsState(): DeviceKeybindingsState {
+function getDeviceKeybindingsState(): DeviceKeybindingsState {
   return state;
 }
 
@@ -218,14 +213,6 @@ export function useDeviceKeybindingsConfigPath(): string | null {
   );
 }
 
-export function useDeviceKeybindingsIssues(): ReadonlyArray<ServerConfigIssue> {
-  return useSyncExternalStore(
-    subscribeDeviceKeybindings,
-    () => state.issues,
-    () => DEFAULT_STATE.issues,
-  );
-}
-
 export async function upsertDeviceKeybinding(rule: ServerUpsertKeybindingInput): Promise<{
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly issues: ReadonlyArray<ServerConfigIssue>;
@@ -239,7 +226,6 @@ export async function upsertDeviceKeybinding(rule: ServerUpsertKeybindingInput):
     state = {
       ...state,
       keybindings: result.keybindings,
-      issues: result.issues,
       hasDeviceRules: true,
       hydrated: true,
     };
@@ -253,7 +239,6 @@ export async function upsertDeviceKeybinding(rule: ServerUpsertKeybindingInput):
   const nextResolved = mergeWithDefaultKeybindings(compileResolvedKeybindingsConfig(nextRules));
   state = {
     keybindings: nextResolved,
-    issues: [],
     configPath: null,
     rules: nextRules,
     hasDeviceRules: true,
@@ -276,7 +261,6 @@ export async function removeDeviceKeybinding(rule: ServerRemoveKeybindingInput):
     state = {
       ...state,
       keybindings: result.keybindings,
-      issues: result.issues,
       hasDeviceRules: true,
       hydrated: true,
     };
@@ -290,7 +274,6 @@ export async function removeDeviceKeybinding(rule: ServerRemoveKeybindingInput):
   const nextResolved = mergeWithDefaultKeybindings(compileResolvedKeybindingsConfig(nextRules));
   state = {
     keybindings: nextResolved,
-    issues: [],
     configPath: null,
     rules: nextRules,
     hasDeviceRules: true,

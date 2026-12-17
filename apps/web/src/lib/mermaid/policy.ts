@@ -2,7 +2,6 @@ import { uiText } from "@cafecode/shared/i18n";
 /** Version the policy with the renderer pin: cached images must never cross a policy upgrade. */
 export const MERMAID_POLICY = "full-12.0.0/cafe-4";
 export const MAX_MERMAID_SOURCE_BYTES = 32 * 1024;
-export const MAX_MERMAID_GRAPH_ITEMS = 250;
 export const MAX_MERMAID_SVG_BYTES = 2 * 1024 * 1024;
 export const MERMAID_FAILURE = "Diagram unavailable. View or copy the source instead.";
 // Only reviewed native headers enter the queue. The opaque runtime separately

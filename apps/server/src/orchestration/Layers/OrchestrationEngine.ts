@@ -1,6 +1,7 @@
 import type { OrchestrationEvent, OrchestrationReadModel, ProjectId } from "@cafecode/contracts";
 import { containsCafeSecrets, mapCafeSecretAnswerTexts } from "@cafecode/shared/cafeSecrets";
 import {
+  MessageId,
   OrchestrationCommand,
   OrchestrationThreadActivity,
   ThreadId,
@@ -734,6 +735,65 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     }
   });
 
+  const assertFollowUpMessageIdentityAvailable = Effect.fn(
+    "OrchestrationEngine.assertFollowUpMessageIdentityAvailable",
+  )(function* (
+    command: Extract<OrchestrationCommand, { readonly type: "thread.follow-up.enqueue" }>,
+  ) {
+    // The command read model deliberately omits thread.messages, so decider.ts
+    // cannot observe persisted message identities during enqueue. Verify exact
+    // indexed message identity storage before committing the queued item so
+    // collisions reject at enqueue rather than stranding later queue dispatch.
+    const existingProjected = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS "present"
+      FROM projection_thread_messages
+      WHERE thread_id = ${command.threadId}
+        AND message_id = ${command.itemId}
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        toPersistenceSqlError(
+          "OrchestrationEngine.assertFollowUpMessageIdentityAvailable:projection",
+        ),
+      ),
+    );
+    if (existingProjected.length > 0) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: `Queued follow-up '${command.itemId}' already exists.`,
+      });
+    }
+
+    const readIdentity = readLatestMessageIdentity(sql, {
+      threadId: command.threadId,
+      messageId: MessageId.make(command.itemId),
+    }).pipe(
+      Effect.mapError(
+        toPersistenceSqlError("OrchestrationEngine.assertFollowUpMessageIdentityAvailable:read"),
+      ),
+    );
+    let existing: PersistedMessageIdentity | undefined = yield* readIdentity;
+    if (
+      existing === undefined &&
+      commandReadModel.threads.some((thread) => thread.id === command.threadId)
+    ) {
+      yield* hydrateLegacyMessageIdentitiesForThread(sql, command.threadId).pipe(
+        Effect.mapError(
+          toPersistenceSqlError(
+            "OrchestrationEngine.assertFollowUpMessageIdentityAvailable:hydrate",
+          ),
+        ),
+      );
+      existing = yield* readIdentity;
+    }
+    if (existing !== undefined) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: `Queued follow-up '${command.itemId}' already exists.`,
+      });
+    }
+  });
+
   const projectEventsOntoReadModel = (
     baseReadModel: OrchestrationReadModel,
     events: ReadonlyArray<OrchestrationEvent>,
@@ -1062,6 +1122,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           nativeQuestionResponseCommand === undefined
             ? yield* decide()
             : undefined;
+        if (envelope.command.type === "thread.follow-up.enqueue") {
+          yield* assertFollowUpMessageIdentityAvailable(envelope.command);
+        }
         const committedCommand = yield* sql
           .withTransaction(
             Effect.gen(function* () {

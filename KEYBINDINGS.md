@@ -1,103 +1,27 @@
-# Keybindings
+# Keyboard shortcuts
 
-Cafe Code reads keybindings from:
+Open **Settings → Keyboard** to review shortcuts, change a binding or restore a default.
 
-- `~/.cafe-code/keybindings.json`
+The default shortcuts include `mod+k` for the command palette, `mod+n` for a new chat
+and `mod+shift+m` for the model picker. See the [current defaults](packages/shared/src/keybindings.ts)
+for the complete list and the conditions that apply while composing a message.
 
-The file must be a JSON array of rules:
+## Where shortcuts are saved
+
+- The desktop app saves changes in `userdata/device-keybindings.json` under the
+  [active profile root](docs/data-profiles.md). It falls back to
+  `userdata/keybindings.json` when it cannot read the device file.
+- The browser saves device shortcuts in local storage. Without device rules it
+  uses the server's shortcuts when available.
+- The server reads `keybindings.json` from its state directory, normally
+  `userdata/`. A standalone server running with a development URL and no
+  explicit profile uses `dev/`.
+
+## File format
+
+The file contains a JSON array of [shortcut rules](packages/contracts/src/keybindings.ts).
+This example binds the command palette to `mod+shift+k`.
 
 ```json
-[
-  { "key": "mod+g", "command": "terminal.toggle" },
-  { "key": "mod+shift+g", "command": "terminal.new", "when": "terminalFocus" }
-]
+[{ "key": "mod+shift+k", "command": "commandPalette.toggle" }]
 ```
-
-See the full schema for more details: [`packages/contracts/src/keybindings.ts`](packages/contracts/src/keybindings.ts)
-
-## Defaults
-
-```json
-[
-  { "key": "mod+j", "command": "terminal.toggle" },
-  { "key": "mod+d", "command": "terminal.split", "when": "terminalFocus" },
-  { "key": "mod+n", "command": "terminal.new", "when": "terminalFocus" },
-  { "key": "mod+w", "command": "terminal.close", "when": "terminalFocus" },
-  { "key": "mod+k", "command": "commandPalette.toggle", "when": "!terminalFocus" },
-  { "key": "mod+n", "command": "chat.new", "when": "!terminalFocus" },
-  { "key": "mod+shift+o", "command": "chat.new", "when": "!terminalFocus" },
-  { "key": "mod+shift+n", "command": "chat.newLocal", "when": "!terminalFocus" },
-  { "key": "mod+o", "command": "editor.openFavorite" }
-]
-```
-
-For most up to date defaults, see [`DEFAULT_KEYBINDINGS` in `apps/server/src/keybindings.ts`](apps/server/src/keybindings.ts)
-
-## Configuration
-
-### Rule Shape
-
-Each entry supports:
-
-- `key` (required): shortcut string, like `mod+j`, `ctrl+k`, `cmd+shift+d`
-- `command` (required): action ID
-- `when` (optional): boolean expression controlling when the shortcut is active
-
-Invalid rules are ignored. Invalid config files are ignored. Warnings are logged by the server.
-
-### Available Commands
-
-- `terminal.toggle`: open/close terminal drawer
-- `terminal.split`: split terminal (in focused terminal context by default)
-- `terminal.new`: create new terminal (in focused terminal context by default)
-- `terminal.close`: close/kill the focused terminal (in focused terminal context by default)
-- `commandPalette.toggle`: open or close the global command palette
-- `chat.new`: create a new chat thread preserving the active thread's branch/worktree state
-- `chat.newLocal`: create a new chat thread for the active project in a new environment (local/worktree determined by app settings (default `local`))
-- `editor.openFavorite`: open current project/worktree in the last-used editor
-- `script.{id}.run`: run a project script by id (for example `script.test.run`)
-
-### Key Syntax
-
-Supported modifiers:
-
-- `mod` (`cmd` on macOS, `ctrl` on non-macOS)
-- `cmd` / `meta`
-- `ctrl` / `control`
-- `shift`
-- `alt` / `option`
-
-Examples:
-
-- `mod+j`
-- `mod+shift+d`
-- `ctrl+l`
-- `cmd+k`
-
-### `when` Conditions
-
-Currently available context keys:
-
-- `terminalFocus`
-- `terminalOpen`
-
-Supported operators:
-
-- `!` (not)
-- `&&` (and)
-- `||` (or)
-- parentheses: `(` `)`
-
-Examples:
-
-- `"when": "terminalFocus"`
-- `"when": "terminalOpen && !terminalFocus"`
-- `"when": "terminalFocus || terminalOpen"`
-
-Unknown condition keys evaluate to `false`.
-
-### Precedence
-
-- Rules are evaluated in array order.
-- For a key event, the last rule where both `key` matches and `when` evaluates to `true` wins.
-- That means precedence is across commands, not only within the same command.

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import type { SessionConfigOption } from "effect-acp/schema";
-import { applyGeminiAcpSelection, buildGeminiAcpModels } from "./GeminiAcpSupport.ts";
+import type { InitializeResponse, SessionConfigOption } from "effect-acp/schema";
+import {
+  applyGeminiAcpSelection,
+  buildGeminiAcpModels,
+  readGeminiAcpTierLabel,
+  supportsGeminiSystemPromptAppend,
+} from "./GeminiAcpSupport.ts";
 
 type Configs = ReadonlyArray<SessionConfigOption>;
 const neon = "gemini-4-neon";
@@ -51,6 +56,13 @@ function fixture(initial: Configs, respond: (id: string, value: string | boolean
         }),
     },
   };
+}
+
+function asInit(agentCapabilities: unknown): InitializeResponse {
+  return {
+    protocolVersion: 1,
+    agentCapabilities,
+  } as InitializeResponse;
 }
 
 describe("Antigravity ACP model catalogue and selection", () => {
@@ -245,4 +257,94 @@ describe("Antigravity ACP model catalogue and selection", () => {
       expect(calls).toEqual([["provider-model", carbon]]);
     }),
   );
+
+  it("qualifies _meta.antigravity.systemPrompt.append only from exact own boolean true", () => {
+    expect(
+      supportsGeminiSystemPromptAppend(
+        asInit({ _meta: { antigravity: { systemPrompt: { append: true } } } }),
+      ),
+    ).toBe(true);
+    expect(
+      supportsGeminiSystemPromptAppend(
+        asInit({ _meta: { antigravity: { systemPrompt: { append: false } } } }),
+      ),
+    ).toBe(false);
+    expect(
+      supportsGeminiSystemPromptAppend(
+        asInit({ _meta: { antigravity: { systemPrompt: { append: "true" } } } }),
+      ),
+    ).toBe(false);
+    expect(supportsGeminiSystemPromptAppend(asInit({ _meta: null }))).toBe(false);
+    expect(supportsGeminiSystemPromptAppend(asInit(undefined))).toBe(false);
+
+    const inheritedSystemPrompt = Object.create({ append: true });
+    expect(
+      supportsGeminiSystemPromptAppend(
+        asInit({ _meta: { antigravity: { systemPrompt: inheritedSystemPrompt } } }),
+      ),
+    ).toBe(false);
+
+    let invoked = false;
+    const getterSystemPrompt = Object.defineProperty({}, "append", {
+      enumerable: true,
+      get() {
+        invoked = true;
+        return true;
+      },
+    });
+    expect(
+      supportsGeminiSystemPromptAppend(
+        asInit({ _meta: { antigravity: { systemPrompt: getterSystemPrompt } } }),
+      ),
+    ).toBe(false);
+    expect(invoked).toBe(false);
+  });
+
+  it("reads _meta.antigravity.tier.name safely from session setup metadata", () => {
+    expect(
+      readGeminiAcpTierLabel({
+        _meta: { antigravity: { tier: { name: "  Google AI Ultra  ", id: "g1-ultra-tier" } } },
+      }),
+    ).toBe("Google AI Ultra");
+
+    expect(readGeminiAcpTierLabel(undefined)).toBeUndefined();
+    expect(readGeminiAcpTierLabel(null)).toBeUndefined();
+    expect(readGeminiAcpTierLabel({ _meta: null })).toBeUndefined();
+    expect(
+      readGeminiAcpTierLabel({ _meta: { antigravity: { tier: { name: "   " } } } }),
+    ).toBeUndefined();
+    expect(
+      readGeminiAcpTierLabel({
+        _meta: { antigravity: { tier: { name: "Google\u0007Ultra" } } },
+      }),
+    ).toBeUndefined();
+    expect(
+      readGeminiAcpTierLabel({
+        _meta: { antigravity: { tier: { name: "x".repeat(97) } } },
+      }),
+    ).toBeUndefined();
+
+    const inheritedTier = Object.create({ name: "Google AI Ultra" });
+    expect(
+      readGeminiAcpTierLabel({ _meta: { antigravity: { tier: inheritedTier } } }),
+    ).toBeUndefined();
+
+    let invoked = false;
+    const getterTier = Object.defineProperty({}, "name", {
+      enumerable: true,
+      get() {
+        invoked = true;
+        return "Google AI Ultra";
+      },
+    });
+    expect(
+      readGeminiAcpTierLabel({ _meta: { antigravity: { tier: getterTier } } }),
+    ).toBeUndefined();
+    expect(invoked).toBe(false);
+
+    const proxiedTier = new Proxy({ name: "Google AI Ultra" }, {});
+    expect(
+      readGeminiAcpTierLabel({ _meta: { antigravity: { tier: proxiedTier } } }),
+    ).toBeUndefined();
+  });
 });

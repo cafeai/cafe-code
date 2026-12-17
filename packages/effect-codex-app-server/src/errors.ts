@@ -107,14 +107,6 @@ export class CodexAppServerRequestError extends Schema.TaggedErrorClass<CodexApp
     });
   }
 
-  static parseError(message = "Parse error", data?: unknown) {
-    return new CodexAppServerRequestError({
-      code: -32700,
-      errorMessage: message,
-      ...(data !== undefined ? { data } : {}),
-    });
-  }
-
   static invalidRequest(message = "Invalid request", data?: unknown) {
     return new CodexAppServerRequestError({
       code: -32600,
@@ -141,14 +133,6 @@ export class CodexAppServerRequestError extends Schema.TaggedErrorClass<CodexApp
   static internalError(message = "Internal error", data?: unknown) {
     return new CodexAppServerRequestError({
       code: -32603,
-      errorMessage: message,
-      ...(data !== undefined ? { data } : {}),
-    });
-  }
-
-  static overloaded(message = "Server overloaded; retry later.", data?: unknown) {
-    return new CodexAppServerRequestError({
-      code: -32001,
       errorMessage: message,
       ...(data !== undefined ? { data } : {}),
     });

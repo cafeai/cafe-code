@@ -29,6 +29,8 @@ const isCodexAppServerSpawnError = ProviderJsonSchema.is(CodexAppServerSpawnErro
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
   ProviderJsonSchema.UnknownFromJsonString,
 );
+const TEST_CODEX_BINARY =
+  process.platform === "win32" ? "C:\\test-only\\codex.exe" : "/test-only/codex.exe";
 
 it.effect.each([
   { binaryPath: "C:\\Program Files\\Cafe & Codex\\codex.exe", windowsShell: false },
@@ -197,7 +199,7 @@ it.effect("retires a parent-scoped runtime without recording an unexpected exit"
     );
     const runtime = yield* makeCodexSessionRuntime({
       threadId: ThreadId.make("thread-planned-exit"),
-      binaryPath: "/test-only/codex.exe",
+      binaryPath: TEST_CODEX_BINARY,
       cwd: "/test-only/workspace",
       runtimeMode: "full-access",
     }).pipe(
@@ -220,7 +222,7 @@ it.effect("publishes an unrequested zero exit as a visible error before session/
     Effect.gen(function* () {
       const runtime = yield* makeCodexSessionRuntime({
         threadId: ThreadId.make("thread-unexpected-zero-exit"),
-        binaryPath: "/test-only/codex.exe",
+        binaryPath: TEST_CODEX_BINARY,
         cwd: "/test-only/workspace",
         runtimeMode: "full-access",
       });
@@ -255,7 +257,7 @@ it.effect("publishes an unrequested zero exit as a visible error before session/
       // The public diagnostic is deliberately finite and content-free. A
       // process exit must not surface stdio, request data, or command paths.
       const visibleDiagnostic = encodeProviderJsonString(events);
-      assert.equal(visibleDiagnostic.includes("/test-only/codex"), false);
+      assert.equal(visibleDiagnostic.includes(TEST_CODEX_BINARY), false);
       assert.equal(visibleDiagnostic.includes("/test-only/workspace"), false);
       assert.equal(visibleDiagnostic.includes("stdout"), false);
       assert.equal(visibleDiagnostic.includes("stderr"), false);
@@ -270,7 +272,7 @@ it.effect("treats an exit during a requested Cafe shutdown as a stop, not a prov
       yield* Effect.addFinalizer(() => Effect.sync(resetProcessShutdownObservationForTests));
       const runtime = yield* makeCodexSessionRuntime({
         threadId: ThreadId.make("thread-shutdown-zero-exit"),
-        binaryPath: "/test-only/codex.exe",
+        binaryPath: TEST_CODEX_BINARY,
         cwd: "/test-only/workspace",
         runtimeMode: "full-access",
       });

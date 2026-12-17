@@ -60,6 +60,7 @@ import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
   ProviderAdapterValidationError,
+  ProviderValidationError,
 } from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
 import { hasLiveProviderRuntimeOwner } from "../../provider/providerRuntimeOwnerEvidence.ts";
@@ -119,10 +120,8 @@ import {
 } from "../providerRuntimeRecovery.ts";
 import {
   codexFailedRootRetryClaimCommandId,
-  codexFailedRootRetryRefusalCommandId,
   codexFailedRootRetryRequestCommitment,
   makeCodexFailedRootRetryReader,
-  readCodexFailedRootRetirementRefusal,
 } from "../codexFailedRootRetry.ts";
 import {
   composeProviderContinuationBootstrapInput,
@@ -162,6 +161,7 @@ class ManualCompactionUnavailableError extends Data.TaggedError(
 const isProviderAdapterRequestError = Schema.is(ProviderAdapterRequestError);
 const isProviderAdapterProcessError = Schema.is(ProviderAdapterProcessError);
 const isProviderAdapterValidationError = Schema.is(ProviderAdapterValidationError);
+const isProviderValidationError = Schema.is(ProviderValidationError);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
 /**
@@ -502,6 +502,32 @@ function findProviderAdapterValidationError(
 ): ProviderAdapterValidationError | undefined {
   const failReason = cause.reasons.find(Cause.isFailReason);
   return isProviderAdapterValidationError(failReason?.error) ? failReason.error : undefined;
+}
+
+function formatDrainingStartProviderValidationDetail(
+  cause: Cause.Cause<unknown>,
+): string | undefined {
+  const failReason = cause.reasons.find(Cause.isFailReason);
+  const error = failReason?.error;
+  if (
+    !isProviderValidationError(error) ||
+    error.operation !== "ProviderDaemonRemoteProviderService.startSession"
+  ) {
+    return undefined;
+  }
+  if (
+    error.issue ===
+    "The previous Codex session could not confirm it was idle. No replacement was started."
+  ) {
+    return error.issue;
+  }
+  if (error.issue.endsWith(" still has an active session on a draining provider daemon.")) {
+    return "This chat still has an active session on a restarting provider runtime. Wait for it to finish or stop it before switching providers.";
+  }
+  if (error.issue.endsWith(" has pending work on a draining provider daemon.")) {
+    return "This chat still has pending work on a restarting provider runtime. Wait for it to finish or stop it before switching providers.";
+  }
+  return undefined;
 }
 
 function sanitizeProviderFailureDetail(detail: string, processFailure = false): string {
@@ -2257,10 +2283,7 @@ const make = Effect.gen(function* () {
       });
     }
 
-    const startProviderSession = (input?: {
-      readonly resumeCursor?: unknown;
-      readonly provider?: ProviderDriverKind;
-    }) =>
+    const startProviderSession = (input?: { readonly resumeCursor?: unknown }) =>
       assertRequestedContextWindowSupport.pipe(
         Effect.andThen(assertCompactionMaterializationSupport),
         Effect.andThen(
@@ -3627,23 +3650,17 @@ const make = Effect.gen(function* () {
       readonly messageText: string;
       readonly attachments?: ReadonlyArray<ChatAttachment>;
       readonly titleSeed?: string;
-      readonly generatedTitle?: string;
     }) {
       const attachments = input.attachments ?? [];
       yield* Effect.gen(function* () {
-        const generated =
-          input.generatedTitle !== undefined
-            ? { title: input.generatedTitle }
-            : yield* Effect.gen(function* () {
-                const { textGenerationModelSelection: modelSelection } =
-                  yield* serverSettingsService.getSettings;
-                return yield* textGeneration.generateThreadTitle({
-                  cwd: input.cwd,
-                  message: input.messageText,
-                  ...(attachments.length > 0 ? { attachments } : {}),
-                  modelSelection,
-                });
-              });
+        const { textGenerationModelSelection: modelSelection } =
+          yield* serverSettingsService.getSettings;
+        const generated = yield* textGeneration.generateThreadTitle({
+          cwd: input.cwd,
+          message: input.messageText,
+          ...(attachments.length > 0 ? { attachments } : {}),
+          modelSelection,
+        });
 
         const thread = yield* resolveThread(input.threadId);
         if (!thread) return;
@@ -3767,12 +3784,14 @@ const make = Effect.gen(function* () {
             requestError?.startupFailureCategory ??
             validationError?.startupFailureCategory,
         );
+        const drainingValidationDetail = formatDrainingStartProviderValidationDetail(cause);
         const detail =
           startupFailureCategory !== undefined
             ? providerStartupFailureDetail(startupFailureCategory)
             : requestError || processError || validationError
               ? formatFailureDetail(cause)
-              : "Cafe Code could not start this turn. Check the provider connection before trying again.";
+              : (drainingValidationDetail ??
+                "Cafe Code could not start this turn. Check the provider connection before trying again.");
         return setThreadSessionErrorOnTurnStartFailure({
           threadId: event.payload.threadId,
           detail,
@@ -6908,7 +6927,6 @@ const make = Effect.gen(function* () {
         !threadMatches(yield* resolveThread(threadId))
       )
         return;
-      const claimSequence = winner[0]!.sequence;
       const paidDone = yield* Deferred.make<void>();
       const paidSetupDone = yield* Deferred.make<void>();
       const paidExit = yield* Deferred.make<Exit.Exit<unknown, unknown>>();

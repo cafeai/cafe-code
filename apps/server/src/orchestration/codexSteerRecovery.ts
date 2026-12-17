@@ -11,7 +11,7 @@ import {
   type TurnId,
 } from "@cafecode/contracts";
 
-export const CODEX_STEER_ACCEPTED_ACTIVITY_KIND = "provider.turn.steer.accepted";
+const CODEX_STEER_ACCEPTED_ACTIVITY_KIND = "provider.turn.steer.accepted";
 export const CODEX_STEER_RECOVERED_ACTIVITY_KIND = "provider.turn.steer.recovered";
 export const CODEX_STEER_DELIVERED_ACTIVITY_KIND = "provider.turn.steer.delivered";
 export const CODEX_STEER_DELIVERY_ATTEMPTED_ACTIVITY_KIND =

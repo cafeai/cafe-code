@@ -942,12 +942,11 @@ describe("historical work-log presence", () => {
 });
 
 describe("resolveAssistantMessageCopyState", () => {
-  it("returns enabled copy state for completed assistant messages", () => {
+  it("returns enabled copy state for assistant messages with text", () => {
     expect(
       resolveAssistantMessageCopyState({
         showCopyButton: true,
         text: "Ship it",
-        streaming: false,
       }),
     ).toEqual({
       text: "Ship it",
@@ -955,25 +954,11 @@ describe("resolveAssistantMessageCopyState", () => {
     });
   });
 
-  it("keeps copy available while an assistant message is still streaming", () => {
-    expect(
-      resolveAssistantMessageCopyState({
-        showCopyButton: true,
-        text: "Still streaming",
-        streaming: true,
-      }),
-    ).toEqual({
-      text: "Still streaming",
-      visible: true,
-    });
-  });
-
-  it("hides copy for empty completed assistant messages", () => {
+  it("hides copy for empty assistant messages", () => {
     expect(
       resolveAssistantMessageCopyState({
         showCopyButton: true,
         text: "   ",
-        streaming: false,
       }),
     ).toEqual({
       text: null,
@@ -986,7 +971,6 @@ describe("resolveAssistantMessageCopyState", () => {
       resolveAssistantMessageCopyState({
         showCopyButton: false,
         text: "Interim thought",
-        streaming: false,
       }),
     ).toEqual({
       text: "Interim thought",
@@ -1061,7 +1045,7 @@ describe("deriveMessagesTimelineRows", () => {
     });
   });
 
-  it("marks only the active assistant turn as streaming for copy controls", () => {
+  it("attaches completionSummary only to the completion-divider row", () => {
     const rows = deriveMessagesTimelineRows({
       timelineEntries: [
         {
@@ -1096,8 +1080,6 @@ describe("deriveMessagesTimelineRows", () => {
       completionDividerAfterEntryId: "assistant-two-entry",
       completionSummary: "done",
       isWorking: false,
-      activeTurnInProgress: true,
-      activeTurnId: "turn-2" as never,
       activeTurnStartedAt: null,
       revertTurnCountByUserMessageId: new Map(),
     });
@@ -1107,9 +1089,7 @@ describe("deriveMessagesTimelineRows", () => {
         row.kind === "message" && row.message.role === "assistant",
     );
 
-    expect(assistantRows[0]?.assistantCopyStreaming).toBe(false);
     expect(assistantRows[0]?.completionSummary).toBeNull();
-    expect(assistantRows[1]?.assistantCopyStreaming).toBe(true);
     expect(assistantRows[1]?.completionSummary).toBeNull();
     expect(rows.at(-1)).toMatchObject({
       kind: "completion-divider",

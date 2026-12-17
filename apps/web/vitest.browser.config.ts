@@ -58,6 +58,7 @@ export default mergeConfig(
         "@base-ui/react/separator",
         "@base-ui/react/tabs",
         "@base-ui/react/toast",
+        "@base-ui/react/tooltip",
         "@effect/atom-react",
         "@tanstack/react-query",
         "@tanstack/react-router",

@@ -1,18 +1,38 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+
+export const MCP_TOOL_ERROR_CODES = [
+  "invalid_request",
+  "not_found",
+  "conflict",
+  "unavailable",
+  "capacity",
+  "cancelled",
+] as const;
+
+export const mcpToolErrorCodeSchema = z.enum(MCP_TOOL_ERROR_CODES);
+export type McpToolErrorCode = z.infer<typeof mcpToolErrorCodeSchema>;
+
+export const mcpToolErrorSchema = z.strictObject({
+  code: mcpToolErrorCodeSchema,
+  message: z.string(),
+  nextAction: z.string(),
+  mayHaveApplied: z.boolean(),
+});
+export type McpToolErrorDetail = z.infer<typeof mcpToolErrorSchema>;
+
+export const mcpToolFailureSchema = z.strictObject({
+  error: mcpToolErrorSchema,
+});
+export type McpToolFailureContent = z.infer<typeof mcpToolFailureSchema>;
 
 /** Public failures are deliberately authored here or at a checked preflight;
  * dependency errors can contain credentials, SQL, paths or provider output. */
 export class McpToolError extends Error {
-  readonly code:
-    | "invalid_request"
-    | "not_found"
-    | "conflict"
-    | "unavailable"
-    | "capacity"
-    | "cancelled";
+  readonly code: McpToolErrorCode;
   readonly nextAction: string;
   constructor(
-    code: "invalid_request" | "not_found" | "conflict" | "unavailable" | "capacity" | "cancelled",
+    code: McpToolErrorCode,
     message: string,
     nextAction = "Correct the request or inspect the current state before trying another action.",
   ) {
@@ -45,7 +65,7 @@ export function normalizeToolResult(result: CallToolResult): CallToolResult {
 
 export function toolFailure(error: unknown, mayHaveApplied = false): CallToolResult {
   const known = error instanceof McpToolError;
-  const value = {
+  const value: McpToolFailureContent = {
     error: {
       code: known ? error.code : "unavailable",
       message: known ? error.message : "Cafe management could not complete the request.",

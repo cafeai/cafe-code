@@ -216,6 +216,7 @@ export const ClaudeCommandWorkEntry = memo(function ClaudeCommandWorkEntry(props
   readonly inspection: ClaudeCommandInspection;
   readonly timestampFormat: TimestampFormat;
   readonly workspaceRoot?: string | undefined;
+  readonly defaultExpanded?: boolean;
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -244,6 +245,7 @@ export const ClaudeCommandWorkEntry = memo(function ClaudeCommandWorkEntry(props
     <InspectableWorkEntry
       kind="claude-command"
       compact
+      {...(props.defaultExpanded !== undefined ? { defaultExpanded: props.defaultExpanded } : {})}
       icon={<TerminalIcon className="size-3" aria-hidden />}
       accessibleLabel={uiText(
         "Inspect command: {value0}",

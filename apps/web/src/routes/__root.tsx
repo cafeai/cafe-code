@@ -22,7 +22,6 @@ import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import {
   readWorkspaceEnvironmentId,
-  useWorkspaceEnvironmentId,
   WorkspaceEnvironmentProvider,
 } from "../environments/workspace";
 import { CommandPalette } from "../components/CommandPalette";
@@ -32,10 +31,7 @@ import { SplashScreen } from "../components/SplashScreen";
 import { ClientPresenceReporter } from "../components/ClientPresenceReporter";
 import { DesktopNotificationWatcher } from "../components/DesktopNotificationWatcher";
 import { ProviderUpdateLaunchNotification } from "../components/ProviderUpdateLaunchNotification";
-import {
-  WebSocketConnectionCoordinator,
-  WebSocketConnectionSurface,
-} from "../components/WebSocketConnectionSurface";
+import { WebSocketConnectionCoordinator } from "../components/WebSocketConnectionSurface";
 import { Button } from "../components/ui/button";
 import {
   AnchoredToastProvider,
@@ -250,11 +246,9 @@ function RootRouteView() {
         {primaryEnvironmentAuthenticated ? <EventRouter /> : null}
         {primaryEnvironmentAuthenticated ? <WebSocketConnectionCoordinator /> : null}
         {primaryEnvironmentAuthenticated ? (
-          <WebSocketConnectionSurface>
-            <InitialBackendBootstrapSurface>
-              <OnboardingSurface>{appShell}</OnboardingSurface>
-            </InitialBackendBootstrapSurface>
-          </WebSocketConnectionSurface>
+          <InitialBackendBootstrapSurface>
+            <OnboardingSurface>{appShell}</OnboardingSurface>
+          </InitialBackendBootstrapSurface>
         ) : (
           appShell
         )}

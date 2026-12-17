@@ -26,14 +26,12 @@ import {
   extractModelConfigId,
   findSessionConfigOption,
   mergeToolCallState,
-  parseSessionModeState,
   parseSessionUpdateEvent,
   sessionUpdateIsReplay,
   waitForSessionLoadReplayIdle,
   type SessionLoadGate,
   type AcpParsedSessionEvent,
   type AcpAvailableCommand,
-  type AcpSessionModeState,
   type AcpToolCallState,
 } from "./AcpRuntimeModel.ts";
 
@@ -253,8 +251,6 @@ export class AcpSessionRuntime extends Context.Service<
     readonly drainEvents: Effect.Effect<void>;
     /** Closes any active assistant segment, then drains through that completion event. */
     readonly finishPromptEvents: Effect.Effect<void>;
-    /** Latest mode state observed from session setup and `session/update` notifications. */
-    readonly getModeState: Effect.Effect<AcpSessionModeState | undefined>;
     /** Latest configuration options observed from session setup and configuration writes. */
     readonly getConfigOptions: Effect.Effect<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
     /** Latest provider-advertised slash-command catalog. */
@@ -278,14 +274,6 @@ export class AcpSessionRuntime extends Context.Service<
      * @see https://agentclientprotocol.com/protocol/schema#session/cancel
      */
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
-    /**
-     * Selects the active mode through the negotiated `mode` configuration option.
-     * This is a no-op when the requested mode is already active.
-     * @see https://agentclientprotocol.com/protocol/schema#session/set_config_option
-     */
-    readonly setMode: (
-      modeId: string,
-    ) => Effect.Effect<EffectAcpSchema.SetSessionModeResponse, EffectAcpErrors.AcpError>;
     /**
      * Updates a session configuration option and the runtime configuration snapshot.
      * @see https://agentclientprotocol.com/protocol/schema#session/set_config_option
@@ -358,7 +346,6 @@ export const make = (
     // A provider can emit updates faster than the projection can consume them.
     // Backpressure here bounds memory during long-running or pathological turns.
     const eventQueue = yield* Queue.bounded<AcpSessionRuntimeEvent>(2_048);
-    const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
     const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
     const completedToolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
     const assistantItemRuntimeId = yield* Random.nextUUIDv4;
@@ -562,7 +549,6 @@ export const make = (
         }
         yield* handleSessionUpdate({
           queue: eventQueue,
-          modeStateRef,
           toolCallsRef,
           completedToolCallsRef,
           assistantSegmentRef,
@@ -658,11 +644,6 @@ export const make = (
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse,
     ): Effect.Effect<void> => Ref.set(configOptionsRef, sessionConfigOptionsFromSetup(response));
-
-    const updateCurrentModeId = (modeId: string): Effect.Effect<void> =>
-      Ref.update(modeStateRef, (current) =>
-        current ? { ...current, currentModeId: modeId } : current,
-      );
 
     const setConfigOption = (
       configId: string,
@@ -883,7 +864,6 @@ export const make = (
         sessionSetupResult = created;
       }
 
-      yield* Ref.set(modeStateRef, parseSessionModeState(sessionSetupResult));
       yield* Ref.set(configOptionsRef, sessionConfigOptionsFromSetup(sessionSetupResult));
 
       const nextState = {
@@ -1012,7 +992,6 @@ export const make = (
         queue: eventQueue,
         assistantSegmentRef,
       }).pipe(Effect.andThen(drainEvents)),
-      getModeState: Ref.get(modeStateRef),
       getConfigOptions: Ref.get(configOptionsRef),
       ...(options.allowOverlappingPrompts === true
         ? {
@@ -1124,18 +1103,6 @@ export const make = (
             }),
         ),
       ),
-      setMode: (modeId) =>
-        Ref.get(modeStateRef).pipe(
-          Effect.flatMap((modeState) => {
-            if (modeState?.currentModeId === modeId) {
-              return Effect.succeed({} satisfies EffectAcpSchema.SetSessionModeResponse);
-            }
-            return setConfigOption("mode", modeId).pipe(
-              Effect.tap(() => updateCurrentModeId(modeId)),
-              Effect.as({} satisfies EffectAcpSchema.SetSessionModeResponse),
-            );
-          }),
-        ),
       setConfigOption,
       setModel: (model) =>
         getStartedState.pipe(
@@ -1213,7 +1180,6 @@ function recordCompletedToolCall(
 
 const handleSessionUpdate = ({
   queue,
-  modeStateRef,
   toolCallsRef,
   completedToolCallsRef,
   assistantSegmentRef,
@@ -1224,7 +1190,6 @@ const handleSessionUpdate = ({
   params,
 }: {
   readonly queue: Queue.Queue<AcpSessionRuntimeEvent>;
-  readonly modeStateRef: Ref.Ref<AcpSessionModeState | undefined>;
   readonly toolCallsRef: Ref.Ref<Map<string, AcpToolCallState>>;
   readonly completedToolCallsRef: Ref.Ref<Map<string, AcpToolCallState>>;
   readonly assistantSegmentRef: Ref.Ref<AcpAssistantSegmentState>;
@@ -1236,11 +1201,6 @@ const handleSessionUpdate = ({
 }): Effect.Effect<void> =>
   Effect.gen(function* () {
     const parsed = parseSessionUpdateEvent(params);
-    if (parsed.modeId) {
-      yield* Ref.update(modeStateRef, (current) =>
-        current === undefined ? current : updateModeState(current, parsed.modeId!),
-      );
-    }
     for (const event of parsed.events) {
       if (event._tag === "ToolCallUpdated") {
         const isUpdateNotification = params.update.sessionUpdate === "tool_call_update";
@@ -1344,19 +1304,6 @@ const handleSessionUpdate = ({
       yield* Queue.offer(queue, event);
     }
   });
-
-function updateModeState(modeState: AcpSessionModeState, nextModeId: string): AcpSessionModeState {
-  const normalized = nextModeId.trim();
-  if (!normalized) {
-    return modeState;
-  }
-  return modeState.availableModes.some((mode) => mode.id === normalized)
-    ? {
-        ...modeState,
-        currentModeId: normalized,
-      }
-    : modeState;
-}
 
 function shouldEmitToolCallUpdate(
   previous: AcpToolCallState | undefined,

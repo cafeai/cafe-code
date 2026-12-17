@@ -1,5 +1,3 @@
-import { useUiLocale } from "~/i18n";
-import { uiText } from "@cafecode/shared/i18n";
 import {
   type EnvironmentId,
   type EditorId,

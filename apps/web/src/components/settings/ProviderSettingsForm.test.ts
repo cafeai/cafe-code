@@ -23,7 +23,6 @@ describe("ProviderSettingsForm helpers", () => {
         definition: gemini,
         value: undefined,
         idPrefix: "provider-instance-gemini",
-        variant: "dialog",
         onChange: () => undefined,
       }),
     );
@@ -81,7 +80,6 @@ describe("ProviderSettingsForm helpers", () => {
         definition: codex!,
         value: undefined,
         idPrefix: "provider-instance-codex",
-        variant: "dialog",
         onChange: () => undefined,
       }),
     );
@@ -113,7 +111,6 @@ describe("ProviderSettingsForm helpers", () => {
         definition: claude!,
         value: undefined,
         idPrefix: "provider-instance-claude",
-        variant: "dialog",
         onChange: () => undefined,
       }),
     );
@@ -208,7 +205,6 @@ describe("ProviderSettingsForm helpers", () => {
         definition: claude!,
         value: undefined,
         idPrefix: "claude-cap-account",
-        variant: "dialog",
         onChange: () => undefined,
       }),
     );
@@ -551,7 +547,6 @@ describe("ProviderSettingsForm presentation", () => {
         definition: codex,
         value: { runtimeSource: "system" },
         idPrefix: "provider-instance-codex",
-        variant: "card",
         hiddenFieldKeys: new Set(["runtimeSource"]),
         onChange: () => undefined,
       }),

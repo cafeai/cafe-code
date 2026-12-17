@@ -374,7 +374,7 @@ export function installSettingsReturnTracker(
   return tracker;
 }
 
-export function ensureSettingsReturnTracker(history: RouterHistory): SettingsReturnTracker {
+function ensureSettingsReturnTracker(history: RouterHistory): SettingsReturnTracker {
   return installSettingsReturnTracker(history);
 }
 

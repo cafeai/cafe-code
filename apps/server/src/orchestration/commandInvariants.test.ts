@@ -14,7 +14,8 @@ import * as Effect from "effect/Effect";
 import {
   findThreadById,
   listThreadsByProjectId,
-  requireNonNegativeInteger,
+  requireProject,
+  requireProjectNotDeleted,
   requireThread,
   requireThreadAbsent,
 } from "./commandInvariants.ts";
@@ -197,23 +198,97 @@ describe("commandInvariants", () => {
     ).rejects.toThrow("already exists");
   });
 
-  it("requires non-negative integers", async () => {
-    await Effect.runPromise(
-      requireNonNegativeInteger({
-        commandType: "thread.checkpoint.revert",
-        field: "turnCount",
-        value: 0,
+  it("requires active projects and rejects known soft-deleted projects", async () => {
+    const deletedProjectId = ProjectId.make("project-deleted");
+    const modelWithDeletedProject: OrchestrationReadModel = {
+      ...readModel,
+      projects: [
+        ...readModel.projects,
+        {
+          id: deletedProjectId,
+          title: "Deleted Project",
+          workspaceRoot: "/tmp/project-deleted",
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          scripts: [],
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: now,
+        },
+      ],
+    };
+    const updateProjectCommand: OrchestrationCommand = {
+      type: "project.meta.update",
+      commandId: CommandId.make("cmd-project-update"),
+      projectId: deletedProjectId,
+      title: "Renamed",
+    };
+
+    const activeProject = await Effect.runPromise(
+      requireProject({
+        readModel: modelWithDeletedProject,
+        command: updateProjectCommand,
+        projectId: ProjectId.make("project-a"),
       }),
     );
+    expect(activeProject.id).toBe(ProjectId.make("project-a"));
 
     await expect(
       Effect.runPromise(
-        requireNonNegativeInteger({
-          commandType: "thread.checkpoint.revert",
-          field: "turnCount",
-          value: -1,
+        requireProject({
+          readModel: modelWithDeletedProject,
+          command: updateProjectCommand,
+          projectId: ProjectId.make("missing-project"),
         }),
       ),
-    ).rejects.toThrow("greater than or equal to 0");
+    ).rejects.toThrow("does not exist");
+
+    await expect(
+      Effect.runPromise(
+        requireProject({
+          readModel: modelWithDeletedProject,
+          command: updateProjectCommand,
+          projectId: deletedProjectId,
+        }),
+      ),
+    ).rejects.toThrow("has been deleted");
+
+    const restoreCommand: OrchestrationCommand = {
+      type: "thread.restore",
+      commandId: CommandId.make("cmd-thread-restore"),
+      threadId: ThreadId.make("thread-1"),
+    };
+    await Effect.runPromise(
+      requireProjectNotDeleted({
+        readModel: modelWithDeletedProject,
+        command: restoreCommand,
+        projectId: null,
+      }),
+    );
+    await Effect.runPromise(
+      requireProjectNotDeleted({
+        readModel: modelWithDeletedProject,
+        command: restoreCommand,
+        projectId: ProjectId.make("project-a"),
+      }),
+    );
+    await Effect.runPromise(
+      requireProjectNotDeleted({
+        readModel: modelWithDeletedProject,
+        command: restoreCommand,
+        projectId: ProjectId.make("unlisted-project"),
+      }),
+    );
+    await expect(
+      Effect.runPromise(
+        requireProjectNotDeleted({
+          readModel: modelWithDeletedProject,
+          command: restoreCommand,
+          projectId: deletedProjectId,
+        }),
+      ),
+    ).rejects.toThrow("has been deleted");
   });
 });

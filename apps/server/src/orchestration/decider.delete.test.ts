@@ -224,4 +224,102 @@ describe("decider deletion flows", () => {
 
     expect(normalizeDeleteEvent(forcedResult)).toEqual(normalizeDeleteEvent(sequentialEvents));
   });
+
+  it("blocks mutations and restores on a soft-deleted project until a trashed thread detaches", async () => {
+    const readModel = await seedReadModel();
+    const projectId = asProjectId("project-delete");
+    const threadId = asThreadId("thread-delete-1");
+    const forced = await Effect.runPromise(
+      decideOrchestrationCommand({
+        command: {
+          type: "project.delete",
+          commandId: asCommandId("cmd-force-delete"),
+          projectId,
+          force: true,
+        },
+        readModel,
+      }),
+    );
+    let deletedModel = readModel;
+    for (const event of Array.isArray(forced) ? forced : [forced]) {
+      deletedModel = await Effect.runPromise(
+        projectEvent(deletedModel, {
+          ...event,
+          sequence: deletedModel.snapshotSequence + 1,
+        }),
+      );
+    }
+
+    for (const command of [
+      {
+        type: "project.delete",
+        commandId: asCommandId("cmd-repeat-delete"),
+        projectId,
+      },
+      {
+        type: "project.meta.update",
+        commandId: asCommandId("cmd-update-deleted-project"),
+        projectId,
+        title: "Updated",
+      },
+      {
+        type: "thread.create",
+        commandId: asCommandId("cmd-create-on-deleted-project"),
+        threadId: asThreadId("thread-new"),
+        projectId,
+        title: "New",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt: "2026-01-01T00:01:00.000Z",
+      },
+      {
+        type: "thread.restore",
+        commandId: asCommandId("cmd-restore-on-deleted-project"),
+        threadId,
+      },
+    ] satisfies ReadonlyArray<OrchestrationCommand>) {
+      await expect(
+        Effect.runPromise(decideOrchestrationCommand({ command, readModel: deletedModel })),
+      ).rejects.toThrow("has been deleted");
+    }
+
+    // Detaching the trashed thread to standalone allows restoring it safely.
+    const detachResult = await Effect.runPromise(
+      decideOrchestrationCommand({
+        command: {
+          type: "thread.meta.update",
+          commandId: asCommandId("cmd-detach-trashed"),
+          threadId,
+          projectId: null,
+        },
+        readModel: deletedModel,
+      }),
+    );
+    let detachedModel = deletedModel;
+    for (const event of Array.isArray(detachResult) ? detachResult : [detachResult]) {
+      detachedModel = await Effect.runPromise(
+        projectEvent(detachedModel, {
+          ...event,
+          sequence: detachedModel.snapshotSequence + 1,
+        }),
+      );
+    }
+    const restoredResult = await Effect.runPromise(
+      decideOrchestrationCommand({
+        command: {
+          type: "thread.restore",
+          commandId: asCommandId("cmd-restore-detached"),
+          threadId,
+        },
+        readModel: detachedModel,
+      }),
+    );
+    expect([restoredResult].flat().map((event) => event.type)).toEqual(["thread.restored"]);
+  });
 });

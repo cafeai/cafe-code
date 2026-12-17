@@ -92,7 +92,6 @@ export const removeLocalStorageItemWithLegacy = (key: string, legacyKeys: readon
 };
 
 const LOCAL_STORAGE_CHANGE_EVENT = "cafe-code:local_storage_change";
-const LEGACY_LOCAL_STORAGE_CHANGE_EVENT = "cafecode:local_storage_change";
 const EMPTY_LEGACY_STORAGE_KEYS: readonly string[] = [];
 
 interface LocalStorageChangeDetail {
@@ -187,15 +186,10 @@ export function useLocalStorage<T, E>(
 
     window.addEventListener("storage", handleStorageChange);
     window.addEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalChange as EventListener);
-    window.addEventListener(LEGACY_LOCAL_STORAGE_CHANGE_EVENT, handleLocalChange as EventListener);
 
     return () => {
       window.removeEventListener("storage", handleStorageChange);
       window.removeEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalChange as EventListener);
-      window.removeEventListener(
-        LEGACY_LOCAL_STORAGE_CHANGE_EVENT,
-        handleLocalChange as EventListener,
-      );
     };
   }, [key, initialValue, legacyKeys, schema]);
 

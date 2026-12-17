@@ -1,11 +1,12 @@
 import type { LegendListState } from "@legendapp/list/react";
 
-import { isTimelineCurrentMessageOffscreenBelow } from "./MessagesTimeline.helpers";
+import { measureTimelineCurrentMessagePosition } from "./MessagesTimeline.helpers";
 
 /** Private, bounded view state only: never persisted chat contents or provider state. */
 export interface TimelineViewPosition {
   readonly following: boolean;
   readonly currentMessageOffscreenBelow?: boolean;
+  readonly currentMessageTopOffscreenAbove?: boolean;
   readonly rowId: string | null;
   readonly offset: number;
   readonly scroll: number;
@@ -20,15 +21,22 @@ export function rememberTimelineView(
     >,
   following: boolean,
   currentMessageOffscreenBelow?: boolean,
+  currentMessageTopOffscreenAbove?: boolean,
 ) {
   if (!Number.isFinite(state.scroll) || state.scroll < 0) return;
   const row = state.data[state.start] as { id?: unknown } | undefined;
   const position = state.positionAtIndex(state.start);
+  const measured =
+    currentMessageOffscreenBelow === undefined || currentMessageTopOffscreenAbove === undefined
+      ? measureTimelineCurrentMessagePosition(state)
+      : null;
   cache.delete(key);
   cache.set(key, {
     following,
     currentMessageOffscreenBelow:
-      !following && (currentMessageOffscreenBelow ?? isTimelineCurrentMessageOffscreenBelow(state)),
+      !following && (currentMessageOffscreenBelow ?? measured?.offscreenBelow ?? false),
+    currentMessageTopOffscreenAbove:
+      currentMessageTopOffscreenAbove ?? measured?.topOffscreenAbove ?? false,
     rowId: typeof row?.id === "string" ? row.id : null,
     offset: Number.isFinite(position) ? state.scroll - position : 0,
     scroll: state.scroll,

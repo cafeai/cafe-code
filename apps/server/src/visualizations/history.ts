@@ -29,12 +29,5 @@ export const copyVisualizationHistory = (
 /** Retained canonical turns keep their immutable references. Claimed bytes
  * survive while any fork owns them; age-based sweep never removes that ref. */
 export const reconcileVisualizationHistory = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
-  Effect.gen(function* () {
-    yield* sql`DELETE FROM visualization_history WHERE thread_id = ${threadId}
-    AND NOT EXISTS(SELECT 1 FROM projection_turns t WHERE t.thread_id = ${threadId} AND t.turn_id = visualization_history.turn_id)`;
-    // A retained revision may have been produced by an already-deleted parent.
-    // The final fork reference, not the producer's chat ID, controls retirement.
-    yield* sql`UPDATE visualization_artifacts SET state = 'retired' WHERE state = 'ready'
-    AND NOT EXISTS(SELECT 1 FROM visualization_history h WHERE h.revision_id = visualization_artifacts.revision_id)
-    AND NOT EXISTS(SELECT 1 FROM visualization_invocations i WHERE i.revision_id = visualization_artifacts.revision_id AND i.native_call_key IS NULL)`;
-  });
+  Effect.asVoid(sql`DELETE FROM visualization_history WHERE thread_id = ${threadId}
+    AND NOT EXISTS(SELECT 1 FROM projection_turns t WHERE t.thread_id = ${threadId} AND t.turn_id = visualization_history.turn_id)`);

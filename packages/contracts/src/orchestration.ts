@@ -839,6 +839,7 @@ export const OrchestrationThreadTurnActivityPageInput = Schema.Struct({
   // The exact current turn's accepted settings already render its start ACK.
   // This only narrows presentation history; it grants no provider authority.
   excludeTurnStartAck: Schema.optional(Schema.Boolean),
+  failedOnly: Schema.optional(Schema.Boolean),
 }).check(
   Schema.makeFilter(
     (input) =>
@@ -846,7 +847,8 @@ export const OrchestrationThreadTurnActivityPageInput = Schema.Struct({
       (input.before === undefined || input.offset === 0) &&
       (input.excludeActivityIds === undefined || input.before !== undefined) &&
       (input.excludeOperations === undefined || input.before !== undefined) &&
-      (input.excludeTurnStartAck === undefined || input.before !== undefined),
+      (input.excludeTurnStartAck === undefined || input.before !== undefined) &&
+      (input.failedOnly === undefined || input.workRange !== undefined),
   ),
 );
 export type OrchestrationThreadTurnActivityPageInput =
@@ -861,6 +863,7 @@ export const OrchestrationThreadTurnActivityPage = Schema.Struct({
   activities: Schema.Array(OrchestrationThreadActivity),
   workRange: Schema.optional(WorkLogRange),
   failedCount: Schema.optional(NonNegativeInt),
+  failedOnly: Schema.optional(Schema.Boolean),
   // Echo the exact consumed bound so a newer renderer can detect a saved
   // server which silently ignored its additive cursor field.
   before: Schema.optional(OrchestrationThreadActivityCursor),
@@ -870,7 +873,7 @@ export const OrchestrationThreadTurnActivityPage = Schema.Struct({
 }).check(
   Schema.makeFilter((page) =>
     page.workRange === undefined
-      ? page.failedCount === undefined
+      ? page.failedCount === undefined && page.failedOnly === undefined
       : page.before === undefined &&
         page.excludeActivityIds === undefined &&
         page.excludeOperations === undefined &&
@@ -878,7 +881,8 @@ export const OrchestrationThreadTurnActivityPage = Schema.Struct({
         page.failedCount !== undefined &&
         page.failedCount <= page.totalCount &&
         page.limit <= THREAD_TURN_ACTIVITY_PAGE_MAX_LIMIT &&
-        page.activities.length <= page.limit,
+        page.activities.length <= page.limit &&
+        (page.failedOnly !== true || page.activities.length <= page.failedCount),
   ),
 );
 export type OrchestrationThreadTurnActivityPage = typeof OrchestrationThreadTurnActivityPage.Type;
@@ -899,16 +903,6 @@ export const THREAD_TURN_SUBAGENT_DETAIL_MAX_TOTAL_BYTES = 131_072;
 export const THREAD_TURN_SUBAGENT_DETAIL_MAX_ENCODED_BYTES = 1_048_576;
 export const THREAD_TURN_SUBAGENT_DETAIL_MESSAGE_KEY_MAX_LENGTH = 64;
 export const THREAD_TURN_SUBAGENT_DETAIL_MAX_GAPS = 2;
-
-/**
- * Compatibility aliases for callers which compiled against the first detail
- * contract. The limits are now enforced as UTF-8 bytes rather than UTF-16 code
- * units; new code should use the `*_BYTES` names above.
- */
-export const THREAD_TURN_SUBAGENT_DETAIL_MAX_MESSAGE_CHARS =
-  THREAD_TURN_SUBAGENT_DETAIL_MAX_MESSAGE_BYTES;
-export const THREAD_TURN_SUBAGENT_DETAIL_MAX_TOTAL_CHARS =
-  THREAD_TURN_SUBAGENT_DETAIL_MAX_TOTAL_BYTES;
 
 /**
  * Provider-owned authorization keys are opaque, not display strings. Never
@@ -1942,8 +1936,6 @@ const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadFollowUpSendNowCommand,
   ThreadFollowUpResumeCommand,
 ]);
-export type DispatchableClientOrchestrationCommand =
-  typeof DispatchableClientOrchestrationCommand.Type;
 
 export const ClientOrchestrationCommand = Schema.Union([
   ProjectCreateCommand,
@@ -2972,26 +2964,6 @@ export const ProviderSessionRuntimeStatus = Schema.Literals([
   "error",
 ]);
 export type ProviderSessionRuntimeStatus = typeof ProviderSessionRuntimeStatus.Type;
-
-const ProjectionThreadTurnStatus = Schema.Literals([
-  "running",
-  "completed",
-  "interrupted",
-  "error",
-]);
-export type ProjectionThreadTurnStatus = typeof ProjectionThreadTurnStatus.Type;
-
-const ProjectionCheckpointRow = Schema.Struct({
-  threadId: ThreadId,
-  turnId: TurnId,
-  checkpointTurnCount: NonNegativeInt,
-  checkpointRef: CheckpointRef,
-  status: OrchestrationCheckpointStatus,
-  files: Schema.Array(OrchestrationCheckpointFile),
-  assistantMessageId: Schema.NullOr(MessageId),
-  completedAt: IsoDateTime,
-});
-export type ProjectionCheckpointRow = typeof ProjectionCheckpointRow.Type;
 
 export const ProjectionPendingApprovalStatus = Schema.Literals(["pending", "resolved"]);
 export type ProjectionPendingApprovalStatus = typeof ProjectionPendingApprovalStatus.Type;

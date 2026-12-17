@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProviderDriverKind } from "@cafecode/contracts";
+import { ProviderDriverKind, ThreadGroupId } from "@cafecode/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 
 import {
   buildSidebarThreadContextMenuItems,
+  collectVisibleSidebarThreads,
+  computeVisibleSidebarThreadKeys,
   createThreadJumpHintVisibilityController,
-  getVisibleSidebarThreadIds,
   isProjectDeleteRequiresForceError,
+  reconcileConfirmedMultiSelectTrashTargets,
   resolveAdjacentThreadId,
+  resolveMultiSelectTrashTargets,
   getFallbackThreadIdAfterDelete,
-  getVisibleThreadsForProject,
   getProjectSortTimestamp,
   hasUnseenCompletion,
   isContextMenuPointerDown,
@@ -22,6 +25,12 @@ import {
   THREAD_JUMP_HINT_SHOW_DELAY_MS,
   type ThreadStatusPill,
 } from "./Sidebar.logic";
+import { buildStandaloneCatalog } from "./sidebar/standaloneNavigation.logic";
+import {
+  buildSidebarThreadGroupIndex,
+  sidebarRootThreadKey,
+  sidebarThreadGroupKey,
+} from "./sidebar/threadGroups.logic";
 import {
   EnvironmentId,
   OrchestrationLatestTurn,
@@ -33,6 +42,7 @@ import {
   DEFAULT_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   type Project,
+  type SidebarThreadSummary,
   type Thread,
 } from "../types";
 
@@ -359,46 +369,6 @@ describe("resolveAdjacentThreadId", () => {
         direction: "previous",
       }),
     ).toBeNull();
-  });
-});
-
-describe("getVisibleSidebarThreadIds", () => {
-  it("returns only the rendered visible thread order across projects", () => {
-    expect(
-      getVisibleSidebarThreadIds([
-        {
-          renderedThreadIds: [
-            ThreadId.make("thread-12"),
-            ThreadId.make("thread-11"),
-            ThreadId.make("thread-10"),
-          ],
-        },
-        {
-          renderedThreadIds: [ThreadId.make("thread-8"), ThreadId.make("thread-6")],
-        },
-      ]),
-    ).toEqual([
-      ThreadId.make("thread-12"),
-      ThreadId.make("thread-11"),
-      ThreadId.make("thread-10"),
-      ThreadId.make("thread-8"),
-      ThreadId.make("thread-6"),
-    ]);
-  });
-
-  it("skips threads from collapsed projects whose thread panels are not shown", () => {
-    expect(
-      getVisibleSidebarThreadIds([
-        {
-          shouldShowThreadPanel: false,
-          renderedThreadIds: [ThreadId.make("thread-hidden-2"), ThreadId.make("thread-hidden-1")],
-        },
-        {
-          shouldShowThreadPanel: true,
-          renderedThreadIds: [ThreadId.make("thread-12"), ThreadId.make("thread-11")],
-        },
-      ]),
-    ).toEqual([ThreadId.make("thread-12"), ThreadId.make("thread-11")]);
   });
 });
 
@@ -863,57 +833,6 @@ describe("summarizeHiddenThreadStatuses", () => {
   });
 });
 
-describe("getVisibleThreadsForProject", () => {
-  it("includes the active thread even when it falls below the folded preview", () => {
-    const threads = Array.from({ length: 8 }, (_, index) =>
-      makeThread({
-        id: ThreadId.make(`thread-${index + 1}`),
-        title: `Thread ${index + 1}`,
-      }),
-    );
-
-    const result = getVisibleThreadsForProject({
-      threads,
-      activeThreadId: ThreadId.make("thread-8"),
-      isThreadListExpanded: false,
-      previewLimit: 6,
-    });
-
-    expect(result.hasHiddenThreads).toBe(true);
-    expect(result.visibleThreads.map((thread) => thread.id)).toEqual([
-      ThreadId.make("thread-1"),
-      ThreadId.make("thread-2"),
-      ThreadId.make("thread-3"),
-      ThreadId.make("thread-4"),
-      ThreadId.make("thread-5"),
-      ThreadId.make("thread-6"),
-      ThreadId.make("thread-8"),
-    ]);
-    expect(result.hiddenThreads.map((thread) => thread.id)).toEqual([ThreadId.make("thread-7")]);
-  });
-
-  it("returns all threads when the list is expanded", () => {
-    const threads = Array.from({ length: 8 }, (_, index) =>
-      makeThread({
-        id: ThreadId.make(`thread-${index + 1}`),
-      }),
-    );
-
-    const result = getVisibleThreadsForProject({
-      threads,
-      activeThreadId: ThreadId.make("thread-8"),
-      isThreadListExpanded: true,
-      previewLimit: 6,
-    });
-
-    expect(result.hasHiddenThreads).toBe(true);
-    expect(result.visibleThreads.map((thread) => thread.id)).toEqual(
-      threads.map((thread) => thread.id),
-    );
-    expect(result.hiddenThreads).toEqual([]);
-  });
-});
-
 function makeProject(overrides: Partial<Project> = {}): Project {
   const { defaultModelSelection, ...rest } = overrides;
   return {
@@ -1217,5 +1136,549 @@ describe("sortProjectsForSidebar", () => {
     );
 
     expect(timestamp).toBe(Date.parse("2026-03-09T10:10:00.000Z"));
+  });
+});
+
+function makeSidebarSummary(
+  id: string,
+  overrides: Partial<SidebarThreadSummary> = {},
+): SidebarThreadSummary {
+  return {
+    id: ThreadId.make(id),
+    environmentId: localEnvironmentId,
+    projectId: null,
+    title: id,
+    interactionMode: "default",
+    session: null,
+    createdAt: "2026-11-10T00:00:00.000Z",
+    updatedAt: "2026-11-10T00:00:00.000Z",
+    archivedAt: null,
+    latestTurn: null,
+    branch: null,
+    worktreePath: null,
+    latestUserMessageAt: "2026-11-10T00:00:00.000Z",
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    ...overrides,
+  };
+}
+
+function threadKeyOf(thread: Pick<SidebarThreadSummary, "environmentId" | "id">): string {
+  return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+}
+
+describe("computeVisibleSidebarThreadKeys", () => {
+  const remoteEnvironmentId = EnvironmentId.make("environment-remote");
+  const projectA = { projectKey: "logical-a" };
+  const projectB = { projectKey: "logical-b" };
+  const hiddenProject = { projectKey: "logical-hidden" };
+
+  it("excludes nested group children from shortcut numbering and preview slicing across standalone and projects", () => {
+    const sParent = makeSidebarSummary("s-parent", {
+      latestUserMessageAt: "2026-11-10T05:00:00.000Z",
+      ownedGroups: [
+        {
+          id: ThreadGroupId.make("g-standalone"),
+          title: "Standalone workers",
+          createdAt: "2026-11-10T00:00:00.000Z",
+        },
+      ],
+    });
+    const sChild = makeSidebarSummary("s-child", {
+      latestUserMessageAt: "2026-11-10T04:30:00.000Z",
+      groupId: ThreadGroupId.make("g-standalone"),
+    });
+    const sSecond = makeSidebarSummary("s-second", {
+      latestUserMessageAt: "2026-11-10T04:00:00.000Z",
+    });
+    const sThird = makeSidebarSummary("s-third", {
+      latestUserMessageAt: "2026-11-10T03:00:00.000Z",
+    });
+
+    const pParent = makeSidebarSummary("p-parent", {
+      projectId: ProjectId.make("proj-a"),
+      latestUserMessageAt: "2026-11-10T05:00:00.000Z",
+      ownedGroups: [
+        {
+          id: ThreadGroupId.make("g-project"),
+          title: "Project workers",
+          createdAt: "2026-11-10T00:00:00.000Z",
+        },
+      ],
+    });
+    const pChild = makeSidebarSummary("p-child", {
+      projectId: ProjectId.make("proj-a"),
+      latestUserMessageAt: "2026-11-10T04:30:00.000Z",
+      groupId: ThreadGroupId.make("g-project"),
+    });
+    const pSecond = makeSidebarSummary("p-second", {
+      projectId: ProjectId.make("proj-a"),
+      latestUserMessageAt: "2026-11-10T04:00:00.000Z",
+    });
+    const pArchived = makeSidebarSummary("p-archived", {
+      projectId: ProjectId.make("proj-a"),
+      latestUserMessageAt: "2026-11-10T06:00:00.000Z",
+      archivedAt: "2026-11-10T07:00:00.000Z",
+    });
+    const pForeignEnv = makeSidebarSummary("p-foreign", {
+      environmentId: remoteEnvironmentId,
+      projectId: ProjectId.make("proj-a"),
+      latestUserMessageAt: "2026-11-10T06:30:00.000Z",
+    });
+    const hiddenThread = makeSidebarSummary("hidden-1", {
+      projectId: ProjectId.make("proj-hidden"),
+      latestUserMessageAt: "2026-11-10T05:00:00.000Z",
+    });
+
+    const allThreads = [
+      sParent,
+      sChild,
+      sSecond,
+      sThird,
+      pParent,
+      pChild,
+      pSecond,
+      pArchived,
+      pForeignEnv,
+      hiddenThread,
+    ];
+    const threadGroupIndex = buildSidebarThreadGroupIndex(allThreads);
+    const standaloneCatalog = buildStandaloneCatalog({
+      threads: allThreads,
+      sortOrder: "updated_at",
+    });
+    const threadsByProjectKey = new Map<string, readonly SidebarThreadSummary[]>([
+      [projectA.projectKey, [pParent, pChild, pSecond, pArchived, pForeignEnv]],
+      [hiddenProject.projectKey, [hiddenThread]],
+    ]);
+
+    const visibleKeys = computeVisibleSidebarThreadKeys({
+      workspaceEnvironmentId: localEnvironmentId,
+      standaloneChatsExpanded: true,
+      standaloneCatalog,
+      standaloneCatalogExpanded: false,
+      routeThreadKey: null,
+      sidebarThreadPreviewCount: 2,
+      projectsSectionExpanded: true,
+      collapsedProjectsSectionProjects: [],
+      shownProjects: [projectA],
+      hiddenProjectsOpen: false,
+      hiddenProjects: [hiddenProject],
+      threadsByProjectKey,
+      sidebarThreadSortOrder: "updated_at",
+      projectExpandedById: {},
+      expandedThreadListsByProject: new Set(),
+      threadGroupIndex,
+    });
+
+    // Top-level preview slicing keeps s-parent + s-second and p-parent + p-second;
+    // nested children never consume shortcut slots or push top-level rows out.
+    expect(visibleKeys).toEqual([
+      threadKeyOf(sParent),
+      threadKeyOf(sSecond),
+      threadKeyOf(pParent),
+      threadKeyOf(pSecond),
+    ]);
+
+    // Opening hidden projects appends their visible top-level rows after shown projects.
+    const withHiddenOpen = computeVisibleSidebarThreadKeys({
+      workspaceEnvironmentId: localEnvironmentId,
+      standaloneChatsExpanded: true,
+      standaloneCatalog,
+      standaloneCatalogExpanded: false,
+      routeThreadKey: null,
+      sidebarThreadPreviewCount: 2,
+      projectsSectionExpanded: true,
+      collapsedProjectsSectionProjects: [],
+      shownProjects: [projectA],
+      hiddenProjectsOpen: true,
+      hiddenProjects: [hiddenProject],
+      threadsByProjectKey,
+      sidebarThreadSortOrder: "updated_at",
+      projectExpandedById: {},
+      expandedThreadListsByProject: new Set(),
+      threadGroupIndex,
+    });
+    expect(withHiddenOpen).toEqual([
+      threadKeyOf(sParent),
+      threadKeyOf(sSecond),
+      threadKeyOf(pParent),
+      threadKeyOf(pSecond),
+      threadKeyOf(hiddenThread),
+    ]);
+  });
+
+  it("pins top-level group roots when Chats or a project is collapsed and a nested child is active", () => {
+    const sParent = makeSidebarSummary("s-parent", {
+      ownedGroups: [
+        {
+          id: ThreadGroupId.make("g-s"),
+          title: "S group",
+          createdAt: "2026-11-10T00:00:00.000Z",
+        },
+      ],
+    });
+    const sChild = makeSidebarSummary("s-child", { groupId: ThreadGroupId.make("g-s") });
+    const pParent = makeSidebarSummary("p-parent", {
+      projectId: ProjectId.make("proj-a"),
+      ownedGroups: [
+        {
+          id: ThreadGroupId.make("g-p"),
+          title: "P group",
+          createdAt: "2026-11-10T00:00:00.000Z",
+        },
+      ],
+    });
+    const pChild = makeSidebarSummary("p-child", {
+      projectId: null,
+      groupId: ThreadGroupId.make("g-p"),
+    });
+    const pOther = makeSidebarSummary("p-other", {
+      projectId: ProjectId.make("proj-b"),
+    });
+
+    const threads = [sParent, sChild, pParent, pChild, pOther];
+    const threadGroupIndex = buildSidebarThreadGroupIndex(threads);
+    const standaloneCatalog = buildStandaloneCatalog({ threads, sortOrder: "updated_at" });
+    const threadsByProjectKey = new Map<string, readonly SidebarThreadSummary[]>([
+      [projectA.projectKey, [pParent]],
+      [projectB.projectKey, [pOther]],
+    ]);
+
+    // Collapsed Chats section pins s-parent when s-child is routed.
+    expect(
+      computeVisibleSidebarThreadKeys({
+        workspaceEnvironmentId: localEnvironmentId,
+        standaloneChatsExpanded: false,
+        standaloneCatalog,
+        standaloneCatalogExpanded: false,
+        routeThreadKey: threadKeyOf(sChild),
+        sidebarThreadPreviewCount: 5,
+        projectsSectionExpanded: true,
+        collapsedProjectsSectionProjects: [],
+        shownProjects: [projectA, projectB],
+        hiddenProjectsOpen: false,
+        hiddenProjects: [],
+        threadsByProjectKey,
+        sidebarThreadSortOrder: "updated_at",
+        projectExpandedById: { [projectA.projectKey]: false, [projectB.projectKey]: false },
+        expandedThreadListsByProject: new Set(),
+        threadGroupIndex,
+      }),
+    ).toEqual([threadKeyOf(sParent)]);
+
+    // Collapsed project A pins p-parent when its nested standalone child p-child is routed.
+    const collapsedProjectKeys = computeVisibleSidebarThreadKeys({
+      workspaceEnvironmentId: localEnvironmentId,
+      standaloneChatsExpanded: true,
+      standaloneCatalog,
+      standaloneCatalogExpanded: false,
+      routeThreadKey: threadKeyOf(pChild),
+      sidebarThreadPreviewCount: 5,
+      projectsSectionExpanded: true,
+      collapsedProjectsSectionProjects: [],
+      shownProjects: [projectA, projectB],
+      hiddenProjectsOpen: false,
+      hiddenProjects: [],
+      threadsByProjectKey,
+      sidebarThreadSortOrder: "updated_at",
+      projectExpandedById: { [projectA.projectKey]: false, [projectB.projectKey]: true },
+      expandedThreadListsByProject: new Set(),
+      threadGroupIndex,
+    });
+    expect(collapsedProjectKeys).toEqual([
+      threadKeyOf(sParent),
+      threadKeyOf(pParent),
+      threadKeyOf(pOther),
+    ]);
+
+    // Adjacent traversal from a nested active child steps from its top-level root.
+    const activeRootKey = sidebarRootThreadKey(threadGroupIndex, threadKeyOf(pChild));
+    expect(
+      resolveAdjacentThreadId({
+        threadIds: collapsedProjectKeys,
+        currentThreadId: activeRootKey,
+        direction: "next",
+      }),
+    ).toBe(threadKeyOf(pOther));
+    expect(
+      resolveAdjacentThreadId({
+        threadIds: collapsedProjectKeys,
+        currentThreadId: activeRootKey,
+        direction: "previous",
+      }),
+    ).toBe(threadKeyOf(sParent));
+  });
+});
+
+describe("multi-project multi-select Trash resolution policy", () => {
+  const remoteEnvironmentId = EnvironmentId.make("environment-remote");
+  const projectA = { projectKey: "logical-a" };
+  const projectB = { projectKey: "logical-b" };
+  const projectCollapsed = { projectKey: "logical-collapsed" };
+  const projectHidden = { projectKey: "logical-hidden" };
+
+  function buildWorkspaceFixture() {
+    const standaloneVisible = makeSidebarSummary("s-visible", {
+      latestUserMessageAt: "2026-11-10T05:00:00.000Z",
+    });
+    const standaloneOverflow = makeSidebarSummary("s-overflow", {
+      latestUserMessageAt: "2026-11-10T01:00:00.000Z",
+    });
+    const aParent = makeSidebarSummary("a-parent", {
+      projectId: ProjectId.make("proj-a"),
+      latestUserMessageAt: "2026-11-10T05:00:00.000Z",
+      ownedGroups: [
+        {
+          id: ThreadGroupId.make("g-expanded"),
+          title: "Expanded group",
+          createdAt: "2026-11-10T00:01:00.000Z",
+        },
+        {
+          id: ThreadGroupId.make("g-collapsed"),
+          title: "Collapsed group",
+          createdAt: "2026-11-10T00:02:00.000Z",
+        },
+      ],
+    });
+    const aExpandedChild = makeSidebarSummary("a-expanded-child", {
+      projectId: ProjectId.make("proj-b"),
+      groupId: ThreadGroupId.make("g-expanded"),
+    });
+    const aCollapsedChild = makeSidebarSummary("a-collapsed-child", {
+      projectId: null,
+      groupId: ThreadGroupId.make("g-collapsed"),
+    });
+    const bTopLevel = makeSidebarSummary("b-top", {
+      projectId: ProjectId.make("proj-b"),
+      latestUserMessageAt: "2026-11-10T04:00:00.000Z",
+    });
+    const bGroupedPeer = makeSidebarSummary("b-grouped-peer", {
+      projectId: ProjectId.make("proj-b-peer"),
+      latestUserMessageAt: "2026-11-10T03:00:00.000Z",
+    });
+    const collapsedProjectThread = makeSidebarSummary("collapsed-1", {
+      projectId: ProjectId.make("proj-collapsed"),
+    });
+    const hiddenProjectThread = makeSidebarSummary("hidden-1", {
+      projectId: ProjectId.make("proj-hidden"),
+    });
+    const archivedThread = makeSidebarSummary("archived-1", {
+      projectId: ProjectId.make("proj-a"),
+      archivedAt: "2026-11-10T06:00:00.000Z",
+    });
+    const remoteThread = makeSidebarSummary("remote-1", {
+      environmentId: remoteEnvironmentId,
+      projectId: ProjectId.make("proj-a"),
+    });
+
+    const allThreads = [
+      standaloneVisible,
+      standaloneOverflow,
+      aParent,
+      aExpandedChild,
+      aCollapsedChild,
+      bTopLevel,
+      bGroupedPeer,
+      collapsedProjectThread,
+      hiddenProjectThread,
+      archivedThread,
+      remoteThread,
+    ];
+    const threadGroupIndex = buildSidebarThreadGroupIndex(allThreads);
+    const expandedGroupKey = sidebarThreadGroupKey(
+      localEnvironmentId,
+      ThreadGroupId.make("g-expanded"),
+    );
+
+    const visibleThreadsByKey = collectVisibleSidebarThreads({
+      workspaceEnvironmentId: localEnvironmentId,
+      standaloneChatsExpanded: true,
+      standaloneCatalog: buildStandaloneCatalog({ threads: allThreads, sortOrder: "updated_at" }),
+      standaloneCatalogExpanded: false,
+      routeThreadKey: null,
+      sidebarThreadPreviewCount: 1,
+      projectsSectionExpanded: true,
+      collapsedProjectsSectionProjects: [],
+      shownProjects: [projectA, projectB, projectCollapsed],
+      hiddenProjectsOpen: false,
+      hiddenProjects: [projectHidden],
+      threadsByProjectKey: new Map<string, readonly SidebarThreadSummary[]>([
+        [projectA.projectKey, [aParent, archivedThread, remoteThread]],
+        [projectB.projectKey, [bTopLevel, bGroupedPeer, aExpandedChild]],
+        [projectCollapsed.projectKey, [collapsedProjectThread]],
+        [projectHidden.projectKey, [hiddenProjectThread]],
+      ]),
+      sidebarThreadSortOrder: "updated_at",
+      projectExpandedById: {
+        [projectA.projectKey]: true,
+        [projectB.projectKey]: true,
+        [projectCollapsed.projectKey]: false,
+      },
+      expandedThreadListsByProject: new Set([projectB.projectKey]),
+      threadGroupIndex,
+      expandedThreadGroupKeys: [expandedGroupKey],
+    });
+
+    return {
+      standaloneVisible,
+      standaloneOverflow,
+      aParent,
+      aExpandedChild,
+      aCollapsedChild,
+      bTopLevel,
+      bGroupedPeer,
+      collapsedProjectThread,
+      hiddenProjectThread,
+      archivedThread,
+      remoteThread,
+      visibleThreadsByKey,
+    };
+  }
+
+  it("resolves visible multi-project, standalone, logical-grouped, and expanded-group selections without dropping foreign projects", () => {
+    const f = buildWorkspaceFixture();
+    const selected = [
+      threadKeyOf(f.standaloneVisible),
+      threadKeyOf(f.aParent),
+      threadKeyOf(f.aExpandedChild),
+      threadKeyOf(f.bTopLevel),
+      threadKeyOf(f.bGroupedPeer),
+    ];
+
+    const resolution = resolveMultiSelectTrashTargets({
+      selectedThreadKeys: selected,
+      visibleThreadsByKey: f.visibleThreadsByKey,
+      environmentId: localEnvironmentId,
+    });
+
+    expect(resolution.unresolvedKeys).toEqual([]);
+    expect(resolution.targets).toEqual([
+      {
+        key: threadKeyOf(f.standaloneVisible),
+        ref: scopeThreadRef(localEnvironmentId, f.standaloneVisible.id),
+      },
+      {
+        key: threadKeyOf(f.aParent),
+        ref: scopeThreadRef(localEnvironmentId, f.aParent.id),
+      },
+      {
+        key: threadKeyOf(f.aExpandedChild),
+        ref: scopeThreadRef(localEnvironmentId, f.aExpandedChild.id),
+      },
+      {
+        key: threadKeyOf(f.bTopLevel),
+        ref: scopeThreadRef(localEnvironmentId, f.bTopLevel.id),
+      },
+      {
+        key: threadKeyOf(f.bGroupedPeer),
+        ref: scopeThreadRef(localEnvironmentId, f.bGroupedPeer.id),
+      },
+    ]);
+  });
+
+  it("never admits hidden, collapsed, overflowed, archived, wrong-environment, or poisoned keys", () => {
+    const f = buildWorkspaceFixture();
+    const poisonedKey = scopedThreadKey(
+      scopeThreadRef(localEnvironmentId, ThreadId.make("spoofed-id")),
+    );
+    const mapWithPoison = new Map(f.visibleThreadsByKey);
+    mapWithPoison.set(poisonedKey, f.aParent);
+
+    const resolution = resolveMultiSelectTrashTargets({
+      selectedThreadKeys: [
+        threadKeyOf(f.aParent),
+        threadKeyOf(f.standaloneOverflow),
+        threadKeyOf(f.aCollapsedChild),
+        threadKeyOf(f.collapsedProjectThread),
+        threadKeyOf(f.hiddenProjectThread),
+        threadKeyOf(f.archivedThread),
+        threadKeyOf(f.remoteThread),
+        poisonedKey,
+      ],
+      visibleThreadsByKey: mapWithPoison,
+      environmentId: localEnvironmentId,
+    });
+
+    expect(resolution.targets).toEqual([
+      {
+        key: threadKeyOf(f.aParent),
+        ref: scopeThreadRef(localEnvironmentId, f.aParent.id),
+      },
+    ]);
+    expect(resolution.unresolvedKeys).toEqual([
+      threadKeyOf(f.standaloneOverflow),
+      threadKeyOf(f.aCollapsedChild),
+      threadKeyOf(f.collapsedProjectThread),
+      threadKeyOf(f.hiddenProjectThread),
+      threadKeyOf(f.archivedThread),
+      threadKeyOf(f.remoteThread),
+      poisonedKey,
+    ]);
+
+    // Null workspace environment fails closed.
+    const nullEnvResolution = resolveMultiSelectTrashTargets({
+      selectedThreadKeys: [threadKeyOf(f.aParent)],
+      visibleThreadsByKey: f.visibleThreadsByKey,
+      environmentId: null,
+    });
+    expect(nullEnvResolution.targets).toEqual([]);
+    expect(nullEnvResolution.unresolvedKeys).toEqual([threadKeyOf(f.aParent)]);
+  });
+
+  it("rechecks selection, visibility, archive state, and environment after context-menu confirmation", () => {
+    const f = buildWorkspaceFixture();
+    const initial = resolveMultiSelectTrashTargets({
+      selectedThreadKeys: [threadKeyOf(f.aParent), threadKeyOf(f.bTopLevel)],
+      visibleThreadsByKey: f.visibleThreadsByKey,
+      environmentId: localEnvironmentId,
+    });
+
+    // Newly selected chats added while menu was open are never trashed; deselected chats are excluded.
+    const afterSelectionDrift = reconcileConfirmedMultiSelectTrashTargets({
+      initialTargets: initial.targets,
+      currentSelectedThreadKeys: new Set([
+        threadKeyOf(f.aParent),
+        threadKeyOf(f.standaloneVisible),
+      ]),
+      visibleThreadsByKey: f.visibleThreadsByKey,
+      openedEnvironmentId: localEnvironmentId,
+      currentEnvironmentId: localEnvironmentId,
+    });
+    expect(afterSelectionDrift.targets).toEqual([
+      { key: threadKeyOf(f.aParent), ref: scopeThreadRef(localEnvironmentId, f.aParent.id) },
+    ]);
+    expect(afterSelectionDrift.deselectedKeys).toEqual([threadKeyOf(f.bTopLevel)]);
+    expect(afterSelectionDrift.droppedKeys).toEqual([]);
+
+    // Environment switch while the menu is open aborts the entire batch.
+    const afterEnvSwitch = reconcileConfirmedMultiSelectTrashTargets({
+      initialTargets: initial.targets,
+      currentSelectedThreadKeys: new Set([threadKeyOf(f.aParent), threadKeyOf(f.bTopLevel)]),
+      visibleThreadsByKey: f.visibleThreadsByKey,
+      openedEnvironmentId: localEnvironmentId,
+      currentEnvironmentId: remoteEnvironmentId,
+    });
+    expect(afterEnvSwitch.targets).toEqual([]);
+    expect(afterEnvSwitch.droppedKeys).toEqual([threadKeyOf(f.aParent), threadKeyOf(f.bTopLevel)]);
+
+    // A chat archived or hidden while the menu is open is excluded from both trash and selection clear.
+    const afterVisibilityLoss = new Map(f.visibleThreadsByKey);
+    afterVisibilityLoss.set(threadKeyOf(f.bTopLevel), {
+      ...f.bTopLevel,
+      archivedAt: "2026-11-10T09:00:00.000Z",
+    });
+    const reconciled = reconcileConfirmedMultiSelectTrashTargets({
+      initialTargets: initial.targets,
+      currentSelectedThreadKeys: new Set([threadKeyOf(f.aParent), threadKeyOf(f.bTopLevel)]),
+      visibleThreadsByKey: afterVisibilityLoss,
+      openedEnvironmentId: localEnvironmentId,
+      currentEnvironmentId: localEnvironmentId,
+    });
+    expect(reconciled.targets).toEqual([
+      { key: threadKeyOf(f.aParent), ref: scopeThreadRef(localEnvironmentId, f.aParent.id) },
+    ]);
+    expect(reconciled.droppedKeys).toEqual([threadKeyOf(f.bTopLevel)]);
   });
 });

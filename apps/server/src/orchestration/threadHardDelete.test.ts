@@ -10,7 +10,12 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import {
+  computeAttachmentContentSha256,
+  insertAttachmentContentCommitment,
+} from "../attachmentContentCommitment.ts";
 import { ServerConfig } from "../config.ts";
+import { storeFileAttachment } from "../fileAttachmentStore.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { ProjectionThreadActivityRepositoryLive } from "../persistence/Layers/ProjectionThreadActivities.ts";
 import { ProjectionThreadActivityRepository } from "../persistence/Services/ProjectionThreadActivities.ts";
@@ -854,6 +859,21 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
           ('command-survivor', 'thread', ${survivorThreadId}, ${now}, 2, 'accepted', NULL)
       `;
 
+      yield* insertAttachmentContentCommitment({
+        sql,
+        attachmentId,
+        threadId: targetThreadId,
+        contentSha256: computeAttachmentContentSha256(new TextEncoder().encode("delete me")),
+        sizeBytes: 9,
+      });
+      yield* insertAttachmentContentCommitment({
+        sql,
+        attachmentId: survivorAttachmentId,
+        threadId: survivorThreadId,
+        contentSha256: computeAttachmentContentSha256(new TextEncoder().encode("keep me")),
+        sizeBytes: 7,
+      });
+
       const deletedBefore = yield* snapshotQuery.getDeletedShellSnapshot();
       assert.deepEqual(
         deletedBefore.threads.map((thread) => thread.id),
@@ -945,6 +965,7 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
           (SELECT COUNT(*) FROM projection_native_agent_bindings WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM projection_thread_follow_ups WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM projection_thread_follow_up_state WHERE thread_id = ${targetThreadId}) +
+          (SELECT COUNT(*) FROM attachment_content_commitments WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM projection_thread_sessions WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM provider_session_runtime WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM provider_supervisor_sessions WHERE thread_id = ${targetThreadId}) +
@@ -972,6 +993,17 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
         SELECT thread_id AS "threadId", valid FROM projection_native_agent_bindings
       `;
       assert.deepEqual(survivingBindings, [{ threadId: survivorThreadId, valid: 1 }]);
+      const survivingCommitments = yield* sql<{
+        readonly threadId: string;
+        readonly attachmentId: string;
+      }>`
+        SELECT thread_id AS "threadId", attachment_id AS "attachmentId"
+        FROM attachment_content_commitments
+        WHERE thread_id IN (${targetThreadId}, ${survivorThreadId})
+      `;
+      assert.deepEqual(survivingCommitments, [
+        { threadId: survivorThreadId, attachmentId: survivorAttachmentId },
+      ]);
 
       const targetTombstones = yield* sql<{ readonly count: number }>`
         SELECT COUNT(*) AS "count"
@@ -1077,5 +1109,321 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
         [],
       );
     }),
+  );
+
+  it.effect(
+    "checks exact metadata and protects colliding-segment generic files, mid-uploads, corrupt metadata, and images during hard delete",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const config = yield* ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const projectId = ProjectId.make("project-collision-hard-delete");
+        const targetThreadId = ThreadId.make("Thread Collision.Files");
+        const collidingThreadId = ThreadId.make("thread-collision-files");
+        const now = "2026-05-22T00:00:00.000Z";
+        const targetImageId = "thread-collision-files-00000000-0000-4000-8000-000000000011";
+        const collidingImageId = "thread-collision-files-00000000-0000-4000-8000-000000000012";
+        const inFlightUploadId = "thread-collision-files-00000000-0000-4000-8000-000000000013";
+        const corruptMetadataId = "thread-collision-files-00000000-0000-4000-8000-000000000014";
+
+        yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+          VALUES (${projectId}, 'Collision project', '/tmp/collision', '[]', ${now}, ${now})`;
+        yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, deleted_at)
+          VALUES
+            (${targetThreadId}, ${projectId}, 'Target', ${now}, ${now}, ${now}),
+            (${collidingThreadId}, ${projectId}, 'Colliding', ${now}, ${now}, NULL)`;
+
+        yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+        const targetImagePath = path.join(config.attachmentsDir, `${targetImageId}.png`);
+        const collidingImagePath = path.join(config.attachmentsDir, `${collidingImageId}.png`);
+        const inFlightBinPath = path.join(config.attachmentsDir, `${inFlightUploadId}.bin`);
+        const corruptMetaPath = path.join(
+          config.attachmentsDir,
+          `${corruptMetadataId}.metadata.json`,
+        );
+        const corruptBinPath = path.join(config.attachmentsDir, `${corruptMetadataId}.bin`);
+        const targetImageBytes = new TextEncoder().encode("target-img");
+        yield* fileSystem.writeFile(targetImagePath, targetImageBytes);
+        yield* fileSystem.writeFileString(collidingImagePath, "colliding-img");
+        yield* fileSystem.writeFileString(inFlightBinPath, "mid-upload");
+        yield* fileSystem.writeFileString(corruptMetaPath, "{corrupt");
+        yield* fileSystem.writeFileString(corruptBinPath, "corrupt-bin");
+
+        yield* insertAttachmentContentCommitment({
+          sql,
+          attachmentId: targetImageId,
+          threadId: targetThreadId,
+          contentSha256: computeAttachmentContentSha256(targetImageBytes),
+          sizeBytes: targetImageBytes.byteLength,
+        });
+
+        const ownFileBytes = new TextEncoder().encode("own-file");
+        const ownFile = yield* Effect.promise(() =>
+          storeFileAttachment({
+            attachmentsDir: config.attachmentsDir,
+            threadId: targetThreadId,
+            name: "own.tex",
+            mimeType: "text/plain",
+            bytes: ownFileBytes,
+          }),
+        );
+        const ownSidecarPath = path.join(config.attachmentsDir, `${ownFile.id}.provider.tex`);
+        yield* fileSystem.writeFileString(ownSidecarPath, "own-sidecar");
+        yield* insertAttachmentContentCommitment({
+          sql,
+          attachmentId: ownFile.id,
+          threadId: targetThreadId,
+          contentSha256: computeAttachmentContentSha256(ownFileBytes),
+          sizeBytes: ownFileBytes.byteLength,
+        });
+
+        const collidingFile = yield* Effect.promise(() =>
+          storeFileAttachment({
+            attachmentsDir: config.attachmentsDir,
+            threadId: collidingThreadId,
+            name: "colliding.tex",
+            mimeType: "text/plain",
+            bytes: new TextEncoder().encode("colliding-file"),
+          }),
+        );
+        const collidingSidecarPath = path.join(
+          config.attachmentsDir,
+          `${collidingFile.id}.provider.tex`,
+        );
+        yield* fileSystem.writeFileString(collidingSidecarPath, "colliding-sidecar");
+
+        yield* hardDeleteThreadLocalData({ threadId: targetThreadId });
+
+        assert.isFalse(yield* exists(targetImagePath));
+        assert.isFalse(yield* exists(path.join(config.attachmentsDir, `${ownFile.id}.bin`)));
+        assert.isFalse(
+          yield* exists(path.join(config.attachmentsDir, `${ownFile.id}.metadata.json`)),
+        );
+        assert.isFalse(yield* exists(ownSidecarPath));
+
+        assert.isTrue(yield* exists(collidingImagePath));
+        assert.isTrue(yield* exists(inFlightBinPath));
+        assert.isTrue(yield* exists(corruptMetaPath));
+        assert.isTrue(yield* exists(corruptBinPath));
+        assert.isTrue(yield* exists(path.join(config.attachmentsDir, `${collidingFile.id}.bin`)));
+        assert.isTrue(
+          yield* exists(path.join(config.attachmentsDir, `${collidingFile.id}.metadata.json`)),
+        );
+        assert.isTrue(yield* exists(collidingSidecarPath));
+      }),
+  );
+
+  it.effect(
+    "completes generic-file cleanup on retry after mid-delete crash/IO failure and ignores unsafe thread ids",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const config = yield* ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const projectId = ProjectId.make("project-crash-retry-delete");
+        const targetThreadId = ThreadId.make("crash-retry-thread");
+        const now = "2026-05-22T00:00:00.000Z";
+
+        yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+          VALUES (${projectId}, 'Crash Retry', '/tmp/crash-retry', '[]', ${now}, ${now})`;
+        yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, deleted_at)
+          VALUES (${targetThreadId}, ${projectId}, 'Crash Retry', ${now}, ${now}, ${now})`;
+
+        yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+        const sentinelPath = path.join(config.attachmentsDir, "sentinel.txt");
+        yield* fileSystem.writeFileString(sentinelPath, "keep");
+
+        const fileBytes = new TextEncoder().encode("retry-me");
+        const ownFile = yield* Effect.promise(() =>
+          storeFileAttachment({
+            attachmentsDir: config.attachmentsDir,
+            threadId: targetThreadId,
+            name: "report.pdf",
+            mimeType: "application/pdf",
+            bytes: fileBytes,
+          }),
+        );
+        yield* insertAttachmentContentCommitment({
+          sql,
+          attachmentId: ownFile.id,
+          threadId: targetThreadId,
+          contentSha256: computeAttachmentContentSha256(fileBytes),
+          sizeBytes: fileBytes.byteLength,
+        });
+        const ownBinPath = path.join(config.attachmentsDir, `${ownFile.id}.bin`);
+        const ownMetaPath = path.join(config.attachmentsDir, `${ownFile.id}.metadata.json`);
+        const ownSidecarPath = path.join(config.attachmentsDir, `${ownFile.id}.provider.pdf`);
+        // A directory at the sidecar path deterministically fails non-recursive
+        // removal after metadata invalidation, simulating a crash mid-cleanup.
+        yield* fileSystem.makeDirectory(ownSidecarPath);
+
+        const failedAttempt = yield* Effect.result(
+          hardDeleteThreadLocalData({ threadId: targetThreadId }),
+        );
+        assert.equal(failedAttempt._tag, "Failure");
+        assert.isFalse(yield* exists(ownMetaPath));
+        // DB rows must remain intact until physical cleanup succeeds so retry
+        // still has exact SQL ownership evidence after metadata is gone.
+        const commitmentsBeforeRetry = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count"
+          FROM attachment_content_commitments
+          WHERE thread_id = ${targetThreadId}
+        `;
+        assert.equal(commitmentsBeforeRetry[0]?.count, 1);
+
+        yield* fileSystem.remove(ownSidecarPath, { recursive: true });
+        yield* fileSystem.writeFileString(ownSidecarPath, "now-removable");
+        const retryResult = yield* hardDeleteThreadLocalData({ threadId: targetThreadId });
+        assert.deepEqual(retryResult, { deleted: true });
+        assert.isFalse(yield* exists(ownBinPath));
+        assert.isFalse(yield* exists(ownMetaPath));
+        assert.isFalse(yield* exists(ownSidecarPath));
+        const commitmentsAfterRetry = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count"
+          FROM attachment_content_commitments
+          WHERE thread_id = ${targetThreadId}
+        `;
+        assert.equal(commitmentsAfterRetry[0]?.count, 0);
+
+        yield* hardDeleteThreadLocalData({ threadId: ThreadId.make("..") });
+        assert.isTrue(yield* exists(sentinelPath));
+      }),
+  );
+
+  it.effect(
+    "preserves shared forked images until the last referencing thread is permanently deleted and fails closed on unreadable references",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const config = yield* ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const projectId = ProjectId.make("project-shared-hard-delete");
+        const sourceThreadId = ThreadId.make("shared-source-thread");
+        const forkThreadId = ThreadId.make("shared-fork-thread");
+        const corruptThreadId = ThreadId.make("corrupt-ref-thread");
+        const now = "2026-05-22T00:00:00.000Z";
+        const sharedImageId = "shared-source-thread-00000000-0000-4000-8000-000000000021";
+        const sourceOnlyImageId = "shared-source-thread-00000000-0000-4000-8000-000000000022";
+
+        yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+          VALUES (${projectId}, 'Shared project', '/tmp/shared', '[]', ${now}, ${now})`;
+        // Fork is soft-deleted (in Recycle Bin), so its shared image must still
+        // survive permanent deletion of the source until the fork itself is purged.
+        yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, deleted_at)
+          VALUES
+            (${sourceThreadId}, ${projectId}, 'Source', ${now}, ${now}, ${now}),
+            (${forkThreadId}, ${projectId}, 'Fork in Trash', ${now}, ${now}, ${now}),
+            (${corruptThreadId}, ${projectId}, 'Corrupt', ${now}, ${now}, NULL)`;
+
+        const sharedAttachmentJson = encodeJsonString([
+          {
+            type: "image",
+            id: sharedImageId,
+            name: "shared.png",
+            mimeType: "image/png",
+            sizeBytes: 6,
+          },
+        ]);
+        const sourceAttachmentsJson = encodeJsonString([
+          {
+            type: "image",
+            id: sharedImageId,
+            name: "shared.png",
+            mimeType: "image/png",
+            sizeBytes: 6,
+          },
+          {
+            type: "image",
+            id: sourceOnlyImageId,
+            name: "only.png",
+            mimeType: "image/png",
+            sizeBytes: 4,
+          },
+        ]);
+
+        yield* sql`INSERT INTO projection_thread_messages (
+            message_id, thread_id, turn_id, role, text, attachments_json, is_streaming, created_at, updated_at
+          ) VALUES
+            ('msg-source', ${sourceThreadId}, NULL, 'user', 'source', ${sourceAttachmentsJson}, 0, ${now}, ${now}),
+            ('copy:shared-fork-thread:msg-source', ${forkThreadId}, NULL, 'user', 'fork', ${sharedAttachmentJson}, 0, ${now}, ${now}),
+            ('msg-corrupt', ${corruptThreadId}, NULL, 'user', 'corrupt', '[', 0, ${now}, ${now})`;
+
+        yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+        const sharedImagePath = path.join(config.attachmentsDir, `${sharedImageId}.png`);
+        const sourceOnlyImagePath = path.join(config.attachmentsDir, `${sourceOnlyImageId}.png`);
+        yield* fileSystem.writeFileString(sharedImagePath, "shared");
+        yield* fileSystem.writeFileString(sourceOnlyImagePath, "only");
+
+        yield* Effect.gen(function* () {
+          // While another surviving thread has unreadable attachments_json, fail
+          // closed and keep uncertain image files.
+          yield* hardDeleteThreadLocalData({ threadId: sourceThreadId });
+          assert.isTrue(yield* exists(sharedImagePath));
+          assert.isTrue(yield* exists(sourceOnlyImagePath));
+        }).pipe(
+          Effect.ensuring(
+            sql`DELETE FROM projection_thread_messages WHERE thread_id = ${corruptThreadId}`.pipe(
+              Effect.orDie,
+            ),
+          ),
+        );
+
+        // Once the corrupt row is gone, deleting a fresh source thread removes its
+        // unshared image while preserving the image still referenced by the fork.
+        const sourceTwoId = ThreadId.make("shared-source-two");
+        const sharedTwoId = "shared-source-two-00000000-0000-4000-8000-000000000031";
+        const sourceTwoOnlyId = "shared-source-two-00000000-0000-4000-8000-000000000032";
+        const sharedTwoPath = path.join(config.attachmentsDir, `${sharedTwoId}.png`);
+        const sourceTwoOnlyPath = path.join(config.attachmentsDir, `${sourceTwoOnlyId}.png`);
+        yield* fileSystem.writeFileString(sharedTwoPath, "shared2");
+        yield* fileSystem.writeFileString(sourceTwoOnlyPath, "only2");
+
+        yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, deleted_at)
+          VALUES (${sourceTwoId}, ${projectId}, 'Source Two', ${now}, ${now}, ${now})`;
+        const sharedTwoJson = encodeJsonString([
+          {
+            type: "image",
+            id: sharedTwoId,
+            name: "shared2.png",
+            mimeType: "image/png",
+            sizeBytes: 7,
+          },
+        ]);
+        const sourceTwoJson = encodeJsonString([
+          {
+            type: "image",
+            id: sharedTwoId,
+            name: "shared2.png",
+            mimeType: "image/png",
+            sizeBytes: 7,
+          },
+          {
+            type: "image",
+            id: sourceTwoOnlyId,
+            name: "only2.png",
+            mimeType: "image/png",
+            sizeBytes: 5,
+          },
+        ]);
+        yield* sql`INSERT INTO projection_thread_messages (
+            message_id, thread_id, turn_id, role, text, attachments_json, is_streaming, created_at, updated_at
+          ) VALUES
+            ('msg-source-two', ${sourceTwoId}, NULL, 'user', 'source2', ${sourceTwoJson}, 0, ${now}, ${now}),
+            ('copy:shared-fork-thread:msg-source-two', ${forkThreadId}, NULL, 'user', 'fork2', ${sharedTwoJson}, 0, ${now}, ${now})`;
+
+        yield* hardDeleteThreadLocalData({ threadId: sourceTwoId });
+        assert.isFalse(yield* exists(sourceTwoOnlyPath));
+        assert.isTrue(yield* exists(sharedTwoPath));
+
+        // Permanently deleting the fork (last remaining reference) cleans up
+        // the foreign-prefixed shared images as well.
+        yield* hardDeleteThreadLocalData({ threadId: forkThreadId });
+        assert.isFalse(yield* exists(sharedTwoPath));
+        assert.isFalse(yield* exists(sharedImagePath));
+      }),
   );
 });

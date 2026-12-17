@@ -623,7 +623,7 @@ export function DictationSettings() {
           <SettingsReveal open={keyFormOpen}>
             <form
               id="dictation-api-key-form"
-              className="flex flex-col gap-2 pt-1 pb-3.5 sm:flex-row sm:items-center"
+              className="flex flex-col gap-2 pt-3 sm:flex-row sm:items-center"
               onSubmit={handleSave}
             >
               <label className="min-w-0 flex-1">

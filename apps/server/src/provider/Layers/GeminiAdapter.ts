@@ -21,8 +21,14 @@ import {
   type ProviderRuntimeEvent,
   type ProviderSession,
   type RuntimeMode,
+  type RuntimeWorkflowPresentation,
   type ThreadId,
 } from "@cafecode/contracts";
+import {
+  containsCafeSecrets,
+  hasCafeSecretReference,
+  mapCafeSecretAnswerTexts,
+} from "@cafecode/shared/cafeSecrets";
 import { compareSemverVersions } from "@cafecode/shared/semver";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -58,6 +64,7 @@ import {
 } from "../../mcp/sessionConnection.ts";
 import { globalMcpSelection, makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { readSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
+import { makeSecretRunnerSession, type SecretRunnerSession } from "../../secrets/session.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   ProviderAdapterProcessError,
@@ -103,6 +110,7 @@ import {
   applyGeminiAcpSelection,
   GeminiAcpSelectionError,
   readGeminiAcpSelection,
+  supportsGeminiSystemPromptAppend,
 } from "../acp/GeminiAcpSupport.ts";
 import { readGeminiPromptUsage } from "../acp/GeminiAcpUsage.ts";
 import {
@@ -110,6 +118,11 @@ import {
   type GeminiSubagentChange,
   type GeminiSubagentMonitor,
 } from "../acp/GeminiSubagentMonitor.ts";
+import {
+  makeGeminiWorkflowMonitor,
+  type GeminiWorkflowChange,
+  type GeminiWorkflowMonitor,
+} from "../acp/GeminiWorkflowMonitor.ts";
 import { prepareFileAttachmentPrompt } from "../fileAttachmentPrompt.ts";
 import {
   PUBLIC_REASONING_SUMMARY_BLOCKS,
@@ -181,6 +194,7 @@ interface PublicThought {
 interface GeminiToolBinding {
   readonly turnId: TurnId;
   detached: boolean;
+  carriedDetached: boolean;
   runningTool: AcpToolCallState | undefined;
 }
 
@@ -229,7 +243,9 @@ interface SessionOwner {
   readonly toolLifecycle: Semaphore.Semaphore;
   readonly retiredToolIds: Set<string>;
   readonly subagents: GeminiSubagentMonitor | undefined;
+  readonly workflows: GeminiWorkflowMonitor | undefined;
   readonly detachedMessages: Map<string, GeminiBackgroundReply>;
+  readonly secretRunner: SecretRunnerSession | undefined;
   toolWorkUncertain: boolean;
   session: ProviderSession;
   promptGroup: GeminiPromptGroup | undefined;
@@ -246,6 +262,16 @@ export interface GeminiAdapterOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly nativeHome?: string | undefined;
 }
+
+const disposeSecretRunner = (runner: SecretRunnerSession) =>
+  Effect.sync(() => {
+    runner.retire();
+  }).pipe(
+    Effect.andThen(Effect.promise(() => runner.dispose())),
+    Effect.catchCause(() =>
+      Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
+    ),
+  );
 
 function invalid(
   operation: string,
@@ -717,6 +743,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         binding = {
           turnId: observedTurn,
           detached: detachedTurn !== undefined,
+          carriedDetached: detachedTurn !== undefined,
           runningTool: undefined,
         };
         ctx.toolBindings.set(id, binding);
@@ -738,7 +765,19 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           terminal,
         );
       }
-      if (binding && detachedTurn && !terminal) binding.detached = true;
+      if (binding && ctx.workflows) {
+        ctx.workflows.observeTool(
+          id,
+          binding.turnId,
+          event.started === true && event.toolCall.title === "Run run_workflow",
+          terminal,
+          event.toolCall.status === "failed",
+        );
+      }
+      if (binding && detachedTurn && !terminal) {
+        binding.detached = true;
+        if (!ctx.workflows?.hasPublished(id)) binding.carriedDetached = true;
+      }
       if (binding && ctx.supportsDetachedWake) {
         const { kind, title, status } = event.toolCall;
         // Carry only an explicit running observation. Keep the bounded card
@@ -769,7 +808,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           provider: PROVIDER,
           threadId: ctx.session.threadId,
           turnId,
-          geminiDetachedTool: binding?.detached === true,
+          geminiDetachedTool: binding?.carriedDetached === true,
         }),
         ctx,
       );
@@ -778,7 +817,69 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   const hasDetachedTools = (ctx: SessionOwner) =>
     [...ctx.toolBindings.values()].some((binding) => binding.detached);
   const hasUnsettledBackgroundWork = (ctx: SessionOwner) =>
-    hasDetachedTools(ctx) || ctx.subagents?.mayHaveWork() === true;
+    hasDetachedTools(ctx) ||
+    ctx.subagents?.mayHaveWork() === true ||
+    ctx.workflows?.mayHaveWork() === true;
+
+  const publishWorkflow = (ctx: SessionOwner, change: GeminiWorkflowChange) =>
+    ctx.toolLifecycle.withPermits(1)(
+      Effect.gen(function* () {
+        const eventBase = { ...(yield* base(ctx.session.threadId)), turnId: change.turnId };
+        if (!owns(ctx) || ctx.permissionModeRevoked) return;
+        const { callId, name, phases, agents, truncated } = change.record;
+        const workflow: RuntimeWorkflowPresentation = {
+          runtimeId: ctx.runtimeId,
+          providerInstanceId: instanceId,
+          source: "gemini-workflow-record",
+          ...(name ? { name } : {}),
+          phases,
+          agents,
+          ...(truncated ? { truncated } : {}),
+        };
+        const taskId = RuntimeTaskId.make(callId);
+        if (change.first) {
+          yield* emit(
+            {
+              ...eventBase,
+              type: "task.started",
+              payload: {
+                taskId,
+                taskType: "workflow",
+                workflow,
+                ...(name ? { description: name } : {}),
+              },
+            },
+            ctx,
+          );
+        } else if (change.terminalStatus) {
+          yield* emit(
+            {
+              ...eventBase,
+              type: "task.completed",
+              payload: {
+                taskId,
+                status: change.terminalStatus,
+                workflow,
+              },
+            },
+            ctx,
+          );
+        } else {
+          yield* emit(
+            {
+              ...eventBase,
+              type: "task.progress",
+              payload: {
+                taskId,
+                description: name ?? "Gemini workflow",
+                workflow,
+              },
+            },
+            ctx,
+          );
+        }
+      }),
+    );
 
   const publishSubagent = (ctx: SessionOwner, change: GeminiSubagentChange) =>
     Effect.gen(function* () {
@@ -895,9 +996,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           // quiet until completion. Reserve its original binding before
           // clearing the foreground, so a native permission-mode change
           // always observes a live owner across that boundary.
-          for (const binding of ctx.toolBindings.values()) {
+          for (const [id, binding] of ctx.toolBindings) {
             if (binding.turnId !== turnId || binding.detached || !binding.runningTool) continue;
-            carriedTools.push(binding.runningTool);
+            if (!ctx.workflows?.hasPublished(id)) {
+              carriedTools.push(binding.runningTool);
+              binding.carriedDetached = true;
+            }
             binding.detached = true;
             binding.runningTool = undefined;
           }
@@ -980,8 +1084,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   ) =>
     Effect.gen(function* () {
       const turnId = ctx.session.activeTurnId;
+      if (ctx.secretRunner) {
+        yield* disposeSecretRunner(ctx.secretRunner);
+      }
       if (
-        (turnId || ctx.approvals.size > 0 || ctx.questions.size > 0 || hasDetachedTools(ctx)) &&
+        (turnId ||
+          ctx.approvals.size > 0 ||
+          ctx.questions.size > 0 ||
+          hasUnsettledBackgroundWork(ctx)) &&
         !failure
       ) {
         // Cancellation is a notification, so its transport write alone cannot
@@ -1054,6 +1164,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           ctx.questions.size === 0 &&
           ctx.toolBindings.size === 0 &&
           !ctx.subagents?.blocksAutomaticReap() &&
+          !ctx.workflows?.blocksAutomaticReap() &&
           !ctx.toolWorkUncertain &&
           ctx.backgroundReply?.flush === undefined;
         if (!canRetire()) return false;
@@ -1064,6 +1175,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         const drained = yield* ctx.runtime.drainEvents.pipe(Effect.timeoutOption("2 seconds"));
         if (Option.isNone(drained)) return false;
         if (ctx.subagents && !(yield* ctx.subagents.confirmIdle(canRetire))) return false;
+        if (ctx.workflows && !(yield* ctx.workflows.confirmIdle(canRetire))) return false;
 
         return yield* Effect.gen(function* () {
           const reserved = yield* ctx.toolLifecycle.withPermitsIfAvailable(1)(
@@ -1411,6 +1523,22 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           }).pipe(Effect.provideService(ServerConfig, config)),
           (bindings) => bindings.dispose,
         ).pipe(Effect.provideService(Scope.Scope, scope));
+        const secretRunner = yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: () =>
+              makeSecretRunnerSession({
+                threadId: input.threadId,
+                secretsDir: config.secretsDir,
+              }),
+            catch: () =>
+              new ProviderAdapterProcessError({
+                provider: PROVIDER,
+                threadId: input.threadId,
+                detail: "Could not prepare Cafe Secrets.",
+              }),
+          }),
+          (binding) => disposeSecretRunner(binding),
+        ).pipe(Effect.provideService(Scope.Scope, scope));
         const runtime = yield* native(
           input.threadId,
           "process/spawn",
@@ -1426,21 +1554,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             observeSessionConfigUpdates: true,
             observeToolLifecycle: true,
             sessionMeta: (initializeResult) => {
-              const antigravity = (
-                initializeResult.agentCapabilities?._meta as
-                  | {
-                      readonly antigravity?: {
-                        readonly systemPrompt?: { readonly append?: unknown };
-                      };
-                    }
-                  | null
-                  | undefined
-              )?.antigravity;
-              if (antigravity?.systemPrompt?.append !== true) return undefined;
+              if (!supportsGeminiSystemPromptAppend(initializeResult)) return undefined;
               return {
                 antigravity: {
                   systemPrompt: {
-                    append: buildCafeInstructions({ cwd }),
+                    append: buildCafeInstructions({ cwd }) + secretRunner.instructions,
                   },
                 },
               };
@@ -1660,6 +1778,10 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               ),
           }),
         );
+        const secretRunnerDelivered = supportsGeminiSystemPromptAppend(started.initializeResult);
+        if (!secretRunnerDelivered) {
+          yield* disposeSecretRunner(secretRunner);
+        }
         const nativeId = yield* decodeNativeSessionId(started.sessionId).pipe(
           Effect.mapError(() =>
             invalid("startSession", "Gemini returned an invalid session identity."),
@@ -1752,7 +1874,16 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
                   readPermit: subagentReadPermit,
                 })
               : undefined,
+          workflows:
+            recordHome && compareSemverVersions(qualified.version, "1.5.28") >= 0
+              ? makeGeminiWorkflowMonitor({
+                  geminiDir: recordHome,
+                  sessionId: nativeId,
+                  readPermit: subagentReadPermit,
+                })
+              : undefined,
           detachedMessages: new Map(),
+          secretRunner: secretRunnerDelivered ? secretRunner : undefined,
           toolWorkUncertain: false,
           session,
           promptGroup: undefined,
@@ -1780,6 +1911,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               .run(
                 () => owns(ctx) && !ctx.permissionModeRevoked,
                 (change) => publishSubagent(ctx, change),
+              )
+              .pipe(Effect.interruptible, Effect.forkIn(scope));
+          }
+          if (ctx.workflows) {
+            yield* ctx.workflows
+              .run(
+                () => owns(ctx) && !ctx.permissionModeRevoked,
+                (change) => publishWorkflow(ctx, change),
               )
               .pipe(Effect.interruptible, Effect.forkIn(scope));
           }
@@ -2002,6 +2141,13 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     // Sending an ordinary message must never invoke native /config or /login.
     if (text && /^\/[a-z][a-z0-9_-]*(?:\s|$)/iu.test(text))
       return yield* invalid(operation, "Native Gemini slash commands are not supported in Cafe.");
+    if (text && containsCafeSecrets(text))
+      return yield* invalid(operation, "Cafe Secrets must be prepared before sending to Gemini.");
+    if (text && hasCafeSecretReference(text) && !ctx.secretRunner)
+      return yield* invalid(
+        operation,
+        "This Gemini CLI version does not support Cafe Secrets. Update Antigravity CLI.",
+      );
     const attachments = input.attachments ?? [];
     if (
       attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
@@ -2243,14 +2389,17 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       }),
     );
 
-  const stopAll = () =>
-    Effect.suspend(() =>
-      Effect.forEach(
-        [...sessions.values()],
-        (ctx) => locked(ctx.session.threadId, retire(ctx, false)),
-        { discard: true },
-      ),
+  const stopSession = (threadId: ThreadId) =>
+    locked(
+      threadId,
+      Effect.suspend(() => {
+        const ctx = sessions.get(threadId);
+        return ctx ? retire(ctx, false) : Effect.void;
+      }),
     );
+
+  const stopAll = () =>
+    Effect.suspend(() => Effect.forEach([...sessions.keys()], stopSession, { discard: true }));
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       disposing = true;
@@ -2318,6 +2467,35 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               "The Gemini question is no longer pending.",
             );
           }
+          let hasRawSecret = false;
+          let hasReference = false;
+          if (answers !== null && typeof answers === "object" && !Array.isArray(answers)) {
+            yield* Effect.try({
+              try: () =>
+                mapCafeSecretAnswerTexts(answers, (text) => {
+                  if (containsCafeSecrets(text)) hasRawSecret = true;
+                  if (hasCafeSecretReference(text)) hasReference = true;
+                  return text;
+                }),
+              catch: () =>
+                invalid(
+                  "respondToUserInput",
+                  "The response does not match the pending Gemini question.",
+                ),
+            });
+          }
+          if (hasRawSecret) {
+            return yield* invalid(
+              "respondToUserInput",
+              "Cafe Secrets must be prepared before sending to Gemini.",
+            );
+          }
+          if (hasReference && !ctx.secretRunner) {
+            return yield* invalid(
+              "respondToUserInput",
+              "This Gemini CLI version does not support Cafe Secrets. Update Antigravity CLI.",
+            );
+          }
           const resolved = buildGeminiElicitationResponse(pending.plan, answers, unanswered);
           if (!resolved) {
             return yield* invalid(
@@ -2333,14 +2511,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           }
         }),
       ),
-    stopSession: (threadId) =>
-      locked(
-        threadId,
-        Effect.suspend(() => {
-          const ctx = sessions.get(threadId);
-          return ctx ? retire(ctx, false) : Effect.void;
-        }),
-      ),
+    stopSession,
     reapIdleSession,
     stopAll,
     listSessions: () => Effect.sync(() => [...sessions.values()].filter(owns).map(observedSession)),

@@ -1,6 +1,7 @@
 import type {
   ProviderInstanceId,
   ProviderSession,
+  ServerProviderLoginMethod,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
 } from "@cafecode/contracts";
@@ -25,6 +26,7 @@ const ownerChanged = () =>
  */
 export const loginBoundProviderAccount = Effect.fn("loginBoundProviderAccount")(function* (input: {
   readonly instanceId: ProviderInstanceId;
+  readonly loginMethod?: ServerProviderLoginMethod;
   readonly getInstance: () => Effect.Effect<ProviderInstance | undefined>;
   readonly listSessions: Effect.Effect<ReadonlyArray<ProviderSession>>;
 }) {
@@ -43,12 +45,20 @@ export const loginBoundProviderAccount = Effect.fn("loginBoundProviderAccount")(
         (session.providerInstanceId === undefined && session.provider === instance.driverKind),
     );
   });
-  const outcome = yield* instance.adapter.login(hasOwnedSessions);
+  const outcome = yield* instance.adapter.login(
+    hasOwnedSessions,
+    input.loginMethod ? { loginMethod: input.loginMethod } : undefined,
+  );
   if ((yield* input.getInstance()) !== instance) return yield* ownerChanged();
   return {
     instanceId: input.instanceId,
     provider: instance.driverKind,
-    command: instance.driverKind === "codex" ? "codex login" : "axiomcli native sign-in",
+    command:
+      instance.driverKind === "codex"
+        ? "codex login"
+        : instance.driverKind === "claudeAgent"
+          ? "claude auth login"
+          : "axiomcli native sign-in",
     outcome,
     message:
       outcome === "authenticated"
@@ -61,6 +71,7 @@ export const loginBoundProviderAccount = Effect.fn("loginBoundProviderAccount")(
 export const loginBoundProviderDeviceAccount = <SessionError>(input: {
   readonly instanceId: ProviderInstanceId;
   readonly forceLogin?: boolean;
+  readonly loginMethod?: ServerProviderLoginMethod;
   readonly getInstance: () => Effect.Effect<ProviderInstance | undefined>;
   readonly listSessions: Effect.Effect<ReadonlyArray<ProviderSession>, SessionError>;
 }) =>
@@ -72,7 +83,8 @@ export const loginBoundProviderDeviceAccount = <SessionError>(input: {
         instance.instanceId !== input.instanceId ||
         (instance.driverKind !== "codex" &&
           instance.driverKind !== "gemini" &&
-          instance.driverKind !== "grok") ||
+          instance.driverKind !== "grok" &&
+          instance.driverKind !== "claudeAgent") ||
         !instance.adapter.loginDeviceCode
       )
         return yield* ownerChanged();
@@ -89,8 +101,15 @@ export const loginBoundProviderDeviceAccount = <SessionError>(input: {
             (session.providerInstanceId === undefined && session.provider === instance.driverKind),
         );
       });
+      const loginOptions = {
+        ...(input.forceLogin ? { forceLogin: true } : {}),
+        ...(input.loginMethod ? { loginMethod: input.loginMethod } : {}),
+      };
       return instance.adapter
-        .loginDeviceCode(hasOwnedSessions, input.forceLogin ? { forceLogin: true } : undefined)
+        .loginDeviceCode(
+          hasOwnedSessions,
+          Object.keys(loginOptions).length > 0 ? loginOptions : undefined,
+        )
         .pipe(
           Stream.mapEffect((event: ServerProviderDeviceLoginEvent) =>
             current.pipe(Effect.as(event)),
@@ -110,7 +129,7 @@ export const submitBoundProviderLoginCode = Effect.fn("submitBoundProviderLoginC
     if (
       !instance?.enabled ||
       instance.instanceId !== input.instanceId ||
-      instance.driverKind !== "gemini" ||
+      (instance.driverKind !== "gemini" && instance.driverKind !== "claudeAgent") ||
       !instance.adapter.submitLoginCode
     )
       return yield* ownerChanged();

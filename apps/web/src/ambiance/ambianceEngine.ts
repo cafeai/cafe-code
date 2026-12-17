@@ -208,8 +208,6 @@ export class AmbianceEngine {
    * at construction, from the effect it was built for.
    */
   private readonly gl: AmbianceGLRenderer | null;
-  /** True when a WebGL effect was requested but the context could not be made. */
-  private readonly glUnavailable: boolean;
 
   private config: AmbianceEngineConfig = {
     effect: "rain",
@@ -274,7 +272,6 @@ export class AmbianceEngine {
     this.gl = gl;
     // A failed GL context is not fatal: `setConfig` falls the effect back to a
     // canvas-2D one so the layer never renders as a blank rectangle.
-    this.glUnavailable = wantsGL && gl === null;
     this.ctx = wantsGL && gl !== null ? null : canvas.getContext("2d");
     this.config = { ...this.config, effect: this.resolveEffect(effect) };
   }
@@ -288,16 +285,6 @@ export class AmbianceEngine {
     if (ambianceBackend(effect) !== "webgl") return effect;
     if (this.gl && !this.gl.isLost()) return effect;
     return "stars";
-  }
-
-  /** Backend this engine was constructed for; the layer remounts on change. */
-  usesWebgl(): boolean {
-    return this.gl !== null;
-  }
-
-  /** True when the GL context died and the layer should rebuild the canvas. */
-  needsRebuild(): boolean {
-    return this.gl !== null && this.gl.isLost();
   }
 
   // ── theme helpers ───────────────────────────────────────────────────
@@ -1489,10 +1476,5 @@ export class AmbianceEngine {
     this.glassTrails = null;
     this.glassTrailsCtx = null;
     this.blossomBack = null;
-  }
-
-  /** True when a WebGL effect was asked for but the context could not be made. */
-  isGlUnavailable(): boolean {
-    return this.glUnavailable;
   }
 }

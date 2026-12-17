@@ -179,6 +179,14 @@ function SidebarThreadGroupRow({
     () => clearHoveredThreadGroupOwner(node.ownerKey),
     [node.ownerKey],
   );
+  const activeMemberCount = useMemo(
+    () => node.members.filter((member) => member.archivedAt === null).length,
+    [node.members],
+  );
+  const activeVisibleMembers = useMemo(
+    () => visibleMembers.filter((member) => member.archivedAt === null),
+    [visibleMembers],
+  );
   const setThreadGroupExpanded = useUiStateStore((state) => state.setThreadGroupExpanded);
   const descendants = useMemo(() => collectSidebarGroupDescendants(index, node), [index, node]);
   // Keep collapsed/nested work visible with the same live-work and attention
@@ -285,6 +293,8 @@ function SidebarThreadGroupRow({
     [deleteThreadGroup, descendants, index, node, uiLocale],
   );
 
+  if (activeMemberCount === 0) return null;
+
   return (
     <>
       {/* Group rows read as attached to their parent chat: the row is one
@@ -302,7 +312,7 @@ function SidebarThreadGroupRow({
       >
         <SidebarThreadGroupButton
           title={node.title}
-          count={node.members.length}
+          count={activeMemberCount}
           expanded={expanded}
           working={isWorking}
           clusterHovered={clusterHovered}
@@ -310,7 +320,7 @@ function SidebarThreadGroupRow({
           onContextMenu={handleContextMenu}
         />
       </SidebarMenuSubItem>
-      {visibleMembers.map((member) => (
+      {activeVisibleMembers.map((member) => (
         <Fragment key={scopedThreadKey(scopeThreadRef(member.environmentId, member.id))}>
           {renderRow(member, depth + 1)}
           <SidebarThreadGroups ownerThread={member} depth={depth + 1} renderRow={renderRow} />

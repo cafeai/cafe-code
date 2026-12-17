@@ -13,6 +13,7 @@
  */
 import {
   CommandId,
+  makeCafeThreadId,
   MAX_LIVE_THREAD_GROUPS_PER_OWNER,
   THREAD_DESCRIPTION_MAX_CHARS,
   THREAD_GROUP_TITLE_MAX_CHARS,
@@ -74,8 +75,6 @@ export const groupIdInput = z
   .regex(/^[A-Za-z0-9:_-]+$/)
   .describe("Exact thread group ID from create_thread_group or list_thread_groups.");
 
-export const DEFAULT_OWNED_GROUPS_PAGE = 20;
-
 /** Thread ID a create request names: derived from the receipt when tracked. */
 export function mintTargetId(
   options: CafeMcpServerOptions,
@@ -83,7 +82,9 @@ export function mintTargetId(
   tool: "create_thread" | "create_thread_group",
 ): string {
   const owner = options.operationOwner;
-  return owner && requestId ? plannedTargetId(owner, requestId, tool) : crypto.randomUUID();
+  if (owner && requestId) return plannedTargetId(owner, requestId, tool);
+  const uuid = crypto.randomUUID();
+  return tool === "create_thread" ? makeCafeThreadId(uuid) : uuid;
 }
 
 export function mintCommandId(

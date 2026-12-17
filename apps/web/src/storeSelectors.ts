@@ -44,25 +44,3 @@ export function createThreadSelectorByRef(
 ): (state: AppState) => Thread | undefined {
   return createScopedThreadSelector(() => ref);
 }
-
-export function createThreadSelectorAcrossEnvironments(
-  threadId: ThreadId | null | undefined,
-): (state: AppState) => Thread | undefined {
-  return createScopedThreadSelector((state) => {
-    if (!threadId) {
-      return undefined;
-    }
-
-    for (const [environmentId, environmentState] of Object.entries(
-      state.environmentStateById,
-    ) as Array<[ScopedThreadRef["environmentId"], EnvironmentState]>) {
-      if (environmentState.threadShellById[threadId]) {
-        return {
-          environmentId,
-          threadId,
-        };
-      }
-    }
-    return undefined;
-  });
-}

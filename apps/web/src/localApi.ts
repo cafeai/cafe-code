@@ -6,7 +6,6 @@ import { __resetDeviceKeybindingsForTests } from "./hooks/deviceKeybindingsState
 import { __resetDevicePreferencesForTests } from "./hooks/devicePreferencesState";
 import { __resetMachineSettingsForTests } from "./hooks/machineSettingsState";
 import { resetSourceControlDiscoveryStateForTests } from "./lib/sourceControlDiscoveryState";
-import { resetRequestLatencyStateForTests } from "./rpc/requestLatencyState";
 import { resetServerStateForTests } from "./rpc/serverState";
 import { resetWsConnectionStateForTests } from "./rpc/wsConnectionState";
 import {
@@ -308,7 +307,6 @@ export async function __resetLocalApiForTests() {
   __resetDeviceKeybindingsForTests();
   await resetEnvironmentServiceForTests();
   resetSourceControlDiscoveryStateForTests();
-  resetRequestLatencyStateForTests();
   resetSavedEnvironmentRegistryStoreForTests();
   resetSavedEnvironmentRuntimeStoreForTests();
   resetServerStateForTests();

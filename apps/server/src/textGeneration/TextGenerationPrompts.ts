@@ -10,12 +10,6 @@ import * as Schema from "effect/Schema";
 import type { ChatAttachment } from "@cafecode/contracts";
 
 import { limitSection } from "./TextGenerationUtils.ts";
-import type { TextGenerationPolicy } from "./TextGenerationPolicy.ts";
-
-function policyInstruction(instruction: string | undefined): ReadonlyArray<string> {
-  const trimmed = instruction?.trim();
-  return trimmed ? ["", "Additional instructions:", limitSection(trimmed, 4_000)] : [];
-}
 
 // ---------------------------------------------------------------------------
 // Thread title
@@ -24,7 +18,6 @@ function policyInstruction(instruction: string | undefined): ReadonlyArray<strin
 export interface ThreadTitlePromptInput {
   message: string;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
-  policy?: TextGenerationPolicy | undefined;
 }
 
 interface PromptFromMessageInput {
@@ -33,7 +26,6 @@ interface PromptFromMessageInput {
   rules: ReadonlyArray<string>;
   message: string;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
-  additionalInstructions?: string | undefined;
 }
 
 function buildPromptFromMessage(input: PromptFromMessageInput): string {
@@ -49,7 +41,6 @@ function buildPromptFromMessage(input: PromptFromMessageInput): string {
     "",
     "User message:",
     limitSection(input.message, 8_000),
-    ...policyInstruction(input.additionalInstructions),
   ];
   if (attachmentLines.length > 0) {
     promptSections.push(
@@ -74,7 +65,6 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
     ],
     message: input.message,
     attachments: input.attachments,
-    additionalInstructions: input.policy?.threadTitleInstructions,
   });
   const outputSchema = Schema.Struct({
     title: Schema.String,

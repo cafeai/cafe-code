@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   computeModelCost,
   indexModelPricingDays,
-  pricedShare,
   resolveModelRate,
   rollUpCost,
   type ModelRate,
@@ -465,7 +464,6 @@ describe("rollUpCost", () => {
     expect(rollup.pricedTokens).toBe(1_000_000);
     expect(rollup.unpricedTokens).toBe(1_000_000);
     expect(rollup.cost).toBeGreaterThan(0);
-    expect(pricedShare(rollup)).toBeCloseTo(0.5, 6);
   });
 
   it("reports cache savings as the difference from paying full input rate", () => {
@@ -484,10 +482,6 @@ describe("rollUpCost", () => {
     // 1M cached at 1 instead of 10 saves 9.
     expect(rollup.cacheSavings).toBeCloseTo(9, 6);
     expect(rollup.cost).toBeCloseTo(1, 6);
-  });
-
-  it("has no priced share to report when there is nothing to price", () => {
-    expect(pricedShare(rollUpCost([]))).toBeNull();
   });
 
   it("reports a cache-write premium until reads recover that cost", () => {

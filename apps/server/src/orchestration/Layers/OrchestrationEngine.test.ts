@@ -2736,7 +2736,6 @@ describe("OrchestrationEngine", () => {
           getThreadCheckpointContext: () => Effect.succeed(Option.none()),
           getThreadShellById: () => Effect.succeed(Option.none()),
           getPostTerminalStaleSteerCandidates: () => Effect.succeed([]),
-          getPostTerminalStaleSteerCandidateThreadIds: () => Effect.succeed([]),
           getCodexSteerAcceptanceEvidence: () => Effect.succeed([]),
           getUnsettledCodexSteerIntentEvents: () => Effect.succeed([]),
           getCodexSteerIntentRecoveryBarriers: () => Effect.die("unused"),
@@ -5689,5 +5688,280 @@ describe("OrchestrationEngine", () => {
     ]);
 
     await system.dispose();
+  });
+
+  it("rejects follow-up enqueue when itemId collides with a persisted message while preserving command replay", async (test) => {
+    let acquisition: ReturnType<typeof createOrchestrationSystem> | undefined;
+    test.onTestFinished(async () => {
+      if (acquisition) await (await acquisition).dispose();
+    });
+    acquisition = createOrchestrationSystem();
+    const system = await acquisition;
+    const threadId = ThreadId.make("thread-follow-up-identity-collision");
+    const projectId = asProjectId("project-follow-up-identity-collision");
+    const instanceId = ProviderInstanceId.make("codex");
+    const t0 = now();
+
+    await system.run(
+      system.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-fu-id-project"),
+        projectId,
+        title: "Follow-up identity",
+        workspaceRoot: "/tmp/follow-up-identity",
+        createdAt: t0,
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-fu-id-thread"),
+        threadId,
+        projectId,
+        title: "Follow-up identity thread",
+        modelSelection: { instanceId, model: "gpt-5-codex" },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        branch: null,
+        worktreePath: null,
+        createdAt: t0,
+      }),
+    );
+
+    const persistedUserMessageId = asMessageId("msg-fu-id-user-1");
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-fu-id-user-turn"),
+        threadId,
+        message: {
+          messageId: persistedUserMessageId,
+          role: "user",
+          text: "Already persisted user prompt",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+
+    const persistedAssistantMessageId = asMessageId("msg-fu-id-assistant-1");
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.message.assistant.complete",
+        commandId: CommandId.make("cmd-fu-id-assistant-complete"),
+        threadId,
+        messageId: persistedAssistantMessageId,
+        finalText: "Already persisted assistant reply",
+        createdAt: "2026-01-01T00:00:01.500Z",
+      }),
+    );
+
+    // Production commandReadModel deliberately leaves thread.messages empty.
+    const commandReadModel = await system.run(system.snapshotQuery.getCommandReadModel());
+    expect(commandReadModel.threads.find((thread) => thread.id === threadId)?.messages).toEqual([]);
+
+    const beforeCollisionSeq = (await system.readModel()).snapshotSequence;
+
+    // Colliding with an already-persisted user message rejects at enqueue without admitting the item.
+    const userCollisionCmd = {
+      type: "thread.follow-up.enqueue",
+      commandId: CommandId.make("cmd-fu-id-collide-user"),
+      threadId,
+      itemId: FollowUpQueueItemId.make(persistedUserMessageId),
+      promptText: "Colliding queued prompt",
+      attachments: [],
+      modelSelection: { instanceId, model: "gpt-5-codex" },
+      runtimeMode: "full-access",
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      createdAt: "2026-01-01T00:00:02.000Z",
+    } as const;
+    const userCollisionError = await system.run(
+      Effect.flip(system.engine.dispatch(userCollisionCmd)),
+    );
+    expect(userCollisionError._tag).toBe("OrchestrationCommandInvariantError");
+    expect(userCollisionError.message).toContain("already exists");
+    expect((await system.readModel()).snapshotSequence).toBe(beforeCollisionSeq);
+    expect(
+      (await system.readModel()).threads.find((thread) => thread.id === threadId)?.queuedFollowUps,
+    ).toBeUndefined();
+
+    // Replaying the rejected commandId preserves previously-rejected receipt semantics.
+    const userCollisionReplayError = await system.run(
+      Effect.flip(system.engine.dispatch(userCollisionCmd)),
+    );
+    expect(userCollisionReplayError._tag).toBe("OrchestrationCommandPreviouslyRejectedError");
+    expect(userCollisionReplayError.message).toContain("already exists");
+
+    // Colliding with an already-persisted assistant message also rejects as an invariant error.
+    const assistantCollisionError = await system.run(
+      Effect.flip(
+        system.engine.dispatch({
+          ...userCollisionCmd,
+          commandId: CommandId.make("cmd-fu-id-collide-assistant"),
+          itemId: FollowUpQueueItemId.make(persistedAssistantMessageId),
+        }),
+      ),
+    );
+    expect(assistantCollisionError._tag).toBe("OrchestrationCommandInvariantError");
+    expect(assistantCollisionError.message).toContain("already exists");
+
+    // Reverting removes projection_thread_messages rows, but orchestration_message_identities
+    // retains the user message identity and must still block enqueue.
+    const revertIntent = await system.run(
+      system.engine.dispatch({
+        type: "thread.checkpoint.revert",
+        commandId: CommandId.make("cmd-fu-id-revert-intent"),
+        threadId,
+        turnCount: 0,
+        createdAt: "2026-01-01T00:00:02.500Z",
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.revert.complete",
+        commandId: CommandId.make("server:cmd-fu-id-revert-complete"),
+        threadId,
+        turnCount: 0,
+        expectedControlSequence: revertIntent.sequence,
+        createdAt: "2026-01-01T00:00:02.600Z",
+      }),
+    );
+    const projectedAfterRevert = await system.run(
+      system.sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM projection_thread_messages WHERE thread_id = ${threadId}
+      `,
+    );
+    expect(projectedAfterRevert[0]?.count).toBe(0);
+
+    const revertedCollisionError = await system.run(
+      Effect.flip(
+        system.engine.dispatch({
+          ...userCollisionCmd,
+          commandId: CommandId.make("cmd-fu-id-collide-reverted-user"),
+          itemId: FollowUpQueueItemId.make(persistedUserMessageId),
+        }),
+      ),
+    );
+    expect(revertedCollisionError._tag).toBe("OrchestrationCommandInvariantError");
+    expect(revertedCollisionError.message).toContain("already exists");
+
+    // An unrelated malformed projection row breaks full transcript hydration,
+    // proving enqueue uses exact indexed identity lookups instead.
+    await system.run(
+      system.sql`
+        INSERT INTO projection_thread_messages (
+          message_id,
+          thread_id,
+          turn_id,
+          role,
+          text,
+          attachments_json,
+          is_streaming,
+          created_at,
+          updated_at
+        )
+        VALUES (
+          'msg-fu-id-unrelated-malformed',
+          ${threadId},
+          NULL,
+          'assistant',
+          'unrelated',
+          'invalid-unused-attachment-json',
+          0,
+          '2026-01-01T00:00:02.700Z',
+          '2026-01-01T00:00:02.700Z'
+        )
+      `,
+    );
+    const fullHydrationError = await system.run(
+      Effect.flip(system.snapshotQuery.getThreadDetailById(threadId)),
+    );
+    expect(fullHydrationError._tag).toBe("PersistenceDecodeError");
+
+    // Fresh itemId succeeds without hydrating unrelated rows, and duplicate-command replay works.
+    const freshItemId = FollowUpQueueItemId.make("fu-id-fresh-1");
+    const freshEnqueueCmd = {
+      type: "thread.follow-up.enqueue",
+      commandId: CommandId.make("cmd-fu-id-fresh-enqueue"),
+      threadId,
+      itemId: freshItemId,
+      promptText: "Fresh queued prompt",
+      attachments: [],
+      modelSelection: { instanceId, model: "gpt-5-codex" },
+      runtimeMode: "full-access",
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      createdAt: "2026-01-01T00:00:03.000Z",
+    } as const;
+    const accepted = await system.run(system.engine.dispatch(freshEnqueueCmd));
+    expect(accepted.sequence).toBeGreaterThan(beforeCollisionSeq);
+    expect(await system.run(system.engine.dispatch(freshEnqueueCmd))).toEqual(accepted);
+
+    // Clean up the synthetic malformed row, dispatch the queued follow-up so its itemId
+    // becomes a persisted user message, and verify original commandId replay still succeeds
+    // while a new commandId reusing that itemId is rejected at enqueue.
+    await system.run(
+      system.sql`
+        DELETE FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND message_id = 'msg-fu-id-unrelated-malformed'
+      `,
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-fu-id-session-ready"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:03.500Z",
+        },
+        createdAt: "2026-01-01T00:00:03.500Z",
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.resume",
+        commandId: CommandId.make("cmd-fu-id-resume"),
+        threadId,
+        resumedAt: "2026-01-01T00:00:03.600Z",
+      }),
+    );
+    const controlRows = await system.run(
+      system.sql<{ readonly sequence: number }>`
+        SELECT sequence FROM orchestration_runtime_recovery_controls
+        WHERE thread_id = ${threadId} ORDER BY sequence DESC LIMIT 1
+      `,
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.dispatch",
+        commandId: CommandId.make("server:cmd-fu-id-dispatch-fresh"),
+        threadId,
+        itemId: freshItemId,
+        expectedRevision: 1,
+        expectedControlSequence: controlRows[0]?.sequence ?? 0,
+        createdAt: "2026-01-01T00:00:04.000Z",
+      }),
+    );
+
+    expect(await system.run(system.engine.dispatch(freshEnqueueCmd))).toEqual(accepted);
+
+    const reenqueueAfterDispatchError = await system.run(
+      Effect.flip(
+        system.engine.dispatch({
+          ...freshEnqueueCmd,
+          commandId: CommandId.make("cmd-fu-id-reenqueue-after-dispatch"),
+        }),
+      ),
+    );
+    expect(reenqueueAfterDispatchError._tag).toBe("OrchestrationCommandInvariantError");
+    expect(reenqueueAfterDispatchError.message).toContain("already exists");
   });
 });

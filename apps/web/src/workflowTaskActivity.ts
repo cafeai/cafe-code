@@ -184,6 +184,9 @@ export function deriveWorkflowTasks(context: WorkflowTaskContext): DerivedWorkfl
       observedWorkflow?.phases !== undefined && observedWorkflow.agents !== undefined;
     const retainedWorkflow: RuntimeWorkflowPresentation = {
       ...workflow,
+      ...(!restart && !replacement && workflow.source === undefined && previous?.workflow.source
+        ? { source: previous.workflow.source }
+        : {}),
       ...(!restart && !replacement && workflow.name === undefined && previous?.workflow.name
         ? { name: previous.workflow.name }
         : {}),
@@ -224,7 +227,11 @@ export function deriveWorkflowTasks(context: WorkflowTaskContext): DerivedWorkfl
       key,
       taskId,
       turnId: activity.turnId,
-      title: retainedWorkflow.name ?? uiText("Claude workflow"),
+      title:
+        retainedWorkflow.name ??
+        (retainedWorkflow.source === "gemini-workflow-record"
+          ? uiText("Gemini workflow")
+          : uiText("Claude workflow")),
       ...(description ? { description } : {}),
       ...(summary ? { summary } : !fresh && previous?.summary ? { summary: previous.summary } : {}),
       status,

@@ -15,7 +15,6 @@ import type {
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { InfoTip } from "../ui/info-tip";
-import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
@@ -332,7 +331,6 @@ interface ProviderSettingsFormProps {
   readonly definition: ProviderClientDefinition;
   readonly value: unknown;
   readonly idPrefix: string;
-  readonly variant: "card" | "dialog";
   /**
    * Field keys to leave out of the form, e.g. a platform-specific setting the
    * current server cannot use. Hidden fields keep their stored values.
@@ -345,7 +343,6 @@ interface ProviderSettingsFieldRowProps {
   readonly field: ProviderSettingsFieldModel;
   readonly value: unknown;
   readonly idPrefix: string;
-  readonly variant: ProviderSettingsFormProps["variant"];
   readonly onChange: ProviderSettingsFormProps["onChange"];
 }
 
@@ -389,15 +386,12 @@ function ProviderSettingsFieldRow({
   field,
   value,
   idPrefix,
-  variant,
   onChange,
 }: ProviderSettingsFieldRowProps) {
   const uiLocale = useUiLocale();
 
   const inputId = `${idPrefix}-${field.key}`;
   const descriptionId = field.description ? `${inputId}-description` : undefined;
-  // The add dialog sits on a muted panel, so its inputs need their own surface.
-  const inputClassName = variant === "dialog" ? "bg-background" : undefined;
   const description = field.description ? (
     <p id={descriptionId} className="text-xs text-muted-foreground">
       {field.description}
@@ -429,7 +423,6 @@ function ProviderSettingsFieldRow({
         <FieldLabel field={field} htmlFor={inputId} />
         <Textarea
           id={inputId}
-          className={inputClassName}
           aria-describedby={descriptionId}
           value={readProviderConfigString(value, field.key)}
           onChange={(event) =>
@@ -451,34 +444,17 @@ function ProviderSettingsFieldRow({
     return (
       <div className="grid gap-1.5">
         <FieldLabel field={field} htmlFor={inputId} />
-        {variant === "card" ? (
-          <DraftInput
-            id={inputId}
-            type="number"
-            step={field.step ?? 1}
-            min={field.minimum}
-            max={field.maximum}
-            aria-describedby={descriptionId}
-            value={currentValue}
-            onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
-            placeholder={field.placeholder}
-          />
-        ) : (
-          <Input
-            id={inputId}
-            className={inputClassName}
-            type="number"
-            step={field.step ?? 1}
-            min={field.minimum}
-            max={field.maximum}
-            aria-describedby={descriptionId}
-            value={currentValue}
-            onChange={(event) =>
-              onChange(nextProviderConfigWithFieldValue(value, field, event.target.value))
-            }
-            placeholder={field.placeholder}
-          />
-        )}
+        <DraftInput
+          id={inputId}
+          type="number"
+          step={field.step ?? 1}
+          min={field.minimum}
+          max={field.maximum}
+          aria-describedby={descriptionId}
+          value={currentValue}
+          onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
+          placeholder={field.placeholder}
+        />
         {description}
       </div>
     );
@@ -505,11 +481,7 @@ function ProviderSettingsFieldRow({
           }}
           items={options}
         >
-          <SelectTrigger
-            aria-labelledby={inputId}
-            aria-describedby={descriptionId}
-            className={inputClassName}
-          >
+          <SelectTrigger aria-labelledby={inputId} aria-describedby={descriptionId}>
             <SelectValue />
           </SelectTrigger>
           <SelectPopup>
@@ -541,32 +513,16 @@ function ProviderSettingsFieldRow({
   return (
     <div className="grid gap-1.5">
       <FieldLabel field={field} htmlFor={inputId} />
-      {variant === "card" ? (
-        <DraftInput
-          id={inputId}
-          type={type}
-          autoComplete={field.control === "password" ? "off" : undefined}
-          aria-describedby={descriptionId}
-          value={readProviderConfigString(value, field.key)}
-          onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
-          placeholder={placeholder}
-          spellCheck={false}
-        />
-      ) : (
-        <Input
-          id={inputId}
-          className={inputClassName}
-          type={type}
-          autoComplete={field.control === "password" ? "off" : undefined}
-          aria-describedby={descriptionId}
-          value={readProviderConfigString(value, field.key)}
-          onChange={(event) =>
-            onChange(nextProviderConfigWithFieldValue(value, field, event.target.value))
-          }
-          placeholder={placeholder}
-          spellCheck={false}
-        />
-      )}
+      <DraftInput
+        id={inputId}
+        type={type}
+        autoComplete={field.control === "password" ? "off" : undefined}
+        aria-describedby={descriptionId}
+        value={readProviderConfigString(value, field.key)}
+        onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
+        placeholder={placeholder}
+        spellCheck={false}
+      />
       {description}
       {passwordRedacted ? (
         <Button
@@ -592,7 +548,6 @@ export function ProviderSettingsForm({
   definition,
   value,
   idPrefix,
-  variant,
   hiddenFieldKeys,
   onChange,
 }: ProviderSettingsFormProps) {
@@ -618,7 +573,6 @@ export function ProviderSettingsForm({
           field={field}
           value={value}
           idPrefix={idPrefix}
-          variant={variant}
           onChange={onChange}
         />
       ))}

@@ -1,15 +1,20 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
+import {
+  collectAttachmentReferences,
+  collectAttachmentProtection,
+} from "../persistence/attachmentReferences.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { ThreadId } from "@cafecode/contracts";
+import type { ThreadId } from "@cafecode/contracts";
 
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import {
   parseAttachmentIdFromRelativePath,
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
 import { ServerConfig } from "../config.ts";
+import { readFileAttachmentOwner } from "../fileAttachmentStore.ts";
 import { getThreadSecretsStore } from "../secrets/store.ts";
 import { OrchestrationThreadHardDeleteError } from "./Errors.ts";
 import { purgeProviderDaemonThreadPersistence } from "../providerDaemon/ProviderDaemonThreadPurge.ts";
@@ -17,12 +22,14 @@ import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { purgeOwnedThreadGroups } from "../persistence/threadOrganization.ts";
 import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 
+const GENERIC_FILE_ATTACHMENT_ARTIFACT_PATTERN = /\.(?:bin$|metadata\.|provider[.-])/u;
+
 export const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(function* (
   threadId: ThreadId,
 ) {
   const config = yield* ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
+  const sql = yield* SqlClient.SqlClient;
   const threadSegment = toSafeThreadAttachmentSegment(threadId);
   if (!threadSegment) {
     yield* Effect.logWarning("skipping hard-delete attachment cleanup for unsafe thread id", {
@@ -31,12 +38,138 @@ export const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(func
     return;
   }
 
-  const entries = yield* fileSystem
+  const readAttachmentRootEntries = fileSystem
     .readDirectory(config.attachmentsDir, { recursive: false })
-    .pipe(Effect.catch(() => Effect.succeed([] as Array<string>)));
+    .pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed([] as Array<string>),
+      ),
+    );
 
+  const entries = yield* readAttachmentRootEntries;
+  if (entries.length === 0) {
+    return;
+  }
+
+  const protection = yield* collectAttachmentProtection(
+    sql,
+    threadId,
+    threadSegment,
+    entries,
+    "hard-delete",
+  );
+  const otherOwnedAttachmentIds = new Set<string>(protection.otherOwnedAttachmentIds);
+
+  const ownCommitmentRows = yield* sql<{ readonly attachmentId: string }>`
+    SELECT attachment_id AS "attachmentId"
+    FROM attachment_content_commitments
+    WHERE thread_id = ${threadId}
+  `;
+  const ownCommittedIds = new Set<string>(ownCommitmentRows.map((row) => row.attachmentId));
+
+  const ownUploadRows = yield* sql<{ readonly attachmentId: string; readonly state: string }>`
+    SELECT attachment_id AS "attachmentId", state
+    FROM file_attachment_uploads
+    WHERE thread_id = ${threadId}
+  `;
+  const ownRetiredUploadIds = new Set<string>();
+  const ownActiveWritingUploadIds = new Set<string>();
+  for (const row of ownUploadRows) {
+    if (row.state === "writing") {
+      ownActiveWritingUploadIds.add(row.attachmentId);
+    } else {
+      ownRetiredUploadIds.add(row.attachmentId);
+    }
+  }
+
+  const ownReferences = yield* collectAttachmentReferences(sql, entries, { only: threadId });
+  const ownReferencedImageIds = new Set<string>();
+  const ownReferencedFileIds = new Set<string>();
+  for (const [id, kind] of ownReferences.attachmentIds) {
+    (kind === "image" ? ownReferencedImageIds : ownReferencedFileIds).add(id);
+  }
+
+  // Thread segments are display-safe filename prefixes, not ownership
+  // identities: two exact thread ids can sanitize to the same prefix. Read
+  // generic upload ownership once, before deleting any metadata or sidecar.
+  const allMetadataIds = new Set<string>();
+  const ownedFileIds = new Set<string>();
   yield* Effect.forEach(
     entries,
+    (entry) =>
+      Effect.gen(function* () {
+        const normalizedEntry = entry.replace(/^[/\\]+/, "").replace(/\\/g, "/");
+        if (
+          normalizedEntry.length === 0 ||
+          normalizedEntry.includes("/") ||
+          !normalizedEntry.endsWith(".metadata.json")
+        ) {
+          return;
+        }
+        const id = parseAttachmentIdFromRelativePath(normalizedEntry);
+        if (!id) {
+          return;
+        }
+        allMetadataIds.add(id);
+        if (parseThreadSegmentFromAttachmentId(id) !== threadSegment) {
+          return;
+        }
+        const owner = yield* Effect.tryPromise(() =>
+          readFileAttachmentOwner(config.attachmentsDir, id),
+        ).pipe(Effect.catch(() => Effect.succeed(null)));
+        if (owner !== threadId) {
+          otherOwnedAttachmentIds.add(id);
+        } else {
+          ownedFileIds.add(id);
+        }
+      }),
+    { concurrency: 1 },
+  );
+
+  // Crash-and-retry recovery: if an earlier hard-delete attempt already unlinked
+  // `${id}.metadata.json` before crashing, SQL still proves exact ownership
+  // until `purgeHardDeletedThreadPersistence` commits. Never claim active
+  // `'writing'` uploads or ids whose metadata is present and unverified.
+  for (const id of [...ownCommittedIds, ...ownRetiredUploadIds, ...ownReferencedFileIds]) {
+    if (
+      !allMetadataIds.has(id) &&
+      !otherOwnedAttachmentIds.has(id) &&
+      !ownActiveWritingUploadIds.has(id) &&
+      parseThreadSegmentFromAttachmentId(id) === threadSegment
+    ) {
+      ownedFileIds.add(id);
+    }
+  }
+
+  // Invalidate generic handles before the final directory inventory. Provider
+  // publishers revalidate the source after publishing and compensate on
+  // failure; this ordering closes the late PDF/text-sidecar publication race.
+  const removableOwnedFileIds = Array.from(ownedFileIds).filter(
+    (id) => !otherOwnedAttachmentIds.has(id),
+  );
+  yield* Effect.forEach(
+    removableOwnedFileIds,
+    (id) => {
+      const targetPath = resolveAttachmentRelativePath({
+        attachmentsDir: config.attachmentsDir,
+        relativePath: `${id}.metadata.json`,
+      });
+      return targetPath ? fileSystem.remove(targetPath, { force: true }) : Effect.void;
+    },
+    { concurrency: 1 },
+  );
+
+  if (protection.unreadableReferences) {
+    yield* Effect.logWarning(
+      "skipping hard-delete image attachment removal while another thread has unreadable attachments",
+      { threadId },
+    );
+  }
+
+  const currentEntries = yield* readAttachmentRootEntries;
+  yield* Effect.forEach(
+    currentEntries,
     (entry) =>
       Effect.gen(function* () {
         const relativePath = entry.replace(/^[/\\]+/, "").replace(/\\/g, "/");
@@ -47,13 +180,46 @@ export const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(func
         if (!attachmentId) {
           return;
         }
-        const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachmentId);
-        if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
+
+        const isGenericArtifact = GENERIC_FILE_ATTACHMENT_ARTIFACT_PATTERN.test(relativePath);
+        if (isGenericArtifact) {
+          // An upload can be between its data and metadata writes. Never infer
+          // generic file ownership from its lossy filename prefix alone.
+          if (!ownedFileIds.has(attachmentId) || otherOwnedAttachmentIds.has(attachmentId)) {
+            return;
+          }
+        } else {
+          if (
+            protection.unreadableReferences ||
+            otherOwnedAttachmentIds.has(attachmentId) ||
+            protection.referencedAttachmentIds.has(attachmentId) ||
+            allMetadataIds.has(attachmentId)
+          ) {
+            return;
+          }
+          const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachmentId);
+          if (!attachmentThreadSegment) {
+            return;
+          }
+          const isEligibleImage =
+            attachmentThreadSegment === threadSegment
+              ? !protection.hasCollidingSegmentThread ||
+                ownCommittedIds.has(attachmentId) ||
+                ownReferencedImageIds.has(attachmentId)
+              : ownReferencedImageIds.has(attachmentId);
+          if (!isEligibleImage) {
+            return;
+          }
+        }
+
+        const targetPath = resolveAttachmentRelativePath({
+          attachmentsDir: config.attachmentsDir,
+          relativePath,
+        });
+        if (!targetPath) {
           return;
         }
-        yield* fileSystem.remove(path.join(config.attachmentsDir, relativePath), {
-          force: true,
-        });
+        yield* fileSystem.remove(targetPath, { force: true });
       }),
     { concurrency: 1 },
   );
@@ -221,6 +387,10 @@ export const purgeHardDeletedThreadPersistence = Effect.fn("purgeHardDeletedThre
       `;
         yield* sql`
         DELETE FROM projection_thread_follow_up_state
+        WHERE thread_id = ${input.threadId}
+      `;
+        yield* sql`
+        DELETE FROM attachment_content_commitments
         WHERE thread_id = ${input.threadId}
       `;
         yield* sql`

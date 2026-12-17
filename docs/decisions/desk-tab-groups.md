@@ -5,7 +5,7 @@ repository checks and synthetic browser coverage passed on native macOS.
 
 Created: 2026-09-29 11:53:43 JST (UTC+0900).
 
-Last updated: 2026-11-12 00:11:45 JST (UTC+0900).
+Last updated: 2026-12-15 09:58:05 JST (UTC+0900).
 
 ## Context and scope
 
@@ -36,7 +36,9 @@ first-send promotion retain their existing ownership and permanence rules.
 Single-view exception: while Desk and chat tabs are both off there is no
 surface for managing open tabs, so `reduceDeskWithPolicy` makes ordinary opens
 previews, ignores Keep open, and marks a selected first-send result as the
-preview only after promotion has moved its identity. Ownership, draft editors,
+preview only after promotion has moved its identity. Because no tab bar or Desk
+list distinguishes previews from kept tabs in single-view mode, the top bar
+omits preview italic styling (`data-preview="false"`). Ownership, draft editors,
 draft tabs and already-kept tabs are unchanged, and the policy is a non-persisted
 mirror of those two settings.
 Flat, identity-keyed pane placement preserves a selected view when moving it

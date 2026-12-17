@@ -762,7 +762,7 @@ const rangeExpectations = {
 
 function expectCostRange(
   label: keyof typeof rangeExpectations,
-  chart: "partial" | "tokens" | "unpriced" = "partial",
+  chart: "cost" | "tokens" | "unpriced" = "cost",
 ): void {
   const expected = rangeExpectations[label];
   expect(requiredElement("[data-usage-cost-hero-value]").textContent).toBe(expected.cost);
@@ -780,7 +780,7 @@ function expectCostRange(
     // period also contains a day of usage with no known rate.
     const daily = label === "All" ? "$26.11" : expected.cost;
     expect(requiredElement("[data-usage-daily-cost]").textContent).toBe(
-      chart === "unpriced" ? "Unpriced" : `${daily} · Partial`,
+      chart === "unpriced" ? "Unpriced" : daily,
     );
   }
   expect(requiredElement("[data-usage-token-full='reasoning']").textContent).toBe(
@@ -801,7 +801,7 @@ function expectCostRange(
 
 function expectPanelRange(
   label: keyof typeof rangeExpectations,
-  chart: "partial" | "unpriced" = "partial",
+  chart: "cost" | "unpriced" = "cost",
 ): void {
   const expected = rangeExpectations[label];
   expectCostRange(label, chart);
@@ -2070,9 +2070,26 @@ describe("UsageStatsPanel", () => {
 
     // The aggregate contains 250k output tokens, but only 200k have
     // attributed model rows. The plotted dollars cover the priced subset.
-    expect(requiredElement("[data-usage-daily-cost]").textContent).toBe(
-      hero.textContent + " · Partial",
+    expect(requiredElement("[data-usage-daily-cost]").textContent).toBe(hero.textContent);
+    const chart = requiredElement('[data-usage-cost-overview] svg[role="img"]');
+    const chartBounds = chart.getBoundingClientRect();
+    chart.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: chartBounds.right - 1,
+        clientY: chartBounds.top + 10,
+      }),
     );
+    await vi.waitFor(() => {
+      const tooltip = requiredElement("[data-usage-cost-overview] .bg-popover");
+      expect(tooltip.textContent).toBe(`2026-07-21${hero.textContent}`);
+    });
+    expect(document.body.textContent).not.toContain("Partial");
+    chart.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+    chart.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-usage-cost-overview] .bg-popover")).toBeNull();
+    });
     await page.getByRole("button", { name: "Tokens", exact: true }).click();
     expect(requiredElement('[data-usage-token-full="range"]').textContent).toBe(
       "3,000,000 tokens in range",

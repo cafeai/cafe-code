@@ -130,19 +130,6 @@ export function hasVisualizationPresentationGeometry(
   return mapVisualizationGeometry(bounds, clipBounds, windowSize, ownerZoom, 1) !== null;
 }
 
-export function clampVisualizationBounds(
-  bounds: VisualizationHostBounds,
-  windowSize: readonly [number, number],
-): VisualizationHostBounds | null {
-  const [width, height] = windowSize;
-  const x = Math.max(0, bounds.x);
-  const y = Math.max(0, bounds.y);
-  const right = Math.min(width, bounds.x + bounds.width);
-  const bottom = Math.min(height, bounds.y + bounds.height);
-  if (![x, y, right, bottom].every(Number.isFinite) || right <= x || bottom <= y) return null;
-  return { x, y, width: right - x, height: bottom - y };
-}
-
 /** Bounded JSON relay data, not authorization. Refuse pathological depth/work before parsing. */
 export function hasBoundedVisualizationJson(
   value: unknown,

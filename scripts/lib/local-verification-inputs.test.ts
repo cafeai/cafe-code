@@ -928,6 +928,175 @@ function observeNativeInputPhases(
   };
 }
 
+async function addRelayWorkspaces(f: Awaited<ReturnType<typeof fixture>>) {
+  const createDirectoryLink = (target: string, linkPath: string) =>
+    f.ownPreparation(async () => {
+      await mkdir(dirname(linkPath), { recursive: true });
+      await symlink(target, linkPath, process.platform === "win32" ? "junction" : "dir");
+    });
+  await f.put(
+    "packages/relay/package.json",
+    encode({
+      name: "@cafecode/relay",
+      type: "module",
+      exports: {
+        ".": "./src/index.ts",
+        "./client": "./src/client.ts",
+        "./*": "./src/*.ts",
+      },
+    }),
+  );
+  await f.put(
+    "packages/relay/tsconfig.json",
+    encode({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" },
+      include: ["src"],
+    }),
+  );
+  await f.put("packages/relay/src/index.ts", "export const relayIndex = 1;\n");
+  await f.put("packages/relay/src/client.ts", "export const relayClient = 1;\n");
+  await f.put("packages/relay/src/errors.ts", "export const relayError = 1;\n");
+  await f.put(
+    "packages/relay/src/errors.test.ts",
+    'import { relayError } from "./errors.ts";\nexport { relayError };\n',
+  );
+  await f.put(
+    "apps/relay/package.json",
+    encode({
+      name: "@cafecode/relay-server",
+      type: "module",
+      exports: {
+        "./server": "./src/server.ts",
+      },
+    }),
+  );
+  await f.put(
+    "apps/relay/tsconfig.json",
+    encode({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" },
+      include: ["src"],
+    }),
+  );
+  await f.put(
+    "apps/relay/src/server.ts",
+    'import { relayError } from "@cafecode/relay/errors";\nexport const relayServer = relayError + 1;\n',
+  );
+  await f.put(
+    "apps/relay/src/server.test.ts",
+    'import { relayServer } from "./server.ts";\nexport { relayServer };\n',
+  );
+  await f.put(
+    "apps/server/tsconfig.json",
+    encode({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" },
+      include: ["src"],
+    }),
+  );
+  await f.put(
+    "apps/web/tsconfig.json",
+    encode({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: { module: "Preserve", moduleResolution: "Bundler", jsx: "react-jsx" },
+      include: ["src"],
+    }),
+  );
+  await f.put(
+    "apps/server/src/entry.test.ts",
+    [
+      'import { relayClient } from "@cafecode/relay/client";',
+      'import { relayError } from "@cafecode/relay/errors";',
+      'import { relayServer } from "@cafecode/relay-server/server";',
+      'import "./value.ts";',
+      "export { relayClient, relayError, relayServer };",
+    ].join("\n") + "\n",
+  );
+  await createDirectoryLink(
+    join(f.root, "packages/relay"),
+    join(f.root, "node_modules/@cafecode/relay"),
+  );
+  await createDirectoryLink(
+    join(f.root, "apps/relay"),
+    join(f.root, "node_modules/@cafecode/relay-server"),
+  );
+  await f.put(
+    "apps/web/src/components/Relay.browser.tsx",
+    'import { relayError } from "@cafecode/relay/errors";\nexport { relayError };\n',
+  );
+  await f.put(
+    "node_modules/playwright-core/package.json",
+    encode({ name: "playwright-core", version: "0.0.0-inert", main: "index.cjs" }),
+  );
+  await f.put(
+    "node_modules/playwright-core/index.cjs",
+    'const path = require("node:path");\nmodule.exports = { chromium: { executablePath: () => path.join(__dirname, "..", "..", "tools", "playwright", "chromium-1234", "chrome") } };\n',
+  );
+  await f.put("tools/playwright/chromium-1234/chrome", "inert chromium payload\n");
+  await f.put("tools/playwright/chromium_headless_shell-1234/chrome", "inert headless payload\n");
+  const browserEnvironment: Record<string, string | undefined> = { ...f.task.environment };
+  for (const key of ["PLAYWRIGHT_BROWSERS_PATH", "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE"] as const) {
+    if (process.env[key] !== undefined) browserEnvironment[key] = process.env[key];
+    else delete browserEnvironment[key];
+  }
+  const compiler = join(f.root, "node_modules/typescript/lib/_tsc.js");
+  const relayServerNodeTask: LocalVerificationTask = {
+    ...f.task,
+    id: "relay-server-node",
+    args: ["test", "--filter=@cafecode/relay-server", "--concurrency=1"],
+    scope: { kind: "node", workspace: "apps/relay" },
+  };
+  const relayPackageNodeTask: LocalVerificationTask = {
+    ...f.task,
+    id: "relay-package-node",
+    args: ["test", "--filter=@cafecode/relay", "--concurrency=1"],
+    scope: { kind: "node", workspace: "packages/relay" },
+  };
+  const serverTypecheckTask: LocalVerificationTask = {
+    ...f.task,
+    id: "server-types",
+    cwd: join(f.root, "apps/server"),
+    args: ["tsc", "--noEmit"],
+    scope: { kind: "typecheck", workspace: "apps/server", compiler },
+  };
+  const relayServerTypecheckTask: LocalVerificationTask = {
+    ...f.task,
+    id: "relay-server-types",
+    cwd: join(f.root, "apps/relay"),
+    args: ["tsc", "--noEmit"],
+    scope: { kind: "typecheck", workspace: "apps/relay", compiler },
+  };
+  const relayPackageTypecheckTask: LocalVerificationTask = {
+    ...f.task,
+    id: "relay-package-types",
+    cwd: join(f.root, "packages/relay"),
+    args: ["tsc", "--noEmit"],
+    scope: { kind: "typecheck", workspace: "packages/relay", compiler },
+  };
+  const browserTask: LocalVerificationTask = {
+    ...f.task,
+    id: "browser:Relay features",
+    cwd: f.root,
+    args: ["workspace", "@cafecode/web", "test:browser", "src/components/Relay.browser.tsx"],
+    environment: browserEnvironment,
+    scope: {
+      kind: "browser",
+      files: ["src/components/Relay.browser.tsx"],
+      projects: ["desktop"],
+    },
+  };
+  return {
+    relayServerNodeTask,
+    relayPackageNodeTask,
+    serverTypecheckTask,
+    relayServerTypecheckTask,
+    relayPackageTypecheckTask,
+    browserTask,
+    createDirectoryLink,
+  };
+}
+
 describe("local verification input evidence", () => {
   it("refuses unsupported runtime hooks and conflicting server Git profiles before inventory", async (context) => {
     const f = await fixture(context);
@@ -2542,4 +2711,334 @@ describe("local verification input evidence", () => {
     expect(touched?.fence).not.toBe(changed?.fence);
     expect(touched?.fence).not.toBe(first?.fence);
   });
+
+  it("admits both relay workspaces across Node, typecheck and browser tasks and invalidates on changed inputs", async (context) => {
+    const f = await fixture(context);
+    const relay = await addRelayWorkspaces(f);
+    const serverNodeBefore = await f.snapshot();
+    const relayServerNodeBefore = await f.fingerprint(relay.relayServerNodeTask, context.signal);
+    const relayPackageNodeBefore = await f.fingerprint(relay.relayPackageNodeTask, context.signal);
+    const serverTypesBefore = await f.fingerprint(relay.serverTypecheckTask, context.signal);
+    const relayServerTypesBefore = await f.fingerprint(
+      relay.relayServerTypecheckTask,
+      context.signal,
+    );
+    const relayPackageTypesBefore = await f.fingerprint(
+      relay.relayPackageTypecheckTask,
+      context.signal,
+    );
+    const browserBefore = await f.fingerprint(relay.browserTask, context.signal);
+    expect(serverNodeBefore, encode(f.refusals)).toBeDefined();
+    expect(relayServerNodeBefore, encode(f.refusals)).toBeDefined();
+    expect(relayPackageNodeBefore, encode(f.refusals)).toBeDefined();
+    expect(serverTypesBefore, encode(f.refusals)).toBeDefined();
+    expect(relayServerTypesBefore, encode(f.refusals)).toBeDefined();
+    expect(relayPackageTypesBefore, encode(f.refusals)).toBeDefined();
+    expect(browserBefore, encode(f.refusals)).toBeDefined();
+
+    // Declared relay build outputs and typecheck retirement metadata stay
+    // outside the source input closure for admitted relay workspaces.
+    await f.put("apps/relay/dist/main.mjs", "export const generated = 1;\n");
+    await f.put("apps/relay/.typecheck-retirement-ABC123/metadata", "inert held output\n");
+    await f.put("packages/relay/.typecheck-retirement-ABC123/metadata", "inert held output\n");
+    expect(await f.snapshot(), encode(f.refusals)).toEqual(serverNodeBefore);
+
+    // Changing a wildcard-exported packages/relay source file invalidates Node,
+    // typecheck and browser consumers as well as both relay workspaces.
+    await f.put("packages/relay/src/errors.ts", "export const relayError = 2;\n");
+    const serverNodeAfterRelayPkg = await f.snapshot();
+    const relayServerNodeAfterRelayPkg = await f.fingerprint(
+      relay.relayServerNodeTask,
+      context.signal,
+    );
+    const relayPackageNodeAfterRelayPkg = await f.fingerprint(
+      relay.relayPackageNodeTask,
+      context.signal,
+    );
+    const serverTypesAfterRelayPkg = await f.fingerprint(relay.serverTypecheckTask, context.signal);
+    const browserAfterRelayPkg = await f.fingerprint(relay.browserTask, context.signal);
+    expect(serverNodeAfterRelayPkg, encode(f.refusals)).toBeDefined();
+    expect(serverNodeAfterRelayPkg?.key).not.toBe(serverNodeBefore?.key);
+    expect(relayServerNodeAfterRelayPkg?.key).not.toBe(relayServerNodeBefore?.key);
+    expect(relayPackageNodeAfterRelayPkg?.key).not.toBe(relayPackageNodeBefore?.key);
+    expect(serverTypesAfterRelayPkg?.key).not.toBe(serverTypesBefore?.key);
+    expect(browserAfterRelayPkg?.key).not.toBe(browserBefore?.key);
+
+    // Changing apps/relay invalidates consumers importing @cafecode/relay-server
+    // while keeping unimporting workspaces (packages/relay, apps/web browser) independent.
+    await f.put(
+      "apps/relay/src/server.ts",
+      'import { relayError } from "@cafecode/relay/errors";\nexport const relayServer = relayError + 2;\n',
+    );
+    const serverNodeAfterRelayApp = await f.snapshot();
+    const serverTypesAfterRelayApp = await f.fingerprint(relay.serverTypecheckTask, context.signal);
+    const relayServerTypesAfterRelayApp = await f.fingerprint(
+      relay.relayServerTypecheckTask,
+      context.signal,
+    );
+    const relayPackageNodeAfterRelayApp = await f.fingerprint(
+      relay.relayPackageNodeTask,
+      context.signal,
+    );
+    const browserAfterRelayApp = await f.fingerprint(relay.browserTask, context.signal);
+    expect(serverNodeAfterRelayApp, encode(f.refusals)).toBeDefined();
+    expect(serverNodeAfterRelayApp?.key).not.toBe(serverNodeAfterRelayPkg?.key);
+    expect(serverTypesAfterRelayApp?.key).not.toBe(serverTypesAfterRelayPkg?.key);
+    expect(relayServerTypesAfterRelayApp?.key).not.toBe(relayServerTypesBefore?.key);
+    expect(relayPackageNodeAfterRelayApp?.key).toBe(relayPackageNodeAfterRelayPkg?.key);
+    expect(browserAfterRelayApp?.key).toBe(browserAfterRelayPkg?.key);
+
+    // Adding a new file beneath packages/relay/src or changing a relay-local
+    // installed package must also invalidate the closure.
+    await f.put("packages/relay/src/newSubpath.ts", "export const added = 1;\n");
+    const afterAddedSubpath = await f.snapshot();
+    expect(afterAddedSubpath, encode(f.refusals)).toBeDefined();
+    expect(afterAddedSubpath?.key).not.toBe(serverNodeAfterRelayApp?.key);
+    await f.put(
+      "packages/relay/node_modules/relay-local/package.json",
+      encode({ name: "relay-local", version: "1.0.0" }),
+    );
+    await f.put("packages/relay/node_modules/relay-local/index.js", "export const local = 1;\n");
+    const afterRelayInstalled = await f.snapshot();
+    expect(afterRelayInstalled, encode(f.refusals)).toBeDefined();
+    expect(afterRelayInstalled?.key).not.toBe(afterAddedSubpath?.key);
+  }, 15_000);
+
+  it("refuses unknown discovered workspaces while keeping admitted relay workspaces eligible", async (context) => {
+    const f = await fixture(context);
+    const relay = await addRelayWorkspaces(f);
+    expect(await f.snapshot(), encode(f.refusals)).toBeDefined();
+
+    for (const unknownLocation of ["apps/unreviewed-relay", "packages/unreviewed-relay"] as const) {
+      f.store.authenticateEnvironment.mockClear();
+      await f.put(
+        `${unknownLocation}/package.json`,
+        encode({ name: `@cafecode/${unknownLocation.replace("/", "-")}` }),
+      );
+      expect(await f.snapshot()).toBeUndefined();
+      expect(f.refusals.at(-1)?.reason).toBe("workspace");
+      expect(await f.fingerprint(relay.serverTypecheckTask, context.signal)).toBeUndefined();
+      expect(f.refusals.at(-1)?.reason).toBe("workspace");
+      expect(await f.fingerprint(relay.browserTask, context.signal)).toBeUndefined();
+      expect(f.refusals.at(-1)?.reason).toBe("workspace");
+      expect(f.store.authenticateEnvironment).not.toHaveBeenCalled();
+      await f.ownPreparation(() => rm(join(f.root, unknownLocation), { recursive: true }));
+    }
+
+    expect(await f.snapshot(), encode(f.refusals)).toBeDefined();
+    expect(
+      await f.fingerprint(
+        {
+          ...relay.serverTypecheckTask,
+          cwd: join(f.root, "apps/unreviewed"),
+          scope: {
+            kind: "typecheck",
+            workspace: "apps/unreviewed",
+            compiler: join(f.root, "node_modules/typescript/lib/_tsc.js"),
+          },
+        },
+        context.signal,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("refuses unsupported wildcard and excluded export shapes on relay and other workspaces", async (context) => {
+    const f = await fixture(context);
+    const relay = await addRelayWorkspaces(f);
+    expect(await f.snapshot(), encode(f.refusals)).toBeDefined();
+    expect(
+      await f.fingerprint(relay.browserTask, context.signal),
+      encode(f.refusals),
+    ).toBeDefined();
+
+    const unsupportedRelayManifests: readonly Record<string, unknown>[] = [
+      {
+        name: "@cafecode/relay",
+        exports: { ".": "./src/index.ts", "./client": "./src/client.ts", "./*": "./dist/*.ts" },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: { ".": "./src/index.ts", "./client": "./src/client.ts", "./*": "./*/runtime.js" },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: { ".": "./src/index.ts", "./client": "./src/client.ts", "./*": "./src/*" },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: { ".": "./src/index.ts", "./client": "./src/client.ts", "./*": "./src/*.js" },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./errors": "./src/errors.ts",
+          "./sub/*": "./src/*.ts",
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": "./src/*.ts",
+          "./client": "./src/client.ts",
+          "./errors": "./src/errors.ts",
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./*": { types: "./src/*.ts", import: "./src/*.ts" },
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./*": ["./src/*.ts"],
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          "./*": "./src/*.ts",
+          "./client": "./src/client.ts",
+          import: "./src/index.ts",
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": { "./*": "./src/*.ts" },
+          "./client": "./src/client.ts",
+          "./errors": "./src/errors.ts",
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./*": "./src/*.ts",
+          "./bad": "./dist/bad.js",
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./*": "./src/*.ts",
+          "./escape": "../shared/src/value.ts",
+        },
+      },
+      {
+        name: "@cafecode/relay",
+        main: "./src/*.ts",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./*": "./src/*.ts",
+        },
+      },
+    ];
+    for (const manifest of unsupportedRelayManifests) {
+      f.store.authenticateEnvironment.mockClear();
+      await f.put("packages/relay/package.json", encode(manifest));
+      expect(await f.snapshot()).toBeUndefined();
+      expect(f.refusals.at(-1)?.reason).toBe("imports");
+      expect(f.store.authenticateEnvironment).not.toHaveBeenCalled();
+    }
+    expect(await f.fingerprint(relay.browserTask, context.signal)).toBeUndefined();
+    expect(f.refusals.at(-1)?.reason).toBe("imports");
+
+    // Restore valid packages/relay exports and verify the same wildcard export
+    // remains refused on any other workspace (such as apps/relay).
+    await f.put(
+      "packages/relay/package.json",
+      encode({
+        name: "@cafecode/relay",
+        type: "module",
+        exports: {
+          ".": "./src/index.ts",
+          "./client": "./src/client.ts",
+          "./*": "./src/*.ts",
+        },
+      }),
+    );
+    expect(await f.snapshot(), encode(f.refusals)).toBeDefined();
+    f.store.authenticateEnvironment.mockClear();
+    await f.put(
+      "apps/relay/package.json",
+      encode({
+        name: "@cafecode/relay-server",
+        type: "module",
+        exports: {
+          "./server": "./src/server.ts",
+          "./*": "./src/*.ts",
+        },
+      }),
+    );
+    expect(await f.snapshot()).toBeUndefined();
+    expect(f.refusals.at(-1)?.reason).toBe("imports");
+    expect(f.store.authenticateEnvironment).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")(
+    "requires a real observed non-symlink src directory for packages/relay wildcard admission",
+    async (context) => {
+      const f = await fixture(context);
+      const relay = await addRelayWorkspaces(f);
+      // Import via an explicit non-src export so TypeScript resolution succeeds
+      // while admitExport still qualifies the manifest's "./*": "./src/*.ts".
+      await f.put("packages/relay/root-entry.ts", "export const rootEntry = 1;\n");
+      await f.put(
+        "packages/relay/package.json",
+        encode({
+          name: "@cafecode/relay",
+          type: "module",
+          exports: {
+            "./root": "./root-entry.ts",
+            "./*": "./src/*.ts",
+          },
+        }),
+      );
+      await f.put(
+        "apps/server/src/entry.test.ts",
+        'import { rootEntry } from "@cafecode/relay/root";\nexport { rootEntry };\n',
+      );
+      expect(await f.snapshot(), encode(f.refusals)).toBeDefined();
+
+      // Missing packages/relay/src refuses wildcard admission.
+      await f.ownPreparation(() => rm(join(f.root, "packages/relay/src"), { recursive: true }));
+      f.store.authenticateEnvironment.mockClear();
+      expect(await f.snapshot()).toBeUndefined();
+      expect(f.refusals.at(-1)?.reason).toBe("imports");
+      expect(f.store.authenticateEnvironment).not.toHaveBeenCalled();
+
+      // Symlinked packages/relay/src also refuses even when targeting admitted source.
+      await f.put("packages/relay/alt-src/errors.ts", "export const relayError = 1;\n");
+      await relay.createDirectoryLink(
+        join(f.root, "packages/relay/alt-src"),
+        join(f.root, "packages/relay/src"),
+      );
+      f.store.authenticateEnvironment.mockClear();
+      expect(await f.snapshot()).toBeUndefined();
+      expect(f.refusals.at(-1)?.reason).toBe("imports");
+      expect(f.store.authenticateEnvironment).not.toHaveBeenCalled();
+
+      // A real packages/relay/src containing a symlink into excluded dist refuses.
+      await f.ownPreparation(() => rm(join(f.root, "packages/relay/src")));
+      await f.put("packages/relay/src/errors.ts", "export const relayError = 1;\n");
+      await f.put("packages/relay/dist/excluded.ts", "export const excluded = 1;\n");
+      await f.createFileLink(
+        join(f.root, "packages/relay/dist/excluded.ts"),
+        join(f.root, "packages/relay/src/linked-excluded.ts"),
+      );
+      expect(await f.snapshot()).toBeUndefined();
+    },
+  );
 });

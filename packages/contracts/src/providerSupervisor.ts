@@ -90,34 +90,3 @@ export const ProviderSupervisorDiagnostics = ProviderSupervisorHealthSummary.pip
   }),
 );
 export type ProviderSupervisorDiagnostics = typeof ProviderSupervisorDiagnostics.Type;
-
-export const ProviderSupervisorOwnershipEvent = Schema.Struct({
-  eventId: NonNegativeInt,
-  sessionId: ProviderSupervisorSessionId,
-  eventType: Schema.Literals([
-    "created",
-    "adopted",
-    "detached",
-    "transfer-state",
-    "cursor",
-    "error",
-  ]),
-  ownerId: ProviderSupervisorOwnerId,
-  previousOwnerId: Schema.optional(ProviderSupervisorOwnerId),
-  ioGeneration: PositiveInt,
-  transferState: ProviderSupervisorTransferState,
-  emittedAt: IsoDateTime,
-  detail: Schema.optional(Schema.Unknown),
-});
-export type ProviderSupervisorOwnershipEvent = typeof ProviderSupervisorOwnershipEvent.Type;
-
-export const ProviderSupervisorIoEventMetadata = Schema.Struct({
-  cursor: NonNegativeInt,
-  sessionId: ProviderSupervisorSessionId,
-  streamKind: ProviderSupervisorStreamKind,
-  byteOffset: NonNegativeInt,
-  byteLength: PositiveInt,
-  emittedAt: IsoDateTime,
-  sha256: Schema.optional(Schema.String),
-});
-export type ProviderSupervisorIoEventMetadata = typeof ProviderSupervisorIoEventMetadata.Type;

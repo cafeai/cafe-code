@@ -101,13 +101,6 @@ function getSelectedTraits(
       descriptor.type === "boolean",
   );
   const primarySelectDescriptor = selectDescriptors[0] ?? null;
-  const contextWindowDescriptor =
-    selectDescriptors.find((descriptor) => descriptor.id === "contextWindow") ?? null;
-  const agentDescriptor = selectDescriptors.find((descriptor) => descriptor.id === "agent") ?? null;
-  const fastModeDescriptor =
-    booleanDescriptors.find((descriptor) => descriptor.id === "fastMode") ?? null;
-  const thinkingDescriptor =
-    booleanDescriptors.find((descriptor) => descriptor.id === "thinking") ?? null;
 
   // Prompt-controlled effort (e.g. ultrathink in prompt text)
   const ultrathinkPromptControlled =
@@ -118,38 +111,14 @@ function getSelectedTraits(
   // Check if "ultrathink" appears in the body text (not just our prefix)
   const ultrathinkInBodyText =
     ultrathinkPromptControlled && isClaudeUltrathinkPrompt(prompt.replace(/^Ultrathink:\s*/i, ""));
-  const effort =
-    (ultrathinkPromptControlled
-      ? "ultrathink"
-      : getDescriptorStringValue(primarySelectDescriptor)) ?? null;
-  const thinkingEnabled =
-    typeof thinkingDescriptor?.currentValue === "boolean" ? thinkingDescriptor.currentValue : null;
-  const fastModeEnabled =
-    typeof fastModeDescriptor?.currentValue === "boolean" ? fastModeDescriptor.currentValue : false;
-  const contextWindow = getDescriptorStringValue(contextWindowDescriptor);
-  const selectedAgent = getDescriptorStringValue(agentDescriptor);
-  const selectedAgentLabel = agentDescriptor
-    ? getProviderOptionCurrentLabel(agentDescriptor)
-    : null;
 
   return {
-    caps,
     descriptors,
     selectDescriptors,
     booleanDescriptors,
     primarySelectDescriptor,
-    contextWindowDescriptor,
-    agentDescriptor,
-    fastModeDescriptor,
-    thinkingDescriptor,
-    effort,
-    thinkingEnabled,
-    fastModeEnabled,
-    contextWindow,
     ultrathinkPromptControlled,
     ultrathinkInBodyText,
-    selectedAgent,
-    selectedAgentLabel,
   };
 }
 
@@ -177,11 +146,6 @@ function getTraitsSectionVisibility(input: {
       : input.section === "model"
         ? descriptor.id !== "cyberAccessProgram"
         : true;
-  const showEffort = selected.primarySelectDescriptor !== null;
-  const showThinking = selected.thinkingDescriptor !== null;
-  const showFastMode = selected.fastModeDescriptor !== null;
-  const showContextWindow = selected.contextWindowDescriptor !== null;
-  const showAgent = selected.agentDescriptor !== null;
   const hasUnavailableDaybreak =
     input.section !== "model" &&
     input.provider === "codex" &&
@@ -202,11 +166,6 @@ function getTraitsSectionVisibility(input: {
       (descriptor) => includesDescriptor(descriptor) && offersChoice(descriptor),
     ),
     booleanDescriptors: selected.booleanDescriptors.filter(includesDescriptor),
-    showEffort,
-    showThinking,
-    showFastMode,
-    showContextWindow,
-    showAgent,
     hasUnavailableDaybreak,
     hasAnyControls: selected.descriptors.some(includesDescriptor) || hasUnavailableDaybreak,
   };

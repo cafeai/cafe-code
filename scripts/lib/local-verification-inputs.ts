@@ -45,11 +45,13 @@ const knownWorkspaces = new Set([
   "apps/server",
   "apps/web",
   "apps/desktop",
+  "apps/relay",
   "packages/contracts",
   "packages/shared",
   "packages/client-runtime",
   "packages/effect-acp",
   "packages/effect-codex-app-server",
+  "packages/relay",
   "oxlint-plugin-cafecode",
   "scripts",
   "packaging/desktop-runtime",
@@ -1150,11 +1152,31 @@ export function createLocalVerificationFingerprint(
                 const manifest = json(manifests.get(join(importedWorkspace, "package.json")) ?? "");
                 if (!object(manifest)) refuse();
                 let nodes = 0;
-                const admitExport = (value: unknown, depth: number, relativeLeaf = false): void => {
+                const admitDirectSourceWildcard = (): boolean => {
+                  if (importedWorkspace !== join(root, "packages/relay")) return false;
+                  const sourceDirectory = join(importedWorkspace, "src");
+                  const entry = all.get(sourceDirectory);
+                  return (
+                    actual(sourceDirectory) === sourceDirectory &&
+                    entry !== undefined &&
+                    entry.stat.isDirectory() &&
+                    entry.link === undefined &&
+                    !excluded(sourceDirectory, "source") &&
+                    !overlapsOmittedOutput(sourceDirectory)
+                  );
+                };
+                const admitExport = (
+                  value: unknown,
+                  depth: number,
+                  relativeLeaf = false,
+                  directExports = false,
+                ): void => {
                   if (++nodes > 1024 || depth > 16) refuse();
-                  // A wildcard before a stable source prefix could select an
-                  // excluded runtime tree (./*/runtime.js -> ./dist/...). No
-                  // wildcard runtime-export proof is currently qualified.
+                  // Only packages/relay's checked-in direct "./*": "./src/*.ts"
+                  // export is qualified, proved against its observed non-symlink
+                  // src directory with no omitted-output overlap; the fixed .ts
+                  // suffix also cannot match tsconfig*.tsbuildinfo. All other
+                  // wildcards remain fail-closed misses.
                   if (typeof value === "string" && value.includes("*")) refuse();
                   if (typeof value === "string" && (relativeLeaf || value.startsWith("."))) {
                     const destination = resolve(importedWorkspace, value);
@@ -1162,10 +1184,20 @@ export function createLocalVerificationFingerprint(
                       refuse();
                   } else if (Array.isArray(value))
                     for (const item of value) admitExport(item, depth + 1, relativeLeaf);
-                  else if (object(value))
-                    for (const item of Object.values(value)) admitExport(item, depth + 1);
+                  else if (object(value)) {
+                    const entries = Object.entries(value);
+                    const directSubpathMap =
+                      directExports && entries.every(([key]) => key.startsWith("."));
+                    for (const [key, item] of entries) {
+                      if (directSubpathMap && key === "./*" && item === "./src/*.ts") {
+                        if (++nodes > 1024 || !admitDirectSourceWildcard()) refuse();
+                        continue;
+                      }
+                      admitExport(item, depth + 1);
+                    }
+                  }
                 };
-                admitExport(manifest.exports, 0);
+                admitExport(manifest.exports, 0, false, true);
                 admitExport(manifest.main, 0, true);
                 admitExport(manifest.module, 0, true);
                 admitExport(manifest.browser, 0, typeof manifest.browser === "string");

@@ -181,13 +181,6 @@ export const readLiveGroupSummaries = (sql: SqlClient.SqlClient, ownerThreadId: 
     }),
   );
 
-export const readThreadGroupById = (sql: SqlClient.SqlClient, groupId: ThreadGroupId) =>
-  sql
-    .unsafe<GroupRow>(`SELECT ${groupColumns} FROM projection_thread_groups WHERE group_id = ?`, [
-      groupId,
-    ])
-    .pipe(Effect.map((rows) => (rows[0] ? toGroup(rows[0]) : null)));
-
 type MetadataPatch = {
   readonly groupId?: ThreadGroupId | null;
   readonly origin?: ThreadOrigin | null;

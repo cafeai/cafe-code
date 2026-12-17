@@ -174,7 +174,8 @@ describe("providerLoginLauncher", () => {
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000",
     });
 
-    expect(plan.commandDisplay).toBe("claude login");
+    expect(plan.commandDisplay).toBe("claude auth login");
+    expect(plan.commandArgs).toEqual(["auth", "login"]);
     expect(plan.binaryPath).toBe(
       "D:\\CafeManaged\\providers\\claude\\current\\node_modules\\.bin\\claude.cmd",
     );
@@ -196,6 +197,22 @@ describe("providerLoginLauncher", () => {
 
     expect(command).toContain("& 'C:\\Cafe''s Managed\\codex.cmd' login");
     expect(command).toContain("codex login exited with code ");
+  });
+
+  it("uses claude auth login in the PowerShell launcher for Claude", () => {
+    const command = buildProviderLoginPowerShellCommand({
+      instanceId: CLAUDE_INSTANCE_ID,
+      provider: CLAUDE_DRIVER,
+      commandName: "claude",
+      commandArgs: ["auth", "login"],
+      commandDisplay: "claude auth login",
+      binaryPath: "C:\\Cafe's Managed\\claude.cmd",
+      cwd: "C:\\Users\\throw",
+      env: {},
+    });
+
+    expect(command).toContain("& 'C:\\Cafe''s Managed\\claude.cmd' auth login");
+    expect(command).toContain("claude auth login exited with code ");
   });
 
   it("launches provider login through cmd start with an encoded PowerShell command", () => {

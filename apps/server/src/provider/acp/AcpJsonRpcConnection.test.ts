@@ -427,7 +427,6 @@ describe("AcpSessionRuntime", () => {
       yield* runtime.start();
 
       yield* runtime.setConfigOption("model", "default");
-      yield* runtime.setMode("ask");
 
       expect(
         requestEvents.some(

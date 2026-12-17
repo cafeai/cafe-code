@@ -32,7 +32,8 @@ import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
+import { makeWindowsSafeCommand, WindowsCommandError } from "./windowsCommand.ts";
 
 import { isWindowsCommandNotFound } from "../processRunner.ts";
 import { collectStreamAsString } from "./providerSnapshot.ts";
@@ -40,10 +41,6 @@ import * as NetService from "@cafecode/shared/Net";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
 // Official runtime overrides: https://docs.opencode.ai/docs/config/
 // Local stdio shape: https://docs.opencode.ai/docs/mcp-servers/
-export function openCodeSessionConfig(...args: Parameters<typeof resolveOpenCodeSessionConfig>) {
-  return resolveOpenCodeSessionConfig(...args).content;
-}
-
 /**
  * Resolve the launch string and its display-only selection together. An
  * inherited server keeps its own definition even when Cafe has one with
@@ -436,12 +433,22 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 
   const runOpenCodeCommand: OpenCodeRuntimeShape["runOpenCodeCommand"] = (input) =>
     Effect.gen(function* () {
-      const child = yield* spawner.spawn(
-        ChildProcess.make(input.binaryPath, [...input.args], {
-          shell: process.platform === "win32",
-          env: input.environment ?? process.env,
-        }),
-      );
+      const command = yield* Effect.try({
+        try: () =>
+          makeWindowsSafeCommand(input.binaryPath, [...input.args], {
+            env: input.environment ?? process.env,
+          }),
+        catch: (cause) =>
+          new OpenCodeRuntimeError({
+            operation: "runOpenCodeCommand",
+            detail:
+              cause instanceof WindowsCommandError && cause.reason === "not-found"
+                ? `spawn ${input.binaryPath} ENOENT`
+                : openCodeRuntimeErrorDetail(cause),
+            cause,
+          }),
+      });
+      const child = yield* spawner.spawn(command);
       const [stdout, stderr, code] = yield* Effect.all(
         [collectStreamAsString(child.stdout), collectStreamAsString(child.stderr), child.exitCode],
         { concurrency: "unbounded" },
@@ -498,28 +505,34 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         environment.OPENCODE_CONFIG_CONTENT,
       );
 
-      const child = yield* spawner
-        .spawn(
-          ChildProcess.make(input.binaryPath, args, {
+      const serverCommand = yield* Effect.try({
+        try: () =>
+          makeWindowsSafeCommand(input.binaryPath, args, {
             detached: process.platform !== "win32",
-            shell: process.platform === "win32",
             env: {
               ...environment,
               OPENCODE_CONFIG_CONTENT: launch.content,
             },
           }),
-        )
-        .pipe(
-          Effect.provideService(Scope.Scope, runtimeScope),
-          Effect.mapError(
-            (cause) =>
-              new OpenCodeRuntimeError({
-                operation: "startOpenCodeServerProcess",
-                detail: `Failed to spawn OpenCode server process: ${openCodeRuntimeErrorDetail(cause)}`,
-                cause,
-              }),
-          ),
-        );
+        catch: (cause) =>
+          new OpenCodeRuntimeError({
+            operation: "startOpenCodeServerProcess",
+            detail: `Failed to prepare OpenCode server process: ${openCodeRuntimeErrorDetail(cause)}`,
+            cause,
+          }),
+      });
+
+      const child = yield* spawner.spawn(serverCommand).pipe(
+        Effect.provideService(Scope.Scope, runtimeScope),
+        Effect.mapError(
+          (cause) =>
+            new OpenCodeRuntimeError({
+              operation: "startOpenCodeServerProcess",
+              detail: `Failed to spawn OpenCode server process: ${openCodeRuntimeErrorDetail(cause)}`,
+              cause,
+            }),
+        ),
+      );
 
       const killOpenCodeProcessGroup = (signal: NodeJS.Signals) =>
         process.platform === "win32"

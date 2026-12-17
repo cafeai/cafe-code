@@ -12,7 +12,7 @@ import * as CodexRpc from "./_generated/meta.gen.ts";
 import * as CodexError from "./errors.ts";
 import * as CodexProtocol from "./protocol.ts";
 import { normalizeCodexAccountPlanPayload } from "./compatibility.ts";
-import { makeCodexCommand } from "./command.ts";
+import { makeCodexCommand, mergePlatformEnvironment } from "./command.ts";
 import {
   decodeNotificationPayload,
   decodeOptionalPayload,
@@ -409,7 +409,7 @@ export const layerCommand = (
         try: () =>
           makeCodexCommand(options.command, [...(options.args ?? [])], {
             ...(options.cwd ? { cwd: options.cwd } : {}),
-            ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+            ...(options.env ? { env: mergePlatformEnvironment(process.env, options.env) } : {}),
             forceKillAfter: DEFAULT_APP_SERVER_FORCE_KILL_AFTER,
           }),
         // Preparation admits no process and must not echo private argv in the

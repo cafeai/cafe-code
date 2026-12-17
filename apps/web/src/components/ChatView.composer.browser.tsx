@@ -86,7 +86,7 @@ import {
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
-import { failBrowserWsRpc } from "../../test/wsRpcHarness";
+import { failBrowserWsRpc, type NormalizedWsRpcRequestBody } from "../../test/wsRpcHarness";
 import { resetCafeSecretsCapabilityCacheForTests } from "../cafeSecrets/cafeSecretsClient";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { deskTabKey } from "../deskModel";
@@ -180,6 +180,163 @@ vi.mock("../attachments/fileAttachments", async (importOriginal) => {
     },
   };
 });
+
+function configureCrossProviderHandoffFixture(
+  nextFixture: TestFixture,
+  initialThreadModel: { readonly instanceId: ProviderInstanceId; readonly model: string },
+  initialSession: {
+    readonly status: "ready" | "running";
+    readonly providerInstanceId: ProviderInstanceId;
+    readonly providerName: ProviderDriverKind;
+  },
+): OrchestrationReadModel {
+  const baseCodex = nextFixture.serverConfig.providers[0]!;
+  const codexInstance = ProviderInstanceId.make("codex");
+  const geminiInstance = ProviderInstanceId.make("gemini");
+  nextFixture.serverConfig = {
+    ...nextFixture.serverConfig,
+    settings: {
+      ...nextFixture.serverConfig.settings,
+      providerInstances: {
+        ...nextFixture.serverConfig.settings.providerInstances,
+        [codexInstance]: {
+          ...nextFixture.serverConfig.settings.providerInstances?.[codexInstance],
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          defaultModel: "gpt-6.2-sol",
+        },
+        [geminiInstance]: {
+          ...nextFixture.serverConfig.settings.providerInstances?.[geminiInstance],
+          driver: ProviderDriverKind.make("gemini"),
+          enabled: true,
+          defaultModel: "gemini-pro-orchestrator-neon",
+        },
+      },
+    },
+    providers: [
+      {
+        ...baseCodex,
+        driver: ProviderDriverKind.make("codex"),
+        instanceId: codexInstance,
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [
+          {
+            slug: "gpt-6.2-sol",
+            name: "GPT-6.2 Sol",
+            isCustom: false,
+            capabilities: createModelCapabilities({ optionDescriptors: [] }),
+          },
+          {
+            slug: "gpt-6.3-astra",
+            name: "GPT-6.3 Astra",
+            isCustom: false,
+            capabilities: createModelCapabilities({ optionDescriptors: [] }),
+          },
+        ],
+      },
+      {
+        driver: ProviderDriverKind.make("gemini"),
+        instanceId: geminiInstance,
+        displayName: "Gemini",
+        enabled: true,
+        installed: true,
+        version: "1.5.16",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: NOW_ISO,
+        models: [
+          {
+            slug: "gemini-pro-orchestrator-neon",
+            name: "Orchestrator (Neon)",
+            isCustom: false,
+            capabilities: createModelCapabilities({ optionDescriptors: [] }),
+          },
+          {
+            slug: "gemini-flash",
+            name: "Gemini Flash",
+            isCustom: false,
+            capabilities: createModelCapabilities({ optionDescriptors: [] }),
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ],
+  };
+
+  const baseSnapshot = createSnapshotForTargetUser({
+    targetMessageId: "msg-user-codex-before-switch" as MessageId,
+    targetText: "Previous Codex turn",
+  });
+  return {
+    ...baseSnapshot,
+    threads: baseSnapshot.threads.map((thread) =>
+      thread.id === THREAD_ID
+        ? Object.assign({}, thread, {
+            modelSelection: initialThreadModel,
+            session: {
+              ...thread.session!,
+              status: initialSession.status,
+              providerName: initialSession.providerName,
+              providerInstanceId: initialSession.providerInstanceId,
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: isoAt(900),
+            },
+          })
+        : thread,
+    ),
+  };
+}
+
+async function pickModelInComposer(
+  owner: ReturnType<typeof createChatViewCallerOwner>,
+  instanceId: string,
+  modelName: string,
+): Promise<void> {
+  const trigger = await waitForElement(
+    () => document.querySelector<HTMLElement>('[data-chat-provider-model-picker="true"]'),
+    "Unable to find composer model picker.",
+  );
+  await owner.own("picker", () => page.elementLocator(trigger).click());
+  const tab = await waitForElement(
+    () => document.querySelector<HTMLElement>(`[data-model-picker-provider="${instanceId}"]`),
+    `Unable to find provider tab ${instanceId} in model picker.`,
+  );
+  await owner.own("picker", () => page.elementLocator(tab).click());
+  const modelItem = await waitForElement(
+    () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) =>
+        option.textContent?.includes(modelName),
+      ) ?? null,
+    `Unable to find model ${modelName} in model picker.`,
+  );
+  await owner.own("picker", () => page.elementLocator(modelItem).click());
+}
+
+function findComposerModelPickerElement(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-chat-provider-model-picker="true"]');
+}
+
+type DispatchedCommandRequest<TType extends string> = NormalizedWsRpcRequestBody & {
+  readonly type: TType;
+  readonly modelSelection?: { readonly instanceId: string; readonly model: string };
+  readonly message?: { readonly messageId: MessageId };
+};
+
+function findDispatchedCommands<TType extends "thread.turn.start" | "thread.meta.update">(
+  requests: ReadonlyArray<NormalizedWsRpcRequestBody>,
+  commandType: TType,
+): ReadonlyArray<DispatchedCommandRequest<TType>> {
+  return requests.filter(
+    (request): request is DispatchedCommandRequest<TType> =>
+      request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand && request.type === commandType,
+  );
+}
 
 describe("ChatView full app (composer)", () => {
   registerChatViewBrowserHooks();
@@ -4092,7 +4249,7 @@ describe("ChatView full app (composer)", () => {
       await waitForServerConfigToApply();
       const updateBadge = await waitForElement(
         () =>
-          Array.from(document.querySelectorAll("[data-slot='badge']")).find(
+          Array.from(document.querySelectorAll("[data-cafe-source-update-badge]")).find(
             (element) => element.textContent?.trim() === "Newer dev",
           ) as HTMLElement | null,
         "Unable to find passive source update badge.",
@@ -4100,6 +4257,9 @@ describe("ChatView full app (composer)", () => {
       expect(updateBadge.getAttribute("title")).toContain("Newer origin/dev commit available");
       expect(updateBadge.closest('[data-sidebar="menu-item"]')?.textContent).toContain("Settings");
       expect(updateBadge.closest('[data-chat-view-header="true"]')).toBeNull();
+      expect(
+        document.querySelector('[data-slot="sidebar-header"] [data-cafe-dev-badge]'),
+      ).toBeNull();
       expect(
         document.querySelector('[data-chat-view-header="true"] button[aria-label="Copy options"]'),
       ).toBeNull();
@@ -4154,13 +4314,16 @@ describe("ChatView full app (composer)", () => {
       await waitForServerConfigToApply();
       const updateBadge = await waitForElement(
         () =>
-          Array.from(document.querySelectorAll("[data-slot='badge']")).find(
+          Array.from(document.querySelectorAll("[data-cafe-source-update-badge]")).find(
             (element) => element.textContent?.trim() === "Rebuild to apply (dev)",
           ) as HTMLElement | null,
         "Unable to find passive rebuild badge.",
       );
       expect(updateBadge.getAttribute("title")).toContain("Rebuild and restart to apply dev");
       expect(updateBadge.closest('[data-sidebar="menu-item"]')?.textContent).toContain("Settings");
+      expect(
+        document.querySelector('[data-slot="sidebar-header"] [data-cafe-dev-badge]'),
+      ).toBeNull();
     } finally {
       await mounted.cleanup();
     }
@@ -6257,7 +6420,8 @@ describe("ChatView full app (composer)", () => {
 
   function secretQuestionSnapshot(
     kind: "inline" | "native",
-    provider: "codex" | "claudeAgent" = "codex",
+    provider: "codex" | "claudeAgent" | "gemini" = "codex",
+    options?: { readonly multiSelect?: boolean },
   ) {
     const base = createSnapshotForTargetUser({
       targetMessageId: MessageId.make("question-secret-source"),
@@ -6303,7 +6467,7 @@ describe("ChatView full app (composer)", () => {
                             description: "Choose a different access method",
                           },
                         ],
-                        multiSelect: false,
+                        multiSelect: options?.multiSelect ?? false,
                       },
                     ],
                   },
@@ -6321,6 +6485,8 @@ describe("ChatView full app (composer)", () => {
     ["native", "unsupported", "codex"],
     ["native", "incomplete", "codex"],
     ["native", "supported", "claudeAgent"],
+    ["native", "supported", "gemini"],
+    ["native", "unsupported", "gemini"],
   ] as const)(
     "uses Cafe Secrets safely for %s questions (%s, %s)",
     async ([kind, mode, provider], context) => {
@@ -6350,6 +6516,46 @@ describe("ChatView full app (composer)", () => {
         await owner.mount({
           viewport: DEFAULT_VIEWPORT,
           snapshot,
+          ...(provider === "gemini"
+            ? {
+                configureFixture: (testFixture) => {
+                  testFixture.serverConfig = {
+                    ...testFixture.serverConfig,
+                    providers: [
+                      ...testFixture.serverConfig.providers,
+                      {
+                        driver: ProviderDriverKind.make("gemini"),
+                        instanceId: ProviderInstanceId.make("gemini"),
+                        enabled: true,
+                        installed: true,
+                        version: "1.5.28",
+                        status: "ready",
+                        auth: { status: "authenticated" },
+                        checkedAt: NOW_ISO,
+                        models: [
+                          {
+                            slug: "gemini-4-neon",
+                            name: "Gemini 4 Neon",
+                            isCustom: false,
+                            capabilities: createModelCapabilities({
+                              inputModalities: ["text"],
+                              optionDescriptors: [],
+                            }),
+                          },
+                        ],
+                        slashCommands: [],
+                        skills: [],
+                        runtimeCapabilities: {
+                          liveSteer: "supported",
+                          threadGoals: "unsupported",
+                          cafeSecrets: mode !== "unsupported",
+                        },
+                      },
+                    ],
+                  };
+                },
+              }
+            : {}),
           resolveRpc: (body) =>
             body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
               ? { sequence: snapshot.snapshotSequence + 1 }
@@ -6452,6 +6658,88 @@ describe("ChatView full app (composer)", () => {
       });
     },
   );
+
+  it("highlights custom answer Cafe Secret errors in-composer for Gemini multi-select questions", async (context) => {
+    const raw = "[sec:incomplete-gemini-multiselect";
+    let restore: (() => void) | undefined;
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "cafe-secret-preparation",
+      afterUnmount: () => {
+        restore?.();
+        resetCafeSecretsCapabilityCacheForTests();
+      },
+    });
+    await owner.run(async () => {
+      const snapshot = secretQuestionSnapshot("native", "gemini", { multiSelect: true });
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: (testFixture) => {
+          testFixture.serverConfig = {
+            ...testFixture.serverConfig,
+            providers: [
+              ...testFixture.serverConfig.providers,
+              {
+                driver: ProviderDriverKind.make("gemini"),
+                instanceId: ProviderInstanceId.make("gemini"),
+                enabled: true,
+                installed: true,
+                version: "1.5.28",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: NOW_ISO,
+                models: [
+                  {
+                    slug: "gemini-4-neon",
+                    name: "Gemini 4 Neon",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({
+                      inputModalities: ["text"],
+                      optionDescriptors: [],
+                    }),
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+                runtimeCapabilities: {
+                  liveSteer: "supported",
+                  threadGoals: "unsupported",
+                  cafeSecrets: true,
+                },
+              },
+            ],
+          };
+        },
+      });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      resetCafeSecretsCapabilityCacheForTests();
+      const capability = vi
+        .spyOn(api.threadSecrets!, "capabilities")
+        .mockResolvedValue({ supported: true });
+      const prepare = vi.spyOn(api.threadSecrets!, "prepare");
+      const list = vi.spyOn(api.threadSecrets!, "list").mockResolvedValue({ secrets: [] });
+      restore = () => {
+        capability.mockRestore();
+        prepare.mockRestore();
+        list.mockRestore();
+      };
+
+      const editor = page.getByTestId("composer-editor");
+      await owner.own("input", () => editor.fill(raw));
+      await owner.own("input", () =>
+        page.getByRole("button", { name: /^Submit(?: answers)?$/ }).click(),
+      );
+      await owner.own("controls", () =>
+        expect
+          .poll(() => page.getByTestId("composer-cafe-secret-error").element().textContent)
+          .toContain("Finish the Cafe Secret"),
+      );
+      expect(prepare).not.toHaveBeenCalled();
+      expect(wsRequests.some((request) => request.type === "thread.user-input.respond")).toBe(
+        false,
+      );
+    });
+  });
 
   it.for(["connection", "main draft"] as const)(
     "fences held question secret preparation after changing %s",
@@ -9375,5 +9663,313 @@ describe("ChatView full app (composer)", () => {
       await mounted.cleanup();
       restoreTouchMediaQuery();
     }
+  });
+
+  it("keeps selected target provider across a failed cross-provider switch until the session switches", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "live-account-preparation",
+    });
+    const codexInstance = ProviderInstanceId.make("codex");
+    const geminiInstance = ProviderInstanceId.make("gemini");
+    const neonSelection = createModelSelection(geminiInstance, "gemini-pro-orchestrator-neon");
+    let currentSequence = 1;
+
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: "msg-user-codex-before-switch" as MessageId,
+          targetText: "Previous Codex turn",
+        }),
+        configureFixture: (nextFixture) => {
+          const snapshot = configureCrossProviderHandoffFixture(
+            nextFixture,
+            createModelSelection(codexInstance, "gpt-6.3-astra"),
+            {
+              status: "ready",
+              providerInstanceId: codexInstance,
+              providerName: ProviderDriverKind.make("codex"),
+            },
+          );
+          nextFixture.snapshot = snapshot;
+          currentSequence = snapshot.snapshotSequence;
+        },
+        resolveRpc: (body) => {
+          if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
+            currentSequence += 1;
+            return { sequence: currentSequence };
+          }
+          return undefined;
+        },
+      });
+
+      await owner.own("controls", () =>
+        vi.waitFor(() => {
+          expect(findComposerModelPickerElement()?.textContent).toContain("GPT-6.3 Astra");
+        }),
+      );
+
+      await pickModelInComposer(owner, "gemini", "Orchestrator (Neon)");
+      await owner.own("controls", () =>
+        vi.waitFor(() => {
+          expect(findComposerModelPickerElement()?.textContent).toContain("Orchestrator (Neon)");
+          expect(
+            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
+          ).toBe(geminiInstance);
+        }),
+      );
+
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () =>
+        page.getByTestId("composer-editor").fill("Switch cleanly to neon"),
+      );
+      const sendButton = await waitForSendButton();
+      await owner.own("send", () => page.elementLocator(sendButton).click());
+
+      let sentMessageId: MessageId | null = null;
+      await owner.own("request", () =>
+        vi.waitFor(() => {
+          const turnStarts = findDispatchedCommands(wsRequests, "thread.turn.start");
+          expect(turnStarts).toHaveLength(1);
+          expect(turnStarts[0]?.modelSelection).toEqual({
+            instanceId: "gemini",
+            model: "gemini-pro-orchestrator-neon",
+          });
+          sentMessageId = turnStarts[0]?.message?.messageId ?? null;
+        }),
+      );
+
+      const baseSession = chatViewFixture.fixture.snapshot.threads[0]!.session!;
+      const emitThreadEvent = (
+        type: string,
+        occurredAt: string,
+        payload: Record<string, unknown>,
+      ) => {
+        currentSequence += 1;
+        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+          kind: "event",
+          event: {
+            type,
+            sequence: currentSequence,
+            eventId: EventId.make(`event-${type}-${currentSequence}`),
+            aggregateKind: "thread",
+            aggregateId: THREAD_ID,
+            occurredAt,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload,
+          },
+        });
+        return currentSequence;
+      };
+
+      const failureDetail =
+        "The previous Codex session could not confirm it was idle. No replacement was started.";
+      emitThreadEvent("thread.meta-updated", isoAt(1_100), {
+        threadId: THREAD_ID,
+        modelSelection: neonSelection,
+        updatedAt: isoAt(1_100),
+      });
+      const turnStartRequestedSeq = emitThreadEvent("thread.turn-start-requested", isoAt(1_101), {
+        threadId: THREAD_ID,
+        messageId: sentMessageId!,
+        modelSelection: neonSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdAt: isoAt(1_101),
+      });
+      emitThreadEvent("thread.message-sent", isoAt(1_101), {
+        threadId: THREAD_ID,
+        messageId: sentMessageId!,
+        role: "user",
+        text: "Switch cleanly to neon",
+        attachments: [],
+        turnId: null,
+        streaming: false,
+        createdAt: isoAt(1_101),
+        updatedAt: isoAt(1_101),
+      });
+      emitThreadEvent("thread.session-set", isoAt(1_102), {
+        threadId: THREAD_ID,
+        session: {
+          ...baseSession,
+          status: "ready",
+          providerName: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstance,
+          activeTurnId: null,
+          lastError: failureDetail,
+          updatedAt: isoAt(1_102),
+        },
+      });
+      const failedSeq = currentSequence + 1;
+      emitThreadEvent("thread.activity-appended", isoAt(1_102), {
+        threadId: THREAD_ID,
+        activity: {
+          id: EventId.make("activity-codex-draining-failure"),
+          tone: "error",
+          kind: "provider.turn.start.failed",
+          summary: "Provider turn start failed",
+          payload: {
+            messageId: sentMessageId!,
+            intentSequence: turnStartRequestedSeq,
+            detail: failureDetail,
+          },
+          turnId: null,
+          sequence: failedSeq,
+          createdAt: isoAt(1_102),
+        },
+      });
+
+      await owner.own("controls", () =>
+        vi.waitFor(() => {
+          expect(document.querySelector('[data-message-send-failed="true"]')).not.toBeNull();
+          expect(findComposerModelPickerElement()?.textContent).toContain("Orchestrator (Neon)");
+          expect(findComposerModelPickerElement()?.textContent).not.toContain("GPT-6.2 Sol");
+          expect(findComposerModelPickerElement()?.textContent).not.toContain("GPT-6.3 Astra");
+          expect(
+            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
+          ).toBe(geminiInstance);
+        }),
+      );
+
+      const metaUpdatesBeforeRetry = findDispatchedCommands(
+        wsRequests,
+        "thread.meta.update",
+      ).length;
+
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Retry", exact: true }).click(),
+      );
+
+      await owner.own("request", () =>
+        vi.waitFor(() => {
+          const turnStarts = findDispatchedCommands(wsRequests, "thread.turn.start");
+          expect(turnStarts).toHaveLength(2);
+          expect(turnStarts[1]?.modelSelection).toEqual({
+            instanceId: "gemini",
+            model: "gemini-pro-orchestrator-neon",
+          });
+          const metaUpdates = findDispatchedCommands(wsRequests, "thread.meta.update");
+          expect(metaUpdates).toHaveLength(metaUpdatesBeforeRetry);
+          for (const metaUpdate of metaUpdates) {
+            if (metaUpdate.modelSelection) {
+              expect(metaUpdate.modelSelection).toEqual({
+                instanceId: "gemini",
+                model: "gemini-pro-orchestrator-neon",
+              });
+            }
+          }
+        }),
+      );
+
+      emitThreadEvent("thread.session-set", isoAt(1_200), {
+        threadId: THREAD_ID,
+        session: {
+          ...baseSession,
+          status: "running",
+          providerName: ProviderDriverKind.make("gemini"),
+          providerInstanceId: geminiInstance,
+          activeTurnId: TurnId.make("turn-gemini-handoff"),
+          lastError: null,
+          updatedAt: isoAt(1_200),
+        },
+      });
+
+      await owner.own("canonical", () =>
+        vi.waitFor(() => {
+          expect(
+            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider ?? null,
+          ).toBeNull();
+          expect(findComposerModelPickerElement()?.textContent).toContain("Orchestrator (Neon)");
+        }),
+      );
+    });
+  });
+
+  it("preserves a newer local model pick when deferred cross-provider session switch completes", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "live-account-preparation",
+    });
+    const codexInstance = ProviderInstanceId.make("codex");
+    const geminiInstance = ProviderInstanceId.make("gemini");
+    const neonSelection = createModelSelection(geminiInstance, "gemini-pro-orchestrator-neon");
+    let currentSequence = 1;
+
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: "msg-user-newer-local-pick" as MessageId,
+          targetText: "Previous Codex turn",
+        }),
+        configureFixture: (nextFixture) => {
+          const snapshot = configureCrossProviderHandoffFixture(nextFixture, neonSelection, {
+            status: "ready",
+            providerInstanceId: codexInstance,
+            providerName: ProviderDriverKind.make("codex"),
+          });
+          nextFixture.snapshot = snapshot;
+          currentSequence = snapshot.snapshotSequence;
+        },
+      });
+
+      await pickModelInComposer(owner, "gemini", "Gemini Flash");
+      await owner.own("controls", () =>
+        vi.waitFor(() => {
+          expect(findComposerModelPickerElement()?.textContent).toContain("Gemini Flash");
+          expect(
+            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
+          ).toBe(geminiInstance);
+        }),
+      );
+
+      const baseSession = chatViewFixture.fixture.snapshot.threads[0]!.session!;
+      currentSequence += 1;
+      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+        kind: "event",
+        event: {
+          type: "thread.session-set",
+          sequence: currentSequence,
+          eventId: EventId.make(`event-session-switch-${currentSequence}`),
+          aggregateKind: "thread",
+          aggregateId: THREAD_ID,
+          occurredAt: isoAt(1_200),
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          payload: {
+            threadId: THREAD_ID,
+            session: {
+              ...baseSession,
+              status: "running",
+              providerName: ProviderDriverKind.make("gemini"),
+              providerInstanceId: geminiInstance,
+              activeTurnId: TurnId.make("turn-gemini-handoff-newer-pick"),
+              lastError: null,
+              updatedAt: isoAt(1_200),
+            },
+          },
+        },
+      });
+
+      await owner.own("canonical", () =>
+        vi.waitFor(() => {
+          expect(
+            selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.providerInstanceId,
+          ).toBe(geminiInstance);
+          expect(
+            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
+          ).toBe(geminiInstance);
+          expect(
+            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]
+              ?.modelSelectionByProvider[geminiInstance],
+          ).toEqual(createModelSelection(geminiInstance, "gemini-flash"));
+          expect(findComposerModelPickerElement()?.textContent).toContain("Gemini Flash");
+        }),
+      );
+    });
   });
 });

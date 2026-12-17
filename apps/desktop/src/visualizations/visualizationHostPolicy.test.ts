@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  clampVisualizationBounds,
   admitVisualizationGeometry,
   hasVisualizationPresentationGeometry,
   hasExclusiveVisualizationProcesses,
@@ -84,15 +83,6 @@ describe("native visualization admission policy", () => {
     expect(value.viewport).toEqual({ x: -2, y: -2, width: 521, height: 261 });
     expect(value.clip).toEqual({ x: 0, y: 0, width: 519, height: 259 });
     expect(value.child).toEqual({ x: -2, y: -2, width: 521, height: 261 });
-  });
-  it("clips finite bounds to the exact owner window and rejects offscreen geometry", () => {
-    expect(clampVisualizationBounds({ x: -10, y: 5, width: 200, height: 300 }, [100, 100])).toEqual(
-      { x: 0, y: 5, width: 100, height: 95 },
-    );
-    expect(
-      clampVisualizationBounds({ x: 101, y: 0, width: 20, height: 20 }, [100, 100]),
-    ).toBeNull();
-    expect(clampVisualizationBounds({ x: 0, y: 0, width: 20, height: 20 }, [NaN, 100])).toBeNull();
   });
   it("refuses unknown and shared native process identities", () => {
     expect(hasExclusiveVisualizationProcesses([123], [124, 125])).toBe(true);

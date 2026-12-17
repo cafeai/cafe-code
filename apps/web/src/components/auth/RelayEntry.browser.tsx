@@ -14,6 +14,43 @@ const { authenticateMock, closeConnectionMock, connectViewerMock, discoverNetwor
     discoverNetworkMock: vi.fn(),
   }));
 
+type NativeInvitation = { readonly type: "invitation"; readonly url: string };
+const bridge = vi.hoisted(() => ({
+  enabled: false,
+  receive: undefined as ((event: NativeInvitation) => void) | undefined,
+  sessionKey: "relay-entry-ready-test-" + crypto.randomUUID(),
+  api: {
+    onNativeEvent(handler: (event: NativeInvitation) => void) {
+      bridge.receive = handler;
+      return () => {
+        bridge.receive = undefined;
+      };
+    },
+    consumePendingInvitationUrl: async () => null,
+    setActiveRelayTargetId: async () => undefined,
+  },
+}));
+
+vi.mock("../../environments/relay/androidMetadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../environments/relay/androidMetadata")>()),
+  RELAY_ACTIVE_SESSION_KEY: bridge.sessionKey,
+  readRelayTargetLastPath: () => null,
+  takeRelayEntryMode: () => null,
+}));
+vi.mock("../../environments/relay/storage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../environments/relay/storage")>()),
+  saveRelayTarget: async () => undefined,
+}));
+vi.mock("../../environments/relay/active", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../environments/relay/active")>()),
+  ActiveRelay: class {
+    close = closeConnectionMock;
+  },
+  readPrimaryRelay: () => undefined,
+  installPrimaryRelay: async () => undefined,
+  savedTransportTickets: () => [],
+}));
+
 vi.mock("../../environments/relay/intent", () => ({
   hasRelayEntry: true,
   takeRelayIntent: () => ({ href: "https://relay.example/relay/pair#cafe-relay=synthetic" }),
@@ -25,11 +62,11 @@ vi.mock("@cafecode/relay/invitation", async (importOriginal) => {
     ...actual,
     parseInvitationUrl: () => ({
       version: 1 as const,
-      networkId: "network-1",
+      networkId: "A".repeat(43),
       networkRootPublicKey: "root-1",
       minimumRevision: 1,
       bootstrapUrls: ["https://bootstrap.example/v1/network"],
-      hostPublicKey: "host-1",
+      hostPublicKey: "B".repeat(42) + "A",
       environmentId: "env-1",
       locator: "locator-1",
       nodeId: "node-1",
@@ -76,7 +113,7 @@ vi.mock("../../environments/android/bridge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../environments/android/bridge")>();
   return {
     ...actual,
-    readAndroidBridge: () => undefined,
+    readAndroidBridge: () => (bridge.enabled ? bridge.api : undefined),
   };
 });
 
@@ -94,7 +131,7 @@ function ownRelayEntryFixture(test: TestContext) {
   const cleanup = () => {
     retire();
     return (cleanupPromise ??= (async () => {
-      await Promise.allSettled([...operations]);
+      await Promise.allSettled(operations);
       const view = await pendingRender?.catch(() => undefined);
       await view?.unmount();
     })());
@@ -131,13 +168,13 @@ function ownRelayEntryFixture(test: TestContext) {
 
 let fixture: ReturnType<typeof ownRelayEntryFixture>;
 
-describe("RelayEntry second-factor prompts", () => {
+describe("RelayEntry", () => {
   beforeEach((test) => {
     fixture = ownRelayEntryFixture(test);
     discoverNetworkMock.mockResolvedValue({
       version: 1,
       revision: 1,
-      networkId: "network-1",
+      networkId: "A".repeat(43),
       rootPublicKey: "root-1",
       issuedAt: 1,
       expiresAt: Date.now() + 300_000,
@@ -163,6 +200,8 @@ describe("RelayEntry second-factor prompts", () => {
 
   afterEach(async () => {
     await fixture.cleanup();
+    bridge.enabled = false;
+    sessionStorage.removeItem(bridge.sessionKey);
     authenticateMock.mockReset();
     closeConnectionMock.mockClear();
     connectViewerMock.mockClear();
@@ -217,5 +256,35 @@ describe("RelayEntry second-factor prompts", () => {
     await expect.element(lockedBanner).toHaveAttribute("data-tone", "error");
     await expect.element(lockedBanner).toHaveClass(/destructive/u);
     expect(ready).not.toHaveBeenCalled();
+  });
+
+  it("accepts a new Android invitation after ready rejects and closes the failed relay once", async () => {
+    bridge.enabled = true;
+    const previous = window.location.href;
+    const ready = vi.fn(async () => {
+      throw new Error("Unable to mount the web app");
+    });
+    authenticateMock.mockResolvedValueOnce({ bearerToken: "fixture" });
+    await fixture.mount(<RelayEntry ready={ready} />);
+    await fixture.native(() => page.getByRole("button", { name: "Connect", exact: true }).click());
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("The host connected, but its web app could not be opened.");
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(closeConnectionMock).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toBe(previous);
+    expect(bridge.receive).toBeDefined();
+    await fixture.native(async () => {
+      bridge.receive?.({
+        type: "invitation",
+        url: "https://relay.example/relay/pair#cafe-relay=new-fixture",
+      });
+    });
+    await expect
+      .element(page.getByRole("heading", { name: "Pair this phone with Cafe" }))
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
+    expect(connectViewerMock).toHaveBeenCalledTimes(1);
+    expect(closeConnectionMock).toHaveBeenCalledTimes(1);
   });
 });

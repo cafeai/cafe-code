@@ -74,6 +74,7 @@ import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
   ProviderAdapterValidationError,
+  ProviderValidationError,
   type ProviderServiceError,
 } from "../../provider/Errors.ts";
 import {
@@ -4266,6 +4267,105 @@ describe("ProviderCommandReactor", () => {
       });
       expect(encodeJsonString(thread?.activities)).not.toContain("/secret/account");
       expect(harness.startSession).toHaveBeenCalledTimes(1);
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+    });
+
+    it("surfaces unconfirmed Codex idle draining refusal on turn start", async () => {
+      const harness = await createHarness();
+      harness.startSession.mockImplementationOnce(() =>
+        Effect.fail(
+          new ProviderValidationError({
+            operation: "ProviderDaemonRemoteProviderService.startSession",
+            issue:
+              "The previous Codex session could not confirm it was idle. No replacement was started.",
+          }),
+        ),
+      );
+      await send(harness);
+      await waitForFailure(harness);
+      await harness.drain();
+      const thread = await harness.readThreadDetail(threadId);
+      expect(thread?.session).toMatchObject({
+        status: "ready",
+        activeTurnId: null,
+        lastError:
+          "The previous Codex session could not confirm it was idle. No replacement was started.",
+      });
+      const failedActivity = thread?.activities.find(
+        (activity) => activity.kind === "provider.turn.start.failed",
+      );
+      expect(failedActivity?.payload).toMatchObject({
+        detail:
+          "The previous Codex session could not confirm it was idle. No replacement was started.",
+      });
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        issue: `Thread '${threadId}' still has an active session on a draining provider daemon.`,
+        expectedDetail:
+          "This chat still has an active session on a restarting provider runtime. Wait for it to finish or stop it before switching providers.",
+      },
+      {
+        issue: `Thread '${threadId}' has pending work on a draining provider daemon.`,
+        expectedDetail:
+          "This chat still has pending work on a restarting provider runtime. Wait for it to finish or stop it before switching providers.",
+      },
+    ])(
+      "surfaces fixed draining-handoff guidance without exposing threadId ($expectedDetail)",
+      async ({ issue, expectedDetail }) => {
+        const harness = await createHarness();
+        harness.startSession.mockImplementationOnce(() =>
+          Effect.fail(
+            new ProviderValidationError({
+              operation: "ProviderDaemonRemoteProviderService.startSession",
+              issue,
+            }),
+          ),
+        );
+        await send(harness);
+        await waitForFailure(harness);
+        await harness.drain();
+        const thread = await harness.readThreadDetail(threadId);
+        expect(thread?.session).toMatchObject({
+          status: "ready",
+          activeTurnId: null,
+          lastError: expectedDetail,
+        });
+        expect(thread?.session?.lastError).not.toContain(threadId);
+        const failedActivity = thread?.activities.find(
+          (activity) => activity.kind === "provider.turn.start.failed",
+        );
+        expect(failedActivity?.payload).toMatchObject({
+          detail: expectedDetail,
+        });
+        expect(encodeJsonString(failedActivity?.payload)).not.toContain(threadId);
+        expect(harness.sendTurn).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps arbitrary ProviderValidationError issues redacted on turn start", async () => {
+      const harness = await createHarness();
+      harness.startSession.mockImplementationOnce(() =>
+        Effect.fail(
+          new ProviderValidationError({
+            operation: "ProviderService.startSession",
+            issue: "Invalid prompt payload /secret/account",
+          }),
+        ),
+      );
+      await send(harness);
+      await waitForFailure(harness);
+      await harness.drain();
+      const thread = await harness.readThreadDetail(threadId);
+      expect(thread?.session).toMatchObject({
+        status: "ready",
+        activeTurnId: null,
+        lastError:
+          "Cafe Code could not start this turn. Check the provider connection before trying again.",
+      });
+      expect(encodeJsonString(thread?.activities)).not.toContain("/secret/account");
       expect(harness.sendTurn).not.toHaveBeenCalled();
     });
 

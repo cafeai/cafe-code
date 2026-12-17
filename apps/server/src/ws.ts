@@ -1,7 +1,7 @@
 import { RelayRequestContext } from "./relay/requestContext.ts";
 import { ThreadSecretsError } from "@cafecode/contracts";
 import {
-  supportsCafeSecrets,
+  serverProviderSupportsCafeSecrets,
   containsCafeSecrets,
   hasCafeSecretReference,
   mapCafeSecretAnswerTexts,
@@ -34,7 +34,6 @@ import {
   ClaudeSettings,
   ClientSettingsError,
   type ClientOrchestrationCommand,
-  EventId,
   ExternalLauncherError,
   type OrchestrationCommand,
   OrchestrationDispatchCommandError,
@@ -114,6 +113,7 @@ import {
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderLoginLauncher from "./provider/providerLoginLauncher.ts";
 import { axiomLoginFailureMessage } from "./provider/axiomAccount.ts";
+import { claudeLoginFailureMessage } from "./provider/claudeLogin.ts";
 import { codexLoginFailureMessage } from "./provider/codexLogin.ts";
 import { canLoginProvider } from "./websocket/providerLoginAccess.ts";
 import { providerDeviceLogin, submitProviderLoginCode } from "./websocket/providerDeviceLogin.ts";
@@ -562,9 +562,7 @@ const makeWsRpcLayer = (
           Effect.map((providers) =>
             providers.some(
               (provider) =>
-                provider.instanceId === instanceId &&
-                provider.enabled &&
-                supportsCafeSecrets(provider.driver),
+                provider.instanceId === instanceId && serverProviderSupportsCafeSecrets(provider),
             ),
           ),
         );
@@ -2353,7 +2351,11 @@ const makeWsRpcLayer = (
                   reason:
                     "Provider sign-in requires the enabled account and an owner connection over HTTPS or the same machine.",
                 });
-              if (instance.driver !== "axiom" && instance.driver !== "codex")
+              if (
+                instance.driver !== "axiom" &&
+                instance.driver !== "codex" &&
+                instance.driver !== "claudeAgent"
+              )
                 return yield* ProviderLoginLauncher.loginProvider(input);
               if (!providerRegistry.loginProvider)
                 return yield* new ServerProviderLoginError({
@@ -2370,7 +2372,9 @@ const makeWsRpcLayer = (
                         reason:
                           instance.driver === "codex"
                             ? codexLoginFailureMessage(error)
-                            : axiomLoginFailureMessage(error),
+                            : instance.driver === "claudeAgent"
+                              ? claudeLoginFailureMessage(error)
+                              : axiomLoginFailureMessage(error),
                       }),
                   ),
                 );
@@ -3640,7 +3644,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     );
   }),
 ).pipe(Layer.provide(ProviderMaintenanceRunner.layer), Layer.provide(McpManagementLive));
-import { CafeMcpError, GlobalMcpError, ServerSettingsError } from "@cafecode/contracts";
+import { GlobalMcpError, ServerSettingsError } from "@cafecode/contracts";
 import { McpManagement, McpManagementLive, type McpManagementShape } from "./mcp/McpManagement.ts";
 import { readGlobalMcpSelection } from "./mcp/readGlobalMcpSelection.ts";
 import { GlobalMcpService, type GlobalMcpServiceShape } from "./mcp/GlobalMcpService.ts";

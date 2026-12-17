@@ -80,7 +80,6 @@ function Harness({
           <span data-testid="catalog-status">{result.status}</span>
           <ComposerCommandMenu
             items={items}
-            resolvedTheme="dark"
             isLoading={result.status === "loading"}
             triggerKind="slash-command"
             activeItemId={null}

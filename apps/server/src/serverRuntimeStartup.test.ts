@@ -138,7 +138,6 @@ it.effect("resolveAutoBootstrapWelcomeTargets returns existing project and threa
         getThreadCheckpointContext: () => Effect.succeed(Option.none()),
         getThreadShellById: () => Effect.die("unused"),
         getPostTerminalStaleSteerCandidates: () => Effect.die("unused"),
-        getPostTerminalStaleSteerCandidateThreadIds: () => Effect.die("unused"),
         getCodexSteerAcceptanceEvidence: () => Effect.die("unused"),
         getUnsettledCodexSteerIntentEvents: () => Effect.die("unused"),
         getCodexSteerIntentRecoveryBarriers: () => Effect.die("unused"),
@@ -254,7 +253,6 @@ it.effect(
           getThreadCheckpointContext: () => Effect.succeed(Option.none()),
           getThreadShellById: () => Effect.die("unused"),
           getPostTerminalStaleSteerCandidates: () => Effect.die("unused"),
-          getPostTerminalStaleSteerCandidateThreadIds: () => Effect.die("unused"),
           getCodexSteerAcceptanceEvidence: () => Effect.die("unused"),
           getUnsettledCodexSteerIntentEvents: () => Effect.die("unused"),
           getCodexSteerIntentRecoveryBarriers: () => Effect.die("unused"),
@@ -292,7 +290,10 @@ it.effect(
       );
 
       assert.equal(typeof targets.bootstrapProjectId, "string");
-      assert.equal(typeof targets.bootstrapThreadId, "string");
+      assert.match(
+        targets.bootstrapThreadId ?? "",
+        /^cafe_thread_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
       const commands = yield* Ref.get(dispatchedCommands);
       assert.deepStrictEqual(
         commands.map((command) => command.type),

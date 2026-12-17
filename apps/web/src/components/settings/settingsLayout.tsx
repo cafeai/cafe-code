@@ -83,7 +83,7 @@ export function SettingsSection({
       ) : null}
       <div
         data-slot="settings-card"
-        className="relative overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm/4 not-dark:bg-clip-padding before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-2xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] dark:shadow-none dark:before:shadow-[0_-1px_--theme(--color-white/6%)]"
+        className="relative overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm/4 not-dark:bg-clip-padding before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-2xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] dark:shadow-none dark:before:shadow-[0_-1px_--theme(--color-white/6%)] [&>[data-visual-stack]+*]:border-t-0"
       >
         <VisualLayers target="settingsCard" />
         {children}
@@ -125,8 +125,7 @@ export function SettingsRow({
       {...rowProps}
       {...settingsSearchAnchorProps(searchId, "row")}
       className={cn(
-        "border-t border-border-subtle px-4 first:border-t-0 sm:px-5",
-        children ? "pt-3.5 pb-0" : "py-3.5",
+        "border-t border-border-subtle px-4 py-3.5 first:border-t-0 sm:px-5",
         className,
       )}
     >
@@ -334,7 +333,7 @@ export function SettingsNested({
     <SettingsReveal open={open}>
       <div
         data-slot="settings-nested"
-        className={cn("mt-2.5 mb-3 ml-1.5 border-l-2 border-border-subtle pl-4", className)}
+        className={cn("mt-2.5 ml-1.5 border-l-2 border-border-subtle pl-4", className)}
       >
         {children}
       </div>
@@ -344,12 +343,7 @@ export function SettingsNested({
 
 /** A dependent setting inside `SettingsNested`: same grammar, no divider. */
 export function SettingsNestedRow({ className, ...props }: Parameters<typeof SettingsRow>[0]) {
-  return (
-    <SettingsRow
-      {...props}
-      className={cn("border-t-0 px-0 sm:px-0", props.children ? "pt-2 pb-0" : "py-2", className)}
-    />
-  );
+  return <SettingsRow {...props} className={cn("border-t-0 px-0 py-2 sm:px-0", className)} />;
 }
 
 /**

@@ -1,6 +1,5 @@
 import {
   generateKeyPair,
-  generateKeyPairFromSeed,
   privateKeyFromProtobuf,
   privateKeyToProtobuf,
   publicKeyFromRaw,
@@ -69,10 +68,6 @@ function identity(key: Ed25519PrivateKey): RelayIdentity {
 
 export async function createIdentity(): Promise<RelayIdentity> {
   return identity(await generateKeyPair("Ed25519"));
-}
-export async function identityFromSeed(seed: Uint8Array): Promise<RelayIdentity> {
-  requireRelay(seed.byteLength === 32);
-  return identity(await generateKeyPairFromSeed("Ed25519", seed));
 }
 
 export function restoreIdentity(bytes: Uint8Array): RelayIdentity {

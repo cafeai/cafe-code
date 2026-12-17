@@ -8,7 +8,7 @@ import {
   type MessageId,
   RuntimeSubagentPresentation,
   DEFAULT_PROVIDER_INTERACTION_MODE,
-  ThreadId,
+  type ThreadId,
   type TurnId,
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
@@ -68,7 +68,6 @@ import {
 import {
   clearBlockedStatesForFollowUps,
   clearThreadFollowUps,
-  collectFollowUpAttachmentRelativePaths,
   countThreadFollowUps,
   deleteFollowUpItem,
   deleteThreadFollowUpState,
@@ -85,13 +84,15 @@ import {
 } from "../Services/ProjectionPipeline.ts";
 import { resolveAttachmentRelativePath } from "../../attachmentPaths.ts";
 import {
-  attachmentRelativePath,
   parseAttachmentIdFromRelativePath,
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../../attachmentStore.ts";
 import { isStaleProvisionalSessionReplay } from "../sessionLifecycle.ts";
-import { readFileAttachmentOwner } from "../../fileAttachmentStore.ts";
+import {
+  collectAttachmentReferences,
+  collectAttachmentProtection,
+} from "../../persistence/attachmentReferences.ts";
 
 const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 
@@ -120,10 +121,17 @@ interface ProjectorDefinition {
 }
 
 interface AttachmentSideEffects {
-  readonly deletedThreadIds: Set<string>;
-  readonly prunedThreadRelativePaths: Map<string, Set<string>>;
+  readonly prunedThreadIds: Set<string>;
   readonly unreferencedRelativePaths: Set<string>;
 }
+
+const createEmptyAttachmentSideEffects = (): AttachmentSideEffects => ({
+  prunedThreadIds: new Set<string>(),
+  unreferencedRelativePaths: new Set<string>(),
+});
+
+const hasAttachmentSideEffects = (sideEffects: AttachmentSideEffects): boolean =>
+  sideEffects.prunedThreadIds.size > 0 || sideEffects.unreferencedRelativePaths.size > 0;
 
 const isRuntimeSubagentPresentation = Schema.is(RuntimeSubagentPresentation);
 
@@ -383,28 +391,8 @@ function retainProjectionProposedPlansAfterRevert(
   );
 }
 
-function collectThreadAttachmentRelativePaths(
-  threadId: string,
-  messages: ReadonlyArray<ProjectionThreadMessage>,
-): Set<string> {
-  const threadSegment = toSafeThreadAttachmentSegment(threadId);
-  if (!threadSegment) {
-    return new Set();
-  }
-  const relativePaths = new Set<string>();
-  for (const message of messages) {
-    for (const attachment of message.attachments ?? []) {
-      const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachment.id);
-      if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
-        continue;
-      }
-      relativePaths.add(attachmentRelativePath(attachment));
-    }
-  }
-  return relativePaths;
-}
-
 const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function* (
+  sql: SqlClient.SqlClient,
   sideEffects: AttachmentSideEffects,
 ) {
   const serverConfig = yield* Effect.service(ServerConfig);
@@ -416,94 +404,10 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
     .readDirectory(attachmentsRootDir, { recursive: false })
     .pipe(Effect.catch(() => Effect.succeed([] as Array<string>)));
 
-  const removeDeletedThreadAttachmentEntry = Effect.fn("removeDeletedThreadAttachmentEntry")(
-    function* (
-      threadSegment: string,
-      ownedFileIds: ReadonlySet<string>,
-      protectedFileIds: ReadonlySet<string>,
-      entry: string,
-    ) {
-      const normalizedEntry = entry.replace(/^[/\\]+/, "").replace(/\\/g, "/");
-      if (normalizedEntry.length === 0 || normalizedEntry.includes("/")) {
-        return;
-      }
-      const attachmentId = parseAttachmentIdFromRelativePath(normalizedEntry);
-      if (!attachmentId || protectedFileIds.has(attachmentId)) {
-        return;
-      }
-      // An upload can be between its data and metadata writes. Never infer
-      // generic file ownership from its lossy filename prefix alone.
-      if (
-        /\.(?:bin$|metadata\.|provider[.-])/u.test(normalizedEntry) &&
-        !ownedFileIds.has(attachmentId)
-      )
-        return;
-      const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachmentId);
-      if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
-        return;
-      }
-      yield* fileSystem.remove(path.join(attachmentsRootDir, normalizedEntry), {
-        force: true,
-      });
-    },
-  );
-
-  const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(function* (
-    threadId: string,
-  ) {
-    const threadSegment = toSafeThreadAttachmentSegment(threadId);
-    if (!threadSegment) {
-      yield* Effect.logWarning("skipping attachment cleanup for unsafe thread id", {
-        threadId,
-      });
-      return;
-    }
-
-    const entries = yield* readAttachmentRootEntries;
-    // Thread segments are display-safe filename prefixes, not ownership
-    // identities: two exact thread ids can sanitize to the same prefix. Read
-    // generic upload ownership once, before deleting any metadata or sidecar.
-    const protectedFileIds = new Set<string>();
-    const ownedFileIds = new Set<string>();
-    yield* Effect.forEach(
-      entries,
-      (entry) =>
-        Effect.gen(function* () {
-          if (!entry.endsWith(".metadata.json")) return;
-          const id = parseAttachmentIdFromRelativePath(entry);
-          if (!id || parseThreadSegmentFromAttachmentId(id) !== threadSegment) return;
-          const owner = yield* Effect.tryPromise(() =>
-            readFileAttachmentOwner(attachmentsRootDir, id),
-          ).pipe(Effect.catch(() => Effect.succeed(null)));
-          if (owner !== threadId) protectedFileIds.add(id);
-          else ownedFileIds.add(id);
-        }),
-      { concurrency: 1 },
-    );
-    // Invalidate generic handles before the final directory inventory. Provider
-    // publishers revalidate the source after publishing and compensate on
-    // failure; this ordering closes the late PDF/text-sidecar publication race.
-    yield* Effect.forEach(
-      ownedFileIds,
-      (id) =>
-        fileSystem.remove(path.join(attachmentsRootDir, `${id}.metadata.json`), { force: true }),
-      { concurrency: 1 },
-    );
-    const currentEntries = yield* readAttachmentRootEntries;
-    yield* Effect.forEach(
-      currentEntries,
-      (entry) =>
-        removeDeletedThreadAttachmentEntry(threadSegment, ownedFileIds, protectedFileIds, entry),
-      {
-        concurrency: 1,
-      },
-    );
-  });
-
   const pruneThreadAttachmentEntry = Effect.fn("pruneThreadAttachmentEntry")(function* (
     threadSegment: string,
-    keptThreadRelativePaths: Set<string>,
     keptAttachmentIds: ReadonlySet<string | null>,
+    ownedCommittedIds: ReadonlySet<string> | null,
     entry: string,
   ) {
     const relativePath = entry.replace(/^[/\\]+/, "").replace(/\\/g, "/");
@@ -519,6 +423,9 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
     if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
       return;
     }
+    if (ownedCommittedIds !== null && !ownedCommittedIds.has(attachmentId)) {
+      return;
+    }
 
     const absolutePath = path.join(attachmentsRootDir, relativePath);
     const fileInfo = yield* fileSystem
@@ -528,19 +435,12 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
       return;
     }
 
-    if (!keptThreadRelativePaths.has(relativePath) && !keptAttachmentIds.has(attachmentId)) {
+    if (!keptAttachmentIds.has(attachmentId)) {
       yield* fileSystem.remove(absolutePath, { force: true });
     }
   });
 
-  const pruneThreadAttachments = Effect.fn("pruneThreadAttachments")(function* (
-    threadId: string,
-    keptThreadRelativePaths: Set<string>,
-  ) {
-    if (sideEffects.deletedThreadIds.has(threadId)) {
-      return;
-    }
-
+  const pruneThreadAttachments = Effect.fn("pruneThreadAttachments")(function* (threadId: string) {
     const threadSegment = toSafeThreadAttachmentSegment(threadId);
     if (!threadSegment) {
       yield* Effect.logWarning("skipping attachment prune for unsafe thread id", { threadId });
@@ -548,13 +448,38 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
     }
 
     const entries = yield* readAttachmentRootEntries;
-    const keptAttachmentIds = new Set(
-      Array.from(keptThreadRelativePaths, parseAttachmentIdFromRelativePath),
+    if (entries.length === 0) return;
+    const protection = yield* collectAttachmentProtection(
+      sql,
+      threadId,
+      threadSegment,
+      entries,
+      "revert",
     );
+    if (protection.unreadableReferences) {
+      yield* Effect.logWarning(
+        "skipping attachment prune while attachment references are unreadable",
+        { threadId },
+      );
+      return;
+    }
+
+    const ownedCommittedIds = protection.hasCollidingSegmentThread
+      ? new Set(
+          (yield* sql<{ readonly attachmentId: string }>`
+              SELECT attachment_id AS "attachmentId"
+              FROM attachment_content_commitments
+              WHERE thread_id = ${threadId}
+            `).map((row) => row.attachmentId),
+        )
+      : null;
+
+    const keptAttachmentIds = new Set<string | null>(protection.otherOwnedAttachmentIds);
+    for (const id of protection.referencedAttachmentIds.keys()) keptAttachmentIds.add(id);
     // Generic handles can still be referenced by an unsent queue or a parked
     // composer draft, which the backend cannot inspect. Reverting transcript
     // messages must not destroy those stable snapshots. Their lifetime ends
-    // with explicit thread deletion; existing image pruning stays unchanged.
+    // with permanent thread deletion; existing image pruning stays unchanged.
     for (const entry of entries) {
       if (entry.endsWith(".metadata.json"))
         keptAttachmentIds.add(parseAttachmentIdFromRelativePath(entry));
@@ -562,48 +487,53 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
     yield* Effect.forEach(
       entries,
       (entry) =>
-        pruneThreadAttachmentEntry(
-          threadSegment,
-          keptThreadRelativePaths,
-          keptAttachmentIds,
-          entry,
-        ),
+        pruneThreadAttachmentEntry(threadSegment, keptAttachmentIds, ownedCommittedIds, entry),
       { concurrency: 1 },
     );
   });
 
-  yield* Effect.forEach(sideEffects.deletedThreadIds, deleteThreadAttachments, {
+  yield* Effect.forEach(sideEffects.prunedThreadIds, pruneThreadAttachments, {
     concurrency: 1,
+    discard: true,
   });
 
-  yield* Effect.forEach(
-    sideEffects.prunedThreadRelativePaths.entries(),
-    ([threadId, keptThreadRelativePaths]) =>
-      pruneThreadAttachments(threadId, keptThreadRelativePaths),
-    { concurrency: 1 },
-  );
-
-  yield* Effect.forEach(
-    sideEffects.unreferencedRelativePaths,
-    (relativePath) => {
-      const targetPath = resolveAttachmentRelativePath({
-        attachmentsDir: attachmentsRootDir,
-        relativePath,
-      });
-      if (!targetPath) {
-        return Effect.void;
-      }
-      return fileSystem.remove(targetPath, { force: true }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("failed to remove unreferenced follow-up attachment", {
-            targetPath,
-            cause,
-          }),
-        ),
+  if (sideEffects.unreferencedRelativePaths.size > 0) {
+    const survivingReferences = yield* collectAttachmentReferences(
+      sql,
+      sideEffects.unreferencedRelativePaths,
+    );
+    if (survivingReferences.unreadable) {
+      yield* Effect.logWarning(
+        "skipping unreferenced follow-up attachment cleanup while attachment references are unreadable",
       );
-    },
-    { concurrency: 1 },
-  );
+      return;
+    }
+    yield* Effect.forEach(
+      sideEffects.unreferencedRelativePaths,
+      (relativePath) => {
+        const attachmentId = parseAttachmentIdFromRelativePath(relativePath);
+        if (attachmentId && survivingReferences.attachmentIds.has(attachmentId)) {
+          return Effect.void;
+        }
+        const targetPath = resolveAttachmentRelativePath({
+          attachmentsDir: attachmentsRootDir,
+          relativePath,
+        });
+        if (!targetPath) {
+          return Effect.void;
+        }
+        return fileSystem.remove(targetPath, { force: true }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("failed to remove unreferenced follow-up attachment", {
+              targetPath,
+              cause,
+            }),
+          ),
+        );
+      },
+      { concurrency: 1 },
+    );
+  }
 });
 
 const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjectionPipeline")(
@@ -1420,7 +1350,10 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         }
 
         case "thread.deleted": {
-          attachmentSideEffects.deletedThreadIds.add(event.payload.threadId);
+          // Moving a thread to Trash cancels outstanding queued follow-ups so
+          // restore never resurrects or replays queued work, while preserving
+          // thread-owned image/file attachments and metadata until permanent
+          // hard deletion.
           yield* clearThreadFollowUps(sql, event.payload.threadId).pipe(
             Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
           );
@@ -2122,12 +2055,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* Effect.forEach(keptRows, projectionThreadMessageRepository.upsert, {
             concurrency: 1,
           }).pipe(Effect.asVoid);
-          const followUpState = yield* readThreadFollowUpState(sql, event.payload.threadId);
-          const keptPaths = collectThreadAttachmentRelativePaths(event.payload.threadId, keptRows);
-          for (const relPath of collectFollowUpAttachmentRelativePaths(followUpState.items)) {
-            keptPaths.add(relPath);
-          }
-          attachmentSideEffects.prunedThreadRelativePaths.set(event.payload.threadId, keptPaths);
+          attachmentSideEffects.prunedThreadIds.add(event.payload.threadId);
           return;
         }
 
@@ -3310,101 +3238,64 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
       },
     ];
 
-    const runProjectorForEvent = Effect.fn("runProjectorForEvent")(function* (
-      projector: ProjectorDefinition,
+    const BOOTSTRAP_REPLAY_PAGE_SIZE = 500;
+
+    const upsertProjectionStates = (
+      targetProjectors: ReadonlyArray<ProjectorDefinition>,
       event: OrchestrationEvent,
-    ) {
-      const attachmentSideEffects: AttachmentSideEffects = {
-        deletedThreadIds: new Set<string>(),
-        prunedThreadRelativePaths: new Map<string, Set<string>>(),
-        unreferencedRelativePaths: new Set<string>(),
-      };
-
-      yield* sql.withTransaction(
-        projector.apply(event, attachmentSideEffects).pipe(
-          Effect.flatMap(() =>
-            projectionStateRepository.upsert({
-              projector: projector.name,
-              lastAppliedSequence: event.sequence,
-              updatedAt: event.occurredAt,
-            }),
-          ),
-        ),
-      );
-
-      yield* runAttachmentSideEffects(attachmentSideEffects).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("failed to apply projected attachment side-effects", {
-            projector: projector.name,
-            sequence: event.sequence,
-            eventType: event.type,
-            cause,
-          }),
-        ),
-      );
-    });
-
-    const bootstrapProjector = (projector: ProjectorDefinition) =>
-      projectionStateRepository
-        .getByProjector({
-          projector: projector.name,
-        })
-        .pipe(
-          Effect.flatMap((stateRow) =>
-            Stream.runForEach(
-              eventStore.readFromSequence(
-                Option.isSome(stateRow) ? stateRow.value.lastAppliedSequence : 0,
-              ),
-              (event) => runProjectorForEvent(projector, event),
-            ),
-          ),
-        );
-
-    const projectEvent: OrchestrationProjectionPipelineShape["projectEvent"] = (event) =>
-      Effect.gen(function* () {
-        const attachmentSideEffects: AttachmentSideEffects = {
-          deletedThreadIds: new Set<string>(),
-          prunedThreadRelativePaths: new Map<string, Set<string>>(),
-          unreferencedRelativePaths: new Set<string>(),
-        };
-
-        yield* sql.withTransaction(
-          Effect.forEach(projectors, (projector) => projector.apply(event, attachmentSideEffects), {
+    ) => {
+      const stateRows = targetProjectors.map((projector) => ({
+        projector: projector.name,
+        lastAppliedSequence: event.sequence,
+        updatedAt: event.occurredAt,
+      }));
+      return projectionStateRepository.upsertMany
+        ? projectionStateRepository.upsertMany(stateRows)
+        : Effect.forEach(stateRows, projectionStateRepository.upsert, {
             concurrency: 1,
             discard: true,
-          }).pipe(
-            Effect.flatMap(() => {
-              const stateRows = projectors.map((projector) => ({
-                projector: projector.name,
-                lastAppliedSequence: event.sequence,
-                updatedAt: event.occurredAt,
-              }));
-              return projectionStateRepository.upsertMany
-                ? projectionStateRepository.upsertMany(stateRows)
-                : Effect.forEach(stateRows, projectionStateRepository.upsert, {
-                    concurrency: 1,
-                    discard: true,
-                  });
+          });
+    };
+
+    const applyProjectorsForEvent = Effect.fn("applyProjectorsForEvent")(function* (
+      event: OrchestrationEvent,
+      targetProjectors: ReadonlyArray<ProjectorDefinition>,
+      deferred?: AttachmentSideEffects,
+    ) {
+      if (targetProjectors.length === 0) {
+        return;
+      }
+
+      const attachmentSideEffects = deferred ?? createEmptyAttachmentSideEffects();
+
+      yield* sql.withTransaction(
+        Effect.forEach(
+          targetProjectors,
+          (projector) => projector.apply(event, attachmentSideEffects),
+          {
+            concurrency: 1,
+            discard: true,
+          },
+        ).pipe(Effect.flatMap(() => upsertProjectionStates(targetProjectors, event))),
+      );
+
+      // A later event can reference the same file. During bootstrap, collect
+      // candidates and check the final committed projections before unlinking.
+      if (!deferred && hasAttachmentSideEffects(attachmentSideEffects)) {
+        yield* runAttachmentSideEffects(sql, attachmentSideEffects).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("failed to apply projected attachment side-effects", {
+              sequence: event.sequence,
+              eventType: event.type,
+              cause,
             }),
           ),
         );
+      }
+    });
 
-        if (
-          attachmentSideEffects.deletedThreadIds.size > 0 ||
-          attachmentSideEffects.prunedThreadRelativePaths.size > 0 ||
-          attachmentSideEffects.unreferencedRelativePaths.size > 0
-        ) {
-          yield* runAttachmentSideEffects(attachmentSideEffects).pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("failed to apply projected attachment side-effects", {
-                sequence: event.sequence,
-                eventType: event.type,
-                cause,
-              }),
-            ),
-          );
-        }
-      }).pipe(
+    const projectEvent: OrchestrationProjectionPipelineShape["projectEvent"] = (event) =>
+      applyProjectorsForEvent(event, projectors).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ServerConfig, serverConfig),
@@ -3414,11 +3305,78 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         ),
       );
 
-    const bootstrap: OrchestrationProjectionPipelineShape["bootstrap"] = Effect.forEach(
-      projectors,
-      bootstrapProjector,
-      { concurrency: 1 },
-    ).pipe(
+    const bootstrap: OrchestrationProjectionPipelineShape["bootstrap"] = Effect.gen(function* () {
+      const cursorByProjector = new Map<ProjectorName, number>();
+      let minCursor = Number.POSITIVE_INFINITY;
+
+      for (const projector of projectors) {
+        const stateRow = yield* projectionStateRepository.getByProjector({
+          projector: projector.name,
+        });
+        const cursor = Option.isSome(stateRow) ? stateRow.value.lastAppliedSequence : 0;
+        cursorByProjector.set(projector.name, cursor);
+        if (cursor < minCursor) {
+          minCursor = cursor;
+        }
+      }
+
+      if (!Number.isFinite(minCursor)) {
+        return;
+      }
+
+      const deferred = createEmptyAttachmentSideEffects();
+      let replayCursor = minCursor;
+
+      // Replay event-by-event across all lagging projectors so cross-projector
+      // reads (reverts, streaming completion, duplications, checkpoint fences)
+      // observe the exact historical projection state at each event sequence.
+      let hasMorePages = true;
+      while (hasMorePages) {
+        let pageEventCount = 0;
+        let lastSequence = replayCursor;
+
+        yield* Stream.runForEach(
+          eventStore.readFromSequence(replayCursor, BOOTSTRAP_REPLAY_PAGE_SIZE),
+          (event) =>
+            Effect.gen(function* () {
+              pageEventCount += 1;
+              if (event.sequence > lastSequence) {
+                lastSequence = event.sequence;
+              }
+
+              const eligibleProjectors = projectors.filter(
+                (projector) => (cursorByProjector.get(projector.name) ?? 0) < event.sequence,
+              );
+              if (eligibleProjectors.length === 0) {
+                return;
+              }
+
+              yield* applyProjectorsForEvent(event, eligibleProjectors, deferred);
+
+              for (const projector of eligibleProjectors) {
+                cursorByProjector.set(projector.name, event.sequence);
+              }
+            }),
+        );
+
+        if (pageEventCount === 0 || lastSequence <= replayCursor) {
+          hasMorePages = false;
+        } else {
+          replayCursor = lastSequence;
+        }
+      }
+
+      if (hasAttachmentSideEffects(deferred)) {
+        yield* runAttachmentSideEffects(sql, deferred).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("failed to apply projected attachment side-effects", {
+              phase: "bootstrap-deferred-prune",
+              cause,
+            }),
+          ),
+        );
+      }
+    }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ServerConfig, serverConfig),

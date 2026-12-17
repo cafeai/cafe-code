@@ -4,6 +4,11 @@ const { createInterface } = require("node:readline");
 const version = process.env.CAFE_GEMINI_FIXTURE_NATIVE_VERSION ?? "1.5.11";
 const args = process.argv.slice(2);
 const privateHome = args.indexOf("--gemini_dir");
+const loginArgIndex = args.indexOf("login");
+if (privateHome >= 0 && loginArgIndex >= 0 && privateHome > loginArgIndex) {
+  process.stderr.write("Error: flags provided but not defined: -gemini_dir\n");
+  process.exit(2);
+}
 if (privateHome >= 0) {
   if (!args[privateHome + 1] || process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE !== "1") {
     process.exit(1);
@@ -97,6 +102,28 @@ if (args.includes("--print")) {
   );
   process.exit(0);
 }
+let loginArgs = args;
+if (loginArgs[0] === "--log-file") {
+  if (!loginArgs[1]) process.exit(1);
+  loginArgs = loginArgs.slice(2);
+}
+if (loginArgs[0] === "login" && loginArgs[1] === "--status" && loginArgs.length === 2) {
+  const customStdout = process.env.CAFE_GEMINI_FIXTURE_LOGIN_STATUS_STDOUT;
+  const customStderr = process.env.CAFE_GEMINI_FIXTURE_LOGIN_STATUS_STDERR;
+  const customExit = process.env.CAFE_GEMINI_FIXTURE_LOGIN_STATUS_EXIT_CODE;
+  if (customStdout !== undefined || customStderr !== undefined || customExit !== undefined) {
+    if (customStdout) process.stdout.write(customStdout);
+    if (customStderr) process.stderr.write(customStderr);
+    process.exit(customExit !== undefined ? Number(customExit) : 0);
+  }
+  const email = process.env.CAFE_GEMINI_FIXTURE_ACCOUNT_EMAIL;
+  if (email) {
+    process.stdout.write(`Signed in as ${email} (Google OAuth).\n`);
+    process.exit(0);
+  }
+  process.stderr.write("Error: not signed in; run 'agy login' to sign in\n");
+  process.exit(1);
+}
 if (
   args[0] !== "acp" ||
   (args.length !== 1 &&
@@ -150,7 +177,10 @@ function validateMcpServers(servers, generation) {
   }
 }
 
-const sessionId = process.env.CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION ?? "gemini-fixture-session";
+const sessionId =
+  process.env.CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION ??
+  process.env.CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION ??
+  "gemini-fixture-session";
 const contextSamples = process.env.CAFE_GEMINI_FIXTURE_CONTEXT_SAMPLES === "true";
 let resumed = false;
 let mode = "auto";
@@ -163,6 +193,7 @@ let steeringSecondFollowUpId;
 let steeringCompleted = false;
 let backgroundWorkflowPromptCount = 0;
 let clientAdvertisedFormElicitation = false;
+let lastSystemPromptAppend = null;
 const initialUsage = {
   inputTokens: 9_230,
   outputTokens: 509,
@@ -317,14 +348,15 @@ const requestQuestion = (id) =>
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result: clientResult } = JSON.parse(line);
   if (id === "fixture-question" && clientResult) {
+    const expectedOther = process.env.CAFE_GEMINI_FIXTURE_QUESTION_EXPECTED_Q1_OTHER ?? "Purple";
     if (
       clientResult.action !== "accept" ||
-      clientResult.content?.q1_other !== "Purple" ||
+      clientResult.content?.q1_other !== expectedOther ||
       JSON.stringify(clientResult.content?.q2) !== JSON.stringify(["1", "3"])
     ) {
       process.exit(1);
     }
-    text("Received Purple and Apple, Pear.");
+    text(`Received ${clientResult.content?.q1_other} and Apple, Pear.`);
     result(questionPromptId, { stopReason: "end_turn", usage: initialUsage });
     return;
   }
@@ -356,11 +388,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           ...(process.env.CAFE_GEMINI_FIXTURE_SUPPORTS_IMAGES === "true"
             ? { promptCapabilities: { image: true } }
             : {}),
+          ...(process.env.CAFE_GEMINI_FIXTURE_SUPPORTS_SYSTEM_PROMPT_APPEND === "true"
+            ? { _meta: { antigravity: { systemPrompt: { append: true } } } }
+            : {}),
         },
         authMethods: [],
       });
       break;
     case "session/new": {
+      lastSystemPromptAppend = params?._meta?.antigravity?.systemPrompt?.append ?? null;
       validateMcpServers(params.mcpServers, 1);
       const errorCode = process.env.CAFE_GEMINI_FIXTURE_CATALOG_ERROR_CODE;
       if (errorCode !== undefined) {
@@ -380,11 +416,32 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         contextUsage(999, "foreign-session");
         contextUsage(998, sessionId, true);
       }
-      result(id, { sessionId, configOptions: config() });
+      const tierName = process.env.CAFE_GEMINI_FIXTURE_TIER_NAME;
+      result(id, {
+        sessionId,
+        configOptions: config(),
+        ...(tierName !== undefined
+          ? {
+              _meta: {
+                antigravity: {
+                  tier: { name: tierName, id: "fixture-tier", upgradeUri: "" },
+                },
+              },
+            }
+          : {}),
+      });
       break;
     }
     case "session/resume":
       if (params.sessionId !== sessionId) process.exit(1);
+      lastSystemPromptAppend = params?._meta?.antigravity?.systemPrompt?.append ?? null;
+      validateMcpServers(params.mcpServers, 2);
+      resumed = true;
+      result(id, { configOptions: config() });
+      break;
+    case "session/load":
+      if (params.sessionId !== sessionId) process.exit(1);
+      lastSystemPromptAppend = params?._meta?.antigravity?.systemPrompt?.append ?? null;
       validateMcpServers(params.mcpServers, 2);
       resumed = true;
       result(id, { configOptions: config() });
@@ -437,6 +494,58 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             permissionPromptId = id;
             requestPermission("fixture-approval");
             return;
+          default:
+            process.exit(1);
+        }
+        result(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (process.env.CAFE_GEMINI_FIXTURE_ECHO_SYSTEM_PROMPT_APPEND === "true") {
+        text(
+          JSON.stringify({
+            systemPromptAppend: lastSystemPromptAppend,
+            prompt: params.prompt,
+          }),
+        );
+        result(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (process.env.CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION) {
+        switch (params.prompt[0]?.text) {
+          case "Launch background workflow":
+            update({
+              sessionUpdate: "tool_call",
+              toolCallId: "call_wf_1",
+              title: "Run run_workflow",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { Description: "Audit sections" },
+            });
+            break;
+          case "Launch workflow before settle":
+            update({
+              sessionUpdate: "tool_call",
+              toolCallId: "call_wf_2",
+              title: "Run run_workflow",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { Description: "Pre-settle workflow" },
+            });
+            permissionPromptId = id;
+            requestPermission("fixture-approval");
+            return;
+          case "Complete workflows":
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_wf_1",
+              status: "completed",
+            });
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_wf_2",
+              status: "completed",
+            });
+            break;
           default:
             process.exit(1);
         }

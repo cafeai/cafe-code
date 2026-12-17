@@ -489,9 +489,3 @@ export function rollUpCost(
     ...(unknownCacheWriteTokens > 0 ? { unknownCacheWriteTokens } : {}),
   };
 }
-
-/** Share of token volume we could attach a rate to, 0..1. `null` when empty. */
-export function pricedShare(rollup: CostRollup): number | null {
-  const total = rollup.pricedTokens + rollup.unpricedTokens;
-  return total === 0 ? null : rollup.pricedTokens / total;
-}
