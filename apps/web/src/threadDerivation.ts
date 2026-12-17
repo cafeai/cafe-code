@@ -71,7 +71,9 @@ function collectByIds<TKey extends string, TValue>(
 
 function selectThreadMessages(state: EnvironmentState, threadId: ThreadId): Thread["messages"] {
   const window = state.messageWindowByThreadId[threadId];
-  return window ? windowMessages(window) : EMPTY_MESSAGES;
+  if (!window) return EMPTY_MESSAGES;
+  const messages = windowMessages(window);
+  return messages.length === 0 ? EMPTY_MESSAGES : messages;
 }
 
 function selectThreadActivities(state: EnvironmentState, threadId: ThreadId): Thread["activities"] {

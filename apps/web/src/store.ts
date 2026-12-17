@@ -1038,13 +1038,16 @@ function writeThreadState(
   }
 
   if (previousThread?.messages !== nextThread.messages) {
-    nextState = {
-      ...nextState,
-      messageWindowByThreadId: {
-        ...nextState.messageWindowByThreadId,
-        [nextThread.id]: createMessageWindow(nextThread.messages),
-      },
-    };
+    const nextWindow = createMessageWindow(nextThread.messages);
+    if (nextState.messageWindowByThreadId[nextThread.id] !== nextWindow) {
+      nextState = {
+        ...nextState,
+        messageWindowByThreadId: {
+          ...nextState.messageWindowByThreadId,
+          [nextThread.id]: nextWindow,
+        },
+      };
+    }
   }
 
   if (previousThread?.activities !== nextThread.activities) {

@@ -633,7 +633,9 @@ describe("standalone Chats catalog", () => {
       await expect
         .element(screen.getByTestId("sidebar-thread-overflow-summary"))
         .toHaveTextContent("1 needs approval");
-      await expect.element(screen.getByText("Long running chat")).not.toBeInTheDocument();
+      await expect
+        .element(screen.getByTestId("thread-title-overflow-running"))
+        .not.toBeInTheDocument();
       const collapsedLeft = label.element().getBoundingClientRect().left;
       expect(collapsedLeft).toBeCloseTo(referenceTitle.element().getBoundingClientRect().left, 1);
       expect(collapsed.element().getBoundingClientRect().height).toBeCloseTo(
@@ -650,7 +652,10 @@ describe("standalone Chats catalog", () => {
       await expect
         .element(screen.getByTestId("sidebar-thread-overflow-summary"))
         .not.toBeInTheDocument();
-      await expect.element(screen.getByText("Long running chat")).toBeVisible();
+      await expect
+        .element(screen.getByTestId("thread-title-overflow-running"))
+        .toHaveTextContent("Long running chat");
+      await expect.element(screen.getByTestId("thread-title-overflow-running")).toBeVisible();
       // The label must not jump horizontally when the list is toggled.
       expect(label.element().getBoundingClientRect().left).toBeCloseTo(collapsedLeft, 1);
       await expanded.click();

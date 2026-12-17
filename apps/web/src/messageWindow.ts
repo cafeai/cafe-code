@@ -15,7 +15,16 @@ export interface MessageWindow {
   readonly live: ChatMessage | null;
 }
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
+const EMPTY_POSITIONS: ReadonlyMap<MessageId, number> = new Map();
+const EMPTY_MESSAGE_WINDOW: MessageWindow = {
+  positions: EMPTY_POSITIONS,
+  base: EMPTY_MESSAGES,
+  live: null,
+};
+
 export function createMessageWindow(messages: ChatMessage[]): MessageWindow {
+  if (messages.length === 0) return EMPTY_MESSAGE_WINDOW;
   const positions = new Map<MessageId, number>();
   for (const [index, message] of messages.entries()) positions.set(message.id, index);
   return { positions, base: messages, live: null };

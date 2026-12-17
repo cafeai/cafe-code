@@ -74,4 +74,15 @@ describe("streaming message window", () => {
     expect(windowMessages(rotated)[0]?.text).toBe("xy");
     expect(windowMessages(rotated).at(-1)?.text).toBe("z");
   });
+
+  it("shares a canonical immutable window across empty snapshots without breaking later upserts", () => {
+    const first = createMessageWindow([]);
+    const second = createMessageWindow([]);
+    expect(second).toBe(first);
+    expect(windowMessages(second)).toBe(windowMessages(first));
+
+    const populated = upsertWindowMessage(first, assistant("one", "hello"));
+    expect(windowMessages(first)).toEqual([]);
+    expect(windowMessages(populated).map((m) => m.text)).toEqual(["hello"]);
+  });
 });

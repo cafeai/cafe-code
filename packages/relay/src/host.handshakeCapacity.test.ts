@@ -333,12 +333,23 @@ async function hostFixture(
   await host.start();
   expect(host.stats().servingNodes).toEqual([nodeAId, nodeBId]);
 
+  const ticketPool = new Map<string, ResumeTicket[]>();
   const mintTickets = async (nodeId: string, count: number): Promise<ResumeTicket[]> => {
     const collected: ResumeTicket[] = [];
+    const pooled = ticketPool.get(nodeId);
+    if (pooled && pooled.length > 0) {
+      collected.push(...pooled.splice(0, count));
+    }
     while (collected.length < count) {
       const batch = await host.mintResumeTickets(viewerAdmission.publicKey);
       for (const ticket of batch) {
-        if (ticket.nodeId === nodeId && collected.length < count) collected.push(ticket);
+        if (ticket.nodeId === nodeId && collected.length < count) {
+          collected.push(ticket);
+        } else {
+          const bucket = ticketPool.get(ticket.nodeId) ?? [];
+          bucket.push(ticket);
+          ticketPool.set(ticket.nodeId, bucket);
+        }
       }
       if (batch.every((ticket) => ticket.nodeId !== nodeId)) break;
     }
@@ -470,21 +481,19 @@ describe("RelayHost handshake capacity ownership", () => {
 
     // Confirm the surviving node A leg still has the full hostPendingHandshakes capacity.
     interceptHostOpen = false;
-    const nodeASessions: Array<{
-      readonly session: RelaySession;
-      readonly close: () => Promise<void>;
-    }> = [];
-    for (const ticket of nodeATickets.slice(0, limit)) {
-      const attached = await f.attachViewer(ticket);
-      const session = await f.openViewerSession(attached.circuit);
-      nodeASessions.push({
-        session,
-        close: async () => {
-          await session.close();
-          await attached.duplex.endpoint.close();
-        },
-      });
-    }
+    const nodeASessions = await Promise.all(
+      nodeATickets.slice(0, limit).map(async (ticket) => {
+        const attached = await f.attachViewer(ticket);
+        const session = await f.openViewerSession(attached.circuit);
+        return {
+          session,
+          close: async () => {
+            await session.close();
+            await attached.duplex.endpoint.close();
+          },
+        };
+      }),
+    );
     await waitUntil(() => f.host.stats().sessions === limit, f.lifetime);
     expect(f.host.stats().pendingHandshakes).toBe(limit);
 
