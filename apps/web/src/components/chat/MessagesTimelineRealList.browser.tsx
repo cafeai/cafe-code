@@ -619,11 +619,39 @@ describe("MessagesTimeline with real LegendList", () => {
       expect(Math.abs(scroller.scrollTop - topReviewOffset)).toBeLessThanOrEqual(4);
       expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
 
+      const wheelSettled = new Promise<void>((resolve) => {
+        scroller.addEventListener("scrollend", () => resolve(), {
+          once: true,
+          signal: context.signal,
+        });
+      });
       await owner.own(() => reviewWithNativeWheel(scroller, -400, assertScrollerActive));
-      await owner.waitFor(() => expect(scroller.scrollTop).toBeLessThan(topReviewOffset - 50));
+      await owner.own(() => wheelSettled);
+      await owner.waitFor(() => {
+        expect(scroller.scrollTop).toBeLessThan(topReviewOffset - 50);
+        const observation = readProposalListObservation(
+          host,
+          listRef,
+          loadedScroller !== undefined,
+        );
+        for (let index = observation.startBuffered; index <= observation.endBuffered; index += 1) {
+          const row = observation.mounted.find((mounted) => mounted.index === index);
+          expect(row).toBeDefined();
+          expect(row!.rowIdentityMatches).toBe(true);
+          expect(row!.measuredSize).toBeGreaterThan(0);
+          expect(row!.knownSize).toBe(row!.measuredSize);
+        }
+      });
       await owner.own(() => expect.element(jumpBottom).toBeVisible());
 
+      const jumpBottomSettled = new Promise<void>((resolve) => {
+        scroller.addEventListener("scrollend", () => resolve(), {
+          once: true,
+          signal: context.signal,
+        });
+      });
       await owner.own(() => jumpBottom.click());
+      await owner.own(() => jumpBottomSettled);
       await owner.waitFor(() => expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8));
       await owner.own(() => expect.element(jumpTop).toBeVisible());
       await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());

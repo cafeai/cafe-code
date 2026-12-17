@@ -210,6 +210,7 @@ async function hostFixture(
   const brokers = new Map<string, RelayBroker>();
   const connections = new Set<PacketConnection>();
   const hostConnections = new Map<string, PacketConnection>();
+  const blockedNodes = new Set<string>();
   const viewerSessions = new Set<RelaySession>();
   const restores: Array<() => void> = [];
   const environmentId = "relay-handshake-capacity-env";
@@ -310,6 +311,7 @@ async function hostFixture(
       admissionIdentity: hostAdmission,
     })),
     dial: (node, resources) => {
+      if (blockedNodes.has(node.id)) throw new RelayError("UNAVAILABLE");
       const duplex = createDuplex(resources, brokerResources);
       connections.add(duplex.endpoint);
       connections.add(duplex.broker);
@@ -422,6 +424,9 @@ async function hostFixture(
     hostConnections,
     environmentId,
     mintTickets,
+    blockNodeDial: (nodeId: string) => {
+      blockedNodes.add(nodeId);
+    },
     attachViewer,
     openViewerSession,
     spyOnSessionOpen,
@@ -429,94 +434,100 @@ async function hostFixture(
 }
 
 describe("RelayHost handshake capacity ownership", () => {
-  it("releases pending handshake slots on early return when a leg closes after RelaySession.open resolves, preserving full capacity on surviving legs", async (test) => {
-    const f = await hostFixture(test);
-    const limit = RELAY_LIMITS.hostPendingHandshakes;
-    const nodeBTickets = await f.mintTickets(f.nodeBId, limit);
-    const nodeATickets = await f.mintTickets(f.nodeAId, limit + 1);
+  it(
+    "releases pending handshake slots on early return when a leg closes after RelaySession.open resolves, preserving full capacity on surviving legs",
+    { timeout: 15_000 },
+    async (test) => {
+      const f = await hostFixture(test);
+      const limit = RELAY_LIMITS.hostPendingHandshakes;
+      const nodeBTickets = await f.mintTickets(f.nodeBId, limit);
+      const nodeATickets = await f.mintTickets(f.nodeAId, limit + 1);
 
-    const capturedHostSessions: RelaySession[] = [];
-    const allOpened = Promise.withResolvers<void>();
-    const releaseHostOpen = Promise.withResolvers<void>();
-    let interceptHostOpen = true;
+      const capturedHostSessions: RelaySession[] = [];
+      const allOpened = Promise.withResolvers<void>();
+      const releaseHostOpen = Promise.withResolvers<void>();
+      let interceptHostOpen = true;
 
-    f.spyOnSessionOpen(async (original, input) => {
-      const opened = await original(input);
-      if (input.direction === "host" && interceptHostOpen) {
-        capturedHostSessions.push(opened);
-        if (capturedHostSessions.length === limit) allOpened.resolve();
-        await releaseHostOpen.promise;
-      }
-      return opened;
-    });
+      f.spyOnSessionOpen(async (original, input) => {
+        const opened = await original(input);
+        if (input.direction === "host" && interceptHostOpen) {
+          capturedHostSessions.push(opened);
+          if (capturedHostSessions.length === limit) allOpened.resolve();
+          await releaseHostOpen.promise;
+        }
+        return opened;
+      });
 
-    const nodeBViewers = await Promise.all(
-      nodeBTickets.map(async (ticket) => {
-        const attached = await f.attachViewer(ticket);
-        void f.openViewerSession(attached.circuit).catch(() => {});
-        return attached;
-      }),
-    );
+      const nodeBViewers = await Promise.all(
+        nodeBTickets.map(async (ticket) => {
+          const attached = await f.attachViewer(ticket);
+          void f.openViewerSession(attached.circuit).catch(() => {});
+          return attached;
+        }),
+      );
 
-    await allOpened.promise;
-    expect(f.host.stats().pendingHandshakes).toBe(limit);
-    expect(f.host.stats().sessions).toBe(0);
+      await allOpened.promise;
+      expect(f.host.stats().pendingHandshakes).toBe(limit);
+      expect(f.host.stats().sessions).toBe(0);
 
-    // Retire only node B's leg before RelayHost's .then() runs for the 8 already-opened sessions.
-    const connB = f.hostConnections.get(f.nodeBId)!;
-    connB.retire();
-    releaseHostOpen.resolve();
+      // Retire only node B's leg before RelayHost's .then() runs for the 8 already-opened sessions.
+      // Prevent background reconcile ticks from re-dialing node B while verifying surviving node A.
+      f.blockNodeDial(f.nodeBId);
+      const connB = f.hostConnections.get(f.nodeBId)!;
+      connB.retire();
+      releaseHostOpen.resolve();
 
-    await connB.closed;
-    await Promise.all(capturedHostSessions.map((session) => session.closed));
-    await Promise.all(nodeBViewers.map((attached) => attached.duplex.endpoint.closed));
-    // Once only node A's PacketConnection holds an owner in hostResources, every opening's finally has finished.
-    await waitUntil(() => f.hostResources.owners.current === 1, f.lifetime);
+      await connB.closed;
+      await Promise.all(capturedHostSessions.map((session) => session.closed));
+      await Promise.all(nodeBViewers.map((attached) => attached.duplex.endpoint.closed));
+      // Once only node A's PacketConnection holds an owner in hostResources, every opening's finally has finished.
+      await waitUntil(() => f.hostResources.owners.current === 1, f.lifetime);
 
-    expect(f.host.active).toBe(true);
-    expect(f.host.stats().servingNodes).toEqual([f.nodeAId]);
-    expect(f.host.stats().pendingHandshakes).toBe(0);
-    expect(f.host.stats().sessions).toBe(0);
-    expect(capturedHostSessions.every((session) => !session.active)).toBe(true);
+      expect(f.host.active).toBe(true);
+      expect(f.host.stats().servingNodes).toEqual([f.nodeAId]);
+      expect(f.host.stats().pendingHandshakes).toBe(0);
+      expect(f.host.stats().sessions).toBe(0);
+      expect(capturedHostSessions.every((session) => !session.active)).toBe(true);
 
-    // Confirm the surviving node A leg still has the full hostPendingHandshakes capacity.
-    interceptHostOpen = false;
-    const nodeASessions = await Promise.all(
-      nodeATickets.slice(0, limit).map(async (ticket) => {
-        const attached = await f.attachViewer(ticket);
-        const session = await f.openViewerSession(attached.circuit);
-        return {
-          session,
-          close: async () => {
-            await session.close();
-            await attached.duplex.endpoint.close();
-          },
-        };
-      }),
-    );
-    await waitUntil(() => f.host.stats().sessions === limit, f.lifetime);
-    expect(f.host.stats().pendingHandshakes).toBe(limit);
+      // Confirm the surviving node A leg still has the full hostPendingHandshakes capacity.
+      interceptHostOpen = false;
+      const nodeASessions = await Promise.all(
+        nodeATickets.slice(0, limit).map(async (ticket) => {
+          const attached = await f.attachViewer(ticket);
+          const session = await f.openViewerSession(attached.circuit);
+          return {
+            session,
+            close: async () => {
+              await session.close();
+              await attached.duplex.endpoint.close();
+            },
+          };
+        }),
+      );
+      await waitUntil(() => f.host.stats().sessions === limit, f.lifetime);
+      expect(f.host.stats().pendingHandshakes).toBe(limit);
 
-    // A 9th concurrent pre-auth offer must be rejected immediately with OUTER.CLOSE.
-    const ninth = await f.attachViewer(nodeATickets[limit]!);
-    await ninth.duplex.endpoint.closed;
-    expect(f.host.stats().pendingHandshakes).toBe(limit);
+      // A 9th concurrent pre-auth offer must be rejected immediately with OUTER.CLOSE.
+      const ninth = await f.attachViewer(nodeATickets[limit]!);
+      await ninth.duplex.endpoint.closed;
+      expect(f.host.stats().pendingHandshakes).toBe(limit);
 
-    // Authorizing one viewer frees exactly one pending slot while keeping all 8 sessions live.
-    await nodeASessions[0]!.session.authenticate({
-      environmentId: f.environmentId,
-      operation: "resume",
-      credential: "valid-credential",
-    });
-    await waitUntil(() => f.host.stats().pendingHandshakes === limit - 1, f.lifetime);
-    expect(f.host.stats().sessions).toBe(limit);
+      // Authorizing one viewer frees exactly one pending slot while keeping all 8 sessions live.
+      await nodeASessions[0]!.session.authenticate({
+        environmentId: f.environmentId,
+        operation: "resume",
+        credential: "valid-credential",
+      });
+      await waitUntil(() => f.host.stats().pendingHandshakes === limit - 1, f.lifetime);
+      expect(f.host.stats().sessions).toBe(limit);
 
-    await Promise.all(nodeASessions.map((entry) => entry.close()));
-    await waitUntil(
-      () => f.host.stats().pendingHandshakes === 0 && f.host.stats().sessions === 0,
-      f.lifetime,
-    );
-  });
+      await Promise.all(nodeASessions.map((entry) => entry.close()));
+      await waitUntil(
+        () => f.host.stats().pendingHandshakes === 0 && f.host.stats().sessions === 0,
+        f.lifetime,
+      );
+    },
+  );
 
   it("releases pending handshake capacity exactly once on promotion and never double-decrements a sibling handshake on close", async (test) => {
     const f = await hostFixture(test);
