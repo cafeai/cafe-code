@@ -367,6 +367,10 @@ const ORPHANED_TURN_START_RESTART_DETAIL =
   "Turn start was interrupted by application restart before a provider turn started. The prompt was not resent automatically to avoid duplicate provider work; resend the message to continue.";
 const ORPHANED_ACTIVE_TURN_RESTART_DETAIL =
   "The provider process ended during an active turn. Cafe Code closed the stale running state after restart; send a follow-up to continue from the retained transcript.";
+// Stop can fail while retiring any of the provider's private tools. Neither
+// a cleanup stack nor its file paths belong in persisted chat activity.
+const INTERRUPT_FAILURE_DETAIL =
+  "Cafe couldn't confirm that the provider stopped. Check the chat before retrying.";
 const INTERRUPT_RETRY_RESTART_DETAIL =
   "Cafe Code restored a pending Stop after backend restart and cancelled the same provider-owned turn.";
 
@@ -736,10 +740,15 @@ const make = Effect.gen(function* () {
           new ProviderAdapterRequestError({
             provider: "provider",
             method: "thread.turn.start",
-            detail:
-              "_tag" in error && error._tag === "TimeoutError"
-                ? "Preparing the standalone chat directory timed out. No message was sent to the provider."
-                : "Standalone chat directory is unavailable. No message was sent to the provider.",
+            ...("_tag" in error && error._tag === "TimeoutError"
+              ? {
+                  startupFailureCategory: "standalone-workspace-timeout" as const,
+                  detail: providerStartupFailureDetail("standalone-workspace-timeout"),
+                }
+              : {
+                  detail:
+                    "Standalone chat directory is unavailable. No message was sent to the provider.",
+                }),
           }),
       ),
     );
@@ -1797,12 +1806,12 @@ const make = Effect.gen(function* () {
               payload: { recovery: "pending-interrupt" },
             }),
           ),
-          Effect.catchCause((cause) =>
+          Effect.catchCause(() =>
             appendProviderFailureActivity({
               threadId: thread.id,
               kind: "provider.turn.interrupt.failed",
               summary: "Provider turn interrupt recovery failed",
-              detail: formatFailureDetail(cause),
+              detail: INTERRUPT_FAILURE_DETAIL,
               turnId: runtimeTurnId,
               createdAt: recoveredAt,
             }),
@@ -2006,7 +2015,8 @@ const make = Effect.gen(function* () {
             new ProviderAdapterRequestError({
               provider: providerErrorLabel(desiredDriverKind),
               method: "thread.turn.start",
-              detail: "This Codex runtime does not support configured context-window overrides.",
+              startupFailureCategory: "codex-context-unverified",
+              detail: providerStartupFailureDetail("codex-context-unverified"),
             }),
           )
         : Effect.void,
@@ -2035,8 +2045,8 @@ const make = Effect.gen(function* () {
             new ProviderAdapterRequestError({
               provider: providerErrorLabel(desiredDriverKind),
               method: "thread.turn.start",
-              detail:
-                "This Codex owner does not support paired context and compaction configuration.",
+              startupFailureCategory: "codex-context-unverified",
+              detail: providerStartupFailureDetail("codex-context-unverified"),
             }),
           )
         : Effect.void,
@@ -4823,14 +4833,14 @@ const make = Effect.gen(function* () {
             });
           }),
         ),
-        Effect.catchCause((cause) =>
+        Effect.catchCause(() =>
           Effect.gen(function* () {
             const failedAt = DateTime.formatIso(yield* DateTime.now);
             yield* appendProviderFailureActivity({
               threadId: event.payload.threadId,
               kind: "provider.turn.interrupt.failed",
               summary: "Provider turn interrupt failed",
-              detail: formatFailureDetail(cause),
+              detail: INTERRUPT_FAILURE_DETAIL,
               turnId: activeTurnId ?? null,
               createdAt: failedAt,
             });

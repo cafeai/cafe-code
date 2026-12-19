@@ -46,7 +46,7 @@ const fixture = Effect.gen(function* () {
   yield* Effect.promise(() =>
     fs.writeFile(bridgeSource, "// Synthetic fixture; never executed.\n"),
   );
-  const options = { bridgeSource, mcpPort: 12345, executable: process.execPath };
+  const options = { stateDir: root, bridgeSource, mcpPort: 12345, executable: process.execPath };
   const runtime = yield* makeSchedulingSessionRuntime(options);
   yield* Effect.addFinalizer(() => Effect.promise(runtime.close));
   return { runtime, options, sql: yield* SqlClient.SqlClient };

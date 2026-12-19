@@ -4410,6 +4410,14 @@ describe("unstarted message failure visibility", () => {
       "Server temporary storage (/tmp) is full or over quota. Free space and retry.",
     ],
     ["management-tools-attach", "Cafe management tools could not be attached for this session."],
+    [
+      "codex-context-unverified",
+      "Cafe couldn't verify the Codex context window and compaction settings. Retry after the next provider check or review Context window for this chat.",
+    ],
+    [
+      "standalone-workspace-timeout",
+      "Preparing the standalone chat directory timed out. No message was sent to the provider.",
+    ],
     ["glide-attach", "Glide desktop tools could not be attached."],
     ["glide-activate", "Glide desktop tools could not be activated."],
     ["glide-capacity", "Glide reached its computer use connection limit."],

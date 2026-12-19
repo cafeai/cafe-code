@@ -1584,10 +1584,21 @@ export const checkCodexCliProviderStatus = Effect.fn("checkCodexCliProviderStatu
   }
 
   const versionStartedAtMs = yield* Clock.currentTimeMillis;
-  const versionProbe = yield* runCodexCommand(codexSettings, ["--version"], environment).pipe(
+  // An isolated timeout would otherwise clear the daemon's capability
+  // evidence for the entire refresh interval. Give only this read-only
+  // command one more chance, inside the same registry admission and only
+  // after the previous process scope has joined. Never retry a turn, a
+  // login, a failed launch, or an unrecognized version. Only a fresh
+  // successful result may qualify this exact account's runtime.
+  const readVersion = runCodexCommand(codexSettings, ["--version"], environment).pipe(
     Effect.timeoutOption(DEFAULT_TIMEOUT_MS),
     Effect.result,
   );
+  const firstVersion = yield* readVersion;
+  const versionProbe =
+    Result.isSuccess(firstVersion) && Option.isNone(firstVersion.success)
+      ? yield* readVersion
+      : firstVersion;
   const versionFinishedAtMs = yield* Clock.currentTimeMillis;
   const versionDurationMs = Math.max(0, Math.floor(versionFinishedAtMs - versionStartedAtMs));
 

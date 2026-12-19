@@ -5,12 +5,15 @@ import {
 } from "@cafecode/shared/model";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import type * as CodexClient from "effect-codex-app-server/client";
 import type * as CodexSchema from "effect-codex-app-server/schema";
@@ -277,6 +280,75 @@ describe("Codex account-scoped fallback catalogue", () => {
         { phase: "login-status", outcome: "success" },
         { phase: "account-usage", outcome: "skipped" },
       ]);
+    },
+  );
+
+  it.each(["success", "timeout", "rejected"] as const)(
+    "rechecks only a timed-out version command after exact retirement (%s)",
+    async (retry) => {
+      const commands: string[] = [];
+      let held = false;
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
+        return Effect.gen(function* () {
+          expect(held).toBe(false);
+          held = true;
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              held = false;
+            }),
+          );
+          commands.push(command.args.join(" "));
+          const isVersion = command.args[0] === "--version";
+          const hung = isVersion && (commands.length === 1 || retry === "timeout");
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(100 + commands.length),
+            exitCode: Effect.succeed(
+              ChildProcessSpawner.ExitCode(isVersion && retry === "rejected" ? 1 : 0),
+            ),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            // Even a failed second launcher can print a plausible version.
+            stdout: hung
+              ? Stream.never
+              : Stream.make(
+                  new TextEncoder().encode(isVersion ? "codex-cli 0.179.0" : "Not logged in"),
+                ),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          });
+        });
+      });
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            checkCodexCliProviderStatus(
+              decodeCodexSettings({ binaryPath: SYNTHETIC_CODEX_BINARY, homePath: "" }),
+              {},
+            ),
+            { startImmediately: true },
+          );
+          yield* TestClock.adjust("8 seconds");
+          return yield* Fiber.join(fiber);
+        }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+          Effect.provide(Layer.merge(Path.layer, TestClock.layer())),
+          Effect.scoped,
+        ),
+      );
+      expect(held).toBe(false);
+      expect(commands).toEqual([
+        "--version",
+        "--version",
+        ...(retry === "success" ? ["login status"] : []),
+      ]);
+      expect(result.version).toBe(retry === "success" ? "0.179.0" : null);
+      expect(result.probePhases?.[0]?.outcome).toBe(retry === "rejected" ? "error" : retry);
     },
   );
 

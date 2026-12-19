@@ -212,12 +212,19 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
         })().catch(() => response.destroy());
       });
 
+      // Run the compiled bridge against the same private layout that a
+      // long-lived provider gets, using an isolated test profile.
+      const stateDir = await makeTempDir();
       const connFile = await makeSessionMcpConnectionFile({
+        stateDir,
         port: server.port,
         token,
         audience,
       });
       cleanups.push(connFile.remove);
+      expect(path.dirname(path.dirname(connFile.connectionPath))).toBe(
+        path.join(stateDir, "mcp-sessions"),
+      );
 
       // Connection-only mode must not write bridge.mjs into the private directory.
       const entries = await fs.readdir(path.dirname(connFile.connectionPath));
@@ -506,8 +513,19 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
     await vi.waitFor(() => expect(bridge.replies).toHaveLength(nextId - 1));
     expect(httpHits).toBe(0);
 
-    // Now install a valid private connection file and verify HTTP error handling (no retries, no leaks).
+    // A vanished file prevents dispatch, unlike the dropped HTTP response below.
     await fs.unlink(connectionPath);
+    bridge.sendRpc({ jsonrpc: "2.0", id: nextId++, method: "tools/call" });
+    await vi.waitFor(() => expect(bridge.replies).toHaveLength(nextId - 1));
+    expect(bridge.replies.at(-1)).toMatchObject({
+      error: {
+        message:
+          "Cafe Code MCP is unavailable. This session's connection could not be read. No request was sent. Start a new provider session to reconnect.",
+      },
+    });
+    expect(httpHits).toBe(0);
+
+    // Now install a valid private connection file and verify HTTP error handling (no retries, no leaks).
     await writeMcpFile(
       connectionPath,
       JSON.stringify({
@@ -761,7 +779,9 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
       });
     });
 
+    const stateDir = await makeTempDir();
     const prepared = await prepareNativeMcpBridgeLaunch({
+      stateDir,
       nativeBridgeBinary: binary,
       audience: "cafe-code",
       port: server.port,
@@ -772,6 +792,7 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
     cleanups.push(prepared!.files.remove);
 
     const sessionDir = path.dirname(prepared!.files.connectionPath);
+    expect(path.dirname(sessionDir)).toBe(path.join(stateDir, "mcp-sessions"));
     expect(prepared!.launch.command).toBe(path.join(sessionDir, "cafe-mcp-bridge"));
     expect(prepared!.launch.command).not.toBe(binary);
     expect((await fs.readdir(sessionDir)).toSorted()).toEqual([

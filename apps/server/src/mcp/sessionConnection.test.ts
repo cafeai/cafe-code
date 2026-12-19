@@ -76,6 +76,11 @@ it.layer(NodeServices.layer)("launch-time management connection", (it) => {
         yield* Effect.addFinalizer(() => historical.dispose);
         // Ephemeral management grants never pollute persisted SQLite auth_sessions.
         expect((yield* f.credentials.listActive()).length).toBe(0);
+        if (process.platform !== "win32") {
+          const { stateDir } = yield* ServerConfig;
+          const base = yield* f.fs.realPath(f.path.join(stateDir, "mcp-sessions"));
+          expect(f.path.dirname(f.path.dirname(first.launch.args[1]!))).toBe(base);
+        }
         const a = yield* Effect.promise(() => readBridgeConnection(first.launch.args[1]!));
         const b = yield* Effect.promise(() => readBridgeConnection(second.launch.args[1]!));
         const legacy = yield* Effect.promise(() =>

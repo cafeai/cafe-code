@@ -405,7 +405,7 @@ async fn generic_event_loop_preserves_partial_request_when_response_arrives_mid_
     assert_eq!(reply2["id"], 10);
     assert_eq!(
         reply2["error"]["message"],
-        "Cafe Code MCP is unavailable. Open the desktop app and check Settings \u{2192} Cafe tools."
+        "Cafe Code MCP is unavailable. This session's connection could not be read. No request was sent. Start a new provider session to reconnect."
     );
 
     // 4. Split a notifications/cancelled frame across a competing response for slot 3.

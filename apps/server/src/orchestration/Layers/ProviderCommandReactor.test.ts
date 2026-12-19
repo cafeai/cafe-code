@@ -3470,9 +3470,8 @@ describe("ProviderCommandReactor", () => {
             (activity) => activity.kind === "provider.turn.start.failed",
           )?.payload,
         ).toMatchObject({
-          detail: expect.stringContaining(
-            "This Codex owner does not support paired context and compaction configuration.",
-          ),
+          startupFailureCategory: "codex-context-unverified",
+          detail: expect.stringContaining("couldn't verify the Codex context window"),
         });
       },
     );
@@ -3524,9 +3523,8 @@ describe("ProviderCommandReactor", () => {
         detail?.activities.find((activity) => activity.kind === "provider.turn.start.failed")
           ?.payload,
       ).toMatchObject({
-        detail: expect.stringContaining(
-          "This Codex owner does not support paired context and compaction configuration.",
-        ),
+        startupFailureCategory: "codex-context-unverified",
+        detail: expect.stringContaining("couldn't verify the Codex context window"),
       });
     });
 
@@ -3904,7 +3902,8 @@ describe("ProviderCommandReactor", () => {
             ?.payload,
         ).toMatchObject({
           messageId: asMessageId(key),
-          detail: expect.stringContaining("does not support configured context-window overrides"),
+          startupFailureCategory: "codex-context-unverified",
+          detail: expect.stringContaining("couldn't verify the Codex context window"),
         });
         expect(harness.startSession).toHaveBeenCalledTimes(1);
         expect(harness.sendTurn).toHaveBeenCalledTimes(1);
@@ -4532,6 +4531,10 @@ describe("ProviderCommandReactor", () => {
         await harness.drain();
         const thread = await harness.readThreadDetail(threadId);
         expect(thread?.session).toMatchObject({ status: "ready", activeTurnId: null });
+        expect(
+          thread?.activities.find((activity) => activity.kind === "provider.turn.start.failed")
+            ?.payload,
+        ).toMatchObject({ startupFailureCategory: "standalone-workspace-timeout" });
         expect(thread?.session?.lastError).toContain(
           "Preparing the standalone chat directory timed out.",
         );
@@ -11621,57 +11624,76 @@ describe("ProviderCommandReactor", () => {
     ).toBe(false);
   });
 
-  it("reacts to thread.turn.interrupt-requested by calling provider interrupt", async () => {
-    const harness = await createHarness();
-    const now = "2026-01-01T00:00:00.000Z";
+  it.each(["success", "cleanup failure"] as const)(
+    "reacts to thread.turn.interrupt-requested by calling provider interrupt (%s)",
+    async (outcome) => {
+      const harness = await createHarness();
+      if (outcome === "cleanup failure") {
+        harness.interruptTurn.mockReturnValueOnce(
+          Effect.die(new Error("VisualizationApiError: /private/session/connection.json")),
+        );
+      }
+      const now = "2026-01-01T00:00:00.000Z";
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-set"),
-        threadId: ThreadId.make("thread-1"),
-        session: {
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-session-set"),
           threadId: ThreadId.make("thread-1"),
-          status: "running",
-          providerName: "codex",
-          runtimeMode: "full-access",
-          activeTurnId: asTurnId("turn-1"),
-          lastError: null,
-          updatedAt: now,
-        },
-        createdAt: now,
-      }),
-    );
-
-    const interruptReceipt = await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.interrupt",
-        commandId: CommandId.make("cmd-turn-interrupt"),
-        threadId: ThreadId.make("thread-1"),
-        turnId: asTurnId("turn-1"),
-        createdAt: now,
-      }),
-    );
-
-    await waitFor(() => harness.interruptTurn.mock.calls.length === 1);
-    expect(harness.interruptTurn.mock.calls[0]?.[0]).toEqual({
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-    await waitFor(async () => {
-      const readModel = await harness.readModel();
-      const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
-      const activity = thread?.activities.find(
-        (activity) => activity.kind === "provider.turn.interrupt.completed",
+          session: {
+            threadId: ThreadId.make("thread-1"),
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: asTurnId("turn-1"),
+            lastError: null,
+            updatedAt: now,
+          },
+          createdAt: now,
+        }),
       );
-      if (!activity) return false;
-      expect(activity).toMatchObject({
-        turnId: asTurnId("turn-1"),
-        payload: { requestedAt: now, interruptIntentSequence: interruptReceipt.sequence },
+
+      const interruptReceipt = await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.interrupt",
+          commandId: CommandId.make("cmd-turn-interrupt"),
+          threadId: ThreadId.make("thread-1"),
+          turnId: asTurnId("turn-1"),
+          createdAt: now,
+        }),
+      );
+
+      await waitFor(() => harness.interruptTurn.mock.calls.length === 1);
+      expect(harness.interruptTurn.mock.calls[0]?.[0]).toEqual({
+        threadId: "thread-1",
+        turnId: "turn-1",
       });
-      return true;
-    });
-  });
+      await waitFor(async () => {
+        const readModel = await harness.readModel();
+        const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+        if (outcome === "cleanup failure") {
+          const failure = thread?.activities.find(
+            (entry) => entry.kind === "provider.turn.interrupt.failed",
+          );
+          if (!failure) return false;
+          expect(failure.payload).toMatchObject({
+            detail: expect.stringContaining("couldn't confirm that the provider stopped"),
+          });
+          expect(JSON.stringify(failure)).not.toContain("private/session");
+          return true;
+        }
+        const activity = thread?.activities.find(
+          (activity) => activity.kind === "provider.turn.interrupt.completed",
+        );
+        if (!activity) return false;
+        expect(activity).toMatchObject({
+          turnId: asTurnId("turn-1"),
+          payload: { requestedAt: now, interruptIntentSequence: interruptReceipt.sequence },
+        });
+        return true;
+      });
+    },
+  );
 
   it("pauses and durably synchronizes an active Codex goal after interrupt", async () => {
     const harness = await createHarness({ threadGoals: "supported" });

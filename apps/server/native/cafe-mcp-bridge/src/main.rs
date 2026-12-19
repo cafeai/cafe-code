@@ -1143,11 +1143,13 @@ impl BridgeState {
             return;
         }
 
+        // No HTTP operation has started. Keep this distinct from a lost reply,
+        // where a mutation may already have completed. Never expose the path.
         let Some(connection) = read_bridge_connection(&self.connection_path, self.target) else {
             if let Some(ref id) = req.id {
                 self.wq.push(build_error_reply(
                     Some(id),
-                    "Cafe Code MCP is unavailable. Open the desktop app and check Settings \u{2192} Cafe tools.",
+                    "Cafe Code MCP is unavailable. This session's connection could not be read. No request was sent. Start a new provider session to reconnect.",
                 ));
             }
             return;
@@ -1200,7 +1202,7 @@ impl BridgeState {
                     let msg = if is_tools_call {
                         "The Cafe MCP connection was lost. The tool may have completed; check its result before repeating the action."
                     } else {
-                        "Cafe Code MCP is unavailable. Open the desktop app and check Settings \u{2192} Cafe tools."
+                        "Cafe Code MCP is unavailable. Check the Cafe server connection."
                     };
                     (
                         rpc_id.as_ref().map(|id| build_error_reply(Some(id), msg)),
@@ -1212,7 +1214,7 @@ impl BridgeState {
                         let msg = if status == 403 {
                             "Cafe Code MCP is off or this connection is not authorized."
                         } else {
-                            "Cafe Code MCP is unavailable. Check Settings \u{2192} Cafe tools in the desktop app."
+                            "Cafe Code MCP is unavailable. Check the Cafe server connection."
                         };
                         (
                             rpc_id.as_ref().map(|id| build_error_reply(Some(id), msg)),
@@ -1227,7 +1229,7 @@ impl BridgeState {
                                 let msg = if is_tools_call {
                                     "The Cafe MCP connection was lost. The tool may have completed; check its result before repeating the action."
                                 } else {
-                                    "Cafe Code MCP is unavailable. Open the desktop app and check Settings \u{2192} Cafe tools."
+                                    "Cafe Code MCP is unavailable. Check the Cafe server connection."
                                 };
                                 (Some(build_error_reply(Some(expected_id), msg)), None)
                             }

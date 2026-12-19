@@ -7,7 +7,7 @@ import { readMcpFile, writeMcpFile } from "./privateFiles.ts";
 
 /** A server-minted temporary capability directory avoids writing into provider
  * homes or weakening the external installer's deliberately strict ancestor
- * policy. The OS chooses the namespace; no chat/profile text becomes a path. */
+ * policy. Only the backend chooses the parent and the OS mints each leaf. */
 export interface SessionMcpConnectionFile {
   readonly connectionPath: string;
   readonly replaceToken: (token: string) => Promise<void>;
@@ -79,10 +79,60 @@ export function isSessionMcpTempStorageFullError(error: unknown): boolean {
   return false;
 }
 
+function hasCode(error: unknown, code: string): boolean {
+  return error !== null && typeof error === "object" && "code" in error && error.code === code;
+}
+
+/**
+ * A detached provider can outlive OS sweeps of the temporary directory.
+ * Both bridges reread connection.json on every call, even after a successful
+ * initialize. Give POSIX providers a private temporary namespace inside their
+ * own profile for the entire grant lifetime. Never recreate a missing token or
+ * silently fall back to another profile. Windows retains its user temp ACL.
+ * Standalone fixtures without a backend profile keep their isolated temp root.
+ */
+async function sessionParent(stateDir: string | undefined): Promise<string> {
+  if (stateDir === undefined || process.platform === "win32") return fs.realpath(os.tmpdir());
+  if (!path.isAbsolute(stateDir)) throw unavailable();
+  const state = await fs.lstat(stateDir, { bigint: true });
+  const uid = BigInt(process.getuid!());
+  if (!state.isDirectory() || state.uid !== uid || (state.mode & 0o022n) !== 0n)
+    throw unavailable();
+  const profile = await fs.realpath(stateDir);
+  const parent = path.join(profile, "mcp-sessions");
+  try {
+    await fs.mkdir(parent, { mode: 0o700 });
+  } catch (error) {
+    if (!hasCode(error, "EEXIST")) throw error;
+  }
+  // Other live sessions and draining daemons can share the parent. A link,
+  // a foreign directory, or a public namespace is never a usable substitute.
+  const info = await fs.lstat(parent, { bigint: true });
+  if (
+    !info.isDirectory() ||
+    info.uid !== uid ||
+    (info.mode & 0o077n) !== 0n ||
+    !sameFile(state, await fs.lstat(profile, { bigint: true }))
+  )
+    throw unavailable();
+  return parent;
+}
+
+/** Only absence is a completed removal. Never swallow a changed inode, a
+ * permission error, or a non-empty directory containing an unknown file. */
+async function allowAbsent(cleanup: () => Promise<void>): Promise<void> {
+  try {
+    await cleanup();
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) throw error;
+  }
+}
+
 async function makePrivateSessionMcpDir(input: {
   readonly bridgeSource?: string;
   readonly bridgeName?: string;
   readonly bridgeMode?: number;
+  readonly stateDir?: string | undefined;
   readonly port: number;
   readonly token: string;
   readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
@@ -122,7 +172,8 @@ async function makePrivateSessionMcpDir(input: {
   const initialConnection = connection(input.token);
   let remove: (() => Promise<void>) | undefined;
   try {
-    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "cafe-mcp-")));
+    const parent = await sessionParent(input.stateDir);
+    const root = await fs.mkdtemp(path.join(parent, "cafe-mcp-"));
     const rootIdentity = await fs.lstat(root, { bigint: true });
     if (
       !rootIdentity.isDirectory() ||
@@ -152,17 +203,20 @@ async function makePrivateSessionMcpDir(input: {
       // Never recursively remove a path that might now name someone else's
       // directory. Only exact files created here may be removed; replacements,
       // unexpected children, and renamed namespaces are preserved for inspection.
-      await assertRoot();
       for (const [filePath, identity] of files) {
-        await assertRoot();
-        const current = await fs.lstat(filePath, { bigint: true });
-        if (!current.isFile() || current.isSymbolicLink() || !sameFile(current, identity))
-          throw unavailable();
-        await fs.unlink(filePath);
+        await allowAbsent(async () => {
+          await assertRoot();
+          const current = await fs.lstat(filePath, { bigint: true });
+          if (!current.isFile() || current.nlink !== 1n || !sameFile(current, identity))
+            throw unavailable();
+          await fs.unlink(filePath);
+        });
         files.delete(filePath);
       }
-      await assertRoot();
-      await fs.rmdir(root);
+      await allowAbsent(async () => {
+        await assertRoot();
+        await fs.rmdir(root);
+      });
       removed = true;
     };
     remove = () => {
@@ -237,6 +291,7 @@ async function makePrivateSessionMcpDir(input: {
 }
 
 export async function makeSessionMcpConnectionFile(input: {
+  readonly stateDir?: string | undefined;
   readonly port: number;
   readonly token: string;
   readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
@@ -249,11 +304,13 @@ export async function makeSessionMcpConnectionFile(input: {
  * transient AppImage mounts that can disappear when the GUI exits ("Leave Running"). */
 export async function makeSessionMcpNativeFiles(input: {
   readonly nativeBridgeSource: string;
+  readonly stateDir?: string | undefined;
   readonly port: number;
   readonly token: string;
   readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
 }): Promise<SessionMcpFiles> {
   const { bridgePath, connectionPath, replaceToken, remove } = await makePrivateSessionMcpDir({
+    stateDir: input.stateDir,
     bridgeSource: input.nativeBridgeSource,
     bridgeName: "cafe-mcp-bridge",
     bridgeMode: 0o700,
@@ -267,6 +324,7 @@ export async function makeSessionMcpNativeFiles(input: {
 
 export async function makeSessionMcpFiles(input: {
   readonly bridgeSource: string;
+  readonly stateDir?: string | undefined;
   readonly port: number;
   readonly token: string;
   readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";

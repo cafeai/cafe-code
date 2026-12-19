@@ -39,6 +39,7 @@ import {
   ClaudeVisualizationCompletionObserver,
 } from "../../visualizations/nativePrivacy.ts";
 import {
+  disposeVisualizationSession,
   readVisualizationSessionBroker,
   type VisualizationSessionBinding,
 } from "../../visualizations/sessionRuntime.ts";
@@ -10980,11 +10981,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     yield* Effect.promise(() => context.schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
       Effect.catchCause(() => Effect.logWarning("Claude scheduling cleanup remains pending.")),
     );
-    yield* Effect.promise(() => context.visualizationBinding?.dispose() ?? Promise.resolve()).pipe(
-      Effect.catch(() =>
-        Effect.logWarning("Private visualization session cleanup remains incomplete."),
-      ),
-    );
+    yield* disposeVisualizationSession(context.visualizationBinding);
     // All advisory reads were already fenced synchronously above. Keep the
     // original native capability-revocation order ahead of this publication.
     yield* retireCredentialExpiryOwner(context, credentialExpiryOwner);
@@ -12462,11 +12459,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               Effect.logWarning("Claude scheduling cleanup remains pending."),
             ),
           );
-          yield* Effect.promise(() => visualizationBinding?.dispose() ?? Promise.resolve()).pipe(
-            Effect.catch(() =>
-              Effect.logWarning("Private visualization session cleanup remains incomplete."),
-            ),
-          );
+          yield* disposeVisualizationSession(visualizationBinding);
           if (startedContext) {
             yield* stopSessionInternal(startedContext, { emitExitEvent: false });
           } else if (startedQuery) {

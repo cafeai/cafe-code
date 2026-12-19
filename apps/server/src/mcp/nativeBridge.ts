@@ -261,6 +261,7 @@ export async function prepareNativeMcpBridgeLaunch(input: {
   readonly port: number;
   readonly token: string;
   readonly isAppImage?: boolean;
+  readonly stateDir?: string | undefined;
 }): Promise<PreparedNativeMcpBridgeLaunch | undefined> {
   if (!input.nativeBridgeBinary || !isVerifiedNativeMcpBridgeBinary(input.nativeBridgeBinary)) {
     return undefined;
@@ -271,6 +272,7 @@ export async function prepareNativeMcpBridgeLaunch(input: {
     let copied: Awaited<ReturnType<typeof makeSessionMcpNativeFiles>>;
     try {
       copied = await makeSessionMcpNativeFiles({
+        stateDir: input.stateDir,
         nativeBridgeSource: input.nativeBridgeBinary,
         port: input.port,
         token: input.token,
@@ -296,6 +298,7 @@ export async function prepareNativeMcpBridgeLaunch(input: {
     };
   }
   const files = await makeSessionMcpConnectionFile({
+    stateDir: input.stateDir,
     port: input.port,
     token: input.token,
     audience: input.audience,

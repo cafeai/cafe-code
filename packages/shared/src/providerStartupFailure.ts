@@ -4,6 +4,8 @@ import { uiText, type UiLocale } from "./i18n.ts";
 export type ProviderStartupFailureCategory =
   | "temp-storage-full"
   | "management-tools-attach"
+  | "codex-context-unverified"
+  | "standalone-workspace-timeout"
   | "glide-attach"
   | "glide-activate"
   | "glide-capacity"
@@ -19,6 +21,8 @@ export function readProviderStartupFailureCategory(
   switch (value) {
     case "temp-storage-full":
     case "management-tools-attach":
+    case "codex-context-unverified":
+    case "standalone-workspace-timeout":
     case "glide-attach":
     case "glide-activate":
     case "glide-capacity":
@@ -42,6 +46,20 @@ export function providerStartupFailureDetail(
     case "temp-storage-full":
       return uiText(
         "Server temporary storage (/tmp) is full or over quota. Free space and retry.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "codex-context-unverified":
+      return uiText(
+        "Cafe couldn't verify the Codex context window and compaction settings. Retry after the next provider check or review Context window for this chat.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "standalone-workspace-timeout":
+      return uiText(
+        "Preparing the standalone chat directory timed out. No message was sent to the provider.",
         undefined,
         undefined,
         locale,

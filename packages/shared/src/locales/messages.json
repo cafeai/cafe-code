@@ -952,7 +952,7 @@
   },
   "An attached image exceeds this provider's size limit. Remove or shrink it and try again.": {
     "message": "An attached image exceeds this provider's size limit. Remove or shrink it and try again.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:68"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:86"]
   },
   "An earlier reset''s result is unconfirmed. Retry the same reset to check it safely.": {
     "message": "An earlier reset''s result is unconfirmed. Retry the same reset to check it safely.",
@@ -1952,6 +1952,10 @@
       "apps/web/src/hooks/useComposerDictation.ts:56"
     ]
   },
+  "Cafe couldn't verify the Codex context window and compaction settings. Retry after the next provider check or review Context window for this chat.": {
+    "message": "Cafe couldn't verify the Codex context window and compaction settings. Retry after the next provider check or review Context window for this chat.",
+    "locations": ["packages/shared/src/providerStartupFailure.ts:54"]
+  },
   "Cafe couldn’t verify OpenAI’s Computer Use tools. Update ChatGPT and reinstall Any App.": {
     "message": "Cafe couldn’t verify OpenAI’s Computer Use tools. Update ChatGPT and reinstall Any App.",
     "locations": ["apps/web/src/components/settings/ComputerUseSettings.tsx:125"]
@@ -1962,7 +1966,7 @@
   },
   "Cafe management tools could not be attached for this session.": {
     "message": "Cafe management tools could not be attached for this session.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:50"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:68"]
   },
   "Cafe recovery{hasCount, select, yes { · Retry #{count}{lowerBound, select, yes {+} other {}}} other {}}": {
     "message": "Cafe recovery{hasCount, select, yes { · Retry #{count}{lowerBound, select, yes {+} other {}}} other {}}",
@@ -6893,15 +6897,15 @@
   },
   "Glide desktop tools could not be activated.": {
     "message": "Glide desktop tools could not be activated.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:59"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:77"]
   },
   "Glide desktop tools could not be attached.": {
     "message": "Glide desktop tools could not be attached.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:57"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:75"]
   },
   "Glide reached its computer use connection limit.": {
     "message": "Glide reached its computer use connection limit.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:61"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:79"]
   },
   "Global dictation": {
     "message": "Global dictation",
@@ -10281,6 +10285,10 @@
     "message": "Preparing preview",
     "locations": ["apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:412"]
   },
+  "Preparing the standalone chat directory timed out. No message was sent to the provider.": {
+    "message": "Preparing the standalone chat directory timed out. No message was sent to the provider.",
+    "locations": ["packages/shared/src/providerStartupFailure.ts:61"]
+  },
   "Preparing the update": {
     "message": "Preparing the update",
     "locations": ["apps/web/src/components/settings/ProviderUpdateFailureDetails.logic.ts:119"]
@@ -12778,7 +12786,7 @@
   },
   "Server temporary storage (/tmp) is full or over quota. Free space and retry.": {
     "message": "Server temporary storage (/tmp) is full or over quota. Free space and retry.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:43"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:47"]
   },
   "Servers are saved to this Axiom account. Tool selection applies to this conversation. Changes require idle work.": {
     "message": "Servers are saved to this Axiom account. Tool selection applies to this conversation. Changes require idle work.",
@@ -14151,7 +14159,7 @@
   },
   "The attached images exceed this provider's combined per-message size limit. Remove some images and try again.": {
     "message": "The attached images exceed this provider's combined per-message size limit. Remove some images and try again.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:75"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:93"]
   },
   "The attachment could not be retained. Please retry the upload.": {
     "message": "The attachment could not be retained. Please retry the upload.",
@@ -14689,7 +14697,7 @@
   },
   "These attachments exceed this provider's attachment count or size limit. Remove some attachments and try again.": {
     "message": "These attachments exceed this provider's attachment count or size limit. Remove some attachments and try again.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:96"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:114"]
   },
   "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.": {
     "message": "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.",
@@ -14943,7 +14951,7 @@
   },
   "This provider does not accept one of the attached image formats. Use PNG, JPEG, or WebP and try again.": {
     "message": "This provider does not accept one of the attached image formats. Use PNG, JPEG, or WebP and try again.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:82"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:100"]
   },
   "This provider hasn’t confirmed steering support. Follow-ups wait for idle until it does.": {
     "message": "This provider hasn’t confirmed steering support. Follow-ups wait for idle until it does.",
@@ -14955,7 +14963,7 @@
   },
   "This provider session or model does not accept image attachments. Remove the images or switch models and try again.": {
     "message": "This provider session or model does not accept image attachments. Remove the images or switch models and try again.",
-    "locations": ["packages/shared/src/providerStartupFailure.ts:89"]
+    "locations": ["packages/shared/src/providerStartupFailure.ts:107"]
   },
   "This question's answer changed in another view. Review the follow-up queue before trying again.": {
     "message": "This question's answer changed in another view. Review the follow-up queue before trying again.",
