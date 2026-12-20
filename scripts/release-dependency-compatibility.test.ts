@@ -6,6 +6,81 @@ import { describe, expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
 
 describe("release build dependency compatibility", () => {
+  it("preserves builder exclusions and round-trips a streamed ASAR through the archive tools", async () => {
+    // Resolve at the actual packaging boundary. A working hoisted copy can
+    // otherwise mask an incompatible API under the builder or native rebuilder.
+    const builder = createRequire(require.resolve("app-builder-lib"));
+    const rebuild = createRequire(builder.resolve("@electron/rebuild"));
+    const native = createRequire(rebuild.resolve("node-gyp"));
+    const tar = builder("tar") as typeof import("tar");
+    const nativeTar = native("tar") as typeof import("tar");
+    const asar = builder("@electron/asar") as typeof import("@electron/asar");
+    const { FileMatcher } = builder(
+      "app-builder-lib/out/fileMatcher.js",
+    ) as typeof import("app-builder-lib/out/fileMatcher.js");
+    const fs = require("node:fs") as typeof import("node:fs");
+    const { join } = require("node:path") as typeof import("node:path");
+    const { tmpdir } = require("node:os") as typeof import("node:os");
+    const root = fs.mkdtempSync(join(tmpdir(), "cafe-archive-"));
+    const archive = join(root, "app.asar");
+    const crawled = join(root, "files.asar");
+    const output = join(root, "unpacked");
+    const restored = join(output, "app.asar");
+    try {
+      fs.mkdirSync(output);
+      const source = join(root, "dist", "index.js");
+      fs.mkdirSync(join(root, "dist"));
+      fs.writeFileSync(source, "fixture");
+      const stat = fs.statSync(source);
+      const include = new FileMatcher(root, output, (pattern) => pattern, [
+        "dist",
+        "!dist/private/**",
+      ]).createFilter();
+      expect(include(source, stat)).toBe(true);
+      expect(include(join(root, "dist", "private", "index.js"), stat)).toBe(false);
+
+      // The universal packager uses ASAR's directory crawler. Glob 14 returns
+      // promises, so keeping a callback-based ASAR here would hang this path.
+      fs.writeFileSync(join(root, "dist", "skip.txt"), "excluded");
+      await asar.createPackageWithOptions(join(root, "dist"), crawled, {
+        globOptions: { ignore: ["**/skip.txt"] },
+      });
+      expect(asar.extractFile(crawled, "index.js").toString()).toBe("fixture");
+      expect(asar.listPackage(crawled, { isPack: false })).toHaveLength(1);
+
+      // ASAR reads the stream once for integrity and again for its contents.
+      // Use the builder's portable prefix and the native installer's strip/filter
+      // contract so a major API mismatch fails before publication.
+      await asar.createPackageFromStreams(archive, [
+        {
+          type: "file",
+          path: "index.js",
+          stat,
+          unpacked: false,
+          streamGenerator: () => fs.createReadStream(source),
+        },
+      ]);
+      const file = join(root, "package.tar");
+      await tar.create({ cwd: root, file, prefix: "package", portable: true }, [
+        "app.asar",
+        "dist",
+      ]);
+      await nativeTar.extract({
+        cwd: output,
+        // Pass a small iterable like node-gyp's download, without network IO.
+        input: [fs.readFileSync(file)],
+        strip: 1,
+        filter: (path) => path.endsWith(".asar"),
+      });
+      expect(fs.readdirSync(output)).toEqual(["app.asar"]);
+      expect(asar.extractFile(restored, "index.js").toString()).toBe("fixture");
+    } finally {
+      asar.uncache(crawled);
+      asar.uncache(restored);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("preserves the actual Electron downloader's proxy bootstrap and NO_PROXY after the agent upgrade", async (context) => {
     // The bootstrap deliberately patches Node's HTTP modules. This file uses
     // the existing isolated Vitest worker and restores those exact module

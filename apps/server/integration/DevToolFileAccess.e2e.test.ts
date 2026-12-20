@@ -371,7 +371,7 @@ it("keeps Vite and multi-project Vitest Browser Mode file denials on real HTTP s
       .find((line) => line.startsWith("CAFE_DEV_TOOL_BOUNDARY_OK "));
     expect(receiptLine).toBeDefined();
     expect(JSON.parse(receiptLine!.slice("CAFE_DEV_TOOL_BOUNDARY_OK ".length))).toEqual({
-      vite: "8.3.3",
+      vite: "8.3.8",
       vitest: "5.0.5",
       browserProvider: "5.0.5",
       viteDenied: 12,

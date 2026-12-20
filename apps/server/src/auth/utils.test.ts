@@ -1,4 +1,5 @@
 import * as Option from "effect/Option";
+import * as Cookies from "effect/unstable/http/Cookies";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -35,6 +36,43 @@ describe("profile session cookie names", () => {
     expect(resolveHttpsSessionCookieName({ port: 13776, dataProfile: "debug" })).toBe(
       "t3_debug_session_https_13776",
     );
+  });
+});
+
+// Exercise the installed Effect cookie implementation used by HttpServerResponse.
+// Its pinned beta predates the field-specific validation in GHSA-chp3-j5qr-2vfr.
+describe("session cookie header boundaries", () => {
+  it("keeps the HTTPS session flags and encodes delimiters in values", () => {
+    const name = resolveHttpsSessionCookieName({ port: 13774, dataProfile: "debug" });
+    const cookie = Cookies.makeCookieUnsafe(name, "opaque;value", {
+      path: "/",
+      sameSite: "lax",
+      httpOnly: true,
+      secure: true,
+    });
+    const [pair, ...attributes] = Cookies.serializeCookie(cookie).split("; ");
+    expect(pair).toBe(`${name}=opaque%3Bvalue`);
+    expect(attributes.toSorted()).toEqual(["HttpOnly", "Path=/", "SameSite=Lax", "Secure"]);
+  });
+
+  it("rejects invalid names and attribute separators before storing a cookie", () => {
+    expect(Cookies.makeCookie("bad name", "ok")).toMatchObject({
+      failure: { reason: { _tag: "InvalidCookieName" } },
+    });
+    expect(Cookies.toSetCookieHeaders(Cookies.fromSetCookie("bad name=ok"))).toEqual([]);
+    expect(Cookies.makeCookie("session", "ok", { domain: "example.test;" })).toMatchObject({
+      failure: { reason: { _tag: "InvalidCookieDomain" } },
+    });
+    expect(Cookies.makeCookie("session", "ok", { path: "/;" })).toMatchObject({
+      failure: { reason: { _tag: "InvalidCookiePath" } },
+    });
+  });
+
+  it("revalidates retained options at serialization time", () => {
+    const options = { path: "/" };
+    const cookie = Cookies.makeCookieUnsafe("session", "ok", options);
+    options.path = "/invalid;";
+    expect(() => Cookies.serializeCookie(cookie)).toThrow(Cookies.CookiesError);
   });
 });
 

@@ -179,7 +179,7 @@ describe("repository toolchain policy", () => {
     expect(resolutions["global-agent"]).toBe("^4.1.3");
     expect(resolutions["http-cache-semantics"]).toBe("^4.3.0");
     expect(resolutions.katex).toBe("^0.18.11");
-    expect(resolutions["source-map-js"]).toBe("^1.2.2");
+    expect(resolutions["source-map-js"]).toBe("^1.3.0");
     const lock = parse(readFileSync(resolve(repoRoot, "yarn.lock"), "utf8")) as Record<
       string,
       { version?: string }
@@ -193,7 +193,7 @@ describe("repository toolchain policy", () => {
       "global-agent": { 4: [1, 3] },
       "http-cache-semantics": { 4: [3, 0] },
       katex: { 0: [18, 2] },
-      "source-map-js": { 1: [2, 2] },
+      "source-map-js": { 1: [3, 0] },
       // Security floors apply to every installed copy, including transitive
       // adapters and Effect's formerly separate TOML dependency. A patched
       // direct dependency must not conceal an older vulnerable nested copy.
@@ -211,7 +211,19 @@ describe("repository toolchain policy", () => {
       // These servers run only during development/verification, but their
       // filesystem admission still protects the machine running Cafe's tools.
       // A fixed direct pin must not hide a vulnerable transitive server copy.
-      vite: { 8: [3, 3] },
+      vite: { 8: [3, 7] },
+      // The Vite fix also depends on Rolldown's platform-specific native code.
+      // Check the other compiler users and every target, including non-host ones.
+      rolldown: { 1: [2, 19] },
+      // Keep the updater and build tools on their own patched semver majors.
+      // The remaining minimatch 5 consumer predates the affected 7+ API.
+      semver: { 5: [7, 3], 6: [3, 2], 7: [8, 6] },
+      // Earlier node-gyp releases expect tar.extract() to return a writable
+      // stream. Tar 8 instead accepts its input as an option and returns a promise.
+      "node-gyp": { 13: [2, 0] },
+      tar: { 8: [0, 2] },
+      glob: { 14: [0, 6] },
+      minimatch: { 5: [1, 9], 11: [0, 8] },
       vitest: { 5: [0, 5] },
       "@vitest/browser": { 5: [0, 5] },
       "@vitest/ui": { 5: [0, 5] },
@@ -233,6 +245,14 @@ describe("repository toolchain policy", () => {
           descriptor,
         ).toBe(true);
       }
+    }
+    const webCompiler = readStringMap(readJson("apps/web/package.json").devDependencies).rolldown;
+    const bindings = Object.entries(lock).filter(([descriptor]) =>
+      descriptor.startsWith("@rolldown/binding-"),
+    );
+    expect(bindings.length).toBeGreaterThan(0);
+    for (const [descriptor, entry] of bindings) {
+      expect(entry.version, descriptor).toBe(webCompiler);
     }
     // No patched sprintf-js release exists. Remove its obsolete logger branch
     // instead of suppressing that advisory or substituting a version label.

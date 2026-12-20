@@ -605,3 +605,188 @@ index 009fbc0e..0f8581b0 100644
 +  /** Local socket-handler defects end the generation without automatic retry. */
 +  readonly onProtocolDefect?: Effect.Effect<void> | undefined
  }>()("effect/rpc/RpcClient/ConnectionHooks") {}
+diff --git a/dist/unstable/http/Cookies.js b/dist/unstable/http/Cookies.js
+index a1df465..5dd8183 100644
+--- a/dist/unstable/http/Cookies.js
++++ b/dist/unstable/http/Cookies.js
+@@ -160,7 +160,7 @@ function parseSetCookie(header) {
+     return undefined;
+   }
+   const name = parts[0].slice(0, firstEqual);
+-  if (!fieldContentRegExp.test(name)) {
++  if (!cookieNameRegExp.test(name)) {
+     return undefined;
+   }
+   const valueEncoded = parts[0].slice(firstEqual + 1);
+@@ -296,6 +296,11 @@ export const empty = /*#__PURE__*/fromIterable([]);
+ export const isEmpty = self => Record.isEmptyRecord(self.cookies);
+ // oxlint-disable-next-line no-control-regex
+ const fieldContentRegExp = /^[\u0009\u0020-\u007e\u0080-\u00ff]+$/;
++// Backport Effect 4a57af24 (GHSA-chp3-j5qr-2vfr). Each field has its own grammar.
++const cookieNameRegExp = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
++// oxlint-disable-next-line no-control-regex
++const cookieDomainRegExp = /^[\u0009\u0020-\u003a\u003c-\u007e\u0080-\u00ff]+$/;
++const cookiePathRegExp = /^[\u0020-\u003a\u003c-\u007e]+$/;
+ const CookieProto = {
+   [CookieTypeId]: CookieTypeId,
+   ...Inspectable.BaseProto,
+@@ -315,23 +320,10 @@ const CookieProto = {
+  * @category constructors
+  */
+ export function makeCookie(name, value, options) {
+-  if (!fieldContentRegExp.test(name)) {
+-    return Result.fail(CookiesError.fromReason("InvalidCookieName"));
+-  }
+   const encodedValue = encodeURIComponent(value);
+-  if (encodedValue && !fieldContentRegExp.test(encodedValue)) {
+-    return Result.fail(CookiesError.fromReason("InvalidCookieValue"));
+-  }
+-  if (options !== undefined) {
+-    if (options.domain !== undefined && !fieldContentRegExp.test(options.domain)) {
+-      return Result.fail(CookiesError.fromReason("InvalidCookieDomain"));
+-    }
+-    if (options.path !== undefined && !fieldContentRegExp.test(options.path)) {
+-      return Result.fail(CookiesError.fromReason("InvalidCookiePath"));
+-    }
+-    if (options.maxAge !== undefined && !Duration.isFinite(Duration.fromInputUnsafe(options.maxAge))) {
+-      return Result.fail(CookiesError.fromReason("CookieInfinityMaxAge"));
+-    }
++  const error = validateCookie(name, encodedValue, options);
++  if (error !== undefined) {
++    return Result.fail(error);
+   }
+   return Result.succeed(Object.assign(Object.create(CookieProto), {
+     name,
+@@ -340,6 +332,24 @@ export function makeCookie(name, value, options) {
+     options
+   }));
+ }
++function validateCookie(name, encodedValue, options) {
++  if (!cookieNameRegExp.test(name)) {
++    return CookiesError.fromReason("InvalidCookieName");
++  }
++  if (encodedValue && !fieldContentRegExp.test(encodedValue)) {
++    return CookiesError.fromReason("InvalidCookieValue");
++  }
++  if (options?.domain !== undefined && !cookieDomainRegExp.test(options.domain)) {
++    return CookiesError.fromReason("InvalidCookieDomain");
++  }
++  if (options?.path !== undefined && !cookiePathRegExp.test(options.path)) {
++    return CookiesError.fromReason("InvalidCookiePath");
++  }
++  if (options?.maxAge !== undefined && !Duration.isFinite(Duration.fromInputUnsafe(options.maxAge))) {
++    return CookiesError.fromReason("CookieInfinityMaxAge");
++  }
++}
++
+ /**
+  * Create a new cookie, throwing an error if invalid
+  *
+@@ -471,6 +481,11 @@ export const setAllUnsafe = /*#__PURE__*/dual(2, (self, cookies) => Result.getOr
+  * @category encoding
+  */
+ export function serializeCookie(self) {
++  // Recheck at the header boundary because callers can retain and mutate options.
++  const error = validateCookie(self.name, self.valueEncoded, self.options);
++  if (error !== undefined) {
++    throw error;
++  }
+   let str = self.name + "=" + self.valueEncoded;
+   if (self.options === undefined) {
+     return str;
+diff --git a/src/unstable/http/Cookies.ts b/src/unstable/http/Cookies.ts
+index f4e9c34..f30d439 100644
+--- a/src/unstable/http/Cookies.ts
++++ b/src/unstable/http/Cookies.ts
+@@ -241,7 +241,7 @@ function parseSetCookie(header: string): Cookie | undefined {
+     return undefined
+   }
+   const name = parts[0].slice(0, firstEqual)
+-  if (!fieldContentRegExp.test(name)) {
++  if (!cookieNameRegExp.test(name)) {
+     return undefined
+   }
+
+@@ -377,6 +377,11 @@ export const isEmpty = (self: Cookies): boolean => Record.isEmptyRecord(self.coo
+
+ // oxlint-disable-next-line no-control-regex
+ const fieldContentRegExp = /^[\u0009\u0020-\u007e\u0080-\u00ff]+$/
++// Backport Effect 4a57af24 (GHSA-chp3-j5qr-2vfr). Each field has its own grammar.
++const cookieNameRegExp = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
++// oxlint-disable-next-line no-control-regex
++const cookieDomainRegExp = /^[\u0009\u0020-\u003a\u003c-\u007e\u0080-\u00ff]+$/
++const cookiePathRegExp = /^[\u0020-\u003a\u003c-\u007e]+$/
+
+ const CookieProto = {
+   [CookieTypeId]: CookieTypeId,
+@@ -402,26 +407,10 @@ export function makeCookie(
+   value: string,
+   options?: Cookie["options"] | undefined
+ ): Result.Result<Cookie, CookiesError> {
+-  if (!fieldContentRegExp.test(name)) {
+-    return Result.fail(CookiesError.fromReason("InvalidCookieName"))
+-  }
+   const encodedValue = encodeURIComponent(value)
+-  if (encodedValue && !fieldContentRegExp.test(encodedValue)) {
+-    return Result.fail(CookiesError.fromReason("InvalidCookieValue"))
+-  }
+-
+-  if (options !== undefined) {
+-    if (options.domain !== undefined && !fieldContentRegExp.test(options.domain)) {
+-      return Result.fail(CookiesError.fromReason("InvalidCookieDomain"))
+-    }
+-
+-    if (options.path !== undefined && !fieldContentRegExp.test(options.path)) {
+-      return Result.fail(CookiesError.fromReason("InvalidCookiePath"))
+-    }
+-
+-    if (options.maxAge !== undefined && !Duration.isFinite(Duration.fromInputUnsafe(options.maxAge))) {
+-      return Result.fail(CookiesError.fromReason("CookieInfinityMaxAge"))
+-    }
++  const error = validateCookie(name, encodedValue, options)
++  if (error !== undefined) {
++    return Result.fail(error)
+   }
+
+   return Result.succeed(Object.assign(Object.create(CookieProto), {
+@@ -432,6 +421,28 @@ export function makeCookie(
+   }))
+ }
+
++function validateCookie(
++  name: string,
++  encodedValue: string,
++  options: Cookie["options"] | undefined
++): CookiesError | undefined {
++  if (!cookieNameRegExp.test(name)) {
++    return CookiesError.fromReason("InvalidCookieName")
++  }
++  if (encodedValue && !fieldContentRegExp.test(encodedValue)) {
++    return CookiesError.fromReason("InvalidCookieValue")
++  }
++  if (options?.domain !== undefined && !cookieDomainRegExp.test(options.domain)) {
++    return CookiesError.fromReason("InvalidCookieDomain")
++  }
++  if (options?.path !== undefined && !cookiePathRegExp.test(options.path)) {
++    return CookiesError.fromReason("InvalidCookiePath")
++  }
++  if (options?.maxAge !== undefined && !Duration.isFinite(Duration.fromInputUnsafe(options.maxAge))) {
++    return CookiesError.fromReason("CookieInfinityMaxAge")
++  }
++}
++
+ /**
+  * Create a new cookie, throwing an error if invalid
+  *
+@@ -838,6 +849,11 @@ export const setAllUnsafe: {
+  * @category encoding
+  */
+ export function serializeCookie(self: Cookie): string {
++  // Recheck at the header boundary because callers can retain and mutate options.
++  const error = validateCookie(self.name, self.valueEncoded, self.options)
++  if (error !== undefined) {
++    throw error
++  }
+   let str = self.name + "=" + self.valueEncoded
+
+   if (self.options === undefined) {
