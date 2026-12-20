@@ -19,6 +19,7 @@ import {
   type ServerProcessResourceHistoryResult,
   type ServerProvider,
   type ServerProviderDeviceLoginEvent,
+  ServerProviderLoginError,
   type ServerRuntimeLayerDiagnosticsResult,
   type SetDesktopAppIconInput,
   type SourceControlDiscoveryResult,
@@ -100,6 +101,7 @@ import {
 import { MacKeepAwakeSettings } from "./MacKeepAwakeSettings";
 import { SourceControlSettingsPanel } from "./SourceControlSettings";
 import { CodexDeviceLoginDialog } from "./CodexDeviceLoginDialog";
+import { GrokDeviceLoginDialog } from "./GrokDeviceLoginDialog";
 
 /** The Agents page reads Agent access status through React Query; the real
  * app provides the client at its root. */
@@ -4233,6 +4235,63 @@ describe("settings panels", () => {
     } finally {
       copy.mockRestore();
     }
+  });
+
+  it("clears the Grok code during verification and rechecks only this account without replaying login", async (context) => {
+    const fixture = settingsFixture(context);
+    const instanceId = ProviderInstanceId.make("grok_work");
+    const subscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>(() => vi.fn());
+    const refreshProviders = vi
+      .fn<LocalApi["server"]["refreshProviders"]>()
+      .mockRejectedValueOnce(new Error("private diagnostic"))
+      .mockResolvedValueOnce({ providers: [createOutdatedProvider("grok")] })
+      .mockResolvedValue({ providers: [{ ...createOutdatedProvider("grok"), instanceId }] });
+    const api = {
+      server: { subscribeProviderDeviceLogin: subscribe, refreshProviders },
+    } as unknown as LocalApi;
+    const close = vi.fn();
+    await fixture.render(
+      <GrokDeviceLoginDialog
+        api={api}
+        instanceId={instanceId}
+        displayName="Work Grok"
+        onClose={close}
+      />,
+    );
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledOnce());
+    const [input, publish, fail] = subscribe.mock.calls[0]!;
+    expect(input).toEqual({ instanceId, supportsAccountCheckProgress: true });
+    publish({
+      type: "device-code",
+      verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=ABCD-1234",
+      userCode: "ABCD-1234",
+    });
+    const code = page.getByText("ABCD-1234", { exact: true });
+    await expect.element(code).toBeVisible();
+    publish({ type: "checking-account" });
+    await expect.element(page.getByText("Checking the Grok connection…")).toBeVisible();
+    await expect.element(code).not.toBeInTheDocument();
+    await expect.element(page.getByText(/Signed in\./)).not.toBeInTheDocument();
+    const reason =
+      "Grok finished the browser step, but Cafe couldn't verify the connection. Check again before requesting another code.";
+    fail(new ServerProviderLoginError({ instanceId, reason }));
+    const retry = page.getByRole("button", { name: "Check connection" });
+    await fixture.input(() => retry.click());
+    await expect.element(page.getByRole("alert")).toHaveTextContent(reason);
+    await expect.element(page.getByText("private diagnostic")).not.toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+    // A different Grok account can already be healthy.
+    await fixture.input(() => retry.click());
+    await expect.element(retry).toBeVisible();
+    expect(close).not.toHaveBeenCalled();
+    await fixture.input(() => retry.click());
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(refreshProviders.mock.calls).toEqual([
+      [{ instanceId }],
+      [{ instanceId }],
+      [{ instanceId }],
+    ]);
+    expect(subscribe).toHaveBeenCalledOnce();
   });
 
   it("clears the device code after native completion without starting another login", async () => {

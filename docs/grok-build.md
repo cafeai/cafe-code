@@ -34,7 +34,7 @@ Current limitations:
 
 - Process-wide model, reasoning, access, Plan, and Auto changes briefly restart and resume the owned Grok process between turns; Grok ACP does not expose negotiated live setters for all of them.
 - Grok goal token budgets are rejected because CLI 1.0.4 does not expose a reliable budget argument. Rich subagent topology is still flattened into the existing work log.
-- Cafe does not start browser login or manage Grok updates.
+- The native Grok CLI handles device authorization and credential storage. Cafe does not write sign-in tokens.
 - Optional private xAI extensions can vary by CLI version. Failure of usage or another optional extension does not stop standard ACP chat; unavailable behavior is not treated as a standard ACP guarantee.
 - Text-only live steering uses Grok's legacy-compatible `x.ai/interject` shape. If Grok rejects an interjection, Cafe preserves it in the existing follow-up queue and delivers it after the active turn is ready.
 - The implementation is qualified as Early Access. The development canary currently targets Grok `1.0.4 (d846eb93d9)` and ACP schema package `0.11.3`. Linux is covered by the local real-binary canary; macOS and Windows require their own native release canaries before Cafe makes a stronger support claim.
@@ -42,6 +42,20 @@ Current limitations:
 ## Diagnostics and real-binary canary
 
 Provider settings report whether the CLI is missing, outdated, timed out, unauthenticated, protocol-incompatible, or ready. Raw provider stderr, prompts, outputs, tool payloads, credentials, MCP headers, and full Grok-home paths are not included in user-visible diagnostics.
+
+### Browser approval finished, but the connection is unverified
+
+After Grok's login command succeeds, Cafe clears the code and checks the
+selected account using a fresh ACP connection. **Signed in** requires a
+ready, authenticated response. A timeout during `initialize` means the CLI
+did not finish its first handshake. Cafe has yet to check the credentials.
+Choose **Check connection** to refresh just that account without starting
+another login. The account card shows the result. If Grok explicitly reports
+that the account is signed out, choose **Log in** on that card.
+
+On Windows the connection check allows up to 60 seconds for launch and
+`initialize`, then 15 seconds for the rest of ACP qualification. Other hosts
+retain a single 15-second ACP budget. Browser approval has its own deadline.
 
 ### CLI works, but Cafe reports a sandbox failure
 

@@ -5,6 +5,9 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
@@ -15,6 +18,7 @@ import {
   checkGrokProviderStatus as checkGrokProviderStatusLive,
   grokSlashCommandsFromAcp,
   parseGrokInspectSkills,
+  runGrokAcpProbe,
 } from "./GrokProvider.ts";
 import {
   provideGrokTestProcessSpawner,
@@ -95,6 +99,58 @@ const checkGrokProviderStatus = (
     settings.binaryPath || "grok",
     checkGrokProviderStatusLive(settings, cwd, environment),
   );
+
+describe("Grok ACP qualification deadline", () => {
+  it.effect("lets one slow Windows handshake finish and gives authentication its own budget", () =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const check = runGrokAcpProbe("win32", (initialized) =>
+        Effect.gen(function* () {
+          starts++;
+          yield* Effect.sleep("55 seconds");
+          yield* initialized;
+          yield* Effect.sleep("10 seconds");
+          return "ready";
+        }),
+      );
+      const fiber = yield* Effect.forkChild(check, { startImmediately: true });
+      yield* TestClock.adjust("65 seconds");
+      expect(yield* Fiber.join(fiber)).toEqual(Option.some("ready"));
+      expect(starts).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  for (const [platform, initialized, seconds] of [
+    ["win32", false, 60],
+    ["win32", true, 15],
+    ["darwin", false, 15],
+    ["linux", false, 15],
+  ] as const) {
+    it.effect(
+      `retires a hung ${platform} probe after ${seconds}s (initialized=${initialized})`,
+      () =>
+        Effect.gen(function* () {
+          let retired = false;
+          const check = runGrokAcpProbe(platform, (signal) =>
+            (initialized ? signal : Effect.void).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  retired = true;
+                }),
+              ),
+            ),
+          );
+          const fiber = yield* Effect.forkChild(check, { startImmediately: true });
+          yield* TestClock.adjust(seconds * 1_000 - 1);
+          expect(retired).toBe(false);
+          yield* TestClock.adjust(1);
+          expect(yield* Fiber.join(fiber)).toEqual(Option.none());
+          expect(retired).toBe(true);
+        }).pipe(Effect.provide(TestClock.layer())),
+    );
+  }
+});
 
 describe("buildInitialGrokProviderSnapshot", () => {
   it.effect("returns a disabled snapshot when settings.enabled is false", () =>

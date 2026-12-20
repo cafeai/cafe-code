@@ -49,6 +49,7 @@ const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({ optionDe
 const MINIMUM_GROK_VERSION = "1.0.4";
 const VERSION_PROBE_TIMEOUT_MS = 4_000;
 const GROK_ACP_PROBE_TIMEOUT_MS = 15_000;
+const GROK_WINDOWS_INITIALIZE_TIMEOUT_MS = 60_000;
 const GROK_INSPECT_TIMEOUT_MS = 8_000;
 const GROK_INSPECT_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -297,6 +298,7 @@ const discoverViaAcp = (
   environment: NodeJS.ProcessEnv,
   checkedAt: string,
   observePhase: (phase: GrokAcpProbePhase) => void,
+  initialized: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -318,8 +320,9 @@ const discoverViaAcp = (
       clientInfo: { name: "cafe-code-provider-probe", version: "0.0.0" },
       // Track only Cafe-owned phase names. Never retain payloads, provider
       // results, error bodies, or authentication arguments from this callback.
-      requestLogger: (event) =>
-        Effect.sync(() => {
+      requestLogger: (event) => {
+        if (event.method === "initialize" && event.status === "succeeded") return initialized;
+        return Effect.sync(() => {
           if (event.status !== "started") return;
           switch (event.method) {
             case "initialize":
@@ -328,7 +331,8 @@ const discoverViaAcp = (
               observePhase(event.method);
               break;
           }
-        }),
+        });
+      },
     });
     const eventFiber = yield* runtime.getEvents().pipe(
       Stream.runForEach((event) =>
@@ -387,6 +391,38 @@ const discoverViaAcp = (
   }).pipe(Effect.scoped);
 
 type GrokAcpProbePhase = "spawn" | "initialize" | "authenticate" | "session/new" | "capabilities";
+
+/**
+ * A cold Windows Grok process can still be answering initialize when the
+ * ordinary 15s qualification budget expires. Keep that same child alive
+ * through the handshake. Only a decoded initialize reply starts the second
+ * budget, so neither log activity nor repeated messages extend the deadline.
+ * The losing branch is interrupted and joined, including ACP scope cleanup.
+ */
+export function runGrokAcpProbe<A, E, R>(
+  platform: NodeJS.Platform,
+  probe: (initialized: Effect.Effect<void>) => Effect.Effect<A, E, R>,
+) {
+  if (platform !== "win32") {
+    return probe(Effect.void).pipe(Effect.timeoutOption(GROK_ACP_PROBE_TIMEOUT_MS));
+  }
+  return Effect.gen(function* () {
+    const initialized = yield* Deferred.make<void>();
+    const deadline = Deferred.await(initialized).pipe(
+      Effect.timeoutOption(GROK_WINDOWS_INITIALIZE_TIMEOUT_MS),
+      Effect.flatMap((reply) =>
+        Option.isSome(reply) ? Effect.sleep(GROK_ACP_PROBE_TIMEOUT_MS) : Effect.void,
+      ),
+      Effect.as(Option.none<A>()),
+    );
+    return yield* Effect.raceFirst(
+      probe(Deferred.succeed(initialized, undefined).pipe(Effect.asVoid)).pipe(
+        Effect.map(Option.some),
+      ),
+      deadline,
+    );
+  });
+}
 
 function causeTag(cause: Cause.Cause<unknown>): string {
   const reason = cause.reasons[0];
@@ -499,9 +535,18 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
   }
 
   let acpPhase: GrokAcpProbePhase = "spawn";
-  const acpExit = yield* discoverViaAcp(settings, cwd, environment, checkedAt, (phase) => {
-    acpPhase = phase;
-  }).pipe(Effect.timeoutOption(GROK_ACP_PROBE_TIMEOUT_MS), Effect.exit);
+  const acpExit = yield* runGrokAcpProbe(process.platform, (initialized) =>
+    discoverViaAcp(
+      settings,
+      cwd,
+      environment,
+      checkedAt,
+      (phase) => {
+        acpPhase = phase;
+      },
+      initialized,
+    ),
+  ).pipe(Effect.exit);
   if (Exit.isFailure(acpExit)) {
     const error = Cause.squash(acpExit.cause);
     // Preserve nominal local error classification here; structural wire lookalikes must not acquire this control/recovery outcome.
@@ -543,7 +588,7 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
       status: "error",
       auth: { status: "unknown" },
       authActions: { login: true, deviceCodeLogin: true },
-      message: `Grok CLI is installed but ACP startup timed out during ${acpPhase} after ${GROK_ACP_PROBE_TIMEOUT_MS}ms.`,
+      message: `Grok CLI is installed but ACP startup timed out during ${acpPhase}. Refresh the connection to check sign-in again.`,
     });
   }
 

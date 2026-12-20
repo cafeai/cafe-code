@@ -153,6 +153,12 @@ export function providerDeviceLogin<AccountError, SessionError>(
             Effect.as(event),
           ),
         ),
+        // Validate every event before filtering. Older renderers only know
+        // the instructions and terminal result and must keep their stream.
+        Stream.filter(
+          (event) =>
+            event.type !== "checking-account" || input.supportsAccountCheckProgress === true,
+        ),
         Stream.interruptWhen(Deferred.await(revoked)),
       );
     }),

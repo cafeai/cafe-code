@@ -2053,7 +2053,7 @@
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:479",
       "apps/web/src/components/settings/GitPluginSettings.tsx:145",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2044",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:256",
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:312",
       "apps/web/src/components/settings/GrokSandboxSettings.tsx:196",
       "apps/web/src/components/settings/HttpsCertificateNamesRow.tsx:162",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1195",
@@ -2285,6 +2285,10 @@
     "message": "Check build results",
     "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:604"]
   },
+  "Check connection": {
+    "message": "Check connection",
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:316"]
+  },
   "Check for Updates...": {
     "message": "Check for Updates...",
     "locations": [
@@ -2436,6 +2440,10 @@
   "Checking sign-in status…": {
     "message": "Checking sign-in status…",
     "locations": ["apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:339"]
+  },
+  "Checking the Grok connection…": {
+    "message": "Checking the Grok connection…",
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:223"]
   },
   "Checking the installed version": {
     "message": "Checking the installed version",
@@ -2779,7 +2787,7 @@
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:277",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:478",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2170",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:255",
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:311",
       "apps/web/src/components/ui/dialog.tsx:230",
       "apps/web/src/components/ui/drawer.tsx:211"
     ]
@@ -2862,7 +2870,7 @@
       "apps/web/src/components/settings/ClaudeLoginDialog.tsx:71",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:58",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:70",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:56"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:64"
     ]
   },
   "Close this view and open it again.": {
@@ -3608,7 +3616,7 @@
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:364",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:330",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:392",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:211",
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:267",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:1563",
       "apps/web/src/components/settings/RelayConnectionsSettings.tsx:430",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:882"
@@ -3680,7 +3688,7 @@
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:224",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:736",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:752",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:212"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:268"
     ]
   },
   "Copy command": {
@@ -3929,7 +3937,7 @@
     "message": "Could not copy the code. Select and copy it manually.",
     "locations": [
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:249",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:237"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:293"
     ]
   },
   "Could not copy the link. Select and copy it manually.": {
@@ -4104,7 +4112,7 @@
     "message": "Could not open the browser. Open the verification address above manually.",
     "locations": [
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:255",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:243"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:299"
     ]
   },
   "Could not open the folder picker": {
@@ -4342,7 +4350,7 @@
   },
   "Could not start Grok sign-in. Try again or run grok login in a terminal.": {
     "message": "Could not start Grok sign-in. Try again or run grok login in a terminal.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:68"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:76"]
   },
   "Could not start update download": {
     "message": "Could not start update download",
@@ -4409,7 +4417,7 @@
   },
   "Could not verify Grok's account status. Refresh this provider before trying sign-in again.": {
     "message": "Could not verify Grok's account status. Refresh this provider before trying sign-in again.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:62"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:70"]
   },
   "Couldn''t confirm the new chat. No prompt was sent — check your chat list before trying again.": {
     "message": "Couldn''t confirm the new chat. No prompt was sent — check your chat list before trying again.",
@@ -6979,11 +6987,15 @@
   },
   "Grok CLI returned an invalid sign-in link. Update Grok before trying again.": {
     "message": "Grok CLI returned an invalid sign-in link. Update Grok before trying again.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:74"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:82"]
   },
   "Grok could not start its protected connection check.": {
     "message": "Grok could not start its protected connection check.",
     "locations": ["apps/web/src/components/settings/providerStatus.ts:112"]
+  },
+  "Grok finished the browser step, but Cafe couldn't verify the connection. Check again before requesting another code.": {
+    "message": "Grok finished the browser step, but Cafe couldn't verify the connection. Check again before requesting another code.",
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:112"]
   },
   "Grok home folder": {
     "message": "Grok home folder",
@@ -6991,15 +7003,19 @@
   },
   "Grok sign-in did not complete. Start again and approve the code in your browser.": {
     "message": "Grok sign-in did not complete. Start again and approve the code in your browser.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:80"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:88"]
   },
   "Grok sign-in is already in progress.": {
     "message": "Grok sign-in is already in progress.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:55"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:63"]
   },
   "Grok sign-in timed out. Start again to get a new code.": {
     "message": "Grok sign-in timed out. Start again to get a new code.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:86"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:94"]
+  },
+  "Grok still reports this account as signed out. Start sign-in again for this account.": {
+    "message": "Grok still reports this account as signed out. Start sign-in again for this account.",
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:118"]
   },
   "Grok thinking": {
     "message": "Grok thinking",
@@ -9637,7 +9653,7 @@
   },
   "Open the verification page and confirm this code. Only approve a code you requested here.": {
     "message": "Open the verification page and confirm this code. Only approve a code you requested here.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:183"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:239"]
   },
   "Open the verification page and enter this code. Only approve a code you requested here.": {
     "message": "Open the verification page and enter this code. Only approve a code you requested here.",
@@ -9656,7 +9672,7 @@
     "locations": [
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:234",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:317",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:222"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:278"
     ]
   },
   "Open {label} here": {
@@ -10700,7 +10716,7 @@
   },
   "Provider sign-in requires the enabled Grok account and a current authenticated connection over HTTPS or the same machine.": {
     "message": "Provider sign-in requires the enabled Grok account and a current authenticated connection over HTTPS or the same machine.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:92"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:100"]
   },
   "Provider sign-in requires the enabled account and a current owner connection over HTTPS or the same machine.": {
     "message": "Provider sign-in requires the enabled account and a current owner connection over HTTPS or the same machine.",
@@ -11624,7 +11640,7 @@
     "message": "Requesting a sign-in code…",
     "locations": [
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:243",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:231"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:287"
     ]
   },
   "Requeued": {
@@ -13207,7 +13223,7 @@
   },
   "Sign in to Grok on this server using a browser on your device.": {
     "message": "Sign in to Grok on this server using a browser on your device.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:160"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:212"]
   },
   "Sign in to the selected server before managing access.": {
     "message": "Sign in to the selected server before managing access.",
@@ -13226,7 +13242,7 @@
       "apps/web/src/components/settings/ClaudeLoginDialog.tsx:231",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:169",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:257",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:157"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:209"
     ]
   },
   "Sign in with Console, SSO, or code": {
@@ -13261,7 +13277,7 @@
     "message": "Sign-in code",
     "locations": [
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:204",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:192"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:248"
     ]
   },
   "Sign-in is kept in a private file; config, history and the history database stay shared. Use a different Codex home folder for separate history.": {
@@ -13304,7 +13320,7 @@
       "apps/web/src/components/settings/ClaudeLoginDialog.tsx:268",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:185",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:280",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:173"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:229"
     ]
   },
   "Skills": {
@@ -14225,7 +14241,7 @@
       "apps/web/src/components/settings/ClaudeLoginDialog.tsx:121",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:118",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:125",
-      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:104"
+      "apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:124"
     ]
   },
   "The connection to the provider dropped. Reconnects usually recover on their own.": {
@@ -15880,7 +15896,7 @@
   },
   "Update the Cafe server to use Grok device-code sign-in.": {
     "message": "Update the Cafe server to use Grok device-code sign-in.",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:98"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:106"]
   },
   "Update the Cafe server to use remote Claude sign-in.": {
     "message": "Update the Cafe server to use remote Claude sign-in.",
@@ -16492,7 +16508,7 @@
   },
   "Waiting for Grok to confirm sign-in…": {
     "message": "Waiting for Grok to confirm sign-in…",
-    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:226"]
+    "locations": ["apps/web/src/components/settings/GrokDeviceLoginDialog.tsx:282"]
   },
   "Waiting for a network connection.": {
     "message": "Waiting for a network connection.",

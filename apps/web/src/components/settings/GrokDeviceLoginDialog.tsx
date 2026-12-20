@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   LocalApi,
   ProviderInstanceId,
@@ -22,6 +22,10 @@ import {
 
 // Render only Cafe-authored reasons. Schema failures and transport exceptions
 // can quote received payloads, including private auth material.
+const unverifiedReason =
+  "Grok finished the browser step, but Cafe couldn't verify the connection. Check again before requesting another code.";
+const signedOutReason =
+  "Grok still reports this account as signed out. Start sign-in again for this account.";
 const loginReasons = [
   "Grok sign-in is already in progress.",
   "Close this account's Cafe chats before changing its native sign-in.",
@@ -32,6 +36,8 @@ const loginReasons = [
   "Grok sign-in timed out. Start again to get a new code.",
   "Provider sign-in requires the enabled Grok account and a current authenticated connection over HTTPS or the same machine.",
   "Update the Cafe server to use Grok device-code sign-in.",
+  unverifiedReason,
+  signedOutReason,
 ];
 const isLoginError = Schema.is(ServerProviderLoginError);
 
@@ -51,6 +57,8 @@ export function GrokDeviceLoginDialog({
   const [failure, setFailure] = useState<number | null>(null);
   const [actionFailure, setActionFailure] = useState<"copy" | "browser" | null>(null);
   const [copied, setCopied] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+  const recheckOwner = useRef<object | null>(null);
   const failureMessages = [
     uiText("Grok sign-in is already in progress.", undefined, undefined, uiLocale),
     uiText(
@@ -102,6 +110,18 @@ export function GrokDeviceLoginDialog({
       uiLocale,
     ),
     uiText(
+      "Grok finished the browser step, but Cafe couldn't verify the connection. Check again before requesting another code.",
+      undefined,
+      undefined,
+      uiLocale,
+    ),
+    uiText(
+      "Grok still reports this account as signed out. Start sign-in again for this account.",
+      undefined,
+      undefined,
+      uiLocale,
+    ),
+    uiText(
       "The connection or sign-in attempt ended. Close this dialog and try again.",
       undefined,
       undefined,
@@ -125,7 +145,7 @@ export function GrokDeviceLoginDialog({
     let cancel: (() => void) | undefined;
     try {
       cancel = api.server.subscribeProviderDeviceLogin(
-        { instanceId },
+        { instanceId, supportsAccountCheckProgress: true },
         (next) => {
           if (!active || terminal) return;
           terminal = next.type === "authenticated";
@@ -138,12 +158,44 @@ export function GrokDeviceLoginDialog({
     }
     return () => {
       active = false;
+      recheckOwner.current = null;
       cancel?.();
     };
   }, [api, instanceId]);
 
   const instructions = event?.type === "device-code" ? event : null;
   const authenticated = event?.type === "authenticated";
+  const checking = event?.type === "checking-account" || rechecking;
+  // The browser login is already over. A retry here is a targeted health
+  // check only. Let the provider card show the result rather than converting
+  // a potentially cached registry response into a second login receipt.
+  const recheck = async () => {
+    if (recheckOwner.current) return;
+    const owner = {};
+    recheckOwner.current = owner;
+    setRechecking(true);
+    try {
+      const { providers } = await api.server.refreshProviders({ instanceId });
+      if (recheckOwner.current !== owner) return;
+      const account = providers.find(
+        (provider) =>
+          provider.instanceId === instanceId && provider.driver === "grok" && provider.enabled,
+      );
+      if (account?.auth.status === "unauthenticated") {
+        setFailure(loginReasons.indexOf(signedOutReason));
+      } else if (account?.status === "ready" && account.auth.status === "authenticated") {
+        onClose();
+      }
+    } catch {
+      // Keep the fixed verification error and retry action. Transport errors
+      // can contain private diagnostics and must never become dialog copy.
+    } finally {
+      if (recheckOwner.current === owner) {
+        recheckOwner.current = null;
+        setRechecking(false);
+      }
+    }
+  };
   return (
     <Dialog
       open
@@ -166,7 +218,11 @@ export function GrokDeviceLoginDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="space-y-4">
-          {failure !== null ? (
+          {checking ? (
+            <p role="status">
+              {uiText("Checking the Grok connection…", undefined, undefined, uiLocale)}
+            </p>
+          ) : failure !== null ? (
             <p role="alert">{failureMessages[failure]}</p>
           ) : authenticated ? (
             <p role="status">
@@ -231,7 +287,7 @@ export function GrokDeviceLoginDialog({
               {uiText("Requesting a sign-in code…", undefined, undefined, uiLocale)}
             </p>
           )}
-          {actionFailure && (
+          {instructions && actionFailure && (
             <p role="alert">
               {actionFailure === "copy"
                 ? uiText(
@@ -251,10 +307,15 @@ export function GrokDeviceLoginDialog({
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            {authenticated || failure !== null
+            {checking || authenticated || failure !== null
               ? uiText("Close", undefined, undefined, uiLocale)
               : uiText("Cancel", undefined, undefined, uiLocale)}
           </Button>
+          {!checking && failure !== null && loginReasons[failure] === unverifiedReason && (
+            <Button onClick={() => void recheck()}>
+              {uiText("Check connection", undefined, undefined, uiLocale)}
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

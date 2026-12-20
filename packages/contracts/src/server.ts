@@ -1176,6 +1176,9 @@ export type ServerProviderLoginMethod = typeof ServerProviderLoginMethod.Type;
 
 export const ServerProviderLoginInput = Schema.Struct({
   instanceId: ProviderInstanceId,
+  // Older clients cannot decode intermediate account checks. They still
+  // receive the same final success or error as a progress-aware client.
+  supportsAccountCheckProgress: Schema.optionalKey(Schema.Boolean),
   forceLogin: Schema.optionalKey(Schema.Boolean),
   loginMethod: Schema.optionalKey(ServerProviderLoginMethod),
 });
@@ -1213,6 +1216,7 @@ export const ServerProviderDeviceLoginEvent = Schema.Union([
     type: Schema.Literal("verification-required"),
     verificationUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
   }),
+  Schema.Struct({ type: Schema.Literal("checking-account") }),
   Schema.Struct({ type: Schema.Literal("authenticated") }),
 ]);
 export type ServerProviderDeviceLoginEvent = typeof ServerProviderDeviceLoginEvent.Type;

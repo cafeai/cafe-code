@@ -101,6 +101,33 @@ const fixture = Effect.fn("deviceLoginAccess.fixture")(function* (
 });
 
 describe("private device login access", () => {
+  for (const supportsProgress of [true, false]) {
+    it.effect(
+      `keeps Grok account checks private to supported clients (progress=${supportsProgress})`,
+      () =>
+        Effect.gen(function* () {
+          const events = yield* providerDeviceLogin(
+            { instanceId, ...(supportsProgress ? { supportsAccountCheckProgress: true } : {}) },
+            {
+              role: "owner",
+              secureSecretTransport: true,
+              validateSession: Effect.void,
+              getAccount: Effect.succeed({
+                driver: ProviderDriverKind.make("grok"),
+                enabled: true,
+              }),
+              invalidations: [],
+              listSessions: Effect.succeed([]),
+              login: () => Stream.make({ type: "checking-account" }, { type: "authenticated" }),
+            },
+          ).pipe(Stream.runCollect);
+          expect(events.map((event) => event.type)).toEqual(
+            supportsProgress ? ["checking-account", "authenticated"] : ["authenticated"],
+          );
+        }),
+    );
+  }
+
   for (const input of [
     { role: "viewer" },
     { role: "" },
