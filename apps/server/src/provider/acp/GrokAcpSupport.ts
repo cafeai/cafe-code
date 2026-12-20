@@ -395,7 +395,9 @@ function advertisedDefaultAuthMethodId(
   methods: ReadonlyArray<EffectAcpSchema.AuthMethod>,
 ): string | undefined {
   return methods.find((method) => {
-    if ("type" in method && method.type === "terminal") return false;
+    // An advertised preference cannot supply a missing key or turn the
+    // interactive browser login into an unattended authentication path.
+    if (method.id === GROK_AUTH_METHOD_API_KEY || method.id === "grok.com") return false;
     const meta = method._meta;
     return (
       meta !== null &&
@@ -409,7 +411,9 @@ export function resolveGrokAuthMethodId(
   initializeResult: EffectAcpSchema.InitializeResponse,
   environment: NodeJS.ProcessEnv | undefined,
 ): Effect.Effect<string, EffectAcpErrors.AcpError> {
-  const methods = initializeResult.authMethods ?? [];
+  const methods = (initializeResult.authMethods ?? []).filter(
+    (method) => !("type" in method && method.type === "terminal"),
+  );
   const advertised = new Set(methods.map((method) => method.id));
   if (environment?.[GROK_API_KEY_ENV]?.trim() && advertised.has(GROK_AUTH_METHOD_API_KEY)) {
     return Effect.succeed(GROK_AUTH_METHOD_API_KEY);

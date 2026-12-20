@@ -14,6 +14,21 @@ const remoteCompactionProcessingError = `Error running remote compact task: ${di
 const outputLimitError = "Incomplete response returned, reason: max_output_tokens";
 
 describe("Codex terminal transient failure evidence", () => {
+  it("never treats a gateway spending cap as a temporary processing error", () => {
+    const error = { message: processingError, codexErrorInfo: "gatewaySpendLimitExceeded" };
+    const decoded = decodeCodexNotification({
+      method: "error",
+      params: { threadId: "t", turnId: "u", willRetry: false, error },
+    });
+    if (decoded.method !== "error") throw new Error("Expected a native error");
+    expect(decoded.params.error).toEqual(error);
+    expect(classifyCodexTransientFailure(decoded.params.error)).toBeUndefined();
+    // No new durable diagnostic authority for potentially sensitive billing details.
+    expect(redactCodexFailureDiagnosticPayload(decoded.method, decoded.params)).toMatchObject({
+      redacted: true,
+    });
+  });
+
   it("recognizes only the exact native output limit after protocol decoding", () => {
     // The real native terminal shape reports this semantic response boundary
     // as `other`. It is neither exhausted account quota nor context overflow.

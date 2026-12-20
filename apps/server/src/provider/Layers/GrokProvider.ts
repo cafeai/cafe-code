@@ -15,10 +15,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import * as EffectAcpErrors from "effect-acp/errors";
-import type * as EffectAcpSchema from "effect-acp/schema";
+import * as EffectAcpSchema from "effect-acp/schema";
 import { collectUint8StreamText } from "../../stream/collectUint8StreamText.ts";
 
 import {
@@ -67,6 +68,37 @@ const GROK_OWNERSHIP_COMMANDS = new Set([
   "resume",
   "rewind",
 ]);
+
+// Grok 1.0.116 also advertises commands in initialize._meta. This is a
+// fallback for discovery only. Keep interactive/session controls out of the
+// composer and admit only known prompt commands from the pre-auth catalogue.
+// Validated session updates still use the ordinary ACP command pipeline.
+const GROK_INITIAL_COMMANDS = new Set([
+  "compact",
+  "context",
+  "session-info",
+  "deep-research",
+  "workflow",
+]);
+const isAvailableCommand = Schema.is(EffectAcpSchema.AvailableCommand);
+
+function initialGrokCommands(response: EffectAcpSchema.InitializeResponse) {
+  const commands = response._meta?.availableCommands;
+  if (!Array.isArray(commands) || commands.length > 256) return [];
+  return commands.flatMap((command) => {
+    if (!isAvailableCommand(command) || !GROK_INITIAL_COMMANDS.has(command.name)) return [];
+    // Project display fields only, never extension payloads or control text.
+    const description = command.description.trim();
+    const hint = command.input?.hint.trim();
+    if (
+      description.length > 512 ||
+      (hint?.length ?? 0) > 256 ||
+      /[\p{Cc}\p{Bidi_Control}]/u.test(description + (hint ?? ""))
+    )
+      return [];
+    return [{ name: command.name, description, ...(hint ? { input: { hint } } : {}) }];
+  });
+}
 
 export function grokSlashCommandsFromAcp(
   commands: ReadonlyArray<{
@@ -318,6 +350,7 @@ const discoverViaAcp = (
           : GrokSandboxProfile.ReadOnly,
       permissionMode: GrokPermissionMode.Ask,
       clientInfo: { name: "cafe-code-provider-probe", version: "0.0.0" },
+      initialCommands: initialGrokCommands,
       // Track only Cafe-owned phase names. Never retain payloads, provider
       // results, error bodies, or authentication arguments from this callback.
       requestLogger: (event) => {

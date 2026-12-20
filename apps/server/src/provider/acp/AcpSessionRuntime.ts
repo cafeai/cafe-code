@@ -107,6 +107,12 @@ export interface AcpSessionRuntimeOptions {
     | ((
         initializeResult: EffectAcpSchema.InitializeResponse,
       ) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError>);
+  /** Optional discovery metadata for providers that advertise commands at
+   * initialize. Consult only after successful startup and only in the absence
+   * of a session catalogue. A live empty catalogue explicitly withdraws it. */
+  readonly initialCommands?: (
+    initializeResult: EffectAcpSchema.InitializeResponse,
+  ) => ReadonlyArray<AcpAvailableCommand>;
   /** Extension-owned authentication executes before any native conversation is loaded. */
   readonly beforeSession?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
@@ -351,7 +357,11 @@ export const make = (
     const assistantItemRuntimeId = yield* Random.nextUUIDv4;
     const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
     const configOptionsRef = yield* Ref.make(sessionConfigOptionsFromSetup(undefined));
-    const availableCommandsRef = yield* Ref.make<ReadonlyArray<AcpAvailableCommand>>([]);
+    // Keep a small number of early announcements separate until session/new
+    // identifies the root. A later child cannot overwrite even an empty root list.
+    const availableCommandsRef = yield* Ref.make<
+      ReadonlyMap<string, ReadonlyArray<AcpAvailableCommand>>
+    >(new Map());
     const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
     const promptSerializationSemaphore = yield* Semaphore.make(1);
     const activePromptFiberRef = yield* Ref.make<
@@ -493,8 +503,21 @@ export const make = (
           const commandsEvent = parseSessionUpdateEvent(notification).events.find(
             (event) => event._tag === "AvailableCommandsChanged",
           );
-          if (commandsEvent?._tag === "AvailableCommandsChanged") {
-            yield* Ref.set(availableCommandsRef, commandsEvent.commands);
+          const owner = yield* Ref.get(startStateRef);
+          if (
+            commandsEvent?._tag === "AvailableCommandsChanged" &&
+            !sessionUpdateIsReplay(notification) &&
+            (owner._tag === "Starting" ||
+              (owner._tag === "Started" && notification.sessionId === owner.result.sessionId))
+          ) {
+            // Bind even an early catalogue to the session that sent it.
+            // Child/replayed commands must not replace the root's current menu.
+            yield* Ref.update(availableCommandsRef, (current) => {
+              if (owner._tag === "Started")
+                return new Map([[notification.sessionId, commandsEvent.commands]]);
+              if (current.size >= 8 && !current.has(notification.sessionId)) return current;
+              return new Map(current).set(notification.sessionId, commandsEvent.commands);
+            });
           }
         }
         const gate = yield* Ref.get(sessionLoadGateRef);
@@ -941,7 +964,8 @@ export const make = (
             return [Deferred.await(state.deferred), state] as const;
           case "NotStarted":
             return [
-              startOnce.pipe(
+              Ref.set(availableCommandsRef, new Map()).pipe(
+                Effect.andThen(startOnce),
                 Effect.tap((result) =>
                   Ref.set(startStateRef, { _tag: "Started", result }).pipe(
                     Effect.andThen(Deferred.succeed(deferred, result)),
@@ -1032,7 +1056,16 @@ export const make = (
               }),
           }
         : {}),
-      getAvailableCommands: Ref.get(availableCommandsRef),
+      getAvailableCommands: Effect.gen(function* () {
+        const state = yield* Ref.get(startStateRef);
+        if (state._tag !== "Started") return [];
+        const updates = yield* Ref.get(availableCommandsRef);
+        return (
+          updates.get(state.result.sessionId) ??
+          options.initialCommands?.(state.result.initializeResult) ??
+          []
+        );
+      }),
       prompt: (payload) =>
         promptSerializationSemaphore.withPermit(
           Effect.gen(function* () {

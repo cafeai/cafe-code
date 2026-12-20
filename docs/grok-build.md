@@ -14,6 +14,8 @@ For API-key authentication, add `XAI_API_KEY` as a sensitive environment entry o
 
 ## Runtime behavior
 
+Grok Build 1.0.116 can announce prompt commands during initialization. After the connection check succeeds, Cafe can show `/compact`, `/context`, `/session-info`, `/deep-research` and `/workflow` when advertised. A command list from the active session replaces the initial list, even if it is empty. Session and permission controls remain in Cafe.
+
 Cafe starts one owned Grok process per materialized thread using ACP stdio, disables Grok's background updater, and disables Grok leader sharing. The process ends when Cafe stops that provider session. A durable ACP session ID lets Cafe load the same Grok conversation after a backend/provider restart while suppressing replayed historical updates.
 
 Grok's ACP `session/prompt` call stays open until the model finishes, including for multi-hour turns. Cafe acknowledges the turn to its provider daemon as soon as the turn id is allocated, then keeps the blocking ACP call in the owned session scope while runtime events stream progress and completion. This prevents Cafe's short control-plane request timeout from becoming a Grok turn timeout. Stop first delivers standard ACP cancellation, then retires the owned child after publishing the cancelled turn; the next explicit send loads the same native conversation in a fresh process, so a delayed provider loop cannot keep editing or poison the next turn.

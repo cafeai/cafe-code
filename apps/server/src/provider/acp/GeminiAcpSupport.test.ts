@@ -105,6 +105,35 @@ describe("Antigravity ACP model catalogue and selection", () => {
     expect(models[2]?.capabilities?.optionDescriptors).toEqual([]);
   });
 
+  it("previews Helium's four levels only until its own selector is available", () => {
+    const helium = "gemini-helium";
+    const advertised = [carbon, helium];
+    const [, preview] = buildGeminiAcpModels([modelSelector(carbon, advertised)]);
+    expect(preview?.capabilities?.optionDescriptors).toEqual([
+      {
+        id: "reasoningEffort",
+        label: "Thinking",
+        type: "select",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+          { id: "xhigh", label: "Extra" },
+        ],
+      },
+    ]);
+
+    // Rollouts may restrict individual accounts. Live IDs and defaults win.
+    const [, live] = buildGeminiAcpModels([
+      modelSelector(helium, advertised),
+      effortSelector("thinking_level", "high", ["high"]),
+    ]);
+    expect(live?.capabilities?.optionDescriptors?.[0]).toMatchObject({
+      options: [{ id: "high", label: "high" }],
+      currentValue: "high",
+    });
+  });
+
   it("does not restore undocumented image or reasoning support over an explicit native restriction", () => {
     const [model] = buildGeminiAcpModels(
       [modelSelector(neon, [neon]), effortSelector("thinking_level", "", [])],

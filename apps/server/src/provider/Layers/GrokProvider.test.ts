@@ -392,6 +392,36 @@ if (args.length === 1 && args[0] === "--version") {
     }),
   );
 
+  for (const mode of ["initial", "withdraw", "replace"] as const) {
+    it.effect(`respects Grok initialize commands and live session ownership (${mode})`, () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const binaryPath = yield* makeFakeGrok({
+            prefix: "cafecode-grok-commands-",
+            versionResponse: { stdout: "grok 1.0.116\n" },
+            inspectResponse: { stdout: encodeProviderJsonString({ skills: [] }) },
+            environment: {
+              CAFE_CODE_ACP_INITIAL_GROK_COMMANDS: mode,
+              CAFE_CODE_ACP_EMIT_AVAILABLE_COMMANDS: mode === "replace" ? "1" : "0",
+            },
+          });
+          const snapshot = yield* checkGrokProviderStatus(decodeGrokSettings({ binaryPath }));
+          expect(snapshot.auth.status).toBe("authenticated");
+          if (mode === "initial") {
+            expect(snapshot.slashCommands).toEqual([
+              { name: "context", description: "Show context" },
+              { name: "deep-research", description: "Research", input: { hint: "topic" } },
+            ]);
+          } else {
+            expect(snapshot.slashCommands?.map((command) => command.name) ?? []).toEqual(
+              mode === "withdraw" ? [] : ["compact", "review"],
+            );
+          }
+        }),
+      ),
+    );
+  }
+
   it.effect("reports an authenticated compatible ACP catalog", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -29,6 +29,35 @@ import {
 export function resolveClaudeMcpServersDelivery(
   nativeVersion: string | null | undefined,
 ): "initialize" | "argv" {
+  return resolveClaudeLaunchDelivery(nativeVersion, "2.1.326");
+}
+
+/**
+ * The SDK now supports private inline settings as a separate handshake.
+ * Its minimum native version is one patch newer than MCP's. The SDK rejects
+ * mixing this channel with a second --settings source or a detached launch.
+ * Preserve those explicit launches on the legacy transport. Cafe's inline
+ * settings contain only typed model preferences, never connection secrets.
+ */
+export function resolveClaudeSettingsDelivery(
+  nativeVersion: string | null | undefined,
+  flags: Readonly<Record<string, string | null>>,
+): "initialize" | "argv" {
+  if (
+    Object.hasOwn(flags, "settings") ||
+    Object.hasOwn(flags, "bg") ||
+    Object.hasOwn(flags, "sdk-url") ||
+    (Object.hasOwn(flags, "worktree") && Object.hasOwn(flags, "tmux"))
+  ) {
+    return "argv";
+  }
+  return resolveClaudeLaunchDelivery(nativeVersion, "2.1.327");
+}
+
+function resolveClaudeLaunchDelivery(
+  nativeVersion: string | null | undefined,
+  minimum: string,
+): "initialize" | "argv" {
   if (
     typeof nativeVersion !== "string" ||
     nativeVersion.length > 64 ||
@@ -39,7 +68,7 @@ export function resolveClaudeMcpServersDelivery(
   const parsed = parseSemver(nativeVersion);
   if (parsed === null || ![parsed.major, parsed.minor, parsed.patch].every(Number.isSafeInteger))
     return "argv";
-  return compareSemverVersions(nativeVersion, "2.1.326") >= 0 ? "initialize" : "argv";
+  return compareSemverVersions(nativeVersion, minimum) >= 0 ? "initialize" : "argv";
 }
 
 export interface ClaudeQueryProcessObserverOptions {

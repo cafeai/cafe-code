@@ -198,6 +198,7 @@ import { recoverClaudeResume } from "../claudeResumeRecovery.ts";
 import {
   createObservedClaudeQuery,
   resolveClaudeMcpServersDelivery,
+  resolveClaudeSettingsDelivery,
 } from "../claudeQueryProcess.ts";
 import {
   supportsClaudeTaskControls,
@@ -2431,6 +2432,73 @@ function boundedClaudeInitPluginDiagnostics(
   };
 }
 
+// SDK 0.3.348+ explains unattended retries using a reset time in Unix
+// seconds. This is a progress notice only. It cannot refresh quota, trigger
+// a retry or establish that a specific account has authenticated.
+const claudeRetryWindowLabels = new Map([
+  ["five_hour", "5-hour"],
+  ["seven_day", "weekly"],
+  ["seven_day_opus", "weekly Opus"],
+  ["seven_day_sonnet", "weekly Sonnet"],
+  ["seven_day_overage_included", "weekly included overage"],
+  ["overage", "overage"],
+]);
+
+function claudeRetryNotice(source: Readonly<Record<string, unknown>>) {
+  const limit = recordValue(source.usage_limit);
+  const seconds = limit?.resets_at;
+  const window = limit?.rate_limit_type;
+  // Reject millisecond timestamps and contradictory retry causes. The
+  // documented reset is a forecast, not evidence of a future refill.
+  const reset =
+    source.error_status === 429 &&
+    source.error === "rate_limit" &&
+    source.no_response == null &&
+    typeof seconds === "number" &&
+    Number.isSafeInteger(seconds) &&
+    seconds > 0 &&
+    seconds <= 253402300799
+      ? seconds
+      : undefined;
+  const label = typeof window === "string" ? claudeRetryWindowLabels.get(window) : undefined;
+  const noResponse = recordValue(source.no_response);
+  const error = readClaudeTypedAssistantError(source.error);
+  // Keep provider extension data out of both the warning and raw diagnostics.
+  const detail = {
+    ...boundedClaudeNativeSystemEnvelope(source, "api_retry"),
+    attempt: boundedClaudeNativeNumber(source.attempt, true),
+    max_retries: boundedClaudeNativeNumber(source.max_retries, true),
+    retry_delay_ms: boundedClaudeNativeNumber(source.retry_delay_ms, true),
+    error_status:
+      source.error_status === null ? null : boundedClaudeNativeNumber(source.error_status, true),
+    ...(error ? { error } : {}),
+    ...(noResponse
+      ? {
+          no_response: {
+            waited_ms: boundedClaudeNativeNumber(noResponse.waited_ms, true),
+            retry_wait_ms: boundedClaudeNativeNumber(noResponse.retry_wait_ms, true),
+          },
+        }
+      : {}),
+    ...(reset !== undefined
+      ? {
+          usage_limit: {
+            resets_at: reset,
+            ...(label ? { rate_limit_type: window } : {}),
+          },
+        }
+      : {}),
+  };
+  if (reset === undefined) return { message: "Claude reported an API retry.", detail };
+  const utc = DateTime.formatIso(DateTime.makeUnsafe(reset * 1_000))
+    .slice(0, 19)
+    .replace("T", " ");
+  return {
+    message: `Claude is waiting for the ${label ? label + " " : ""}usage limit to reset (${utc} UTC).`,
+    detail,
+  };
+}
+
 function boundedClaudeNativeMessagePayload(message: SDKMessage): unknown {
   const source = sanitizeClaudeThinkingDiagnostics(message) as Record<string, unknown>;
   if (source.type === "user") {
@@ -2485,6 +2553,8 @@ function boundedClaudeNativeMessagePayload(message: SDKMessage): unknown {
   if (source.type !== "system") return source;
 
   switch (source.subtype) {
+    case "api_retry":
+      return claudeRetryNotice(source).detail;
     case "session_writes_lost":
       return {
         ...boundedClaudeNativeSystemEnvelope(source, "session_writes_lost"),
@@ -8770,7 +8840,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
 
     switch (message.subtype) {
-      case "api_retry":
+      case "api_retry": {
         if (isClaudeAuthFailureSystemMessage(message)) {
           context.authFailureSeen = true;
           // Structured 401/authentication_failed retry evidence: lets this
@@ -8796,12 +8866,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           });
           return;
         }
-        yield* emitRuntimeWarning(context, "Claude reported an API retry.", message, {
+        const notice = claudeRetryNotice(message);
+        yield* emitRuntimeWarning(context, notice.message, notice.detail, {
           source: "claude.sdk.message",
           method: "claude/system/api_retry",
-          payload: message,
+          payload: notice.detail,
         });
         return;
+      }
       case "control_request_progress": {
         // Agent SDK 0.3.241+ declares this as a system subtype. Older leaked
         // bridge frames used a top-level type, which remains accepted by the
@@ -12086,7 +12158,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ...(permissionMode === "bypassPermissions"
           ? { allowDangerouslySkipPermissions: true }
           : {}),
-        ...(Object.keys(settings).length > 0 ? { settings } : {}),
+        ...(Object.keys(settings).length > 0
+          ? { settings, settingsDelivery: resolveClaudeSettingsDelivery(nativeVersion, extraArgs) }
+          : {}),
         ...(existingResumeSessionId ? { resume: existingResumeSessionId } : {}),
         // Agent SDK Options.title suppresses native auto-title generation for
         // a new session. Cafe already owns its task label, so supply that seed

@@ -70,6 +70,30 @@ const decodeThreadItemsListParams = Schema.decodeUnknownSync(
 );
 const isThreadItemsListParams = Schema.is(CodexSchema.CLIENT_REQUEST_PARAMS["thread/items/list"]);
 
+const decodeTurnsPage = Schema.decodeUnknownSync(
+  CodexSchema.CLIENT_REQUEST_RESPONSES["thread/turns/list"],
+);
+const decodeTurnMetadataRecord = Schema.decodeUnknownSync(
+  CodexSchema.V2ThreadTurnsListResponse__ThreadTurnMetadataRecord,
+);
+
+it("retains optional Codex history revisions and accepts old and new activity records", () => {
+  const legacy = {
+    data: [{ id: "turn-1", items: [], itemsView: "notLoaded", status: "completed" }],
+  } as const;
+  assert.deepEqual(decodeTurnsPage(legacy), legacy);
+  const page = { ...legacy, itemsRevision: "opaque-revision" };
+  assert.deepEqual(decodeTurnsPage(page), page);
+  assert.throws(() => decodeTurnsPage({ ...page, itemsRevision: 1 }));
+
+  for (const record of [
+    { type: "steerInlineImage", contentIndex: 0 },
+    { type: "commentary" },
+    { type: "toolCard", card: { type: "environmentReview" } },
+  ] as const)
+    assert.deepEqual(decodeTurnMetadataRecord(record), record);
+});
+
 it("preserves native read-state metadata without widening unread-position tags", () => {
   for (const firstUnread of [
     undefined,

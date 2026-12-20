@@ -11,6 +11,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { vi } from "vitest";
+import { remapClaudeRewindMessageIds } from "./claudeConversationRewind.ts";
 
 const SOURCE_SESSION = "19200000-0000-4000-8000-000000000001";
 const FIRST_USER = "19200000-0000-4000-8000-000000000002";
@@ -108,11 +109,9 @@ function guardedStore(projectKey: string) {
         throw new HistoryStoreRefusal({ reason: "foreign-key" });
       if (publications.length !== 0)
         throw new HistoryStoreRefusal({ reason: "duplicate-operation" });
-      // This fixture has seven source records; a fork can add only its title.
-      // The bound rejects unexpected expansion instead of accepting unbounded
-      // batches while testing the SDK's current copy contract.
-      if (entries.length > source.length + 1)
-        throw new HistoryStoreRefusal({ reason: "oversized-publication" });
+      // Only the five root messages, one route marker and one title can
+      // survive this fixture. Never accept an unbounded SDK publication.
+      if (entries.length > 7) throw new HistoryStoreRefusal({ reason: "oversized-publication" });
       publications.push({ key: structuredClone(key), entries: structuredClone(entries) });
     },
   };
@@ -159,13 +158,36 @@ it.layer(NodeServices.layer)("actual Claude SDK root-only history compatibility"
         expect(fixture.publications).toHaveLength(1);
         const publication = fixture.publications[0]!;
         expect(publication.key).toEqual({ projectKey, sessionId: fork.sessionId });
-        expect(publication.entries).toHaveLength(scenario.expectedIds.length + 1);
-        const copied = publication.entries.slice(0, -1);
+        // The pinned SDK prefixes a routing record even for older transcripts
+        // without route information. It has no message UUID or parent and must
+        // never be a checkpoint, a user prompt or evidence of authentication.
+        expect(publication.entries).toHaveLength(scenario.expectedIds.length + 2);
+        expect(publication.entries[0]).toStrictEqual({
+          type: "api-request-route",
+          provider: "unrecorded",
+          credential: "unrecorded",
+          sessionId: fork.sessionId,
+        });
+        const copied = publication.entries.slice(1, -1);
         expect(copied.map((entry) => entry.forkedFrom)).toEqual(
           scenario.expectedIds.map((messageUuid) => ({ sessionId: SOURCE_SESSION, messageUuid })),
         );
-        expect(new Set(publication.entries.map((entry) => entry.uuid)).size).toBe(
-          publication.entries.length,
+        const identified = publication.entries.slice(1);
+        expect(new Set(identified.map((entry) => entry.uuid)).size).toBe(identified.length);
+        // Give Cafe the entire batch, including both metadata records. The
+        // user-message map must match exactly the retained source prompts.
+        expect(
+          remapClaudeRewindMessageIds({
+            entries: publication.entries,
+            sourceSessionId: SOURCE_SESSION,
+            targetSessionId: fork.sessionId,
+          }),
+        ).toEqual(
+          Object.fromEntries(
+            scenario.expectedIds.flatMap((id, index) =>
+              [FIRST_USER, SECOND_USER, LATER_USER].includes(id) ? [[id, copied[index]!.uuid]] : [],
+            ),
+          ),
         );
         copied.forEach((entry, index) => {
           const original = fixture.sourceSnapshot.find(

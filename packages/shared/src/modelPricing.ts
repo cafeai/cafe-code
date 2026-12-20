@@ -147,7 +147,13 @@ const BUNDLED_RATES: ReadonlyArray<readonly [prefix: string, rate: ModelRate]> =
   ["gpt-4o", { input: 2.5, cachedInput: 1.25, cacheWrite: 2.5, output: 10 }],
   ["o3", { input: 2, cachedInput: 0.5, cacheWrite: 2, output: 8 }],
   ["gpt", { input: 1.25, cachedInput: 0.125, cacheWrite: 1.25, output: 10 }],
-  // xAI
+  // Grok Build's concrete model IDs use different cache-read discounts.
+  // Standard API prices as of 2026-12-20. The ledger has no per-call 200k
+  // boundary or separate cache-write price. Leave the legacy alias alone.
+  // https://docs.grok.com/developers/models/grok-4.6
+  // https://docs.grok.com/developers/models/grok-4.5
+  ["grok-4.6", { input: 2, cachedInput: 0.5, cacheWrite: null, output: 6 }],
+  ["grok-4.5", { input: 2, cachedInput: 0.3, cacheWrite: null, output: 6 }],
   ["grok", { input: 3, cachedInput: 0.75, cacheWrite: 3, output: 15 }],
 ];
 
@@ -168,6 +174,8 @@ const GEMINI_RATES = new Map<string, ModelRateSchedule>([
     "gemini-4-hydrogen",
     { initial: { input: 1.5, cachedInput: 0.075, cacheWrite: null, output: 7.5 } },
   ],
+  // Standard text rates verified 2026-12-20 at https://aistudio.google.com/docs/pricing#gemini-helium.
+  ["gemini-helium", { initial: { input: 1.5, cachedInput: 0.075, cacheWrite: null, output: 7.5 } }],
   ["gemini-4-carbon", carbonAndArgon],
   ["gemini-4-argon", carbonAndArgon],
   [
@@ -185,8 +193,12 @@ const GEMINI_RATES = new Map<string, ModelRateSchedule>([
 function geminiSchedule(id: string): ModelRateSchedule | undefined {
   if (!id.startsWith("gemini-")) return undefined;
   // Antigravity also spells its documented thinking levels as model suffixes.
-  // Extra is available only on Neon and Hydrogen. Other variants have their own identities.
-  if (id === "gemini-4-neon-xhigh" || id === "gemini-4-hydrogen-xhigh") {
+  // Strip Extra only for models that actually offer it in Antigravity.
+  if (
+    id === "gemini-4-neon-xhigh" ||
+    id === "gemini-4-hydrogen-xhigh" ||
+    id === "gemini-helium-xhigh"
+  ) {
     return GEMINI_RATES.get(id.slice(0, -"-xhigh".length));
   }
   return GEMINI_RATES.get(id.replace(/-(low|medium|high)$/, ""));

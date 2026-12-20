@@ -49,7 +49,7 @@ OAuth, other hosts and shared-history resume are separate qualification.
 [Google CLI changelog](https://antigravity.google/docs/changelog#v1516) ·
 [Independent macOS sign-in verification](https://github.com/pingdotgg/t3code/pull/41982#issue-)
 
-The model picker uses the current account’s ACP model list. Cafe confirms a switch with the CLI and checks the new model’s native effort selector before sending a selected effort. When the selected model exposes that control, Cafe shows the choices and default reported by the CLI. These are the documented choices for the Gemini 4 family. [Google’s Antigravity model guide](https://antigravity.google/docs/models) · [Gemini thinking levels](https://aistudio.google.com/docs/thinking#thinking-levels)
+The model picker uses the current account’s ACP model list. Cafe confirms a switch with the CLI and checks the new model’s native effort selector before sending a selected effort. When the selected model exposes that control, Cafe shows the choices and default reported by the CLI. The table shows the documented choices for Gemini 4 and [Gemini Helium](https://antigravity.google/blog/gemini-helium-in-google-antigravity/). [Google’s Antigravity model guide](https://antigravity.google/docs/models) · [Gemini thinking levels](https://aistudio.google.com/docs/thinking#thinking-levels)
 
 | Model             | Thinking levels          |
 | ----------------- | ------------------------ |
@@ -57,6 +57,7 @@ The model picker uses the current account’s ACP model list. Cafe confirms a sw
 | Gemini 4 Carbon   | Low, Medium, High        |
 | Gemini 4 Argon    | Low, Medium, High        |
 | Gemini 4 Hydrogen | Low, Medium, High, Extra |
+| Gemini Helium     | Low, Medium, High, Extra |
 
 Chats support streamed replies, reasoning and tool activity, native one-time approvals, structured questions (single-select, multi-select, custom answers, and skip/dismiss via ACP form elicitation), and context usage when the CLI reports it. PNG, JPEG, and WebP attachments up to 10 MiB each (20 MiB per turn) are available when the session advertises images. Stop cancels the active work and retires the process. Reopening a native conversation requires an acknowledged ACP resume or load.
 
