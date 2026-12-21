@@ -49,7 +49,7 @@ OAuth, other hosts and shared-history resume are separate qualification.
 [Google CLI changelog](https://antigravity.google/docs/changelog#v1516) ·
 [Independent macOS sign-in verification](https://github.com/pingdotgg/t3code/pull/41982#issue-)
 
-The model picker uses the current account’s ACP model list. Cafe confirms a switch with the CLI and checks the new model’s native effort selector before sending a selected effort. When the selected model exposes that control, Cafe shows the choices and default reported by the CLI. These are the documented choices for the Gemini 4 family. [Google’s Antigravity model guide](https://antigravity.google/docs/models) · [Gemini thinking levels](https://aistudio.google.com/docs/thinking#thinking-levels)
+The model picker uses the current account’s ACP model list. Cafe confirms a switch with the CLI and checks the new model’s native effort selector before sending a selected effort. When the selected model exposes that control, Cafe shows the choices and default reported by the CLI. The table shows the documented choices for Gemini 4 and [Gemini Helium](https://antigravity.google/blog/gemini-helium-in-google-antigravity/). [Google’s Antigravity model guide](https://antigravity.google/docs/models) · [Gemini thinking levels](https://aistudio.google.com/docs/thinking#thinking-levels)
 
 | Model             | Thinking levels          |
 | ----------------- | ------------------------ |
@@ -57,12 +57,15 @@ The model picker uses the current account’s ACP model list. Cafe confirms a sw
 | Gemini 4 Carbon   | Low, Medium, High        |
 | Gemini 4 Argon    | Low, Medium, High        |
 | Gemini 4 Hydrogen | Low, Medium, High, Extra |
+| Gemini Helium     | Low, Medium, High, Extra |
 
 Chats support streamed replies, reasoning and tool activity, native one-time approvals, structured questions (single-select, multi-select, custom answers, and skip/dismiss via ACP form elicitation), and context usage when the CLI reports it. PNG, JPEG, and WebP attachments up to 10 MiB each (20 MiB per turn) are available when the session advertises images. Stop cancels the active work and retires the process. Reopening a native conversation requires an acknowledged ACP resume or load.
 
 Attach files such as Markdown, source code, PDFs, and DOCX in the composer. Cafe includes a validated inventory in the prompt, and Antigravity opens those files with its available read tools and the chat’s tool permissions. When available, PDFs and DOCX also include a bounded extracted text view. Document and binary support depends on the available readers.
 
 Use **Steer** while Gemini is working to send a follow-up to its current Antigravity session. Once Cafe submits the message to that session's transport queue, the message leaves the steering shelf and stays in the conversation. Cafe keeps the turn open until all admitted responses settle. It queues a follow-up for later if the original request is no longer available before submission. If a submitted request loses its response, Cafe records a delivery warning in the work log. [Antigravity ACP steering](https://antigravity.google/docs/ide/extensions/acp/)
+
+After submission, new foreground text starts in a separate bubble below the steer. The time beside the steer shows when Cafe observed its latest request status. Gemini can finish that request while the original turn continues streaming. The status alone cannot tell you which instructions Gemini has read.
 
 Expand **Gemini thinking** in the work log to read the text Antigravity streams for the current turn. Tool entries show the native calls and their progress. When desktop notifications are enabled, Cafe can notify you that a Gemini turn finished or is waiting for tool approval while you’re away from its chat. Antigravity's terminal-specific status hints and bells are local to that terminal. [ACP session updates](https://agentclientprotocol.com/protocol/v1/prompt-turn)
 

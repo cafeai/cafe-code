@@ -250,7 +250,8 @@ export function makeGeminiAcpRuntime({
       : {}),
     allowOverlappingPrompts: true,
     // Antigravity can report progress or completion of a running tool between
-    // chunks of the same reply. Only a new tool call marks a transcript break.
+    // chunks of the same reply. Keep these together while preserving breaks
+    // for new tool calls and submitted follow-ups.
     splitAssistantOnToolUpdates: false,
     spawn: {
       command: binaryPath,

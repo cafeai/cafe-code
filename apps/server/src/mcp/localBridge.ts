@@ -270,7 +270,7 @@ export async function runLocalBridge(options: {
             message.id,
             status === 403
               ? "Cafe Code MCP is off or this connection is not authorized."
-              : "Cafe Code MCP is unavailable. Check Settings → Cafe tools in the desktop app.",
+              : "Cafe Code MCP is unavailable. Check the Cafe server connection.",
           );
         return;
       }
@@ -293,9 +293,13 @@ export async function runLocalBridge(options: {
           message.id,
           controller.signal.aborted
             ? "Cafe MCP request was cancelled; already-started work may still finish."
-            : requestStarted && message.method === "tools/call"
-              ? "The Cafe MCP connection was lost. The tool may have completed; check its result before repeating the action."
-              : "Cafe Code MCP is unavailable. Open the desktop app and check Settings → Cafe tools.",
+            : // An unreadable session file fails before HTTP. Once admitted,
+              // never imply that it is safe to replay a lost tool response.
+              !requestStarted
+              ? "Cafe Code MCP is unavailable. This session's connection could not be read. No request was sent. Start a new provider session to reconnect."
+              : message.method === "tools/call"
+                ? "The Cafe MCP connection was lost. The tool may have completed; check its result before repeating the action."
+                : "Cafe Code MCP is unavailable. Check the Cafe server connection.",
         );
     } finally {
       controllers.delete(controller);

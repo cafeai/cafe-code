@@ -132,6 +132,7 @@ export interface SchedulingSessionRuntime extends SchedulingSessionBroker {
 export const makeSchedulingSessionRuntime = (options: {
   readonly bridgeSource: string;
   readonly mcpPort: number;
+  readonly stateDir?: string | undefined;
   readonly executable?: string;
   readonly nativeBridgeBinary?: string | undefined;
   readonly daemonId?: string;
@@ -263,6 +264,7 @@ export const makeSchedulingSessionRuntime = (options: {
           const nativePrepared = yield* Effect.tryPromise({
             try: () =>
               prepareNativeMcpBridgeLaunch({
+                stateDir: options.stateDir,
                 nativeBridgeBinary: options.nativeBridgeBinary,
                 audience: "cafe-scheduling",
                 port: options.mcpPort,
@@ -277,6 +279,7 @@ export const makeSchedulingSessionRuntime = (options: {
             const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
               try: () =>
                 makeSessionMcpFiles({
+                  stateDir: options.stateDir,
                   bridgeSource: options.bridgeSource,
                   port: options.mcpPort,
                   token,
@@ -510,6 +513,7 @@ export const SchedulingSessionRuntimeLive = Layer.effectDiscard(
     }
     const runtime = yield* makeSchedulingSessionRuntime({
       mcpPort: config.cafeMcpPort ?? config.port,
+      stateDir: config.stateDir,
       ...(config.providerDaemonId !== undefined ? { daemonId: config.providerDaemonId } : {}),
       ...(config.drainingDaemonIds !== undefined
         ? { preserveDaemonIds: config.drainingDaemonIds }

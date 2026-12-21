@@ -44,7 +44,7 @@ const fixture = Effect.gen(function* () {
   yield* Effect.promise(() =>
     fs.writeFile(bridgeSource, "// Isolated synthetic bridge; never executed.\n"),
   );
-  const options = { bridgeSource, mcpPort: 12345 };
+  const options = { stateDir: root, bridgeSource, mcpPort: 12345 };
   const runtime = yield* makeVisualizationSessionRuntime(options);
   yield* Effect.addFinalizer(() => Effect.promise(runtime.close));
   return { runtime, sql: yield* SqlClient.SqlClient, options };

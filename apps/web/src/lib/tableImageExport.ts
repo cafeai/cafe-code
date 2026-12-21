@@ -24,8 +24,6 @@ import katexSize3 from "katex/dist/fonts/KaTeX_Size3-Regular.woff2?inline";
 import katexSize4 from "katex/dist/fonts/KaTeX_Size4-Regular.woff2?inline";
 import katexTypewriter from "katex/dist/fonts/KaTeX_Typewriter-Regular.woff2?inline";
 
-import { rasterizeSvgToPng } from "./imageExport";
-
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const MAX_SOURCE_NODES = 20_000;
@@ -537,30 +535,4 @@ export function buildTableExportSvg(source: HTMLTableElement): TableExportSvg {
   const svg = `<svg xmlns="${SVG_NAMESPACE}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject width="${width}" height="${height}">${new XMLSerializer().serializeToString(body)}</foreignObject></svg>`;
   if (svg.length > MAX_SERIALIZED_CHARACTERS) rejectExport();
   return { svg, width, height, background: body.style.backgroundColor };
-}
-
-export async function createTablePng(source: HTMLTableElement, signal: AbortSignal): Promise<Blob> {
-  signal.throwIfAborted();
-  // Browser text metrics can change once the bundled typefaces finish loading.
-  // Wait before measuring so the PNG uses the same complete font layout the
-  // user sees, while keeping a cancelled/retired action responsive.
-  await new Promise<void>((resolve, reject) => {
-    const finish = (error?: Error) => {
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", aborted);
-      if (error) reject(error);
-      else resolve();
-    };
-    const aborted = () => finish(new DOMException(uiText("Image export cancelled."), "AbortError"));
-    const timeout = setTimeout(() => finish(new Error(getTABLE_EXPORT_FAILURE())), 15_000);
-    signal.addEventListener("abort", aborted, { once: true });
-    void document.fonts.ready.then(
-      () => finish(),
-      () => finish(new Error(getTABLE_EXPORT_FAILURE())),
-    );
-  });
-  signal.throwIfAborted();
-  const snapshot = buildTableExportSvg(source);
-  signal.throwIfAborted();
-  return rasterizeSvgToPng({ ...snapshot, signal });
 }

@@ -2561,6 +2561,7 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
   const receipt = ctx.steerReceipts?.get(message.id);
 
   let visibleReceipt: SteerMessageReceipt | undefined;
+  let receiptTime: string | undefined;
   let tone: DeliveryStatusTone;
   let icon: ReactNode;
   let label: string;
@@ -2715,7 +2716,14 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
               : uiText("Gemini delivery unconfirmed", undefined, undefined, uiLocale);
         break;
     }
-    if (receipt.turnStartedAt && Number.isFinite(Date.parse(receipt.turnStartedAt))) {
+    if (Number.isFinite(Date.parse(receipt.observedAt))) {
+      receiptTime = formatTimestamp(receipt.observedAt, ctx.timestampFormat);
+    }
+    // Gemini can keep one turn open for many requests. Show when this
+    // specific request changed status, even if the turn began hours earlier.
+    if (receipt.provider === "gemini") {
+      detail = receiptTime ?? null;
+    } else if (receipt.turnStartedAt && Number.isFinite(Date.parse(receipt.turnStartedAt))) {
       const time = formatTimestamp(receipt.turnStartedAt, ctx.timestampFormat);
       detail = receipt.nextTurn
         ? uiText("New turn at {time}", { time }, undefined, uiLocale)
@@ -2733,13 +2741,8 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
       data-message-delivery-status={tone}
       data-steer-receipt={visibleReceipt?.phase}
       title={
-        visibleReceipt && Number.isFinite(Date.parse(visibleReceipt.observedAt))
-          ? uiText(
-              "Updated at {time}",
-              { time: formatTimestamp(visibleReceipt.observedAt, ctx.timestampFormat) },
-              undefined,
-              uiLocale,
-            )
+        receiptTime
+          ? uiText("Updated at {time}", { time: receiptTime }, undefined, uiLocale)
           : undefined
       }
     >

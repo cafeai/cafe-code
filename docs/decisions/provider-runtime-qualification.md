@@ -51,7 +51,11 @@ remain in force.
 Capability reads await the selected generation's existing admission, not a new
 refresh. They recheck routing after completion and never use a retired adapter's
 true result for a replacement. Missing or failed native version evidence settles
-admission without granting support. A successful version observation may survive
+admission without granting support. If the read-only Codex `--version` command
+times out, the same admitted check waits for cleanup and tries that command
+once more with the same deadline. A failed launch, nonzero exit or malformed
+version receives no retry. Capability reads never initiate this check, and the
+retry never sends a chat message. A successful version observation may survive
 a later authentication-health failure; version-based support is not proof of
 usable credentials. Failed Claude version launches retain no parsed version or
 raw launcher output in their failure message. A registry setup failure completes only that pass's pending generation

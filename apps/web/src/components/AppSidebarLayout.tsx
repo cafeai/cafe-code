@@ -7,6 +7,7 @@ import {
   clearShortcutModifierState,
   syncShortcutModifierStateFromKeyboardEvent,
 } from "../shortcutModifierState";
+import { useDeskStore } from "../deskStore";
 import { useUiStateStore } from "../uiStateStore";
 import { useSettings } from "../hooks/useSettings";
 import { useDesktopAppIconSync } from "../appIconState";
@@ -17,6 +18,8 @@ const THREAD_SIDEBAR_MIN_WIDTH = 13 * 16;
 const THREAD_MAIN_CONTENT_MIN_WIDTH = 40 * 16;
 export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const focused = useDeskStore((state) => state.focusedThread !== null);
+  const hideOnFocus = useSettings((settings) => settings.focusHideSidebar);
   const navigationSidebarOpen = useUiStateStore((state) => state.navigationSidebarOpen);
   const setNavigationSidebarOpen = useUiStateStore((state) => state.setNavigationSidebarOpen);
 
@@ -67,7 +70,8 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider
       className="h-[var(--app-dvh,100dvh)]! min-h-0!"
-      open={navigationSidebarOpen}
+      temporary={focused}
+      open={focused && hideOnFocus ? false : navigationSidebarOpen}
       onOpenChange={setNavigationSidebarOpen}
     >
       <Sidebar

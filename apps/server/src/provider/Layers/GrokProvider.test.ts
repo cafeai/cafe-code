@@ -5,12 +5,15 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { GrokSettings, ProviderInstanceId } from "@cafecode/contracts";
 
@@ -24,6 +27,7 @@ import {
   checkGrokProviderStatus as checkGrokProviderStatusLive,
   grokSlashCommandsFromAcp,
   parseGrokInspectSkills,
+  runGrokAcpProbe,
 } from "./GrokProvider.ts";
 import {
   provideGrokTestProcessSpawner,
@@ -105,6 +109,58 @@ const checkGrokProviderStatus = (
     settings.binaryPath || "grok",
     checkGrokProviderStatusLive(settings, cwd, environment),
   );
+
+describe("Grok ACP qualification deadline", () => {
+  it.effect("lets one slow Windows handshake finish and gives authentication its own budget", () =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const check = runGrokAcpProbe("win32", (initialized) =>
+        Effect.gen(function* () {
+          starts++;
+          yield* Effect.sleep("55 seconds");
+          yield* initialized;
+          yield* Effect.sleep("10 seconds");
+          return "ready";
+        }),
+      );
+      const fiber = yield* Effect.forkChild(check, { startImmediately: true });
+      yield* TestClock.adjust("65 seconds");
+      expect(yield* Fiber.join(fiber)).toEqual(Option.some("ready"));
+      expect(starts).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  for (const [platform, initialized, seconds] of [
+    ["win32", false, 60],
+    ["win32", true, 15],
+    ["darwin", false, 15],
+    ["linux", false, 15],
+  ] as const) {
+    it.effect(
+      `retires a hung ${platform} probe after ${seconds}s (initialized=${initialized})`,
+      () =>
+        Effect.gen(function* () {
+          let retired = false;
+          const check = runGrokAcpProbe(platform, (signal) =>
+            (initialized ? signal : Effect.void).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  retired = true;
+                }),
+              ),
+            ),
+          );
+          const fiber = yield* Effect.forkChild(check, { startImmediately: true });
+          yield* TestClock.adjust(seconds * 1_000 - 1);
+          expect(retired).toBe(false);
+          yield* TestClock.adjust(1);
+          expect(yield* Fiber.join(fiber)).toEqual(Option.none());
+          expect(retired).toBe(true);
+        }).pipe(Effect.provide(TestClock.layer())),
+    );
+  }
+});
 
 it("decodes Grok skills and filters commands owned by Cafe controls", () => {
   expect(
@@ -309,6 +365,36 @@ if (args.length === 1 && args[0] === "--version") {
       expect(snapshot.message).toContain("ACP startup failed");
     }),
   );
+
+  for (const mode of ["initial", "withdraw", "replace"] as const) {
+    it.effect(`respects Grok initialize commands and live session ownership (${mode})`, () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const binaryPath = yield* makeFakeGrok({
+            prefix: "cafecode-grok-commands-",
+            versionResponse: { stdout: "grok 1.0.116\n" },
+            inspectResponse: { stdout: encodeProviderJsonString({ skills: [] }) },
+            environment: {
+              CAFE_CODE_ACP_INITIAL_GROK_COMMANDS: mode,
+              CAFE_CODE_ACP_EMIT_AVAILABLE_COMMANDS: mode === "replace" ? "1" : "0",
+            },
+          });
+          const snapshot = yield* checkGrokProviderStatus(decodeGrokSettings({ binaryPath }));
+          expect(snapshot.auth.status).toBe("authenticated");
+          if (mode === "initial") {
+            expect(snapshot.slashCommands).toEqual([
+              { name: "context", description: "Show context" },
+              { name: "deep-research", description: "Research", input: { hint: "topic" } },
+            ]);
+          } else {
+            expect(snapshot.slashCommands?.map((command) => command.name) ?? []).toEqual(
+              mode === "withdraw" ? [] : ["compact", "review"],
+            );
+          }
+        }),
+      ),
+    );
+  }
 
   it.effect("reports an authenticated compatible ACP catalog and Grok billing extension", () =>
     Effect.scoped(

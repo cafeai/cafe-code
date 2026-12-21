@@ -43,6 +43,30 @@ function resizableStore() {
 }
 
 describe("Desk store", () => {
+  it("keeps Focus out of saved layout and retires it on navigation, removal or environment replacement", () => {
+    const { store, writes } = resizableStore();
+    const { dispatch, focusThread, bindEnvironment } = store.getState();
+    const ref = { environmentId, threadId: ThreadId.make("same-id") };
+    dispatch({ type: "sidebarMode", mode: "desk" });
+    const before = store.getState().desk;
+    writes.mockClear();
+    focusThread({ ...ref, environmentId: otherEnvironment });
+    expect(store.getState().focusedThread).toBeNull();
+    focusThread(ref);
+    expect(store.getState().focusedThread).toEqual(ref);
+    expect(store.getState().desk).toBe(before);
+    expect(writes).not.toHaveBeenCalled();
+    dispatch({ type: "select", tabKey: before.groups.g2!.activeTabKey! });
+    expect(store.getState().focusedThread).toBeNull();
+    focusThread(ref);
+    dispatch({ type: "close", tabKey: deskTabKey(target()) });
+    expect(store.getState().focusedThread).toBeNull();
+    dispatch({ type: "open", target: target() });
+    focusThread(ref);
+    bindEnvironment(otherEnvironment);
+    expect(store.getState().focusedThread).toBeNull();
+  });
+
   it("persists local sidebar folds per environment without changing tabs, focus, editors or the synced layout", () => {
     const { store, storage } = resizableStore();
     const { dispatch, showDraftEditor } = store.getState();

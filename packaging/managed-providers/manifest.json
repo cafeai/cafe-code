@@ -2,57 +2,57 @@
   "version": 1,
   "node": "24.22.1",
   "providers": {
-    "codex": "0.177.4",
-    "claude": "2.1.332"
+    "codex": "0.179.0",
+    "claude": "2.1.353"
   },
   "packages": [
     {
       "name": "@openai/codex",
-      "version": "0.177.4",
+      "version": "0.179.0",
       "installPath": "@openai/codex",
       "arch": "all",
-      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4.tgz",
-      "integrity": "sha512-lfogbYX9uDPAxBbIsVx1RbkYqwmi3Ir8EtY5O/yc3C2/lw0wFT91gNxh52Pv3jAymVjG67t5xByWEms3IX7rpw=="
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0.tgz",
+      "integrity": "sha512-lLH1ba5CW1xIqlyMLUttVB/zL+TZ+z+2BpBIJ0aczOooIhiNA+XgDpPiG9PMh4XwKAxFBwl5bPeyoiICYVRtgA=="
     },
     {
       "name": "@openai/codex",
-      "version": "0.177.4-win32-x64",
+      "version": "0.179.0-win32-x64",
       "installPath": "@openai/codex-win32-x64",
       "arch": "x64",
-      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-win32-x64.tgz",
-      "integrity": "sha512-DYswDG//5F6E1/a5g16ymZV5lx5/zdhiY0tIMGqj2mYOD2/LO3/ymubqjP/HFdMfYv3Lx30mYrz8Fx/YscL+dg=="
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-win32-x64.tgz",
+      "integrity": "sha512-+5PWoSzczP4pq5IiBTSSyQme0kbpYBRYqKbpZ8lxkH3InEa93WlHhYEAJ/yWem1zE2/YboHeF4hgoSC8Aj+mdg=="
     },
     {
       "name": "@openai/codex",
-      "version": "0.177.4-win32-arm64",
+      "version": "0.179.0-win32-arm64",
       "installPath": "@openai/codex-win32-arm64",
       "arch": "arm64",
-      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-win32-arm64.tgz",
-      "integrity": "sha512-c4edkyME8PO+dq1lz5W9KsEqjcnGG3YpOS/lHKqgw0G9N9YMiRkAxHGlXVcA8xpVyl1rO3hYeLrN4vDWHNdAhg=="
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-win32-arm64.tgz",
+      "integrity": "sha512-qD1noukqopmXQG7PXztLkEGFQGVZGck+AsR5wOgyzHL3nmSHzTkD58IEh1eFwHCOuj4fYcTdLDno6lqc1d51hQ=="
     },
     {
       "name": "@anthropic-ai/claude-code",
-      "version": "2.1.332",
+      "version": "2.1.353",
       "installPath": "@anthropic-ai/claude-code",
       "arch": "all",
-      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.332.tgz",
-      "integrity": "sha512-tvSh6bLvEbd97APD31AnojOrRC3AmcRj5R8sF8QIQitu3x2ucOb1kKmTkGDw41kjva+CGJfpkt+wYouk6yv56Q=="
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.353.tgz",
+      "integrity": "sha512-bBT0iIYSrKzLLmCLj/dDVHGgTuofL7E5jlVm3agjgkTiMK+BXxnlWgHzt17rBNyaGyivaQWBLTGEStTWiYEEtw=="
     },
     {
       "name": "@anthropic-ai/claude-code-win32-x64",
-      "version": "2.1.332",
+      "version": "2.1.353",
       "installPath": "@anthropic-ai/claude-code-win32-x64",
       "arch": "x64",
-      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.332.tgz",
-      "integrity": "sha512-BqPm3Fqw8LqRooC8QZUVAfaepl+jNb7JV1yp1atCyoU6kpm1CZ7z/6+IUHsrD8ljq/K2yb13obMw0mo3BA5dzw=="
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.353.tgz",
+      "integrity": "sha512-vEibuwX/lH9VOGT/A4mOSTAlNSKeduY9o0vIQSnFCKbc38Gcrs6hbIuuUKfdAllH8Me6nfO2/s/+dxrBfCM8Sg=="
     },
     {
       "name": "@anthropic-ai/claude-code-win32-arm64",
-      "version": "2.1.332",
+      "version": "2.1.353",
       "installPath": "@anthropic-ai/claude-code-win32-arm64",
       "arch": "arm64",
-      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-win32-arm64/-/claude-code-win32-arm64-2.1.332.tgz",
-      "integrity": "sha512-rd2vER0bvylh1FHmXH/xC0SjoSF6RCsP+ezmDPR6qJLn+Mm4qfmBNC2JYfAH6KmrYq6u0O8m8YL/R95yAMgNvA=="
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-win32-arm64/-/claude-code-win32-arm64-2.1.353.tgz",
+      "integrity": "sha512-0nNB1xO8VHed/BcOF1XerGyp8LvafWySE4HthCl0Kr4lVnbRuxDvxjhobbS5p50796hQxEdQEDrbfe9QlZf/bg=="
     }
   ]
 }

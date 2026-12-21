@@ -458,7 +458,34 @@ function expectUsablePanes(host: HTMLElement, count: number) {
 }
 
 describe("Desk workspace navigation chrome", () => {
-  it("keeps the chat selected through Focus group when a hidden editor's first send completes", async () => {
+  it.each([true, false])(
+    "isolates an inactive pane and restores the exact split with tab bar %s",
+    async (showDeskTabs) => {
+      mocks.settings = { deskEnabled: true, showDeskTabs };
+      const { dispatch } = useDeskStore.getState();
+      dispatch({ type: "sidebarMode", mode: "desk" });
+      const { screen, host, cleanup } = await setup(["one", "two"]);
+      try {
+        dispatch({ type: "split", tabKey: key("two"), targetGroupId: "g1", edge: "right" });
+        const main = screen.getByRole("region", { name: "Main chat group" });
+        await main.getByRole("button", { name: "Focus this chat" }).click();
+        await expect.element(screen.getByRole("heading", { name: "Chat one" })).toBeVisible();
+        expect(host.querySelectorAll(".desk-pane")).toHaveLength(1);
+        expect(host.querySelector('[role="tablist"]')).toBeNull();
+        expect(useDeskStore.getState().desk.activeGroupId).toBe("g2");
+        await screen.getByRole("button", { name: "Exit Focus" }).click();
+        await expect.element(screen.getByText("Existing chat two")).toBeVisible();
+        expect(host.querySelectorAll(".desk-pane")).toHaveLength(2);
+        expect(Boolean(host.querySelector('[role="tablist"]'))).toBe(showDeskTabs);
+        expect(useDeskStore.getState().desk.activeGroupId).toBe("g2");
+        await expect.poll(() => mocks.params.threadId).toBe("two");
+      } finally {
+        await cleanup();
+      }
+    },
+  );
+
+  it("keeps the chat selected through Maximize group when a hidden editor's first send completes", async () => {
     const draftId = DraftId.make("sending-editor");
     const draft = {
       environmentId,
@@ -487,7 +514,7 @@ describe("Desk workspace navigation chrome", () => {
       await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
       expect(mocks.showMenu.mock.lastCall?.[0]).toContainEqual({
         id: "focus",
-        label: "Focus group",
+        label: "Maximize group",
         disabled: false,
       });
       await vi.waitFor(() => {
@@ -1417,12 +1444,12 @@ describe("Desk workspace navigation chrome", () => {
       await page.viewport(1000, 850);
       await vi.waitFor(() => expectUsablePanes(host, 2));
       await expect
-        .element(screen.getByRole("button", { name: "Focus Group 2", exact: true }))
+        .element(screen.getByRole("button", { name: "Maximize Group 2", exact: true }))
         .toBeEnabled();
 
       // Explicit focus survives the same narrow interval; restoring becomes
       // possible on expansion without rewriting the preferred 20/80 ratio.
-      await screen.getByRole("button", { name: "Focus Group 2", exact: true }).click();
+      await screen.getByRole("button", { name: "Maximize Group 2", exact: true }).click();
       await page.viewport(650, 850);
       await expect.element(restore).toBeDisabled();
       const restoreLayout = screen.getByRole("button", { name: "Restore layout", exact: true });

@@ -230,6 +230,43 @@ describe("resolveGrokAuthMethodId", () => {
     }),
   );
 
+  it.effect("does not let a preferred login bypass the key or launch a browser", () =>
+    Effect.gen(function* () {
+      for (const id of ["xai.api_key", "grok.com"]) {
+        const preferred = { id, name: id, _meta: { preferred: true } };
+        expect(
+          yield* resolveGrokAuthMethodId(
+            {
+              protocolVersion: 1,
+              authMethods: [preferred, { id: "cached_token", name: "Cached" }],
+            },
+            {},
+          ),
+        ).toBe("cached_token");
+        const error = yield* resolveGrokAuthMethodId(
+          {
+            protocolVersion: 1,
+            authMethods: [preferred],
+          },
+          {},
+        ).pipe(Effect.flip);
+        expect(error._tag).toBe("AcpRequestError");
+      }
+    }),
+  );
+
+  it.effect("rejects terminal login even when it reuses a familiar noninteractive id", () =>
+    Effect.gen(function* () {
+      for (const id of ["cached_token", "xai.api_key"]) {
+        const error = yield* resolveGrokAuthMethodId(
+          { protocolVersion: 1, authMethods: [{ type: "terminal", id, name: id }] },
+          { XAI_API_KEY: "test-only" },
+        ).pipe(Effect.flip);
+        expect(error._tag).toBe("AcpRequestError");
+      }
+    }),
+  );
+
   it.effect("fails closed when no noninteractive advertised method is usable", () =>
     Effect.gen(function* () {
       const error = yield* resolveGrokAuthMethodId(initialize(["grok.com"]), {}).pipe(Effect.flip);

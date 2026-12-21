@@ -10,6 +10,7 @@ import { persistentPostTurnThreshold } from "@cafecode/shared/codexCompaction";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
 
 import {
+  disposeVisualizationSession,
   readVisualizationSessionBroker,
   type VisualizationSessionBinding,
 } from "../../visualizations/sessionRuntime.ts";
@@ -5616,13 +5617,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           // Revoke management authority before the exact native owner retires.
           yield* session.managementBinding?.dispose ?? Effect.void;
           yield* disposeSchedulingSession(session.schedulingBinding);
-          yield* Effect.promise(
-            () => session.visualizationBinding?.dispose() ?? Promise.resolve(),
-          ).pipe(
-            Effect.catch(() =>
-              Effect.logWarning("Private visualization session cleanup remains incomplete."),
-            ),
-          );
+          yield* disposeVisualizationSession(session.visualizationBinding);
           yield* session.runtime.close;
         }).pipe(
           // Earlier exact-owner revocation/native close can fail. Always join
@@ -5925,12 +5920,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     fallbackDetail: "Could not attach visualization tools.",
                   }),
               }),
-              (binding) =>
-                Effect.promise(() => binding?.dispose() ?? Promise.resolve()).pipe(
-                  Effect.catch(() =>
-                    Effect.logWarning("Private visualization session cleanup remains incomplete."),
-                  ),
-                ),
+              disposeVisualizationSession,
             ).pipe(Effect.provideService(Scope.Scope, sessionScope))
           : undefined;
         yield* assertPreparation();

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Copy,
   FolderInput,
+  Focus,
   GitFork,
   LayoutPanelLeft,
   Maximize2,
@@ -66,6 +67,7 @@ function decoration(id: string): { icon: LucideIcon; group: string } {
   if (id === "split-bottom") return { icon: SquareSplitVertical, group: "layout" };
   if (id === "move-right-new-group") return { icon: PanelRightOpen, group: "layout" };
   if (id.startsWith("move")) return { icon: FolderInput, group: "layout" };
+  if (id === "focus-chat") return { icon: Focus, group: "edit" };
   if (id === "focus") return { icon: Maximize2, group: "layout" };
   if (id === "session-rail") return { icon: Pin, group: "layout" };
   if (id.startsWith("merge")) return { icon: PanelLeftClose, group: "layout" };

@@ -23,6 +23,8 @@ describe("Gemini standard API pricing", () => {
   it.each([
     ["gemini-4-neon", "2026-11-29", 3, 0.15, 15],
     ["gemini-4-hydrogen-xhigh", "2026-11-29", 1.5, 0.075, 7.5],
+    ["gemini-helium", "2026-12-18", 1.5, 0.075, 7.5],
+    ["gemini-helium-xhigh", "2026-12-19", 1.5, 0.075, 7.5],
     ["gemini-4-carbon", "2026-11-30", 2, 0.1, 10],
     ["gemini-4-carbon-high", "2026-12-01", 4, 0.2, 20],
     ["gemini-4-argon", "2026-11-30", 2, 0.1, 10],
@@ -313,6 +315,8 @@ describe("resolveModelRate", () => {
   });
 
   it.each([
+    ["grok-4.6", { input: 2, cachedInput: 0.5, cacheWrite: null, output: 6 }],
+    ["grok-4.5", { input: 2, cachedInput: 0.3, cacheWrite: null, output: 6 }],
     ["gpt-6.3-astra", { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 }],
     ["gpt-6.2-astra", { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 }],
     ["gpt-6.2-sol", { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 }],

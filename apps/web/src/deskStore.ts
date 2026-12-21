@@ -25,6 +25,10 @@ export const DESK_RESIZE_PERSIST_INTERVAL_MS = 200;
 
 export interface DeskStoreState {
   readonly desk: DeskState;
+  /** Window-only presentation. Never serialize this into a layout or sync it
+   * to a second device. An explicit selection never follows a moving tab index. */
+  readonly focusedThread: ScopedThreadRef | null;
+  readonly focusThread: (ref: ScopedThreadRef | null) => void;
   /** Pending editors are view ownership, never persisted open-chat entries. */
   readonly draftEditors: Readonly<Record<string, { draftId: DraftId; groupId: string }>>;
   readonly activeDraftId: DraftId | null;
@@ -149,7 +153,30 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
     }
   };
 
-  return create<DeskStoreState>((set, get) => ({
+  const initialize = (
+    set: (patch: Partial<DeskStoreState>) => void,
+    get: () => DeskStoreState,
+  ): DeskStoreState => ({
+    focusedThread: null,
+    focusThread: (ref) => {
+      const { desk, focusedThread } = get();
+      if (ref === null) {
+        if (focusedThread) set({ focusedThread: null });
+        return;
+      }
+      const key = deskTabKey({ kind: "server", threadRef: ref });
+      const target = desk.targets[key];
+      if (
+        desk.sidebarMode !== "desk" ||
+        ref.environmentId !== desk.environmentId ||
+        target?.kind !== "server" ||
+        !deskGroupForTab(desk, key)
+      )
+        return;
+      // Entering from an inactive tab must not dismiss a preview, switch a
+      // maximized group, or alter the selection underneath the temporary view.
+      set({ focusedThread: target.threadRef });
+    },
     desk: createDeskState(),
     draftEditors: {},
     activeDraftId: null,
@@ -177,7 +204,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         : current.desk;
       if (
         previous?.groupId === admittedGroup &&
-        (!activate || current.activeDraftId === draftId) &&
+        (!activate || (current.activeDraftId === draftId && !current.focusedThread)) &&
         next === current.desk
       )
         return;
@@ -187,7 +214,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
           ...current.draftEditors,
           [draftId]: { draftId, groupId: admittedGroup },
         },
-        ...(activate ? { activeDraftId: draftId } : {}),
+        ...(activate ? { activeDraftId: draftId, focusedThread: null } : {}),
       });
       if (next !== current.desk) {
         discardPendingResize();
@@ -310,6 +337,13 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
     dispatch: (action) => {
       const { desk: current, activeDraftId, draftEditors, openPolicy } = get();
       const next = reduceDeskWithPolicy(current, action, openPolicy);
+      // Background promotions and provider activity do not navigate. Explicit
+      // opens (including a deep link to the underlying active tab) leave Focus.
+      const navigate =
+        (action.type === "open" && action.activate !== false) ||
+        action.type === "select" ||
+        action.type === "reopen";
+      const navigation = navigate && get().focusedThread ? { focusedThread: null } : {};
       // Pane focus on the editor's own group and sidebar-mode changes do not
       // dismiss it. Explicit chat selection must work even if its saved tab was
       // already selected underneath the pending editor (a reducer no-op).
@@ -332,7 +366,8 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
           next.activeGroupId === action.groupId) ||
         (action.type === "closeGroup" && action.groupId === editorGroup);
       if (next === current) {
-        if (activeDraftId && leavesEditor) set({ activeDraftId: null });
+        if (activeDraftId && leavesEditor) set({ activeDraftId: null, ...navigation });
+        else if (navigate && get().focusedThread) set({ focusedThread: null });
         if (action.type !== "resize") flushPersistence();
         return;
       }
@@ -342,7 +377,11 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
           toWorkspaceDeskState(current, 0),
           toWorkspaceDeskState(next, 0),
         );
-      set({ desk: next, ...(activeDraftId && leavesEditor ? { activeDraftId: null } : {}) });
+      set({
+        desk: next,
+        ...navigation,
+        ...(activeDraftId && leavesEditor ? { activeDraftId: null } : {}),
+      });
       if (action.type === "resize") {
         scheduleResizePersistence(next, current, structuralChanged);
       } else {
@@ -361,7 +400,27 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         }
       }
     },
-  }));
+  });
+
+  return create<DeskStoreState>((publish, get) => {
+    // Publish the loss of a focused tab atomically with its removal. This covers
+    // catalog reconciliation, layout replacement, and environment changes, so
+    // reopening a tab with the same key cannot revive an earlier Focus session.
+    const set = (patch: Partial<DeskStoreState>) => {
+      const focused = get().focusedThread;
+      const desk = patch.desk;
+      if (
+        focused &&
+        desk &&
+        (desk.environmentId !== focused.environmentId ||
+          desk.sidebarMode !== "desk" ||
+          !deskGroupForTab(desk, deskTabKey({ kind: "server", threadRef: focused })))
+      ) {
+        publish({ ...patch, focusedThread: null });
+      } else publish(patch);
+    };
+    return initialize(set, get);
+  });
 }
 
 export const useDeskStore = createDeskStore();

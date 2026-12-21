@@ -324,6 +324,20 @@ describe("local MCP bridge", () => {
       expect(request).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(f.replies)).not.toContain("secret");
       expect(JSON.stringify(f.replies)).not.toContain("/private/path");
+      expect(JSON.stringify(f.replies[0])).toContain("may have completed");
+
+      await fs.unlink(f.connectionPath);
+      f.send(2, "tools/call");
+      await vi.waitFor(() => expect(f.replies).toHaveLength(2));
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(f.replies[1]).toMatchObject({
+        id: 2,
+        error: {
+          message:
+            "Cafe Code MCP is unavailable. This session's connection could not be read. No request was sent. Start a new provider session to reconnect.",
+        },
+      });
+      expect(JSON.stringify(f.replies[1])).not.toContain(f.connectionPath);
     } finally {
       f.input.end();
       await running;

@@ -3,9 +3,12 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { query, type Options, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { expect, it } from "vitest";
-import { resolveClaudeMcpServersDelivery } from "./claudeQueryProcess.ts";
+import {
+  resolveClaudeMcpServersDelivery,
+  resolveClaudeSettingsDelivery,
+} from "./claudeQueryProcess.ts";
 
-it("keeps private MCP configuration out of native argv using the actual SDK initialize protocol", async ({
+it("keeps private MCP configuration and inline preferences out of native argv using the actual SDK initialize protocol", async ({
   signal,
   onTestFinished,
 }) => {
@@ -26,6 +29,7 @@ it("keeps private MCP configuration out of native argv using the actual SDK init
   let retired = false;
   let launchArgs: string[] | undefined;
   let initializeServers: unknown;
+  let initializeSettings: unknown;
   let pending = "";
   const retire = () => {
     if (retired) return;
@@ -69,6 +73,7 @@ it("keeps private MCP configuration out of native argv using the actual SDK init
       }
       if (message.type !== "control_request" || message.request?.subtype !== "initialize") continue;
       initializeServers = message.request.mcpServers;
+      initializeSettings = message.request.settings;
       child.stdout.write(
         JSON.stringify({
           type: "control_response",
@@ -80,6 +85,7 @@ it("keeps private MCP configuration out of native argv using the actual SDK init
               agents: [],
               models: [],
               mcp_servers_applied: true,
+              settings_applied: true,
             },
           },
         }) + "\n",
@@ -104,7 +110,9 @@ it("keeps private MCP configuration out of native argv using the actual SDK init
       env: {},
       pathToClaudeCodeExecutable: "inert-fixture-command",
       mcpServers,
-      mcpServersDelivery: resolveClaudeMcpServersDelivery("2.1.326"),
+      mcpServersDelivery: resolveClaudeMcpServersDelivery("2.1.327"),
+      settings: { fastMode: false },
+      settingsDelivery: resolveClaudeSettingsDelivery("2.1.327", {}),
       spawnClaudeCodeProcess: ({ args }) => {
         launchArgs = [...args];
         return child;
@@ -117,4 +125,7 @@ it("keeps private MCP configuration out of native argv using the actual SDK init
   expect(launchArgs?.join(" ")).not.toContain("private-token-sentinel");
   expect(launchArgs).not.toContain("--mcp-config");
   expect(initializeServers).toEqual(mcpServers);
+  expect(launchArgs).not.toContain("--settings");
+  expect(launchArgs?.join(" ")).not.toContain("fastMode");
+  expect(initializeSettings).toEqual({ fastMode: false });
 });

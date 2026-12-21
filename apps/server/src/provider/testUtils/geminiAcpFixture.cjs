@@ -636,6 +636,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         text("Initial foreground output.");
         return;
       }
+      if (input === "Settle before replying" && steeringRootId !== undefined) {
+        // A follow-up RPC can finish immediately while the original RPC
+        // carries on streaming. Neither chunk identifies its originating RPC.
+        result(id, { stopReason: "end_turn", usage: continuedUsage });
+        text("Here is the ");
+        text("updated plan.");
+        result(steeringRootId, { stopReason: "end_turn", usage: initialUsage });
+        return;
+      }
       if (
         input === "Deliver this follow-up" &&
         steeringRootId !== undefined &&

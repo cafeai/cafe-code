@@ -160,6 +160,8 @@ function documentedEfforts(model: string): ReadonlyArray<ProviderOptionChoice> {
   switch (model) {
     case "gemini-4-neon":
     case "gemini-4-hydrogen":
+    // https://antigravity.google/blog/gemini-helium-in-google-antigravity/
+    case "gemini-helium":
       return [...STANDARD_EFFORTS, { id: "xhigh", label: "Extra" }];
     case "gemini-4-carbon":
     case "gemini-4-argon":

@@ -8,6 +8,7 @@ import {
   createObservedClaudeQuery,
   makeClaudeQueryProcessObserver,
   resolveClaudeMcpServersDelivery,
+  resolveClaudeSettingsDelivery,
 } from "./claudeQueryProcess.ts";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
@@ -51,6 +52,17 @@ describe("Claude exact query process observation", () => {
       expect(resolveClaudeMcpServersDelivery(version)).toBe("argv");
     for (const version of ["2.1.326", "2.1.327", "2.2.0", "3.0.0"])
       expect(resolveClaudeMcpServersDelivery(version)).toBe("initialize");
+  });
+
+  it("qualifies inline settings separately from MCP and honors incompatible launch flags", () => {
+    for (const version of [undefined, "2.1.326", "2.1.327-rc.1", "2.1.400+custom", "2.1.327\n"])
+      expect(resolveClaudeSettingsDelivery(version, {})).toBe("argv");
+    expect(resolveClaudeSettingsDelivery("2.1.327", {})).toBe("initialize");
+    expect(resolveClaudeSettingsDelivery("2.1.353", { chrome: null })).toBe("initialize");
+    expect(resolveClaudeSettingsDelivery("2.1.353", { settings: "external.json" })).toBe("argv");
+    expect(resolveClaudeSettingsDelivery("2.1.353", { bg: null })).toBe("argv");
+    expect(resolveClaudeSettingsDelivery("2.1.353", { worktree: "x", tmux: null })).toBe("argv");
+    expect(resolveClaudeSettingsDelivery("2.1.353", { "sdk-url": "remote" })).toBe("argv");
   });
 
   it("preserves SDK launch arguments, environment, cwd, forwarded signal and hidden piped stdio", async () => {

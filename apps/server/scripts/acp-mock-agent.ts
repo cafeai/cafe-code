@@ -20,6 +20,7 @@ const disableInterjectExtension = process.env.CAFE_CODE_ACP_DISABLE_INTERJECT ==
 const disableUnderscoreUsageExtension = process.env.CAFE_CODE_ACP_DISABLE_UNDERSCORE_USAGE === "1";
 const exposeBillingExtension = process.env.CAFE_CODE_ACP_EXPOSE_BILLING === "1";
 const emitAvailableCommands = process.env.CAFE_CODE_ACP_EMIT_AVAILABLE_COMMANDS === "1";
+const initialGrokCommands = process.env.CAFE_CODE_ACP_INITIAL_GROK_COMMANDS;
 const exitLogPath = process.env.CAFE_CODE_ACP_EXIT_LOG_PATH;
 const emitToolCalls = process.env.CAFE_CODE_ACP_EMIT_TOOL_CALLS === "1";
 const emitInterleavedAssistantToolCalls =
@@ -440,6 +441,19 @@ const program = Effect.gen(function* () {
         protocolVersion: 1,
         authMethods: noAuthMethods ? [] : [{ id: "cached_token", name: "Cached login" }],
         agentCapabilities: { loadSession: true },
+        ...(initialGrokCommands
+          ? {
+              _meta: {
+                availableCommands: [
+                  { name: "context", description: "Show context", input: null },
+                  { name: "deep-research", description: "Research", input: { hint: "topic" } },
+                  { name: "always-approve", description: "Change permissions" },
+                  { name: "workflow", description: 17 },
+                  { name: "session-info", description: "broken\nlabel" },
+                ],
+              },
+            }
+          : {}),
       };
     }),
   );
@@ -454,6 +468,21 @@ const program = Effect.gen(function* () {
   yield* agent.handleCreateSession((request) =>
     Effect.sync(() => {
       logRequest("session/new", request);
+      if (initialGrokCommands === "withdraw") {
+        // A child notification arriving during startup cannot undo an explicit
+        // withdrawal of the root session's startup commands.
+        writeJsonRpcNotification("session/update", {
+          sessionId,
+          update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+        });
+        writeJsonRpcNotification("session/update", {
+          sessionId: "other-session",
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "review", description: "Child only" }],
+          },
+        });
+      }
       if (emitAvailableCommands) {
         writeJsonRpcNotification("session/update", {
           sessionId,

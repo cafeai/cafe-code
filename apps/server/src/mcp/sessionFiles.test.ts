@@ -31,7 +31,7 @@ async function withFiles(
     readonly ownRetire: (retire: () => void) => void;
     readonly ownRestore: (restore: () => void) => void;
     readonly run: <T>(operation: () => Promise<T>) => Promise<T>;
-    readonly create: () => Promise<SessionMcpFiles>;
+    readonly create: (stateDir?: string) => Promise<SessionMcpFiles>;
   }) => Promise<void>,
 ) {
   let retired = false;
@@ -96,9 +96,10 @@ async function withFiles(
       ownRetire: (release) => retirements.push(release),
       ownRestore: (restore) => restores.push(restore),
       run,
-      create: () =>
+      create: (stateDir) =>
         run(async () => {
           const owned = await makeSessionMcpFiles({
+            stateDir,
             bridgeSource: source,
             port: 12345,
             token: "a".repeat(64),
@@ -115,6 +116,47 @@ async function withFiles(
 }
 
 describe("private MCP session files", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps live files under their own private profile and refuses a redirected parent",
+    async (context) => {
+      await withFiles(context, async (f) => {
+        const state = path.dirname(f.source);
+        const base = path.join(state, "mcp-sessions");
+        const first = await f.create(state);
+        const other = await f.create(state);
+        const parent = path.dirname(path.dirname(first.connectionPath));
+        expect(parent).toBe(await f.run(() => fs.realpath(base)));
+        expect((await f.run(() => fs.lstat(parent))).mode & 0o077).toBe(0);
+        await f.run(first.remove);
+        // Each session retains its own live file, including during a rotation.
+        await f.run(() => other.replaceToken("b".repeat(64)));
+        await f.run(other.remove);
+        await f.run(() => fs.rmdir(base));
+        await f.run(() => fs.symlink(state, base));
+        await expect(f.create(state)).rejects.toBeInstanceOf(SessionMcpFilesError);
+        await f.run(() => fs.unlink(base));
+      });
+    },
+  );
+
+  it.for(["file", "directory"])(
+    "retires after external removal of the %s without recreating credentials",
+    async (mode, context) => {
+      await withFiles(context, async (f) => {
+        const owned = await f.create();
+        const root = path.dirname(owned.connectionPath);
+        await f.run(() => fs.unlink(owned.connectionPath));
+        if (mode === "directory") {
+          await f.run(() => fs.unlink(owned.bridgePath));
+          await f.run(() => fs.rmdir(root));
+        }
+        await expect(f.run(() => owned.replaceToken("c".repeat(64)))).rejects.toThrow();
+        await f.run(() => Promise.all([owned.remove(), owned.remove()]));
+        await expect(f.run(() => fs.lstat(root))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    },
+  );
+
   it("applies concurrent token renewals in order before removing the exact namespace", async (context) => {
     await withFiles(context, async (f) => {
       const owned = await f.create();

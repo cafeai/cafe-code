@@ -1,6 +1,8 @@
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { getClientSettings } from "~/hooks/useSettings";
+import { useDeskStore } from "../deskStore";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { startNewLocalThreadFromContext } from "../lib/chatThreadActions";
@@ -37,6 +39,22 @@ function ChatRouteGlobalShortcuts() {
       if (event.key === "Escape" && selectedThreadKeysSize > 0) {
         event.preventDefault();
         clearSelection();
+        return;
+      }
+
+      if (command === "chat.focus" && !event.isComposing && getClientSettings().deskEnabled) {
+        const { desk, focusedThread, focusThread, activeDraftId } = useDeskStore.getState();
+        const key = desk.groups[desk.activeGroupId]?.activeTabKey;
+        const target = key ? desk.targets[key] : null;
+        if (
+          desk.sidebarMode !== "desk" ||
+          (!focusedThread && (activeDraftId || target?.kind !== "server"))
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          focusThread(!focusedThread && target?.kind === "server" ? target.threadRef : null);
         return;
       }
 

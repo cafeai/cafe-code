@@ -47,6 +47,29 @@ const isTurnUserInput = Schema.is(CodexSchema.V2TurnStartParams__UserInput);
 const decodeResumeContent = Schema.decodeUnknownSync(CodexSchema.V2ThreadResumeParams__ContentItem);
 const isResumeContent = Schema.is(CodexSchema.V2ThreadResumeParams__ContentItem);
 const isErrorNotification = Schema.is(CodexSchema.V2ErrorNotification);
+const decodeTurnsPage = Schema.decodeUnknownSync(
+  CodexSchema.CLIENT_REQUEST_RESPONSES["thread/turns/list"],
+);
+const decodeTurnMetadataRecord = Schema.decodeUnknownSync(
+  CodexSchema.V2ThreadTurnsListResponse__ThreadTurnMetadataRecord,
+);
+
+it("retains optional Codex history revisions and accepts old and new activity records", () => {
+  const legacy = {
+    data: [{ id: "turn-1", items: [], itemsView: "notLoaded", status: "completed" }],
+  } as const;
+  assert.deepEqual(decodeTurnsPage(legacy), legacy);
+  const page = { ...legacy, itemsRevision: "opaque-revision" };
+  assert.deepEqual(decodeTurnsPage(page), page);
+  assert.throws(() => decodeTurnsPage({ ...page, itemsRevision: 1 }));
+
+  for (const record of [
+    { type: "steerInlineImage", contentIndex: 0 },
+    { type: "commentary" },
+    { type: "toolCard", card: { type: "environmentReview" } },
+  ] as const)
+    assert.deepEqual(decodeTurnMetadataRecord(record), record);
+});
 
 it("retains optional response metadata in raw notifications and resumed history", () => {
   const decodeResumeItem = Schema.decodeUnknownSync(CodexSchema.V2ThreadResumeParams__ResponseItem);

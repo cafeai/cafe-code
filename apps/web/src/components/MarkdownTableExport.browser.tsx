@@ -8,7 +8,8 @@ import { page } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
-import { buildTableExportSvg, createTablePng } from "../lib/tableImageExport";
+import { createTablePng } from "../lib/markdownTablePng";
+import { buildTableExportSvg } from "../lib/tableImageExport";
 import { MarkdownTable } from "./MarkdownTableViewer";
 import { toastManager } from "./ui/toast";
 
@@ -87,6 +88,46 @@ afterEach(() => {
 });
 
 describe("Markdown table image export", () => {
+  it("copies a themed metric table even when SVG image decoding is unavailable", async () => {
+    const screen = await render(
+      tableFixture(
+        "| Metric | Target |\n| --- | ---: |\n| GPU proving | ≤180 seconds |\n| CPU verification | <1 second |\n| Memory | <256 MiB |",
+      ),
+    );
+    const table = document.querySelector("table")!;
+    table.style.setProperty("--background", "#100e19");
+    table.style.color = "#faf8ff";
+    const decode = vi
+      .spyOn(HTMLImageElement.prototype, "decode")
+      .mockRejectedValue(new Error("SVG unavailable"));
+    try {
+      await page.getByRole("button", { name: "Table image actions", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Copy image", exact: true }).click();
+      const canvas = await pngCanvas(await transports.copy.mock.calls[0]![0]);
+      expect(decode).not.toHaveBeenCalled();
+      expect(pixel(canvas, 1, 1)).toEqual([16, 14, 25, 255]);
+      // A successful encode of a blank grid is insufficient. Check for the
+      // light foreground inside each body cell, away from the grid lines.
+      const box = table.getBoundingClientRect();
+      for (const cell of table.querySelectorAll("td")) {
+        const rect = cell.getBoundingClientRect();
+        const pixels = canvas
+          .getContext("2d")!
+          .getImageData(
+            rect.left - box.left + 11,
+            rect.top - box.top + 11,
+            rect.width - 6,
+            rect.height - 6,
+          ).data;
+        expect(pixels.some((channel, i) => i % 4 === 0 && channel > 180)).toBe(true);
+      }
+      canvas.width = canvas.height = 0;
+    } finally {
+      decode.mockRestore();
+      await screen.unmount();
+    }
+  });
+
   it("offers both export actions inline and expanded, confirms copy and keeps saves quiet", async () => {
     const toast = vi.spyOn(toastManager, "add").mockReturnValue("table-export-fixture");
     const screen = await render(tableFixture("| Value |\n| --- |\n| Final row |"));

@@ -423,6 +423,58 @@ it.live("keeps an assistant message open across updates to a running Gemini tool
   }).pipe(Effect.provide(configLayer)),
 );
 
+it.live("separates later Gemini text even when the steer RPC finishes before the reply", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, start } = yield* makeFixtureAdapter();
+    const initial = yield* Deferred.make<void>();
+    const completed = yield* Deferred.make<void>();
+    const events: ProviderRuntimeEvent[] = [];
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        events.push(event);
+        if (event.type === "content.delta") yield* Deferred.succeed(initial, undefined);
+        if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* adapter.startSession(start);
+    const { turnId } = yield* adapter.sendTurn({ threadId, input: "Start the steering fixture" });
+    yield* Deferred.await(initial);
+    yield* adapter.steerTurn({
+      threadId,
+      expectedTurnId: turnId,
+      messageId: MessageId.make("early-settlement"),
+      intentSequence: 103,
+      input: "Settle before replying",
+    });
+    yield* Deferred.await(completed);
+
+    // Reconstruct the two bubbles by their real projection keys. A late
+    // reply must neither extend the first bubble nor fragment each chunk.
+    const bubbles = new Map<string, string>();
+    for (const event of events) {
+      if (event.type !== "content.delta") continue;
+      assert.equal(event.turnId, turnId);
+      assert.isDefined(event.itemId);
+      bubbles.set(event.itemId!, (bubbles.get(event.itemId!) ?? "") + event.payload.delta);
+    }
+    assert.deepEqual(
+      [...bubbles.values()],
+      ["Initial foreground output.", "Here is the updated plan."],
+    );
+    assert.deepEqual(
+      events.flatMap((event) =>
+        event.type === "turn.steer.gemini-settled" ? [event.payload.outcome] : [],
+      ),
+      ["completed"],
+    );
+    assert.lengthOf(
+      events.filter((event) => event.type === "turn.completed"),
+      1,
+    );
+  }).pipe(Effect.provide(configLayer)),
+);
+
 it.live(
   "keeps a Gemini turn active until its admitted follow-up and separates background output",
   () =>
@@ -576,6 +628,24 @@ it.live(
         "Second follow-up reached the agent.",
         "terminal:completed",
       ]);
+      // A turn can span several user bubbles. Projection keys assistant text
+      // by item ID, so checking the words alone would miss a reply appended
+      // above its steer. Each new item must also close the previous stream.
+      const items = events.filter((event) => event.turnId === root.turnId);
+      const replies = items.filter((event) => event.type === "content.delta");
+      const replyIds = replies.map((event) => event.itemId);
+      assert.notInclude(replyIds, undefined);
+      assert.equal(new Set(replyIds).size, 3);
+      assert.deepEqual(
+        items
+          .filter((event) => replyIds.includes(event.itemId))
+          .map((event) => [event.type, event.itemId]),
+        replyIds.flatMap((id) => [
+          ["item.started", id],
+          ["content.delta", id],
+          ["item.completed", id],
+        ]),
+      );
       const accounting = events.filter((event) => event.type === "thread.usage-accounting.updated");
       assert.deepEqual(
         accounting.map(({ turnId, payload: { scopeId: _, ...sample } }) => ({ turnId, ...sample })),

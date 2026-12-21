@@ -107,6 +107,12 @@ export interface AcpSessionRuntimeOptions {
     | ((
         initializeResult: EffectAcpSchema.InitializeResponse,
       ) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError>);
+  /** Optional discovery metadata for providers that advertise commands at
+   * initialize. Consult only after successful startup and only in the absence
+   * of a session catalogue. A live empty catalogue explicitly withdraws it. */
+  readonly initialCommands?: (
+    initializeResult: EffectAcpSchema.InitializeResponse,
+  ) => ReadonlyArray<AcpAvailableCommand>;
   /** Extension-owned authentication executes before any native conversation is loaded. */
   readonly beforeSession?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
@@ -262,11 +268,12 @@ export class AcpSessionRuntime extends Context.Service<
     readonly prompt: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
-    /** The adapter owns grouped settlement and the assistant segment boundary. */
+    /** The adapter owns grouped settlement. Each admitted follow-up separates the transcript. */
     readonly promptInGroup?: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
       admission: EffectAcpProtocol.AcpRequestQueueAdmission & {
         readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+        readonly isFollowUp: boolean;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     /**
@@ -350,8 +357,16 @@ export const make = (
     const completedToolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
     const assistantItemRuntimeId = yield* Random.nextUUIDv4;
     const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
+    // Grouped prompts share one ACP stream. The transport marks the boundary
+    // synchronously, but only the ordered reader should put it between chunks.
+    // This also coalesces consecutive steers without output into one break.
+    let pendingFollowUpBoundary = false;
     const configOptionsRef = yield* Ref.make(sessionConfigOptionsFromSetup(undefined));
-    const availableCommandsRef = yield* Ref.make<ReadonlyArray<AcpAvailableCommand>>([]);
+    // Keep a small number of early announcements separate until session/new
+    // identifies the root. A later child cannot overwrite even an empty root list.
+    const availableCommandsRef = yield* Ref.make<
+      ReadonlyMap<string, ReadonlyArray<AcpAvailableCommand>>
+    >(new Map());
     const startStateRef = yield* Ref.make<AcpStartState>({ _tag: "NotStarted" });
     const promptSerializationSemaphore = yield* Semaphore.make(1);
     const activePromptFiberRef = yield* Ref.make<
@@ -493,8 +508,21 @@ export const make = (
           const commandsEvent = parseSessionUpdateEvent(notification).events.find(
             (event) => event._tag === "AvailableCommandsChanged",
           );
-          if (commandsEvent?._tag === "AvailableCommandsChanged") {
-            yield* Ref.set(availableCommandsRef, commandsEvent.commands);
+          const owner = yield* Ref.get(startStateRef);
+          if (
+            commandsEvent?._tag === "AvailableCommandsChanged" &&
+            !sessionUpdateIsReplay(notification) &&
+            (owner._tag === "Starting" ||
+              (owner._tag === "Started" && notification.sessionId === owner.result.sessionId))
+          ) {
+            // Bind even an early catalogue to the session that sent it.
+            // Child/replayed commands must not replace the root's current menu.
+            yield* Ref.update(availableCommandsRef, (current) => {
+              if (owner._tag === "Started")
+                return new Map([[notification.sessionId, commandsEvent.commands]]);
+              if (current.size >= 8 && !current.has(notification.sessionId)) return current;
+              return new Map(current).set(notification.sessionId, commandsEvent.commands);
+            });
           }
         }
         const gate = yield* Ref.get(sessionLoadGateRef);
@@ -546,6 +574,13 @@ export const make = (
               modeId: update.currentModeId,
             });
           }
+        }
+        if (pendingFollowUpBoundary) {
+          // Leave already queued deltas on the old item, even under backpressure.
+          // A replay or child update cannot consume this flag. If there is no
+          // further output, finishPromptEvents closes the item as usual.
+          pendingFollowUpBoundary = false;
+          yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
         }
         yield* handleSessionUpdate({
           queue: eventQueue,
@@ -941,7 +976,8 @@ export const make = (
             return [Deferred.await(state.deferred), state] as const;
           case "NotStarted":
             return [
-              startOnce.pipe(
+              Ref.set(availableCommandsRef, new Map()).pipe(
+                Effect.andThen(startOnce),
                 Effect.tap((result) =>
                   Ref.set(startStateRef, { _tag: "Started", result }).pipe(
                     Effect.andThen(Deferred.succeed(deferred, result)),
@@ -1001,7 +1037,13 @@ export const make = (
                 const request = { ...payload, sessionId: started.sessionId };
                 return yield* acp.raw
                   .request("session/prompt", request, {
-                    onQueued: admission.onQueued,
+                    onQueued: () => {
+                      // Only a successful transport offer can split an open
+                      // reply. The RPC can settle before or after the next
+                      // delta, and neither event proves provider consumption.
+                      pendingFollowUpBoundary = admission.isFollowUp;
+                      return admission.onQueued();
+                    },
                     // Native mode notifications update this ref ahead of the
                     // adapter's event consumer. Fence that gap at queue admission.
                     isCurrent: () =>
@@ -1032,7 +1074,16 @@ export const make = (
               }),
           }
         : {}),
-      getAvailableCommands: Ref.get(availableCommandsRef),
+      getAvailableCommands: Effect.gen(function* () {
+        const state = yield* Ref.get(startStateRef);
+        if (state._tag !== "Started") return [];
+        const updates = yield* Ref.get(availableCommandsRef);
+        return (
+          updates.get(state.result.sessionId) ??
+          options.initialCommands?.(state.result.initializeResult) ??
+          []
+        );
+      }),
       prompt: (payload) =>
         promptSerializationSemaphore.withPermit(
           Effect.gen(function* () {

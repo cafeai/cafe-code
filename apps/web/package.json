@@ -74,7 +74,7 @@
     "micromark-util-types": "^2.0.2",
     "msw": "2.15.0",
     "playwright": "^1.58.2",
-    "rolldown": "1.2.11",
+    "rolldown": "1.2.19",
     "tailwindcss": "^4.3.3",
     "typescript": "catalog:",
     "vite": "catalog:",

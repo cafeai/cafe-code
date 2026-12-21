@@ -15,10 +15,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import * as EffectAcpErrors from "effect-acp/errors";
-import type * as EffectAcpSchema from "effect-acp/schema";
+import * as EffectAcpSchema from "effect-acp/schema";
 import { collectUint8StreamText } from "../../stream/collectUint8StreamText.ts";
 
 import {
@@ -49,6 +50,7 @@ const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({ optionDe
 const MINIMUM_GROK_VERSION = "1.0.4";
 const VERSION_PROBE_TIMEOUT_MS = 4_000;
 const GROK_ACP_PROBE_TIMEOUT_MS = 15_000;
+const GROK_WINDOWS_INITIALIZE_TIMEOUT_MS = 60_000;
 const GROK_INSPECT_TIMEOUT_MS = 8_000;
 const GROK_INSPECT_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -66,6 +68,37 @@ const GROK_OWNERSHIP_COMMANDS = new Set([
   "resume",
   "rewind",
 ]);
+
+// Grok 1.0.116 also advertises commands in initialize._meta. This is a
+// fallback for discovery only. Keep interactive/session controls out of the
+// composer and admit only known prompt commands from the pre-auth catalogue.
+// Validated session updates still use the ordinary ACP command pipeline.
+const GROK_INITIAL_COMMANDS = new Set([
+  "compact",
+  "context",
+  "session-info",
+  "deep-research",
+  "workflow",
+]);
+const isAvailableCommand = Schema.is(EffectAcpSchema.AvailableCommand);
+
+function initialGrokCommands(response: EffectAcpSchema.InitializeResponse) {
+  const commands = response._meta?.availableCommands;
+  if (!Array.isArray(commands) || commands.length > 256) return [];
+  return commands.flatMap((command) => {
+    if (!isAvailableCommand(command) || !GROK_INITIAL_COMMANDS.has(command.name)) return [];
+    // Project display fields only, never extension payloads or control text.
+    const description = command.description.trim();
+    const hint = command.input?.hint.trim();
+    if (
+      description.length > 512 ||
+      (hint?.length ?? 0) > 256 ||
+      /[\p{Cc}\p{Bidi_Control}]/u.test(description + (hint ?? ""))
+    )
+      return [];
+    return [{ name: command.name, description, ...(hint ? { input: { hint } } : {}) }];
+  });
+}
 
 export function grokSlashCommandsFromAcp(
   commands: ReadonlyArray<{
@@ -297,6 +330,7 @@ const discoverViaAcp = (
   environment: NodeJS.ProcessEnv,
   checkedAt: string,
   observePhase: (phase: GrokAcpProbePhase) => void,
+  initialized: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -316,10 +350,12 @@ const discoverViaAcp = (
           : GrokSandboxProfile.ReadOnly,
       permissionMode: GrokPermissionMode.Ask,
       clientInfo: { name: "cafe-code-provider-probe", version: "0.0.0" },
+      initialCommands: initialGrokCommands,
       // Track only Cafe-owned phase names. Never retain payloads, provider
       // results, error bodies, or authentication arguments from this callback.
-      requestLogger: (event) =>
-        Effect.sync(() => {
+      requestLogger: (event) => {
+        if (event.method === "initialize" && event.status === "succeeded") return initialized;
+        return Effect.sync(() => {
           if (event.status !== "started") return;
           switch (event.method) {
             case "initialize":
@@ -328,7 +364,8 @@ const discoverViaAcp = (
               observePhase(event.method);
               break;
           }
-        }),
+        });
+      },
     });
     const eventFiber = yield* runtime.getEvents().pipe(
       Stream.runForEach((event) =>
@@ -387,6 +424,38 @@ const discoverViaAcp = (
   }).pipe(Effect.scoped);
 
 type GrokAcpProbePhase = "spawn" | "initialize" | "authenticate" | "session/new" | "capabilities";
+
+/**
+ * A cold Windows Grok process can still be answering initialize when the
+ * ordinary 15s qualification budget expires. Keep that same child alive
+ * through the handshake. Only a decoded initialize reply starts the second
+ * budget, so neither log activity nor repeated messages extend the deadline.
+ * The losing branch is interrupted and joined, including ACP scope cleanup.
+ */
+export function runGrokAcpProbe<A, E, R>(
+  platform: NodeJS.Platform,
+  probe: (initialized: Effect.Effect<void>) => Effect.Effect<A, E, R>,
+) {
+  if (platform !== "win32") {
+    return probe(Effect.void).pipe(Effect.timeoutOption(GROK_ACP_PROBE_TIMEOUT_MS));
+  }
+  return Effect.gen(function* () {
+    const initialized = yield* Deferred.make<void>();
+    const deadline = Deferred.await(initialized).pipe(
+      Effect.timeoutOption(GROK_WINDOWS_INITIALIZE_TIMEOUT_MS),
+      Effect.flatMap((reply) =>
+        Option.isSome(reply) ? Effect.sleep(GROK_ACP_PROBE_TIMEOUT_MS) : Effect.void,
+      ),
+      Effect.as(Option.none<A>()),
+    );
+    return yield* Effect.raceFirst(
+      probe(Deferred.succeed(initialized, undefined).pipe(Effect.asVoid)).pipe(
+        Effect.map(Option.some),
+      ),
+      deadline,
+    );
+  });
+}
 
 function causeTag(cause: Cause.Cause<unknown>): string {
   const reason = cause.reasons[0];
@@ -499,9 +568,18 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
   }
 
   let acpPhase: GrokAcpProbePhase = "spawn";
-  const acpExit = yield* discoverViaAcp(settings, cwd, environment, checkedAt, (phase) => {
-    acpPhase = phase;
-  }).pipe(Effect.timeoutOption(GROK_ACP_PROBE_TIMEOUT_MS), Effect.exit);
+  const acpExit = yield* runGrokAcpProbe(process.platform, (initialized) =>
+    discoverViaAcp(
+      settings,
+      cwd,
+      environment,
+      checkedAt,
+      (phase) => {
+        acpPhase = phase;
+      },
+      initialized,
+    ),
+  ).pipe(Effect.exit);
   if (Exit.isFailure(acpExit)) {
     const error = Cause.squash(acpExit.cause);
     // Preserve nominal local error classification here; structural wire lookalikes must not acquire this control/recovery outcome.
@@ -543,7 +621,7 @@ export const checkGrokProviderStatus = Effect.fn("checkGrokProviderStatus")(func
       status: "error",
       auth: { status: "unknown" },
       authActions: { login: true, deviceCodeLogin: true },
-      message: `Grok CLI is installed but ACP startup timed out during ${acpPhase} after ${GROK_ACP_PROBE_TIMEOUT_MS}ms.`,
+      message: `Grok CLI is installed but ACP startup timed out during ${acpPhase}. Refresh the connection to check sign-in again.`,
     });
   }
 

@@ -1,3 +1,26 @@
+/* Keep Focus inside the installed theme's palette and native drag regions. */
+.desk-workspace [data-desk-focus] {
+  -webkit-app-region: no-drag;
+}
+.desk-workspace[data-focus-mode] [data-desk-focus] {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  background-color: color-mix(in srgb, var(--primary) 9%, var(--background));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desk-workspace[data-focus-mode] .desk-group-bar {
+    animation: desk-focus-enter 180ms ease-out;
+  }
+}
+@keyframes desk-focus-enter {
+  from {
+    opacity: 0.65;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 /* Navigation chrome only: individual chat/composer styles remain authoritative. */
 .desk-workspace {
   position: relative;

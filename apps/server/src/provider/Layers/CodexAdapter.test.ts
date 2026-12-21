@@ -11280,7 +11280,12 @@ it.effect("registers visualization MCP only for the actual Codex Full-access lau
       assert.equal(activate.mock.calls.length, 1);
       yield* adapter.stopSession(restricted);
       assert.equal(dispose.mock.calls.length, 0);
+      // A failed private-file unlink used to escape as an Effect defect,
+      // preventing native close and making Stop fail. The scope still joins
+      // the independent finalizer for the same binding.
+      dispose.mockRejectedValueOnce(new Error("Synthetic private cleanup failure"));
       yield* adapter.stopSession(full);
+      assert.equal(factory.runtimes[1]!.closeImpl.mock.calls.length, 1);
       // Explicit retirement and the existing adapter scope finalizer both
       // request exact-binding cleanup; the production binding is idempotent.
       assert.equal(dispose.mock.calls.length, 2);

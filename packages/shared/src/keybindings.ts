@@ -27,6 +27,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "enter", command: "composer.submit", when: "composerFocused" },
   { key: "mod+enter", command: "composer.steer", when: "composerFocused" },
   { key: "mod+k", command: "commandPalette.toggle" },
+  { key: "mod+shift+f", command: "chat.focus" },
   { key: "mod+n", command: "chat.new" },
   { key: "mod+shift+o", command: "chat.new" },
   { key: "mod+shift+n", command: "chat.newLocal" },

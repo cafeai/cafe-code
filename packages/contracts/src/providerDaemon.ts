@@ -671,6 +671,8 @@ export type ProviderDaemonEventRecord = typeof ProviderDaemonEventRecord.Type;
 export const ProviderDaemonStartupFailureCategory = Schema.Literals([
   "temp-storage-full",
   "management-tools-attach",
+  "codex-context-unverified",
+  "standalone-workspace-timeout",
   "glide-attach",
   "glide-activate",
   "glide-capacity",

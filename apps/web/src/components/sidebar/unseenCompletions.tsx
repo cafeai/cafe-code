@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 
 import { useWorkspaceSidebarThreads } from "../../environments/workspaceData";
+import { useDeskStore } from "../../deskStore";
 import { useUiStateStore } from "../../uiStateStore";
 import { hasUnseenCompletion } from "../Sidebar.logic";
 import { SidebarTrigger, useSidebar } from "../ui/sidebar";
@@ -11,9 +12,11 @@ import { ContentSidebarNewChatButton } from "./ContentSidebarNewChatButton";
 /** True when any thread has a completed turn the user hasn't viewed yet. */
 export function useHasUnseenThreadCompletions(): boolean {
   const threads = useWorkspaceSidebarThreads();
+  const focused = useDeskStore((s) => s.focusedThread !== null);
   const lastVisitedById = useUiStateStore((state) => state.threadLastVisitedAtById);
   return useMemo(
     () =>
+      !focused &&
       threads.some((thread) =>
         hasUnseenCompletion({
           ...thread,
@@ -21,7 +24,7 @@ export function useHasUnseenThreadCompletions(): boolean {
             lastVisitedById[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))],
         }),
       ),
-    [lastVisitedById, threads],
+    [focused, lastVisitedById, threads],
   );
 }
 

@@ -4382,6 +4382,7 @@ describe("ClaudeAdapterLive", () => {
         const options = harness.getLastCreateQueryInput()?.options;
         assert.equal(options?.effort, "max");
         assert.deepEqual(options?.settings, { ultracode: true });
+        assert.equal(options?.settingsDelivery, "argv");
         assert.equal(options?.permissionMode, "default");
         assert.equal(options?.allowDangerouslySkipPermissions, undefined);
         assert.equal(typeof options?.canUseTool, "function");
@@ -4579,7 +4580,7 @@ describe("ClaudeAdapterLive", () => {
   });
 
   it.effect("sends and reports an explicit normal-speed Claude session", () => {
-    const harness = makeHarness();
+    const harness = makeHarness({ nativeVersion: "2.1.327" });
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
       const eventsFiber = yield* Stream.take(adapter.streamEvents, 3).pipe(
@@ -4597,6 +4598,7 @@ describe("ClaudeAdapterLive", () => {
         runtimeMode: "full-access",
       });
       assert.deepEqual(harness.getLastCreateQueryInput()?.options.settings, { fastMode: false });
+      assert.equal(harness.getLastCreateQueryInput()?.options.settingsDelivery, "initialize");
       const events = Array.from(yield* Fiber.join(eventsFiber));
       const configured = events.find((event) => event.type === "session.configured");
       assert.equal(configured?.type, "session.configured");
@@ -14211,7 +14213,7 @@ describe("ClaudeAdapterLive", () => {
   });
 
   it.effect(
-    "forwards repeated quota updates and no-response retries without ending the turn",
+    "shows quota waits and no-response retries without changing quota or ending the turn",
     () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
@@ -14231,7 +14233,7 @@ describe("ClaudeAdapterLive", () => {
             (event) =>
               event.type === "account.rate-limits.updated" || event.type === "runtime.warning",
           ),
-          Stream.take(3),
+          Stream.take(6),
           Stream.runCollect,
           Effect.forkChild,
         );
@@ -14263,6 +14265,24 @@ describe("ClaudeAdapterLive", () => {
           session_id: "claude-current-telemetry",
           uuid: "no-response-retry",
         } as unknown as SDKMessage);
+        for (const [index, usage_limit] of [
+          { rate_limit_type: "five_hour", resets_at: 1800000000 },
+          { rate_limit_type: "private-sentinel", resets_at: 1800000000 },
+          { rate_limit_type: "seven_day", resets_at: 1800000000000 },
+        ].entries()) {
+          harness.query.emit({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 2 + index,
+            max_retries: 10,
+            retry_delay_ms: 500,
+            error_status: 429,
+            error: "rate_limit",
+            usage_limit: { ...usage_limit, extension: "private-sentinel" },
+            session_id: "claude-current-telemetry",
+            uuid: `quota-retry-${index}`,
+          } as unknown as SDKMessage);
+        }
         const events = Array.from(yield* Fiber.join(telemetryFiber));
         assert.equal(
           events.filter((event) => event.type === "account.rate-limits.updated").length,
@@ -14273,6 +14293,16 @@ describe("ClaudeAdapterLive", () => {
         assert.deepInclude(warning?.payload.detail, {
           no_response: { waited_ms: 180000, retry_wait_ms: 600000 },
         });
+        const waits = events.filter((event) => event.type === "runtime.warning").slice(1);
+        assert.deepEqual(
+          waits.map((event) => event.payload.message),
+          [
+            "Claude is waiting for the 5-hour usage limit to reset (2027-01-15 08:00:00 UTC).",
+            "Claude is waiting for the usage limit to reset (2027-01-15 08:00:00 UTC).",
+            "Claude reported an API retry.",
+          ],
+        );
+        assert.notInclude(encodeProviderJsonString(waits), "private-sentinel");
         assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turn.turnId);
         assert.equal((yield* adapter.readThread(session.threadId)).turns.length, 0);
       }).pipe(

@@ -75,6 +75,18 @@ export interface VisualizationSessionBinding {
     proof: string,
   ) => Promise<VisualizationTimelineEntry | undefined>;
 }
+/** Revocation is synchronous at the start of dispose. Join the remaining
+ * file and SQL cleanup, but never let a rejected Promise skip native close
+ * or expose its paths in an interrupt result. The scope can retry cleanup. */
+export function disposeVisualizationSession(binding: VisualizationSessionBinding | undefined) {
+  if (!binding) return Effect.void;
+  return Effect.tryPromise({ try: () => binding.dispose(), catch: () => null }).pipe(
+    Effect.catch(() =>
+      Effect.logWarning("Private visualization session cleanup remains incomplete."),
+    ),
+  );
+}
+
 export interface VisualizationSessionBindInput {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
@@ -149,6 +161,7 @@ export const requireVisualizationFullAccess = (sql: SqlClient.SqlClient, threadI
 export const makeVisualizationSessionRuntime = (options: {
   readonly bridgeSource: string;
   readonly mcpPort: number;
+  readonly stateDir?: string | undefined;
   readonly executable?: string;
   readonly nativeBridgeBinary?: string | undefined;
   readonly available?: () => Promise<boolean>;
@@ -275,6 +288,7 @@ export const makeVisualizationSessionRuntime = (options: {
           const nativePrepared = yield* Effect.tryPromise({
             try: () =>
               prepareNativeMcpBridgeLaunch({
+                stateDir: options.stateDir,
                 nativeBridgeBinary: options.nativeBridgeBinary,
                 audience: "cafe-visualizations",
                 port: options.mcpPort,
@@ -289,6 +303,7 @@ export const makeVisualizationSessionRuntime = (options: {
             const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
               try: () =>
                 makeSessionMcpFiles({
+                  stateDir: options.stateDir,
                   bridgeSource: options.bridgeSource,
                   port: options.mcpPort,
                   token,
@@ -514,6 +529,7 @@ export const VisualizationSessionRuntimeLive = Layer.effectDiscard(
     }
     const runtime = yield* makeVisualizationSessionRuntime({
       mcpPort: config.cafeMcpPort ?? config.port,
+      stateDir: config.stateDir,
       ...(config.providerDaemonId !== undefined ? { daemonId: config.providerDaemonId } : {}),
       ...(config.drainingDaemonIds !== undefined
         ? { preserveDaemonIds: config.drainingDaemonIds }

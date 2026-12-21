@@ -63,7 +63,12 @@ export function ImageExportMenu({
     } catch {
       png = Promise.reject(new Error("Image export failed."));
     }
-    void png.catch(() => undefined);
+    // A failed render never reached the clipboard or disk. Record the phase
+    // without exposing private source text or an underlying system error.
+    let preparationFailed = false;
+    void png.catch(() => {
+      preparationFailed = true;
+    });
     const operation =
       action === "copy"
         ? copyPngToClipboard(png, controller.signal)
@@ -95,20 +100,33 @@ export function ImageExportMenu({
               action === "copy"
                 ? uiText("Couldn''t copy image", undefined, undefined, uiLocale)
                 : uiText("Couldn''t save image", undefined, undefined, uiLocale),
-            description:
-              action === "copy"
+            description: preparationFailed
+              ? uiText(
+                  "Couldn''t create the PNG. Check that the content has finished loading and try again.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : action === "copy" && window.desktopBridge
                 ? uiText(
-                    "Try again, or use Save as PNG. Some browsers don''t allow image clipboard access.",
+                    "Couldn''t write to the clipboard. Try again or use Save as PNG.",
                     undefined,
                     undefined,
                     uiLocale,
                   )
-                : uiText(
-                    "Try again. Unsupported content or an unavailable destination can prevent image export.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  ),
+                : action === "copy"
+                  ? uiText(
+                      "Try again, or use Save as PNG. Some browsers don''t allow image clipboard access.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )
+                  : uiText(
+                      "Try again. Unsupported content or an unavailable destination can prevent image export.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    ),
             data: { hideCopyButton: true },
           });
         },

@@ -1502,6 +1502,7 @@ export function ProviderSettingsPanel({
           />
         ) : deviceLogin.driver === "grok" ? (
           <GrokDeviceLoginDialog
+            key={deviceLogin.instanceId}
             api={deviceLogin.api}
             instanceId={deviceLogin.instanceId}
             displayName={deviceLogin.displayName}

@@ -122,6 +122,7 @@ export const makeManagementMcpSession = (
       const nativePrepared = yield* Effect.tryPromise({
         try: () =>
           prepareNativeMcpBridgeLaunch({
+            stateDir: config.stateDir,
             nativeBridgeBinary: candidateNativeBinary,
             audience: "cafe-code",
             port,
@@ -147,6 +148,7 @@ export const makeManagementMcpSession = (
       const files = yield* Effect.tryPromise({
         try: () =>
           makeSessionMcpFiles({
+            stateDir: config.stateDir,
             bridgeSource:
               input.bridgeSource ??
               fileURLToPath(

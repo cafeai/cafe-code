@@ -52,6 +52,7 @@ export function getSettingsPageReset(
   };
   const chats = {
     deskEnabled: uiText("Desk", undefined, undefined, locale),
+    focusHideSidebar: uiText("Hide sidebar in Focus", undefined, undefined, locale),
     showDeskTabs: uiText("Tab bar", undefined, undefined, locale),
     chatClickBehavior: uiText("Clicking a chat", undefined, undefined, locale),
     ambianceAtriumEnabled: uiText("Atrium button", undefined, undefined, locale),

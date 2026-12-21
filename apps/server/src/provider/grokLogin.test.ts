@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
+import * as TestClock from "effect/testing/TestClock";
 import * as Sink from "effect/Sink";
 import type { ServerProviderDeviceLoginEvent } from "@cafecode/contracts";
 
@@ -50,67 +51,116 @@ describe("parseGrokDeviceLoginInstructions", () => {
   });
 });
 
+const loginSpawner = (exitCode: Effect.Effect<number>, showCode: boolean) =>
+  ChildProcessSpawner.make(() =>
+    Effect.succeed(
+      ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(42_001),
+        exitCode: exitCode.pipe(Effect.map(ChildProcessSpawner.ExitCode)),
+        isRunning: Effect.succeed(true),
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.drain,
+        stdout: Stream.empty,
+        stderr: showCode
+          ? Stream.make(
+              "To sign in:\n  https://accounts.x.ai/oauth2/device?user_code=ABCD-1234\n  ABCD-1234\n",
+            ).pipe(Stream.encodeText)
+          : Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+      }),
+    ),
+  );
+
+const ready = { status: "ready", auth: { status: "authenticated" } } as const;
 describe("makeGrokLogin", () => {
-  it.effect("streams device-code instructions and refreshes after approval", () =>
+  for (const [snapshot, failure] of [
+    [ready, undefined],
+    [{ status: "error", auth: { status: "unknown" } }, GROK_LOGIN_ERRORS.unverified],
+    [{ status: "warning", auth: { status: "unauthenticated" } }, GROK_LOGIN_ERRORS.signedOut],
+    [{ status: "error", auth: { status: "authenticated" } }, GROK_LOGIN_ERRORS.unverified],
+  ] as const) {
+    it.effect(
+      `requires a ready account after approval (${snapshot.status}, ${snapshot.auth.status})`,
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            let refreshed = 0;
+            const allowExit = yield* Deferred.make<number>();
+            const login = yield* makeGrokLogin({
+              binaryPath: "grok",
+              homePath: "/tmp/grok-private",
+              environment: {},
+              spawner: loginSpawner(Deferred.await(allowExit), true),
+              hasSessions: Effect.succeed(false),
+              refresh: Effect.sync(() => {
+                refreshed += 1;
+                return snapshot;
+              }),
+            });
+            const events: Array<ServerProviderDeviceLoginEvent> = [];
+            const run = login.loginDeviceCode(Effect.succeed(false)).pipe(
+              Stream.runForEach((event) =>
+                Effect.gen(function* () {
+                  events.push(event);
+                  if (event.type === "device-code") {
+                    expect(refreshed).toBe(0);
+                    yield* Deferred.succeed(allowExit, 0);
+                  }
+                }),
+              ),
+            );
+            if (failure) {
+              expect(grokLoginFailureMessage(yield* Effect.flip(run))).toBe(failure);
+            } else {
+              yield* run;
+            }
+            expect(events).toEqual([
+              {
+                type: "device-code",
+                verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=ABCD-1234",
+                userCode: "ABCD-1234",
+              },
+              { type: "checking-account" },
+              ...(failure ? [] : [{ type: "authenticated" as const }]),
+            ] satisfies ReadonlyArray<ServerProviderDeviceLoginEvent>);
+            expect(refreshed).toBe(1);
+          }),
+        ),
+    );
+  }
+
+  it.effect("checks a promptless exit without racing the original code deadline", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        let refreshed = 0;
-        const allowExit = yield* Deferred.make<number>();
-        const spawner = ChildProcessSpawner.make(() =>
-          Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(42_001),
-              exitCode: Deferred.await(allowExit).pipe(Effect.map(ChildProcessSpawner.ExitCode)),
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.drain,
-              stdout: Stream.empty,
-              stderr: Stream.make(
-                "To sign in:\n  https://accounts.x.ai/oauth2/device?user_code=ABCD-1234\n  ABCD-1234\n",
-              ).pipe(Stream.encodeText),
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            }),
-          ),
-        );
-
+        const checking = yield* Deferred.make<void>();
         const login = yield* makeGrokLogin({
           binaryPath: "grok",
-          homePath: "/tmp/grok-private",
           environment: {},
-          spawner,
+          spawner: loginSpawner(Effect.succeed(0), false),
           hasSessions: Effect.succeed(false),
-          refresh: Effect.sync(() => {
-            refreshed += 1;
-          }),
+          refresh: Effect.sleep("40 seconds").pipe(Effect.as(ready)),
         });
-
-        const events: Array<ServerProviderDeviceLoginEvent> = [];
+        const events: string[] = [];
         const fiber = yield* login.loginDeviceCode(Effect.succeed(false)).pipe(
           Stream.runForEach((event) =>
             Effect.gen(function* () {
-              events.push(event);
-              if (event.type === "device-code") {
-                yield* Deferred.succeed(allowExit, 0);
-              }
+              events.push(event.type);
+              if (event.type === "checking-account") yield* Deferred.succeed(checking, undefined);
             }),
           ),
           Effect.forkScoped,
         );
+        yield* Deferred.await(checking);
+        yield* TestClock.adjust("31 seconds");
+        expect(events).toEqual(["checking-account"]);
+        yield* TestClock.adjust("9 seconds");
         yield* Fiber.join(fiber);
-        expect(events).toEqual([
-          {
-            type: "device-code",
-            verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=ABCD-1234",
-            userCode: "ABCD-1234",
-          },
-          { type: "authenticated" },
-        ] satisfies ReadonlyArray<ServerProviderDeviceLoginEvent>);
-        expect(refreshed).toBe(1);
+        expect(events).toEqual(["checking-account", "authenticated"]);
       }),
-    ),
+    ).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("refuses login when the Grok account has active sessions", () =>
@@ -122,7 +172,7 @@ describe("makeGrokLogin", () => {
           environment: {},
           spawner,
           hasSessions: Effect.succeed(true),
-          refresh: Effect.void,
+          refresh: Effect.die("should not refresh"),
         });
         const error = yield* login
           .loginDeviceCode(Effect.succeed(false))

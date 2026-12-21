@@ -1,4 +1,4 @@
-import type { ServerProviderDeviceLoginEvent } from "@cafecode/contracts";
+import type { ServerProvider, ServerProviderDeviceLoginEvent } from "@cafecode/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,6 +19,9 @@ export const GROK_LOGIN_ERRORS = {
   url: "Grok CLI returned an invalid sign-in link. Update Grok before trying again.",
   failed: "Grok sign-in did not complete. Start again and approve the code in your browser.",
   timeout: "Grok sign-in timed out. Start again to get a new code.",
+  unverified:
+    "Grok finished the browser step, but Cafe couldn't verify the connection. Check again before requesting another code.",
+  signedOut: "Grok still reports this account as signed out. Start sign-in again for this account.",
 } as const;
 
 const STARTUP_TIMEOUT_MS = 30_000;
@@ -115,7 +118,7 @@ export const makeGrokLogin = Effect.fn("makeGrokLogin")(function* (options: {
   readonly environment: NodeJS.ProcessEnv;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly hasSessions: Effect.Effect<boolean>;
-  readonly refresh: Effect.Effect<unknown>;
+  readonly refresh: Effect.Effect<Pick<ServerProvider, "status" | "auth">>;
 }) {
   const instanceScope = yield* Effect.scope;
   const retired = yield* Deferred.make<never, ProviderAdapterValidationError>();
@@ -211,33 +214,43 @@ export const makeGrokLogin = Effect.fn("makeGrokLogin")(function* (options: {
                   exitEffect.pipe(Effect.map((code) => ({ _tag: "exited" as const, code }))),
                 ).pipe(Effect.mapError(() => invalid(GROK_LOGIN_ERRORS.start)));
 
-                if (initialOutcome._tag === "exited") {
-                  if (initialOutcome.code === 0) {
-                    yield* options.refresh.pipe(Effect.ignore);
-                    yield* Deferred.succeed(started, undefined);
-                    yield* Queue.offer(queue, { type: "authenticated" });
-                    return;
-                  }
-                  if (/https:\/\//u.test(capturedText)) {
-                    return yield* invalid(GROK_LOGIN_ERRORS.url);
-                  }
-                  return yield* invalid(GROK_LOGIN_ERRORS.start);
+                if (initialOutcome._tag === "exited" && initialOutcome.code !== 0) {
+                  return yield* invalid(
+                    /https:\/\//u.test(capturedText)
+                      ? GROK_LOGIN_ERRORS.url
+                      : GROK_LOGIN_ERRORS.start,
+                  );
                 }
 
+                // The request for a code has finished even when the CLI exits
+                // successfully without a prompt. The startup deadline must not
+                // cancel the independent, potentially slower ACP account check.
                 yield* Deferred.succeed(started, undefined);
-                yield* Queue.offer(queue, initialOutcome.instructions);
+                if (initialOutcome._tag === "instructions") {
+                  yield* Queue.offer(queue, initialOutcome.instructions);
 
-                const exitCode = yield* exitEffect.pipe(
-                  Effect.timeoutOrElse({
-                    duration: APPROVAL_TIMEOUT_MS,
-                    orElse: () => Effect.fail(invalid(GROK_LOGIN_ERRORS.timeout)),
-                  }),
-                  Effect.mapError((error) => invalid(grokLoginFailureMessage(error))),
-                );
-                if (exitCode !== 0) {
-                  return yield* invalid(GROK_LOGIN_ERRORS.failed);
+                  const exitCode = yield* exitEffect.pipe(
+                    Effect.timeoutOrElse({
+                      duration: APPROVAL_TIMEOUT_MS,
+                      orElse: () => Effect.fail(invalid(GROK_LOGIN_ERRORS.timeout)),
+                    }),
+                    Effect.mapError((error) => invalid(grokLoginFailureMessage(error))),
+                  );
+                  if (exitCode !== 0) return yield* invalid(GROK_LOGIN_ERRORS.failed);
                 }
-                yield* options.refresh.pipe(Effect.ignore);
+
+                // Exit zero ends device authorization, but says nothing about
+                // whether this instance can use its credential. Require the
+                // post-login probe, never a cached card or the CLI's prose.
+                capturedText = "";
+                yield* Queue.offer(queue, { type: "checking-account" });
+                const checked = yield* options.refresh;
+                if (checked.auth.status === "unauthenticated") {
+                  return yield* invalid(GROK_LOGIN_ERRORS.signedOut);
+                }
+                if (checked.status !== "ready" || checked.auth.status !== "authenticated") {
+                  return yield* invalid(GROK_LOGIN_ERRORS.unverified);
+                }
                 yield* Queue.offer(queue, { type: "authenticated" });
               }).pipe(Effect.ensuring(terminateProbeChild(child, "2 seconds")), Effect.scoped);
             }).pipe(
