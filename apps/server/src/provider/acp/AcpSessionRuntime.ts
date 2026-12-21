@@ -9,7 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -355,7 +355,7 @@ export const make = (
     const eventQueue = yield* Queue.bounded<AcpSessionRuntimeEvent>(2_048);
     const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
     const completedToolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
-    const assistantItemRuntimeId = yield* Random.nextUUIDv4;
+    const assistantItemRuntimeId = yield* nextUUIDv4;
     const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
     // Grouped prompts share one ACP stream. The transport marks the boundary
     // synchronously, but only the ordered reader should put it between chunks.

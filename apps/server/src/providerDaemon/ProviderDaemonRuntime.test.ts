@@ -44,7 +44,7 @@ import { runProviderDaemonServer } from "./ProviderDaemonServer.ts";
 import { ProviderRuntimeInventory } from "./ProviderRuntimeInventory.ts";
 import { requestProviderDaemonCapabilities } from "./RemoteProviderService.ts";
 
-const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const SyntheticConfig = Schema.Struct({
   version: Schema.NullOr(Schema.String),

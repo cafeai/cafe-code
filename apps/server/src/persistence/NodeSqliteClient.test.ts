@@ -436,6 +436,7 @@ nativeIt(
             assert.deepStrictEqual(yield* safe(query.values), [
               [1n, 9_223_372_036_854_775_807n, new Uint8Array([0, 1, 255]), null],
             ]);
+            assert.deepStrictEqual(yield* safe(query.valuesUnprepared), yield* safe(query.values));
             const idQuery = sql`SELECT id FROM values_probe`;
             assert.deepStrictEqual(yield* safe(idQuery), [{ id: 1n }]);
             assert.deepStrictEqual(yield* idQuery, [{ id: 1 }]);
@@ -617,6 +618,11 @@ layer("NodeSqliteClient", (it) => {
       assert.equal(values.length, 2);
       assert.equal(values[0]?.[1], "alpha");
       assert.equal(values[1]?.[1], "beta");
+      const select = sql`SELECT id, name FROM entries ORDER BY id`;
+      assert.deepStrictEqual(yield* select.valuesUnprepared, values);
+      const safe = yield* select.values.pipe(Effect.provideService(SqlClient.SafeIntegers, true));
+      assert.equal(typeof safe[0]?.[0], "bigint");
+      assert.equal(typeof (yield* select.values)[0]?.[0], "number");
 
       const streamed = yield* Stream.runCollect(
         sql<{ readonly name: string }>`SELECT name FROM entries ORDER BY id`.stream,

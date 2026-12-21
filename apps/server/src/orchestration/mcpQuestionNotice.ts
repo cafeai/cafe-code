@@ -32,7 +32,7 @@ export type McpQuestionResolutionItem =
 const MAX_ITEMS = 64;
 const MAX_TEXT_LENGTH = 65_536;
 const MAX_PAYLOAD_BYTES = 1_048_576;
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 function invalid(): never {
   // Callback, saved activity and command contents must never become errors.

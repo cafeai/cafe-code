@@ -59,8 +59,8 @@ class OpenCodeAdapter extends Context.Service<OpenCodeAdapter, OpenCodeAdapterSh
 ) {}
 
 const asThreadId = (value: string): ThreadId => ThreadId.make(value);
-const encodeFixtureJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeFixtureJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeFixtureJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeFixtureJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 /**
  * Optional SSE stream for cases whose events must arrive after a turn starts.

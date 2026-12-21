@@ -27,7 +27,7 @@ import {
 const isCodexAppServerSpawnError = ProviderJsonSchema.is(CodexAppServerSpawnError);
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 const TEST_CODEX_BINARY =
   process.platform === "win32" ? "C:\\test-only\\codex.exe" : "/test-only/codex.exe";

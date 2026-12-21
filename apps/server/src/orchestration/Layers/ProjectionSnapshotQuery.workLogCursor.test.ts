@@ -20,7 +20,7 @@ import { RepositoryIdentityResolverLive } from "../../project/Layers/RepositoryI
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const threadId = ThreadId.make("cursor-thread");
 const turnId = TurnId.make("cursor-current-turn");

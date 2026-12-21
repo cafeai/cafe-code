@@ -26,8 +26,8 @@ const ProjectionThreadActivityDbRowSchema = ProjectionThreadActivity.mapFields(
     sequence: Schema.NullOr(NonNegativeInt),
   }),
 );
-const encodePayloadJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
-const decodePayloadJson = Schema.decodeEffect(Schema.UnknownFromJsonString);
+const encodePayloadJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodePayloadJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const ProjectionUserInputActivityAccountingDbRowSchema =
   ProjectionUserInputActivityAccountingRow.mapFields(

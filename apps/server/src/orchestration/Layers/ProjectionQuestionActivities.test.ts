@@ -16,7 +16,8 @@ import {
 } from "./ProjectionSnapshotQuery.ts";
 
 const at = "2026-11-05T00:00:00.000Z";
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const questionId = (suffix: string) => EventId.make(`codex-async-questions:${suffix.repeat(64)}`);
 
 function insertThread(sql: SqlClient.SqlClient, threadId: ThreadId) {
@@ -436,10 +437,7 @@ queryLayer("indexed historical question reads", (it) => {
           retainedNotices.map((row) => row.id),
           ["budget-y-newer", "budget-z-recent"],
         );
-        assert.deepEqual(
-          retainedNotices[0]!.payload,
-          Schema.decodeUnknownSync(Schema.UnknownFromJsonString)(largePayload),
-        );
+        assert.deepEqual(retainedNotices[0]!.payload, decodeJson(largePayload));
         assert.equal(budgetDetail.pendingRequestRetentionTruncated, false);
       }),
   );

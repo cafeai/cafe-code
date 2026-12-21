@@ -4,7 +4,7 @@ import * as Clock from "effect/Clock";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -41,10 +41,10 @@ import {
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 
 const CODEX_TIMEOUT_MS = 180_000;
-const encodeJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 // The service tier is already a finite server-admitted scalar. Preserve the
 // exact JSON string literal carried by the structured native Codex argv.
-const encodeServiceTier = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeServiceTier = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 /**
  * Build a Codex text-generation closure bound to a specific `CodexSettings`
  * payload. See `makeCodexAdapter` for the overall per-instance rationale.
@@ -88,7 +88,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     content: string,
   ): Effect.Effect<string, TextGenerationError, Scope.Scope> => {
     return Effect.gen(function* () {
-      const tempFileId = yield* Random.nextUUIDv4;
+      const tempFileId = yield* nextUUIDv4;
       return yield* fileSystem
         .makeTempFileScoped({
           prefix: `cafecode-${prefix}-${process.pid}-${tempFileId}.tmp`,

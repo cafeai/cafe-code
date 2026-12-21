@@ -33,7 +33,7 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...native, rename: vi.fn(native.rename) };
 });
 
-const encode = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const legacyGenerated = encode({
   fileNames: ["source.ts"],
   fileInfos: [{ version: "a".repeat(64), affectsGlobalScope: true }],

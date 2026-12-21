@@ -69,7 +69,7 @@ const receiptSchema = z.object({
   noticeMessageId: entityId,
   messageId: entityId.optional(),
 });
-const encodeDetailJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeDetailJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 function boundedDetail<A>(detail: A): A {
   // JSON escaping can enlarge a valid provider questionnaire. Refuse the

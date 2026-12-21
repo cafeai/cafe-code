@@ -538,6 +538,8 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
                 id: "skills-reload",
                 error: { code: -32601, message: "Unknown callback" },
               },
+              // A matching digit sequence from a different ID namespace is unsolicited.
+              { jsonrpc: "2.0", id: String(request.id), result: null },
               { jsonrpc: "2.0", id: "1.5", result: null },
               { jsonrpc: "2.0", id: "9".repeat(1025), result: null },
               valid,

@@ -91,7 +91,7 @@ async function writeCachedVerified(
 }
 
 const manifestPath = RELAY_VIEWER_PATH + "/manifest";
-const readJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const readJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 async function advertisedBuild(session: RelaySession, signal: AbortSignal) {
   if (session.auth?.viewerBuildDigest) return session.auth.viewerBuildDigest;

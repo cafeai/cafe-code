@@ -14,10 +14,10 @@ import * as AcpErrors from "effect-acp/errors";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 
 const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const warningPrefix = "warning: sandbox could not be applied:";

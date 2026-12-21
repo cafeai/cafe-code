@@ -59,17 +59,15 @@ const identity = (input: McpAppPrepareInput) =>
 const isRuntimeMode = Schema.is(RuntimeMode);
 const isInteractionMode = Schema.is(ProviderInteractionMode);
 const decodeModelSelection = Schema.decodeUnknownResult(ModelSelection);
+const decodeJsonText = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonText = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 // Keep ordinary JSON byte/key order; the existing own-record and protocol
 // checks below still decide admission. Codec issues can embed private input,
 // so neither persisted snapshots nor provider replies may expose those issues.
 const decodeJson = (text: string) =>
-  Schema.decodeUnknownEffect(Schema.UnknownFromJsonString)(text).pipe(
-    Effect.mapError(() => visualizationDenied()),
-  );
+  decodeJsonText(text).pipe(Effect.mapError(() => visualizationDenied()));
 const encodeJson = (value: unknown) =>
-  Schema.encodeUnknownEffect(Schema.UnknownFromJsonString)(value).pipe(
-    Effect.mapError(() => visualizationDenied()),
-  );
+  encodeJsonText(value).pipe(Effect.mapError(() => visualizationDenied()));
 type Session = {
   input: McpAppPrepareInput;
   documentGeneration: string;

@@ -22,7 +22,7 @@ import {
   type CodexFailedRootRetryIdentity,
 } from "./codexFailedRootRetry.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const now = "2026-10-19T01:00:00.000Z";
 const account = ProviderInstanceId.make("retry-account");

@@ -9,7 +9,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import * as Schema from "effect/Schema";
 import { qualifiedTsgoVersion } from "./local-typecheck.ts";
 
-const decode = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const limit = 16_777_216n;
 const recognizedVersions = new Set([qualifiedTsgoVersion, "5.9.3"]);
 const record = (value: unknown): value is Record<string, unknown> =>

@@ -56,6 +56,7 @@
     "scheduler": "^0.28.0",
     "tailwind-merge": "^3.7.0",
     "unified": "^11.0.5",
+    "uuid": "^14.0.1",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

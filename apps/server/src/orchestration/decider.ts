@@ -72,7 +72,7 @@ function requestsRetiredChatWorkflow(mode: ProviderInteractionMode): boolean {
   return mode === "plan" || mode === "auto";
 }
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 

@@ -112,7 +112,9 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
     currentTimeMillisUnsafe: () => milliseconds,
     currentTimeMillis: Effect.sync(() => milliseconds),
     currentTimeNanosUnsafe: () => BigInt(milliseconds) * 1_000_000n,
+    monotonicTimeNanosUnsafe: () => BigInt(milliseconds) * 1_000_000n,
     currentTimeNanos: Effect.sync(() => BigInt(milliseconds) * 1_000_000n),
+    monotonicTimeNanos: Effect.sync(() => BigInt(milliseconds) * 1_000_000n),
     sleep: (duration) => sleep(duration),
   };
   const orchestration = Layer.mergeAll(

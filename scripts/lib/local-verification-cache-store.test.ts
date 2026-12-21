@@ -24,8 +24,8 @@ import * as Schema from "effect/Schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { createLocalVerificationReceiptStore } from "./local-verification-cache-store.ts";
 
-const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const keyA = "a".repeat(64);
 const keyB = "b".repeat(64);
 const roots: string[] = [];

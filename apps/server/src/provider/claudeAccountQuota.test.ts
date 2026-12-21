@@ -14,10 +14,10 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { makeClaudeAccountQuotaReader } from "./claudeAccountQuota.ts";
 
 const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const native = {

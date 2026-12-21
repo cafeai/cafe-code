@@ -19,7 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -747,7 +747,7 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
       const dispatchPlan = yield* timerControlLock.withPermits(1)(
         Effect.gen(function* () {
           const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
-          const id = yield* Random.nextUUIDv4;
+          const id = yield* nextUUIDv4;
           const snapshot = yield* presence.getDesktopActivitySnapshot;
           const shouldNotifyPhonesNow =
             !snapshot.isAnyDesktopActive && snapshot.inactiveMs >= delayMs;

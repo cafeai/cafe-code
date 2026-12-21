@@ -237,8 +237,8 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as Data from "effect/Data";
 import * as Schema from "effect/Schema";
 
-const decodeJsonText = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const defaultProjectId = ProjectId.make("project-default");
 const defaultThreadId = ThreadId.make("thread-default");
@@ -5371,7 +5371,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         currentTimeMillisUnsafe: () => now,
         currentTimeMillis: Effect.sync(() => now),
         currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+        monotonicTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
         currentTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+        monotonicTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
         // Only session-observation time is controlled. Delegate every sleep to
         // the existing clock: advancing TestClock across a 30-day session would
         // iteratively drain all due sleeps, obscuring this admission boundary.
@@ -5518,7 +5520,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           currentTimeMillisUnsafe: () => now,
           currentTimeMillis: Effect.sync(() => now),
           currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+          monotonicTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
           currentTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+          monotonicTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
           // Advancing all sleeps also advances the RPC client's five-second
           // heartbeat before native Pong I/O can settle, risking a reconnect.
           // Change only auth observation time; retain real socket sleeps and

@@ -7,7 +7,7 @@ import {
   observeClaudeResultUsage,
 } from "../provider/claudeUsageAccounting.ts";
 
-const decodeJson = Schema.decodeUnknownOption(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)

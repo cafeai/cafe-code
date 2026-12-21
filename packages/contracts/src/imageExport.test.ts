@@ -21,22 +21,18 @@ describe("image export capability contracts", () => {
     expect(() => decode(new Uint8Array(0))).toThrow();
     const oversizedBytes = new Uint8Array(MAX_PNG_BYTES + 1);
     const oversizedResult = Schema.decodeUnknownResult(PngBytesSchema)(oversizedBytes);
-    // Keep the real one-byte-over-limit parser rejection, but inspect only
-    // bounded issue metadata. Effect's synchronous throwing wrapper eagerly
-    // formats its Error message by stringifying the entire rejected typed array,
-    // unnecessarily rendering 32 MiB of pixels under the test deadline. The
-    // Result API runs the same parser without that diagnostic formatting step.
-    // Boolean identity assertions also keep an unexpected failure from dumping
-    // the payload while still binding this issue to the exact oversized input.
+    // SchemaError retains the filter that refused the input. Check its identity
+    // without formatting the 32 MiB payload or retaining a copy in diagnostics.
     expect(Result.isFailure(oversizedResult)).toBe(true);
     if (Result.isFailure(oversizedResult)) {
-      expect(oversizedResult.failure._tag).toBe("Composite");
-      if (oversizedResult.failure._tag === "Composite") {
-        expect(oversizedResult.failure.issues.length).toBe(1);
-        const issue = oversizedResult.failure.issues[0];
-        expect(issue?._tag).toBe("Filter");
-        if (issue?._tag === "Filter") {
-          expect(issue.actual === oversizedBytes).toBe(true);
+      const issue = oversizedResult.failure.issue;
+      expect(issue._tag).toBe("Composite");
+      if (issue._tag === "Composite") {
+        expect(issue.issues.length).toBe(1);
+        const rejection = issue.issues[0];
+        expect(rejection?._tag).toBe("Filter");
+        if (rejection?._tag === "Filter") {
+          expect(rejection.filter).toBe(PngBytesSchema.ast.checks?.at(-1));
         }
       }
     }

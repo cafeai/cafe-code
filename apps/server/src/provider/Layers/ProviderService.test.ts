@@ -100,7 +100,7 @@ const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
   ),
 );
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const defaultServerSettingsLayer = ServerSettingsService.layerTest();

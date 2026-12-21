@@ -63,14 +63,15 @@ export const ProviderInteractionResponse = Schema.Struct({
   content: Schema.optional(
     Schema.NullOr(
       Schema.Record(
-        Id,
+        Schema.String,
         Schema.Union([
           Text,
           Schema.Number,
           Schema.Boolean,
           Schema.Array(Label).check(Schema.isMaxLength(64)),
         ]),
-      ),
+        // Validate every submitted field rather than dropping unknown-length keys.
+      ).check(Schema.makeFilter((fields) => Object.keys(fields).every(Schema.is(Id)))),
     ),
   ),
   grantIds: Schema.optional(Schema.Array(Id).check(Schema.isMaxLength(64))),

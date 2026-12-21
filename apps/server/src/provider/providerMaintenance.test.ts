@@ -8,7 +8,7 @@ import { ProviderDriverKind } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { CLAUDE_PROVIDER_MAINTENANCE } from "./claudeMaintenance.ts";
@@ -133,7 +133,7 @@ function createSymlinkOrSkipOnWindowsPrivilegeError(target: string, linkPath: st
 
 const driver = (value: string) => ProviderDriverKind.make(value);
 const makeTempDir = Effect.fn("makeTempDir")(function* (name: string) {
-  const id = yield* Random.nextUUIDv4;
+  const id = yield* nextUUIDv4;
   return path.join(os.tmpdir(), `${name}-${id}`);
 });
 const isNativeTestCommandPath =

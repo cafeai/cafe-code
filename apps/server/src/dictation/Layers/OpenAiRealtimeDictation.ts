@@ -37,7 +37,7 @@ import {
 const OPENAI_API_KEY_SECRET_NAME = "openai-realtime-api-key";
 // Encode only the already-validated user-data envelope; keep its exact JSON
 // field order and bytes beneath the existing fixed rewrite instructions.
-const encodeRewriteInput = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeRewriteInput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const OPENAI_CLIENT_SECRET_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 // This fixed, non-reasoning text model supports Responses and is inexpensive

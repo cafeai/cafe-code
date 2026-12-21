@@ -25,7 +25,7 @@ import {
 } from "./sessionRuntime.ts";
 import * as Schema from "effect/Schema";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const identity = {
   threadId: ThreadId.make("synthetic-scheduling-chat"),

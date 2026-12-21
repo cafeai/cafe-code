@@ -15,7 +15,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Schema from "effect/Schema";
 import type * as Client from "effect-codex-app-server/client";
 import * as Errors from "effect-codex-app-server/errors";
@@ -173,7 +173,7 @@ export const registerCodexInteractions = Effect.fn("registerCodexInteractions")(
   ) =>
     Effect.gen(function* () {
       const turnId = yield* input.resolveTurn(metadata.providerThreadId, metadata.turnId);
-      const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+      const requestId = ApprovalRequestId.make(yield* nextUUIDv4);
       const answers = yield* Deferred.make<ProviderUserInputAnswers>();
       const pending: CodexPendingInteraction = {
         requestId,

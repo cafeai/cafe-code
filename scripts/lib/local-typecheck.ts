@@ -15,7 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:p
 import * as Schema from "effect/Schema";
 import { corepackTestCommand } from "./run-test-plan.ts";
 
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const metadataLimit = 1_048_576;
 const workspaceLimit = 256;
 const metadataDeadlineMs = 30_000;

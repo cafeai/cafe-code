@@ -52,9 +52,9 @@ export const resolveProviderDaemonServerConfig = (input: {
     const path = yield* Path.Path;
     const traceMinLevel =
       input.traceMinLevel ??
-      (yield* providerDaemonTraceMinLevelConfig
-        .asEffect()
-        .pipe(Effect.catch(() => Effect.succeed("Info" as const))));
+      (yield* providerDaemonTraceMinLevelConfig.pipe(
+        Effect.catch(() => Effect.succeed("Info" as const)),
+      ));
     const { dataProfile, configuredBaseDir, baseDir } = yield* Effect.try({
       try: () => resolveBootstrappedDataProfile(input.bootstrap, path),
       catch: () =>
@@ -251,3 +251,6 @@ export const providerSupervisorCommand = Command.make("provider-supervisor", {
   Command.withDescription("Run the detached Cafe Code provider supervisor."),
   Command.withHandler((flags) => runProviderSupervisorCommand(flags)),
 );
+
+// Give downstream declarations a name for the Effect error without exporting its constructor.
+export type { ProviderDaemonCliError };

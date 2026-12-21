@@ -12,8 +12,8 @@ import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/unstable/rpc"
 import * as Socket from "effect/unstable/socket/Socket";
 import { describe, expect, it } from "vitest";
 
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const streamRpc = Rpc.make("stream", {
   payload: Schema.Struct({}),
   success: Schema.String,
@@ -51,7 +51,7 @@ function eventually(assertion: () => void): Effect.Effect<void> {
 
 function requests(generation: SocketGeneration) {
   return generation.sent.flatMap((encoded) => {
-    const message = decodeJson(encoded) as { _tag: string; id: string; tag: string };
+    const message = decodeJson(encoded) as { _tag: string; id: string | number; tag: string };
     return message._tag === "Request" ? [message] : [];
   });
 }
@@ -59,7 +59,7 @@ function requests(generation: SocketGeneration) {
 function verifyFreshClients(
   clients: ClientFixture["clients"],
   generation: SocketGeneration,
-  retiredId: string,
+  retiredId: string | number,
 ) {
   return Effect.gen(function* () {
     const countBefore = requests(generation).length;
@@ -143,6 +143,39 @@ async function withClientFixture<E>(
   );
 }
 describe("typed RPC feature behavior", () => {
+  it("registers for protocol errors before the first request can leave the client", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          // Unicast replies can be buffered, but socket errors only reach registered
+          // clients. Report membership at the first write through an immediate reply
+          // so a regression fails directly, without relying on a timer or a hang.
+          const protocol = yield* RpcClient.Protocol.make((write, registered) =>
+            Effect.succeed({
+              supportsAck: false,
+              supportsTransferables: false,
+              send: (clientId, message) =>
+                message._tag === "Request"
+                  ? write(clientId, {
+                      _tag: "Exit",
+                      requestId: message.id,
+                      exit: {
+                        _tag: "Success",
+                        value: registered.has(clientId) ? "registered" : "missing",
+                      },
+                    })
+                  : Effect.void,
+            }),
+          );
+          const client = yield* makeClient.pipe(
+            Effect.provideService(RpcClient.Protocol, protocol),
+          );
+          expect(yield* client.unary({})).toBe("registered");
+        }),
+      ),
+    );
+  });
+
   it("routes unary replies to the correct client", async () => {
     await withClientFixture(({ clients, generations }) =>
       Effect.gen(function* () {

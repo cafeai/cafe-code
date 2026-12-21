@@ -200,7 +200,7 @@ const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchComma
 const decodeQuotaClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 const isWorkspacePathOutsideRootError = Schema.is(WorkspacePathOutsideRootError);
 const isServerProviderLoginError = Schema.is(ServerProviderLoginError);
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 function isStreamingAssistantMessageEvent(event: OrchestrationEvent): boolean {

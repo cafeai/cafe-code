@@ -28,7 +28,7 @@ const basePath = "/cafeai/cafe-code/releases";
 const nightlyVersion = "1.2.0-nightly.20261020.0";
 const stableVersions = ["1.1.0", "1.0.0", "0.9.0"] as const;
 type StableVersion = (typeof stableVersions)[number];
-const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 class UpdaterTransportFixtureError extends Error {
   constructor() {
     super("The owned updater transport fixture refused this operation.");

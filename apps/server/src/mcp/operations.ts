@@ -189,8 +189,8 @@ const rowSchema = Schema.Struct({
   expiresAt: Schema.String,
 });
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(rowSchema));
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 export const makeMcpOperations = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

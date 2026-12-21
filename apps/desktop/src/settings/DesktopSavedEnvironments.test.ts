@@ -12,6 +12,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "./DesktopSavedEnvironments.ts";
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 
@@ -174,7 +175,7 @@ describe("DesktopSavedEnvironments", () => {
           const environment = yield* DesktopEnvironment.DesktopEnvironment;
           const fs = yield* FileSystem.FileSystem;
           const record = { ...savedRegistryRecord, transport: "relay" as const };
-          const secret = Schema.encodeSync(Schema.UnknownFromJsonString)({
+          const secret = encodeJson({
             bearer: "test-only-relay-bearer",
             devicePrivateKey: "test-only-device-key",
           });

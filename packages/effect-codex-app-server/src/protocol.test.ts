@@ -20,7 +20,7 @@ import * as CodexError from "./errors.ts";
 import * as CodexProtocol from "./protocol.ts";
 import * as CodexSchema from "./schema.ts";
 import { makeInMemoryStdio } from "./_internal/stdio.ts";
-const encodeUnknownJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeUnknownJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const isIncomingMessageTooLarge = Schema.is(CodexError.CodexAppServerIncomingMessageTooLargeError);
 const isIncomingBudgetExceeded = Schema.is(CodexError.CodexAppServerIncomingBudgetExceededError);
 const isTransportError = Schema.is(CodexError.CodexAppServerTransportError);
@@ -40,7 +40,7 @@ const encoder = new TextEncoder();
 
 const encodeJsonl = (value: unknown) => encoder.encode(`${encodeUnknownJsonString(value)}\n`);
 
-const decodeJson = Schema.decodeEffect(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeServerNotification = Schema.decodeUnknownSync(CodexSchema.ServerNotification);
 const decodeTurnUserInput = Schema.decodeUnknownSync(CodexSchema.V2TurnStartParams__UserInput);
 const isTurnUserInput = Schema.is(CodexSchema.V2TurnStartParams__UserInput);

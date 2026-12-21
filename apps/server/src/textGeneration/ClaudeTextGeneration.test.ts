@@ -23,7 +23,7 @@ import { sanitizeThreadTitle } from "./TextGenerationUtils.ts";
 import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
 import { AuxiliaryUsage, AuxiliaryUsageLive } from "../usageStats/Services/AuxiliaryUsage.ts";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 

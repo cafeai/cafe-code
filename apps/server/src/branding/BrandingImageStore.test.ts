@@ -120,7 +120,7 @@ describe("server-owned web branding documents", () => {
     description: "日本語",
     icons: [],
   };
-  const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+  const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
   const decodeJson = Schema.decodeUnknownSync(
     Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
   );

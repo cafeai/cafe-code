@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { makeProviderDaemonCommandLedger } from "./CommandLedger.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const encodeProviderDaemonRpcRequestJson = Schema.encodeSync(
   Schema.fromJsonString(ProviderDaemonRpcRequest),

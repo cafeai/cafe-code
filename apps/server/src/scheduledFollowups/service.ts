@@ -148,7 +148,7 @@ const decodeStatusInput = Schema.decodeUnknownEffect(ScheduledFollowupSetStatusI
 const decodeDraft = Schema.decodeUnknownEffect(Schema.fromJsonString(ScheduledFollowupDraft));
 // The SQL commitment stores the complete already-admitted command/draft, in its
 // original key order. Do not re-decode through a shape that could strip fields.
-const encodeStoredJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeStoredJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeRun = (row: RunRow) =>
   Effect.gen(function* () {
     const modelSelection =

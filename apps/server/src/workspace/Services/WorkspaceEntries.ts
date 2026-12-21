@@ -16,7 +16,7 @@ export class WorkspaceEntriesBrowseError extends Schema.TaggedErrorClass<Workspa
     partialPath: Schema.String,
     operation: Schema.String,
     detail: Schema.String,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 

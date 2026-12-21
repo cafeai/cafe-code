@@ -25,7 +25,7 @@ import { ProviderSessionDirectory } from "../Services/ProviderSessionDirectory.t
 import { ProviderSessionDirectoryLive } from "./ProviderSessionDirectory.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 function makeDirectoryLayer<E, R>(persistenceLayer: Layer.Layer<SqlClient.SqlClient, E, R>) {

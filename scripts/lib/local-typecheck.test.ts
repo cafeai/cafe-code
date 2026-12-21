@@ -28,7 +28,7 @@ function deferred<T>() {
 }
 
 const success: LocalCompilerExit = { code: 0, signal: null, transportError: false };
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const metadata = (entries: readonly { name: string; location: string }[]) =>
   entries.map((entry) => encodeJson(entry)).join("\n") + "\n";
 const rootMetadata = { name: "@fixture/renamed-root", location: "." };

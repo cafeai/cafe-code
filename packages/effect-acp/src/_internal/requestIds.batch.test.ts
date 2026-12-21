@@ -25,7 +25,10 @@ const parseWireLines = (chunk: string): ReadonlyArray<Record<string, unknown>> =
     .filter((line) => line.length > 0)
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 
-const makeSuccessExit = (requestId: string, value: unknown): RpcMessage.ResponseExitEncoded => ({
+const makeSuccessExit = (
+  requestId: string | number,
+  value: unknown,
+): RpcMessage.ResponseExitEncoded => ({
   _tag: "Exit",
   requestId,
   exit: {
@@ -35,7 +38,7 @@ const makeSuccessExit = (requestId: string, value: unknown): RpcMessage.Response
 });
 
 const makeFailureExit = (
-  requestId: string,
+  requestId: string | number,
   code: number,
   message: string,
 ): RpcMessage.ResponseExitEncoded => ({
@@ -70,7 +73,7 @@ describe("ACP JSON-RPC batch parser/encoder", () => {
       }
       assert.equal(first.id, "");
       assert.equal(first.tag, "session/update");
-      assert.notEqual(second.id, "");
+      assert.isNumber(second.id);
       assert.equal(second.tag, "x/test");
       assert.equal(third.id, "");
       assert.equal(third.tag, "x/null_notify");
@@ -499,7 +502,7 @@ describe("ACP protocol wire batch replies", () => {
         );
 
         // Single-line zero and string IDs continue to round-trip cleanly.
-        for (const id of [0, "single-id"]) {
+        for (const id of [0, "", "single-id"]) {
           yield* Queue.offer(
             input,
             encodeWireLine({ jsonrpc: "2.0", id, method: "x/test", params: { id } }),

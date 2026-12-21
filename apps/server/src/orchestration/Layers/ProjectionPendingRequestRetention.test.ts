@@ -22,7 +22,7 @@ import {
 
 const at = "2026-11-02T00:00:00.000Z";
 const ownerTurn = "pending-request-completed-turn";
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const questions = [
   {
     id: "choice",

@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
@@ -47,7 +47,7 @@ const PROVIDER_DAEMON_HEALTH_CHECK_INTERVAL = Duration.seconds(5);
 const PROVIDER_DAEMON_LIVENESS_WARNING_THRESHOLD = 3;
 const PROVIDER_DAEMON_RECOVERY_BACKEND_STOP_TIMEOUT = Duration.seconds(10);
 
-const makeDesktopRunId = Random.nextUUIDv4.pipe(
+const makeDesktopRunId = nextUUIDv4.pipe(
   Effect.map((value) => value.replaceAll("-", "").slice(0, 12)),
 );
 

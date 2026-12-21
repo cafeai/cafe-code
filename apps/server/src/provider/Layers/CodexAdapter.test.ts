@@ -110,7 +110,7 @@ const decodeDiagnosticMessageJsonString = Schema.decodeUnknownSync(
 const decodeTerminalErrorJsonString = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ turn: Schema.Struct({ error: Schema.Unknown }) })),
 );
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 const decodeMessageId = Schema.decodeUnknownSync(MessageId);
 const decodeNativeNotification = Schema.decodeUnknownSync(EffectCodexSchema.ServerNotification);

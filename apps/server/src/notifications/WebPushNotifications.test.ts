@@ -58,7 +58,7 @@ const decodeJsonText = Schema.decodeUnknownSync(
     }),
   ),
 );
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodePushPayload = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({

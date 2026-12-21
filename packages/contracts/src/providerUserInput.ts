@@ -11,17 +11,17 @@ export const USER_INPUT_UNANSWERED_MAX_KEY_CHARS = 16_384;
 export const USER_INPUT_UNANSWERED_MAX_TOTAL_CHARS = 65_536;
 
 export const ProviderUserInputUnanswered = Schema.Record(
-  Schema.String.check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(USER_INPUT_UNANSWERED_MAX_KEY_CHARS),
-  ),
+  Schema.String,
   ProviderUserInputUnansweredDisposition,
 ).check(
   Schema.makeFilter(
     (value) => {
       const keys = Object.keys(value);
       return (
+        // Effect filters non-matching index signatures before checking values.
+        // Inspect every key so an invalid disposition cannot silently disappear.
         keys.length <= USER_INPUT_UNANSWERED_MAX_QUESTIONS &&
+        keys.every((key) => key.length > 0 && key.length <= USER_INPUT_UNANSWERED_MAX_KEY_CHARS) &&
         keys.reduce((total, key) => total + key.length, 0) <= USER_INPUT_UNANSWERED_MAX_TOTAL_CHARS
       );
     },

@@ -11,7 +11,7 @@ import type { TestPlanExecution } from "./run-test-plan.ts";
 import type { TestStep } from "./test-run-plan.ts";
 import type { LocalVerificationCache } from "./local-verification-cache.ts";
 
-const encode = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const gate = () => {
   let release = () => {};

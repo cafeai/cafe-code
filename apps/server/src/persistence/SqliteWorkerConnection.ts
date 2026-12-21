@@ -457,6 +457,7 @@ export const makeSqliteWorkerConnection = (
           : execute(sql, params, "rows"),
       executeRaw: (sql, params) => execute(sql, params, "raw"),
       executeValues: (sql, params) => execute(sql, params, "values"),
+      executeValuesUnprepared: (sql, params) => execute(sql, params, "values", true),
       executeUnprepared: (sql, params, transformRows) =>
         transformRows
           ? Effect.map(execute(sql, params, "rows", true), transformRows)

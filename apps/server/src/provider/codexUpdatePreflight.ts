@@ -62,7 +62,7 @@ const NativeManifest = Schema.Struct({
   cpu: Schema.Array(Schema.String),
   dist: Distribution,
 });
-const decodeManifestJson = Schema.decodeEffect(Schema.UnknownFromJsonString);
+const decodeManifestJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeWrapperManifest = Schema.decodeUnknownEffect(WrapperManifest);
 const decodeNativeManifest = Schema.decodeUnknownEffect(NativeManifest);
 

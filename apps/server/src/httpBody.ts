@@ -19,7 +19,7 @@ let reservedBytes = 0;
 const MAX_RESERVED_BYTES = 32 * 1024 * 1024;
 export const CONTROL_BODY_BYTES = 64 * 1024;
 export const MCP_BODY_BYTES = 1024 * 1024;
-const decodeJsonBody = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJsonBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const collect = (chunks: readonly Uint8Array[], size: number) => {
   const bytes = new Uint8Array(size);

@@ -19,7 +19,7 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import type { DesktopPluginHandler } from "@cafecode/shared/desktopPlugins";
 import { preparePluginCommand } from "./desktopPluginLibrary.ts";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -91,7 +91,7 @@ const writeDevicePreferences = Effect.fnUntraced(function* (input: {
   readonly preferences: DevicePreferences;
 }): Effect.fn.Return<void, PlatformError.PlatformError | Schema.SchemaError> {
   const directory = input.path.dirname(input.preferencesPath);
-  const suffix = (yield* Random.nextUUIDv4).replace(/-/g, "");
+  const suffix = (yield* nextUUIDv4).replace(/-/g, "");
   const tempPath = `${input.preferencesPath}.${process.pid}.${suffix}.tmp`;
   const encoded = yield* encodeDevicePreferencesJson(input.preferences);
   yield* input.fileSystem.makeDirectory(directory, { recursive: true });

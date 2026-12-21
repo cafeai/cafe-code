@@ -1,7 +1,7 @@
 # Vite, desktop tooling and session cookie security review
 
 Created: 2026-12-21 05:47:35 JST (UTC+0900)
-Last updated: 2026-12-21 05:51:30 JST (UTC+0900)
+Last updated: 2026-12-22 01:55:59 JST (UTC+0900)
 
 The baseline was `f6130cc2` on `dev`, `main` and `release/0.2.18`. A push to
 `dev` leaves existing releases, running processes and default-branch alerts
@@ -37,26 +37,51 @@ Retained registry package checksums were unchanged. Local synthetic archive
 checks cover filtering, streaming, directory crawling and extraction. Actual
 foreign-platform installers still require native CI qualification.
 
-## Effect and the reliability audit
+## Initial Effect backport on December 21
 
 [GHSA-chp3-j5qr-2vfr](https://github.com/advisories/GHSA-chp3-j5qr-2vfr)
-affects the installed Effect base version. Cafe calls this API for browser
+affected the previous Effect base version. Cafe calls this API for browser
 session cookies with server-selected names, a fixed root path and no domain.
 The review found no request-controlled name, path or domain on those routes.
 
-The existing Yarn patch now includes the [upstream validation
+The December 21 Yarn patch included the [upstream validation
 fix](https://github.com/Effect-TS/effect/commit/4a57af24011db1d66e947289d2f7ffc2074696d2)
-in the runtime JavaScript and TypeScript source. It checks the cookie name
-on parsing, validates each field at construction and rechecks retained
+in the runtime JavaScript and TypeScript source. It checked the cookie name
+on parsing, validated each field at construction and rechecked retained
 options before serialization. Regression tests exercise both refusals and
-successful session cookies. The original RPC patch does not apply to beta.103
-as written. Replacing the whole Effect family requires rebasing those hooks
-and qualifying request routing, cancellation and reconnection.
+successful session cookies. The original RPC patch needed to be rebased for
+beta.103 and checked for routing, cancellation and reconnection regressions.
 
 The full recursive registry audit went from 29 distinct advisory URLs to one.
-Yarn checks the upstream version, 4.0.0-beta.59, so the reliability workflow's
-audit command still exits nonzero for Effect. No advisory exception was added.
+Yarn still flagged 4.0.0-beta.59, so the reliability workflow's audit
+command continued to fail for Effect. No advisory exception was added.
 The shared CI workflow also has a conditional audit step. An ordinary
 `dev` push and the current Release workflow leave its `release_candidate`
-input off. A green run there cannot establish a clean audit. Retire the
-backport after a coordinated upgrade to a fixed Effect version.
+input off. A green run there cannot establish a clean audit.
+
+## Effect upgrade on December 22
+
+Effect and the five catalog packages that follow its runtime version now
+use [4.0.0-beta.103](https://github.com/Effect-TS/effect/releases/tag/effect%404.0.0-beta.103).
+This release includes the cookie checks for
+[GHSA-chp3-j5qr-2vfr](https://github.com/advisories/GHSA-chp3-j5qr-2vfr).
+The Effect patch now covers only RPC. It registers the receive loop before
+exposing a client, so a protocol error on its first write reaches that
+client even when there is no request ID to route it by.
+
+The separate Vitest patch keeps the cancellation finalizer and the exact
+5.0.5 peer exception. Yarn evaluates the original Vitest 4.1 peer range
+before patching and still reports YN0060.
+
+The upgrade preserves decimal string IDs for older Cafe servers and numeric
+requests for native ACP peers. Callback aliases preserve the original peer
+ID type. Invalid environment variables, interaction fields and unanswered
+question keys must fail the whole submission because constrained record
+keys in this release silently filter out nonmatching properties.
+
+The lockfile change from `91ddde1f` adds 41 registry packages and removes 17.
+The 1,097 retained registry entries have unchanged checksums. The new archives
+passed registry signature and integrity checks. The existing fast-check 4.9.0
+satisfies the new minimum and stays locked. The release audit command
+`corepack yarn npm audit --all --recursive --no-deprecations` reports no
+advisories. GitHub evaluates its alerts on the default branch separately.

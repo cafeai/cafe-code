@@ -1,18 +1,19 @@
 diff --git a/package.json b/package.json
 --- a/package.json
 +++ b/package.json
-@@ -39,6 +39,6 @@
+@@ -34,7 +34,7 @@
+     "provenance": true
    },
    "peerDependencies": {
--    "vitest": "^3.0.0 || ^4.0.0",
-+    "vitest": "^3.0.0 || ^4.0.0 || 5.0.5",
-     "effect": "^4.0.0-beta.59"
+-    "vitest": "^4.1.0",
++    "vitest": "^4.1.0 || 5.0.5",
+     "effect": "^4.0.0-beta.103"
    },
    "devDependencies": {
 diff --git a/dist/internal/internal.js b/dist/internal/internal.js
 --- a/dist/internal/internal.js
 +++ b/dist/internal/internal.js
-@@ -30,7 +30,21 @@
+@@ -30,7 +30,21 @@ const runPromise = /*#__PURE__*/Effect.fnUntraced(function* (effect, _ctx) {
    signal: ctx?.signal
  }));
  /** @internal */
@@ -38,9 +39,9 @@ diff --git a/dist/internal/internal.js b/dist/internal/internal.js
 diff --git a/src/internal/internal.ts b/src/internal/internal.ts
 --- a/src/internal/internal.ts
 +++ b/src/internal/internal.ts
-@@ -33,7 +33,21 @@
+@@ -36,7 +36,21 @@ const runPromise: <E, A>(
  }, (effect, _, ctx) => Effect.runPromise(effect, { signal: ctx?.signal }))
- 
+
  /** @internal */
 -const runTest = (ctx?: Vitest.TestContext) => <E, A>(effect: Effect.Effect<A, E>) => runPromise(effect, ctx)
 +const runTest = (ctx?: Vitest.TestContext) => <E, A>(effect: Effect.Effect<A, E>) => {
@@ -58,6 +59,6 @@ diff --git a/src/internal/internal.ts b/src/internal/internal.ts
 +  }
 +  return promise
 +}
- 
+
  /** @internal */
  export type TestContext = TestConsole.TestConsole | TestClock.TestClock

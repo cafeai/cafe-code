@@ -572,3 +572,6 @@ export const projectCommand = Command.make("project").pipe(
   Command.withDescription("Manage projects."),
   Command.withSubcommands([projectAddCommand, projectRemoveCommand, projectRenameCommand]),
 );
+
+// Give downstream declarations a name for the Effect error without exporting its constructor.
+export type { ProjectCommandError };

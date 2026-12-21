@@ -14,7 +14,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 
 import { parseBase64DataUrl } from "../imageMime.ts";
 import { ServerConfig } from "../config.ts";
@@ -236,7 +236,7 @@ function makeBrandingImageStore() {
         const filePath = resolveImagePath(id);
         const exists = yield* fs.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false)));
         if (!exists) {
-          const tempFileId = yield* Random.nextUUIDv4;
+          const tempFileId = yield* nextUUIDv4;
           yield* fs.makeDirectory(imageDir, { recursive: true });
           const tempDirectory = yield* fs.makeTempDirectoryScoped({
             directory: imageDir,

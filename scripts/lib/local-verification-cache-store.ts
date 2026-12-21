@@ -32,8 +32,8 @@ const maximumEntryBytes = 2048;
 const maximumEntries = 4096;
 const maximumTotalBytes = maximumEntryBytes * maximumEntries;
 const maximumEnvironmentBytes = 1024 * 1024;
-const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const unavailable = () => new Error("Local verification cache unavailable.");
 
 interface NamespaceEntry {

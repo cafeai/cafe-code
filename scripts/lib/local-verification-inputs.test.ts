@@ -43,7 +43,7 @@ import type {
   LocalVerificationTask,
 } from "./local-verification-cache-contract.ts";
 
-const encode = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const fixtureGitMetadata = vi.hoisted(() => ({
   owner: undefined as
     | {

@@ -11,7 +11,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -107,7 +107,7 @@ export const makeNativePushRegistry = Effect.gen(function* () {
       ),
     );
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const id = yield* Random.nextUUIDv4;
+    const id = yield* nextUUIDv4;
     const notifyOnCompletion = device.notifyOnCompletion === false ? 0 : 1;
     const notifyOnUserInput = device.notifyOnUserInput === false ? 0 : 1;
     const uiLocale = device.uiLocale ?? "en";

@@ -12,7 +12,7 @@ import {
 } from "./grokAccountUsage.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const CHECKED_AT = "2026-08-16T12:00:00.000Z";

@@ -39,8 +39,8 @@ import {
 } from "./CodexProvider.ts";
 import { terminateProbeChild } from "../providerSnapshot.ts";
 
-const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 const SYNTHETIC_CODEX_BINARY =

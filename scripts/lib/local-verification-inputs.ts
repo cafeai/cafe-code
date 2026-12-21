@@ -73,7 +73,7 @@ function sourceWorkspaceRoot(path: string): string | undefined {
     path,
   )?.[1];
 }
-const json = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const json = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 // These same native absence checks occur for every missing installed root and
 // PATH candidate. Compile each exact predicate once without changing which
 // errors count as absence or bypassing any later native identity checks.

@@ -20,10 +20,10 @@ import { terminateProbeChild } from "./providerSnapshot.ts";
 import { makeWindowsSafeCommand } from "./windowsCommand.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 /** Fixed control-stream failures retain the old public Error name/message,

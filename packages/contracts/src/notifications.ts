@@ -89,6 +89,6 @@ export class NotificationError extends Schema.TaggedErrorClass<NotificationError
   "NotificationError",
   {
     message: Schema.String,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}

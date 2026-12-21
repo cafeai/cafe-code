@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 
 function isNotFoundError(error: PlatformError.PlatformError): boolean {
   return error.reason._tag === "NotFound";
@@ -120,7 +120,7 @@ export const writeSystemPromptFile = Effect.fn(function* (
     .makeDirectory(path.dirname(systemPromptPath), { recursive: true })
     .pipe(Effect.mapError((error) => toSystemPromptFileError("write", error)));
 
-  const suffix = (yield* Random.nextUUIDv4).replace(/-/g, "");
+  const suffix = (yield* nextUUIDv4).replace(/-/g, "");
   const tempPath = `${systemPromptPath}.${process.pid}.${suffix}.tmp`;
   yield* fs
     .writeFileString(tempPath, content)

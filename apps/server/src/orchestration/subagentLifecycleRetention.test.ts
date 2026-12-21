@@ -15,7 +15,7 @@ import {
   SUBAGENT_LIFECYCLE_HYDRATION_PAGE_SIZE,
 } from "./subagentLifecycleRetention.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 interface CountRow {
   readonly count: number;

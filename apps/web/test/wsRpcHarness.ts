@@ -13,7 +13,7 @@ type RpcServerInstance = RpcServer.RpcServer<any>;
 // Effect's wire codec before JSON serialization, just as the real RPC server
 // does; Cause.toJSON() is a diagnostic representation, not the RPC format.
 const encodeExit = Schema.encodeSync(
-  Schema.toCodecJson(Schema.Exit(Schema.Unknown, Schema.Unknown, Schema.Defect)),
+  Schema.toCodecJson(Schema.Exit(Schema.Unknown, Schema.Unknown, Schema.Defect())),
 );
 
 type BrowserWsClient = {

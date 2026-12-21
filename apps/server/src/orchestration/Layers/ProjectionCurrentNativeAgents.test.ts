@@ -25,6 +25,7 @@ import {
   THREAD_DETAIL_ACTIVITY_LIMIT,
 } from "./ProjectionSnapshotQuery.ts";
 
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const at = "2026-11-03T00:00:00.000Z";
 const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000207");
 const foreignRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000208");
@@ -346,7 +347,7 @@ snapshotLayer("ProjectionSnapshotQuery current native agents", (it) => {
       // A source rewrite keeps its ID/thread/clock/order but changes the native
       // task identity. Metadata equality alone must not preserve the former
       // active sidecar or let another live agent hide its unknown condition.
-      const retargetedPayload = yield* Schema.encodeEffect(Schema.UnknownFromJsonString)({
+      const retargetedPayload = yield* encodeJson({
         taskId: "retargeted-task",
         nativeWorkRuntimeId: runtimeId,
       });

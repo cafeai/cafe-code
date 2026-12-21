@@ -52,7 +52,7 @@ const circuitCodes = new Set<number>([
   OUTER.WINDOW,
   OUTER.AUTHORIZE,
 ]);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 // canonicalize 2.1.0 publishes CommonJS with an ESM-shaped declaration. Validate
 // its actual callable export/result at this boundary instead of a type assertion
 // that would conceal a broken NodeNext/browser interop mapping.

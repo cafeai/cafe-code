@@ -225,6 +225,6 @@ export class WorkspaceStateError extends Schema.TaggedErrorClass<WorkspaceStateE
   "WorkspaceStateError",
   {
     message: Schema.String,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}

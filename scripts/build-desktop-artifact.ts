@@ -99,7 +99,8 @@ interface ManagedWindowsNodeArchive {
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("..", import.meta.url))),
 );
-const encodeJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
+const decodeJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 interface DesktopBuildIconAssets {
   readonly macIconPng: string;
@@ -359,7 +360,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
 ) {
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
-  const env = yield* BuildEnvConfig.asEffect();
+  const env = yield* BuildEnvConfig;
 
   const platform = mergeOptions(
     input.platform,
@@ -837,7 +838,7 @@ const stageWindowsManagedRuntime = Effect.fn("stageWindowsManagedRuntime")(funct
   // installer-owned prefix short for deeply nested provider and Node files.
   const providersRoot = path.join(stageResourcesDir, "managed-runtime", archive.arch);
   const contentRoot = path.join(providersRoot, "content");
-  const manifest = (yield* Schema.decodeUnknownEffect(Schema.UnknownFromJsonString)(
+  const manifest = (yield* decodeJsonString(
     yield* fs.readFileString(path.join(repoRoot, "packaging/managed-providers/manifest.json")),
   )) as ManagedProviderManifest;
   if (manifest.node !== MANAGED_WINDOWS_NODE_VERSION)

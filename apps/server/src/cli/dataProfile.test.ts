@@ -1,6 +1,4 @@
-// Native fixture exercises actual file identity, namespace and cleanup behavior.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
-import { openSync } from "node:fs";
+import { openBootstrapFixture } from "./bootstrapFd.fixture.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -208,8 +206,7 @@ it.layer(NodeServices.layer)("explicit data profiles", (it) => {
       file,
       `${yield* Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap))(payload)}\n`,
     );
-    if (process.platform === "win32") return openSync(file, "r");
-    return (yield* fs.open(file, { flag: "r" })).fd;
+    return yield* openBootstrapFixture(file);
   });
 
   it.effect("rejects ambient profile/root conflicts before creating either data profile", () =>
@@ -254,9 +251,7 @@ it.layer(NodeServices.layer)("explicit data profiles", (it) => {
           file,
           `${yield* Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap))(payload)}\n`,
         );
-        return process.platform === "win32"
-          ? openSync(file, "r")
-          : (yield* fs.open(file, { flag: "r" })).fd;
+        return yield* openBootstrapFixture(file);
       });
       for (const selection of [
         { env: { CAFE_CODE_DATA_PROFILE: "debug" }, options: {} },
@@ -324,10 +319,7 @@ it.layer(NodeServices.layer)("explicit data profiles", (it) => {
           file,
           `${yield* Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap))(payload)}\n`,
         );
-        const fd =
-          process.platform === "win32"
-            ? openSync(file, "r")
-            : (yield* fs.open(file, { flag: "r" })).fd;
+        const fd = yield* openBootstrapFixture(file);
         const failure = yield* resolveServerConfig(
           flags({ bootstrapFd: Option.some(fd) }),
           Option.none(),

@@ -105,11 +105,11 @@ import { MCP_APP_JSON_MAX_TRANSPORT_BYTES } from "@cafecode/shared/mcpAppJson";
 import { dataProfileIdentity } from "@cafecode/shared/dataProfileIdentity";
 import { PROVIDER_PIPELINE_POLICY } from "@cafecode/shared/providerPipelinePolicy";
 
-const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeErrorKeysJsonString = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Record(Schema.String, Schema.Unknown) })),
 );
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const TEST_TOKEN = "provider-daemon-test-token-000000000000000000000000";
 

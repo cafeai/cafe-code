@@ -15,8 +15,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const runtimeUrl = import.meta.resolve("effect/unstable/rpc/RpcClient");
 const runtimePath = fileURLToPath(runtimeUrl);
@@ -223,7 +223,7 @@ function startRequests(clients: ClientFixture["clients"], count: number) {
 
 function requests(generation: SocketGeneration) {
   return generation.sent.flatMap((encoded) => {
-    const message = decodeJson(encoded) as { _tag: string; id: string; tag: string };
+    const message = decodeJson(encoded) as { _tag: string; id: string | number; tag: string };
     return message._tag === "Request" ? [message] : [];
   });
 }
@@ -231,7 +231,7 @@ function requests(generation: SocketGeneration) {
 function verifyFreshClients(
   clients: ClientFixture["clients"],
   generation: SocketGeneration,
-  retiredId: string,
+  retiredId: string | number,
 ) {
   return Effect.gen(function* () {
     const countBefore = requests(generation).length;

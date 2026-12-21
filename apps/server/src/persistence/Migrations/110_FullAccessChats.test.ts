@@ -7,7 +7,7 @@ import { seedScheduledFollowUp } from "../../orchestration/scheduledFollowUp.tes
 import { runMigrations } from "../Migrations.ts";
 import * as TestSqliteClient from "../TestSqliteClient.ts";
 
-const encodeModelSelection = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeModelSelection = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 it.effect("upgrades current chat intent while preserving native and attempted work", () =>
   Effect.gen(function* () {

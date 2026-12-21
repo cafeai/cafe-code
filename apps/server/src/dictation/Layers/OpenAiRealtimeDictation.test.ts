@@ -15,7 +15,7 @@ import { OpenAiRealtimeDictation } from "../Services/OpenAiRealtimeDictation.ts"
 import { OpenAiRealtimeDictationLive } from "./OpenAiRealtimeDictation.ts";
 import * as Schema from "effect/Schema";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

@@ -21,6 +21,7 @@ import {
   writeProviderStatusCache,
 } from "./providerStatusCache.ts";
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_AGENT_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -149,7 +150,7 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
 
       // Old or manually supplied cache data cannot mint a live observation
       // when its reusable provider instance id matches the current login.
-      yield* fs.writeFileString(filePath, Schema.encodeSync(Schema.UnknownFromJsonString)(live));
+      yield* fs.writeFileString(filePath, encodeJson(live));
       assert.deepStrictEqual(yield* readProviderStatusCache(filePath), fallback);
     }),
   );
@@ -190,7 +191,7 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       const live = makeProvider(CLAUDE_AGENT_DRIVER, { auth });
       // Preserve an independent raw record before exercising the writer. It
       // represents an older/manual on-disk advisory, not the writer's output.
-      const olderRecord = Schema.encodeSync(Schema.UnknownFromJsonString)(live);
+      const olderRecord = encodeJson(live);
       const filePath = yield* resolveProviderStatusCachePath({
         cacheDir: tempDir,
         instanceId: live.instanceId,

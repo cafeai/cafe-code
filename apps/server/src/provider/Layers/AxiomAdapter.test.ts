@@ -36,7 +36,7 @@ class AxiomBrowserFixtureFailure extends Data.TaggedError("AxiomBrowserFixtureFa
 }> {
   override name = "Error";
 }
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const fixturePath = fileURLToPath(new URL("../testUtils/axiomMockPeer.ts", import.meta.url));
 const layer = ServerConfig.layerTest(process.cwd(), { prefix: "cafe-axiom-test-" }).pipe(

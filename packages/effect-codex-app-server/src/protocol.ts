@@ -147,8 +147,8 @@ function truncateDiagnostic(input: string): string {
   return `${input.slice(0, MAX_PROTOCOL_DIAGNOSTIC_LENGTH)}...<truncated>`;
 }
 
-const encodeJsonString = Schema.encodeUnknownEffect(Schema.UnknownFromJsonString);
-const decodeJsonString = Schema.decodeUnknownEffect(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 const encodeWireMessage = (
   message: Record<string, unknown>,

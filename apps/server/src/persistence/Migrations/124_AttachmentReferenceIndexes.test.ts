@@ -8,7 +8,7 @@ import { collectAttachmentReferences } from "../attachmentReferences.ts";
 import { runMigrations } from "../Migrations.ts";
 import * as TestSqliteClient from "../TestSqliteClient.ts";
 
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const image = (id: string) =>
   encodeJson([{ id, type: "image", name: "photo.png", mimeType: "image/png", sizeBytes: 1 }]);
 

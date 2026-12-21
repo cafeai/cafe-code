@@ -367,7 +367,7 @@ export const make = Effect.fn("effect-acp/AcpAgent.make")(function* (
 
   let nextRpcRequestId = 2 ** 32;
   const rpc = yield* RpcClient.make(AcpRpcs.ClientRpcs, {
-    generateRequestId: () => RpcMessage.RequestId(String(nextRpcRequestId++)),
+    generateRequestId: () => RpcMessage.RequestId(nextRpcRequestId++),
   }).pipe(Effect.provideService(RpcClient.Protocol, transport.clientProtocol));
 
   return AcpAgent.of({

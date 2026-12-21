@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 
 /** In-memory synthetic authority shared by engine/reactor integration tests. */
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 export const seedScheduledFollowUp = (
   sql: SqlClient.SqlClient,

@@ -61,7 +61,7 @@ import {
   type GrokAdapterLiveOptions,
 } from "./GrokAdapter.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
@@ -235,8 +235,8 @@ interface InMemoryGrokMockOptions {
   readonly grokHome?: string;
 }
 
-const decodeMockJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeMockJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeMockJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeMockJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const mockGrokAcpModels = [
   {

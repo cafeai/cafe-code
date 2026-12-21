@@ -12,7 +12,7 @@ import {
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Stream from "effect/Stream";
 
 import {
@@ -299,7 +299,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
             }
             snapshot = retained;
           } else {
-            const nativeSessionId = yield* Random.nextUUIDv4;
+            const nativeSessionId = yield* nextUUIDv4;
             resumeCursor = { nativeSessionId };
             nativeHistories.set(nativeSessionId, snapshot);
           }
@@ -315,7 +315,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
           threadId,
           cwd: input.cwd,
           resumeCursor,
-          ...(provider === "claudeAgent" ? { subagentRuntimeId: yield* Random.nextUUIDv4 } : {}),
+          ...(provider === "claudeAgent" ? { subagentRuntimeId: yield* nextUUIDv4 } : {}),
           createdAt,
           updatedAt: createdAt,
         };
@@ -362,7 +362,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
         for (const fixtureEvent of response.events) {
           const rawEvent: Record<string, unknown> = {
             ...(fixtureEvent as Record<string, unknown>),
-            eventId: yield* Random.nextUUIDv4,
+            eventId: yield* nextUUIDv4,
             provider,
             sessionId: RuntimeSessionId.make(String(input.threadId)),
             ...(state.session.subagentRuntimeId !== undefined
@@ -427,7 +427,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
         if (deferredTurnCompletedEvents.length === 0) {
           yield* emit({
             type: "turn.completed",
-            eventId: EventId.make(yield* Random.nextUUIDv4),
+            eventId: EventId.make(yield* nextUUIDv4),
             provider,
             createdAt: nowIso(),
             threadId: state.snapshot.threadId,
@@ -568,7 +568,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
         sessions.delete(threadId);
         let candidateCursor: { readonly nativeSessionId: string } | undefined;
         if (boundary.retainedTurnCount > 0) {
-          const nativeSessionId = yield* Random.nextUUIDv4;
+          const nativeSessionId = yield* nextUUIDv4;
           nativeHistories.set(nativeSessionId, {
             threadId,
             turns: state.snapshot.turns.slice(0, boundary.retainedTurnCount),

@@ -32,7 +32,7 @@ const decodeToolReply = Schema.decodeUnknownSync(
     }),
   ),
 );
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 // Controlled browser-frame grants qualify exact broker decisions. They do not
 // claim that Full-access same-origin pages are contained or trustworthy.

@@ -208,3 +208,6 @@ export function resolveFdPath(
   }
   return `/dev/fd/${fd}`;
 }
+
+// Give downstream declarations a name for the Effect error without exporting its constructor.
+export type { BootstrapError };

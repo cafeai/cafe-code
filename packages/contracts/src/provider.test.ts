@@ -11,6 +11,7 @@ import {
   ProviderTurnStartResult,
   PROVIDER_SESSION_TITLE_MAX_CHARS,
 } from "./provider.ts";
+import { ProviderInteractionResponse } from "./providerInteraction.ts";
 import { ProviderTurnConfiguration } from "./providerTurnConfiguration.ts";
 import { ProviderUserInputUnanswered } from "./providerUserInput.ts";
 import { SubagentLimits } from "./subagentLimits.ts";
@@ -236,6 +237,15 @@ describe("consolidated provider boundary contracts", () => {
     expect(decode({ ...snapshot, auth: { token: "private" }, prompt: "private" })).toEqual(
       snapshot,
     );
+  });
+
+  it("rejects invalid interaction keys without dropping just the offending answers", () => {
+    const decode = Schema.decodeUnknownSync(ProviderInteractionResponse);
+    const valid = { action: "accept", content: { ["f".repeat(128)]: true } };
+    expect(decode(valid)).toEqual(valid);
+    for (const key of ["", "f".repeat(129)]) {
+      expect(() => decode({ ...valid, content: { ...valid.content, [key]: false } })).toThrow();
+    }
   });
 
   it("refuses overlapping user-input answers/dispositions and unknown actions or overflows", () => {

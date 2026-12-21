@@ -53,7 +53,7 @@ const configLayer = ServerConfig.layerTest(process.cwd(), {
   prefix: "cafecode-gemini-adapter-test-",
 }).pipe(Layer.provideMerge(NodeServices.layer));
 const fixtureFile = fileURLToPath(new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url));
-const decodeJsonText = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const makeFixtureAdapter = Effect.fnUntraced(function* (
   environment: NodeJS.ProcessEnv = {},

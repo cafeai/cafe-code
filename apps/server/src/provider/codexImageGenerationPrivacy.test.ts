@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 
 import { redactCodexImageGenerationMetadata } from "./codexImageGenerationPrivacy.ts";
 
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const OMITTED = "[Private image metadata omitted]";
 const privateFields = {
   fileId: "private-image-attachment-sentinel",

@@ -599,3 +599,6 @@ export const killallCommand = Command.make("killall", {
   Command.withDescription("Terminate running Cafe Code desktop, server, and provider processes."),
   Command.withHandler((flags) => runKillallCommand(flags)),
 );
+
+// Give downstream declarations a name for the Effect error without exporting its constructor.
+export type { CafeKillallError, CafeKillallShutdownIncompleteError };

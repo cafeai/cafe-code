@@ -75,7 +75,7 @@ import {
 import { parseCodexRateLimitUpdate } from "../codexRateLimits.ts";
 import { supportsSubagentConcurrency } from "../Drivers/SubagentConcurrency.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);

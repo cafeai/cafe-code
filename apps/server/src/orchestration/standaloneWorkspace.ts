@@ -534,3 +534,6 @@ export const makeStandaloneWorkspaceStore = Effect.gen(function* () {
     releaseWorkspace(target, operationId).pipe(Effect.asVoid);
   return { resolve, readExisting, remove, shareFork, discardFork };
 });
+
+// Give downstream declarations a name for the Effect error without exporting its constructor.
+export type { StandaloneWorkspaceError };

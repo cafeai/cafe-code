@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -114,7 +114,7 @@ export const layer = Layer.effect(
 
     const persist = (nextPins: ReadonlyMap<string, RemoteCertificatePin>) =>
       Effect.gen(function* () {
-        const suffix = yield* Random.nextUUIDv4;
+        const suffix = yield* nextUUIDv4;
         const tempPath = `${registryPath}.${suffix}.tmp`;
         yield* fileSystem.makeDirectory(path.dirname(registryPath), { recursive: true });
         yield* fileSystem.writeFileString(

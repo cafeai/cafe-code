@@ -4,8 +4,8 @@ import type * as RpcMessage from "effect/unstable/rpc/RpcMessage";
 type Message = RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded;
 
 interface PendingBatch {
-  readonly ids: ReadonlyArray<string>;
-  readonly responses: Map<string, string>;
+  readonly ids: ReadonlyArray<number>;
+  readonly responses: Map<number, string>;
 }
 
 interface InboundRequest {
@@ -45,18 +45,20 @@ function normalizeNativeError(value: unknown): unknown {
   };
 }
 
-/** Effect's JSON-RPC codec requires numeric internal IDs. ACP peers may use
- * strings (Axiom uses UUIDs), so keep their wire identity private to this codec.
- * Callback requests/replies preserve their IDs, and outgoing notifications omit
- * Effect's empty ID. Streamed updates and outgoing prompts keep the normal path.
+/** Keep callback aliases numeric and private. Effect preserves wire types now,
+ * but treats an empty ID as a notification. An ACP peer can legitimately use
+ * "", "7", "007" and 7 in one batch and must get each exact identity back.
+ * The transport independently enforces its byte limit before parsing.
  */
-export function makeAcpRequestIdParser(maxPendingRequests: number) {
-  const parser = RpcSerialization.ndJsonRpc().makeUnsafe();
-  const inbound = new Map<string, InboundRequest>();
+export function makeAcpRequestIdParser(maxPendingRequests: number, maxBufferSize?: number) {
+  const parser = RpcSerialization.ndJsonRpc(
+    maxBufferSize === undefined ? {} : { maxBufferSize },
+  ).makeUnsafe();
+  const inbound = new Map<number, InboundRequest>();
   const wireIds = new Set<string>();
   let nextAlias = -1;
 
-  const releaseInbound = (internalId: string): void => {
+  const releaseInbound = (internalId: number): void => {
     const entry = inbound.get(internalId);
     if (!entry) return;
     inbound.delete(internalId);
@@ -65,7 +67,7 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
 
   const admit = (
     value: unknown,
-  ): { readonly value: unknown; readonly internalId: string | undefined } => {
+  ): { readonly value: unknown; readonly internalId: number | undefined } => {
     if (
       !isRecord(value) ||
       typeof value.method !== "string" ||
@@ -84,15 +86,15 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
     if (inbound.size >= maxPendingRequests)
       throw new Error("Too many pending ACP callback requests.");
     let internalId =
-      typeof wireId === "number" && Number.isSafeInteger(wireId) ? String(wireId) : undefined;
+      typeof wireId === "number" && Number.isSafeInteger(wireId) ? wireId : undefined;
     if (internalId === undefined || inbound.has(internalId)) {
-      while (inbound.has(String(nextAlias))) nextAlias--;
+      while (inbound.has(nextAlias)) nextAlias--;
       if (!Number.isSafeInteger(nextAlias)) throw new Error("ACP request ID space exhausted.");
-      internalId = String(nextAlias--);
+      internalId = nextAlias--;
     }
     inbound.set(internalId, { wireId, key, batch: undefined, settled: false });
     wireIds.add(key);
-    return { value: { ...value, id: Number(internalId) }, internalId };
+    return { value: { ...value, id: internalId }, internalId };
   };
 
   return {
@@ -106,7 +108,7 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
           throw new Error("Invalid ACP batch.");
         }
         const messages: Array<Message> = [];
-        const batchRequestIds: Array<string> = [];
+        const batchRequestIds: Array<number> = [];
         try {
           for (const value of batch) {
             if (Array.isArray(value)) {
@@ -165,8 +167,10 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
           ? messages
           : (parser.decode(`${JSON.stringify(normalized)}\n`) as ReadonlyArray<Message>);
       }
-      if (request?._tag !== "Request" || request.id === "") return messages;
-      const { internalId } = admit(JSON.parse(line));
+      if (request?._tag !== "Request" || request.isNotification) return messages;
+      const wire = JSON.parse(line) as unknown;
+      if (isRecord(wire) && wire.id === null) return messages;
+      const { internalId } = admit(wire);
       if (internalId === undefined) throw new Error("Invalid ACP request.");
       return [{ ...request, id: internalId }];
     },
@@ -182,6 +186,7 @@ export function makeAcpRequestIdParser(maxPendingRequests: number) {
         return `${JSON.stringify(notification)}\n`;
       }
       if (!encoded || (message._tag !== "Exit" && message._tag !== "Chunk")) return encoded;
+      if (typeof message.requestId !== "number") return encoded;
       const request = inbound.get(message.requestId);
       if (!request) return encoded;
       if (request.settled) return undefined;

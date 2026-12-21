@@ -81,7 +81,7 @@ export interface AcpRequestDiagnostics {
 
 export class AcpSpawnError extends Schema.TaggedErrorClass<AcpSpawnError>()("AcpSpawnError", {
   command: Schema.optional(Schema.String),
-  cause: Schema.Defect,
+  cause: Schema.Defect(),
 }) {
   override get message() {
     return this.command
@@ -95,7 +95,7 @@ export class AcpProcessExitedError extends Schema.TaggedErrorClass<AcpProcessExi
   {
     code: Schema.optional(Schema.Number),
     pid: Schema.optionalKey(Schema.Int),
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message() {
@@ -121,7 +121,7 @@ export class AcpProtocolParseError extends Schema.TaggedErrorClass<AcpProtocolPa
     issueCount: Schema.optionalKey(Schema.Number),
     issueKinds: Schema.optionalKey(Schema.Array(AcpSchemaIssueKind)),
     maximumPathDepth: Schema.optionalKey(Schema.Number),
-    cause: Schema.Defect,
+    cause: Schema.Defect(),
   },
 ) {
   override get message() {
@@ -165,7 +165,7 @@ export class AcpTransportError extends Schema.TaggedErrorClass<AcpTransportError
     method: Schema.optional(Schema.String),
     detail: Schema.optional(Schema.String),
     pid: Schema.optionalKey(Schema.Int),
-    cause: Schema.Defect,
+    cause: Schema.Defect(),
   },
 ) {
   override get message() {
@@ -195,7 +195,7 @@ export class AcpRequestError extends Schema.TaggedErrorClass<AcpRequestError>()(
   issueCount: Schema.optionalKey(Schema.Number),
   issueKinds: Schema.optionalKey(Schema.Array(AcpSchemaIssueKind)),
   maximumPathDepth: Schema.optionalKey(Schema.Number),
-  cause: Schema.optionalKey(Schema.Defect),
+  cause: Schema.optionalKey(Schema.Defect()),
 }) {
   override get message() {
     return this.errorMessage;

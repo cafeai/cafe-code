@@ -12,7 +12,7 @@ import type { ProjectionThreadActivity } from "./Services/ProjectionThreadActivi
  * unsupported oversized rows never acquire native-binding presentation proof.
  */
 export const MAX_NATIVE_AGENT_BINDING_PAYLOAD_BYTES = 1_024 * 1_024;
-const decodePayloadJson = Schema.decodeUnknownOption(Schema.UnknownFromJsonString);
+const decodePayloadJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const decodeCreatedAt = Schema.decodeUnknownOption(Schema.DateTimeUtcFromString);
 
 /**

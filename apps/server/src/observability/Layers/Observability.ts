@@ -3,13 +3,18 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
-import { OtlpMetrics, OtlpSerialization, OtlpTracer } from "effect/unstable/observability";
+import {
+  OtlpMetrics,
+  OtlpExporter,
+  OtlpSerialization,
+  OtlpTracer,
+} from "effect/unstable/observability";
 
 import { ServerConfig } from "../../config.ts";
 import { ServerLoggerLive } from "../../serverLogger.ts";
 import { BrowserTraceCollector } from "../Services/BrowserTraceCollector.ts";
 
-const otlpSerializationLayer = OtlpSerialization.layerJson;
+const otlpExporterLayer = Layer.mergeAll(OtlpSerialization.layerJson, OtlpExporter.layerFlusher);
 
 export const ObservabilityLive = Layer.unwrap(
   Effect.gen(function* () {
@@ -64,7 +69,7 @@ export const ObservabilityLive = Layer.unwrap(
           }),
         );
       }),
-    ).pipe(Layer.provideMerge(otlpSerializationLayer));
+    ).pipe(Layer.provideMerge(otlpExporterLayer));
 
     const metricsLayer =
       config.otlpMetricsUrl === undefined
@@ -79,7 +84,7 @@ export const ObservabilityLive = Layer.unwrap(
                 "service.mode": config.mode,
               },
             },
-          }).pipe(Layer.provideMerge(otlpSerializationLayer));
+          }).pipe(Layer.provideMerge(otlpExporterLayer));
 
     return Layer.mergeAll(ServerLoggerLive, traceReferencesLayer, tracerLayer, metricsLayer);
   }),

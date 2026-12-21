@@ -174,7 +174,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Data from "effect/Data";
@@ -255,8 +255,8 @@ import {
 } from "../subagentDetail.ts";
 import { subagentCommandDetail, subagentFileDetail } from "../subagentActivityDetail.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
-const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
-const decodeUnknownJsonStringExit = Schema.decodeUnknownExit(Schema.UnknownFromJsonString);
+const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
+const decodeUnknownJsonStringExit = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
 
 /** These phases previously emitted only a fixed native Error. Preserve the
  * sanitized message/name and omit rejected document or native cleanup causes. */
@@ -5630,7 +5630,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const runtimeEventQueue = yield* Queue.unbounded<ProviderRuntimeEvent>();
 
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
-  const nextEventId = Effect.map(Random.nextUUIDv4, (id) => EventId.make(id));
+  const nextEventId = Effect.map(nextUUIDv4, (id) => EventId.make(id));
   const makeEventStamp = () => Effect.all({ eventId: nextEventId, createdAt: nowIso });
 
   const decorateRuntimeEvent = (
@@ -6157,7 +6157,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       {
         observedAt,
         event: {
-          id: nativeEventId ?? (yield* Random.nextUUIDv4),
+          id: nativeEventId ?? (yield* nextUUIDv4),
           kind: "notification",
           provider: PROVIDER,
           createdAt: observedAt,
@@ -6311,7 +6311,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       )
         return;
       block = {
-        itemId: yield* Random.nextUUIDv4,
+        itemId: yield* nextUUIDv4,
         nativeMessageKey,
         blockIndex,
         startedAt: yield* nowIso,
@@ -6447,7 +6447,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
 
     const block: AssistantTextBlockState = {
-      itemId: yield* Random.nextUUIDv4,
+      itemId: yield* nextUUIDv4,
       blockIndex,
       ...(turnState.assistantNativeMessageKey
         ? { nativeMessageKey: turnState.assistantNativeMessageKey }
@@ -8255,7 +8255,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // Auto-start a synthetic turn for assistant messages that arrive without
     // an active turn (e.g., background agent/subagent responses between user prompts).
     if (!context.turnState) {
-      const turnId = TurnId.make(yield* Random.nextUUIDv4);
+      const turnId = TurnId.make(yield* nextUUIDv4);
       const startedAt = yield* nowIso;
       context.turnState = makeClaudeTurnState({
         turnId,
@@ -11420,7 +11420,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const interactionUrl =
           interaction.mode === "url" ? getSafeInteractionUrl(request.url) : null;
         if (interaction.mode === "url" && !interactionUrl) return { action: "decline" as const };
-        const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+        const requestId = ApprovalRequestId.make(yield* nextUUIDv4);
         const answers = yield* Deferred.make<ProviderUserInputAnswers>();
         pendingUserInputs.set(requestId, {
           questions: [],
@@ -11493,7 +11493,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly toolUseID?: string;
         },
       ) {
-        const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+        const requestId = ApprovalRequestId.make(yield* nextUUIDv4);
 
         // Parse questions from the SDK's AskUserQuestion input.
         // `id` MUST equal the full question text — Claude SDK >= 2.1.121 looks
@@ -11736,7 +11736,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             behavior: "deny",
             message: "Too many pending approval requests.",
           } satisfies PermissionResult;
-        const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+        const requestId = ApprovalRequestId.make(yield* nextUUIDv4);
         const requestType = classifyRequestType(toolName);
         const toolDetail = summarizeToolRequest(toolName, toolInput);
         const detail = matchedAskRule
@@ -13072,7 +13072,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       // retain unknown state for reconciliation on a later explicit request.
     }
 
-    const turnId = continuation?.prepared?.turnId ?? TurnId.make(yield* Random.nextUUIDv4);
+    const turnId = continuation?.prepared?.turnId ?? TurnId.make(yield* nextUUIDv4);
     const message =
       continuation?.prepared?.message ??
       (yield* buildUserMessageEffect(input, {
@@ -14018,7 +14018,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // Keep the object identity as well as the public turn id. A resumed query
     // can reuse history, but it must never inherit an in-flight priority steer.
     const admittedTurnState = context.turnState;
-    const messageUuid = yield* Random.nextUUIDv4;
+    const messageUuid = yield* nextUUIDv4;
     const message = yield* buildUserMessageEffect(input, {
       fileSystem,
       attachmentsDir: serverConfig.attachmentsDir,

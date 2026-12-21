@@ -23,7 +23,7 @@ import { type TextGenerationShape } from "./TextGeneration.ts";
 import { makeOpenCodeTextGeneration } from "./OpenCodeTextGeneration.ts";
 import { AuxiliaryUsage } from "../usageStats/Services/AuxiliaryUsage.ts";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const runtimeMock = {
   state: {

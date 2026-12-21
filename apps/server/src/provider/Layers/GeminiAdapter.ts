@@ -38,7 +38,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -438,7 +438,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   let disposing = false;
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const stamp = Effect.gen(function* () {
-    return { eventId: EventId.make(yield* Random.nextUUIDv4), createdAt: yield* now };
+    return { eventId: EventId.make(yield* nextUUIDv4), createdAt: yield* now };
   });
   const emit = (event: ProviderRuntimeEvent, owner?: SessionOwner) =>
     PubSub.publish(events, {
@@ -659,7 +659,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       if (!reply) {
         if (!boundedChunk.trim()) return;
         reply = {
-          itemId: RuntimeItemId.make(`gemini-background:${yield* Random.nextUUIDv4}`),
+          itemId: RuntimeItemId.make(`gemini-background:${yield* nextUUIDv4}`),
           sourceItemId: event.itemId,
           nativeMessageId,
           turnId,
@@ -1661,7 +1661,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             const allowOnce = exactPermissionOption(request.options, "allow_once");
             const rejectOnce = exactPermissionOption(request.options, "reject_once");
             if (!allowOnce) return cancelled;
-            const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+            const requestId = ApprovalRequestId.make(yield* nextUUIDv4);
             const decision = yield* Deferred.make<ProviderApprovalDecision>();
             if (
               !owns(ctx) ||
@@ -1752,7 +1752,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             if (!turnId) return cancelled;
             const plan = parseGeminiElicitation(request);
             if (!plan) return cancelled;
-            const requestId = ApprovalRequestId.make(yield* Random.nextUUIDv4);
+            const requestId = ApprovalRequestId.make(yield* nextUUIDv4);
             const decision = yield* Deferred.make<GeminiQuestionResolution>();
             if (
               !owns(ctx) ||
@@ -1836,7 +1836,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         const capabilities = started.initializeResult.agentCapabilities;
         const resumable =
           capabilities?.sessionCapabilities?.resume != null || capabilities?.loadSession === true;
-        const runtimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
+        const runtimeId = SubagentRuntimeId.make(yield* nextUUIDv4);
         const createdAt = yield* now;
         const session: ProviderSession = {
           globalMcpSelection: globalMcpSelection(
@@ -2108,7 +2108,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
                   type: "thread.usage-accounting.updated",
                   turnId: group.turnId,
                   payload: {
-                    scopeId: yield* Random.nextUUIDv4,
+                    scopeId: yield* nextUUIDv4,
                     revision: 1,
                     models: [usage.model],
                     completeness: usage.completeness,
@@ -2391,7 +2391,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             "Gemini changed the model or thinking level before sending the prompt.",
           );
         }
-        const turnId = TurnId.make(yield* Random.nextUUIDv4);
+        const turnId = TurnId.make(yield* nextUUIDv4);
         const eventBase = yield* base(input.threadId);
         yield* Effect.gen(function* () {
           const group: GeminiPromptGroup = {

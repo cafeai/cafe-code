@@ -16,7 +16,7 @@ import {
 } from "./CodexInteractions.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const request: Codex.PermissionsRequestApprovalParams = {

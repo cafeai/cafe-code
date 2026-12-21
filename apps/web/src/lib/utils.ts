@@ -7,8 +7,7 @@ import {
 } from "@cafecode/contracts";
 import { type CxOptions, cx } from "class-variance-authority";
 import { twMerge } from "tailwind-merge";
-import * as Random from "effect/Random";
-import * as Effect from "effect/Effect";
+import { v4 as uuidV4 } from "uuid";
 import { DraftId } from "../composerDraftStore";
 
 export function cn(...inputs: CxOptions) {
@@ -24,10 +23,8 @@ export function isWindowsPlatform(platform: string): boolean {
 }
 
 export function randomUUID(): string {
-  if (typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return Effect.runSync(Random.nextUUIDv4);
+  // The browser entry uses getRandomValues when randomUUID is unavailable on HTTP.
+  return uuidV4();
 }
 
 export const newCommandId = (): CommandId => CommandId.make(randomUUID());

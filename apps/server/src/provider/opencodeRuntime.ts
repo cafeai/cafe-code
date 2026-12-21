@@ -44,7 +44,7 @@ import {
   type OpenCodeProtocolVersion,
 } from "./opencodeV2Client.ts";
 import * as NetService from "@cafecode/shared/Net";
-const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
+const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
 // Official runtime overrides: https://docs.opencode.ai/docs/config/
 // Local stdio shape: https://docs.opencode.ai/docs/mcp-servers/
 /**

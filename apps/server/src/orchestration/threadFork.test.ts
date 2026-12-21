@@ -33,8 +33,8 @@ import { PersistenceSqlError } from "../persistence/Errors.ts";
 import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 import { threadForkPrefix } from "./threadForkCutoff.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const sourceThreadId = ThreadId.make("thread-fork-source");
 const targetThreadId = ThreadId.make("thread-fork-target");

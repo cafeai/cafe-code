@@ -192,6 +192,10 @@
       "types": "./src/DrainableWorker.ts",
       "import": "./src/DrainableWorker.ts"
     },
+    "./nodeUuid": {
+      "types": "./src/nodeUuid.ts",
+      "import": "./src/nodeUuid.ts"
+    },
     "./schemaJson": {
       "types": "./src/schemaJson.ts",
       "import": "./src/schemaJson.ts"

@@ -15,7 +15,7 @@ import {
 
 const owner = { sessionId: "exact-owner", expiresAt: "2099-01-01T00:00:00.000Z" };
 const requestId = "3086ad13-3fab-4e04-885a-c271f8a5be11";
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 describe("durable MCP operation receipts", () => {
   it.effect(

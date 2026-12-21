@@ -26,7 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
@@ -268,7 +268,7 @@ const buildEventBase = (input: {
   >
 > =>
   Effect.gen(function* () {
-    const uuid = yield* Random.nextUUIDv4;
+    const uuid = yield* nextUUIDv4;
     const createdAt = input.createdAt ?? (yield* nowIso);
     return {
       eventId: EventId.make(uuid),
@@ -1708,7 +1708,7 @@ export function makeOpenCodeAdapter(
         );
 
         const createdAt = yield* nowIso;
-        const subagentRuntimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
+        const subagentRuntimeId = SubagentRuntimeId.make(yield* nextUUIDv4);
         const session: ProviderSession = {
           ...(!started.server.external && started.server.globalMcpSelection
             ? { globalMcpSelection: started.server.globalMcpSelection }
@@ -1828,7 +1828,7 @@ export function makeOpenCodeAdapter(
           issue: "Wait for compaction to finish before sending a message.",
         });
       }
-      const turnId = TurnId.make(`opencode-turn-${yield* Random.nextUUIDv4}`);
+      const turnId = TurnId.make(`opencode-turn-${yield* nextUUIDv4}`);
       const modelSelection =
         input.modelSelection ??
         context.session.modelSelection ??
@@ -2019,7 +2019,7 @@ export function makeOpenCodeAdapter(
         });
       }
       const operation: OpenCodeManualCompaction = {
-        turnId: TurnId.make("opencode-compact-" + (yield* Random.nextUUIDv4)),
+        turnId: TurnId.make("opencode-compact-" + (yield* nextUUIDv4)),
         controller: new AbortController(),
       };
       context.manualCompaction = operation;

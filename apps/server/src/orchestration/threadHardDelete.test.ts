@@ -33,7 +33,7 @@ import {
   purgeHardDeletedThreadPersistence,
 } from "./threadHardDelete.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const testCheckpointRef = (threadId: ThreadId, turnCount: number) =>
   CheckpointRef.make(`turn:${threadId}:${turnCount}`);

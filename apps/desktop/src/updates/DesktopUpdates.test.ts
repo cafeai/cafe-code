@@ -43,7 +43,7 @@ interface InstallBehavior {
 }
 
 const PRIVATE_EVENT_SENTINEL = "PRIVATE_UPDATER_EVENT_SECRET";
-const encodeObservation = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeObservation = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 /** Received native errors are intentionally not trusted tagged wrapper errors. */
 function receivedEventError(

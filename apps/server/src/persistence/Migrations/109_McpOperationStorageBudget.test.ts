@@ -11,7 +11,7 @@ const expires = "2026-12-15T00:00:00.000Z";
 const ownerHash = "a".repeat(64);
 const inputHash = "b".repeat(64);
 const budget = 665_600_000;
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 interface Budget {
   readonly policy_version: number;

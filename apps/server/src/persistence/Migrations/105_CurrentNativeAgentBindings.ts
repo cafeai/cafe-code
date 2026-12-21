@@ -11,7 +11,7 @@ import {
 } from "../nativeAgentBindings.ts";
 
 const PAGE_SIZE = 64;
-const encodePointersJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encodePointersJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const isActivity = Schema.is(ProjectionThreadActivity);
 
 /**

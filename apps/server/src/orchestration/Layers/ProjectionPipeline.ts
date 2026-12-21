@@ -94,7 +94,7 @@ import {
   collectAttachmentProtection,
 } from "../../persistence/attachmentReferences.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 export const ORCHESTRATION_PROJECTOR_NAMES = {
   projects: "projection.projects",

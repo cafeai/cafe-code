@@ -18,7 +18,7 @@ import {
   saturateRuntimeRecoveryAttempt,
 } from "./providerRuntimeRecovery.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const threadId = ThreadId.make("transient-thread");
 const instanceId = ProviderInstanceId.make("codex-account");

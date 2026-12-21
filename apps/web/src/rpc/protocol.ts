@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
-import { RpcClient, RpcClientError, RpcSerialization } from "effect/unstable/rpc";
+import { RpcClient, RpcClientError, RpcMessage, RpcSerialization } from "effect/unstable/rpc";
 import { makeAppWebSocket, relayForUrl } from "../environments/relay/active";
 import * as Socket from "effect/unstable/socket/Socket";
 
@@ -71,7 +71,13 @@ export interface WsProtocolLifecycleHandlers {
   ) => void;
 }
 
-export const makeWsRpcProtocolClient = RpcClient.make(WsRpcGroup);
+// Older Cafe servers always echo decimal string IDs. Keep that wire format
+// across rolling upgrades so exact-key matching also works on new clients.
+// A shared counter separates simultaneous clients using the same protocol.
+let nextRequestId = 0n;
+export const makeWsRpcProtocolClient = RpcClient.make(WsRpcGroup, {
+  generateRequestId: () => RpcMessage.RequestId(String(nextRequestId++)),
+});
 type RpcClientFactory = typeof makeWsRpcProtocolClient;
 export type WsRpcProtocolClient =
   RpcClientFactory extends Effect.Effect<infer Client, any, any> ? Client : never;

@@ -368,7 +368,7 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       assert.deepInclude(requestError, {
         operation: "encode-message",
         method: "x/request",
-        requestId: "1",
+        requestId: 1,
       });
     }),
   );
@@ -459,7 +459,7 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
           code: -32602,
           errorMessage: "ACP method 'x/private' failed with code -32602.",
           method: "x/private",
-          requestId: "1",
+          requestId: 1,
           operation: "receive-response",
         });
         assert.notProperty(error, "data");
@@ -597,7 +597,7 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       const message = yield* Deferred.await(inboundRequest);
       assert.deepEqual(message, {
         _tag: "Request",
-        id: "0",
+        id: 0,
         tag: "session/request_permission",
         payload: {
           sessionId: "session-1",
@@ -612,7 +612,7 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
 
       yield* transport.serverProtocol.send(0, {
         _tag: "Exit",
-        requestId: "0",
+        requestId: 0,
         exit: {
           _tag: "Success",
           value: {
@@ -680,7 +680,7 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       const message = yield* Deferred.await(lateResponse);
       assert.deepEqual(message, {
         _tag: "Exit",
-        requestId: "1",
+        requestId: 1,
         exit: {
           _tag: "Success",
           value: {

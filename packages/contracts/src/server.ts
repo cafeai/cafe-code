@@ -994,7 +994,7 @@ export class ServerSystemPromptFileError extends Schema.TaggedErrorClass<ServerS
   "ServerSystemPromptFileError",
   {
     message: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 
@@ -1248,7 +1248,7 @@ export class ServerProviderRuntimeRestartError extends Schema.TaggedErrorClass<S
   {
     instanceId: ProviderInstanceId,
     reason: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -1261,7 +1261,7 @@ export class ServerProviderUpdateError extends Schema.TaggedErrorClass<ServerPro
   {
     provider: ProviderDriverKind,
     reason: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -1274,7 +1274,7 @@ export class ServerProviderLoginError extends Schema.TaggedErrorClass<ServerProv
   {
     instanceId: ProviderInstanceId,
     reason: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {

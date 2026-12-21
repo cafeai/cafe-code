@@ -20,7 +20,7 @@ import {
   requireVisualizationSessionAuthority,
   type VisualizationSessionBinding,
 } from "./sessionRuntime.ts";
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const identity = {
   threadId: ThreadId.make("visual-fixture"),

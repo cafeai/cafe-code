@@ -151,7 +151,7 @@ import {
   snapshotProviderTurnConfiguration,
   withResolvedGeminiConfiguration,
 } from "../providerTurnConfiguration.ts";
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 class ManualCompactionUnavailableError extends Data.TaggedError(
   "ManualCompactionUnavailableError",
 )<{

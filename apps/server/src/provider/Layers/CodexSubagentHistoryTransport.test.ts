@@ -23,10 +23,10 @@ import {
 } from "./CodexSessionRuntime.ts";
 
 const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const MIB = 1024 * 1024;

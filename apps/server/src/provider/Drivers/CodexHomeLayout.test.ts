@@ -17,7 +17,7 @@ import {
 } from "./CodexHomeLayout.ts";
 import { codexLoginFixture } from "../testUtils/codexLoginFixture.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeCodexSettingsValue = Schema.decodeSync(CodexSettings);
 
 const decodeCodexSettings = (input: {

@@ -371,3 +371,6 @@ export const authCommand = Command.make("auth").pipe(
   Command.withDescription("Manage the local auth control plane for headless deployments."),
   Command.withSubcommands([pairingCommand, sessionCommand, passwordCommand]),
 );
+
+// Give downstream declarations a name for the Effect error without exporting its constructor.
+export type { PasswordStdinRequiredError };

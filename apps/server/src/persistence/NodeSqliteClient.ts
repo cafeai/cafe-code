@@ -127,20 +127,21 @@ const makeNativeConnection = Effect.fn("makeNativeConnection")(function* (
     return value;
   };
 
+  const prepare = (sql: string) =>
+    Effect.try({
+      try: () => db.prepare(sql),
+      catch: (cause) =>
+        new SqlError({
+          reason: classifyNodeSqliteError(cause, {
+            message: "Failed to prepare statement",
+            operation: "prepare",
+          }),
+        }),
+    });
   const prepareCache = yield* Cache.make({
     capacity: options.prepareCacheSize ?? 200,
     timeToLive: options.prepareCacheTTL ?? Duration.minutes(10),
-    lookup: (sql: string) =>
-      Effect.try({
-        try: () => db.prepare(sql),
-        catch: (cause) =>
-          new SqlError({
-            reason: classifyNodeSqliteError(cause, {
-              message: "Failed to prepare statement",
-              operation: "prepare",
-            }),
-          }),
-      }),
+    lookup: prepare,
   });
 
   const runStatement = (
@@ -181,34 +182,38 @@ const makeNativeConnection = Effect.fn("makeNativeConnection")(function* (
   const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
     Effect.flatMap(Cache.get(prepareCache, sql), (s) => runStatement(sql, s, params, raw));
 
-  const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
+  const runValues = (sql: string, params: ReadonlyArray<unknown>, unprepared = false) =>
     Effect.acquireUseRelease(
-      Cache.get(prepareCache, sql),
+      unprepared ? prepare(sql) : Cache.get(prepareCache, sql),
       (statement) =>
-        Effect.try({
-          try: () => {
-            if (hasRows(statement)) {
-              statement.setReturnArrays(true);
-              // Safe to cast to array after we've setReturnArrays(true)
-              return runWithStatementDiagnostics(sql, params.length, () =>
-                statement.all(...(params as any)),
-              ) as ReadonlyArray<ReadonlyArray<unknown>>;
-            }
-            // `.values` still executes writes through the native run path;
-            // retain its empty-array contract while diagnosing that work.
-            runWithStatementDiagnostics(sql, params.length, () =>
-              statement.run(...(params as any)),
-            );
-            return [];
-          },
-          catch: (cause) =>
-            new SqlError({
-              reason: classifyNodeSqliteError(cause, {
-                message: "Failed to execute statement",
-                operation: "execute",
+        Effect.withFiber((fiber) =>
+          Effect.try({
+            try: () => {
+              // Cached statements must follow the current caller on every execution.
+              statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
+              if (hasRows(statement)) {
+                statement.setReturnArrays(true);
+                // Safe to cast to array after we've setReturnArrays(true)
+                return runWithStatementDiagnostics(sql, params.length, () =>
+                  statement.all(...(params as any)),
+                ) as ReadonlyArray<ReadonlyArray<unknown>>;
+              }
+              // `.values` still executes writes through the native run path;
+              // retain its empty-array contract while diagnosing that work.
+              runWithStatementDiagnostics(sql, params.length, () =>
+                statement.run(...(params as any)),
+              );
+              return [];
+            },
+            catch: (cause) =>
+              new SqlError({
+                reason: classifyNodeSqliteError(cause, {
+                  message: "Failed to execute statement",
+                  operation: "execute",
+                }),
               }),
-            }),
-        }),
+          }),
+        ),
       (statement) =>
         Effect.sync(() => {
           if (hasRows(statement)) {
@@ -227,8 +232,13 @@ const makeNativeConnection = Effect.fn("makeNativeConnection")(function* (
     executeValues(sql, params) {
       return runValues(sql, params);
     },
+    executeValuesUnprepared(sql, params) {
+      return runValues(sql, params, true);
+    },
     executeUnprepared(sql, params, rowTransform) {
-      const effect = runStatement(sql, db.prepare(sql), params ?? [], false);
+      const effect = Effect.flatMap(prepare(sql), (statement) =>
+        runStatement(sql, statement, params, false),
+      );
       return rowTransform ? Effect.map(effect, rowTransform) : effect;
     },
     executeStream(sql, params, rowTransform) {
@@ -305,6 +315,8 @@ const makeClient = Effect.fn("makeClient")(function* (
       withPermit(() => connection.execute(sql, params, rowTransform)),
     executeRaw: (sql, params) => withPermit(() => connection.executeRaw(sql, params)),
     executeValues: (sql, params) => withPermit(() => connection.executeValues(sql, params)),
+    executeValuesUnprepared: (sql, params) =>
+      withPermit(() => connection.executeValuesUnprepared(sql, params)),
     executeUnprepared: (sql, params, rowTransform) =>
       withPermit(() => connection.executeUnprepared(sql, params, rowTransform)),
     // Effect keeps a stream's acquisition scope throughout consumption. The

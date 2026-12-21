@@ -1695,8 +1695,10 @@ describe("DesktopBackendManager", () => {
         const jumpClock: Clock.Clock = {
           currentTimeMillisUnsafe: () => clockMillis,
           currentTimeNanosUnsafe: () => BigInt(clockMillis) * 1_000_000n,
+          monotonicTimeNanosUnsafe: () => BigInt(clockMillis) * 1_000_000n,
           currentTimeMillis: Effect.sync(() => clockMillis),
           currentTimeNanos: Effect.sync(() => BigInt(clockMillis) * 1_000_000n),
+          monotonicTimeNanos: Effect.sync(() => BigInt(clockMillis) * 1_000_000n),
           sleep: (duration) =>
             Effect.gen(function* () {
               const delay = Duration.toMillis(duration);

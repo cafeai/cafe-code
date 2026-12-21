@@ -120,7 +120,7 @@ import {
   type ConversationRewindError,
 } from "../../persistence/Services/ConversationRewinds.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const isModelSelection = Schema.is(ModelSelection);
 const isProviderInteractionMode = Schema.is(ProviderInteractionMode);
 const isTurnId = Schema.is(TurnId);

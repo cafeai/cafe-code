@@ -111,13 +111,10 @@ function encodedByteLength(value: string | Uint8Array): number {
   return typeof value === "string" ? textEncoder.encode(value).byteLength : value.byteLength;
 }
 
-// Every request issued by our typed client or extension channel has a numeric
-// internal ID. A peer's unsolicited response cannot match one with a textual
-// ID. Effect converts responses to BigInt before looking up pending requests;
-// keep uncorrelatable IDs out of that decoder without changing inbound request
-// aliases or terminating unrelated live calls.
-const isInternalResponseId = (value: string): boolean =>
-  value.length <= 1024 && /^-?\d+$/u.test(value);
+// Typed and extension requests use numeric wire IDs. Never let a string
+// lookalike settle a pending call, even when its digits are identical.
+const isInternalResponseId = (value: string | number): boolean =>
+  typeof value === "number" && Number.isSafeInteger(value);
 
 function summarizeDecodedMessage(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null) {
@@ -163,7 +160,7 @@ function redactProtocolLogEvent(event: AcpProtocolLogEvent): AcpProtocolLogEvent
 export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(function* (
   options: AcpPatchedProtocolOptions,
 ): Effect.fn.Return<AcpPatchedProtocol, never, Scope.Scope> {
-  const parser = makeAcpRequestIdParser(ACP_MAX_PENDING_EXTENSION_REQUESTS);
+  const parser = makeAcpRequestIdParser(ACP_MAX_PENDING_EXTENSION_REQUESTS, ACP_MAX_MESSAGE_BYTES);
   const serverQueue = yield* Queue.bounded<RpcMessage.FromClientEncoded>(ACP_SERVER_QUEUE_CAPACITY);
   const clientQueue = yield* Queue.bounded<RpcMessage.FromServerEncoded>(ACP_CLIENT_QUEUE_CAPACITY);
   // Raw notifications are an optional observability surface, not a delivery
@@ -185,7 +182,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const terminalFailure = yield* Deferred.make<never, AcpError.AcpError>();
   let terminatedError: AcpError.AcpError | undefined;
   const getTerminatedError = (): AcpError.AcpError | undefined => terminatedError;
-  const extPending = yield* Ref.make(new Map<string, AcpPendingRequest>());
+  const extPending = yield* Ref.make(new Map<AcpError.AcpRequestId, AcpPendingRequest>());
   const inputRemainder = yield* Ref.make("");
 
   const logProtocol = (event: AcpProtocolLogEvent) => {
@@ -265,24 +262,22 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     onFound: (pendingRequest: AcpPendingRequest) => Effect.Effect<void>,
   ) =>
     Ref.modify(extPending, (pending) => {
-      const pendingKey = String(requestId);
-      const pendingRequest = pending.get(pendingKey);
+      const pendingRequest = pending.get(requestId);
       if (!pendingRequest) {
         return [Effect.void, pending] as const;
       }
       const next = new Map(pending);
-      next.delete(pendingKey);
+      next.delete(requestId);
       return [onFound(pendingRequest), next] as const;
     }).pipe(Effect.flatten);
 
   const removeExtPending = (requestId: AcpError.AcpRequestId) =>
     Ref.update(extPending, (pending) => {
-      const pendingKey = String(requestId);
-      if (!pending.has(pendingKey)) {
+      if (!pending.has(requestId)) {
         return pending;
       }
       const next = new Map(pending);
-      next.delete(pendingKey);
+      next.delete(requestId);
       return next;
     });
 
@@ -350,7 +345,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const respondWithSuccess = (requestId: AcpError.AcpRequestId, value: unknown) =>
     offerOutgoing({
       _tag: "Exit",
-      requestId: String(requestId),
+      requestId,
       exit: {
         _tag: "Success",
         value,
@@ -360,7 +355,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const respondWithError = (requestId: AcpError.AcpRequestId, error: AcpError.AcpRequestError) =>
     offerOutgoing({
       _tag: "Exit",
-      requestId: String(requestId),
+      requestId,
       exit: {
         _tag: "Failure",
         cause: [
@@ -468,7 +463,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const handleExitEncoded = (message: RpcMessage.ResponseExitEncoded) =>
     Ref.get(extPending).pipe(
       Effect.flatMap((pending) => {
-        const pendingRequest = pending.get(String(message.requestId));
+        const pendingRequest = pending.get(message.requestId);
         if (!pendingRequest) {
           return Queue.offer(clientQueue, message).pipe(Effect.asVoid);
         }
@@ -512,7 +507,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       case "Chunk":
         return Ref.get(extPending).pipe(
           Effect.flatMap((pending) => {
-            const pendingRequest = pending.get(String(message.requestId));
+            const pendingRequest = pending.get(message.requestId);
             return pendingRequest
               ? completeExtPendingFailure(
                   message.requestId,
@@ -753,7 +748,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       if (pending.size >= ACP_MAX_PENDING_EXTENSION_REQUESTS) {
         return [false, pending] as const;
       }
-      return [true, new Map(pending).set(String(requestId), { deferred, method })] as const;
+      return [true, new Map(pending).set(requestId, { deferred, method })] as const;
     });
     if (!registered) {
       return yield* Effect.fail(
@@ -763,7 +758,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     const sendAndWait = offerOutgoing(
       {
         _tag: "Request",
-        id: String(requestId),
+        id: requestId,
         tag: method,
         payload,
         headers: [],

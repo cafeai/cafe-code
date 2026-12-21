@@ -13,7 +13,7 @@ import {
 const decodeManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
-const encodeManifest = Schema.encodeSync(Schema.UnknownFromJsonString);
+const encodeManifest = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /** Only exact Cafe-owned slots are rewritten; synthetic/unrecognized HTML stays untouched. */
 export function brandWebAppHtml(html: string, branding: WebAppBranding): string | null {

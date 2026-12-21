@@ -1036,6 +1036,8 @@ describe("WsTransport", () => {
     );
     await waitFor(() => expect(socket.sent).toHaveLength(2));
     const freshMessage = JSON.parse(socket.sent[1] ?? "{}") as { id: string };
+    // A pre-upgrade server returns this ID as decimal text even for numeric inputs.
+    expect(freshMessage.id).toMatch(/^\d+$/u);
     socket.serverMessage(
       JSON.stringify({
         _tag: "Exit",

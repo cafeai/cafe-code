@@ -23,7 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
-import * as Random from "effect/Random";
+import { nextUUIDv4 } from "@cafecode/shared/nodeUuid";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -101,7 +101,7 @@ export const layer = Layer.effect(
     const writeRules = (rules: ReadonlyArray<KeybindingRule>) =>
       Effect.gen(function* () {
         const directory = path.dirname(environment.deviceKeybindingsPath);
-        const suffix = (yield* Random.nextUUIDv4).replace(/-/g, "");
+        const suffix = (yield* nextUUIDv4).replace(/-/g, "");
         const tempPath = `${environment.deviceKeybindingsPath}.${process.pid}.${suffix}.tmp`;
         const encoded = yield* encodeKeybindingsPretty(rules).pipe(
           Effect.mapError(

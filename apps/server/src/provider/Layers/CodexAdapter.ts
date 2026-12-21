@@ -179,7 +179,7 @@ import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogg
 import type { CodexShadowHomeError } from "../Drivers/CodexHomeLayout.ts";
 import { resolveConfiguredSubagentLimit } from "../Drivers/SubagentConcurrency.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 class CodexVisualizationCompletionError extends Data.TaggedError(
   "CodexVisualizationCompletionError",

@@ -58,8 +58,8 @@ import { exportGeneratedVisualizationHtml } from "./offlineHtml.ts";
 // observation of this exact fixture's host-marker reads without mutating Node's
 // non-configurable native ESM namespace exports.
 vi.mock("node:fs/promises", { spy: true });
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 it("retains the exact native input commitment bytes across JSON codec changes", () => {
   const input = {

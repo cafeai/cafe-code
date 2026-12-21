@@ -19,8 +19,8 @@ type StartEvent = Extract<
   { type: "thread.turn-start-requested" | "thread.turn-steer-requested" }
 >;
 type StartCommand = Extract<OrchestrationCommand, { type: "thread.turn.start" }>;
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeCommand = Schema.decodeUnknownSync(Schema.fromJsonString(ThreadTurnStartCommand));
 const decodeDraft = Schema.decodeUnknownSync(Schema.fromJsonString(ScheduledFollowupDraft));
 

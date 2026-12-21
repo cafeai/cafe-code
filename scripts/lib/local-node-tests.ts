@@ -18,7 +18,7 @@ import {
   prepareLocalVerificationTaskEnvironment,
 } from "./local-verification-environment.ts";
 
-const decode = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 

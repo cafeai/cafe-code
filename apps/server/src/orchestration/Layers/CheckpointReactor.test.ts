@@ -64,7 +64,7 @@ import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { RuntimeReceiptBusLive } from "./RuntimeReceiptBus.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const RepositoryIdentityResolverTest = Layer.succeed(RepositoryIdentityResolver, {
   resolve: () => Effect.succeed(null),
@@ -1108,8 +1108,10 @@ describe("CheckpointReactor", () => {
           testClock: {
             currentTimeMillisUnsafe: () => liveClock.currentTimeMillisUnsafe(),
             currentTimeNanosUnsafe: () => liveClock.currentTimeNanosUnsafe(),
+            monotonicTimeNanosUnsafe: () => liveClock.monotonicTimeNanosUnsafe(),
             currentTimeMillis: liveClock.currentTimeMillis,
             currentTimeNanos: liveClock.currentTimeNanos,
+            monotonicTimeNanos: liveClock.monotonicTimeNanos,
             sleep: (duration) =>
               Duration.toMillis(duration) === 30_000
                 ? Effect.sync(() => {

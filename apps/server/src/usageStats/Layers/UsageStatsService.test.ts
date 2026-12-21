@@ -51,7 +51,7 @@ import { makeCodexChildUsageAccounting } from "../../provider/codexChildUsageAcc
 import { makeOpenCodeUsage } from "../../provider/opencodeUsage.ts";
 import * as Schema from "effect/Schema";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const THREAD_1 = ThreadId.make("thread-1");
 const THREAD_2 = ThreadId.make("thread-2");

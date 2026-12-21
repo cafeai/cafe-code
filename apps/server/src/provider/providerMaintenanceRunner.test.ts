@@ -38,7 +38,7 @@ import {
   resolveGeminiMaintenanceCapabilities,
 } from "./geminiMaintenance.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
@@ -305,7 +305,9 @@ describe("providerMaintenanceRunner", () => {
       const controlledClock: Clock.Clock = {
         currentTimeMillisUnsafe: () => originalClock.currentTimeMillisUnsafe(),
         currentTimeNanosUnsafe: () => originalClock.currentTimeNanosUnsafe(),
+        monotonicTimeNanosUnsafe: () => originalClock.monotonicTimeNanosUnsafe(),
         currentTimeNanos: originalClock.currentTimeNanos,
+        monotonicTimeNanos: originalClock.monotonicTimeNanos,
         sleep: (duration) => originalClock.sleep(duration),
         // DateTime.now uses this effect. The fake command's exact exit-code
         // effect arms one synthetic failure only after its native result.

@@ -120,7 +120,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, lstat: vi.fn(actual.lstat) };
 });
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 class FixturePreparationFailure extends Data.TaggedError("FixturePreparationFailure")<{
   readonly message: string;
 }> {}

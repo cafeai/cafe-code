@@ -27,8 +27,8 @@ import { MANAGEMENT_SESSION_TOKEN_PREFIX, makeManagementSessionRuntime } from ".
 import { readBridgeConnection } from "./localBridge.ts";
 import * as Schema from "effect/Schema";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeJsonText = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "cafe-session-mcp-test-" });
 const sessionsLayer = SessionCredentialServiceLive.pipe(

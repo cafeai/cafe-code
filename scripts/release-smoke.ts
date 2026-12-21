@@ -188,7 +188,7 @@ try {
   }
   assertContains(
     lockfile,
-    "effect@patch:effect@npm%3A4.0.0-beta.59#./.yarn/patches/effect.patch",
+    "effect@patch:effect@npm%3A4.0.0-beta.103#./.yarn/patches/effect.patch",
     "Expected yarn.lock to retain the Effect RPC patch.",
   );
   assertContains(

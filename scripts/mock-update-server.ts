@@ -27,7 +27,7 @@ const resolveMockUpdateServerConfig = Effect.gen(function* () {
       Config.string,
       "../release-mock",
     ),
-  }).asEffect();
+  });
 
   const resolvedRoot = path.resolve(import.meta.dirname, config.root);
 

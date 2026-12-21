@@ -50,7 +50,7 @@ if (debugBinaryPath !== undefined && !path.isAbsolute(debugBinaryPath)) {
 }
 
 const decodeAxiomSettings = Schema.decodeSync(AxiomSettings);
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const debugSettings = () => decodeAxiomSettings({ binaryPath: debugBinaryPath! });
 
 interface TrackedChild {

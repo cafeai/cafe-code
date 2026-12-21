@@ -9,7 +9,7 @@ export class CheckpointInvariantError extends Schema.TaggedErrorClass<Checkpoint
   {
     operation: Schema.String,
     detail: Schema.String,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {

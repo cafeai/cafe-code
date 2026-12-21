@@ -19,7 +19,7 @@ export const pageOutput = {
   nextCursor: z.string().nullable(),
   totalMatches: z.number().int().nonnegative(),
 };
-const parseJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const cursorSchema = z
   .object({ v: z.literal(1), scope: z.string(), after: z.string().max(4096) })
   .strict();

@@ -21,7 +21,7 @@ import {
 } from "./codexLogin.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 class LoginFixtureFailure extends Data.TaggedError("LoginFixtureFailure")<{

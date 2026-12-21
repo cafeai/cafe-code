@@ -81,8 +81,8 @@ const failure = () =>
   new VisualizationApiError({
     message: "Visualization could not be completed. Inspect its work-log entry.",
   });
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 /** JSON encoding is part of the immutable private commitment. Keep the codec's
  * standard JSON byte order/escaping, but never retain received private input in
  * a schema encoding exception that can reach operational diagnostics. */

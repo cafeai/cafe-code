@@ -16,8 +16,8 @@ import { types as utilTypes } from "node:util";
 import { toPersistenceSqlError } from "../persistence/Errors.ts";
 import { ProviderAdapterRequestError } from "../provider/Errors.ts";
 
-const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
-const decodeJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const encodeRequest = Schema.encodeSync(Schema.fromJsonString(ProviderSendTurnInput));
 const decodeRequest = Schema.decodeUnknownSync(ProviderSendTurnInput);

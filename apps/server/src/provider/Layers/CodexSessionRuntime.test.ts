@@ -152,8 +152,8 @@ import {
   type CodexSubagentHistoryReadClient,
 } from "./CodexSessionRuntime.ts";
 
-const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 const decodeMessageId = Schema.decodeUnknownSync(MessageId);
 const decodeCodexErrorNotification = Schema.decodeUnknownSync(

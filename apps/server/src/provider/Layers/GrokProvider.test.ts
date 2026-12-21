@@ -35,8 +35,8 @@ import {
   writeGrokTestShim,
 } from "../testUtils/grokProcessFixture.ts";
 
-const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));

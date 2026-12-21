@@ -571,7 +571,7 @@ const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
     try: async () => {
       if (isConversationRollbackRequest(request)) {
         await requestProviderDaemonConversationRollback(daemonConfig, request);
-        return undefined as Schema.Schema.Type<(typeof ProviderDaemonRpcResultByMethod)[M]>;
+        return undefined as (typeof ProviderDaemonRpcResultByMethod)[M]["Type"];
       }
       const response = await requestProviderDaemonRpcJsonWithStableRetry(daemonConfig, request);
       const envelope = decodeRpcEnvelopeJson(response.body);
@@ -590,12 +590,12 @@ const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
         );
       }
       if (isVoidProviderDaemonRpcMethod(request.method)) {
-        return undefined as Schema.Schema.Type<(typeof ProviderDaemonRpcResultByMethod)[M]>;
+        return undefined as (typeof ProviderDaemonRpcResultByMethod)[M]["Type"];
       }
       const resultSchema = ProviderDaemonRpcResultByMethod[request.method];
-      return Schema.decodeUnknownSync(resultSchema)(envelope.value) as Schema.Schema.Type<
-        (typeof ProviderDaemonRpcResultByMethod)[M]
-      >;
+      return Schema.decodeUnknownSync(resultSchema)(
+        envelope.value,
+      ) as (typeof ProviderDaemonRpcResultByMethod)[M]["Type"];
     },
     catch: (cause) =>
       isPrivateFailedRootRecoveryRequest(request)

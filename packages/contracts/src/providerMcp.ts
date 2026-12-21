@@ -83,8 +83,13 @@ export const ProviderMcpServerInput = Schema.Struct({
   enabled: Schema.Boolean,
   // Omission preserves native credentials. Empty clears them. Values are never returned.
   env: Schema.optional(
-    Schema.Record(EnvironmentName, EnvironmentValue).check(
-      Schema.makeFilter((value) => Object.keys(value).length <= 64),
+    // A constrained Record key silently omits non-matching variables. Reject
+    // the entire setup instead of launching with a different environment.
+    Schema.Record(Schema.String, EnvironmentValue).check(
+      Schema.makeFilter((value) => {
+        const keys = Object.keys(value);
+        return keys.length <= 64 && keys.every(Schema.is(EnvironmentName));
+      }),
     ),
   ),
 });

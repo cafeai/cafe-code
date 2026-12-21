@@ -17,7 +17,7 @@ import {
 } from "./loopbackServer.ts";
 import * as Schema from "effect/Schema";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const unused = () =>
   Effect.die(new Error("The unauthenticated listener must not call a scheduling service."));

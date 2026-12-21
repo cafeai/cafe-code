@@ -95,7 +95,7 @@ import {
   type ClaudeAdapterLiveOptions,
 } from "./ClaudeAdapter.ts";
 
-const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 // Test-local service tag so the rest of the file can keep using `yield* ClaudeAdapter`.
@@ -20777,7 +20777,9 @@ describe("ClaudeAdapterLive", () => {
           const gatedClock: Clock.Clock = {
             currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
             currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+            monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
             currentTimeNanos: clock.currentTimeNanos,
+            monotonicTimeNanos: clock.monotonicTimeNanos,
             sleep: (duration) => clock.sleep(duration),
             currentTimeMillis: Effect.suspend(() => {
               if (!holdNextMillis) return clock.currentTimeMillis;

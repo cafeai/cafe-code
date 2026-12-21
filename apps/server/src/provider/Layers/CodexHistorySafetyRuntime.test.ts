@@ -17,7 +17,7 @@ import {
 import { makeCodexSessionRuntime, type CodexSessionRuntimeOptions } from "./CodexSessionRuntime.ts";
 
 const decodeProviderJsonString = ProviderJsonSchema.decodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const nativeThreadId = "synthetic-native-thread";

@@ -30,8 +30,8 @@ import {
   ServerSettingsService,
 } from "./serverSettings.ts";
 
-const decodeJsonText = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const isPersistedDebugSettings = Schema.is(
   Schema.Struct({
     providerInstances: Schema.Struct({

@@ -14,7 +14,7 @@ import {
 import type { ProviderMaintenanceCommandAction } from "./providerMaintenance.ts";
 
 const encodeProviderJsonString = ProviderJsonSchema.encodeUnknownSync(
-  ProviderJsonSchema.UnknownFromJsonString,
+  ProviderJsonSchema.fromJsonString(ProviderJsonSchema.Unknown),
 );
 
 const codex = ProviderDriverKind.make("codex");

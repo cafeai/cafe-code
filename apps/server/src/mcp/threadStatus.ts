@@ -29,7 +29,7 @@ const observationSchema = () =>
     wholeChatIdle: z.boolean(),
     pendingTurnStart: z.object({ messageId: z.string(), requestedAt: z.string() }).nullable(),
   });
-const encodeObservation = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeObservation = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 function readStatus(dependencies: CafeMcpDependencies, threadId: string) {
   return Effect.gen(function* () {

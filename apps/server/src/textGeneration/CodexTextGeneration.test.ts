@@ -30,7 +30,7 @@ import { type TextGenerationShape } from "./TextGeneration.ts";
 import { makeCodexTextGeneration } from "./CodexTextGeneration.ts";
 import { buildThreadTitlePrompt } from "./TextGenerationPrompts.ts";
 
-const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJsonText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
