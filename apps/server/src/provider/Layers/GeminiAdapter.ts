@@ -2016,6 +2016,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         { prompt },
         {
           configOptions,
+          isFollowUp: index > 0,
           isCurrent: () => ownsPromptGroup(ctx, group) && !ctx.permissionModeRevoked,
           onQueued: () => {
             if (index === 0) group.rootQueued = true;

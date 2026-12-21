@@ -268,11 +268,12 @@ export class AcpSessionRuntime extends Context.Service<
     readonly prompt: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
-    /** The adapter owns grouped settlement and the assistant segment boundary. */
+    /** The adapter owns grouped settlement. Each admitted follow-up separates the transcript. */
     readonly promptInGroup?: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
       admission: EffectAcpProtocol.AcpRequestQueueAdmission & {
         readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+        readonly isFollowUp: boolean;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     /**
@@ -356,6 +357,10 @@ export const make = (
     const completedToolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
     const assistantItemRuntimeId = yield* Random.nextUUIDv4;
     const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
+    // Grouped prompts share one ACP stream. The transport marks the boundary
+    // synchronously, but only the ordered reader should put it between chunks.
+    // This also coalesces consecutive steers without output into one break.
+    let pendingFollowUpBoundary = false;
     const configOptionsRef = yield* Ref.make(sessionConfigOptionsFromSetup(undefined));
     // Keep a small number of early announcements separate until session/new
     // identifies the root. A later child cannot overwrite even an empty root list.
@@ -569,6 +574,13 @@ export const make = (
               modeId: update.currentModeId,
             });
           }
+        }
+        if (pendingFollowUpBoundary) {
+          // Leave already queued deltas on the old item, even under backpressure.
+          // A replay or child update cannot consume this flag. If there is no
+          // further output, finishPromptEvents closes the item as usual.
+          pendingFollowUpBoundary = false;
+          yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
         }
         yield* handleSessionUpdate({
           queue: eventQueue,
@@ -1025,7 +1037,13 @@ export const make = (
                 const request = { ...payload, sessionId: started.sessionId };
                 return yield* acp.raw
                   .request("session/prompt", request, {
-                    onQueued: admission.onQueued,
+                    onQueued: () => {
+                      // Only a successful transport offer can split an open
+                      // reply. The RPC can settle before or after the next
+                      // delta, and neither event proves provider consumption.
+                      pendingFollowUpBoundary = admission.isFollowUp;
+                      return admission.onQueued();
+                    },
                     // Native mode notifications update this ref ahead of the
                     // adapter's event consumer. Fence that gap at queue admission.
                     isCurrent: () =>

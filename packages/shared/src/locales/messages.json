@@ -53,7 +53,7 @@
   },
   " new · Jump to latest": {
     "message": " new · Jump to latest",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4541"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4544"]
   },
   " · Environment: {value0}": {
     "message": " · Environment: {value0}",
@@ -103,7 +103,7 @@
   },
   "+{count} more": {
     "message": "+{count} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5337"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5340"]
   },
   ". Sync them if RPC calls or reconnects fail.": {
     "message": ". Sync them if RPC calls or reconnects fail.",
@@ -2298,7 +2298,7 @@
   },
   "Check for a reply before sending it again.": {
     "message": "Check for a reply before sending it again.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2598"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2599"]
   },
   "Check for updates": {
     "message": "Check for updates",
@@ -2748,8 +2748,8 @@
     "message": "Clipboard write failed.",
     "locations": [
       "apps/web/src/components/chat/MessagesTimeline.tsx:2428",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3129",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3154"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3132",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3157"
     ]
   },
   "Clone": {
@@ -3033,8 +3033,8 @@
     "message": "Command",
     "locations": [
       "apps/web/src/components/chat/AxiomMcpControl.tsx:286",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5404",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5406",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5407",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5409",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:256",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:284",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:285",
@@ -3607,7 +3607,7 @@
       "apps/web/src/components/chat/MessageCopyButton.tsx:58",
       "apps/web/src/components/chat/MessageCopyButton.tsx:75",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2518",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3283",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3286",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:190",
       "apps/web/src/components/chat/ProviderDiagnosticWorkEntry.tsx:532",
       "apps/web/src/components/settings/ClaudeLoginDialog.tsx:310",
@@ -3670,7 +3670,7 @@
   },
   "Copy a file from this command": {
     "message": "Copy a file from this command",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5676"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5679"]
   },
   "Copy chat ID": {
     "message": "Copy chat ID",
@@ -3740,7 +3740,7 @@
   "Copy link": {
     "message": "Copy link",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3092",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3095",
       "apps/web/src/components/settings/ClaudeLoginDialog.tsx:311",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:694",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:331",
@@ -3760,7 +3760,7 @@
       "apps/web/src/components/chat/MessageCopyButton.tsx:59",
       "apps/web/src/components/chat/MessageCopyButton.tsx:76",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2395",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3096"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3099"
     ]
   },
   "Copy options": {
@@ -3832,9 +3832,9 @@
   "Copy {path}": {
     "message": "Copy {path}",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5566",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5615",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5646"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5569",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5618",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5649"
     ]
   },
   "Core": {
@@ -4078,7 +4078,7 @@
   },
   "Could not load work history.": {
     "message": "Could not load work history.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4722"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4725"]
   },
   "Could not move chat to Trash": {
     "message": "Could not move chat to Trash",
@@ -4477,19 +4477,19 @@
   },
   "Couldn’t load earlier work.": {
     "message": "Couldn’t load earlier work.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3834"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3837"]
   },
   "Couldn’t load older entries.": {
     "message": "Couldn’t load older entries.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3912"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3915"]
   },
   "Couldn’t load the full work log.": {
     "message": "Couldn’t load the full work log.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3914"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3917"]
   },
   "Couldn’t load the work log.": {
     "message": "Couldn’t load the work log.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3910"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3913"]
   },
   "Couldn’t refresh. Showing the last loaded transcript.": {
     "message": "Couldn’t refresh. Showing the last loaded transcript.",
@@ -4892,7 +4892,7 @@
     "message": "Delete",
     "locations": [
       "apps/web/src/components/chat/AxiomMcpControl.tsx:237",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2576",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2577",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:431",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:553",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:864"
@@ -5514,7 +5514,7 @@
   },
   "Earlier work<slot1></slot1>": {
     "message": "Earlier work<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3766"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3769"]
   },
   "Edit": {
     "message": "Edit",
@@ -5522,7 +5522,7 @@
       "apps/desktop/src/window/DesktopApplicationMenu.ts:190",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:221",
       "apps/web/src/components/chat/ChatComposer.tsx:778",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2674",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2675",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:411",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:364",
       "apps/web/src/components/settings/AgentsSettings.tsx:437",
@@ -5633,7 +5633,7 @@
   },
   "Empty the message box to edit this message.": {
     "message": "Empty the message box to edit this message.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2663"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2664"]
   },
   "Enable": {
     "message": "Enable",
@@ -6090,11 +6090,11 @@
   },
   "Exit code {code}": {
     "message": "Exit code {code}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5458"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5461"]
   },
   "Exit {code}": {
     "message": "Exit {code}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5377"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5380"]
   },
   "Expand": {
     "message": "Expand",
@@ -6102,7 +6102,7 @@
   },
   "Expand all": {
     "message": "Expand all",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4739"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4742"]
   },
   "Expand composer": {
     "message": "Expand composer",
@@ -6253,8 +6253,8 @@
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:197",
       "apps/web/src/components/atrium/TaskAtrium.tsx:147",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5378",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5454",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5381",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5457",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:231",
       "apps/web/src/components/chat/WorkflowTasks.tsx:24",
       "apps/web/src/components/chat/schedulePresentation.ts:128",
@@ -6502,8 +6502,8 @@
   "Failure details": {
     "message": "Failure details",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5416",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5418"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5419",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5421"
     ]
   },
   "Failures": {
@@ -6795,9 +6795,9 @@
     "message": "Fork from this message",
     "locations": [
       "apps/web/src/components/chat/MessagesTimeline.tsx:2401",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2928",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2929",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3101"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2931",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2932",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3104"
     ]
   },
   "Fork from this message?": {
@@ -6845,19 +6845,19 @@
   },
   "Gemini declined this steer": {
     "message": "Gemini declined this steer",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2712"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2713"]
   },
   "Gemini delivery unconfirmed": {
     "message": "Gemini delivery unconfirmed",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2715"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2716"]
   },
   "Gemini request cancelled": {
     "message": "Gemini request cancelled",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2714"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2715"]
   },
   "Gemini request finished": {
     "message": "Gemini request finished",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2703"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2704"]
   },
   "Gemini sign-in did not complete. Check the authorization code or callback URL and try again.": {
     "message": "Gemini sign-in did not complete. Check the authorization code or callback URL and try again.",
@@ -7346,7 +7346,7 @@
     "message": "Image unavailable",
     "locations": [
       "apps/web/src/components/chat/MarkdownImage.tsx:195",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2854"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2857"
     ]
   },
   "Image zoom controls": {
@@ -7950,7 +7950,7 @@
   },
   "Link copied": {
     "message": "Link copied",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3118"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3121"]
   },
   "Link repository": {
     "message": "Link repository",
@@ -7980,7 +7980,7 @@
   },
   "Load earlier": {
     "message": "Load earlier",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4734"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4737"]
   },
   "Loading": {
     "message": "Loading",
@@ -8000,7 +8000,7 @@
   },
   "Loading earlier work": {
     "message": "Loading earlier work",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3818"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3821"]
   },
   "Loading image…": {
     "message": "Loading image…",
@@ -8047,16 +8047,16 @@
   },
   "Loading work log": {
     "message": "Loading work log",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4349"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4352"]
   },
   "Loading…": {
     "message": "Loading…",
     "locations": [
       "apps/web/src/components/ThreadMetadataDialog.tsx:195",
       "apps/web/src/components/chat/ChatComposer.tsx:609",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3800",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4336",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4729",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3803",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4339",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4732",
       "apps/web/src/components/visualizations/InlineMcpAppBridge.tsx:312",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:969"
     ]
@@ -8280,7 +8280,7 @@
   },
   "May not have arrived": {
     "message": "May not have arrived",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2597"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2598"]
   },
   "Medium": {
     "message": "Medium",
@@ -8781,11 +8781,11 @@
   },
   "New turn": {
     "message": "New turn",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2724"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2732"]
   },
   "New turn at {time}": {
     "message": "New turn at {time}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2721"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2729"]
   },
   "New value (leave empty to keep)": {
     "message": "New value (leave empty to keep)",
@@ -8933,7 +8933,7 @@
   },
   "No commands or tools.": {
     "message": "No commands or tools.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4358"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4361"]
   },
   "No connectors for this chat yet": {
     "message": "No connectors for this chat yet",
@@ -8953,7 +8953,7 @@
   },
   "No earlier commands in this page.": {
     "message": "No earlier commands in this page.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3826"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3829"]
   },
   "No environment is available.": {
     "message": "No environment is available.",
@@ -8961,7 +8961,7 @@
   },
   "No failed entries.": {
     "message": "No failed entries.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4754"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4757"]
   },
   "No failed spans found.": {
     "message": "No failed spans found.",
@@ -8969,7 +8969,7 @@
   },
   "No failure details recorded.": {
     "message": "No failure details recorded.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5439"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5442"]
   },
   "No finished schedules.": {
     "message": "No finished schedules.",
@@ -9301,8 +9301,8 @@
   "Not sent": {
     "message": "Not sent",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2619",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2624"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2620",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2625"
     ]
   },
   "Not signed in": {
@@ -9563,7 +9563,7 @@
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5675"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5678"]
   },
   "Open a pairing link, or paste a one-time pairing token.": {
     "message": "Open a pairing link, or paste a one-time pairing token.",
@@ -9726,9 +9726,9 @@
   "Open {path}": {
     "message": "Open {path}",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5558",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5614",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5645"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5561",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5617",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5648"
     ]
   },
   "Open {value0}": {
@@ -9895,7 +9895,7 @@
   "Output truncated to the retained preview.": {
     "message": "Output truncated to the retained preview.",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:5443",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:5446",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:322"
     ]
   },
@@ -10230,11 +10230,11 @@
   },
   "Picked up by Claude": {
     "message": "Picked up by Claude",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2693"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2694"]
   },
   "Picked up by Codex": {
     "message": "Picked up by Codex",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2694"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2695"]
   },
   "Pin dictation window": {
     "message": "Pin dictation window",
@@ -11007,8 +11007,8 @@
   "Recent": {
     "message": "Recent",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3788",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4746"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3791",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4749"
     ]
   },
   "Recent chats": {
@@ -11787,7 +11787,7 @@
   },
   "Response stopped with an error": {
     "message": "Response stopped with an error",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2786"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2789"]
   },
   "Rest finished": {
     "message": "Rest finished",
@@ -11902,10 +11902,10 @@
       "apps/web/src/components/chat/ChatComposer.tsx:787",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
       "apps/web/src/components/chat/MarkdownImage.tsx:202",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2651",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2813",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3847",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4725",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2652",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2816",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3850",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4728",
       "apps/web/src/components/chat/SubagentDetailView.tsx:1005",
       "apps/web/src/components/chat/SubagentDetailView.tsx:956",
       "apps/web/src/components/settings/ConnectorList.tsx:181",
@@ -11962,7 +11962,7 @@
   },
   "Retry sends your message again. Work already done is kept.": {
     "message": "Retry sends your message again. Work already done is kept.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2791"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2794"]
   },
   "Retry upload": {
     "message": "Retry upload",
@@ -11980,7 +11980,7 @@
     "message": "Revert to this message",
     "locations": [
       "apps/web/src/components/chat/MessagesTimeline.tsx:2407",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2903"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2906"
     ]
   },
   "Review & enable": {
@@ -12730,7 +12730,7 @@
   },
   "Send again": {
     "message": "Send again",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2610"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2611"]
   },
   "Send answer": {
     "message": "Send answer",
@@ -12778,8 +12778,8 @@
     "message": "Sending…",
     "locations": [
       "apps/web/src/components/chat/ComposerAsyncQuestionsPanel.tsx:517",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2590",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2812"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2591",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2815"
     ]
   },
   "Sends the original transcript and your style instructions to OpenAI for rewriting (uses additional API credits).": {
@@ -12797,8 +12797,8 @@
   "Sent again below": {
     "message": "Sent again below",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2620",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2790"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2621",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2793"
     ]
   },
   "Sep": {
@@ -13006,8 +13006,8 @@
   "Show all": {
     "message": "Show all",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4325",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4711"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4328",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4714"
     ]
   },
   "Show all {count}": {
@@ -13037,7 +13037,7 @@
   "Show details": {
     "message": "Show details",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4696",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4699",
       "apps/web/src/components/ui/toast.tsx:165",
       "apps/web/src/components/ui/toast.tsx:217"
     ]
@@ -13087,7 +13087,7 @@
   "Show full message": {
     "message": "Show full message",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4899",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4902",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1050",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:2732"
     ]
@@ -13111,8 +13111,8 @@
   "Show less": {
     "message": "Show less",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4693",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4898",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4696",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4901",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:259"
     ]
   },
@@ -13123,8 +13123,8 @@
   "Show older": {
     "message": "Show older",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3801",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4337"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3804",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4340"
     ]
   },
   "Show on the side": {
@@ -13173,7 +13173,7 @@
   },
   "Show {value0} more": {
     "message": "Show {value0} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4695"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4698"]
   },
   "Shown as “{value0} Code” in the sidebar.": {
     "message": "Shown as “{value0} Code” in the sidebar.",
@@ -13893,7 +13893,7 @@
   },
   "Subagents": {
     "message": "Subagents",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4409"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4412"]
   },
   "Subagents at once": {
     "message": "Subagents at once",
@@ -13917,11 +13917,11 @@
   },
   "Submitted to Codex": {
     "message": "Submitted to Codex",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2700"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2701"]
   },
   "Submitted to Gemini": {
     "message": "Submitted to Gemini",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2699"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2700"]
   },
   "Submitting prompt...": {
     "message": "Submitting prompt...",
@@ -15365,7 +15365,7 @@
   },
   "Tool calls": {
     "message": "Tool calls",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4632"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4635"]
   },
   "Tool lists refresh when a new session starts. Provider support can vary.": {
     "message": "Tool lists refresh when a new session starts. Provider support can vary.",
@@ -15498,7 +15498,7 @@
   },
   "Turn at {time}": {
     "message": "Turn at {time}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2722"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2730"]
   },
   "Turn off another plugin to make room for these layers.": {
     "message": "Turn off another plugin to make room for these layers.",
@@ -15573,7 +15573,7 @@
   },
   "Unable to copy link": {
     "message": "Unable to copy link",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3125"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3128"]
   },
   "Unable to copy logs folder path.": {
     "message": "Unable to copy logs folder path.",
@@ -15583,7 +15583,7 @@
     "message": "Unable to copy message",
     "locations": [
       "apps/web/src/components/chat/MessagesTimeline.tsx:2424",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3150"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3153"
     ]
   },
   "Unable to copy system prompt path": {
@@ -16006,7 +16006,7 @@
   },
   "Updated at {time}": {
     "message": "Updated at {time}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2737"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2745"]
   },
   "Updated automatically": {
     "message": "Updated automatically",
@@ -16677,7 +16677,7 @@
   },
   "Waiting to be delivered": {
     "message": "Waiting to be delivered",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2683"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2684"]
   },
   "Web search": {
     "message": "Web search",
@@ -16778,15 +16778,15 @@
   },
   "Work log": {
     "message": "Work log",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4633"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4636"]
   },
   "Work log unavailable while disconnected.": {
     "message": "Work log unavailable while disconnected.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3908"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3911"]
   },
   "Work log<slot1></slot1>": {
     "message": "Work log<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4307"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4310"]
   },
   "Work with the lid closed": {
     "message": "Work with the lid closed",
@@ -16839,12 +16839,12 @@
   },
   "Working for ": {
     "message": "Working for ",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3367"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3370"]
   },
   "Working…": {
     "message": "Working…",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3371",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3374",
       "apps/web/src/components/chat/chatActivity.ts:113",
       "apps/web/src/components/chat/chatActivity.ts:86"
     ]
@@ -18036,7 +18036,7 @@
   },
   "{count, plural, one {# attempt} other {# attempts}}": {
     "message": "{count, plural, one {# attempt} other {# attempts}}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2630"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2631"]
   },
   "{count, plural, one {# chat stopped on an error. Open one to see why.} other {# chats stopped on an error. Open one to see why.}}": {
     "message": "{count, plural, one {# chat stopped on an error. Open one to see why.} other {# chats stopped on an error. Open one to see why.}}",
@@ -18080,7 +18080,7 @@
   },
   "{count, plural, one {# more changed file} other {# more changed files}}": {
     "message": "{count, plural, one {# more changed file} other {# more changed files}}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5330"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5333"]
   },
   "{count, plural, one {# needs approval} other {# need approval}}": {
     "message": "{count, plural, one {# needs approval} other {# need approval}}",
@@ -18114,7 +18114,7 @@
     "message": "{count, plural, one {# subagent} other {# subagents}}",
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:405",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4394"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4397"
     ]
   },
   "{count, plural, one {Chat archived} other {# chats archived}}": {
@@ -18131,7 +18131,7 @@
   },
   "{count, plural, one {Provider error} other {Provider errors}} · {count}": {
     "message": "{count, plural, one {Provider error} other {Provider errors}} · {count}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4794"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4797"]
   },
   "{count, plural, one {Provider still needs an update} other {Providers still need updates}}": {
     "message": "{count, plural, one {Provider still needs an update} other {Providers still need updates}}",
@@ -18197,7 +18197,7 @@
     "message": "{count} failed",
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:566",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4677"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4680"
     ]
   },
   "{count} more": {
@@ -18425,7 +18425,7 @@
   },
   "{path} +{count} more": {
     "message": "{path} +{count} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5060"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:5063"]
   },
   "{path} is inside another configured directory.": {
     "message": "{path} is inside another configured directory.",
@@ -18896,7 +18896,7 @@
   },
   "{timestamp} • {duration}": {
     "message": "{timestamp} • {duration}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4994"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4997"]
   },
   "{title} (copy)": {
     "message": "{title} (copy)",

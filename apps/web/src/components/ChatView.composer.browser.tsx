@@ -98,6 +98,7 @@ import {
 } from "../environmentApi";
 import { updateDevicePreferences } from "../hooks/devicePreferencesState";
 import { selectThreadByRef, useStore } from "../store";
+import { formatTimestamp } from "../timestampFormat";
 import { useUiStateStore } from "../uiStateStore";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import { createChatViewCallerOwner } from "./chatViewCallerOwner.test.fixture";
@@ -8621,13 +8622,15 @@ describe("ChatView full app (composer)", () => {
       expect(steeringRows()).toHaveLength(2);
 
       publishReceipt(first);
+      const submittedAt = formatTimestamp(isoAt(1_010 + sequence), "locale");
       await owner.own("processing", () =>
         vi.waitFor(() => {
           expect(steeringRows()).toHaveLength(1);
           expect(steeringRows()[0]?.textContent).toContain(prompts[1]);
-          expect(document.querySelector('[data-steer-receipt="submitted"]')?.textContent).toContain(
-            "Submitted to Gemini",
-          );
+          const submitted = document.querySelector('[data-steer-receipt="submitted"]')?.textContent;
+          expect(submitted).toContain("Submitted to Gemini");
+          expect(submitted).toContain(submittedAt);
+          expect(submitted).not.toContain(formatTimestamp(isoAt(1_001), "locale"));
           expect(document.querySelector('[data-steer-receipt="picked-up"]')).toBeNull();
         }),
       );
@@ -8641,9 +8644,15 @@ describe("ChatView full app (composer)", () => {
       // An ACP submission is a real handoff, never an assertion of pickup.
       // Only that same request's later uncertain outcome may replace it.
       publishReceipt({ ...first, outcome: "unconfirmed" });
+      const settledAt = formatTimestamp(isoAt(1_010 + sequence), "locale");
       await owner.own("processing", () =>
         vi.waitFor(() => {
           expect(document.querySelectorAll('[data-steer-receipt="unconfirmed"]')).toHaveLength(2);
+          expect(
+            Array.from(document.querySelectorAll('[data-steer-receipt="unconfirmed"]')).some(
+              (row) => row.textContent?.includes(settledAt),
+            ),
+          ).toBe(true);
           expect(document.querySelector('[data-steer-receipt="submitted"]')).toBeNull();
         }),
       );
