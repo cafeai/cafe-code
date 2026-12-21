@@ -4343,7 +4343,7 @@ export function claudeProjectDirectoryName(path: Pick<Path.Path, "resolve">, cwd
   return encodeClaudeProjectDirectoryName(path.resolve(cwd));
 }
 
-function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: string): string {
+export function claudeCanonicalProjectPath(path: Pick<Path.Path, "resolve">, cwd: string): string {
   const resolvedCwd = path.resolve(cwd);
   let canonicalCwd = resolvedCwd;
   try {
@@ -4358,7 +4358,11 @@ function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: str
     // resolved spelling when realpath fails, so history can still fail closed
     // against its supplied cwd without performing an all-project search.
   }
-  return encodeClaudeProjectDirectoryName(canonicalCwd);
+  return canonicalCwd;
+}
+
+function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: string): string {
+  return encodeClaudeProjectDirectoryName(claudeCanonicalProjectPath(path, cwd));
 }
 
 export function resolveClaudeConfigDirectory(path: Path.Path, env: NodeJS.ProcessEnv): string {
@@ -6741,13 +6745,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       message.subtype === "init" &&
       captureClaudeCredentialInit(context, message)?.nativeSessionId === nextThreadId &&
       sessions.get(context.session.threadId) === context
-    )
+    ) {
+      // The SDK canonicalizes cwd again on delete. Freeze the resolved path
+      // while admitting this query, never the alias a user can later move.
+      // A separately named project cannot be selected by SDK deleteSession.
+      const cwd = claudeCanonicalProjectPath(path, context.session.cwd);
+      const override = context.environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim();
       yield* options.nativeHistory.record({
         threadId: context.session.threadId,
-        cwd: context.session.cwd,
+        cwd,
         nativeId: nextThreadId,
-        created: context.resumeSessionId === undefined,
+        created:
+          context.resumeSessionId === undefined &&
+          (!override || override === encodeClaudeProjectDirectoryName(cwd)),
       });
+    }
     context.resumeSessionId = message.session_id;
     // History authorization only needs the exact native conversation identity.
     // Keep it separate from updateResumeCursor's completion/rewind discipline:
@@ -12622,7 +12634,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           cutoff.retainedTurnCount > turnCount))
     )
       return yield* refusal();
-    const projectKey = claudeSessionStoreProjectKey(path, cwd);
+    const canonicalCwd = claudeCanonicalProjectPath(path, cwd);
+    const projectKey = encodeClaudeProjectDirectoryName(canonicalCwd);
     if (
       source.environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim() &&
       source.environment.CLAUDE_CODE_PROJECT_DIR_NAME.trim() !== projectKey
@@ -12771,7 +12784,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (options?.nativeHistory)
       yield* options.nativeHistory.record({
         threadId: input.targetThreadId,
-        cwd,
+        cwd: canonicalCwd,
         nativeId: forked.sessionId,
         created: true,
       });
@@ -13603,7 +13616,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     )
       return yield* refused();
 
-    const projectKey = claudeSessionStoreProjectKey(path, cwd);
+    const canonicalCwd = claudeCanonicalProjectPath(path, cwd);
+    const projectKey = encodeClaudeProjectDirectoryName(canonicalCwd);
     // The SDK disk-fork API derives its key from cwd. A separately configured
     // key has no public per-call override here; never read a different home
     // or silently fork the similarly named default transcript.
@@ -13813,7 +13827,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (options?.nativeHistory)
       yield* options.nativeHistory.record({
         threadId,
-        cwd,
+        cwd: canonicalCwd,
         nativeId: forked.sessionId,
         created: true,
       });

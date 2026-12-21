@@ -12,7 +12,7 @@ import type { NativeRemoval } from "./nativeHistory.ts";
 
 const removeInProfile = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { lstat } = require("node:fs/promises");
+const { lstat, realpath } = require("node:fs/promises");
 const { join } = require("node:path");
 async function remove() {
  const { root, project, id, sdk, cwd } = workerData;
@@ -23,10 +23,15 @@ async function remove() {
  }
  const file=join(directory,id+".jsonl");
  const stat=await lstat(file);
- if(!stat.isFile() || stat.nlink!==1)return "changed";
+ // Empty files can make the SDK continue looking at other worktrees.
+ if(!stat.isFile() || stat.nlink!==1 || !stat.size)return "changed";
  const children=await lstat(join(directory,id)).catch(err=>{if(err.code!=="ENOENT")throw err});
  if(children && !children.isDirectory())return "changed";
  const {deleteSession}=await import(sdk);
+ // Both the preflight and the SDK must refer to the original project.
+ // A removed working directory is fine, a redirected one is not.
+ const current=await realpath(cwd).catch(err=>{if(err.code==="ENOENT")return cwd;throw err});
+ if(current!==cwd)return "changed";
  await deleteSession(id,{dir:cwd});
  try{await lstat(file)}catch(error){if(error.code==="ENOENT")return "removed"}
  return "unconfirmed";

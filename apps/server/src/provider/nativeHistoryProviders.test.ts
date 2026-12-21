@@ -1,3 +1,6 @@
+// Effect's two-argument symlink cannot request an unprivileged Windows junction.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { symlink } from "node:fs/promises";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -7,7 +10,7 @@ import * as Stream from "effect/Stream";
 import * as Sink from "effect/Sink";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { deleteClaudeHistory } from "./claudeNativeHistory.ts";
-import { claudeProjectDirectoryName } from "./Layers/ClaudeAdapter.ts";
+import { claudeCanonicalProjectPath, claudeProjectDirectoryName } from "./Layers/ClaudeAdapter.ts";
 import { removeIdleCodexThread } from "./Layers/CodexSessionRuntime.ts";
 import { confirmAxiomHistoryDeletion } from "./Drivers/AxiomDriver.ts";
 import { axiomAccountKey } from "./acp/AxiomAcpSupport.ts";
@@ -60,6 +63,41 @@ it.effect("Claude SDK removes the exact profile's transcript and child history",
     assert.isFalse(yield* fs.exists(child(root)));
     assert.isTrue(yield* fs.exists(file(other)));
     assert.isTrue(yield* fs.exists(child(other)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// Both ends of each link belong to the test's scoped temporary directory.
+const linkWorkspace = (link: string, directory: string) =>
+  Effect.promise(() => symlink(directory, link, process.platform === "win32" ? "junction" : "dir"));
+
+it.effect("Claude never follows a redirected workspace to another project's same-id session", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const temp = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-history-alias-" });
+    const base = yield* fs.realPath(temp);
+    const root = path.join(base, "profile");
+    const alias = path.join(base, "alias");
+    const original = path.join(base, "original");
+    const other = path.join(base, "other");
+    const file = (dir: string) =>
+      path.join(root, "projects", claudeProjectDirectoryName(path, dir), id + ".jsonl");
+    for (const workspace of [original, other]) {
+      yield* fs.makeDirectory(workspace);
+      yield* fs.makeDirectory(path.dirname(file(workspace)), { recursive: true });
+      yield* fs.writeFileString(file(workspace), "{}\n");
+    }
+    yield* linkWorkspace(alias, original);
+    const cwd = claudeCanonicalProjectPath(path, alias);
+    assert.equal(cwd, original);
+    yield* fs.remove(original, { recursive: true });
+    yield* linkWorkspace(original, other);
+    assert.equal(
+      yield* deleteClaudeHistory({ root, cwd, project: claudeProjectDirectoryName(path, cwd), id }),
+      "changed",
+    );
+    assert.isTrue(yield* fs.exists(file(original)));
+    assert.isTrue(yield* fs.exists(file(other)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
