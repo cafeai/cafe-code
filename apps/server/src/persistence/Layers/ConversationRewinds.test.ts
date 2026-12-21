@@ -16,7 +16,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { makeConversationRewindStore } from "./ConversationRewinds.ts";
 import { isPendingConversationRewind } from "../Services/ConversationRewinds.ts";
-import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from "./Sqlite.ts";
+import { makeSqlitePersistenceLive } from "./Sqlite.ts";
+import { SqlitePersistenceTest } from "../Sqlite.test.fixture.ts";
 
 // Preserve deliberately malformed/historical fixture values and exact native JSON bytes;
 // this codec does not replace production admission or grant received-data authority.
@@ -207,7 +208,7 @@ describe("ConversationRewinds", () => {
         const restored = yield* store.read(identity.threadId);
         assert.deepEqual(restored?.original, durableOriginal);
         assert.deepEqual(restored?.candidate, durableCandidate);
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect(
@@ -238,7 +239,7 @@ describe("ConversationRewinds", () => {
           decodeFixtureJson((yield* runtimeRows(sql))[0]!.cursor),
           candidate.resumeCursor,
         );
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect(
@@ -269,7 +270,7 @@ describe("ConversationRewinds", () => {
           ),
         );
         assert.equal((yield* store.read(identity.threadId))?.operationId, identity.operationId);
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect("rejects a candidate from another identity or a still-live native context", () =>
@@ -288,7 +289,7 @@ describe("ConversationRewinds", () => {
         assert.isFalse(yield* store.prepared(identity, wrong));
       assert.equal((yield* store.read(identity.threadId))?.phase, "preparing");
       assert.isTrue(yield* store.prepared(identity, candidate));
-    }).pipe(Effect.provide(SqlitePersistenceMemory)),
+    }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect(
@@ -320,7 +321,7 @@ describe("ConversationRewinds", () => {
         assert.equal((yield* store.read(identity.threadId))?.phase, "committed");
         assert.isFalse(yield* store.commit(identity));
         assert.isFalse(yield* store.finish({ ...identity, outcome: "aborted" }));
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect(
@@ -338,7 +339,7 @@ describe("ConversationRewinds", () => {
           original.resumeCursor,
         );
         assert.isTrue(yield* store.finish({ ...identity, outcome: "aborted" }));
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   for (const phase of ["preparing", "prepared", "committed"] as const) {
@@ -359,7 +360,7 @@ describe("ConversationRewinds", () => {
         yield* sql`DELETE FROM provider_session_runtime WHERE thread_id=${identity.threadId}`;
         assert.isNull(yield* store.read(identity.threadId));
         assert.isFalse(yield* store.reserve(prepareInput, original));
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
     );
   }
 
@@ -383,7 +384,7 @@ describe("ConversationRewinds", () => {
         yield* store.prepared(identity, candidate);
         assert.isFalse(yield* store.refuse(identity));
         assert.isTrue(isPendingConversationRewind(yield* store.read(identity.threadId)));
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect(
@@ -410,7 +411,7 @@ describe("ConversationRewinds", () => {
         yield* store.commit(identity);
         assert.equal(yield* store.classifyEvent(eventFor()), "retired");
         assert.equal(yield* store.classifyEvent(legacyEvent), "pending");
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   for (const failurePoint of ["cursor-write", "commit-publication"] as const) {
@@ -433,54 +434,60 @@ describe("ConversationRewinds", () => {
         assert.equal((yield* Effect.exit(store.commit(identity)))._tag, "Failure");
         assert.deepEqual(yield* runtimeRows(sql), before);
         assert.equal((yield* store.read(identity.threadId))?.phase, "prepared");
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
     );
   }
 
-  for (const mismatch of [
-    "missing-proof",
-    "missing-event",
-    "wrong-stream",
-    "wrong-turn-count",
-    "rejected-receipt",
-    "wrong-result-sequence",
-    "wrong-receipt-owner",
-    "wrong-receipt-kind",
-    "nonserver-event",
-    "wrong-event-type",
-  ] as const) {
-    it.effect(`rejects ${mismatch} as proof that reverted projection was accepted`, () =>
+  it.effect(
+    "rejects invalid completion-proof mismatches as proof that reverted projection was accepted",
+    () =>
       Effect.gen(function* () {
-        const { sql, store } = yield* fixture;
-        yield* store.reserve(prepareInput, original);
-        yield* store.prepared(identity, candidate);
-        yield* store.commit(identity);
-        const commandId = "completion-proof";
-        if (mismatch !== "missing-event")
-          yield* writeEvent(sql, {
-            sequence: 2,
-            commandId,
-            streamId: mismatch === "wrong-stream" ? "other-thread" : identity.threadId,
-            eventType: mismatch === "wrong-event-type" ? "thread.meta-updated" : "thread.reverted",
-            turnCount: mismatch === "wrong-turn-count" ? 2 : 1,
-            actor: mismatch === "nonserver-event" ? "provider" : "server",
-          });
-        yield* sql`INSERT INTO orchestration_command_receipts
-          (command_id,aggregate_kind,aggregate_id,accepted_at,result_sequence,status)
-          VALUES (${commandId},${mismatch === "wrong-receipt-kind" ? "project" : "thread"},
-            ${mismatch === "wrong-receipt-owner" ? "other-thread" : identity.threadId},${timestamp},
-            ${mismatch === "wrong-result-sequence" ? 3 : 2},${mismatch === "rejected-receipt" ? "rejected" : "accepted"})`;
-        assert.isFalse(
-          yield* store.finish({
-            ...identity,
-            outcome: "committed",
-            ...(mismatch === "missing-proof" ? {} : { completionCommandId: commandId }),
-          }),
-        );
-        assert.equal((yield* store.read(identity.threadId))?.phase, "committed");
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
-    );
-  }
+        for (const mismatch of [
+          "missing-proof",
+          "missing-event",
+          "wrong-stream",
+          "wrong-turn-count",
+          "rejected-receipt",
+          "wrong-result-sequence",
+          "wrong-receipt-owner",
+          "wrong-receipt-kind",
+          "nonserver-event",
+          "wrong-event-type",
+        ] as const) {
+          yield* Effect.gen(function* () {
+            const { sql, store } = yield* fixture;
+            yield* store.reserve(prepareInput, original);
+            yield* store.prepared(identity, candidate);
+            yield* store.commit(identity);
+            const commandId = "completion-proof";
+            if (mismatch !== "missing-event")
+              yield* writeEvent(sql, {
+                sequence: 2,
+                commandId,
+                streamId: mismatch === "wrong-stream" ? "other-thread" : identity.threadId,
+                eventType:
+                  mismatch === "wrong-event-type" ? "thread.meta-updated" : "thread.reverted",
+                turnCount: mismatch === "wrong-turn-count" ? 2 : 1,
+                actor: mismatch === "nonserver-event" ? "provider" : "server",
+              });
+            yield* sql`INSERT INTO orchestration_command_receipts
+            (command_id,aggregate_kind,aggregate_id,accepted_at,result_sequence,status)
+            VALUES (${commandId},${mismatch === "wrong-receipt-kind" ? "project" : "thread"},
+              ${mismatch === "wrong-receipt-owner" ? "other-thread" : identity.threadId},${timestamp},
+              ${mismatch === "wrong-result-sequence" ? 3 : 2},${mismatch === "rejected-receipt" ? "rejected" : "accepted"})`;
+            assert.isFalse(
+              yield* store.finish({
+                ...identity,
+                outcome: "committed",
+                ...(mismatch === "missing-proof" ? {} : { completionCommandId: commandId }),
+              }),
+              mismatch,
+            );
+            assert.equal((yield* store.read(identity.threadId))?.phase, "committed", mismatch);
+          }).pipe(Effect.provide(SqlitePersistenceTest));
+        }
+      }),
+  );
 
   it.effect(
     "releases only a matching accepted completion and keeps old generation events fenced",
@@ -544,7 +551,7 @@ describe("ConversationRewinds", () => {
         );
         assert.isTrue(yield* store.acceptsEvent(eventFor({ subagentRuntimeId: current })));
         assert.deepEqual(yield* store.read(identity.threadId), before);
-      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+      }).pipe(Effect.provide(SqlitePersistenceTest)),
   );
 
   it.effect(

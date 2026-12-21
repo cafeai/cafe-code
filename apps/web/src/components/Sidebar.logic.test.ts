@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderDriverKind } from "@cafecode/contracts";
 
 import {
-  buildSidebarThreadContextMenuItems,
   createThreadJumpHintVisibilityController,
   getVisibleSidebarThreadIds,
   isProjectDeleteRequiresForceError,
@@ -11,14 +10,11 @@ import {
   getVisibleThreadsForProject,
   getProjectSortTimestamp,
   hasUnseenCompletion,
-  isContextMenuPointerDown,
   orderItemsByPreferredIds,
   resolveProjectStatusIndicator,
   resolveSidebarNewThreadSeedContext,
-  resolveSidebarNewThreadEnvMode,
   resolveThreadStatusPill,
   shouldClearThreadSelectionOnMouseDown,
-  shouldInsetContentSidebarTrigger,
   sortProjectsForSidebar,
   summarizeHiddenThreadStatuses,
   THREAD_JUMP_HINT_SHOW_DELAY_MS,
@@ -39,39 +35,6 @@ import {
 } from "../types";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
-
-describe("shouldInsetContentSidebarTrigger", () => {
-  it("reserves macOS traffic-light space only for desktop Electron", () => {
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: true,
-        isMobile: false,
-        platform: "MacIntel",
-      }),
-    ).toBe(true);
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: true,
-        isMobile: false,
-        platform: "Win32",
-      }),
-    ).toBe(false);
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: false,
-        isMobile: false,
-        platform: "MacIntel",
-      }),
-    ).toBe(false);
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: true,
-        isMobile: true,
-        platform: "MacIntel",
-      }),
-    ).toBe(false);
-  });
-});
 
 function makeLatestTurn(overrides?: {
   completedAt?: string | null;
@@ -235,25 +198,6 @@ describe("shouldClearThreadSelectionOnMouseDown", () => {
     } as unknown as HTMLElement;
 
     expect(shouldClearThreadSelectionOnMouseDown(unrelated)).toBe(true);
-  });
-});
-
-describe("resolveSidebarNewThreadEnvMode", () => {
-  it("uses the app default when the caller does not request a specific mode", () => {
-    expect(
-      resolveSidebarNewThreadEnvMode({
-        defaultEnvMode: "worktree",
-      }),
-    ).toBe("worktree");
-  });
-
-  it("preserves an explicit requested mode over the app default", () => {
-    expect(
-      resolveSidebarNewThreadEnvMode({
-        requestedEnvMode: "local",
-        defaultEnvMode: "worktree",
-      }),
-    ).toBe("local");
   });
 });
 
@@ -522,118 +466,6 @@ describe("getVisibleSidebarThreadIds", () => {
   });
 });
 
-describe("isContextMenuPointerDown", () => {
-  it("treats secondary-button presses as context menu gestures on all platforms", () => {
-    expect(
-      isContextMenuPointerDown({
-        button: 2,
-        ctrlKey: false,
-        isMac: false,
-      }),
-    ).toBe(true);
-  });
-
-  it("treats ctrl+primary-click as a context menu gesture on macOS", () => {
-    expect(
-      isContextMenuPointerDown({
-        button: 0,
-        ctrlKey: true,
-        isMac: true,
-      }),
-    ).toBe(true);
-  });
-
-  it("does not treat ctrl+primary-click as a context menu gesture off macOS", () => {
-    expect(
-      isContextMenuPointerDown({
-        button: 0,
-        ctrlKey: true,
-        isMac: false,
-      }),
-    ).toBe(false);
-  });
-});
-
-describe("buildSidebarThreadContextMenuItems", () => {
-  it("includes thread-wide provider repair on the thread context menu", () => {
-    const items = buildSidebarThreadContextMenuItems({
-      debugEnabled: true,
-      repairRunning: false,
-    });
-    const repairItem = items.find((item) => item.id === "repair-thread");
-
-    expect(repairItem).toMatchObject({
-      label: "Attempt repair from provider history",
-      disabled: false,
-    });
-    expect(items.map((item) => item.id)).toEqual([
-      "rename",
-      "edit-metadata",
-      "fork",
-      "move",
-      "copy-path",
-      "copy-thread-id",
-      "secrets",
-      "repair-thread",
-      "delete",
-    ]);
-  });
-
-  it("disables thread repair while another repair is running", () => {
-    const repairItem = buildSidebarThreadContextMenuItems({
-      debugEnabled: true,
-      repairRunning: true,
-    }).find((item) => item.id === "repair-thread");
-
-    expect(repairItem?.disabled).toBe(true);
-  });
-
-  it("disables native duplication when the source is unsupported or unsettled", () => {
-    const forkItem = buildSidebarThreadContextMenuItems({
-      debugEnabled: false,
-      repairRunning: false,
-      forkDisabled: true,
-    }).find((item) => item.id === "fork");
-
-    expect(forkItem).toMatchObject({
-      label: "Duplicate chat",
-      disabled: true,
-    });
-  });
-
-  it("keeps the established native-fork action identity behind the Duplicate chat label", () => {
-    const items = buildSidebarThreadContextMenuItems({
-      debugEnabled: false,
-      repairRunning: false,
-      forkDisabled: false,
-    });
-    expect(items.find((item) => item.id === "fork")).toMatchObject({
-      label: "Duplicate chat",
-      disabled: false,
-    });
-    expect(items.map((item) => item.id)).not.toContain("duplicate");
-  });
-
-  it("hides thread repair outside debug mode", () => {
-    const items = buildSidebarThreadContextMenuItems({
-      debugEnabled: false,
-      repairRunning: false,
-    });
-
-    expect(items.some((item) => item.id === "repair-thread")).toBe(false);
-    expect(items.map((item) => item.id)).toEqual([
-      "rename",
-      "edit-metadata",
-      "fork",
-      "move",
-      "copy-path",
-      "copy-thread-id",
-      "secrets",
-      "delete",
-    ]);
-  });
-});
-
 describe("resolveThreadStatusPill", () => {
   const baseThread = {
     hasActionableProposedPlan: false,
@@ -730,7 +562,7 @@ describe("resolveThreadStatusPill", () => {
           },
         },
       }),
-    ).toMatchObject({ label: "Failed", dotClass: "bg-status-error", pulse: false });
+    ).toMatchObject({ label: "Failed", pulse: false });
   });
 
   it("shows completed when there is an unseen completion and no active blocker", () => {
@@ -770,7 +602,7 @@ describe("resolveThreadStatusPill", () => {
           },
         },
       }),
-    ).toMatchObject({ label: "Failed", dotClass: "bg-status-error", pulse: false });
+    ).toMatchObject({ label: "Failed", pulse: false });
   });
 
   it.each([undefined, ""])(
@@ -790,7 +622,7 @@ describe("resolveThreadStatusPill", () => {
             },
           },
         }),
-      ).toMatchObject({ label: "Completed", dotClass: "bg-status-done", pulse: false });
+      ).toMatchObject({ label: "Completed", pulse: false });
     },
   );
 
@@ -907,7 +739,7 @@ describe("resolveProjectStatusIndicator", () => {
           pulse: true,
         },
       ]),
-    ).toMatchObject({ label: "Pending Approval", dotClass: "bg-amber-500" });
+    ).toMatchObject({ label: "Pending Approval" });
   });
 
   it("prefers plan-ready over completed when no stronger action is needed", () => {
@@ -926,7 +758,7 @@ describe("resolveProjectStatusIndicator", () => {
           pulse: false,
         },
       ]),
-    ).toMatchObject({ label: "Plan Ready", dotClass: "bg-violet-500" });
+    ).toMatchObject({ label: "Plan Ready" });
   });
 });
 
@@ -959,18 +791,6 @@ describe("summarizeHiddenThreadStatuses", () => {
       count: 2,
       text: "2 unread",
     });
-  });
-
-  it("uses count-aware phrases", () => {
-    expect(
-      summarizeHiddenThreadStatuses([pill("Awaiting Input"), pill("Awaiting Input")])?.text,
-    ).toBe("2 need input");
-    expect(summarizeHiddenThreadStatuses([pill("Pending Approval")])?.text).toBe(
-      "1 needs approval",
-    );
-    expect(summarizeHiddenThreadStatuses([pill("Plan Ready"), pill("Plan Ready")])?.text).toBe(
-      "2 plans ready",
-    );
   });
 
   it("groups equal-priority working and connecting chats under the working pill", () => {

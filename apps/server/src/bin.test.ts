@@ -1,4 +1,5 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - NodeHttpServer.layer takes `NodeHttp.createServer` as arg
+// @effect-diagnostics nodeBuiltinImport:off
+// NodeHttpServer.layer takes `NodeHttp.createServer`, and the test creates direct temp fixture dirs.
 import * as NodeHttp from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

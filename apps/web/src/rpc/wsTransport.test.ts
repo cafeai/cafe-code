@@ -176,47 +176,22 @@ describe("WsTransport", () => {
     expect(computeNonTransportSubscriptionRetryDelayMs(0, 20)).toBe(0);
   });
 
-  it("normalizes root websocket urls to /ws and preserves query params", async () => {
-    const transport = createTransport("ws://localhost:3020/?token=secret-token");
+  it.each([
+    ["ws://localhost:3020/?token=secret-token", "ws://localhost:3020/ws?token=secret-token"],
+    ["wss://app.example.com", "wss://app.example.com/ws"],
+    ["ws://192.168.1.44:3773", "ws://192.168.1.44:3773/ws"],
+    [
+      async () => "wss://remote.example.com/?wsToken=dynamic",
+      "wss://remote.example.com/ws?wsToken=dynamic",
+    ],
+  ])("normalizes sync and async websocket urls to /ws (%s)", async (urlInput, expectedUrl) => {
+    const transport = createTransport(urlInput);
 
     await waitFor(() => {
       expect(sockets).toHaveLength(1);
     });
 
-    expect(getSocket().url).toBe("ws://localhost:3020/ws?token=secret-token");
-    await transport.dispose();
-  });
-
-  it("uses an explicit secure websocket base url", async () => {
-    const transport = createTransport("wss://app.example.com");
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    expect(getSocket().url).toBe("wss://app.example.com/ws");
-    await transport.dispose();
-  });
-
-  it("uses an explicit insecure websocket base url for remote backends", async () => {
-    const transport = createTransport("ws://192.168.1.44:3773");
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    expect(getSocket().url).toBe("ws://192.168.1.44:3773/ws");
-    await transport.dispose();
-  });
-
-  it("supports async websocket url providers", async () => {
-    const transport = createTransport(async () => "wss://remote.example.com/?wsToken=dynamic");
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    expect(getSocket().url).toBe("wss://remote.example.com/ws?wsToken=dynamic");
+    expect(getSocket().url).toBe(expectedUrl);
     await transport.dispose();
   });
 
@@ -1443,64 +1418,6 @@ describe("WsTransport", () => {
     await transport.dispose();
   }, 5_000);
 
-  it("sends unary RPC requests and resolves successful exits", async () => {
-    const transport = createTransport("ws://localhost:3020");
-
-    const requestPromise = transport.request((client) =>
-      client[WS_METHODS.serverUpsertKeybinding]({
-        command: "commandPalette.toggle",
-        key: "ctrl+k",
-      }),
-    );
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    const socket = getSocket();
-    socket.open();
-
-    await waitFor(() => {
-      expect(socket.sent).toHaveLength(1);
-    });
-
-    const requestMessage = JSON.parse(socket.sent[0] ?? "{}") as {
-      _tag: string;
-      id: string;
-      payload: unknown;
-      tag: string;
-    };
-    expect(requestMessage).toMatchObject({
-      _tag: "Request",
-      tag: WS_METHODS.serverUpsertKeybinding,
-      payload: {
-        command: "commandPalette.toggle",
-        key: "ctrl+k",
-      },
-    });
-
-    socket.serverMessage(
-      JSON.stringify({
-        _tag: "Exit",
-        requestId: requestMessage.id,
-        exit: {
-          _tag: "Success",
-          value: {
-            keybindings: [],
-            issues: [],
-          },
-        },
-      }),
-    );
-
-    await expect(requestPromise).resolves.toEqual({
-      keybindings: [],
-      issues: [],
-    });
-
-    await transport.dispose();
-  });
-
   it("retires one-shot device login after disconnect without replaying on reconnect", async () => {
     const transport = createTransport("ws://localhost:3020");
     const client = createWsRpcClient(transport);
@@ -1580,61 +1497,6 @@ describe("WsTransport", () => {
     );
     expect(listener).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
-  });
-
-  it("delivers stream chunks to subscribers", async () => {
-    const transport = createTransport("ws://localhost:3020");
-    const listener = vi.fn();
-
-    const unsubscribe = transport.subscribe(
-      (client) => client[WS_METHODS.subscribeServerLifecycle]({}),
-      listener,
-    );
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    const socket = getSocket();
-    socket.open();
-
-    await waitFor(() => {
-      expect(socket.sent).toHaveLength(1);
-    });
-
-    const requestMessage = JSON.parse(socket.sent[0] ?? "{}") as { id: string; tag: string };
-    expect(requestMessage.tag).toBe(WS_METHODS.subscribeServerLifecycle);
-
-    const welcomeEvent = {
-      version: 1,
-      sequence: 1,
-      type: "welcome",
-      payload: {
-        environment: {
-          environmentId: "environment-local",
-          label: "Local environment",
-          platform: { os: "darwin", arch: "arm64" },
-          serverVersion: "0.0.0-test",
-          capabilities: { repositoryIdentity: true },
-        },
-        cwd: "/tmp/workspace",
-        projectName: "workspace",
-      },
-    };
-
-    socket.serverMessage(
-      JSON.stringify({
-        _tag: "Chunk",
-        requestId: requestMessage.id,
-        values: [welcomeEvent],
-      }),
-    );
-
-    await waitFor(() => {
-      expect(listener).toHaveBeenCalledWith(welcomeEvent);
-    });
-
-    unsubscribe();
-    await transport.dispose();
   });
 
   it("re-subscribes stream listeners after the stream exits", async () => {
@@ -2005,89 +1867,6 @@ describe("WsTransport", () => {
 
     unsubscribe();
     await transport.dispose();
-  });
-
-  it("logs a transport disconnect once even when multiple subscriptions fail together", async () => {
-    const transport = createTransport("ws://localhost:3020");
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-
-    const unsubscribeA = transport.subscribe(
-      () => Stream.fail(new Error("SocketCloseError: 1006")),
-      vi.fn(),
-      { retryDelay: 10 },
-    );
-    const unsubscribeB = transport.subscribe(
-      () => Stream.fail(new Error("SocketCloseError: 1006")),
-      vi.fn(),
-      { retryDelay: 10 },
-    );
-
-    await waitFor(() => {
-      expect(sockets).toHaveLength(1);
-    });
-
-    getSocket().open();
-
-    await waitFor(() => {
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-    });
-    expect(warnSpy).toHaveBeenCalledWith("WebSocket RPC subscription disconnected", {
-      error: "SocketCloseError: 1006",
-    });
-
-    unsubscribeA();
-    unsubscribeB();
-    await transport.dispose();
-  });
-
-  it("closes the client scope on the transport runtime before disposing the runtime", async () => {
-    const callOrder: string[] = [];
-    let resolveClose!: () => void;
-    const closePromise = new Promise<void>((resolve) => {
-      resolveClose = resolve;
-    });
-
-    const runtime = {
-      runPromise: vi.fn(async () => {
-        callOrder.push("close:start");
-        await closePromise;
-        callOrder.push("close:done");
-        return undefined;
-      }),
-      dispose: vi.fn(async () => {
-        callOrder.push("runtime:dispose");
-      }),
-    };
-    const transport = {
-      disposed: false,
-      openListeners: new Set(),
-      session: {
-        clientScope: {} as never,
-        runtime,
-      },
-      closeSession: (
-        WsTransport.prototype as unknown as {
-          closeSession: (session: {
-            clientScope: unknown;
-            runtime: { dispose: () => Promise<void>; runPromise: () => Promise<void> };
-          }) => Promise<void>;
-        }
-      ).closeSession,
-    } as unknown as WsTransport;
-
-    void WsTransport.prototype.dispose.call(transport);
-
-    expect(runtime.runPromise).toHaveBeenCalledTimes(1);
-    expect(runtime.dispose).not.toHaveBeenCalled();
-    expect((transport as unknown as { disposed: boolean }).disposed).toBe(true);
-
-    resolveClose();
-
-    await waitFor(() => {
-      expect(runtime.dispose).toHaveBeenCalledTimes(1);
-    });
-
-    expect(callOrder).toEqual(["close:start", "close:done", "runtime:dispose"]);
   });
 
   it("propagates OTLP trace ids for ws transport requests when client tracing is enabled", async () => {

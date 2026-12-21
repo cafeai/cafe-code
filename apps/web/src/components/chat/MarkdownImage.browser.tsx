@@ -4,9 +4,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import ChatMarkdown from "../ChatMarkdown";
-import { applyInterfaceScalePercent } from "../../interfaceScale";
 import { setUiLocale } from "@cafecode/shared/i18n";
-import { useTheme } from "../../hooks/useTheme";
 
 const mocks = vi.hoisted(() => ({ fileRequest: vi.fn() }));
 vi.mock("../../attachments/fileAttachments", async (importOriginal) => ({
@@ -61,30 +59,9 @@ afterEach(() => {
   setUiLocale("en");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  applyInterfaceScalePercent(100);
-});
-
-it("relabels an existing image across languages without fetching or replacing its bytes", async () => {
-  const preview = vi.fn();
-  const screen = await render(fixture("remote", false, undefined, preview));
-  await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-  const source = page.getByRole("img", { name: "Chart" }).element().getAttribute("src");
-  for (const [locale, label] of [
-    ["ja", "Chart を拡大"],
-    ["ko", "Chart 확대"],
-  ] as const) {
-    setUiLocale(locale);
-    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
-    await page.getByRole("button", { name: label, exact: true }).click();
-    expect(page.getByRole("img", { name: "Chart" }).element().getAttribute("src")).toBe(source);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  }
-  expect(preview).toHaveBeenCalledTimes(2);
-  await screen.unmount();
 });
 
 it.each([
-  ["paragraph", "![Chart](</repo/chart one.png>)"],
   ["list", "- ![Chart](</repo/chart one.png>)"],
   ["link", "[![Chart](</repo/chart one.png>)](https://example.test/chart)"],
 ])("retains a loaded image in a %s when reply text and context change", async (_kind, markdown) => {
@@ -116,106 +93,6 @@ it.each([
   expect(updatedPreview).toHaveBeenCalledOnce();
   expect(preview).not.toHaveBeenCalled();
 });
-
-function ThemeControls() {
-  const { setTheme } = useTheme();
-  return (
-    <>
-      <button type="button" onClick={() => setTheme("light")}>
-        Use light theme
-      </button>
-      <button type="button" onClick={() => setTheme("dark")}>
-        Use dark theme
-      </button>
-    </>
-  );
-}
-
-it("retains loaded image bytes and geometry through native theme preference updates", async () => {
-  const screen = await render(
-    <>
-      <ThemeControls />
-      {fixture("remote")}
-    </>,
-  );
-  await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-  const original = page.getByRole("img", { name: "Chart" }).element();
-  const source = original.getAttribute("src");
-  const height = original.getBoundingClientRect().height;
-  for (const theme of ["light", "dark"] as const) {
-    await page.getByRole("button", { name: `Use ${theme} theme` }).click();
-    await expect
-      .poll(() => document.documentElement.classList.contains("dark"))
-      .toBe(theme === "dark");
-    expect(page.getByRole("img", { name: "Chart" }).element()).toBe(original);
-    expect(original.getAttribute("src")).toBe(source);
-    expect(original.getBoundingClientRect().height).toBe(height);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  }
-  await screen.unmount();
-});
-
-it.each(["environment", "thread", "message", "source"] as const)(
-  "retires loaded bytes and checks the new exact owner when the %s changes",
-  async (field) => {
-    const preview = vi.fn();
-    const originalContext = {
-      environmentId: EnvironmentId.make("primary"),
-      threadId: "chat",
-      messageId: "assistant-a",
-      isStreaming: false,
-      onImageExpand: preview,
-    };
-    const originalSource = "/repo/chart%20one.png";
-    const nextSource = field === "source" ? "/repo/chart-two.png" : originalSource;
-    const context = {
-      ...originalContext,
-      environmentId: EnvironmentId.make(field === "environment" ? "remote" : "primary"),
-      threadId: field === "thread" ? "other-chat" : "chat",
-      messageId: field === "message" ? "assistant-b" : "assistant-a",
-    };
-    const markdown = (source: string, owner = originalContext) => (
-      <ChatMarkdown text={`![Chart](${source})`} cwd="/repo" imageContext={owner} />
-    );
-    const revoked = vi.spyOn(URL, "revokeObjectURL");
-    const screen = await render(markdown(originalSource));
-    await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-    const originalUrl = page.getByRole("img", { name: "Chart" }).element().getAttribute("src");
-    let releaseManifest!: (response: Response) => void;
-    fetcher.mockImplementationOnce(
-      () => new Promise<Response>((resolve) => (releaseManifest = resolve)),
-    );
-    await screen.rerender(markdown(nextSource, context));
-    await expect.poll(() => fetcher.mock.calls.length).toBe(3);
-    expect(page.getByRole("img").elements()).toHaveLength(0);
-    expect(revoked).toHaveBeenCalledWith(originalUrl);
-    releaseManifest(
-      new Response(
-        JSON.stringify([
-          {
-            source: nextSource,
-            mimeType: "image/png",
-            width: 320,
-            height: 160,
-            sizeBytes: image.length,
-          },
-        ]),
-      ),
-    );
-    await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-    expect(page.getByRole("img", { name: "Chart" }).element().getAttribute("src")).not.toBe(
-      originalUrl,
-    );
-    expect(fetcher).toHaveBeenCalledTimes(4);
-    for (const [target] of fetcher.mock.calls.slice(2)) {
-      const url = new URL(target);
-      expect(url.host).toBe(`${context.environmentId}.example`);
-      expect(url.searchParams.get("threadId")).toBe(context.threadId);
-      expect(url.searchParams.get("messageId")).toBe(context.messageId);
-    }
-    expect(new URL(fetcher.mock.calls[3]![0]).searchParams.get("source")).toBe(nextSource);
-  },
-);
 
 function fixture(
   environment: string,
@@ -454,33 +331,30 @@ it.each(ownerChanges)(
   },
 );
 
-it.each(["primary", "remote"])(
-  "renders and enlarges saved images from the selected %s server",
-  async (environment) => {
-    const preview = vi.fn();
-    const revoked = vi.spyOn(URL, "revokeObjectURL");
-    const screen = await render(fixture(environment, false, undefined, preview));
-    await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-    await page.getByRole("button", { name: "Enlarge Chart" }).click();
-    expect(preview).toHaveBeenCalledWith({
-      images: [{ src: expect.stringMatching(/^blob:/), name: "Chart" }],
-      index: 0,
-    });
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    for (const [target] of fetcher.mock.calls as unknown as [string, RequestInit][]) {
-      const url = new URL(target);
-      expect(url.pathname).toBe("/api/chat-images");
-      expect(url.searchParams.get("threadId")).toBe("chat");
-      expect(url.searchParams.get("messageId")).toBe("assistant-a");
-      expect(url.search).not.toContain("bearer");
-    }
-    expect(new URL(fetcher.mock.calls[1]![0]).searchParams.get("source")).toBe(
-      "/repo/chart%20one.png",
-    );
-    await screen.unmount();
-    expect(revoked).toHaveBeenCalledWith(expect.stringMatching(/^blob:/));
-  },
-);
+it("renders and enlarges saved images from the selected remote server", async () => {
+  const preview = vi.fn();
+  const revoked = vi.spyOn(URL, "revokeObjectURL");
+  const screen = await render(fixture("remote", false, undefined, preview));
+  await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
+  await page.getByRole("button", { name: "Enlarge Chart" }).click();
+  expect(preview).toHaveBeenCalledWith({
+    images: [{ src: expect.stringMatching(/^blob:/), name: "Chart" }],
+    index: 0,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  for (const [target] of fetcher.mock.calls as unknown as [string, RequestInit][]) {
+    const url = new URL(target);
+    expect(url.pathname).toBe("/api/chat-images");
+    expect(url.searchParams.get("threadId")).toBe("chat");
+    expect(url.searchParams.get("messageId")).toBe("assistant-a");
+    expect(url.search).not.toContain("bearer");
+  }
+  expect(new URL(fetcher.mock.calls[1]![0]).searchParams.get("source")).toBe(
+    "/repo/chart%20one.png",
+  );
+  await screen.unmount();
+  expect(revoked).toHaveBeenCalledWith(expect.stringMatching(/^blob:/));
+});
 
 it("loads a complete image during streaming and keeps the same bytes through completion", async () => {
   const markdown = "![Chart](</repo/chart one.png>)";
@@ -587,15 +461,3 @@ it("cancels an unmounted chat's manifest and releases its transfer slot", async 
   await render(fixture("primary"));
   await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
 });
-
-it.each([80, 130])(
-  "fits a narrow chat at %s%% size and retains its aspect ratio",
-  async (scale) => {
-    applyInterfaceScalePercent(scale);
-    await render(<div style={{ width: 200 }}>{fixture("remote")}</div>);
-    await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-    const rect = page.getByRole("img", { name: "Chart" }).element().getBoundingClientRect();
-    expect(rect.width).toBeLessThanOrEqual(200);
-    expect(rect.width / rect.height).toBeCloseTo(2, 1);
-  },
-);

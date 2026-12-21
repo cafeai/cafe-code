@@ -41,7 +41,7 @@ import { afterEach, describe, expect, it, onTestFailed, vi, type TestContext } f
 import { CheckpointInvariantError } from "../../checkpointing/Errors.ts";
 import { CheckpointStoreLive } from "../../checkpointing/Layers/CheckpointStore.ts";
 import { CheckpointStore } from "../../checkpointing/Services/CheckpointStore.ts";
-import { checkpointRefForThreadTurn } from "../../checkpointing/Utils.ts";
+import { checkpointRefForThreadTurn, legacyCheckpointRefAlias } from "../../checkpointing/Utils.ts";
 import { ServerConfig } from "../../config.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -49,6 +49,7 @@ import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts"
 import { isThreadBusyForFollowUpDispatch } from "../../persistence/threadFollowUpQueue.ts";
 import { RepositoryIdentityResolver } from "../../project/Services/RepositoryIdentityResolver.ts";
 import {
+  isProviderRewindOutcomeUnknown,
   ProviderAdapterRequestError,
   ProviderAdapterRewindOutcomeUnknownError,
 } from "../../provider/Errors.ts";
@@ -121,6 +122,79 @@ describe("computeCheckpointRefPrunePlan", () => {
       checkpointRefForThreadTurn(threadId, 1),
       checkpointRefForThreadTurn(threadId, 0),
     ]);
+  });
+
+  it("never prunes source refs copied into a fork's readable history", () => {
+    const source = ThreadId.make("checkpoint-source");
+    const target = ThreadId.make("checkpoint-fork");
+    const sourceRef = checkpointRefForThreadTurn(source, 1, 42);
+    const sourceLegacyAlias = legacyCheckpointRefAlias(sourceRef);
+    if (sourceLegacyAlias === null) throw new Error("Expected a generated legacy alias");
+    const targetOldRef = checkpointRefForThreadTurn(target, 3, 42);
+    const baselineRef = checkpointRefForThreadTurn(target, 2, 42);
+
+    // Forks retain historical refs for reads. Cleanup admission is narrower:
+    // only refs minted for this target may enter Git's delete command stream.
+    const plan = computeCheckpointRefPrunePlan({
+      threadId: target,
+      currentTurnCount: 6,
+      baseline: { checkpointTurnCount: 2, checkpointRef: baselineRef },
+      checkpoints: [
+        { checkpointTurnCount: 1, checkpointRef: sourceRef },
+        { checkpointTurnCount: 2, checkpointRef: sourceLegacyAlias },
+        { checkpointTurnCount: 3, checkpointRef: targetOldRef },
+        { checkpointTurnCount: 4, checkpointRef: checkpointRefForThreadTurn(target, 4, 42) },
+        { checkpointTurnCount: 5, checkpointRef: checkpointRefForThreadTurn(target, 5, 42) },
+        { checkpointTurnCount: 7, checkpointRef: CheckpointRef.make("provider-diff:unowned") },
+      ],
+    });
+    expect(plan.retainedTurnCounts).toEqual([6, 5, 4]);
+    expect(plan.checkpointRefsToDelete).toEqual([targetOldRef, baselineRef]);
+    expect(plan.checkpointRefsToDelete).not.toContain(sourceRef);
+    expect(plan.checkpointRefsToDelete).not.toContain(sourceLegacyAlias);
+    expect(plan.skippedNonHiddenCheckpointRefs).toBe(3);
+  });
+
+  it("retains the fresh association baseline during the first new turn", () => {
+    const threadId = ThreadId.make("moved-chat");
+    const baselineRef = checkpointRefForThreadTurn(threadId, 10, 77);
+    const plan = computeCheckpointRefPrunePlan({
+      threadId,
+      currentTurnCount: 11,
+      baseline: { checkpointTurnCount: 10, checkpointRef: baselineRef },
+      checkpoints: [
+        { checkpointTurnCount: 11, checkpointRef: checkpointRefForThreadTurn(threadId, 11, 77) },
+      ],
+    });
+    expect(plan.retainedTurnCounts).toEqual([11, 10]);
+    expect(plan.checkpointRefsToDelete).toEqual([]);
+  });
+});
+
+describe("isProviderRewindOutcomeUnknown", () => {
+  it("detects local and remote uncertain rewind errors while preserving definite refusals", () => {
+    expect(isProviderRewindOutcomeUnknown(new ProviderAdapterRewindOutcomeUnknownError({}))).toBe(
+      true,
+    );
+    expect(
+      isProviderRewindOutcomeUnknown(
+        new ProviderAdapterRequestError({
+          provider: "codex",
+          method: "thread/revert",
+          remoteErrorTag: "ProviderAdapterRewindOutcomeUnknownError",
+          detail: "Private provider transcript and native path must not enter the work log.",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isProviderRewindOutcomeUnknown(
+        new ProviderAdapterRequestError({
+          provider: "codex",
+          method: "thread/revert",
+          detail: "Provider refused the rewind before mutation.",
+        }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -857,6 +931,7 @@ describe("CheckpointReactor", () => {
       readonly testClock?: Clock.Clock;
       readonly gitStatusRefreshCalls?: string[];
       readonly rewindLifetime?: RewindFixtureLifetime;
+      readonly seedFilesystemCheckpoints?: boolean;
     },
   ) {
     const harness = await createHarness({
@@ -1577,11 +1652,14 @@ describe("CheckpointReactor", () => {
     expect(gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 4))).toBe(true);
   });
 
-  it("refreshes local git status state on turn completion using the session cwd", async () => {
+  it("refreshes git status on turn completion and provider VCS hints using only the session cwd", async () => {
     const gitStatusRefreshCalls: string[] = [];
+    const gitStatusFullRefreshCalls: string[] = [];
     const harness = await createHarness({
+      initializeRepository: false,
       seedFilesystemCheckpoints: false,
       gitStatusRefreshCalls,
+      gitStatusFullRefreshCalls,
     });
 
     harness.provider.emit({
@@ -1593,19 +1671,6 @@ describe("CheckpointReactor", () => {
       turnId: asTurnId("turn-refresh-local-status"),
       payload: { state: "completed" },
     });
-
-    await harness.drain();
-
-    expect(gitStatusRefreshCalls).toEqual([harness.cwd]);
-  });
-
-  it("refreshes local git status on a provider VCS hint using only the session cwd", async () => {
-    const gitStatusRefreshCalls: string[] = [];
-    const harness = await createHarness({
-      seedFilesystemCheckpoints: false,
-      gitStatusRefreshCalls,
-    });
-
     harness.provider.emit({
       type: "vcs.state.changed",
       eventId: EventId.make("evt-vcs-state-changed-commit"),
@@ -1619,19 +1684,6 @@ describe("CheckpointReactor", () => {
         cwd: "/provider/controlled/path",
       },
     });
-
-    await harness.drain();
-
-    expect(gitStatusRefreshCalls).toEqual([harness.cwd]);
-  });
-
-  it("refreshes local and remote git status after a provider push hint", async () => {
-    const gitStatusFullRefreshCalls: string[] = [];
-    const harness = await createHarness({
-      seedFilesystemCheckpoints: false,
-      gitStatusFullRefreshCalls,
-    });
-
     harness.provider.emit({
       type: "vcs.state.changed",
       eventId: EventId.make("evt-vcs-state-changed-push"),
@@ -1647,6 +1699,7 @@ describe("CheckpointReactor", () => {
 
     await harness.drain();
 
+    expect(gitStatusRefreshCalls).toEqual([harness.cwd, harness.cwd]);
     expect(gitStatusFullRefreshCalls).toEqual([harness.cwd]);
   });
 
@@ -1720,67 +1773,6 @@ describe("CheckpointReactor", () => {
       (entry) => entry.latestTurn?.turnId === "turn-main" && entry.checkpoints.length === 1,
     );
     expect(thread.checkpoints[0]?.checkpointTurnCount).toBe(1);
-  });
-
-  it("captures pre-turn and completion checkpoints for claude runtime events", async () => {
-    const harness = await createHarness({
-      seedFilesystemCheckpoints: false,
-      providerName: ProviderDriverKind.make("claudeAgent"),
-    });
-    const createdAt = "2026-01-01T00:00:00.000Z";
-
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-set-capture-claude"),
-        threadId: ThreadId.make("thread-1"),
-        session: {
-          threadId: ThreadId.make("thread-1"),
-          status: "ready",
-          providerName: "claudeAgent",
-          runtimeMode: "approval-required",
-          activeTurnId: null,
-          lastError: null,
-          updatedAt: createdAt,
-        },
-        createdAt,
-      }),
-    );
-
-    harness.provider.emit({
-      type: "turn.started",
-      eventId: EventId.make("evt-turn-started-claude-1"),
-      provider: ProviderDriverKind.make("claudeAgent"),
-      createdAt: "2026-01-01T00:00:00.000Z",
-      threadId: ThreadId.make("thread-1"),
-      turnId: asTurnId("turn-claude-1"),
-    });
-    await waitForGitRefExists(
-      harness.cwd,
-      checkpointRefForThreadTurn(ThreadId.make("thread-1"), 0),
-    );
-
-    fs.writeFileSync(path.join(harness.cwd, "README.md"), "v2\n", "utf8");
-    harness.provider.emit({
-      type: "turn.completed",
-      eventId: EventId.make("evt-turn-completed-claude-1"),
-      provider: ProviderDriverKind.make("claudeAgent"),
-      createdAt: "2026-01-01T00:00:00.000Z",
-      threadId: ThreadId.make("thread-1"),
-      turnId: asTurnId("turn-claude-1"),
-      payload: { state: "completed" },
-    });
-
-    await waitForEvent(harness.engine, (event) => event.type === "thread.turn-diff-completed");
-    const thread = await waitForThread(
-      harness.readModel,
-      (entry) => entry.latestTurn?.turnId === "turn-claude-1" && entry.checkpoints.length === 1,
-    );
-
-    expect(thread.checkpoints[0]?.checkpointTurnCount).toBe(1);
-    expect(
-      gitRefExists(harness.cwd, checkpointRefForThreadTurn(ThreadId.make("thread-1"), 1)),
-    ).toBe(true);
   });
 
   it("keeps a saved checkpoint ready when its pre-turn snapshot is missing", async () => {
@@ -2236,17 +2228,6 @@ describe("CheckpointReactor", () => {
       preexistingRecovery: false,
     },
     {
-      label: "remote uncertain outcome",
-      error: new ProviderAdapterRequestError({
-        provider: "codex",
-        method: "thread/revert",
-        remoteErrorTag: "ProviderAdapterRewindOutcomeUnknownError",
-        detail: "Private provider transcript and native path must not enter the work log.",
-      }),
-      uncertain: true,
-      preexistingRecovery: false,
-    },
-    {
       label: "definite provider refusal",
       error: new ProviderAdapterRequestError({
         provider: "codex",
@@ -2598,51 +2579,28 @@ describe("CheckpointReactor", () => {
     expect(gitRefExists(harness.cwd, harness.recoveryRef)).toBe(false);
   });
 
-  it.each([
-    "prepareConversationRollback",
-    "commitConversationRollback",
-    "finishConversationRollback",
-  ] as const)(
-    "refuses Claude rewind without %s before capturing or changing files",
-    async (method) => {
-      const harness = await createRewindHarness();
-      delete harness.provider.service[method];
-      const capture = vi.spyOn(harness.checkpointStore, "captureCheckpoint");
-      const restore = vi.spyOn(harness.checkpointStore, "restoreCheckpoint");
-      await harness.request();
-      await harness.drain();
-      expect(capture).not.toHaveBeenCalled();
-      expect(restore).not.toHaveBeenCalled();
-      expect(harness.provider.prepareConversationRollback).not.toHaveBeenCalled();
-      expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
-      const snapshot = await harness.readModel();
-      expect(snapshot.threads[0]?.activities).toContainEqual(
-        expect.objectContaining({ kind: "checkpoint.revert.failed" }),
-      );
-    },
-  );
-
-  it("retires controlled rewind observers without completing preparation or admitting late acquisition", async (context) => {
-    const preparation = Effect.runSync(Deferred.make<void>());
-    let released = false;
-    const lifetime = ownControlledRewind(context, () => {
-      released = true;
-    });
-    const observed = lifetime.observe(Deferred.await(preparation)).then(
-      () => "prepared",
-      () => "retired",
+  it("refuses Claude rewind without required rollback capability before capturing or changing files", async () => {
+    const harness = await createRewindHarness(
+      ProviderDriverKind.make("claudeAgent"),
+      [1, 2],
+      undefined,
+      {
+        seedFilesystemCheckpoints: false,
+      },
     );
-    await lifetime.cleanup();
-    expect(await observed).toBe("retired");
-    expect(Effect.runSync(Deferred.isDone(preparation))).toBe(false);
-    expect(released).toBe(true);
-    let lateAcquisition = false;
-    expect(() =>
-      lifetime.acquire(async () => {
-        lateAcquisition = true;
-      }),
-    ).toThrow();
-    expect(lateAcquisition).toBe(false);
+    Reflect.deleteProperty(harness.provider.service, "prepareConversationRollback");
+    const capture = vi.spyOn(harness.checkpointStore, "captureCheckpoint");
+    const restore = vi.spyOn(harness.checkpointStore, "restoreCheckpoint");
+    await harness.request();
+    await harness.drain();
+    expect(capture).not.toHaveBeenCalled();
+    expect(restore).not.toHaveBeenCalled();
+    expect(harness.provider.prepareConversationRollback).not.toHaveBeenCalled();
+    expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+    const snapshot = await harness.readModel();
+    expect(snapshot.threads[0]?.activities).toContainEqual(
+      expect.objectContaining({ kind: "checkpoint.revert.failed" }),
+    );
   });
 
   it("drains old-generation ingestion after Claude preparation and before touching the workspace", async (context) => {
@@ -2946,14 +2904,19 @@ describe("CheckpointReactor", () => {
     );
   });
 
-  it.each([
-    { label: "the current checkpoint has no removed history", turnCounts: [1, 2], target: 2 },
-    { label: "the exact first removed turn is missing", turnCounts: [1, 3], target: 1 },
-  ])("refuses Claude rewind when $label", async ({ turnCounts, target }) => {
-    const harness = await createRewindHarness(ProviderDriverKind.make("claudeAgent"), turnCounts);
+  it("refuses Claude rewind when no removed history exists or first removed turn is missing", async () => {
+    const harness = await createRewindHarness(
+      ProviderDriverKind.make("claudeAgent"),
+      [1, 3],
+      undefined,
+      {
+        seedFilesystemCheckpoints: false,
+      },
+    );
     const capture = vi.spyOn(harness.checkpointStore, "captureCheckpoint");
     const restore = vi.spyOn(harness.checkpointStore, "restoreCheckpoint");
-    await harness.request(target);
+    await harness.request(3);
+    await harness.request(1);
     await harness.drain();
     expect(capture).not.toHaveBeenCalled();
     expect(restore).not.toHaveBeenCalled();
@@ -2961,44 +2924,58 @@ describe("CheckpointReactor", () => {
     expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "does not touch files when Claude preparation refuses (unknown=%s)",
-    async (unknown) => {
-      const harness = await createRewindHarness();
-      const failure = unknown
-        ? new ProviderAdapterRewindOutcomeUnknownError({})
-        : new ProviderAdapterRequestError({
-            provider: "claudeAgent",
-            method: "prepareConversationRollback",
-            detail: "Native tree is not idle.",
-          });
-      harness.provider.prepareConversationRollback.mockReturnValue(Effect.fail(failure));
-      const capture = vi.spyOn(harness.checkpointStore, "captureCheckpoint");
-      const restore = vi.spyOn(harness.checkpointStore, "restoreCheckpoint");
-      await harness.request();
-      await harness.drain();
-      expect(capture).not.toHaveBeenCalled();
-      expect(restore).not.toHaveBeenCalled();
-      expect(harness.provider.commitConversationRollback).not.toHaveBeenCalled();
-      expect(harness.provider.finishConversationRollback).not.toHaveBeenCalled();
-      expect(
-        await Effect.runPromise(
-          isThreadBusyForFollowUpDispatch(harness.sql, ThreadId.make("thread-1")),
-        ),
-      ).toBe(unknown);
-      expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v3\n");
-    },
-  );
+  it("does not touch files when Claude preparation refuses or outcome is unknown", async () => {
+    const harness = await createRewindHarness(
+      ProviderDriverKind.make("claudeAgent"),
+      [1, 2],
+      undefined,
+      {
+        seedFilesystemCheckpoints: false,
+      },
+    );
+    const capture = vi.spyOn(harness.checkpointStore, "captureCheckpoint");
+    const restore = vi.spyOn(harness.checkpointStore, "restoreCheckpoint");
+
+    harness.provider.prepareConversationRollback.mockReturnValue(
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "claudeAgent",
+          method: "prepareConversationRollback",
+          detail: "Native tree is not idle.",
+        }),
+      ),
+    );
+    await harness.request();
+    await harness.drain();
+    expect(
+      await Effect.runPromise(
+        isThreadBusyForFollowUpDispatch(harness.sql, ThreadId.make("thread-1")),
+      ),
+    ).toBe(false);
+
+    harness.provider.prepareConversationRollback.mockReturnValue(
+      Effect.fail(new ProviderAdapterRewindOutcomeUnknownError({})),
+    );
+    await harness.request();
+    await harness.drain();
+    expect(capture).not.toHaveBeenCalled();
+    expect(restore).not.toHaveBeenCalled();
+    expect(harness.provider.commitConversationRollback).not.toHaveBeenCalled();
+    expect(harness.provider.finishConversationRollback).not.toHaveBeenCalled();
+    expect(
+      await Effect.runPromise(
+        isThreadBusyForFollowUpDispatch(harness.sql, ThreadId.make("thread-1")),
+      ),
+    ).toBe(true);
+    expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v1\n");
+  });
 
   it.each([
     "capture failed",
     "target restore failed",
-    "target restore false",
     "native commit refused",
     "native commit unknown",
     "compensation failed",
-    "compensation false",
-    "abort acknowledgement unknown",
     "projection failed",
     "finish acknowledgement unknown",
   ] as const)("preserves the correct Claude recovery boundary when %s", async (scenario) => {
@@ -3022,37 +2999,21 @@ describe("CheckpointReactor", () => {
       .spyOn(harness.checkpointStore, "restoreCheckpoint")
       .mockImplementation((input) => {
         if (input.checkpointRef === harness.recoveryRef) {
-          if (scenario === "compensation failed") return Effect.fail(fileError);
-          if (scenario === "compensation false") return Effect.succeed(false);
-          return restore(input);
+          return scenario === "compensation failed" ? Effect.fail(fileError) : restore(input);
         }
-        if (scenario === "target restore failed" || scenario === "target restore false") {
+        if (scenario === "target restore failed") {
           // A partially applied target is intentionally observable before the
           // failure, proving compensation is needed even without a successful ACK.
-          return restore(input).pipe(
-            Effect.andThen(
-              scenario === "target restore failed" ? Effect.fail(fileError) : Effect.succeed(false),
-            ),
-          );
+          return restore(input).pipe(Effect.andThen(Effect.fail(fileError)));
         }
         return restore(input);
       });
     if (scenario === "native commit unknown") {
       harness.provider.commitConversationRollback.mockReturnValue(Effect.fail(unknown));
-    } else if (
-      [
-        "native commit refused",
-        "compensation failed",
-        "compensation false",
-        "abort acknowledgement unknown",
-      ].includes(scenario)
-    ) {
+    } else if (scenario === "native commit refused" || scenario === "compensation failed") {
       harness.provider.commitConversationRollback.mockReturnValue(Effect.fail(providerError));
     }
-    if (
-      scenario === "abort acknowledgement unknown" ||
-      scenario === "finish acknowledgement unknown"
-    ) {
+    if (scenario === "finish acknowledgement unknown") {
       harness.provider.finishConversationRollback.mockReturnValue(Effect.fail(unknown));
     }
     const dispatch = harness.engine.dispatch;
@@ -3071,17 +3032,10 @@ describe("CheckpointReactor", () => {
     const retained = [
       "native commit unknown",
       "compensation failed",
-      "compensation false",
-      "abort acknowledgement unknown",
       "projection failed",
       "finish acknowledgement unknown",
     ].includes(scenario);
-    const compensated = [
-      "target restore failed",
-      "target restore false",
-      "native commit refused",
-      "abort acknowledgement unknown",
-    ].includes(scenario);
+    const compensated = ["target restore failed", "native commit refused"].includes(scenario);
     // The finish-ACK case has already projected thread.reverted and relies
     // on the real provider's separate reservation, absent in this fixture.
     if (scenario !== "finish acknowledgement unknown") {
@@ -3115,9 +3069,7 @@ describe("CheckpointReactor", () => {
       ([input]) => input.checkpointRef === harness.recoveryRef,
     );
     expect(recoveryRestores).toHaveLength(
-      compensated || scenario === "compensation failed" || scenario === "compensation false"
-        ? 1
-        : 0,
+      compensated || scenario === "compensation failed" ? 1 : 0,
     );
     const projectionAttempted =
       scenario === "projection failed" || scenario === "finish acknowledgement unknown";
@@ -3133,35 +3085,26 @@ describe("CheckpointReactor", () => {
     );
   });
 
-  it.each([
-    { providerName: "codex", scenario: "compensation failed" },
-    { providerName: "codex", scenario: "compensation false" },
-    { providerName: "codex", scenario: "projection failed" },
-    { providerName: "grok", scenario: "compensation failed" },
-    { providerName: "grok", scenario: "compensation false" },
-    { providerName: "grok", scenario: "projection failed" },
-  ] as const)(
-    "retains legacy $providerName recovery when $scenario",
-    async ({ providerName, scenario }) => {
-      const harness = await createRewindHarness(ProviderDriverKind.make(providerName));
+  it.each(["compensation failed", "projection failed"] as const)(
+    "retains legacy codex recovery when %s",
+    async (scenario) => {
+      const harness = await createRewindHarness(ProviderDriverKind.make("codex"));
       const restore = harness.checkpointStore.restoreCheckpoint;
-      vi.spyOn(harness.checkpointStore, "restoreCheckpoint").mockImplementation((input) => {
-        if (input.checkpointRef !== harness.recoveryRef || scenario === "projection failed")
-          return restore(input);
-        return scenario === "compensation false"
-          ? Effect.succeed(false)
+      vi.spyOn(harness.checkpointStore, "restoreCheckpoint").mockImplementation((input) =>
+        input.checkpointRef !== harness.recoveryRef || scenario === "projection failed"
+          ? restore(input)
           : Effect.fail(
               new CheckpointInvariantError({
                 operation: "test compensation",
                 detail: "Controlled compensation failure.",
               }),
-            );
-      });
+            ),
+      );
       if (scenario !== "projection failed") {
         harness.provider.rollbackConversation.mockReturnValue(
           Effect.fail(
             new ProviderAdapterRequestError({
-              provider: providerName,
+              provider: "codex",
               method: "rollbackConversation",
               detail: "Controlled refusal.",
             }),

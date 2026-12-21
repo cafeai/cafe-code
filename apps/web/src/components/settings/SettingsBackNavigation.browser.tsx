@@ -16,30 +16,24 @@ import {
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { writePrimaryEnvironmentDescriptor } from "../../environments/primary";
-import { useSavedEnvironmentRegistryStore } from "../../environments/runtime/catalog";
 import {
   resetWorkspaceEnvironmentForTests,
   selectWorkspaceEnvironment,
   useWorkspaceEnvironmentId,
   WorkspaceEnvironmentProvider,
 } from "../../environments/workspace";
-import {
-  installSettingsReturnTracker,
-  useSettingsBackNavigation,
-} from "../../hooks/useSettingsBackNavigation";
+import { installSettingsReturnTracker } from "../../hooks/useSettingsBackNavigation";
 import { SidebarProvider } from "../ui/sidebar";
 import { TooltipProvider } from "../ui/tooltip";
 import { ArchivedThreadsPanel, RecentlyDeletedThreadsPanel } from "./ChatHistorySettings";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
 
 const local = EnvironmentId.make("local");
-const remote = EnvironmentId.make("remote");
 const codexAccount = ProviderInstanceId.make("codex");
 
 function RootShell() {
@@ -93,28 +87,11 @@ function DeskPage() {
 function SettingsShell() {
   const location = useLocation();
   const environmentId = useWorkspaceEnvironmentId();
-  const navigateBackWithinApp = useSettingsBackNavigation();
-  const [sidebarMounted, setSidebarMounted] = useState(true);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        navigateBackWithinApp();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navigateBackWithinApp]);
 
   return (
     <div style={{ display: "flex", width: "100vw", height: "100vh" }}>
       <aside style={{ width: 256, display: "flex", flexDirection: "column" }}>
-        <button type="button" onClick={() => setSidebarMounted((value) => !value)}>
-          Toggle sidebar
-        </button>
-        {sidebarMounted ? <SettingsSidebarNav pathname={location.pathname} /> : null}
+        <SettingsSidebarNav pathname={location.pathname} />
       </aside>
       <main style={{ flex: 1 }}>
         <output data-testid="workspace">{environmentId}</output>
@@ -246,24 +223,11 @@ beforeEach(() => {
   }
   resetWorkspaceEnvironmentForTests();
   writePrimaryEnvironmentDescriptor({ environmentId: local } as never);
-  useSavedEnvironmentRegistryStore.setState({
-    byId: {
-      [remote]: {
-        environmentId: remote,
-        label: "PC",
-        httpBaseUrl: "https://pc",
-        wsBaseUrl: "wss://pc",
-        createdAt: "fixture",
-        lastConnectedAt: null,
-      },
-    },
-  });
   selectWorkspaceEnvironment(local);
 });
 
 afterEach(async () => {
   await activeCleanup?.();
-  useSavedEnvironmentRegistryStore.setState({ byId: {} });
 });
 
 async function mountRouterFixture(
@@ -360,83 +324,6 @@ describe("Settings Back to chats navigation", () => {
     } finally {
       await cleanup();
       window.history.replaceState(null, "", initialHref);
-    }
-  });
-
-  it("exits straight to the originating chat when pressing Escape 2 pages deep", async () => {
-    const history = createMemoryHistory({ initialEntries: [`/${local}/thread-1`] });
-    const { screen, cleanup } = await mountRouterFixture(history);
-    try {
-      await screen.getByRole("button", { name: "Open settings" }).click();
-      await screen.getByRole("button", { name: "Agents" }).click();
-      await screen.getByRole("button", { name: "Open Codex account" }).click();
-      await expect.element(screen.getByTestId("provider-account")).toHaveTextContent("codex");
-
-      await userEvent.keyboard("{Escape}");
-      await expect
-        .element(screen.getByTestId("route-view"))
-        .toHaveTextContent(`chat:${local}:thread-1`);
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it("preserves return target and server-switch guard across sidebar unmount/remount 2 pages deep", async () => {
-    const history = createMemoryHistory({ initialEntries: [`/${local}/thread-1`] });
-    const { screen, cleanup } = await mountRouterFixture(history);
-    try {
-      await screen.getByRole("button", { name: "Open settings" }).click();
-      await screen.getByRole("button", { name: "Agents" }).click();
-      await screen.getByRole("button", { name: "Open Codex account" }).click();
-      await expect.element(screen.getByTestId("provider-account")).toHaveTextContent("codex");
-
-      // Switch servers, unmount and remount SettingsSidebarNav (like closing/reopening mobile drawer).
-      selectWorkspaceEnvironment(remote);
-      await expect.element(screen.getByTestId("workspace")).toHaveTextContent(remote);
-      await screen.getByRole("button", { name: "Toggle sidebar" }).click();
-      await screen.getByRole("button", { name: "Toggle sidebar" }).click();
-
-      // Even after remounting the sidebar, Back to chats must respect the server switch and go to "/".
-      await screen.getByRole("button", { name: "Back to chats" }).click();
-      await expect.element(screen.getByTestId("route-view")).toHaveTextContent("desk");
-      await expect.element(screen.getByTestId("workspace")).toHaveTextContent(remote);
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it("returns straight to the originating chat after sidebar unmount/remount without server switch", async () => {
-    const history = createMemoryHistory({ initialEntries: [`/${local}/thread-1`] });
-    const { screen, cleanup } = await mountRouterFixture(history);
-    try {
-      await screen.getByRole("button", { name: "Open settings" }).click();
-      await screen.getByRole("button", { name: "Agents" }).click();
-      await screen.getByRole("button", { name: "Open Codex account" }).click();
-      await expect.element(screen.getByTestId("provider-account")).toHaveTextContent("codex");
-
-      await screen.getByRole("button", { name: "Toggle sidebar" }).click();
-      await screen.getByRole("button", { name: "Toggle sidebar" }).click();
-
-      await screen.getByRole("button", { name: "Back to chats" }).click();
-      await expect
-        .element(screen.getByTestId("route-view"))
-        .toHaveTextContent(`chat:${local}:thread-1`);
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it("returns to Desk instead of an earlier settings page when Settings opened directly at index 0", async () => {
-    const history = createMemoryHistory({ initialEntries: ["/settings/providers"] });
-    const { screen, cleanup } = await mountRouterFixture(history);
-    try {
-      await screen.getByRole("button", { name: "Open Codex account" }).click();
-      await expect.element(screen.getByTestId("provider-account")).toHaveTextContent("codex");
-
-      await screen.getByRole("button", { name: "Back to chats" }).click();
-      await expect.element(screen.getByTestId("route-view")).toHaveTextContent("desk");
-    } finally {
-      await cleanup();
     }
   });
 

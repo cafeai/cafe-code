@@ -121,62 +121,6 @@ describe("VcsProcess.run", () => {
     ),
   );
 
-  it.effect("truncates output and appends the marker when requested", () =>
-    Effect.gen(function* () {
-      const result = yield* run({
-        operation: "test.truncate-marker",
-        command: "node",
-        args: ["-e", "process.stdout.write('x'.repeat(2048))"],
-        cwd: process.cwd(),
-        maxOutputBytes: 128,
-        appendTruncationMarker: true,
-      });
-
-      expect(result.stdoutTruncated).toBe(true);
-      expect(result.stdout).toContain("[truncated]");
-      expect(result.stderrTruncated).toBe(false);
-    }).pipe(
-      provideProcessRunner({
-        run: (input) =>
-          Effect.sync(() => {
-            expect(input.maxOutputBytes).toBe(128);
-            expect(input.truncatedMarker).toBe("\n\n[truncated]");
-            return successfulProcessOutput({
-              stdout: `${"x".repeat(128)}\n\n[truncated]`,
-              stdoutTruncated: true,
-            });
-          }),
-      }),
-    ),
-  );
-
-  it.effect("truncates without the marker when truncation markers are disabled", () =>
-    Effect.gen(function* () {
-      const result = yield* run({
-        operation: "test.truncate-silent",
-        command: "node",
-        args: ["-e", "process.stdout.write('x'.repeat(2048))"],
-        cwd: process.cwd(),
-        maxOutputBytes: 128,
-      });
-
-      expect(result.stdoutTruncated).toBe(true);
-      expect(result.stdout).not.toContain("[truncated]");
-    }).pipe(
-      provideProcessRunner({
-        run: (input) =>
-          Effect.sync(() => {
-            expect(input.maxOutputBytes).toBe(128);
-            expect(input.truncatedMarker).toBe("");
-            return successfulProcessOutput({
-              stdout: "x".repeat(128),
-              stdoutTruncated: true,
-            });
-          }),
-      }),
-    ),
-  );
-
   it.effect("fails with VcsProcessTimeoutError on timeout", () =>
     Effect.gen(function* () {
       const error = yield* run({

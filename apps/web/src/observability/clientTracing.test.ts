@@ -241,63 +241,6 @@ describe("clientTracing byte-bounded OTLP batching", () => {
     expect(receivedSpans[0]?.droppedAttributesCount).toBeGreaterThanOrEqual(1);
   });
 
-  it("resumes chunked retries after HTTP 502 without resending already-accepted chunks", async () => {
-    const sentChunkPayloads: Array<{
-      readonly spanNames: ReadonlyArray<string>;
-      readonly status: number;
-    }> = [];
-    let failedSecondChunkOnce = false;
-
-    mockFetchAppResource.mockImplementation(async (_input, init) => {
-      const bodyText =
-        typeof init?.body === "string"
-          ? init.body
-          : init?.body instanceof Uint8Array
-            ? new TextDecoder().decode(init.body)
-            : "";
-      const parsed = JSON.parse(bodyText) as {
-        resourceSpans: Array<{
-          scopeSpans: Array<{ spans: Array<{ name: string }> }>;
-        }>;
-      };
-      const spanNames = parsed.resourceSpans.flatMap((rs) =>
-        rs.scopeSpans.flatMap((ss) => ss.spans.map((span) => span.name)),
-      );
-      if (sentChunkPayloads.length === 1 && !failedSecondChunkOnce) {
-        failedSecondChunkOnce = true;
-        sentChunkPayloads.push({ spanNames, status: 502 });
-        return new Response("Bad Gateway", { status: 502 });
-      }
-      sentChunkPayloads.push({ spanNames, status: 204 });
-      return new Response(null, { status: 204 });
-    });
-
-    await configureClientTracing({
-      exportIntervalMs: 15_000,
-      maxBatchBytes: 8 * 1024,
-    });
-
-    const mediumPayload = "m".repeat(5 * 1024);
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        yield* Effect.void.pipe(
-          Effect.withSpan("chunk-0-span", { attributes: { payload: mediumPayload } }),
-        );
-        yield* Effect.void.pipe(
-          Effect.withSpan("chunk-1-span", { attributes: { payload: mediumPayload } }),
-        );
-      }).pipe(Effect.provide(ClientTracingLive)),
-    );
-
-    await __resetClientTracingForTests();
-
-    expect(sentChunkPayloads).toEqual([
-      { spanNames: ["chunk-0-span"], status: 204 },
-      { spanNames: ["chunk-1-span"], status: 502 },
-      { spanNames: ["chunk-1-span"], status: 204 },
-    ]);
-  });
-
   it("continues uploading sibling chunks even if an upstream enforces a stricter HTTP 413 cap", async () => {
     const payload = JSON.stringify({
       resourceSpans: [
@@ -366,5 +309,17 @@ describe("clientTracing byte-bounded OTLP batching", () => {
     expect((await boundedFetch(endpoint, request)).status).toBe(204);
     expect(mockFetch).toHaveBeenCalledTimes(3);
     expect(mockFetch.mock.calls[2]?.[1]?.body).toBe(mockFetch.mock.calls[1]?.[1]?.body);
+
+    const bytesFetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 502 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const bytesBoundedFetch = makeByteBoundedOtlpFetch(bytesFetch, 450);
+    const byteRequest = { method: "POST", body: utf8Encoder.encode(body) };
+    expect((await bytesBoundedFetch(endpoint, byteRequest)).status).toBe(502);
+    expect((await bytesBoundedFetch(endpoint, byteRequest)).status).toBe(204);
+    expect(bytesFetch).toHaveBeenCalledTimes(3);
+    expect(bytesFetch.mock.calls[2]?.[1]?.body).toBe(bytesFetch.mock.calls[1]?.[1]?.body);
   });
 });

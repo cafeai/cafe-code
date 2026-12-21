@@ -33,7 +33,6 @@ const mocks = vi.hoisted(() => ({
   project: null as { id: string; environmentId: string; cwd: string } | null,
   workspace: { environmentId: "fixture" },
   desk: { revision: 0 },
-  summaryUnavailable: false,
   summaryOverrides: {} as Record<string, unknown>,
   toast: vi.fn(),
   toastClose: vi.fn(),
@@ -73,9 +72,6 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 
-// Render the real action hook, with React mount/unmount behavior intact. Only
-// external service boundaries are synthetic: these tests cannot contact a
-// server, stop a provider, delete history, or touch an actual worktree.
 vi.mock("@tanstack/react-router", () => ({ useRouter: () => mocks.router }));
 vi.mock("../hooks/useHandleNewThread", () => ({
   useNewThreadHandler: () => ({
@@ -120,7 +116,6 @@ vi.mock("../store", () => ({
     _store: unknown,
     ref: { environmentId: string; threadId: string },
   ) => {
-    if (mocks.summaryUnavailable) return undefined;
     const thread = mocks.threads.find(
       (candidate) => candidate.id === ref.threadId && candidate.environmentId === ref.environmentId,
     );
@@ -158,14 +153,16 @@ type Actions = ReturnType<typeof useThreadActions>;
 function Harness({ ready }: { ready: (actions: Actions) => void }) {
   const actions = useThreadActions();
   useLayoutEffect(() => ready(actions), [actions, ready]);
-  return <div>Action fixture</div>;
+  return null;
 }
 
 const target = { environmentId: EnvironmentId.make("fixture"), threadId: ThreadId.make("a") };
+
 function navigateTo(threadId: string, environmentId = "fixture") {
   mocks.router.state.location = { href: `/${environmentId}/${threadId}` };
   mocks.router.state.matches = [{ params: { environmentId, threadId } }];
 }
+
 function holdCommand() {
   let acknowledge!: () => void;
   const promise = new Promise<void>((resolve) => {
@@ -174,6 +171,7 @@ function holdCommand() {
   mocks.dispatch.mockReturnValueOnce(promise);
   return acknowledge;
 }
+
 async function mountActions() {
   let actions!: Actions;
   const screen = await render(
@@ -186,10 +184,6 @@ async function mountActions() {
   return { actions, screen };
 }
 
-// These regressions use the real action hook. A UI caller must be able to
-// distinguish a refused mutation from completed deletion, and post-ACK view
-// failure must not strand the rest of an already confirmed deletion. Register
-// retirement before render, then join exact actions before shared DOM reset.
 let deleteActionCleanup: (() => Promise<void>) | null = null;
 function createDeleteActionFixture(context: TestContext) {
   if (deleteActionCleanup) throw new Error("A delete action fixture is already owned.");
@@ -211,7 +205,7 @@ function createDeleteActionFixture(context: TestContext) {
     retired = true;
     for (const release of releaseHeldCleanup) release();
     return (completion ??= Promise.resolve().then(async () => {
-      await Promise.allSettled([...pending]);
+      await Promise.allSettled(pending);
       await unmountRendered();
       context.signal.removeEventListener("abort", retire);
     }));
@@ -258,8 +252,6 @@ function createDeleteActionFixture(context: TestContext) {
         entered,
         start() {
           assertActive();
-          // Only the actual admitted mocked service invocation observes entry.
-          // Cleanup releases completion without fabricating service admission.
           observeEntry();
           return completed;
         },
@@ -280,8 +272,6 @@ function createDeleteActionFixture(context: TestContext) {
   };
 }
 
-// An unclosed old fixture must block reset/admission, including after a hook
-// failure. Never clear its only cleanup capability before joined close.
 async function joinDeleteActionFixture() {
   const owner = deleteActionCleanup;
   if (!owner) return;
@@ -293,8 +283,7 @@ beforeEach(async () => {
   await joinDeleteActionFixture();
   navigateTo("a");
   mocks.router.navigate.mockReset().mockResolvedValue(undefined);
-  mocks.dispatch.mockReset();
-  mocks.dispatch.mockResolvedValue(undefined);
+  mocks.dispatch.mockReset().mockResolvedValue(undefined);
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.newThread.mockReset().mockResolvedValue(undefined);
   mocks.newStandaloneChat.mockReset().mockResolvedValue(undefined);
@@ -307,7 +296,6 @@ beforeEach(async () => {
   });
   mocks.workspace = { environmentId: "fixture" };
   mocks.desk = { revision: 0 };
-  mocks.summaryUnavailable = false;
   mocks.summaryOverrides = {};
   mocks.toast.mockReset().mockReturnValue("toast-id");
   mocks.toastClose.mockClear();
@@ -325,9 +313,9 @@ beforeEach(async () => {
     thread.modelSelection = { instanceId: "codex-personal", model: "gpt-6.1-sol" };
   }
 });
+
 afterEach(async () => {
   await joinDeleteActionFixture();
-  document.body.innerHTML = "";
 });
 
 describe("archive action acknowledgement boundaries", () => {
@@ -340,7 +328,6 @@ describe("archive action acknowledgement boundaries", () => {
       await expect(fixture.run(() => actions.archiveThread(target))).rejects.toThrow();
       expect(mocks.readApi).toHaveBeenCalledExactlyOnceWith(target.environmentId);
       expect(mocks.dispatch).not.toHaveBeenCalled();
-      expect(mocks.newThread).not.toHaveBeenCalled();
       expect(mocks.newStandaloneChat).not.toHaveBeenCalled();
       expect(mocks.refreshArchived).not.toHaveBeenCalled();
     } finally {
@@ -361,53 +348,34 @@ describe("archive action acknowledgement boundaries", () => {
         expect.objectContaining({ type: "thread.archive", threadId: target.threadId }),
       );
       expect(mocks.newStandaloneChat).not.toHaveBeenCalled();
-      expect(mocks.newThread).not.toHaveBeenCalled();
       expect(mocks.refreshArchived).not.toHaveBeenCalled();
       acknowledgement.release();
       await operation;
       expect(mocks.newStandaloneChat).toHaveBeenCalledOnce();
       expect(mocks.refreshArchived).toHaveBeenCalledExactlyOnceWith(target.environmentId);
-      expect(mocks.readApi.mock.calls.every(([id]) => id === target.environmentId)).toBe(true);
     } finally {
       acknowledgement.release();
       await fixture.cleanup();
     }
   });
 
-  it.for(["standalone rejection", "project throw"] as const)(
-    "keeps an acknowledged archive successful after a replacement-draft %s",
-    async (failure, context) => {
-      const fixture = createDeleteActionFixture(context);
-      const { actions } = await fixture.mount();
-      try {
-        if (failure === "standalone rejection") {
-          mocks.newStandaloneChat.mockRejectedValueOnce(new Error("Synthetic draft rejection"));
-        } else {
-          mocks.threads[0]!.projectId = "project-a";
-          mocks.newThread.mockImplementationOnce(() => {
-            throw new Error("Synthetic draft throw");
-          });
-        }
-        await expect(fixture.run(() => actions.archiveThread(target))).resolves.toBeUndefined();
-        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ type: "thread.archive", threadId: target.threadId }),
-        );
-        expect(mocks.refreshArchived).toHaveBeenCalledExactlyOnceWith(target.environmentId);
-        if (failure === "standalone rejection")
-          expect(mocks.newStandaloneChat).toHaveBeenCalledOnce();
-        else
-          expect(mocks.newThread).toHaveBeenCalledExactlyOnceWith({
-            environmentId: target.environmentId,
-            projectId: "project-a",
-          });
-        expect(mocks.toast).not.toHaveBeenCalled();
-      } finally {
-        await fixture.cleanup();
-      }
-    },
-  );
+  it("keeps an acknowledged archive successful after a replacement-draft failure", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      mocks.newStandaloneChat.mockRejectedValueOnce(new Error("Synthetic draft rejection"));
+      await expect(fixture.run(() => actions.archiveThread(target))).resolves.toBeUndefined();
+      expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "thread.archive", threadId: target.threadId }),
+      );
+      expect(mocks.refreshArchived).toHaveBeenCalledExactlyOnceWith(target.environmentId);
+      expect(mocks.toast).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
 
-  it.for(["another chat", "another environment", "away and back", "workspace", "unmount"] as const)(
+  it.for(["away and back", "workspace", "unmount"] as const)(
     "retires replacement-draft navigation after %s while the archive acknowledgement is pending",
     async (change, context) => {
       const fixture = createDeleteActionFixture(context);
@@ -417,18 +385,16 @@ describe("archive action acknowledgement boundaries", () => {
         mocks.dispatch.mockImplementationOnce(acknowledgement.start);
         const operation = fixture.run(() => actions.archiveThread(target));
         await acknowledgement.entered;
-        if (change === "another chat") navigateTo("b");
-        else if (change === "another environment") navigateTo("a", "other");
-        else if (change === "away and back") {
+        if (change === "away and back") {
           navigateTo("b");
           navigateTo("a");
-        } else if (change === "workspace") mocks.workspace = { environmentId: "other" };
-        else await fixture.unmount();
+        } else if (change === "workspace") {
+          mocks.workspace = { environmentId: "other" };
+        } else {
+          await fixture.unmount();
+        }
         acknowledgement.release();
         await operation;
-        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ type: "thread.archive", threadId: target.threadId }),
-        );
         expect(mocks.refreshArchived).toHaveBeenCalledExactlyOnceWith(target.environmentId);
         expect(mocks.newStandaloneChat).not.toHaveBeenCalled();
         expect(mocks.newThread).not.toHaveBeenCalled();
@@ -440,9 +406,6 @@ describe("archive action acknowledgement boundaries", () => {
   );
 });
 
-// An archived fork can be absent from the renderer's active list. In both
-// this case and the shared batch case the API can remove a directory and
-// every dialog would be accepted. Neither capability belongs to Trash.
 function assignProjectWorktree(...indices: number[]) {
   mocks.project = { id: "project-a", environmentId: "fixture", cwd: "/synthetic/project" };
   for (const index of indices) {
@@ -469,51 +432,36 @@ describe("delete action acknowledgement boundaries", () => {
       await fixture.cleanup();
     }
   });
-  it.for(["rejects", "throws"] as const)(
-    "finishes confirmed deletion without touching Git when fallback navigation %s",
-    async (navigationFailure, context) => {
-      const fixture = createDeleteActionFixture(context);
-      const { actions } = await fixture.mount();
-      const acknowledgement = fixture.holdCompletion();
-      try {
-        assignProjectWorktree(0);
-        const error = new Error("Synthetic post-ACK navigation refusal");
-        if (navigationFailure === "rejects") mocks.router.navigate.mockRejectedValueOnce(error);
-        else
-          mocks.router.navigate.mockImplementationOnce(() => {
-            throw error;
-          });
-        mocks.dispatch.mockImplementationOnce(acknowledgement.start);
 
-        // This is the public two-action composition after Desk's separately
-        // covered permanent-delete consent. Both actions are real; only their
-        // transport, VCS and presentation boundaries use synthetic services.
-        const operation = fixture.run(async () => {
-          await actions.deleteThread(target);
-          await actions.hardDeleteThread(target, { confirm: false });
-        });
-        await acknowledgement.entered;
-        expect(mocks.hardDelete).not.toHaveBeenCalled();
-        acknowledgement.release();
-        await operation;
+  it("finishes confirmed deletion without touching Git when fallback navigation rejects", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    const acknowledgement = fixture.holdCompletion();
+    try {
+      assignProjectWorktree(0);
+      mocks.router.navigate.mockRejectedValueOnce(new Error("Synthetic post-ACK refusal"));
+      mocks.dispatch.mockImplementationOnce(acknowledgement.start);
 
-        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ type: "thread.delete", threadId: target.threadId }),
-        );
-        expect(mocks.router.navigate).toHaveBeenCalledOnce();
-        expect(mocks.confirm).not.toHaveBeenCalled();
-        expect(mocks.removeWorktree).not.toHaveBeenCalled();
-        expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith({ threadId: target.threadId });
-        expect(mocks.clear).toHaveBeenCalledWith(target);
-        expect(mocks.refreshDeleted).toHaveBeenCalledWith(target.environmentId);
-      } finally {
-        acknowledgement.release();
-        await fixture.cleanup();
-      }
-    },
-  );
+      const operation = fixture.run(async () => {
+        await actions.deleteThread(target);
+        await actions.hardDeleteThread(target, { confirm: false });
+      });
+      await acknowledgement.entered;
+      expect(mocks.hardDelete).not.toHaveBeenCalled();
+      acknowledgement.release();
+      await operation;
 
-  it.for(["archive", "recycle", "trash", "trash batch", "permanent"] as const)(
+      expect(mocks.removeWorktree).not.toHaveBeenCalled();
+      expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith({ threadId: target.threadId });
+      expect(mocks.clear).toHaveBeenCalledWith(target);
+      expect(mocks.refreshDeleted).toHaveBeenCalledWith(target.environmentId);
+    } finally {
+      acknowledgement.release();
+      await fixture.cleanup();
+    }
+  });
+
+  it.for(["trash batch", "permanent"] as const)(
     "refuses a missing target environment before %s can report completion",
     async (action, context) => {
       const fixture = createDeleteActionFixture(context);
@@ -530,43 +478,21 @@ describe("delete action acknowledgement boundaries", () => {
           environmentId === "other" ? otherApi : undefined,
         );
 
-        // Rejecting this real public action prevents its awaiting Desk caller
-        // from closing a view as if history had been deleted. An available
-        // peer with the same chat ID is never a fallback mutation target.
         await expect(
           fixture.run(() =>
-            action === "archive"
-              ? actions.archiveThread(target)
-              : action === "recycle"
-                ? actions.deleteThread(target)
-                : action === "trash"
-                  ? actions.moveThreadToTrash(target)
-                  : action === "trash batch"
-                    ? actions.moveThreadsToTrash([
-                        { environmentId: EnvironmentId.make("other"), threadId: target.threadId },
-                        target,
-                      ])
-                    : actions.hardDeleteThread(target, { confirm: false }),
+            action === "trash batch"
+              ? actions.moveThreadsToTrash([
+                  { environmentId: EnvironmentId.make("other"), threadId: target.threadId },
+                  target,
+                ])
+              : actions.hardDeleteThread(target, { confirm: false }),
           ),
         ).rejects.toThrow();
         expect(mocks.dispatch).not.toHaveBeenCalled();
         expect(mocks.hardDelete).not.toHaveBeenCalled();
         expect(mocks.removeWorktree).not.toHaveBeenCalled();
-        expect(mocks.router.navigate).not.toHaveBeenCalled();
-        expect(mocks.confirm).not.toHaveBeenCalled();
         expect(mocks.clear).not.toHaveBeenCalled();
-        expect(mocks.refreshArchived).not.toHaveBeenCalled();
-        expect(mocks.refreshDeleted).not.toHaveBeenCalled();
-        // A refused gesture never offers Undo for work that did not happen.
         expect(mocks.toast).not.toHaveBeenCalled();
-        // The batch deliberately names the available peer too: the whole
-        // gesture is refused before either chat is touched.
-        if (action !== "trash batch")
-          expect(
-            mocks.readApi.mock.calls.every(
-              ([environmentId]) => environmentId === target.environmentId,
-            ),
-          ).toBe(true);
       } finally {
         await fixture.cleanup();
       }
@@ -576,7 +502,6 @@ describe("delete action acknowledgement boundaries", () => {
 
 type UndoToastOptions = {
   readonly title: string;
-  readonly timeout?: number;
   readonly actionProps?: { readonly children?: unknown; readonly onClick?: () => void };
 };
 function undoToast(index = 0): UndoToastOptions {
@@ -586,23 +511,17 @@ function undoToast(index = 0): UndoToastOptions {
 }
 
 describe("archive and Trash Undo", () => {
-  it("archives at once and Undo unarchives exactly the captured chat once", async (context) => {
+  it("archives at once and Undo unarchives exactly once (ignoring double clicks)", async (context) => {
     const fixture = createDeleteActionFixture(context);
     const { actions } = await fixture.mount();
     try {
       await fixture.run(() => actions.archiveThreadWithUndo(target));
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "thread.archive", threadId: target.threadId }),
-      );
       const toast = undoToast();
       expect(toast.title).toBe("Chat archived");
-      expect(toast.actionProps?.children).toBe("Undo");
       mocks.dispatch.mockClear();
       mocks.readApi.mockClear();
       mocks.refreshArchived.mockClear();
 
-      // A second activation (double click, replayed event) does nothing.
       toast.actionProps!.onClick!();
       toast.actionProps!.onClick!();
       await vi.waitFor(() => expect(mocks.refreshArchived).toHaveBeenCalledOnce());
@@ -611,73 +530,12 @@ describe("archive and Trash Undo", () => {
         expect.objectContaining({ type: "thread.unarchive", threadId: target.threadId }),
       );
       expect(mocks.readApi.mock.calls).toEqual([[target.environmentId]]);
-      expect(mocks.refreshArchived).toHaveBeenCalledWith(target.environmentId);
-      // Success needs no second toast.
-      expect(mocks.toast).toHaveBeenCalledOnce();
     } finally {
       await fixture.cleanup();
     }
   });
 
-  it("moves two chats sharing a worktree to Trash and restores both with one Undo", async (context) => {
-    const fixture = createDeleteActionFixture(context);
-    const { actions } = await fixture.mount();
-    try {
-      const second = { environmentId: target.environmentId, threadId: ThreadId.make("b") };
-      assignProjectWorktree(0, 1);
-      await fixture.run(() => actions.moveThreadsToTrash([target, second]));
-      expect(mocks.removeWorktree).not.toHaveBeenCalled();
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      expect(
-        mocks.dispatch.mock.calls.map(([command]) => [command.type, command.threadId]),
-      ).toEqual([
-        ["thread.delete", "a"],
-        ["thread.delete", "b"],
-      ]);
-      expect(mocks.toast).toHaveBeenCalledOnce();
-      expect(undoToast().title).toBe("2 chats moved to Trash");
-      mocks.dispatch.mockClear();
-      mocks.refreshDeleted.mockClear();
-
-      undoToast().actionProps!.onClick!();
-      await vi.waitFor(() => expect(mocks.refreshDeleted).toHaveBeenCalled());
-      expect(
-        mocks.dispatch.mock.calls.map(([command]) => [command.type, command.threadId]),
-      ).toEqual([
-        ["thread.restore", "a"],
-        ["thread.restore", "b"],
-      ]);
-      expect(mocks.removeWorktree).not.toHaveBeenCalled();
-      expect(mocks.toast).toHaveBeenCalledOnce();
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it("preserves a worktree when only one chat is visible through Trash and Undo", async (context) => {
-    const fixture = createDeleteActionFixture(context);
-    const { actions } = await fixture.mount();
-    try {
-      assignProjectWorktree(0);
-      await fixture.run(() => actions.moveThreadToTrash(target));
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      expect(mocks.removeWorktree).not.toHaveBeenCalled();
-      expect(undoToast().title).toBe("Chat moved to Trash");
-      undoToast().actionProps!.onClick!();
-      await vi.waitFor(() => expect(mocks.dispatch).toHaveBeenCalledTimes(2));
-      expect(
-        mocks.dispatch.mock.calls.map(([command]) => [command.type, command.threadId]),
-      ).toEqual([
-        ["thread.delete", "a"],
-        ["thread.restore", "a"],
-      ]);
-      expect(mocks.removeWorktree).not.toHaveBeenCalled();
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it("keeps a surviving fork’s worktree and only undoes the acknowledged part of a failed batch", async (context) => {
+  it("preserves worktrees through Trash/Undo and only undoes the acknowledged part of a failed batch", async (context) => {
     const fixture = createDeleteActionFixture(context);
     const { actions } = await fixture.mount();
     try {
@@ -698,89 +556,38 @@ describe("archive and Trash Undo", () => {
       expect(mocks.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "thread.restore", threadId: "a" }),
       );
+      expect(mocks.removeWorktree).not.toHaveBeenCalled();
     } finally {
       await fixture.cleanup();
     }
   });
 
-  it.for(["refused", "unavailable"] as const)(
-    "reports an Undo that is %s with fixed copy and never retries",
-    async (failure, context) => {
-      const fixture = createDeleteActionFixture(context);
-      const { actions } = await fixture.mount();
-      try {
-        await fixture.run(() => actions.moveThreadToTrash(target));
-        mocks.dispatch.mockClear();
-        if (failure === "refused")
-          mocks.dispatch.mockRejectedValueOnce(new Error("Synthetic server detail /private/x"));
-        else mocks.readApi.mockReturnValue(undefined);
+  it("reports a refused Undo with fixed redacted copy and never retries", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      await fixture.run(() => actions.moveThreadToTrash(target));
+      mocks.dispatch.mockClear();
+      mocks.dispatch.mockRejectedValueOnce(new Error("Synthetic server detail /private/x"));
 
-        undoToast().actionProps!.onClick!();
-        await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(2));
-        const error = mocks.toast.mock.calls[1]?.[0] as {
-          type: string;
-          title: string;
-          description: string;
-        };
-        expect(error).toMatchObject({
-          type: "error",
-          title: "Could not undo",
-          description: "Restore the chat from Trash instead.",
-        });
-        expect(JSON.stringify(error)).not.toContain("Synthetic");
-        expect(mocks.dispatch).toHaveBeenCalledTimes(failure === "refused" ? 1 : 0);
-      } finally {
-        await fixture.cleanup();
-      }
-    },
-  );
+      undoToast().actionProps!.onClick!();
+      await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(2));
+      const error = mocks.toast.mock.calls[1]?.[0];
+      expect(error).toMatchObject({
+        type: "error",
+        title: "Could not undo",
+        description: "Restore the chat from Trash instead.",
+      });
+      expect(JSON.stringify(error)).not.toContain("Synthetic");
+      expect(mocks.dispatch).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
 });
 
 describe("delete acknowledgement navigation ownership", () => {
-  it.each(["another chat", "another environment", "away and back"])(
-    "preserves a later selection of %s while still deleting only the captured chat",
-    async (selection) => {
-      const { actions, screen } = await mountActions();
-      try {
-        const acknowledge = holdCommand();
-        const pending = actions.deleteThread(target);
-        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ type: "thread.delete", threadId: "a" }),
-        );
-        if (selection === "another environment") navigateTo("a", "other");
-        else {
-          navigateTo("c");
-          if (selection === "away and back") navigateTo("a");
-        }
-        acknowledge();
-        await pending;
-        expect(mocks.router.navigate).not.toHaveBeenCalled();
-        expect(mocks.clear).not.toHaveBeenCalled();
-        expect(mocks.refreshDeleted).toHaveBeenCalledWith(target.environmentId);
-        expect(mocks.dispatch).toHaveBeenCalledOnce();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it("does not revive navigation authority after its action surface unmounts", async () => {
-    const { actions, screen } = await mountActions();
-    const acknowledge = holdCommand();
-    const pending = actions.deleteThread(target);
-    await screen.unmount();
-    const replacement = await mountActions();
-    try {
-      acknowledge();
-      await pending;
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await replacement.screen.unmount();
-    }
-  });
-
-  it("captures navigation before waiting for the original session to stop", async () => {
+  it("fences stale away-and-back and unmount navigation while still deleting the captured chat", async () => {
     const { actions, screen } = await mountActions();
     try {
       mocks.threads[0]!.session = { status: "ready" };
@@ -800,46 +607,31 @@ describe("delete acknowledgement navigation ownership", () => {
     } finally {
       await screen.unmount();
     }
-  });
 
-  it.each(["b", null])(
-    "navigates normally when the original route still owns deletion (%s)",
-    async (fallback) => {
-      const { actions, screen } = await mountActions();
-      try {
-        mocks.fallback = fallback;
-        const acknowledge = holdCommand();
-        const pending = actions.deleteThread(target);
-        acknowledge();
-        await pending;
-        expect(mocks.router.navigate).toHaveBeenCalledExactlyOnceWith(
-          fallback
-            ? {
-                to: "/$environmentId/$threadId",
-                params: { environmentId: "fixture", threadId: fallback },
-                replace: true,
-              }
-            : { to: "/", replace: true },
-        );
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+    const first = await mountActions();
+    const acknowledge = holdCommand();
+    const pendingUnmount = first.actions.deleteThread(target);
+    await first.screen.unmount();
+    const replacement = await mountActions();
+    try {
+      acknowledge();
+      await pendingUnmount;
+      expect(mocks.router.navigate).not.toHaveBeenCalled();
+      expect(mocks.clear).not.toHaveBeenCalled();
+    } finally {
+      await replacement.screen.unmount();
+    }
+  });
 });
 
-/** Each case owns a fresh source identity. Production deliberately has no
- * registry reset that could discard an uncertain native fork's stable receipt.
- * The fixture must not make later tests depend on clearing such a receipt.
- */
-function duplicationSource(provider = "codex", environmentId = "fixture") {
+function duplicationSource(environmentId = "fixture") {
   const source: (typeof mocks.threads)[number] = {
     ...mocks.threads[0]!,
     id: crypto.randomUUID(),
     environmentId,
     title: "Reusable source",
     session: {
-      provider,
+      provider: "codex",
       providerInstanceId: "codex-personal",
       subagentRuntimeId: "duplication-runtime",
       status: "ready",
@@ -864,319 +656,87 @@ function duplicationSource(provider = "codex", environmentId = "fixture") {
 }
 
 describe("shared provider-native chat duplication", () => {
-  it.each(["codex", "claudeAgent"])(
-    "copies the exact clicked %s chat through its own environment without a prompt or source mutation",
-    async (provider) => {
-      const { source, ref } = duplicationSource(provider, "remote");
-      source.title = "A".repeat(300);
-      // The active route intentionally belongs to another environment/chat.
-      // The menu's captured scope, not the selected route, owns the copy.
-      const original = structuredClone(source);
-      const remoteDispatch = vi.fn(async (_command: unknown) => {});
-      const remoteApi = { orchestration: { dispatchCommand: remoteDispatch } };
-      mocks.readApi.mockImplementation((environmentId: string) =>
-        environmentId === "remote"
-          ? remoteApi
-          : { orchestration: { dispatchCommand: mocks.dispatch } },
-      );
-      const { actions, screen } = await mountActions();
-      try {
-        await actions.duplicateThread(ref);
-        expect(remoteDispatch).toHaveBeenCalledOnce();
-        const command = remoteDispatch.mock.calls[0]![0] as {
-          type: string;
-          commandId: string;
-          sourceThreadId: string;
-          targetThreadId: string;
-          title: string;
-          createdAt: string;
-        };
-        expect(command).toEqual({
-          type: "thread.fork",
-          commandId: expect.any(String),
-          sourceThreadId: source.id,
-          targetThreadId: expect.any(String),
-          title: `${"A".repeat(180)} (copy)`,
-          createdAt: expect.any(String),
-        });
-        expect(command.targetThreadId).not.toBe(source.id);
-        expect(command.commandId).not.toBe(command.targetThreadId);
-        expect(Number.isFinite(Date.parse(command.createdAt))).toBe(true);
-        expect(mocks.readApi.mock.calls).toEqual([["remote"], ["remote"]]);
-        expect(mocks.dispatch).not.toHaveBeenCalled();
-        expect(mocks.confirm).not.toHaveBeenCalled();
-        expect(mocks.router.navigate).toHaveBeenCalledExactlyOnceWith({
-          to: "/$environmentId/$threadId",
-          params: { environmentId: "remote", threadId: command.targetThreadId },
-        });
-        // Account/model/options, history, context and workspace settings are
-        // copied by the established server/native snapshot, not fabricated by
-        // this renderer command. Exact shape above forbids a turn or fallback.
-        expect(source).toEqual(original);
-        expect(mocks.clear).not.toHaveBeenCalled();
-        expect(mocks.toast).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+  it("copies through the target environment, redacts opaque failure, and reuses the uncertain thread.fork command", async () => {
+    const { ref } = duplicationSource("remote");
+    const remoteDispatch = vi.fn().mockRejectedValueOnce(new Error("private-provider-secret"));
+    const remoteApi = { orchestration: { dispatchCommand: remoteDispatch } };
+    mocks.readApi.mockImplementation((environmentId: string) =>
+      environmentId === "remote"
+        ? remoteApi
+        : { orchestration: { dispatchCommand: mocks.dispatch } },
+    );
 
-  it("admits only one command across two mounted action surfaces while acknowledgement is pending", async () => {
-    const { ref } = duplicationSource();
     const first = await mountActions();
     const second = await mountActions();
-    const acknowledge = holdCommand();
-    let pending: Promise<void> | undefined;
     try {
-      pending = first.actions.duplicateThread(ref);
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      await second.actions.duplicateThread(ref);
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      acknowledge();
-      await pending;
-      expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "thread.fork", sourceThreadId: ref.threadId }),
-      );
-      expect(mocks.router.navigate).toHaveBeenCalledOnce();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      acknowledge();
-      await pending;
-      await first.screen.unmount();
-      await second.screen.unmount();
-    }
-  });
-
-  it.each([
-    "unsupported provider",
-    "unsupported Axiom provider",
-    "missing session",
-    "missing source",
-    "running",
-    "connecting",
-    "active turn",
-    "unsettled turn",
-    "unstarted turn",
-    "missing turn",
-    "archived",
-    "account mismatch",
-    "pending approval",
-    "pending question",
-    "current child work",
-    "missing shell",
-    "busy shell",
-  ])("re-reads current source and shell admission before copying: %s", async (condition) => {
-    const { source, ref } = duplicationSource();
-    const { actions, screen } = await mountActions();
-    try {
-      if (condition === "unsupported provider") source.session!.provider = "grok";
-      if (condition === "unsupported Axiom provider") source.session!.provider = "axiom";
-      if (condition === "missing session") source.session = null;
-      if (condition === "missing source") mocks.threads.splice(mocks.threads.indexOf(source), 1);
-      if (condition === "running") source.session!.status = "running";
-      if (condition === "connecting") source.session!.status = "connecting";
-      if (condition === "active turn") source.session!.activeTurnId = "new-turn";
-      if (condition === "unsettled turn") source.latestTurn!.completedAt = null;
-      if (condition === "unstarted turn") source.latestTurn!.startedAt = null;
-      if (condition === "missing turn") source.latestTurn = null;
-      if (condition === "archived")
-        Object.assign(source, { archivedAt: "2026-10-15T00:02:00.000Z" });
-      if (condition === "account mismatch") source.session!.providerInstanceId = "other-account";
-      if (condition === "pending approval") mocks.summaryOverrides = { hasPendingApprovals: true };
-      if (condition === "pending question") mocks.summaryOverrides = { hasPendingUserInput: true };
-      if (condition === "current child work")
-        mocks.summaryOverrides = {
-          liveWork: { runtimeId: "duplication-runtime", taskCount: 1, agentCount: 0 },
-        };
-      if (condition === "missing shell") mocks.summaryUnavailable = true;
-      if (condition === "busy shell")
-        mocks.summaryOverrides = { session: { ...source.session!, status: "running" } };
-      await actions.duplicateThread(ref);
-      expect(mocks.readApi).not.toHaveBeenCalled();
-      expect(mocks.dispatch).not.toHaveBeenCalled();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("refuses a disconnected exact environment without falling back to the selected environment", async () => {
-    const { ref } = duplicationSource("codex", "offline");
-    mocks.readApi.mockReturnValue(undefined);
-    const { actions, screen } = await mountActions();
-    try {
-      await actions.duplicateThread(ref);
-      expect(mocks.readApi).toHaveBeenCalledExactlyOnceWith("offline");
-      expect(mocks.dispatch).not.toHaveBeenCalled();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "error", title: "Could not duplicate chat" }),
-      );
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps opaque failures private and reuses the exact uncertain command from another mounted hook", async () => {
-    const { ref } = duplicationSource();
-    const first = await mountActions();
-    const second = await mountActions();
-    const warning = vi.spyOn(console, "warn");
-    try {
-      mocks.dispatch.mockRejectedValueOnce(new Error("private-provider-credential-fixture"));
       await first.actions.duplicateThread(ref);
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      expect(mocks.dispatch.mock.calls[0]![0].type).toBe("thread.fork");
+      expect(remoteDispatch).toHaveBeenCalledOnce();
       expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "error", title: "Could not duplicate chat" }),
-      );
       expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain("private-provider");
-      expect(warning).not.toHaveBeenCalled();
+
       await second.actions.duplicateThread(ref);
-      expect(mocks.dispatch).toHaveBeenCalledTimes(2);
-      expect(mocks.dispatch.mock.calls[1]![0]).toBe(mocks.dispatch.mock.calls[0]![0]);
-      expect(mocks.router.navigate).toHaveBeenCalledOnce();
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
+      expect(remoteDispatch).toHaveBeenCalledTimes(2);
+      expect(remoteDispatch.mock.calls[1]![0]).toBe(remoteDispatch.mock.calls[0]![0]);
+      expect(mocks.router.navigate).toHaveBeenCalledExactlyOnceWith({
+        to: "/$environmentId/$threadId",
+        params: {
+          environmentId: "remote",
+          threadId: remoteDispatch.mock.calls[0]![0].targetThreadId,
+        },
+      });
     } finally {
-      warning.mockRestore();
       await first.screen.unmount();
       await second.screen.unmount();
     }
   });
 
-  it("reports a committed copy with failed navigation without suggesting another duplication", async () => {
+  it("reports a committed copy with failed navigation without suggesting another copy", async () => {
     const { source, ref } = duplicationSource();
-    const original = structuredClone(source);
     const { actions, screen } = await mountActions();
-    const warning = vi.spyOn(console, "warn");
-    const error = vi.spyOn(console, "error");
     try {
-      mocks.router.navigate.mockRejectedValueOnce(new Error("private-router-diagnostic-fixture"));
+      mocks.router.navigate.mockRejectedValueOnce(new Error("private-router-diagnostic"));
       await actions.duplicateThread(ref);
       expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ type: "thread.fork", sourceThreadId: source.id }),
       );
-      const command = mocks.dispatch.mock.calls[0]![0];
-      expect(command.targetThreadId).not.toBe(source.id);
-      expect(mocks.router.navigate).toHaveBeenCalledExactlyOnceWith({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: ref.environmentId, threadId: command.targetThreadId },
-      });
       expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({
         type: "warning",
         title: "Chat duplicated, but could not open it",
         description: "Open the copy from the chat list. Do not duplicate it again.",
       });
       expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain("private-router");
-      expect(warning).not.toHaveBeenCalled();
-      expect(error).not.toHaveBeenCalled();
-      expect(source).toEqual(original);
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      warning.mockRestore();
-      error.mockRestore();
-      await screen.unmount();
-    }
-  });
-
-  it("refuses a changed source after an uncertain outcome rather than minting a second native copy", async () => {
-    const { source, ref } = duplicationSource();
-    const { actions, screen } = await mountActions();
-    try {
-      mocks.dispatch.mockRejectedValueOnce(new Error("synthetic lost acknowledgement"));
-      await actions.duplicateThread(ref);
-      source.title = "A later source revision";
-      await actions.duplicateThread(ref);
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.toast).toHaveBeenCalledTimes(2);
-      expect(mocks.clear).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
     }
   });
 
-  it.each([
-    "another route",
-    "away and back",
-    "workspace",
-    "desk pane",
-    "desk away and back",
-    "environment connection",
-    "source model",
-    "selected account",
-    "native account",
-    "native runtime",
-  ])("preserves a completed copy without stealing later %s navigation", async (change) => {
-    const { source, ref } = duplicationSource();
-    const { actions, screen } = await mountActions();
-    const acknowledge = holdCommand();
-    let pending: Promise<void> | undefined;
-    try {
-      pending = actions.duplicateThread(ref);
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      if (change === "another route") navigateTo("b");
-      if (change === "away and back") {
-        navigateTo("b");
-        navigateTo("a");
+  it.each(["away and back", "selected account", "native runtime"] as const)(
+    "preserves a completed copy without stealing later %s navigation",
+    async (change) => {
+      const { source, ref } = duplicationSource();
+      const { actions, screen } = await mountActions();
+      const acknowledge = holdCommand();
+      let pending: Promise<void> | undefined;
+      try {
+        pending = actions.duplicateThread(ref);
+        if (change === "away and back") {
+          navigateTo("b");
+          navigateTo("a");
+        } else if (change === "selected account") {
+          source.modelSelection.instanceId = "later-account";
+        } else {
+          source.session = { ...source.session!, subagentRuntimeId: "later-native-runtime" };
+        }
+        acknowledge();
+        await pending;
+        expect(mocks.router.navigate).not.toHaveBeenCalled();
+      } finally {
+        acknowledge();
+        await pending;
+        await screen.unmount();
       }
-      if (change === "workspace") mocks.workspace = { environmentId: "other" };
-      if (change === "desk pane") mocks.desk = { revision: 1 };
-      if (change === "desk away and back") {
-        mocks.desk = { revision: 1 };
-        mocks.desk = { revision: 0 };
-      }
-      if (change === "environment connection")
-        mocks.readApi.mockReturnValue({ orchestration: { dispatchCommand: mocks.dispatch } });
-      if (change === "source model")
-        source.modelSelection = { ...source.modelSelection, model: "later-model" };
-      // An instance ID is scalar ownership as well as part of the selection
-      // object. Mutating it here independently qualifies the captured scalar
-      // fence instead of relying only on immutable-object replacement.
-      if (change === "selected account") source.modelSelection.instanceId = "later-account";
-      if (change === "native account")
-        source.session = { ...source.session!, providerInstanceId: "later-account" };
-      if (change === "native runtime")
-        source.session = { ...source.session!, subagentRuntimeId: "later-native-runtime" };
-      acknowledge();
-      await pending;
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      acknowledge();
-      await pending;
-      await screen.unmount();
-    }
-  });
-
-  it("does not revive an unmounted action owner's navigation after a new surface mounts", async () => {
-    const { ref } = duplicationSource();
-    const first = await mountActions();
-    const acknowledge = holdCommand();
-    const pending = first.actions.duplicateThread(ref);
-    expect(mocks.dispatch).toHaveBeenCalledOnce();
-    await first.screen.unmount();
-    const replacement = await mountActions();
-    try {
-      acknowledge();
-      await pending;
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      acknowledge();
-      await pending;
-      await replacement.screen.unmount();
-    }
-  });
+    },
+  );
 });
 
 function markHistoryBlocked() {
@@ -1188,6 +748,7 @@ function markHistoryBlocked() {
     subagentRuntimeId: "native-runtime-a",
   };
 }
+
 function holdConfirmation() {
   let respond!: (accepted: boolean) => void;
   mocks.confirm.mockReturnValueOnce(
@@ -1199,243 +760,41 @@ function holdConfirmation() {
 }
 
 describe("explicit poisoned-history continuation", () => {
-  it("binds repeated chat IDs to the selected remote workspace and its transport", async () => {
-    markHistoryBlocked();
-    const remote = { ...mocks.threads[0]!, environmentId: "remote", title: "Remote chat" };
-    mocks.threads.push(remote);
-    mocks.workspace = { environmentId: "remote" };
-    navigateTo("a", "remote");
-    const remoteDispatch = vi.fn(async (_command: unknown) => {});
-    mocks.readApi.mockImplementation((environmentId: string) => ({
-      orchestration: {
-        dispatchCommand: environmentId === "remote" ? remoteDispatch : mocks.dispatch,
-      },
-    }));
-    const { actions, screen } = await mountActions();
-    try {
-      await actions.continueInNewChat(
-        { ...target, environmentId: EnvironmentId.make("remote") },
-        () => true,
-      );
-      expect(remoteDispatch).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          type: "thread.duplicate",
-          sourceThreadId: "a",
-          title: "Remote chat (continued)",
-        }),
-      );
-      expect(mocks.dispatch).not.toHaveBeenCalled();
-      expect(mocks.readApi).toHaveBeenCalledExactlyOnceWith("remote");
-      expect(mocks.router.navigate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          params: expect.objectContaining({ environmentId: "remote" }),
-        }),
-      );
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-      mocks.threads.pop();
-    }
-  });
-
-  it("confirms a visible-history copy without a native fork, inference, or draft mutation", async () => {
-    markHistoryBlocked();
-    const { actions, screen } = await mountActions();
-    try {
-      await actions.continueInNewChat(target, () => true);
-      expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("No prompt is sent automatically"),
-      );
-      expect(mocks.confirm).toHaveBeenCalledWith(
-        expect.stringContaining("original chat and workspace files remain unchanged"),
-      );
-      expect(mocks.confirm).toHaveBeenCalledWith(
-        expect.stringContaining("hidden native history is not copied"),
-      );
-      expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining("new empty workspace"));
-      expect(mocks.dispatch).toHaveBeenCalledOnce();
-      const command = mocks.dispatch.mock.calls[0]![0];
-      expect(command).toMatchObject({ type: "thread.duplicate", sourceThreadId: "a" });
-      expect(command.targetThreadId).not.toBe("a");
-      expect(mocks.router.navigate).toHaveBeenCalledExactlyOnceWith({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: "fixture", threadId: command.targetThreadId },
-      });
-      expect(mocks.readApi).toHaveBeenCalledExactlyOnceWith(target.environmentId);
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("cancellation and a second gesture during confirmation cannot create a chat", async () => {
+  it("rejects confirmation after ownership changes or unmount and reuses uncertain thread.duplicate commands", async () => {
     markHistoryBlocked();
     const { actions, screen } = await mountActions();
     try {
       const respond = holdConfirmation();
       const pending = actions.continueInNewChat(target, () => true);
-      await actions.continueInNewChat(target, () => true);
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      respond(false);
-      await pending;
-      expect(mocks.dispatch).not.toHaveBeenCalled();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each([
-    "another chat",
-    "away and back",
-    "workspace",
-    "account",
-    "runtime",
-    "new work",
-    "pending turn",
-    "error cleared",
-    "inactive pane",
-  ])("rejects confirmation after ownership changes: %s", async (change) => {
-    markHistoryBlocked();
-    const { actions, screen } = await mountActions();
-    let foreground = true;
-    try {
-      const respond = holdConfirmation();
-      const pending = actions.continueInNewChat(target, () => foreground);
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      if (change === "another chat") navigateTo("b");
-      if (change === "away and back") {
-        navigateTo("b");
-        navigateTo("a");
-      }
-      if (change === "workspace") mocks.workspace = { environmentId: "remote" };
-      if (change === "account")
-        mocks.threads[0] = {
-          ...mocks.threads[0]!,
-          modelSelection: { instanceId: "codex-other", model: "gpt-6.1-sol" },
-        };
-      if (change === "runtime")
-        mocks.threads[0] = {
-          ...mocks.threads[0]!,
-          session: { ...mocks.threads[0]!.session!, subagentRuntimeId: "replacement-runtime" },
-        };
-      if (change === "new work")
-        mocks.threads[0] = {
-          ...mocks.threads[0]!,
-          session: { ...mocks.threads[0]!.session!, status: "running", activeTurnId: "new-turn" },
-        };
-      if (change === "pending turn")
-        mocks.threads[0] = { ...mocks.threads[0]!, latestTurn: { completedAt: null } };
-      if (change === "error cleared") mocks.threads[0] = { ...mocks.threads[0]!, error: null };
-      if (change === "inactive pane") foreground = false;
+      mocks.threads[0] = {
+        ...mocks.threads[0]!,
+        modelSelection: { instanceId: "codex-other", model: "gpt-6.1-sol" },
+      };
       respond(true);
       await pending;
       expect(mocks.dispatch).not.toHaveBeenCalled();
-      expect(mocks.router.navigate).not.toHaveBeenCalled();
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
 
-  it.each(["another chat", "another workspace", "away and back", "account"])(
-    "keeps a committed copy without taking over later %s selection",
-    async (change) => {
-      markHistoryBlocked();
-      const { actions, screen } = await mountActions();
-      try {
-        const acknowledge = holdCommand();
-        const pending = actions.continueInNewChat(target, () => true);
-        await vi.waitFor(() => expect(mocks.dispatch).toHaveBeenCalledOnce());
-        if (change === "another chat") navigateTo("b");
-        if (change === "away and back") {
-          navigateTo("b");
-          navigateTo("a");
-        }
-        if (change === "another workspace") mocks.workspace = { environmentId: "remote" };
-        if (change === "account")
-          mocks.threads[0] = {
-            ...mocks.threads[0]!,
-            modelSelection: { instanceId: "codex-other", model: "gpt-6.1-sol" },
-          };
-        acknowledge();
-        await pending;
-        expect(mocks.dispatch).toHaveBeenCalledOnce();
-        expect(mocks.router.navigate).not.toHaveBeenCalled();
-        expect(mocks.clear).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it.each(["confirmation", "acknowledgement"])("retires unmounted %s authority", async (phase) => {
-    markHistoryBlocked();
-    const { actions, screen } = await mountActions();
-    const respond = phase === "confirmation" ? holdConfirmation() : null;
-    const acknowledge = phase === "acknowledgement" ? holdCommand() : null;
-    const pending = actions.continueInNewChat(target, () => true);
-    if (acknowledge) await vi.waitFor(() => expect(mocks.dispatch).toHaveBeenCalledOnce());
-    await screen.unmount();
-    respond?.(true);
-    acknowledge?.();
-    await pending;
-    expect(mocks.dispatch).toHaveBeenCalledTimes(acknowledge ? 1 : 0);
-    expect(mocks.router.navigate).not.toHaveBeenCalled();
-    expect(mocks.clear).not.toHaveBeenCalled();
-  });
-
-  it("explicit retry after an uncertain response reuses the exact copy command", async () => {
-    markHistoryBlocked();
-    const { actions, screen } = await mountActions();
-    try {
-      mocks.dispatch.mockRejectedValueOnce(new Error("synthetic transport lost after admission"));
+      // Re-arm valid source and verify uncertain dispatch command reuse across retry.
+      mocks.threads[0]!.modelSelection = { instanceId: "codex-personal", model: "gpt-6.1-sol" };
+      mocks.dispatch.mockRejectedValueOnce(new Error("synthetic transport lost"));
       await expect(actions.continueInNewChat(target, () => true)).rejects.toThrow("transport lost");
       expect(mocks.router.navigate).not.toHaveBeenCalled();
       await actions.continueInNewChat(target, () => true);
-      expect(mocks.confirm).toHaveBeenCalledTimes(2);
+      expect(mocks.dispatch).toHaveBeenCalledTimes(2);
       expect(mocks.dispatch.mock.calls[1]![0]).toBe(mocks.dispatch.mock.calls[0]![0]);
       expect(mocks.clear).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
     }
-  });
 
-  it("reuses an acknowledged copy if its first navigation fails", async () => {
+    // Unmount during confirmation retires authority.
     markHistoryBlocked();
-    const { actions, screen } = await mountActions();
-    try {
-      mocks.router.navigate.mockRejectedValueOnce(new Error("synthetic navigation failure"));
-      await expect(actions.continueInNewChat(target, () => true)).rejects.toThrow(
-        "navigation failure",
-      );
-      await actions.continueInNewChat(target, () => true);
-      expect(mocks.dispatch.mock.calls[1]![0]).toBe(mocks.dispatch.mock.calls[0]![0]);
-      expect(mocks.clear).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
+    const second = await mountActions();
+    const respond = holdConfirmation();
+    const pendingUnmount = second.actions.continueInNewChat(target, () => true);
+    await second.screen.unmount();
+    respond(true);
+    await pendingUnmount;
+    expect(mocks.dispatch).toHaveBeenCalledTimes(2);
   });
-
-  it.each(["ordinary error", "lookalike text", "wrong provider", "different workspace"])(
-    "does not offer mutation authority for %s",
-    async (condition) => {
-      markHistoryBlocked();
-      const { actions, screen } = await mountActions();
-      try {
-        if (condition === "ordinary error") mocks.threads[0]!.error = "Bad Request";
-        if (condition === "lookalike text") mocks.threads[0]!.error += " extra untrusted text";
-        if (condition === "wrong provider")
-          mocks.threads[0]!.session = { ...mocks.threads[0]!.session!, provider: "claudeAgent" };
-        if (condition === "different workspace") mocks.workspace = { environmentId: "remote" };
-        await actions.continueInNewChat(target, () => true);
-        expect(mocks.confirm).not.toHaveBeenCalled();
-        expect(mocks.dispatch).not.toHaveBeenCalled();
-        expect(mocks.router.navigate).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
 });

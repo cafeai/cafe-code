@@ -48,7 +48,6 @@
     "browserCompilationSetup.ts",
     "test",
     "browser-test-policy.json",
-    "vitest.stress.config.ts",
     "vitest.soak.config.ts",
     "vitest.relay.config.ts"
   ]

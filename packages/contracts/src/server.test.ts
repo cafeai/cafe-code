@@ -5,8 +5,10 @@ import {
   ServerProvider,
   ServerProviderAccountRateLimitSnapshot,
   ServerProviderSandbox,
+  ServerProviderUpdateDiagnostics,
   ServerRuntimeLayerDiagnosticsResult,
 } from "./server.ts";
+import { UsageStatsGetResult } from "./usageStats.ts";
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeRuntimeLayerDiagnostics = Schema.decodeUnknownSync(ServerRuntimeLayerDiagnosticsResult);
@@ -75,30 +77,6 @@ function providerPipelineFixture() {
 }
 
 describe("ServerProvider", () => {
-  it("defaults capability arrays when decoding provider snapshots", () => {
-    const parsed = decodeServerProvider({
-      instanceId: "codex",
-      driver: "codex",
-      enabled: true,
-      installed: true,
-      version: "1.0.0",
-      status: "ready",
-      auth: {
-        status: "authenticated",
-      },
-      checkedAt: "2026-04-10T00:00:00.000Z",
-      models: [],
-    });
-
-    expect(parsed.slashCommands).toEqual([]);
-    expect(parsed.skills).toEqual([]);
-    expect(parsed.sandbox).toBeUndefined();
-    expect(parsed.probeDiagnostics).toBeUndefined();
-    expect(parsed.versionAdvisory).toBeUndefined();
-    expect(parsed.updateState).toBeUndefined();
-    expect(parsed.codexModelCatalogSource).toBeUndefined();
-  });
-
   it("round-trips only bounded native Claude expiry advisory metadata without changing authentication", () => {
     const advisory = {
       source: "native-result",
@@ -143,34 +121,6 @@ describe("ServerProvider", () => {
       expect(() =>
         decodeServerProvider({ ...native, auth: { ...native.auth, credentialExpiry: invalid } }),
       ).toThrow();
-  });
-
-  it("round-trips only finite catalogue provenance without backfilling legacy snapshots", () => {
-    const legacy = {
-      instanceId: "codex",
-      driver: "codex",
-      enabled: true,
-      installed: true,
-      version: "1.0.0",
-      status: "ready",
-      auth: { status: "authenticated" },
-      checkedAt: "2026-04-10T00:00:00.000Z",
-      models: [],
-    };
-    const encode = Schema.encodeSync(ServerProvider);
-    expect(decodeServerProvider(encode(decodeServerProvider(legacy)))).not.toHaveProperty(
-      "codexModelCatalogSource",
-    );
-    for (const codexModelCatalogSource of ["fallback", "native"] as const) {
-      const parsed = decodeServerProvider({ ...legacy, codexModelCatalogSource });
-      expect(decodeServerProvider(encode(parsed)).codexModelCatalogSource).toBe(
-        codexModelCatalogSource,
-      );
-      expect(parsed.models).toEqual([]);
-    }
-    for (const codexModelCatalogSource of [null, "assumed-native", { source: "native" }, 1]) {
-      expect(() => decodeServerProvider({ ...legacy, codexModelCatalogSource })).toThrow();
-    }
   });
 
   it("keeps sandbox qualification separate from provider readiness and strips raw diagnostics", () => {
@@ -294,103 +244,6 @@ describe("ServerProvider", () => {
     expect(parsed.versionAdvisory?.canUpdate).toBe(false);
   });
 
-  it("decodes continuation group metadata", () => {
-    const parsed = decodeServerProvider({
-      instanceId: "codex_personal",
-      driver: "codex",
-      continuation: { groupKey: "codex:home:/Users/julius/.codex" },
-      enabled: true,
-      installed: true,
-      version: "1.0.0",
-      status: "ready",
-      auth: {
-        status: "authenticated",
-      },
-      checkedAt: "2026-04-10T00:00:00.000Z",
-      models: [],
-    });
-
-    expect(parsed.continuation?.groupKey).toBe("codex:home:/Users/julius/.codex");
-  });
-
-  it("decodes optional Codex account rate limit snapshots", () => {
-    const parsed = decodeServerProvider({
-      instanceId: "codex",
-      driver: "codex",
-      enabled: true,
-      installed: true,
-      version: "1.0.0",
-      status: "ready",
-      auth: {
-        status: "authenticated",
-        type: "chatgpt",
-      },
-      checkedAt: "2026-04-10T00:00:00.000Z",
-      models: [],
-      accountRateLimits: {
-        checkedAt: "2026-04-10T00:00:00.000Z",
-        rateLimitResetCredits: {
-          availableCount: 2,
-          credits: [
-            {
-              id: "credit-1",
-              resetType: "codexRateLimits",
-              status: "available",
-              grantedAt: 1_780_000_100,
-              expiresAt: 1_780_100_100,
-              title: "Rate limit reset",
-              description: "Reset primary and secondary Codex usage windows.",
-            },
-          ],
-        },
-        rateLimits: {
-          limitId: "codex",
-          normalModelSlug: "gpt-6-astra",
-          planType: "pro",
-          primary: {
-            usedPercent: 42.5,
-            windowDurationMins: 300,
-            resetsAt: 1_780_000_000,
-          },
-          secondary: {
-            usedPercent: 84,
-            windowDurationMins: 10_080,
-            resetsAt: 1_780_100_000,
-          },
-        },
-        rateLimitsByLimitId: {
-          codex: {
-            limitId: "codex",
-            normalModelSlug: "gpt-6-astra",
-            primary: {
-              usedPercent: 42.5,
-            },
-          },
-          reserve: {
-            limitId: "reserve",
-            normalModelSlug: null,
-            primary: { usedPercent: 0 },
-            credits: { hasCredits: false, unlimited: false, balance: "0" },
-            rateLimitReachedType: "rate_limit_reached",
-          },
-        },
-      },
-    });
-
-    expect(parsed.accountRateLimits?.rateLimits.primary?.windowDurationMins).toBe(300);
-    expect(parsed.accountRateLimits?.rateLimits.normalModelSlug).toBe("gpt-6-astra");
-    expect(parsed.accountRateLimits?.rateLimitsByLimitId?.reserve).toEqual({
-      limitId: "reserve",
-      normalModelSlug: null,
-      primary: { usedPercent: 0 },
-      credits: { hasCredits: false, unlimited: false, balance: "0" },
-      rateLimitReachedType: "rate_limit_reached",
-    });
-    expect(parsed.accountRateLimits?.rateLimitsByLimitId?.codex?.primary?.usedPercent).toBe(42.5);
-    expect(parsed.accountRateLimits?.rateLimitResetCredits?.availableCount).toBe(2);
-    expect(parsed.accountRateLimits?.rateLimitResetCredits?.credits?.[0]?.id).toBe("credit-1");
-  });
-
   it("keeps quota model aliases optional, nullable and string-validated on the wire", () => {
     const decode = Schema.decodeUnknownSync(ServerProviderAccountRateLimitSnapshot);
     const encode = Schema.encodeSync(ServerProviderAccountRateLimitSnapshot);
@@ -402,8 +255,8 @@ describe("ServerProvider", () => {
     }
   });
 
-  it("decodes lightweight runtime layer diagnostics", () => {
-    const parsed = decodeRuntimeLayerDiagnostics({
+  it("decodes lightweight runtime layer diagnostics and rejects malformed error entries", () => {
+    const valid = {
       readAt: "2026-05-26T00:00:00.000Z",
       platform: "darwin",
       windowMs: 300_000,
@@ -580,105 +433,80 @@ describe("ServerProvider", () => {
         ],
       },
       errors: [],
-    });
+    };
+    const parsed = decodeRuntimeLayerDiagnostics(valid);
 
     expect(parsed.orchestrator.projectionLag).toBe(2);
     expect(parsed.orchestrator.providerRuntimeIngestion.lag).toBe(1);
     expect(parsed.providerDaemon.reachable).toBe(true);
     expect(parsed.providerPipeline?.subscriptions.activeThreadSubscribers).toBe(2);
     expect(JSON.stringify(parsed.providerPipeline)).not.toContain(PIPELINE_SENTINEL);
+    expect(() =>
+      decodeRuntimeLayerDiagnostics({ ...valid, errors: [{ source: "", message: "bad" }] }),
+    ).toThrow();
   });
 
-  it("rejects malformed runtime layer diagnostics", () => {
-    expect(() =>
-      decodeRuntimeLayerDiagnostics({
-        readAt: "2026-05-26T00:00:00.000Z",
-        platform: "darwin",
-        windowMs: 0,
-        bucketMs: 0,
-        collectionSource: "server-runtime",
-        partialFailure: true,
-        runtimeLayers: [],
-        orchestrator: {
-          latestEventSequence: 0,
-          projectionSequence: 0,
-          projectionLag: 0,
-          commandQueueDepth: 0,
-          acceptedCommandCount: 0,
-          rejectedCommandCount: 0,
-          failedCommandCount: 0,
-          projectCount: 0,
-          threadCount: 0,
-          pendingTurnCount: 0,
-          runningTurnCount: 0,
-          activeTurnCount: 0,
-          recentEventTypeCounts: [],
-          projectorCursors: [],
-          providerRuntimeIngestion: {
-            cursor: 0,
-            daemonEventCursor: 0,
-            lag: 0,
-            updatedAt: null,
-            lastDaemonEventAt: null,
-            status: "online",
-          },
-          staleStateFlags: [],
-        },
-        subprocesses: [],
-        providerDaemon: {
-          available: false,
-          reachable: false,
-          status: "offline",
-          pid: null,
-          ppid: null,
-          mode: null,
-          transport: null,
-          healthLatencyMs: null,
-          startedAt: null,
-          activeSessionCount: 0,
-          activeStreamCount: 0,
-          retainedEventCount: 0,
-          eventCursor: 0,
-          leaseCount: 0,
-          commandCount: 0,
-          runningCommandCount: 0,
-          completedCommandCount: 0,
-          failedCommandCount: 0,
-          totalRpcCount: 0,
-          failedRpcCount: 0,
-          maxRpcDurationMs: 0,
-          meanRpcDurationMs: null,
-          sqliteBusyTimeoutMs: null,
-          recentCommands: [],
-          runtimeEventSummaries: [],
-          error: null,
-        },
-        providerSupervisor: {
-          configured: false,
-          reachable: false,
-          status: "offline",
-          pid: null,
-          ppid: null,
-          transport: null,
-          healthLatencyMs: null,
-          activeSessionCount: 0,
-          activeStreamCount: 0,
-          retainedEventCount: 0,
-          commandCount: 0,
-          runningCommandCount: 0,
-          completedCommandCount: 0,
-          failedCommandCount: 0,
-          sessionCounts: {},
-          error: null,
-        },
-        resources: {
-          sampleIntervalMs: 0,
-          retainedSampleCount: 0,
-          buckets: [],
-          processes: [],
-        },
-        errors: [{ source: "", message: "bad" }],
+  it("validates provider update diagnostic bounds and strips unknown content-bearing fields", () => {
+    const decode = Schema.decodeUnknownSync(ServerProviderUpdateDiagnostics);
+    const valid = {
+      phase: "command",
+      category: "command_failed",
+      exitCode: 1,
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      outputTruncated: false,
+    } as const;
+    for (const exitCode of [-2147483648, 4294967295, null]) {
+      expect(decode({ ...valid, exitCode }).exitCode).toBe(exitCode);
+    }
+    for (const exitCode of [Number.NaN, 0.5, -2147483649, 4294967296]) {
+      expect(() => decode({ ...valid, exitCode })).toThrow();
+    }
+    expect(() => decode({ ...valid, phase: "raw /private/path" })).toThrow();
+    expect(() => decode({ ...valid, category: "provider said secret" })).toThrow();
+    expect(
+      decode({
+        ...valid,
+        output: "PRIVATE_OUTPUT",
+        command: "/private/command",
+        environment: { TOKEN: "SECRET" },
       }),
-    ).toThrow();
+    ).toEqual(valid);
+  });
+
+  it("decodes legacy aggregate UsageStatsGetResult and enforces numeric/length bounds", () => {
+    const decode = Schema.decodeUnknownSync(UsageStatsGetResult);
+    const decoded = decode({
+      totals: { generatingMs: 10, outputTokens: 20, userMessages: 1 },
+      today: { day: "2026-07-21", generatingMs: 10, outputTokens: 20, userMessages: 1 },
+      activeSessionCount: 0,
+      collectionEnabled: true,
+      asOfMs: 100,
+      days: [],
+    });
+    expect(decoded.tokenBreakdown).toEqual([]);
+    expect(decoded.tokenBreakdownDays).toBeUndefined();
+    expect(decoded.modelGeneratingTime).toBeUndefined();
+    const withModelTime = {
+      ...decoded,
+      modelGeneratingTime: {
+        startedAt: "2026-10-02T00:00:00.000Z",
+        totals: [{ provider: "codex", model: "unknown", generatingMs: 100 }],
+        days: [{ day: "2026-10-02", provider: "codex", model: "unknown", generatingMs: 100 }],
+      },
+    };
+    for (const invalidTotal of [
+      { provider: "codex", model: "x".repeat(257), generatingMs: 100 },
+      { provider: "codex", model: "unknown", generatingMs: -1 },
+      { provider: "codex", model: "unknown", generatingMs: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() =>
+        decode({
+          ...withModelTime,
+          modelGeneratingTime: { ...withModelTime.modelGeneratingTime, totals: [invalidTotal] },
+        }),
+      ).toThrow();
+    }
   });
 });

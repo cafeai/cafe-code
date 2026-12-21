@@ -12,6 +12,7 @@ import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { WorkspaceEntries } from "../Services/WorkspaceEntries.ts";
 import { WorkspaceFileSystem } from "../Services/WorkspaceFileSystem.ts";
+import { WorkspacePaths } from "../Services/WorkspacePaths.ts";
 import { WorkspaceEntriesLive } from "./WorkspaceEntries.ts";
 import { WorkspaceFileSystemLive } from "./WorkspaceFileSystem.ts";
 import { WorkspacePathsLive } from "./WorkspacePaths.ts";
@@ -219,6 +220,103 @@ it.layer(TestLayer)("WorkspaceFileSystemLive", (it) => {
 
         const outsideContents = yield* fileSystem.readFileString(outsideFile).pipe(Effect.orDie);
         expect(outsideContents).toBe("original\n");
+      }),
+    );
+  });
+
+  describe("normalizeWorkspaceRoot", () => {
+    it.effect("resolves an existing directory", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths;
+        const cwd = yield* makeTempDir;
+
+        const resolved = yield* workspacePaths.normalizeWorkspaceRoot(cwd);
+
+        expect(resolved).toBe(cwd);
+      }),
+    );
+
+    it.effect("rejects missing directories", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths;
+        const cwd = yield* makeTempDir;
+        const path = yield* Path.Path;
+
+        const error = yield* workspacePaths
+          .normalizeWorkspaceRoot(path.join(cwd, "missing"))
+          .pipe(Effect.flip);
+
+        expect(error.message).toContain("Workspace root does not exist:");
+      }),
+    );
+
+    it.effect("creates missing directories when createIfMissing is enabled", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* makeTempDir;
+        const path = yield* Path.Path;
+        const missingPath = path.join(cwd, "nested", "new-project");
+
+        const resolved = yield* workspacePaths.normalizeWorkspaceRoot(missingPath, {
+          createIfMissing: true,
+        });
+        const stat = yield* fileSystem.stat(resolved);
+
+        expect(resolved).toBe(missingPath);
+        expect(stat.type).toBe("Directory");
+      }),
+    );
+
+    it.effect("rejects file paths", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths;
+        const cwd = yield* makeTempDir;
+        const path = yield* Path.Path;
+        const filePath = path.join(cwd, "README.md");
+        yield* writeTextFile(cwd, "README.md", "# hi\n");
+
+        const error = yield* workspacePaths.normalizeWorkspaceRoot(filePath).pipe(Effect.flip);
+
+        expect(error.message).toContain("Workspace root is not a directory:");
+      }),
+    );
+  });
+
+  describe("resolveRelativePathWithinRoot", () => {
+    it.effect("resolves relative paths inside the workspace root", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths;
+        const cwd = yield* makeTempDir;
+        const path = yield* Path.Path;
+
+        const resolved = yield* workspacePaths.resolveRelativePathWithinRoot({
+          workspaceRoot: cwd,
+          relativePath: "plans/effect-rpc.md",
+        });
+
+        expect(resolved).toEqual({
+          absolutePath: path.join(cwd, "plans/effect-rpc.md"),
+          relativePath: "plans/effect-rpc.md",
+        });
+      }),
+    );
+
+    it.effect("rejects paths that escape the workspace root", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths;
+        const cwd = yield* makeTempDir;
+
+        const error = yield* workspacePaths
+          .resolveRelativePathWithinRoot({
+            workspaceRoot: cwd,
+            relativePath: "../escape.md",
+          })
+          .pipe(Effect.flip);
+
+        expect(error.message).toContain(
+          "Workspace file path must be relative to the project root: ../escape.md",
+        );
       }),
     );
   });

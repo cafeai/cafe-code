@@ -105,4 +105,22 @@ describe("Codex context-window override transport", () => {
       expect(() => decode({ ...caps, codexContextCompaction: malformed })).toThrow();
     }
   });
+
+  it("does not accept auto-compact request proof as provider-start or public metadata intent", () => {
+    expect(
+      Schema.decodeUnknownSync(ProviderSessionStartInput)({
+        threadId: "chat",
+        runtimeMode: "full-access",
+        codexAutoCompactTokenLimit: 800_000,
+      }),
+    ).not.toHaveProperty("codexAutoCompactTokenLimit");
+    expect(
+      Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+        type: "thread.meta.update",
+        commandId: "not-proof",
+        threadId: "chat",
+        codexAutoCompactTokenLimit: 800_000,
+      }),
+    ).not.toHaveProperty("codexAutoCompactTokenLimit");
+  });
 });

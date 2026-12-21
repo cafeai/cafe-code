@@ -1204,10 +1204,10 @@ it.live(
         CAFE_GEMINI_FIXTURE_ECHO_PROMPT: "true",
         CAFE_GEMINI_FIXTURE_SUPPORTS_IMAGES: "true",
       });
-      const sixMibBytes = Buffer.alloc(6 * 1024 * 1024, 0x41);
-      sixMibBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-      const sixMibAttachment = yield* Effect.promise(() =>
-        writeChatImage(multimodal.threadId, "retina.png", "image/png", sixMibBytes),
+      const overFiveMibBytes = Buffer.alloc(5 * 1024 * 1024 + 64, 0x41);
+      overFiveMibBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const overFiveMibAttachment = yield* Effect.promise(() =>
+        writeChatImage(multimodal.threadId, "retina.png", "image/png", overFiveMibBytes),
       );
       const completed = yield* Deferred.make<void>();
       const replies: string[] = [];
@@ -1224,7 +1224,7 @@ it.live(
       yield* multimodal.adapter.sendTurn({
         threadId: multimodal.threadId,
         input: "Analyze screenshot",
-        attachments: [sixMibAttachment],
+        attachments: [overFiveMibAttachment],
       });
       yield* Deferred.await(completed);
       const echoed = decodeJsonText(replies.join("")) as Array<{
@@ -1235,7 +1235,7 @@ it.live(
       assert.lengthOf(echoed, 2);
       assert.equal(echoed[1]?.type, "image");
       assert.equal(echoed[1]?.mimeType, "image/png");
-      assert.isTrue(Buffer.from(echoed[1]?.data ?? "", "base64").equals(sixMibBytes));
+      assert.isTrue(Buffer.from(echoed[1]?.data ?? "", "base64").equals(overFiveMibBytes));
 
       // 3. Reject unsupported GIF format.
       const gifAttachment: ChatAttachment = {

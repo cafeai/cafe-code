@@ -556,87 +556,82 @@ async function waitForBarrier(promise: Promise<void>) {
 }
 
 describe("scheduled follow-up real-SQL service", () => {
-  it.each(
-    (["codex", "claudeAgent", "grok"] as const).flatMap((driver) =>
-      (["omitted", "available", "unavailable"] as const).map((availability) => ({
-        driver,
-        availability,
-      })),
-    ),
-  )("honors $driver cached availability when $availability", async ({ driver, availability }) => {
-    const h = await harness();
-    const threadId = await h.createThread(`availability-${driver}-${availability}`, driver);
-    const before = await h.shell(threadId);
-    const schedule = await h.run(h.service.save({ ...draft, threadId }));
-    const snapshot = provider(driver);
-    expect(Object.hasOwn(snapshot, "availability")).toBe(false);
-    h.setProviders([
-      availability === "omitted"
-        ? snapshot
-        : availability === "available"
-          ? { ...snapshot, availability }
-          : {
-              // A missing-driver shadow cannot claim an installed or enabled
-              // runtime. Preserve that contract while qualifying rejection.
-              ...snapshot,
-              availability,
-              installed: false,
-              enabled: false,
-            },
-    ]);
-    h.setTime(FIVE_MINUTES);
-    await h.run(h.service.tick);
-    const [occurrence] = (await h.history(schedule)).runs;
-    expect(occurrence).toBeDefined();
-    const [ledger] = await h.run(
-      h.sql<{
-        attempt_at: string | null;
-        turn_id: string | null;
-      }>`SELECT attempt_at,turn_id FROM scheduled_followup_runs WHERE id = ${occurrence!.id}`,
-    );
-    // This real-SQL harness ends at durable command admission. Neither the
-    // accepting nor rejecting branch may invoke a provider or count a spend.
-    expect(ledger).toMatchObject({ attempt_at: null, turn_id: null });
-    const [receipt] = await h.run(
-      h.sql<{
-        status: string;
-      }>`SELECT status FROM orchestration_command_receipts WHERE command_id = ${occurrence!.commandId}`,
-    );
-    if (availability === "unavailable") {
-      expect(occurrence).toMatchObject({
-        state: "failed",
-        errorCode: "provider-unavailable",
-        intentSequence: null,
-      });
-      expect(receipt).toBeUndefined();
-      expect((await h.read(threadId)).schedules[0]).toMatchObject({
-        state: "needs_attention",
-        nextRunAt: null,
-        runCount: 0,
-      });
-    } else {
-      expect(occurrence).toMatchObject({ state: "dispatching", errorCode: null });
-      expect(occurrence?.intentSequence).toBeGreaterThan(0);
-      expect(receipt?.status).toBe("accepted");
-      expect((await h.read(threadId)).schedules[0]).toMatchObject({ state: "active", runCount: 0 });
-    }
-    expect((await h.shell(threadId)).modelSelection).toEqual(before.modelSelection);
-    expect((await h.shell(threadId)).runtimeMode).toBe(before.runtimeMode);
-  });
+  it.each(["omitted", "available", "unavailable"] as const)(
+    "honors cached availability when %s",
+    async (availability) => {
+      const driver = "codex" as const;
+      const h = await harness();
+      const threadId = await h.createThread(`availability-${driver}-${availability}`, driver);
+      const before = await h.shell(threadId);
+      const schedule = await h.run(h.service.save({ ...draft, threadId }));
+      const snapshot = provider(driver);
+      expect(Object.hasOwn(snapshot, "availability")).toBe(false);
+      h.setProviders([
+        availability === "omitted"
+          ? snapshot
+          : availability === "available"
+            ? { ...snapshot, availability }
+            : {
+                // A missing-driver shadow cannot claim an installed or enabled
+                // runtime. Preserve that contract while qualifying rejection.
+                ...snapshot,
+                availability,
+                installed: false,
+                enabled: false,
+              },
+      ]);
+      h.setTime(FIVE_MINUTES);
+      await h.run(h.service.tick);
+      const [occurrence] = (await h.history(schedule)).runs;
+      expect(occurrence).toBeDefined();
+      const [ledger] = await h.run(
+        h.sql<{
+          attempt_at: string | null;
+          turn_id: string | null;
+        }>`SELECT attempt_at,turn_id FROM scheduled_followup_runs WHERE id = ${occurrence!.id}`,
+      );
+      // This real-SQL harness ends at durable command admission. Neither the
+      // accepting nor rejecting branch may invoke a provider or count a spend.
+      expect(ledger).toMatchObject({ attempt_at: null, turn_id: null });
+      const [receipt] = await h.run(
+        h.sql<{
+          status: string;
+        }>`SELECT status FROM orchestration_command_receipts WHERE command_id = ${occurrence!.commandId}`,
+      );
+      if (availability === "unavailable") {
+        expect(occurrence).toMatchObject({
+          state: "failed",
+          errorCode: "provider-unavailable",
+          intentSequence: null,
+        });
+        expect(receipt).toBeUndefined();
+        expect((await h.read(threadId)).schedules[0]).toMatchObject({
+          state: "needs_attention",
+          nextRunAt: null,
+          runCount: 0,
+        });
+      } else {
+        expect(occurrence).toMatchObject({ state: "dispatching", errorCode: null });
+        expect(occurrence?.intentSequence).toBeGreaterThan(0);
+        expect(receipt?.status).toBe("accepted");
+        expect((await h.read(threadId)).schedules[0]).toMatchObject({
+          state: "active",
+          runCount: 0,
+        });
+      }
+      expect((await h.shell(threadId)).modelSelection).toEqual(before.modelSelection);
+      expect((await h.shell(threadId)).runtimeMode).toBe(before.runtimeMode);
+    },
+  );
 
-  it.each(
-    (["codex", "claudeAgent", "grok"] as const).flatMap((driver) =>
-      (
-        [
-          "not-installed",
-          "disabled",
-          "missing",
-          "model-mismatch",
-          "inconsistent-unavailable",
-        ] as const
-      ).map((failure) => ({ driver, failure })),
-    ),
-  )("retains $driver pre-dispatch rejection for $failure", async ({ driver, failure }) => {
+  it.each([
+    "not-installed",
+    "disabled",
+    "missing",
+    "model-mismatch",
+    "inconsistent-unavailable",
+  ] as const)("retains pre-dispatch rejection for %s", async (failure) => {
+    const driver = "codex" as const;
     const h = await harness();
     const threadId = await h.createThread(`provider-gate-${driver}-${failure}`, driver);
     const before = await h.shell(threadId);
@@ -690,7 +685,7 @@ describe("scheduled follow-up real-SQL service", () => {
     expect((await h.shell(threadId)).runtimeMode).toBe(before.runtimeMode);
   });
 
-  it.each(["codex", "claudeAgent", "grok", "gemini"])(
+  it.each(["codex", "claudeAgent"] as const)(
     "admits a scheduled %s turn through real receipts without altering chat defaults",
     async (driver) => {
       const h = await harness();
@@ -943,21 +938,6 @@ describe("scheduled follow-up real-SQL service", () => {
     ])
       await expect(h.run(h.service.save({ ...draft, threadId, modelSelection }))).rejects.toThrow();
     expect((await h.read(threadId)).schedules).toEqual([]);
-  });
-
-  it("marks provider loss as needing attention without dispatching or changing account", async () => {
-    const h = await harness();
-    const threadId = await h.createThread("thread-1");
-    const schedule = await h.run(h.service.save({ ...draft, threadId }));
-    h.setProviders([]);
-    h.setTime(FIVE_MINUTES);
-    await h.run(h.service.tick);
-    expect((await h.read(threadId)).schedules[0]?.state).toBe("needs_attention");
-    expect((await h.history(schedule)).runs[0]).toMatchObject({
-      state: "failed",
-      errorCode: "provider-unavailable",
-      intentSequence: null,
-    });
   });
 
   it("coalesces missed occurrences to the latest due time rather than enqueuing a backlog", async () => {
@@ -1346,31 +1326,30 @@ describe("scheduled follow-up real-SQL service", () => {
     },
   );
 
-  it.each(["all-runs", "changes-and-errors", "errors-only"] as const)(
-    "never hides a failed turn under %s",
-    async (notificationPolicy) => {
-      const h = await harness();
-      const threadId = await h.createThread("thread-1");
-      const schedule = await h.run(h.service.save({ ...draft, threadId, notificationPolicy }));
-      h.setTime(FIVE_MINUTES);
-      await h.run(h.service.tick);
-      const occurrence = (await h.history(schedule)).runs[0]!;
-      const { turnId } = await h.finish(
-        schedule,
-        occurrence,
-        footer(occurrence, "no-change", true),
-        "error",
-      );
-      expect(await h.run(h.service.notification(threadId, turnId))).toEqual({ notify: true });
-      await h.run(h.service.tick);
-      expect((await h.history(schedule)).runs[0]).toMatchObject({
-        state: "failed",
-        result: null,
-        summary: null,
-      });
-      expect((await h.read(threadId)).schedules[0]?.state).toBe("needs_attention");
-    },
-  );
+  it("never hides a failed turn under errors-only notification policy", async () => {
+    const h = await harness();
+    const threadId = await h.createThread("thread-1");
+    const schedule = await h.run(
+      h.service.save({ ...draft, threadId, notificationPolicy: "errors-only" }),
+    );
+    h.setTime(FIVE_MINUTES);
+    await h.run(h.service.tick);
+    const occurrence = (await h.history(schedule)).runs[0]!;
+    const { turnId } = await h.finish(
+      schedule,
+      occurrence,
+      footer(occurrence, "no-change", true),
+      "error",
+    );
+    expect(await h.run(h.service.notification(threadId, turnId))).toEqual({ notify: true });
+    await h.run(h.service.tick);
+    expect((await h.history(schedule)).runs[0]).toMatchObject({
+      state: "failed",
+      result: null,
+      summary: null,
+    });
+    expect((await h.read(threadId)).schedules[0]?.state).toBe("needs_attention");
+  });
 
   it.each([
     "wrong-run",

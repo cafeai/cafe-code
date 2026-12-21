@@ -124,14 +124,18 @@ it("rediscovers after a retired descriptor and preserves the exact failed-stop o
   owner.request(true, true);
   owner.start();
   await started.promise;
+  // Let reconcile() settle its finally block so `applying` clears before requesting rediscovery.
+  await new Promise((resolve) => setImmediate(resolve));
   first.retire();
   owner.request(true, true);
   await replacement.promise;
   expect(first.close).toHaveBeenCalledTimes(1);
   expect(owner.entries).toEqual([{ host: second }]);
+  await new Promise((resolve) => setImmediate(resolve));
   second.close.mockRejectedValue(new Error("test-owned-stop-refusal"));
   owner.request(true, true, true);
   await expect.poll(() => second.close.mock.calls.length).toBe(1);
+  await new Promise((resolve) => setImmediate(resolve));
   owner.request(true, true, true);
   await Promise.resolve();
   expect(create).toHaveBeenCalledTimes(2);

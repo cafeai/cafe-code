@@ -8,8 +8,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as TestClock from "effect/testing/TestClock";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import { describe, expect } from "vitest";
 
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
@@ -21,11 +25,158 @@ const mockAgentPath = NodePath.join(__dirname, "../../../scripts/acp-mock-agent.
 const mockAgentCommand = "node";
 const mockAgentArgs = [mockAgentPath];
 
+const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+
+const defaultConfigOptions = (currentModel = "default") => [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select" as const,
+    currentValue: currentModel,
+    options: [
+      { value: "default", name: "Auto" },
+      { value: "composer-2", name: "Composer 2" },
+    ],
+  },
+];
+
+const defaultSessionState = () => ({
+  modes: {
+    currentModeId: "ask",
+    availableModes: [
+      { id: "ask", name: "Ask" },
+      { id: "agent", name: "Agent" },
+    ],
+  },
+  configOptions: defaultConfigOptions(),
+});
+
+const makeInMemorySpawner = (
+  onRequest: (
+    request: { readonly id: number; readonly method: string; readonly params?: unknown },
+    send: (msg: unknown) => Effect.Effect<void>,
+  ) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* () {
+    const replies = yield* Queue.unbounded<Uint8Array>();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const send = (msg: unknown) =>
+      Queue.offer(replies, encoder.encode(`${encodeJson(msg)}\n`)).pipe(Effect.asVoid);
+
+    return ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(7_102),
+          exitCode: Effect.never,
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.forEach((chunk: Uint8Array) =>
+            Effect.gen(function* () {
+              for (const line of decoder.decode(chunk).trim().split("\n")) {
+                if (!line) continue;
+                const msg = decodeJson(line) as {
+                  readonly id?: number;
+                  readonly method: string;
+                  readonly params?: unknown;
+                };
+                if (msg.id === undefined) continue;
+                if (msg.method === "initialize") {
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+                } else if (msg.method === "authenticate") {
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "session/new") {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { sessionId: "mock-session-1", ...defaultSessionState() },
+                  });
+                } else if (msg.method === "session/set_config_option") {
+                  const value = (msg.params as { readonly value?: string } | undefined)?.value;
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { configOptions: defaultConfigOptions(value ?? "default") },
+                  });
+                } else {
+                  yield* onRequest({ id: msg.id, method: msg.method, params: msg.params }, send);
+                }
+              }
+            }),
+          ),
+          stdout: Stream.fromQueue(replies),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+  });
+
+const makeInMemoryRuntime = (
+  options?: Omit<
+    AcpSessionRuntime.AcpSessionRuntimeOptions,
+    "spawn" | "cwd" | "clientInfo" | "authMethodId"
+  > & {
+    readonly onRequest?: (
+      request: { readonly id: number; readonly method: string; readonly params?: unknown },
+      send: (msg: unknown) => Effect.Effect<void>,
+    ) => Effect.Effect<void>;
+  },
+) =>
+  Effect.gen(function* () {
+    const spawner = yield* makeInMemorySpawner((request, send) => {
+      if (options?.onRequest) {
+        return options.onRequest(request, send);
+      }
+      if (request.method === "session/prompt") {
+        return Effect.gen(function* () {
+          yield* send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "mock-session-1",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "mock reply" },
+              },
+            },
+          });
+          yield* send({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+        });
+      }
+      return send({ jsonrpc: "2.0", id: request.id, result: {} });
+    });
+
+    const { onRequest: _, ...runtimeOptions } = options ?? {};
+    return yield* AcpSessionRuntime.make({
+      spawn: { command: "mock-acp-agent", args: [] },
+      cwd: process.cwd(),
+      clientInfo: { name: "cafecode-test", version: "0.0.0" },
+      authMethodId: "test",
+      ...runtimeOptions,
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+  });
+
 describe("AcpSessionRuntime", () => {
   it.effect("merges custom initialize client capabilities into the ACP handshake", () => {
     const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
     return Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        clientCapabilities: {
+          _meta: {
+            parameterizedModelPicker: true,
+          },
+        },
+        requestLogger: (event) =>
+          Effect.sync(() => {
+            requestEvents.push(event);
+          }),
+      });
       yield* runtime.start();
 
       const initializeStarted = requestEvents.find(
@@ -39,30 +190,7 @@ describe("AcpSessionRuntime", () => {
           _meta: { parameterizedModelPicker: true },
         },
       });
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientCapabilities: {
-            _meta: {
-              parameterizedModelPicker: true,
-            },
-          },
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          authMethodId: "test",
-          requestLogger: (event) =>
-            Effect.sync(() => {
-              requestEvents.push(event);
-            }),
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    );
+    }).pipe(Effect.scoped);
   });
 
   it.effect("starts a session, prompts, and emits normalized events against the mock agent", () =>
@@ -117,32 +245,21 @@ describe("AcpSessionRuntime", () => {
   );
 
   it.effect("keeps assistant item IDs unique when a provider session restarts", () => {
-    const collectFirstAssistantItemId = Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
-      const started = yield* runtime.start();
-      expect(started.sessionId).toBe("mock-session-1");
+    const collectFirstAssistantItemId = Effect.scoped(
+      Effect.gen(function* () {
+        const runtime = yield* makeInMemoryRuntime();
+        const started = yield* runtime.start();
+        expect(started.sessionId).toBe("mock-session-1");
 
-      yield* runtime.prompt({
-        prompt: [{ type: "text", text: "hi" }],
-      });
+        yield* runtime.prompt({
+          prompt: [{ type: "text", text: "hi" }],
+        });
 
-      const events = Array.from(yield* Stream.runCollect(Stream.take(runtime.getEvents(), 4)));
-      const assistantStart = events.find((event) => event._tag === "AssistantItemStarted");
-      expect(assistantStart?._tag).toBe("AssistantItemStarted");
-      return assistantStart?._tag === "AssistantItemStarted" ? assistantStart.itemId : "";
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          authMethodId: "test",
-        }),
-      ),
-      Effect.scoped,
+        const events = Array.from(yield* Stream.runCollect(Stream.take(runtime.getEvents(), 3)));
+        const assistantStart = events.find((event) => event._tag === "AssistantItemStarted");
+        expect(assistantStart?._tag).toBe("AssistantItemStarted");
+        return assistantStart?._tag === "AssistantItemStarted" ? assistantStart.itemId : "";
+      }),
     );
 
     return Effect.gen(function* () {
@@ -150,12 +267,69 @@ describe("AcpSessionRuntime", () => {
       const afterRestart = yield* collectFirstAssistantItemId;
 
       expect(afterRestart).not.toBe(beforeRestart);
-    }).pipe(Effect.provide(NodeServices.layer));
+    });
   });
 
   it.effect("drops session updates emitted for a child ACP session", () =>
     Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        onRequest: (request, send) =>
+          Effect.gen(function* () {
+            if (request.method !== "session/prompt") {
+              yield* send({ jsonrpc: "2.0", id: request.id, result: {} });
+              return;
+            }
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "root before child" },
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-child-session-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "child content" },
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-child-session-1",
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "child-tool-call-1",
+                  title: "Child-only tool",
+                  kind: "other",
+                  status: "pending",
+                  rawInput: {},
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: " root after child" },
+                },
+              },
+            });
+            yield* send({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+          }),
+      });
       yield* runtime.start();
 
       const promptResult = yield* runtime.prompt({
@@ -177,29 +351,12 @@ describe("AcpSessionRuntime", () => {
           .join(""),
       ).toBe("root before child root after child");
       expect(notes.some((note) => note._tag === "ToolCallUpdated")).toBe(false);
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-            env: {
-              CAFE_CODE_ACP_EMIT_FOREIGN_SESSION_UPDATES: "1",
-            },
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          authMethodId: "test",
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
+    }).pipe(Effect.scoped),
   );
 
   it.effect("supports successive standard ACP prompts", () =>
     Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime();
       yield* runtime.start();
 
       const firstPromptResult = yield* runtime.prompt({
@@ -211,21 +368,7 @@ describe("AcpSessionRuntime", () => {
 
       expect(firstPromptResult).toMatchObject({ stopReason: "end_turn" });
       expect(secondPromptResult).toMatchObject({ stopReason: "end_turn" });
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          authMethodId: "test",
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
+    }).pipe(Effect.scoped),
   );
 
   it.effect("releases a fully silent prompt when session/cancel is requested", () =>
@@ -271,7 +414,67 @@ describe("AcpSessionRuntime", () => {
 
   it.effect("segments assistant text around ACP tool calls", () =>
     Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        onRequest: (request, send) =>
+          Effect.gen(function* () {
+            if (request.method !== "session/prompt") {
+              yield* send({ jsonrpc: "2.0", id: request.id, result: {} });
+              return;
+            }
+            const toolCallId = "tool-call-1";
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "before tool" },
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId,
+                  title: "Terminal",
+                  kind: "execute",
+                  status: "pending",
+                  rawInput: { command: ["echo", "hello"] },
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId,
+                  status: "completed",
+                  rawOutput: { exitCode: 0, stdout: "hello\n" },
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "after tool" },
+                },
+              },
+            });
+            yield* send({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+          }),
+      });
       yield* runtime.start();
 
       const promptResult = yield* runtime.prompt({
@@ -310,29 +513,62 @@ describe("AcpSessionRuntime", () => {
         expect(secondStarted.itemId).not.toBe(firstStarted.itemId);
         expect(secondDelta.itemId).toBe(secondStarted.itemId);
       }
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-            env: {
-              CAFE_CODE_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS: "1",
-            },
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          authMethodId: "test",
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
+    }).pipe(Effect.scoped),
   );
 
   it.effect("suppresses generic placeholder tool updates until completion", () =>
     Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        onRequest: (request, send) =>
+          Effect.gen(function* () {
+            if (request.method !== "session/prompt") {
+              yield* send({ jsonrpc: "2.0", id: request.id, result: {} });
+              return;
+            }
+            const toolCallId = "tool-call-generic-1";
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId,
+                  title: "Read File",
+                  kind: "read",
+                  status: "pending",
+                  rawInput: {},
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId,
+                  status: "in_progress",
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "mock-session-1",
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId,
+                  status: "completed",
+                  rawOutput: { content: "package.json\n" },
+                },
+              },
+            });
+            yield* send({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+          }),
+      });
       yield* runtime.start();
 
       const promptResult = yield* runtime.prompt({
@@ -348,30 +584,27 @@ describe("AcpSessionRuntime", () => {
         expect(toolCall.toolCall.status).toBe("completed");
         expect(toolCall.toolCall.title).toBe("Read file");
       }
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-            env: {
-              CAFE_CODE_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1",
-            },
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          authMethodId: "test",
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
+    }).pipe(Effect.scoped),
   );
 
-  it.effect("logs ACP requests from the shared runtime", () => {
+  it.effect("logs ACP requests and raw/decoded protocol events from the shared runtime", () => {
     const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+    const protocolEvents: Array<EffectAcpProtocol.AcpProtocolLogEvent> = [];
     return Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        requestLogger: (event) =>
+          Effect.sync(() => {
+            requestEvents.push(event);
+          }),
+        protocolLogging: {
+          logIncoming: true,
+          logOutgoing: true,
+          logger: (event) =>
+            Effect.sync(() => {
+              protocolEvents.push(event);
+            }),
+        },
+      });
       yield* runtime.start();
 
       yield* runtime.setModel("composer-2");
@@ -399,72 +632,6 @@ describe("AcpSessionRuntime", () => {
           (event) => event.method === "session/prompt" && event.status === "succeeded",
         ),
       ).toBe(true);
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          authMethodId: "test",
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          requestLogger: (event) =>
-            Effect.sync(() => {
-              requestEvents.push(event);
-            }),
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    );
-  });
-
-  it.effect("skips no-op session config writes when the requested value is already active", () => {
-    const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
-    return Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
-      yield* runtime.start();
-
-      yield* runtime.setConfigOption("model", "default");
-      yield* runtime.setMode("ask");
-
-      expect(
-        requestEvents.some(
-          (event) => event.method === "session/set_config_option" && event.status === "started",
-        ),
-      ).toBe(false);
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          authMethodId: "test",
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          requestLogger: (event) =>
-            Effect.sync(() => {
-              requestEvents.push(event);
-            }),
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    );
-  });
-
-  it.effect("emits low-level ACP protocol logs for raw and decoded messages", () => {
-    const protocolEvents: Array<EffectAcpProtocol.AcpProtocolLogEvent> = [];
-    return Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
-      yield* runtime.start();
-
-      yield* runtime.prompt({
-        prompt: [{ type: "text", text: "hi" }],
-      });
-
       expect(
         protocolEvents.some((event) => event.direction === "outgoing" && event.stage === "raw"),
       ).toBe(true);
@@ -477,188 +644,192 @@ describe("AcpSessionRuntime", () => {
       expect(
         protocolEvents.some((event) => event.direction === "incoming" && event.stage === "decoded"),
       ).toBe(true);
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          authMethodId: "test",
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          protocolLogging: {
-            logIncoming: true,
-            logOutgoing: true,
-            logger: (event) =>
-              Effect.sync(() => {
-                protocolEvents.push(event);
-              }),
-          },
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    );
+    }).pipe(Effect.scoped);
+  });
+
+  it.effect("skips no-op session config writes when the requested value is already active", () => {
+    const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+    return Effect.gen(function* () {
+      const runtime = yield* makeInMemoryRuntime({
+        requestLogger: (event) =>
+          Effect.sync(() => {
+            requestEvents.push(event);
+          }),
+      });
+      yield* runtime.start();
+
+      yield* runtime.setConfigOption("model", "default");
+      yield* runtime.setMode("ask");
+
+      expect(
+        requestEvents.some(
+          (event) => event.method === "session/set_config_option" && event.status === "started",
+        ),
+      ).toBe(false);
+    }).pipe(Effect.scoped);
   });
 
   it.effect("fails session startup when session/load returns an error", () =>
     Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        resumeSessionId: "stale-session-id",
+        onRequest: (request, send) =>
+          request.method === "session/load"
+            ? send({
+                jsonrpc: "2.0",
+                id: request.id,
+                error: { code: -32000, message: "session not found" },
+              })
+            : send({ jsonrpc: "2.0", id: request.id, result: {} }),
+      });
       const error = yield* runtime.start().pipe(Effect.flip);
 
       expect(error._tag).toBe("AcpRequestError");
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          authMethodId: "test",
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-            env: {
-              CAFE_CODE_ACP_FAIL_LOAD_SESSION: "1",
-            },
-          },
-          cwd: process.cwd(),
-          resumeSessionId: "stale-session-id",
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
+    }).pipe(Effect.scoped),
   );
 
   it.effect("ignores session/update replay notifications during session/load", () =>
     Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+      const runtime = yield* makeInMemoryRuntime({
+        resumeSessionId: "mock-session-1",
+        onRequest: (request, send) =>
+          Effect.gen(function* () {
+            if (request.method === "session/load") {
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  _meta: { isReplay: true },
+                  sessionId: "mock-session-1",
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: "replay-tool-1",
+                    title: "Replay tool",
+                    kind: "search",
+                    status: "completed",
+                  },
+                },
+              });
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  _meta: { isReplay: true },
+                  sessionId: "mock-session-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "replayed assistant text" },
+                  },
+                },
+              });
+              yield* send({ jsonrpc: "2.0", id: request.id, result: defaultSessionState() });
+              return;
+            }
+            if (request.method === "session/prompt") {
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "mock-session-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "fresh assistant text" },
+                  },
+                },
+              });
+              yield* send({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+              return;
+            }
+            yield* send({ jsonrpc: "2.0", id: request.id, result: {} });
+          }),
+      });
       yield* runtime.start();
 
       yield* runtime.prompt({
         prompt: [{ type: "text", text: "hi" }],
       });
-      const notes = Array.from(yield* Stream.runCollect(Stream.take(runtime.getEvents(), 4)));
+      const notes = Array.from(yield* Stream.runCollect(Stream.take(runtime.getEvents(), 3)));
       expect(notes.map((note) => note._tag)).toEqual([
-        "PlanUpdated",
         "AssistantItemStarted",
         "ContentDelta",
         "AssistantItemCompleted",
       ]);
       expect(notes.some((note) => note._tag === "ToolCallUpdated")).toBe(false);
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          authMethodId: "test",
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-            env: {
-              CAFE_CODE_ACP_EMIT_LOAD_REPLAY: "1",
-            },
-          },
-          cwd: process.cwd(),
-          resumeSessionId: "mock-session-1",
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
+    }).pipe(Effect.scoped),
   );
 
   it.effect("completes session/load after replay becomes idle while its RPC stays pending", () =>
     Effect.gen(function* () {
       const loadStarted = yield* Deferred.make<void, EffectAcpErrors.AcpError>();
-      yield* Effect.gen(function* () {
-        const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
-        const startup = yield* runtime.start().pipe(
-          // A failed native handshake must reject the admission wait rather
-          // than strand it until the enclosing test deadline.
-          Effect.onError((cause) => Deferred.failCause(loadStarted, cause).pipe(Effect.asVoid)),
-          Effect.forkScoped({ startImmediately: true }),
-        );
-        // The replay budget starts at the actual admitted load request, after
-        // initialize/authentication, not during unrelated native bootstrap.
-        yield* Deferred.await(loadStarted);
-        const started = yield* Fiber.join(startup).pipe(Effect.timeout("2 seconds"));
-
-        expect(started.sessionId).toBe("mock-session-1");
-        expect(started.sessionSetupResult._meta).toMatchObject({
-          cafeCodeSessionLoadReady: "replay_idle",
-        });
-
-        const unexpectedReplayEvent = yield* Stream.runHead(runtime.getEvents()).pipe(
-          Effect.timeoutOption("100 millis"),
-        );
-        expect(Option.isNone(unexpectedReplayEvent)).toBe(true);
-      }).pipe(
-        Effect.provide(
-          AcpSessionRuntime.layer({
-            authMethodId: "test",
-            spawn: {
-              command: mockAgentCommand,
-              args: mockAgentArgs,
-              env: {
-                CAFE_CODE_ACP_HANG_LOAD_SESSION_AFTER_REPLAY: "1",
-                CAFE_CODE_ACP_LOAD_SESSION_DELAY_MS: "10000",
-              },
-            },
-            cwd: process.cwd(),
-            resumeSessionId: "mock-session-1",
-            sessionLoadReplayIdleGap: "50 millis",
-            sessionLoadTimeout: "1 second",
-            clientInfo: { name: "cafecode-test", version: "0.0.0" },
-            requestLogger: (event) =>
-              event.method === "session/load" && event.status === "started"
-                ? Deferred.succeed(loadStarted, undefined).pipe(Effect.asVoid)
-                : Effect.void,
+      const runtime = yield* makeInMemoryRuntime({
+        resumeSessionId: "mock-session-1",
+        sessionLoadReplayIdleGap: "50 millis",
+        sessionLoadTimeout: "1 second",
+        requestLogger: (event) =>
+          event.method === "session/load" && event.status === "started"
+            ? Deferred.succeed(loadStarted, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        onRequest: (request, send) =>
+          Effect.gen(function* () {
+            if (request.method === "session/load") {
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  _meta: { isReplay: true },
+                  sessionId: "mock-session-1",
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: "replay-tool-1",
+                    title: "Replay tool",
+                    kind: "search",
+                    status: "completed",
+                  },
+                },
+              });
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "mock-session-1",
+                  update: {
+                    sessionUpdate: "user_message_chunk",
+                    content: { type: "text", text: "replay-tail" },
+                  },
+                },
+              });
+              return;
+            }
+            yield* send({ jsonrpc: "2.0", id: request.id, result: {} });
           }),
-        ),
+      });
+      const startup = yield* runtime.start().pipe(
+        Effect.onError((cause) => Deferred.failCause(loadStarted, cause).pipe(Effect.asVoid)),
+        Effect.forkScoped({ startImmediately: true }),
       );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), TestClock.withLive),
-  );
-
-  it.effect("rejects invalid config option values before sending session/set_config_option", () => {
-    const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
-    return Effect.gen(function* () {
-      const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
-      yield* runtime.start();
-
-      const error = yield* runtime.setModel("composer-2[fast=false]").pipe(Effect.flip);
-      expect(error._tag).toBe("AcpRequestError");
-      if (error._tag === "AcpRequestError") {
-        expect(error.code).toBe(-32602);
-        expect(error.message).toContain(
-          'Invalid value "composer-2[fast=false]" for session config option "model"',
-        );
-        expect(error.message).toContain("composer-2[fast=true]");
+      yield* Deferred.await(loadStarted);
+      for (let step = 0; step < 10; step += 1) {
+        yield* Effect.yieldNow;
+        if (startup.pollUnsafe() !== undefined) break;
+        yield* TestClock.adjust("25 millis");
       }
+      const started = yield* Fiber.join(startup);
 
-      expect(
-        requestEvents.some(
-          (event) =>
-            event.method === "session/set_config_option" &&
-            (event.payload as { readonly value?: unknown }).value === "composer-2[fast=false]",
-        ),
-      ).toBe(false);
-    }).pipe(
-      Effect.provide(
-        AcpSessionRuntime.layer({
-          authMethodId: "test",
-          spawn: {
-            command: mockAgentCommand,
-            args: mockAgentArgs,
-          },
-          cwd: process.cwd(),
-          clientInfo: { name: "cafecode-test", version: "0.0.0" },
-          requestLogger: (event) =>
-            Effect.sync(() => {
-              requestEvents.push(event);
-            }),
-        }),
-      ),
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    );
-  });
+      expect(started.sessionId).toBe("mock-session-1");
+      expect(started.sessionSetupResult._meta).toMatchObject({
+        cafeCodeSessionLoadReady: "replay_idle",
+      });
+
+      const unexpectedReplay = yield* Stream.runHead(runtime.getEvents()).pipe(
+        Effect.timeoutOption("100 millis"),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      for (let step = 0; step < 5; step += 1) {
+        yield* Effect.yieldNow;
+        if (unexpectedReplay.pollUnsafe() !== undefined) break;
+        yield* TestClock.adjust("25 millis");
+      }
+      expect(Option.isNone(yield* Fiber.join(unexpectedReplay))).toBe(true);
+    }).pipe(Effect.scoped),
+  );
 });

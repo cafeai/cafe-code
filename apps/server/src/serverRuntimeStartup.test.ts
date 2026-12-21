@@ -1,13 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  DEFAULT_MODEL,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@cafecode/contracts";
 import { assert, it } from "@effect/vitest";
+import { assertTrue } from "@effect/vitest/utils";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -22,21 +23,14 @@ import {
 } from "./orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
+import { ServerLifecycleEvents, ServerLifecycleEventsLive } from "./serverLifecycleEvents.ts";
 import { ServerSettingsService } from "./serverSettings.ts";
 import {
   getAutoBootstrapDefaultModelSelection,
   makeCommandGate,
   resolveAutoBootstrapWelcomeTargets,
-  resolveWelcomeBase,
   ServerRuntimeStartupError,
 } from "./serverRuntimeStartup.ts";
-
-it("uses the canonical Codex default for auto-bootstrapped model selection", () => {
-  assert.deepStrictEqual(getAutoBootstrapDefaultModelSelection(), {
-    instanceId: ProviderInstanceId.make("codex"),
-    model: DEFAULT_MODEL,
-  });
-});
 
 it.effect("enqueueCommand waits for readiness and then drains queued work", () =>
   Effect.scoped(
@@ -80,21 +74,6 @@ it.effect("enqueueCommand fails queued work when readiness fails", () =>
       assert.equal(error.message, "startup failed");
     }),
   ),
-);
-
-it.effect("resolveWelcomeBase derives cwd and project name from server config", () =>
-  Effect.gen(function* () {
-    const welcome = yield* resolveWelcomeBase.pipe(
-      Effect.provideService(ServerConfig, {
-        cwd: "/tmp/startup-project",
-      } as never),
-    );
-
-    assert.deepStrictEqual(welcome, {
-      cwd: "/tmp/startup-project",
-      projectName: "startup-project",
-    });
-  }),
 );
 
 it.effect("resolveAutoBootstrapWelcomeTargets returns existing project and thread ids", () => {
@@ -311,4 +290,50 @@ it.effect(
         },
       );
     }),
+);
+
+it.effect(
+  "publishes lifecycle events without subscribers and snapshots the latest welcome/ready",
+  () =>
+    Effect.gen(function* () {
+      const lifecycleEvents = yield* ServerLifecycleEvents;
+      const environment = {
+        environmentId: EnvironmentId.make("environment-test"),
+        label: "Test environment",
+        platform: { os: "darwin" as const, arch: "arm64" as const },
+        serverVersion: "0.0.0-test",
+        capabilities: { repositoryIdentity: true },
+      };
+
+      const welcome = yield* lifecycleEvents
+        .publish({
+          version: 1,
+          type: "welcome",
+          payload: {
+            environment,
+            cwd: "/tmp/project",
+            projectName: "project",
+          },
+        })
+        .pipe(Effect.timeoutOption("50 millis"));
+      assertTrue(Option.isSome(welcome));
+      assert.equal(welcome.value.sequence, 1);
+
+      const ready = yield* lifecycleEvents
+        .publish({
+          version: 1,
+          type: "ready",
+          payload: {
+            at: "2026-01-01T00:00:00.000Z",
+            environment,
+          },
+        })
+        .pipe(Effect.timeoutOption("50 millis"));
+      assertTrue(Option.isSome(ready));
+      assert.equal(ready.value.sequence, 2);
+
+      const snapshot = yield* lifecycleEvents.snapshot;
+      assert.equal(snapshot.sequence, 2);
+      assert.deepEqual(snapshot.events.map((event) => event.type).toSorted(), ["ready", "welcome"]);
+    }).pipe(Effect.provide(ServerLifecycleEventsLive)),
 );

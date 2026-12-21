@@ -1,7 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
+import { ProviderDriverKind } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as EffectAcpErrors from "effect-acp/errors";
 
+import { mapAcpToAdapterError } from "./AcpAdapterSupport.ts";
 import {
   applyGrokAcpModelSelection,
   buildGrokAcpSpawnInput,
@@ -238,74 +240,76 @@ describe("resolveGrokAuthMethodId", () => {
 });
 
 describe("applyGrokAcpModelSelection", () => {
-  const makeRecordingRuntime = (failure?: EffectAcpErrors.AcpError) => {
-    const modelCalls: Array<string> = [];
-    const runtime = {
-      setSessionModel: (modelId: string) =>
-        Effect.gen(function* () {
-          modelCalls.push(modelId);
-          if (failure) return yield* failure;
-          return {};
-        }),
-    };
-    return { runtime, modelCalls };
-  };
+  it.effect(
+    "preserves the active concrete model when grok-build fallback is absent from availableModelIds and otherwise switches only when changed",
+    () =>
+      Effect.gen(function* () {
+        const modelCalls: Array<string> = [];
+        const runtime = {
+          setSessionModel: (modelId: string) => {
+            modelCalls.push(modelId);
+            return modelId === "grok-fail"
+              ? Effect.fail(EffectAcpErrors.AcpRequestError.invalidParams("session id not known"))
+              : Effect.succeed({});
+          },
+        };
+        const mapError = (cause: EffectAcpErrors.AcpError) => cause.message;
 
-  it.effect("calls session/set_model when the requested model differs from current", () =>
-    Effect.gen(function* () {
-      const { runtime, modelCalls } = makeRecordingRuntime();
-      const result = yield* applyGrokAcpModelSelection({
-        runtime,
-        currentModelId: "grok-build",
-        requestedModelId: "grok-mock-alt",
-        mapError: (cause) => cause.message,
-      });
-      expect(modelCalls).toEqual(["grok-mock-alt"]);
-      expect(result).toBe("grok-mock-alt");
-    }),
-  );
+        expect(
+          yield* applyGrokAcpModelSelection({
+            runtime,
+            currentModelId: "grok-4.7",
+            requestedModelId: "grok-build",
+            availableModelIds: ["grok-4.7"],
+            mapError,
+          }),
+        ).toBe("grok-4.7");
+        expect(
+          yield* applyGrokAcpModelSelection({
+            runtime,
+            currentModelId: "grok-4.7",
+            requestedModelId: "grok-4.7",
+            mapError,
+          }),
+        ).toBe("grok-4.7");
+        expect(
+          yield* applyGrokAcpModelSelection({
+            runtime,
+            currentModelId: "grok-4.7",
+            requestedModelId: "grok-mock-alt",
+            availableModelIds: ["grok-4.7", "grok-mock-alt"],
+            mapError,
+          }),
+        ).toBe("grok-mock-alt");
+        expect(modelCalls).toEqual(["grok-mock-alt"]);
 
-  it.effect("skips set_model when requested matches current", () =>
-    Effect.gen(function* () {
-      const { runtime, modelCalls } = makeRecordingRuntime();
-      const result = yield* applyGrokAcpModelSelection({
-        runtime,
-        currentModelId: "grok-build",
-        requestedModelId: "grok-build",
-        mapError: (cause) => cause.message,
-      });
-      expect(modelCalls).toEqual([]);
-      expect(result).toBe("grok-build");
-    }),
+        const error = yield* Effect.flip(
+          applyGrokAcpModelSelection({
+            runtime,
+            currentModelId: "grok-4.7",
+            requestedModelId: "grok-fail",
+            mapError,
+          }),
+        );
+        expect(error).toContain("session id not known");
+      }),
   );
+});
 
-  it.effect("skips set_model when no model is requested", () =>
-    Effect.gen(function* () {
-      const { runtime, modelCalls } = makeRecordingRuntime();
-      const result = yield* applyGrokAcpModelSelection({
-        runtime,
-        currentModelId: "grok-build",
-        requestedModelId: undefined,
-        mapError: (cause) => cause.message,
-      });
-      expect(modelCalls).toEqual([]);
-      expect(result).toBe("grok-build");
-    }),
-  );
+describe("AcpAdapterSupport", () => {
+  it("maps ACP request errors to provider adapter request errors without leaking raw error text", () => {
+    const error = mapAcpToAdapterError(
+      ProviderDriverKind.make("cursor"),
+      "thread-1" as never,
+      "session/prompt",
+      new EffectAcpErrors.AcpRequestError({
+        code: -32602,
+        errorMessage: "Invalid params",
+      }),
+    );
 
-  it.effect("propagates session/set_model failures via mapError", () =>
-    Effect.gen(function* () {
-      const failure = EffectAcpErrors.AcpRequestError.invalidParams("session id not known");
-      const { runtime } = makeRecordingRuntime(failure);
-      const error = yield* Effect.flip(
-        applyGrokAcpModelSelection({
-          runtime,
-          currentModelId: "grok-build",
-          requestedModelId: "grok-mock-alt",
-          mapError: (cause) => cause.message,
-        }),
-      );
-      expect(error).toBe(failure.message);
-    }),
-  );
+    expect(error._tag).toBe("ProviderAdapterRequestError");
+    expect(error.message).toContain("rejected 'session/prompt'");
+    expect(error.message).not.toContain("Invalid params");
+  });
 });

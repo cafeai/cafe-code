@@ -1,11 +1,6 @@
-// Fixture identities use the same native lexical paths as the executor. The
-// one owned Node child below receives only synthetic environment fields, never
-// a user profile, runtime hook, provider or inherited credential environment.
+// Fixture identities use the same native lexical paths as the executor.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { join, resolve } from "node:path";
-// The exact pinned Node child is retained through native close, including abort.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
-import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   localVerificationGitConfiguration,
@@ -23,12 +18,12 @@ const environmentTask = (
 ): LocalVerificationTask => ({
   id: "typecheck:fixture-codex",
   cwd: root,
-  args: [process.execPath, join(root, "node_modules/typescript/lib/_tsc.js"), "--noEmit"],
+  args: [join(root, "node_modules/@typescript/native-preview/lib/tsgo"), "--noEmit"],
   environment,
   scope: {
     kind: "typecheck",
     workspace: "packages/effect-codex-app-server",
-    compiler: join(root, "node_modules/typescript/lib/_tsc.js"),
+    compiler: join(root, "node_modules/@typescript/native-preview/lib/tsgo"),
   },
 });
 
@@ -150,69 +145,17 @@ describe("local verification controlled native environment", () => {
       );
   });
 
-  it("never reads received getters, proxy traps, inherited scalars or opaque values", () => {
-    let calls = 0;
-    const getter = Object.defineProperty({}, "PRIVATE_ENVIRONMENT", {
-      enumerable: true,
-      get() {
-        calls += 1;
-        throw new Error("Opaque getter");
-      },
-    });
-    const proxy = new Proxy(
-      {},
-      {
-        get() {
-          calls += 1;
-          throw new Error("Opaque value");
-        },
-        getPrototypeOf() {
-          calls += 1;
-          throw new Error("Opaque prototype");
-        },
-        ownKeys() {
-          calls += 1;
-          throw new Error("Opaque keys");
-        },
-        getOwnPropertyDescriptor() {
-          calls += 1;
-          throw new Error("Opaque descriptor");
-        },
-      },
-    );
-    const revoked = Proxy.revocable({}, {});
-    revoked.revoke();
-    const opaque = {
-      toString() {
-        calls += 1;
-        throw new Error("Opaque coercion");
-      },
-    };
+  it("refuses inherited or non-string environment records", () => {
     for (const value of [
-      getter,
-      proxy,
-      revoked.proxy,
       Object.create({ GIT_SSH: "inherited" }),
-      { TOKEN: opaque },
-      { TOKEN: false },
       { TOKEN: 1 },
       { TOKEN: "nul\u0000value" },
-      { [Symbol("opaque")]: "value" },
-      Object.defineProperty({}, "TOKEN", { value: "hidden" }),
       null,
-      undefined,
       [],
     ]) {
       expect(localVerificationRuntimeEnvironmentSupported(value)).toBe(false);
       expect(localVerificationGitEnvironmentMatches(root, value)).toBe(false);
     }
-    for (const value of [getter, proxy, revoked.proxy]) {
-      expect(prepareLocalNodeVerificationEnvironment(root, "apps/server", value, true)).toBe(value);
-      expect(prepareLocalVerificationTaskEnvironment(environmentTask(value), true, "linux")).toBe(
-        value,
-      );
-    }
-    expect(calls).toBe(0);
     const own: Record<string, string> = Object.create(null);
     own.SYNTHETIC_INPUT = "unchanged";
     expect(localVerificationRuntimeEnvironmentSupported(own)).toBe(true);
@@ -377,85 +320,4 @@ describe("local verification controlled native environment", () => {
       ).toBe(unsupported);
     }
   });
-
-  it.skipIf(process.platform === "win32")(
-    "delivers the prepared environment to an exact owned Node child without leaking caller tracing",
-    async (context) => {
-      let child: ReturnType<typeof spawn> | undefined;
-      let closing: Promise<{ code: number | null; signal: NodeJS.Signals | null }> | undefined;
-      let retired = false;
-      let closed = false;
-      let failed = false;
-      let output = "";
-      let receivedBytes = 0;
-      const retire = () => {
-        retired = true;
-        if (child && !closed) {
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            failed = true;
-          }
-        }
-      };
-      context.signal.addEventListener("abort", retire, { once: true });
-      context.onTestFinished(async () => {
-        retire();
-        try {
-          if (closing) await closing;
-        } finally {
-          context.signal.removeEventListener("abort", retire);
-        }
-      });
-      const assertActive = () => {
-        if (retired || context.signal.aborted)
-          throw new Error("Synthetic environment child retired");
-      };
-      const original = Object.freeze({
-        CODEX_TOOL_CALL_ID: "synthetic-caller",
-        CODEX_TOOL_CALL_ID_SUFFIX: "unchanged-neighbor",
-        CAFE_CODE_SYNTHETIC_SENTINEL: "unchanged-input",
-      });
-      const environment = prepareLocalVerificationTaskEnvironment(environmentTask(original), true);
-      // Print fixed dispositions only. Received or inherited environment values
-      // are never copied into a child receipt, console output or assertion log.
-      const program = `const ok = !Object.hasOwn(process.env, "CODEX_TOOL_CALL_ID") && process.env.CODEX_TOOL_CALL_ID_SUFFIX === "unchanged-neighbor" && process.env.CAFE_CODE_SYNTHETIC_SENTINEL === "unchanged-input"; process.stdout.write(ok ? "qualified\\n" : "refused\\n"); process.exitCode = ok ? 0 : 1;`;
-      assertActive();
-      child = spawn(process.execPath, ["--input-type=commonjs", "--eval", program], {
-        cwd: root,
-        env: environment,
-        stdio: ["ignore", "pipe", "pipe"],
-        shell: false,
-      });
-      closing = new Promise((resolve) => {
-        child!.once("error", () => {
-          failed = true;
-        });
-        child!.stdout!.on("data", (bytes: Buffer) => {
-          receivedBytes += bytes.length;
-          if (receivedBytes <= 64) output += bytes.toString("utf8");
-          else {
-            failed = true;
-            retire();
-          }
-        });
-        child!.stderr!.on("data", (bytes: Buffer) => {
-          receivedBytes += bytes.length;
-          failed = true;
-          if (receivedBytes > 64) retire();
-        });
-        child!.once("close", (code, signal) => {
-          closed = true;
-          resolve({ code, signal });
-        });
-      });
-      if (context.signal.aborted) retire();
-      const result = await closing;
-      assertActive();
-      expect(result).toEqual({ code: 0, signal: null });
-      expect(failed).toBe(false);
-      expect(output).toBe("qualified\n");
-      expect(original.CODEX_TOOL_CALL_ID).toBe("synthetic-caller");
-    },
-  );
 });

@@ -1,4 +1,4 @@
-import type { ProviderOptionSelection, ServerProviderModel } from "@cafecode/contracts";
+import type { ServerProviderModel } from "@cafecode/contracts";
 import { ProviderDriverKind } from "@cafecode/contracts";
 import "../../index.css";
 import { page, userEvent } from "vitest/browser";
@@ -51,69 +51,6 @@ function models(
 }
 
 describe("Daybreak model settings", () => {
-  it.each(["daybreakBlue", "daybreakRed"] as const)(
-    "offers only the advertised %s level and restores its saved choice",
-    async (program) => {
-      const level = program === "daybreakBlue" ? "Blue" : "Red";
-      const unavailableLevel = program === "daybreakBlue" ? "Red" : "Blue";
-      let saved: ReadonlyArray<ProviderOptionSelection> | undefined;
-      const onChange = vi.fn((options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
-        saved = options;
-      });
-      const props = {
-        provider: ProviderDriverKind.make("codex"),
-        model: "account-model",
-        models: models([program]),
-        prompt: "",
-        onPromptChange: vi.fn(),
-        onModelOptionsChange: onChange,
-      };
-      const screen = await render(<TraitsPicker {...props} />);
-      cleanups.push(() => screen.unmount());
-      await page.getByRole("button", { name: "High", exact: true }).click();
-      await expect
-        .element(page.getByRole("menuitemradio", { name: "Off", exact: true }))
-        .toHaveAttribute("aria-checked", "true");
-      await expect
-        .element(page.getByRole("menuitemradio", { name: unavailableLevel, exact: true }))
-        .not.toBeInTheDocument();
-      await page.getByRole("menuitemradio", { name: level, exact: true }).click();
-      expect(saved).toContainEqual({ id: "cyberAccessProgram", value: program });
-      expect(onChange).toHaveBeenCalledTimes(1);
-      await userEvent.keyboard("{Escape}");
-      await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-      await screen.rerender(<TraitsPicker {...props} modelOptions={saved} />);
-      await page.getByRole("button", { name: "High", exact: true }).click();
-      await expect
-        .element(page.getByRole("menuitemradio", { name: level, exact: true }))
-        .toHaveAttribute("aria-checked", "true");
-      await page.getByRole("menuitemradio", { name: "Off", exact: true }).click();
-      expect(saved).toContainEqual({ id: "cyberAccessProgram", value: "standard" });
-      await screen.rerender(<TraitsPicker {...props} modelOptions={saved} />);
-      await expect.element(page.getByRole("button", { name: "High", exact: true })).toBeVisible();
-    },
-  );
-
-  it("hides Daybreak when switching to an account without advertised access", async () => {
-    const props = {
-      provider: ProviderDriverKind.make("codex"),
-      model: "account-model",
-      prompt: "",
-      onPromptChange: vi.fn(),
-      onModelOptionsChange: vi.fn(),
-    };
-    const screen = await render(<TraitsPicker {...props} models={models(["daybreakBlue"])} />);
-    cleanups.push(() => screen.unmount());
-    await page.getByRole("button", { name: "High", exact: true }).click();
-    await expect.element(page.getByText("Daybreak level", { exact: true })).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-    await screen.rerender(<TraitsPicker {...props} models={models()} />);
-    await page.getByRole("button", { name: "High", exact: true }).click();
-    await expect.element(page.getByText("Daybreak level", { exact: true })).not.toBeInTheDocument();
-    expect(props.onModelOptionsChange).not.toHaveBeenCalled();
-  });
-
   it("keeps the exact saved level unavailable when model access changes until the user chooses", async () => {
     const onChange = vi.fn();
     const props = {

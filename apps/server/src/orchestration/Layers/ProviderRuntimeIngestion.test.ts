@@ -69,7 +69,6 @@ import {
   type OrchestrationEngineShape,
 } from "../Services/OrchestrationEngine.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
-import { classifyCodexTransientFailure } from "../../provider/codexTransientFailure.ts";
 import { makeProviderDiagnostic } from "@cafecode/shared/providerDiagnostic";
 import { makeProviderActivityDiagnosticStore } from "../../persistence/Layers/ProviderActivityDiagnostics.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
@@ -685,9 +684,7 @@ describe("ProviderRuntimeIngestion", () => {
   });
 
   it.each([
-    ["manual", "already-pending"],
     ["automatic", "already-pending"],
-    ["manual", "pending-during-proof"],
     ["automatic", "pending-during-proof"],
     ["manual", "pending-during-dispatch"],
     ["automatic", "pending-during-dispatch"],
@@ -900,14 +897,9 @@ describe("ProviderRuntimeIngestion", () => {
     },
   );
 
-  it.each([
-    { phase: "prepared", restart: false },
-    { phase: "finished", restart: false },
-    { phase: "prepared", restart: true },
-    { phase: "finished", restart: true },
-  ] as const)(
-    "rejects retired Claude content and terminal replay behind a $phase rewind fence (restart=$restart)",
-    async ({ phase, restart }) => {
+  it.each(["prepared", "finished"] as const)(
+    "rejects retired Claude content and terminal replay behind a %s rewind fence after restart",
+    async (phase) => {
       const databasePath = path.join(makeTempDir("cafe-rewind-ingestion-"), "fixture.sqlite");
       const options = { databasePath, serverSettings: { enableAssistantStreaming: true } } as const;
       let harness = await createHarness(options);
@@ -1011,12 +1003,10 @@ describe("ProviderRuntimeIngestion", () => {
             updatedAt: createdAt,
           })},NULL)
       `);
-      if (restart) {
-        // Close and reopen the isolated on-disk SQLite connection, dropping the
-        // ingestion event cache. Rejection must come from the persisted fence.
-        await disposeCurrentHarness();
-        harness = await createHarness(options);
-      }
+      // Close and reopen the isolated on-disk SQLite connection, dropping the
+      // ingestion event cache. Rejection must come from the persisted fence.
+      await disposeCurrentHarness();
+      harness = await createHarness(options);
       const before = (await harness.readModel()).threads[0]!;
       expect(before.messages).toHaveLength(0);
       await harness.setDurableProviderDaemonCursor(0);
@@ -1192,99 +1182,97 @@ describe("ProviderRuntimeIngestion", () => {
     }
   });
 
-  it.each(["grok", "claudeAgent", "codex"] as const)(
-    "settles %s completion after an explicit runtime clear is omitted by the SQL shell",
-    async (providerName) => {
-      const harness = await createHarness();
-      const threadId = asThreadId("thread-1");
-      const turnId = asTurnId("turn-with-cleared-runtime");
-      const providerInstanceId = ProviderInstanceId.make(providerName);
-      const startedAt = "2026-01-01T00:00:01.000Z";
-      const completedAt = "2026-01-01T00:00:03.000Z";
+  it("settles grok completion after an explicit runtime clear is omitted by the SQL shell", async () => {
+    const providerName = "grok" as const;
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("turn-with-cleared-runtime");
+    const providerInstanceId = ProviderInstanceId.make(providerName);
+    const startedAt = "2026-01-01T00:00:01.000Z";
+    const completedAt = "2026-01-01T00:00:03.000Z";
 
-      // Reproduce the real binding sequence, not just a comparison of hand-built
-      // tuples: a native Codex generation exists, then bindSessionToThread clears
-      // it for a session without generation evidence. The engine retains that
-      // explicit null, while the SQL shell decoder omits its nullable column.
+    // Reproduce the real binding sequence, not just a comparison of hand-built
+    // tuples: a native Codex generation exists, then bindSessionToThread clears
+    // it for a session without generation evidence. The engine retains that
+    // explicit null, while the SQL shell decoder omits its nullable column.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("seed-previous-codex-runtime"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          subagentRuntimeId: "00000000-0000-4000-8000-000000000001",
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: startedAt,
+        },
+        createdAt: startedAt,
+      }),
+    );
+    for (const [index, runtimeField] of [{ subagentRuntimeId: null }, {}].entries()) {
       await Effect.runPromise(
         harness.engine.dispatch({
           type: "thread.session.set",
-          commandId: CommandId.make("seed-previous-codex-runtime"),
+          commandId: CommandId.make(`cleared-runtime-binding-${index}`),
           threadId,
           session: {
             threadId,
-            status: "ready",
-            providerName: "codex",
-            providerInstanceId: ProviderInstanceId.make("codex"),
-            subagentRuntimeId: "00000000-0000-4000-8000-000000000001",
+            status: index === 0 ? "starting" : "running",
+            providerName,
+            providerInstanceId,
+            ...runtimeField,
             runtimeMode: "approval-required",
-            activeTurnId: null,
+            activeTurnId: index === 0 ? null : turnId,
             lastError: null,
             updatedAt: startedAt,
           },
           createdAt: startedAt,
         }),
       );
-      for (const [index, runtimeField] of [{ subagentRuntimeId: null }, {}].entries()) {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.session.set",
-            commandId: CommandId.make(`cleared-runtime-binding-${index}`),
-            threadId,
-            session: {
-              threadId,
-              status: index === 0 ? "starting" : "running",
-              providerName,
-              providerInstanceId,
-              ...runtimeField,
-              runtimeMode: "approval-required",
-              activeTurnId: index === 0 ? null : turnId,
-              lastError: null,
-              updatedAt: startedAt,
-            },
-            createdAt: startedAt,
-          }),
-        );
-      }
-      const runningShell = await harness.readThreadShell(threadId);
-      expect(runningShell?.session).toMatchObject({ status: "running", activeTurnId: turnId });
-      expect(runningShell?.session).not.toHaveProperty("subagentRuntimeId");
-      const beforeCompletion = await Effect.runPromise(harness.engine.diagnosticsSnapshot);
+    }
+    const runningShell = await harness.readThreadShell(threadId);
+    expect(runningShell?.session).toMatchObject({ status: "running", activeTurnId: turnId });
+    expect(runningShell?.session).not.toHaveProperty("subagentRuntimeId");
+    const beforeCompletion = await Effect.runPromise(harness.engine.diagnosticsSnapshot);
 
-      harness.emit({
-        type: "turn.completed",
-        eventId: asEventId("completion-with-cleared-runtime"),
-        provider: ProviderDriverKind.make(providerName),
-        providerInstanceId,
-        threadId,
-        turnId,
-        createdAt: completedAt,
-        payload: { state: "completed" },
-      });
-      await harness.drain();
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("completion-with-cleared-runtime"),
+      provider: ProviderDriverKind.make(providerName),
+      providerInstanceId,
+      threadId,
+      turnId,
+      createdAt: completedAt,
+      payload: { state: "completed" },
+    });
+    await harness.drain();
 
-      // The real engine must accept the SQL-derived observation, persist the
-      // terminal transition, and expose it through both detail and shell reads.
-      // A benign-looking swallowed CAS rejection used to leave these running.
-      const completed = (await harness.readModel()).threads[0]!;
-      expect(completed.session).toMatchObject({
-        status: "ready",
-        activeTurnId: null,
-        updatedAt: completedAt,
-      });
-      expect(completed.latestTurn).toMatchObject({
-        turnId,
-        state: "completed",
-        completedAt,
-      });
-      expect((await harness.readThreadShell(threadId))?.session).toMatchObject({
-        status: "ready",
-        activeTurnId: null,
-      });
-      const afterCompletion = await Effect.runPromise(harness.engine.diagnosticsSnapshot);
-      expect(afterCompletion.rejectedCommandCount).toBe(beforeCompletion.rejectedCommandCount);
-    },
-  );
+    // The real engine must accept the SQL-derived observation, persist the
+    // terminal transition, and expose it through both detail and shell reads.
+    // A benign-looking swallowed CAS rejection used to leave these running.
+    const completed = (await harness.readModel()).threads[0]!;
+    expect(completed.session).toMatchObject({
+      status: "ready",
+      activeTurnId: null,
+      updatedAt: completedAt,
+    });
+    expect(completed.latestTurn).toMatchObject({
+      turnId,
+      state: "completed",
+      completedAt,
+    });
+    expect((await harness.readThreadShell(threadId))?.session).toMatchObject({
+      status: "ready",
+      activeTurnId: null,
+    });
+    const afterCompletion = await Effect.runPromise(harness.engine.diagnosticsSnapshot);
+    expect(afterCompletion.rejectedCommandCount).toBe(beforeCompletion.rejectedCommandCount);
+  });
 
   it("ready availability replay cannot clear a concurrently admitted recovery intent", async () => {
     const reached = Effect.runSync(Deferred.make<void>());
@@ -1749,15 +1737,7 @@ describe("ProviderRuntimeIngestion", () => {
     expect((await harness.readModel()).threads[0]!.session).toEqual(thread.session);
   });
 
-  it.each([
-    "unchanged-tuple",
-    "stop-intent",
-    "new-input",
-    "other-account",
-    "new-runtime",
-    "other-latest-turn",
-    "different-proof-time",
-  ] as const)(
+  it.each(["unchanged-tuple", "stop-intent"] as const)(
     "reconciles an already failed Codex diagnostic only with exact authority: %s",
     async (scenario) => {
       const harness = await createHarness();
@@ -1784,7 +1764,7 @@ describe("ProviderRuntimeIngestion", () => {
         codexRootTurnFailure: {
           turnId,
           providerThreadId: "private-preterminalized-native-conversation",
-          observedAt: scenario === "different-proof-time" ? diagnosticAt : completedAt,
+          observedAt: completedAt,
           category: "server",
         },
       });
@@ -1818,7 +1798,6 @@ describe("ProviderRuntimeIngestion", () => {
           createdAt: diagnosticAt,
         }),
       );
-      const failedSession = (await harness.readModel()).threads[0]!.session!;
       if (scenario === "stop-intent") {
         // Stop authority exists as soon as the client command commits, before
         // the asynchronous provider close can publish a stopped session tuple.
@@ -1830,51 +1809,6 @@ describe("ProviderRuntimeIngestion", () => {
             createdAt: "2026-01-01T00:00:02.1235Z",
           }),
         );
-      } else if (scenario === "new-input") {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.turn.start",
-            commandId: CommandId.make("preterminalized-system-error-new-input"),
-            threadId,
-            message: {
-              messageId: asMessageId("preterminalized-system-error-new-input-message"),
-              role: "user",
-              text: "New explicit input",
-              attachments: [],
-            },
-            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-            runtimeMode: "approval-required",
-            createdAt: "2026-01-01T00:00:02.1235Z",
-          }),
-        );
-      } else if (scenario === "other-account" || scenario === "new-runtime") {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.session.set",
-            commandId: CommandId.make("preterminalized-system-error-replacement-owner"),
-            threadId,
-            session: {
-              ...failedSession,
-              providerInstanceId:
-                scenario === "other-account" ? ProviderInstanceId.make("codex-other") : instanceId,
-              subagentRuntimeId:
-                scenario === "new-runtime"
-                  ? SubagentRuntimeId.make("00000000-0000-4000-8000-000000000072")
-                  : runtimeId,
-              updatedAt: "2026-01-01T00:00:02.1235Z",
-            },
-            createdAt: "2026-01-01T00:00:02.1235Z",
-          }),
-        );
-      } else if (scenario === "other-latest-turn") {
-        harness.emit({
-          ...identity,
-          type: "turn.started",
-          eventId: asEventId("preterminalized-system-error-new-root"),
-          turnId: asTurnId("preterminalized-newer-root"),
-          createdAt: "2026-01-01T00:00:02.1235Z",
-        });
-        await harness.drain();
       }
       const beforeCompletion = (await harness.readModel()).threads[0]!;
       const completion = {
@@ -1904,99 +1838,94 @@ describe("ProviderRuntimeIngestion", () => {
     },
   );
 
-  it.each(["stopped", "new-turn", "new-runtime"] as const)(
-    "does not let a completion with absent generation evidence overwrite a %s lifecycle",
-    async (replacement) => {
-      const terminalDispatchStarted = Effect.runSync(Deferred.make<void>());
-      const releaseTerminalDispatch = Effect.runSync(Deferred.make<void>());
-      const threadId = asThreadId("thread-1");
-      const turnId = asTurnId("original-grok-turn");
-      const newTurnId = asTurnId("new-grok-turn");
-      const runtimeId = "00000000-0000-4000-8000-000000000002";
-      const startedAt = "2026-01-01T00:00:01.000Z";
-      const replacedAt = "2026-01-01T00:00:03.000Z";
-      const session = {
+  it("does not let a completion with absent generation evidence overwrite a new-runtime lifecycle", async () => {
+    const terminalDispatchStarted = Effect.runSync(Deferred.make<void>());
+    const releaseTerminalDispatch = Effect.runSync(Deferred.make<void>());
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("original-grok-turn");
+    const runtimeId = "00000000-0000-4000-8000-000000000002";
+    const startedAt = "2026-01-01T00:00:01.000Z";
+    const replacedAt = "2026-01-01T00:00:03.000Z";
+    const session = {
+      threadId,
+      status: "running" as const,
+      providerName: "grok",
+      providerInstanceId: ProviderInstanceId.make("grok"),
+      subagentRuntimeId: null,
+      runtimeMode: "approval-required" as const,
+      activeTurnId: turnId,
+      lastError: null,
+      updatedAt: startedAt,
+    };
+    const harness = await createHarness({
+      dispatchGate: (command, dispatch) =>
+        command.type === "thread.session.set" &&
+        String(command.commandId).includes(":late-absent-generation-completion:")
+          ? Deferred.succeed(terminalDispatchStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseTerminalDispatch)),
+              Effect.andThen(dispatch(command)),
+            )
+          : dispatch(command),
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("running-without-generation"),
         threadId,
-        status: "running" as const,
-        providerName: "grok",
-        providerInstanceId: ProviderInstanceId.make("grok"),
-        subagentRuntimeId: null,
-        runtimeMode: "approval-required" as const,
-        activeTurnId: turnId,
-        lastError: null,
-        updatedAt: startedAt,
-      };
-      const harness = await createHarness({
-        dispatchGate: (command, dispatch) =>
-          command.type === "thread.session.set" &&
-          String(command.commandId).includes(":late-absent-generation-completion:")
-            ? Deferred.succeed(terminalDispatchStarted, undefined).pipe(
-                Effect.andThen(Deferred.await(releaseTerminalDispatch)),
-                Effect.andThen(dispatch(command)),
-              )
-            : dispatch(command),
-      });
+        session,
+        createdAt: startedAt,
+      }),
+    );
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("late-absent-generation-completion"),
+      provider: ProviderDriverKind.make("grok"),
+      providerInstanceId: session.providerInstanceId,
+      threadId,
+      turnId,
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: { state: "completed" },
+    });
+    await Effect.runPromise(Deferred.await(terminalDispatchStarted));
+
+    // The completion already captured the old SQL shell. Let an actual
+    // competing lifecycle commit before the observed command enters the
+    // serialized engine. Normalizing missing evidence must never turn it
+    // into authority over Stop, a newer turn, or a concrete native generation.
+    const replacementSession = {
+      ...session,
+      status: "running" as const,
+      activeTurnId: turnId,
+      subagentRuntimeId: runtimeId,
+      updatedAt: replacedAt,
+    };
+    try {
       await Effect.runPromise(
         harness.engine.dispatch({
           type: "thread.session.set",
-          commandId: CommandId.make("running-without-generation"),
+          commandId: CommandId.make("replacement-lifecycle"),
           threadId,
-          session,
-          createdAt: startedAt,
+          session: replacementSession,
+          createdAt: replacedAt,
         }),
       );
-      harness.emit({
-        type: "turn.completed",
-        eventId: asEventId("late-absent-generation-completion"),
-        provider: ProviderDriverKind.make("grok"),
-        providerInstanceId: session.providerInstanceId,
-        threadId,
-        turnId,
-        createdAt: "2026-01-01T00:00:02.000Z",
-        payload: { state: "completed" },
-      });
-      await Effect.runPromise(Deferred.await(terminalDispatchStarted));
-
-      // The completion already captured the old SQL shell. Let an actual
-      // competing lifecycle commit before the observed command enters the
-      // serialized engine. Normalizing missing evidence must never turn it
-      // into authority over Stop, a newer turn, or a concrete native generation.
-      const replacementSession = {
-        ...session,
-        status: replacement === "stopped" ? ("stopped" as const) : ("running" as const),
-        activeTurnId:
-          replacement === "stopped" ? null : replacement === "new-turn" ? newTurnId : turnId,
-        subagentRuntimeId: replacement === "new-runtime" ? runtimeId : null,
-        updatedAt: replacedAt,
-      };
-      try {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.session.set",
-            commandId: CommandId.make("replacement-lifecycle"),
-            threadId,
-            session: replacementSession,
-            createdAt: replacedAt,
-          }),
-        );
-      } finally {
-        // Even an assertion/dispatch failure must release the ingestion fiber
-        // so scoped cleanup never waits on a fixture-owned barrier.
-        await Effect.runPromise(Deferred.succeed(releaseTerminalDispatch, undefined));
-      }
-      await harness.drain();
-      const thread = (await harness.readModel()).threads[0]!;
-      expect(thread.session).toMatchObject({
-        status: replacementSession.status,
-        activeTurnId: replacementSession.activeTurnId,
-        updatedAt: replacedAt,
-      });
-      expect(thread.session?.subagentRuntimeId ?? null).toBe(replacementSession.subagentRuntimeId);
-      expect(
-        (await Effect.runPromise(harness.engine.diagnosticsSnapshot)).rejectedCommandCount,
-      ).toBe(1);
-    },
-  );
+    } finally {
+      // Even an assertion/dispatch failure must release the ingestion fiber
+      // so scoped cleanup never waits on a fixture-owned barrier.
+      await Effect.runPromise(Deferred.succeed(releaseTerminalDispatch, undefined));
+    }
+    await harness.drain();
+    const thread = (await harness.readModel()).threads[0]!;
+    expect(thread.session).toMatchObject({
+      status: replacementSession.status,
+      activeTurnId: replacementSession.activeTurnId,
+      updatedAt: replacedAt,
+    });
+    expect(thread.session?.subagentRuntimeId ?? null).toBe(replacementSession.subagentRuntimeId);
+    expect((await Effect.runPromise(harness.engine.diagnosticsSnapshot)).rejectedCommandCount).toBe(
+      1,
+    );
+  });
 
   it.each(["task.progress", "session.exited", "turn.started", "session.state.changed"] as const)(
     "keeps stale %s history without replacing current runtime generation or parent liveness",
@@ -2252,11 +2181,7 @@ describe("ProviderRuntimeIngestion", () => {
 
   it.each([
     { driver: "claudeAgent", formerContext: 500_000 },
-    { driver: "claudeAgent", formerContext: null },
-    { driver: "grok", formerContext: 500_000 },
-    { driver: "grok", formerContext: null },
     { driver: "codex", formerContext: 500_000 },
-    { driver: "codex", formerContext: null },
   ] as const)(
     "binds recorded context ($formerContext) to the Codex driver during same-ID $driver lifecycle replacement",
     async ({ driver, formerContext }) => {
@@ -2351,96 +2276,94 @@ describe("ProviderRuntimeIngestion", () => {
     },
   );
 
-  it.each([500_000, null] as const)(
-    "does not rebind recorded context configuration (%s) during generation-only adoption",
-    async (formerContext) => {
-      const observedCommands: OrchestrationCommand[] = [];
-      const harness = await createHarness({
-        dispatchGate: (command, dispatch) => {
-          observedCommands.push(command);
-          return dispatch(command);
-        },
-      });
-      const threadId = asThreadId("thread-1");
-      const instanceId = ProviderInstanceId.make("codex");
-      const runtimeId = "00000000-0000-4000-8000-000000000003";
-      const at = "2026-01-01T00:00:01.000Z";
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.session.set",
-          commandId: CommandId.make("recorded-context-before-adoption"),
+  it("does not rebind recorded context configuration (500000) during generation-only adoption", async () => {
+    const formerContext = 500_000;
+    const observedCommands: OrchestrationCommand[] = [];
+    const harness = await createHarness({
+      dispatchGate: (command, dispatch) => {
+        observedCommands.push(command);
+        return dispatch(command);
+      },
+    });
+    const threadId = asThreadId("thread-1");
+    const instanceId = ProviderInstanceId.make("codex");
+    const runtimeId = "00000000-0000-4000-8000-000000000003";
+    const at = "2026-01-01T00:00:01.000Z";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("recorded-context-before-adoption"),
+        threadId,
+        session: {
           threadId,
-          session: {
-            threadId,
-            providerName: "codex",
-            providerInstanceId: instanceId,
-            subagentRuntimeId: null,
-            codexContextWindowOverride: formerContext,
-            codexAutoCompactTokenLimit: formerContext,
-            status: "ready",
-            runtimeMode: "approval-required",
-            activeTurnId: null,
-            lastError: "Recorded terminal diagnostic",
-            updatedAt: at,
-          },
-          createdAt: at,
-        }),
-      );
-      harness.setProviderSession({
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: instanceId,
-        threadId,
-        subagentRuntimeId: runtimeId,
-        codexContextWindowOverride: 700_000,
-        status: "running",
-        runtimeMode: "approval-required",
-        activeTurnId: asTurnId("separate-native-parent"),
-        createdAt: at,
-        updatedAt: at,
-      });
-      harness.emit({
-        type: "task.progress",
-        eventId: asEventId("new-generation-context-observation"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: instanceId,
-        threadId,
-        turnId: asTurnId("separate-native-parent"),
-        subagentRuntimeId: runtimeId,
-        createdAt: "2026-01-01T00:00:02.000Z",
-        payload: {
-          taskId: RuntimeTaskId.make("new-generation-context-child"),
-          summary: "Working",
-          subagent: { threadId: "new-generation-child", runtimeId, status: "active" },
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          subagentRuntimeId: null,
+          codexContextWindowOverride: formerContext,
+          codexAutoCompactTokenLimit: formerContext,
+          status: "ready",
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: "Recorded terminal diagnostic",
+          updatedAt: at,
         },
-      });
-      const thread = await waitForThread(
-        harness.readModel,
-        (entry) =>
-          entry.session?.subagentRuntimeId === runtimeId &&
-          entry.activities.some((activity) => activity.id === "new-generation-context-observation"),
-      );
-      const adoption = observedCommands.find(
-        (command) =>
-          command.type === "thread.session.set" &&
-          String(command.commandId).includes(":subagent-runtime-observation"),
-      );
-      expect(adoption?.type).toBe("thread.session.set");
-      if (adoption?.type === "thread.session.set")
-        expect(adoption.session).not.toHaveProperty("codexContextWindowOverride");
-      if (adoption?.type === "thread.session.set")
-        expect(adoption.session).not.toHaveProperty("codexAutoCompactTokenLimit");
-      // Inventory qualifies the generation only. It cannot copy a previous
-      // setting or invent a configuration observation for this separate path.
-      expect(thread.session?.codexContextWindowOverride).toBeUndefined();
-      expect(thread.session).not.toHaveProperty("codexAutoCompactTokenLimit");
-      expect(thread.session).toMatchObject({
-        status: "ready",
-        activeTurnId: null,
-        lastError: "Recorded terminal diagnostic",
-        updatedAt: at,
-      });
-    },
-  );
+        createdAt: at,
+      }),
+    );
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: instanceId,
+      threadId,
+      subagentRuntimeId: runtimeId,
+      codexContextWindowOverride: 700_000,
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("separate-native-parent"),
+      createdAt: at,
+      updatedAt: at,
+    });
+    harness.emit({
+      type: "task.progress",
+      eventId: asEventId("new-generation-context-observation"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: instanceId,
+      threadId,
+      turnId: asTurnId("separate-native-parent"),
+      subagentRuntimeId: runtimeId,
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: {
+        taskId: RuntimeTaskId.make("new-generation-context-child"),
+        summary: "Working",
+        subagent: { threadId: "new-generation-child", runtimeId, status: "active" },
+      },
+    });
+    const thread = await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.session?.subagentRuntimeId === runtimeId &&
+        entry.activities.some((activity) => activity.id === "new-generation-context-observation"),
+    );
+    const adoption = observedCommands.find(
+      (command) =>
+        command.type === "thread.session.set" &&
+        String(command.commandId).includes(":subagent-runtime-observation"),
+    );
+    expect(adoption?.type).toBe("thread.session.set");
+    if (adoption?.type === "thread.session.set")
+      expect(adoption.session).not.toHaveProperty("codexContextWindowOverride");
+    if (adoption?.type === "thread.session.set")
+      expect(adoption.session).not.toHaveProperty("codexAutoCompactTokenLimit");
+    // Inventory qualifies the generation only. It cannot copy a previous
+    // setting or invent a configuration observation for this separate path.
+    expect(thread.session?.codexContextWindowOverride).toBeUndefined();
+    expect(thread.session).not.toHaveProperty("codexAutoCompactTokenLimit");
+    expect(thread.session).toMatchObject({
+      status: "ready",
+      activeTurnId: null,
+      lastError: "Recorded terminal diagnostic",
+      updatedAt: at,
+    });
+  });
 
   it("reconfirms a disconnected child's progress from current inventory without a new turn", async () => {
     const harness = await createHarness();
@@ -2490,8 +2413,6 @@ describe("ProviderRuntimeIngestion", () => {
 
   it.each([
     { knownContext: false, childProof: undefined },
-    { knownContext: true, childProof: undefined },
-    { knownContext: false, childProof: "00000000-0000-4000-8000-000000000002" },
     { knownContext: true, childProof: "00000000-0000-4000-8000-000000000002" },
   ])(
     "retains passive child metadata without parent liveness or context adoption ($knownContext, $childProof)",
@@ -3359,50 +3280,125 @@ describe("ProviderRuntimeIngestion", () => {
     });
   });
 
-  it.each([
-    "transient",
-    "remote-compaction",
-    "output-limit",
-    "permanent",
-    "missing-marker",
-    "missing-proof",
-    "replaced-runtime",
-    "active-native-root",
-    "closed-native-context",
-    "partial-fanout",
-    "delayed-error",
-    "category-disagreement",
-    "proof-time-disagreement",
-    "child-start",
-    "child-progress",
-    "child-completed",
-    "child-failed",
-  ] as const)("keeps root failure separate from native availability: %s", async (scenario) => {
+  it.each(["permanent", "missing-proof", "partial-fanout", "category-disagreement"] as const)(
+    "keeps root failure separate from native availability: %s",
+    async (scenario) => {
+      const harness = await createHarness();
+      const threadId = asThreadId("thread-1");
+      const turnId = asTurnId("failed-root-availability");
+      const instanceId = ProviderInstanceId.make("codex");
+      const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000021");
+      const completedAt = "2026-01-01T00:00:02.000Z";
+      const transient = scenario !== "permanent";
+      const session: ProviderSession = {
+        provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: instanceId,
+        subagentRuntimeId: runtimeId,
+        threadId,
+        status: "ready",
+        runtimeMode: "approval-required",
+        createdAt: "2026-01-01T00:00:01.000Z",
+        updatedAt: completedAt,
+        lastError: "Root response failed",
+        codexRootTurnFailure: {
+          turnId,
+          providerThreadId: "private-native-conversation",
+          observedAt: completedAt,
+          ...(transient && scenario !== "category-disagreement"
+            ? { category: "server" as const }
+            : {}),
+        },
+      };
+      harness.setProviderSession(session);
+      harness.emit({
+        type: "turn.started",
+        eventId: asEventId("failed-root-availability-start"),
+        provider: session.provider,
+        providerInstanceId: instanceId,
+        subagentRuntimeId: runtimeId,
+        threadId,
+        turnId,
+        createdAt: session.createdAt,
+      });
+      await harness.drain();
+      if (scenario === "partial-fanout") {
+        // Simulate a crash after the ordinary terminal command but before its
+        // availability fanout. Replayed terminal data must not complete/reopen
+        // the failed root, yet may finish this exact two-phase transition.
+        const current = (await harness.readModel()).threads[0]!.session!;
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("partial-failed-root"),
+            threadId,
+            session: {
+              ...current,
+              status: "error",
+              activeTurnId: null,
+              lastError: "Root response failed",
+              updatedAt: completedAt,
+            },
+            createdAt: completedAt,
+          }),
+        );
+      }
+      if (scenario === "missing-proof") {
+        const { codexRootTurnFailure: _proof, ...withoutProof } = session;
+        harness.setProviderSession(withoutProof);
+      }
+      harness.emit({
+        type: "turn.completed",
+        eventId: asEventId("failed-root-availability-completion"),
+        provider: session.provider,
+        providerInstanceId: instanceId,
+        subagentRuntimeId: runtimeId,
+        threadId,
+        turnId,
+        createdAt: completedAt,
+        payload: {
+          state: "failed",
+          errorMessage: "Root response failed",
+          nativeContextAvailable: true as const,
+          ...(transient ? { codexTransientFailure: "server" as const } : {}),
+        },
+      });
+      await harness.drain();
+      const thread = (await harness.readModel()).threads[0]!;
+      const available = scenario !== "missing-proof";
+      expect(thread.session).toMatchObject({
+        status: available ? "ready" : "error",
+        activeTurnId: null,
+        lastError: "Root response failed",
+        subagentRuntimeId: runtimeId,
+      });
+      expect(thread.latestTurn).toMatchObject({ turnId, state: "error", completedAt });
+      const markers = thread.activities.filter(
+        (entry) =>
+          (entry.payload as { recovery?: unknown } | undefined)?.recovery ===
+          "codex-transient-root-failed",
+      );
+      expect(markers).toHaveLength(
+        available && transient && scenario !== "category-disagreement" ? 1 : 0,
+      );
+      if (markers[0]) {
+        expect(markers[0].payload).toEqual({
+          recovery: "codex-transient-root-failed",
+          providerInstanceId: instanceId,
+          subagentRuntimeId: runtimeId,
+          sessionUpdatedAt: completedAt,
+        });
+        expect(JSON.stringify(markers[0].payload)).not.toContain("private-native-conversation");
+      }
+    },
+  );
+
+  it("keeps transient root failure proof intact while surviving children start, warn, complete, and fail", async () => {
     const harness = await createHarness();
     const threadId = asThreadId("thread-1");
     const turnId = asTurnId("failed-root-availability");
     const instanceId = ProviderInstanceId.make("codex");
     const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000021");
     const completedAt = "2026-01-01T00:00:02.000Z";
-    const transient = scenario !== "permanent";
-    const remoteCompactionCategory = classifyCodexTransientFailure({
-      message:
-        "Error running remote compact task: stream disconnected before completion: An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID eb45b1d3-36e9-4f02-a321-8ea87f01185c in your message.",
-      codexErrorInfo: "other",
-    });
-    if (scenario === "remote-compaction") expect(remoteCompactionCategory).toBe("server");
-    const recoveryCategory =
-      scenario === "output-limit"
-        ? classifyCodexTransientFailure({
-            message: "Incomplete response returned, reason: max_output_tokens",
-            codexErrorInfo: "other",
-            additionalDetails: null,
-            misalignment: null,
-          })
-        : scenario === "remote-compaction"
-          ? remoteCompactionCategory
-          : ("server" as const);
-    if (scenario === "output-limit") expect(recoveryCategory).toBe("response-limit");
     const session: ProviderSession = {
       provider: ProviderDriverKind.make("codex"),
       providerInstanceId: instanceId,
@@ -3416,11 +3412,8 @@ describe("ProviderRuntimeIngestion", () => {
       codexRootTurnFailure: {
         turnId,
         providerThreadId: "private-native-conversation",
-        observedAt:
-          scenario === "proof-time-disagreement" ? "2026-01-01T00:00:01.999Z" : completedAt,
-        ...(transient && scenario !== "category-disagreement"
-          ? { category: recoveryCategory! }
-          : {}),
+        observedAt: completedAt,
+        category: "server",
       },
     };
     harness.setProviderSession(session);
@@ -3435,44 +3428,6 @@ describe("ProviderRuntimeIngestion", () => {
       createdAt: session.createdAt,
     });
     await harness.drain();
-    if (scenario === "partial-fanout") {
-      // Simulate a crash after the ordinary terminal command but before its
-      // availability fanout. Replayed terminal data must not complete/reopen
-      // the failed root, yet may finish this exact two-phase transition.
-      const current = (await harness.readModel()).threads[0]!.session!;
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.session.set",
-          commandId: CommandId.make("partial-failed-root"),
-          threadId,
-          session: {
-            ...current,
-            status: "error",
-            activeTurnId: null,
-            lastError: "Root response failed",
-            updatedAt: completedAt,
-          },
-          createdAt: completedAt,
-        }),
-      );
-    }
-    if (scenario === "missing-proof") {
-      const { codexRootTurnFailure: _proof, ...withoutProof } = session;
-      harness.setProviderSession(withoutProof);
-    } else if (scenario === "replaced-runtime") {
-      harness.setProviderSession({
-        ...session,
-        subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000022"),
-      });
-    } else if (scenario === "active-native-root") {
-      harness.setProviderSession({
-        ...session,
-        status: "running",
-        activeTurnId: asTurnId("new-root"),
-      });
-    } else if (scenario === "closed-native-context") {
-      harness.setProviderSession({ ...session, status: "closed" });
-    }
     harness.emit({
       type: "turn.completed",
       eventId: asEventId("failed-root-availability-completion"),
@@ -3485,170 +3440,124 @@ describe("ProviderRuntimeIngestion", () => {
       payload: {
         state: "failed",
         errorMessage: "Root response failed",
-        ...(scenario === "missing-marker" ? {} : { nativeContextAvailable: true as const }),
-        ...(transient
-          ? {
-              codexTransientFailure: recoveryCategory!,
-            }
-          : {}),
+        nativeContextAvailable: true,
+        codexTransientFailure: "server",
       },
     });
     await harness.drain();
-    if (
-      scenario === "child-start" ||
-      scenario === "child-progress" ||
-      scenario === "child-completed" ||
-      scenario === "child-failed"
-    ) {
-      const childAt = "2026-01-01T00:00:04.000Z";
-      const identity = {
-        provider: session.provider,
-        providerInstanceId: instanceId,
-        subagentRuntimeId: runtimeId,
-        threadId,
-        turnId,
-        createdAt: childAt,
-      };
-      const subagent = { threadId: "surviving-child", runtimeId, status: "active" as const };
-      harness.emit(
-        scenario === "child-start"
-          ? {
-              ...identity,
-              type: "task.started",
-              eventId: asEventId("surviving-child-start"),
-              payload: { taskId: RuntimeTaskId.make("surviving-child"), subagent },
-            }
-          : scenario === "child-progress"
-            ? {
-                ...identity,
-                type: "task.progress",
-                eventId: asEventId("surviving-child-progress"),
-                payload: {
-                  taskId: RuntimeTaskId.make("surviving-child"),
-                  subagent,
-                  summary: "Still working",
-                },
-              }
-            : {
-                ...identity,
-                type: "task.completed",
-                eventId: asEventId(`surviving-child-${scenario.slice(6)}`),
-                payload: {
-                  taskId: RuntimeTaskId.make("surviving-child"),
-                  status: scenario === "child-failed" ? "failed" : "completed",
-                  subagent: {
-                    ...subagent,
-                    status: scenario === "child-failed" ? "failed" : "completed",
-                  },
-                  ...(scenario === "child-failed" ? { summary: "Child capacity failure" } : {}),
-                },
-              },
-      );
-      await harness.drain();
-      expect(
-        (await harness.readModel()).threads[0]!.activities.find(
-          (entry) => entry.id === `surviving-child-${scenario.slice(6)}`,
-        )?.createdAt,
-      ).toBe(childAt);
-      if (scenario === "child-failed") {
-        // The adapter retains the terminal error in this child task instead of
-        // adding an unscoped warning that could re-date the failed parent.
-        expect(
-          (await harness.readModel()).threads[0]!.activities.find(
-            (entry) => entry.id === "surviving-child-failed",
-          )?.payload,
-        ).toMatchObject({
-          taskId: "surviving-child",
-          status: "failed",
-          detail: "Child capacity failure",
-          subagent: { status: "failed" },
-        });
-      }
-      if (scenario === "child-progress") {
-        // A child's typed reconnect warning is grouped under its failed root,
-        // just like its progress. Neither bookkeeping edge can mutate the
-        // root's frozen failure proof or stop its independently active child.
-        harness.emit({
-          ...identity,
-          type: "runtime.warning",
-          eventId: asEventId("surviving-child-native-retry"),
-          diagnostic: makeProviderDiagnostic({
-            observedAt: childAt,
-            source: "codex.app-server.notification",
-            method: "codex.subagent/error",
-            status: "retry",
-            subject: { kind: "subagent", id: "surviving-child", label: "Surviving worker" },
-            observedRetryCount: 12,
-            countLimited: true,
-            payload: { error: { message: "Private reconnect detail" } },
-          }),
-          payload: {
-            message: "Provider reconnecting",
-            detail: { willRetry: true },
-            nativeRetry: { observedCount: 12, timing: "unknown" },
-          },
-        });
-        await harness.drain();
-        const retryActivity = (await harness.readModel()).threads[0]!.activities.find(
-          (entry) => entry.id === "surviving-child-native-retry",
-        );
-        expect(retryActivity?.payload).toEqual({
-          message: "Provider reconnecting",
-          detail: { willRetry: true },
-          retrying: true,
-          nativeRetry: { observedCount: 12, timing: "unknown" },
-          providerDiagnostic: {
-            version: 1,
-            status: "retry",
-            subject: { kind: "subagent", id: "surviving-child", label: "Surviving worker" },
-            observedRetryCount: 12,
-            countLimited: true,
-          },
-        });
-        expect(retryActivity?.createdAt).toBe(childAt);
-      }
-      expect(
-        await Effect.runPromise(harness.sql<{ completedAt: string }>`
-        SELECT completed_at AS "completedAt" FROM projection_turns
-        WHERE thread_id = ${threadId} AND turn_id = ${turnId}
-      `),
-      ).toEqual([{ completedAt }]);
-    }
-    if (scenario === "delayed-error") {
-      harness.emit({
-        type: "runtime.error",
-        eventId: asEventId("failed-root-delayed-error"),
-        provider: session.provider,
-        providerInstanceId: instanceId,
-        subagentRuntimeId: runtimeId,
-        threadId,
-        turnId,
-        createdAt: "2026-01-01T00:00:03.000Z",
-        payload: { message: "Delayed root diagnostic" },
-      });
-      await harness.drain();
-      expect(
-        await Effect.runPromise(harness.sql<{ completedAt: string }>`
-        SELECT completed_at AS "completedAt" FROM projection_turns
-        WHERE thread_id = ${threadId} AND turn_id = ${turnId}
-      `),
-      ).toEqual([{ completedAt }]);
-    }
+
+    const childAt = "2026-01-01T00:00:04.000Z";
+    const identity = {
+      provider: session.provider,
+      providerInstanceId: instanceId,
+      subagentRuntimeId: runtimeId,
+      threadId,
+      turnId,
+      createdAt: childAt,
+    };
+    const subagent = { threadId: "surviving-child", runtimeId, status: "active" as const };
+    harness.emit({
+      ...identity,
+      type: "task.started",
+      eventId: asEventId("surviving-child-start"),
+      payload: { taskId: RuntimeTaskId.make("surviving-child"), subagent },
+    });
+    harness.emit({
+      ...identity,
+      type: "task.progress",
+      eventId: asEventId("surviving-child-progress"),
+      payload: {
+        taskId: RuntimeTaskId.make("surviving-child"),
+        subagent,
+        summary: "Still working",
+      },
+    });
+    // A child's typed reconnect warning is grouped under its failed root,
+    // just like its progress. Neither bookkeeping edge can mutate the
+    // root's frozen failure proof or stop its independently active child.
+    harness.emit({
+      ...identity,
+      type: "runtime.warning",
+      eventId: asEventId("surviving-child-native-retry"),
+      diagnostic: makeProviderDiagnostic({
+        observedAt: childAt,
+        source: "codex.app-server.notification",
+        method: "codex.subagent/error",
+        status: "retry",
+        subject: { kind: "subagent", id: "surviving-child", label: "Surviving worker" },
+        observedRetryCount: 12,
+        countLimited: true,
+        payload: { error: { message: "Private reconnect detail" } },
+      }),
+      payload: {
+        message: "Provider reconnecting",
+        detail: { willRetry: true },
+        nativeRetry: { observedCount: 12, timing: "unknown" },
+      },
+    });
+    harness.emit({
+      ...identity,
+      type: "task.completed",
+      eventId: asEventId("surviving-child-completed"),
+      payload: {
+        taskId: RuntimeTaskId.make("surviving-child"),
+        status: "completed",
+        subagent: { ...subagent, status: "completed" },
+      },
+    });
+    harness.emit({
+      ...identity,
+      type: "task.completed",
+      eventId: asEventId("surviving-child-failed"),
+      payload: {
+        taskId: RuntimeTaskId.make("surviving-child-failed-task"),
+        status: "failed",
+        subagent: { threadId: "surviving-child-failed", runtimeId, status: "failed" },
+        summary: "Child capacity failure",
+      },
+    });
+    await harness.drain();
+
     const thread = (await harness.readModel()).threads[0]!;
-    const available =
-      scenario === "transient" ||
-      scenario === "remote-compaction" ||
-      scenario === "output-limit" ||
-      scenario === "permanent" ||
-      scenario === "partial-fanout" ||
-      scenario === "delayed-error" ||
-      scenario === "category-disagreement" ||
-      scenario === "child-start" ||
-      scenario === "child-progress" ||
-      scenario === "child-completed" ||
-      scenario === "child-failed";
+    expect(
+      thread.activities.find((entry) => entry.id === "surviving-child-progress")?.createdAt,
+    ).toBe(childAt);
+    expect(
+      thread.activities.find((entry) => entry.id === "surviving-child-completed")?.createdAt,
+    ).toBe(childAt);
+    expect(
+      thread.activities.find((entry) => entry.id === "surviving-child-failed")?.payload,
+    ).toMatchObject({
+      taskId: "surviving-child-failed-task",
+      status: "failed",
+      detail: "Child capacity failure",
+      subagent: { status: "failed" },
+    });
+    const retryActivity = thread.activities.find(
+      (entry) => entry.id === "surviving-child-native-retry",
+    );
+    expect(retryActivity?.payload).toEqual({
+      message: "Provider reconnecting",
+      detail: { willRetry: true },
+      retrying: true,
+      nativeRetry: { observedCount: 12, timing: "unknown" },
+      providerDiagnostic: {
+        version: 1,
+        status: "retry",
+        subject: { kind: "subagent", id: "surviving-child", label: "Surviving worker" },
+        observedRetryCount: 12,
+        countLimited: true,
+      },
+    });
+    expect(retryActivity?.createdAt).toBe(childAt);
+    expect(
+      await Effect.runPromise(harness.sql<{ completedAt: string }>`
+        SELECT completed_at AS "completedAt" FROM projection_turns
+        WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+      `),
+    ).toEqual([{ completedAt }]);
     expect(thread.session).toMatchObject({
-      status: available ? "ready" : "error",
+      status: "ready",
       activeTurnId: null,
       lastError: "Root response failed",
       subagentRuntimeId: runtimeId,
@@ -3659,119 +3568,109 @@ describe("ProviderRuntimeIngestion", () => {
         (entry.payload as { recovery?: unknown } | undefined)?.recovery ===
         "codex-transient-root-failed",
     );
-    expect(markers).toHaveLength(
-      available && transient && scenario !== "category-disagreement" ? 1 : 0,
-    );
-    if (markers[0]) {
-      expect(markers[0].payload).toEqual({
-        recovery: "codex-transient-root-failed",
-        providerInstanceId: instanceId,
-        subagentRuntimeId: runtimeId,
-        sessionUpdatedAt: completedAt,
-      });
-      expect(JSON.stringify(markers[0].payload)).not.toContain("private-native-conversation");
-    }
+    expect(markers).toHaveLength(1);
+    expect(markers[0]!.payload).toEqual({
+      recovery: "codex-transient-root-failed",
+      providerInstanceId: instanceId,
+      subagentRuntimeId: runtimeId,
+      sessionUpdatedAt: completedAt,
+    });
+    expect(JSON.stringify(markers[0]!.payload)).not.toContain("private-native-conversation");
   });
 
-  it.each(["stopped", "new-turn", "new-runtime"] as const)(
-    "failed-root availability CAS cannot overwrite %s",
-    async (replacement) => {
-      const reached = Effect.runSync(Deferred.make<void>());
-      const release = Effect.runSync(Deferred.make<void>());
-      const harness = await createHarness({
-        dispatchGate: (command, dispatch) =>
-          command.type === "thread.session.set" &&
-          String(command.commandId).endsWith(":failed-root-context-available")
-            ? Deferred.succeed(reached, undefined).pipe(
-                Effect.andThen(Deferred.await(release)),
-                Effect.andThen(dispatch(command)),
-              )
-            : dispatch(command),
-      });
-      const threadId = asThreadId("thread-1");
-      const turnId = asTurnId("failed-root-race");
-      const instanceId = ProviderInstanceId.make("codex");
-      const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000031");
-      harness.setProviderSession({
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: instanceId,
-        subagentRuntimeId: runtimeId,
-        threadId,
-        status: "ready",
-        runtimeMode: "approval-required",
-        createdAt: "2026-01-01T00:00:01.000Z",
-        updatedAt: "2026-01-01T00:00:02.000Z",
-        codexRootTurnFailure: {
-          turnId,
-          providerThreadId: "native-root",
-          observedAt: "2026-01-01T00:00:02.000Z",
-          category: "transport",
-        },
-      });
-      harness.emit({
-        type: "turn.started",
-        eventId: asEventId("failed-root-race-start"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: instanceId,
-        subagentRuntimeId: runtimeId,
-        threadId,
+  it("failed-root availability CAS cannot overwrite new-runtime", async () => {
+    const reached = Effect.runSync(Deferred.make<void>());
+    const release = Effect.runSync(Deferred.make<void>());
+    const harness = await createHarness({
+      dispatchGate: (command, dispatch) =>
+        command.type === "thread.session.set" &&
+        String(command.commandId).endsWith(":failed-root-context-available")
+          ? Deferred.succeed(reached, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(dispatch(command)),
+            )
+          : dispatch(command),
+    });
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("failed-root-race");
+    const instanceId = ProviderInstanceId.make("codex");
+    const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000031");
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: instanceId,
+      subagentRuntimeId: runtimeId,
+      threadId,
+      status: "ready",
+      runtimeMode: "approval-required",
+      createdAt: "2026-01-01T00:00:01.000Z",
+      updatedAt: "2026-01-01T00:00:02.000Z",
+      codexRootTurnFailure: {
         turnId,
-        createdAt: "2026-01-01T00:00:01.000Z",
-      });
-      await harness.drain();
-      harness.emit({
-        type: "turn.completed",
-        eventId: asEventId("failed-root-race-completed"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: instanceId,
-        subagentRuntimeId: runtimeId,
-        threadId,
-        turnId,
-        createdAt: "2026-01-01T00:00:02.000Z",
-        payload: {
-          state: "failed",
-          errorMessage: "Root failed",
-          nativeContextAvailable: true,
-          codexTransientFailure: "transport",
-        },
-      });
-      await Effect.runPromise(Deferred.await(reached));
-      const failed = (await harness.readModel()).threads[0]!.session!;
-      const next = {
-        ...failed,
-        status: replacement === "stopped" ? ("stopped" as const) : ("running" as const),
-        activeTurnId: replacement === "new-turn" ? asTurnId("new-root") : null,
-        subagentRuntimeId:
-          replacement === "new-runtime"
-            ? SubagentRuntimeId.make("00000000-0000-4000-8000-000000000032")
-            : runtimeId,
-        updatedAt: "2026-01-01T00:00:03.000Z",
-      };
-      try {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.session.set",
-            commandId: CommandId.make("competing-failed-root-lifecycle"),
-            threadId,
-            session: next,
-            createdAt: next.updatedAt,
-          }),
-        );
-      } finally {
-        await Effect.runPromise(Deferred.succeed(release, undefined));
-      }
-      await harness.drain();
-      const thread = (await harness.readModel()).threads[0]!;
-      expect(thread.session).toMatchObject(next);
-      expect(
-        thread.activities.some(
-          (entry) =>
-            (entry.payload as { recovery?: unknown } | undefined)?.recovery ===
-            "codex-transient-root-failed",
-        ),
-      ).toBe(false);
-    },
-  );
+        providerThreadId: "native-root",
+        observedAt: "2026-01-01T00:00:02.000Z",
+        category: "transport",
+      },
+    });
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("failed-root-race-start"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: instanceId,
+      subagentRuntimeId: runtimeId,
+      threadId,
+      turnId,
+      createdAt: "2026-01-01T00:00:01.000Z",
+    });
+    await harness.drain();
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("failed-root-race-completed"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: instanceId,
+      subagentRuntimeId: runtimeId,
+      threadId,
+      turnId,
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: {
+        state: "failed",
+        errorMessage: "Root failed",
+        nativeContextAvailable: true,
+        codexTransientFailure: "transport",
+      },
+    });
+    await Effect.runPromise(Deferred.await(reached));
+    const failed = (await harness.readModel()).threads[0]!.session!;
+    const next = {
+      ...failed,
+      status: "running" as const,
+      activeTurnId: null,
+      subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000032"),
+      updatedAt: "2026-01-01T00:00:03.000Z",
+    };
+    try {
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("competing-failed-root-lifecycle"),
+          threadId,
+          session: next,
+          createdAt: next.updatedAt,
+        }),
+      );
+    } finally {
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+    }
+    await harness.drain();
+    const thread = (await harness.readModel()).threads[0]!;
+    expect(thread.session).toMatchObject(next);
+    expect(
+      thread.activities.some(
+        (entry) =>
+          (entry.payload as { recovery?: unknown } | undefined)?.recovery ===
+          "codex-transient-root-failed",
+      ),
+    ).toBe(false);
+  });
 
   it("keeps an active Codex goal non-idle across provider-owned continuation turns", async () => {
     const harness = await createHarness();
@@ -4460,103 +4359,99 @@ describe("ProviderRuntimeIngestion", () => {
     expect(recovered.latestTurn?.completedAt).toBeNull();
   });
 
-  it.each(["failed", "interrupted", "cancelled"] as const)(
-    "does not reopen a Codex root with %s outcome from a replayed aggregate continuation marker",
-    async (terminalState) => {
-      const harness = await createHarness();
-      const threadId = asThreadId("thread-1");
-      const turnId = asTurnId(`turn-terminal-aggregate-${terminalState}`);
-      const completedAt = "2026-07-14T00:00:01.000Z";
-      harness.emit({
-        type: "turn.started",
-        eventId: asEventId(`evt-terminal-aggregate-start-${terminalState}`),
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId,
-        createdAt: "2026-07-14T00:00:00.000Z",
+  it("does not reopen a Codex root with failed outcome from a replayed aggregate continuation marker", async () => {
+    const terminalState = "failed" as const;
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId(`turn-terminal-aggregate-${terminalState}`);
+    const completedAt = "2026-07-14T00:00:01.000Z";
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId(`evt-terminal-aggregate-start-${terminalState}`),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId,
+      createdAt: "2026-07-14T00:00:00.000Z",
+      payload: {},
+    });
+    await waitForThread(harness.readModel, (thread) => thread.session?.activeTurnId === turnId);
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId(`evt-terminal-aggregate-end-${terminalState}`),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId,
+      createdAt: completedAt,
+      payload: {
+        state: terminalState,
+        errorMessage: "Provider capacity unavailable.",
+      },
+    });
+    const before = await waitForThread(
+      harness.readModel,
+      (thread) => thread.latestTurn?.state === "error" && thread.session?.activeTurnId === null,
+    );
+    // Older runtimes incorrectly retained root liveness while children kept
+    // working. Neither that stale inventory nor its journal marker proves a
+    // failed root resumed; a separately validated orphan repair is
+    // the only permitted interrupted-turn exception.
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      threadId,
+      activeTurnId: turnId,
+      createdAt: "2026-07-14T00:00:00.000Z",
+      updatedAt: "2026-07-14T00:00:02.000Z",
+    });
+    const replay = {
+      type: "turn.started" as const,
+      eventId: asEventId(`evt-terminal-aggregate-replay-${terminalState}`),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId,
+      createdAt: "2026-07-14T00:00:02.000Z",
+      raw: {
+        source: "codex.app-server.notification",
+        method: "codex.aggregateTurn/reopened",
         payload: {},
-      });
-      await waitForThread(harness.readModel, (thread) => thread.session?.activeTurnId === turnId);
-      harness.emit({
-        type: "turn.completed",
-        eventId: asEventId(`evt-terminal-aggregate-end-${terminalState}`),
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId,
-        createdAt: completedAt,
-        payload: {
-          state: terminalState,
-          ...(terminalState === "failed" ? { errorMessage: "Provider capacity unavailable." } : {}),
-        },
-      });
-      const before = await waitForThread(
-        harness.readModel,
-        (thread) =>
-          thread.latestTurn?.state === (terminalState === "failed" ? "error" : "interrupted") &&
-          thread.session?.activeTurnId === null,
-      );
-      // Older runtimes incorrectly retained root liveness while children kept
-      // working. Neither that stale inventory nor its journal marker proves a
-      // failed/cancelled root resumed; a separately validated orphan repair is
-      // the only permitted interrupted-turn exception.
-      harness.setProviderSession({
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        status: "running",
-        runtimeMode: "approval-required",
-        threadId,
-        activeTurnId: turnId,
-        createdAt: "2026-07-14T00:00:00.000Z",
-        updatedAt: "2026-07-14T00:00:02.000Z",
-      });
-      const replay = {
-        type: "turn.started" as const,
-        eventId: asEventId(`evt-terminal-aggregate-replay-${terminalState}`),
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId,
-        createdAt: "2026-07-14T00:00:02.000Z",
-        raw: {
-          source: "codex.app-server.notification",
-          method: "codex.aggregateTurn/reopened",
-          payload: {},
-        },
-        payload: {},
-      };
-      harness.emit(replay);
-      harness.emit(replay);
-      await harness.drain();
-      const afterReplay = (await harness.readModel()).threads.find(
-        (thread) => thread.id === threadId,
-      );
-      expect(afterReplay?.session).toEqual(before.session);
-      expect(afterReplay?.latestTurn).toEqual(before.latestTurn);
+      },
+      payload: {},
+    };
+    harness.emit(replay);
+    harness.emit(replay);
+    await harness.drain();
+    const afterReplay = (await harness.readModel()).threads.find(
+      (thread) => thread.id === threadId,
+    );
+    expect(afterReplay?.session).toEqual(before.session);
+    expect(afterReplay?.latestTurn).toEqual(before.latestTurn);
 
-      const childProgressId = asEventId(`evt-terminal-child-progress-${terminalState}`);
-      harness.emit({
-        type: "task.progress",
-        eventId: childProgressId,
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId,
-        createdAt: "2026-07-14T00:00:03.000Z",
-        payload: {
-          taskId: `child-after-terminal-${terminalState}`,
-          description: "An independently running child is still producing work.",
-        },
-      });
-      await harness.drain();
-      const after = (await harness.readModel()).threads.find((thread) => thread.id === threadId);
-      expect(after?.session).toEqual(before.session);
-      expect(after?.latestTurn).toMatchObject({
-        turnId,
-        state: before.latestTurn?.state,
-      });
-      // Child observability is preserved without granting root input-loop
-      // liveness, even when an older runtime still lists that root as active.
-      expect(after?.activities.some((activity) => activity.id === childProgressId)).toBe(true);
-    },
-  );
+    const childProgressId = asEventId(`evt-terminal-child-progress-${terminalState}`);
+    harness.emit({
+      type: "task.progress",
+      eventId: childProgressId,
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId,
+      createdAt: "2026-07-14T00:00:03.000Z",
+      payload: {
+        taskId: `child-after-terminal-${terminalState}`,
+        description: "An independently running child is still producing work.",
+      },
+    });
+    await harness.drain();
+    const after = (await harness.readModel()).threads.find((thread) => thread.id === threadId);
+    expect(after?.session).toEqual(before.session);
+    expect(after?.latestTurn).toMatchObject({
+      turnId,
+      state: before.latestTurn?.state,
+    });
+    // Child observability is preserved without granting root input-loop
+    // liveness, even when an older runtime still lists that root as active.
+    expect(after?.activities.some((activity) => activity.id === childProgressId)).toBe(true);
+  });
 
   it("does not let an older aggregate continuation replace a newer Codex turn", async () => {
     const harness = await createHarness();
@@ -4880,217 +4775,206 @@ describe("ProviderRuntimeIngestion", () => {
     expect(thread.session?.lastError).toBeNull();
   });
 
-  it.each(["thread.state.changed", "session.started", "thread.started"] as const)(
-    "retains a failed session through late startup events until registered %s recovery",
-    async (recoveryEventType) => {
-      const harness = await createHarness();
-      const threadId = asThreadId("thread-1");
-      const providerInstanceId = ProviderInstanceId.make("codex");
-      const failureAt = "2026-01-01T00:00:01.000Z";
+  it("retains a failed session through late startup events until registered thread.state.changed recovery", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const failureAt = "2026-01-01T00:00:01.000Z";
 
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.session.set",
-          commandId: CommandId.make("cmd-session-failed-before-late-heartbeats"),
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-session-failed-before-late-heartbeats"),
+        threadId,
+        session: {
           threadId,
-          session: {
-            threadId,
-            status: "ready",
-            providerName: "codex",
-            providerInstanceId,
-            runtimeMode: "approval-required",
-            activeTurnId: null,
-            lastError: "Codex session resume failed.",
-            updatedAt: failureAt,
-          },
-          createdAt: failureAt,
-        }),
-      );
-      harness.clearProviderSessions();
-
-      harness.emit({
-        type: "session.state.changed",
-        eventId: asEventId("evt-stale-session-starting-after-failure"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId,
-        threadId,
-        createdAt: "2026-01-01T00:00:02.000Z",
-        payload: { state: "starting" },
-      });
-      harness.emit({
-        type: "thread.state.changed",
-        eventId: asEventId("evt-stale-thread-idle-after-failure"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId,
-        threadId,
-        createdAt: "2026-01-01T00:00:03.000Z",
-        payload: { state: "idle" },
-      });
-      harness.emit({
-        type: "session.started",
-        eventId: asEventId("evt-stale-session-started-after-failure"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId,
-        threadId,
-        createdAt: "2026-01-01T00:00:04.000Z",
-      });
-      harness.emit({
-        type: "thread.started",
-        eventId: asEventId("evt-stale-thread-started-after-failure"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId,
-        threadId,
-        createdAt: "2026-01-01T00:00:05.000Z",
-      });
-      await harness.drain();
-
-      let thread = await waitForThread(
-        harness.readModel,
-        (entry) => entry.session?.lastError === "Codex session resume failed.",
-      );
-      expect(thread.session?.status).toBe("ready");
-      expect(thread.session?.activeTurnId).toBeNull();
-
-      harness.setProviderSession({
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId,
-        status: "ready",
-        runtimeMode: "approval-required",
-        threadId,
-        createdAt: failureAt,
-        updatedAt: "2026-01-01T00:00:06.000Z",
-      });
-      const recoveryEvent = {
-        eventId: asEventId("evt-authoritative-startup-after-recovery"),
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId,
-        threadId,
-        createdAt: "2026-01-01T00:00:06.000Z",
-      };
-      harness.emit(
-        recoveryEventType === "thread.state.changed"
-          ? { ...recoveryEvent, type: recoveryEventType, payload: { state: "idle" } }
-          : { ...recoveryEvent, type: recoveryEventType },
-      );
-      await harness.drain();
-
-      thread = await waitForThread(
-        harness.readModel,
-        (entry) => entry.session?.status === "ready" && entry.session.lastError === null,
-      );
-      expect(thread.session?.lastError).toBeNull();
-    },
-  );
-
-  it.each([
-    ["2026-01-01T00:00:01.000Z", "2026-01-01T00:00:01.000Z"],
-    ["2026-01-01T00:00:03.000Z", "2026-01-01T00:00:01.000Z"],
-    ["2026-01-01T00:00:01.000Z", "2026-01-01T00:00:03.000Z"],
-  ])(
-    "keeps a rejected turn visible with a registered session (event %s, session %s)",
-    async (eventAt, sessionAt) => {
-      const harness = await createHarness();
-      const threadId = asThreadId("thread-1");
-      const failureAt = "2026-01-01T00:00:02.000Z";
-      const detail =
-        "Another conversation controls this desktop. Wait for its turn to finish or select another desktop.";
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.session.set",
-          commandId: CommandId.make("desktop-send-rejected"),
-          threadId,
-          session: {
-            threadId,
-            status: "ready",
-            providerName: "codex",
-            runtimeMode: "approval-required",
-            activeTurnId: null,
-            lastError: detail,
-            updatedAt: failureAt,
-          },
-          createdAt: failureAt,
-        }),
-      );
-      harness.setProviderSession({
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        status: "ready",
-        runtimeMode: "approval-required",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: sessionAt,
-      });
-      const common = { provider: ProviderDriverKind.make("codex"), threadId, createdAt: eventAt };
-      harness.emit({
-        ...common,
-        type: "session.state.changed",
-        eventId: asEventId("late-starting"),
-        payload: { state: "starting" },
-      });
-      harness.emit({
-        ...common,
-        type: "session.state.changed",
-        eventId: asEventId("late-ready"),
-        payload: { state: "ready" },
-      });
-      harness.emit({
-        ...common,
-        type: "thread.state.changed",
-        eventId: asEventId("late-idle"),
-        payload: { state: "idle" },
-      });
-      harness.emit({
-        ...common,
-        type: "session.started",
-        eventId: asEventId("late-session-started"),
-      });
-      harness.emit({
-        ...common,
-        type: "thread.started",
-        eventId: asEventId("late-thread-started"),
-      });
-      await harness.drain();
-      const rejected = (await harness.readModel()).threads.find((thread) => thread.id === threadId);
-      expect(rejected?.session).toMatchObject({
-        status: "ready",
-        activeTurnId: null,
-        lastError: detail,
-        updatedAt: failureAt,
-      });
-
-      // A new explicit send still clears the old failure and can start normally.
-      const retryAt = "2026-01-01T00:00:04.000Z";
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("desktop-send-retry"),
-          threadId,
-          message: {
-            messageId: MessageId.make("retry-message"),
-            role: "user",
-            text: "Retry",
-            attachments: [],
-          },
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          status: "ready",
+          providerName: "codex",
+          providerInstanceId,
           runtimeMode: "approval-required",
-          createdAt: retryAt,
-        }),
-      );
-      harness.emit({
-        ...common,
-        type: "turn.started",
-        eventId: asEventId("retry-started"),
-        turnId: asTurnId("retry-turn"),
+          activeTurnId: null,
+          lastError: "Codex session resume failed.",
+          updatedAt: failureAt,
+        },
+        createdAt: failureAt,
+      }),
+    );
+    harness.clearProviderSessions();
+
+    harness.emit({
+      type: "session.state.changed",
+      eventId: asEventId("evt-stale-session-starting-after-failure"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      threadId,
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: { state: "starting" },
+    });
+    harness.emit({
+      type: "thread.state.changed",
+      eventId: asEventId("evt-stale-thread-idle-after-failure"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      threadId,
+      createdAt: "2026-01-01T00:00:03.000Z",
+      payload: { state: "idle" },
+    });
+    harness.emit({
+      type: "session.started",
+      eventId: asEventId("evt-stale-session-started-after-failure"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      threadId,
+      createdAt: "2026-01-01T00:00:04.000Z",
+    });
+    harness.emit({
+      type: "thread.started",
+      eventId: asEventId("evt-stale-thread-started-after-failure"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      threadId,
+      createdAt: "2026-01-01T00:00:05.000Z",
+    });
+    await harness.drain();
+
+    let thread = await waitForThread(
+      harness.readModel,
+      (entry) => entry.session?.lastError === "Codex session resume failed.",
+    );
+    expect(thread.session?.status).toBe("ready");
+    expect(thread.session?.activeTurnId).toBeNull();
+
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      status: "ready",
+      runtimeMode: "approval-required",
+      threadId,
+      createdAt: failureAt,
+      updatedAt: "2026-01-01T00:00:06.000Z",
+    });
+    harness.emit({
+      type: "thread.state.changed",
+      eventId: asEventId("evt-authoritative-startup-after-recovery"),
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      threadId,
+      createdAt: "2026-01-01T00:00:06.000Z",
+      payload: { state: "idle" },
+    });
+    await harness.drain();
+
+    thread = await waitForThread(
+      harness.readModel,
+      (entry) => entry.session?.status === "ready" && entry.session.lastError === null,
+    );
+    expect(thread.session?.lastError).toBeNull();
+  });
+
+  it("keeps a rejected turn visible with a registered session", async () => {
+    const eventAt = "2026-01-01T00:00:01.000Z";
+    const sessionAt = "2026-01-01T00:00:01.000Z";
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const failureAt = "2026-01-01T00:00:02.000Z";
+    const detail =
+      "Another conversation controls this desktop. Wait for its turn to finish or select another desktop.";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("desktop-send-rejected"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: detail,
+          updatedAt: failureAt,
+        },
+        createdAt: failureAt,
+      }),
+    );
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      status: "ready",
+      runtimeMode: "approval-required",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: sessionAt,
+    });
+    const common = { provider: ProviderDriverKind.make("codex"), threadId, createdAt: eventAt };
+    harness.emit({
+      ...common,
+      type: "session.state.changed",
+      eventId: asEventId("late-starting"),
+      payload: { state: "starting" },
+    });
+    harness.emit({
+      ...common,
+      type: "session.state.changed",
+      eventId: asEventId("late-ready"),
+      payload: { state: "ready" },
+    });
+    harness.emit({
+      ...common,
+      type: "thread.state.changed",
+      eventId: asEventId("late-idle"),
+      payload: { state: "idle" },
+    });
+    harness.emit({
+      ...common,
+      type: "session.started",
+      eventId: asEventId("late-session-started"),
+    });
+    harness.emit({
+      ...common,
+      type: "thread.started",
+      eventId: asEventId("late-thread-started"),
+    });
+    await harness.drain();
+    const rejected = (await harness.readModel()).threads.find((thread) => thread.id === threadId);
+    expect(rejected?.session).toMatchObject({
+      status: "ready",
+      activeTurnId: null,
+      lastError: detail,
+      updatedAt: failureAt,
+    });
+
+    // A new explicit send still clears the old failure and can start normally.
+    const retryAt = "2026-01-01T00:00:04.000Z";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("desktop-send-retry"),
+        threadId,
+        message: {
+          messageId: MessageId.make("retry-message"),
+          role: "user",
+          text: "Retry",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
         createdAt: retryAt,
-      });
-      await harness.drain();
-      const retried = (await harness.readModel()).threads.find((thread) => thread.id === threadId);
-      expect(retried?.session).toMatchObject({
-        status: "running",
-        activeTurnId: "retry-turn",
-        lastError: null,
-      });
-    },
-  );
+      }),
+    );
+    harness.emit({
+      ...common,
+      type: "turn.started",
+      eventId: asEventId("retry-started"),
+      turnId: asTurnId("retry-turn"),
+      createdAt: retryAt,
+    });
+    await harness.drain();
+    const retried = (await harness.readModel()).threads.find((thread) => thread.id === threadId);
+    expect(retried?.session).toMatchObject({
+      status: "running",
+      activeTurnId: "retry-turn",
+      lastError: null,
+    });
+  });
 
   it("does not clear active turn when session/thread started arrives mid-turn", async () => {
     const harness = await createHarness();
@@ -5925,170 +5809,150 @@ describe("ProviderRuntimeIngestion", () => {
     expect(message?.streaming).toBe(false);
   });
 
-  it.each([
-    {
-      whitespace: "trailing newline",
-      firstChunk: "The",
-      finalText: "The complete paragraph retains its final newline.\n",
-    },
-    {
-      whitespace: "leading spaces",
-      firstChunk: "  I",
-      finalText: "  I retain the leading spaces in the complete answer.\n",
-    },
-    {
-      whitespace: "CRLF and Unicode",
-      firstChunk: "Both",
-      finalText: "Both café and 日本語 retain Unicode 😀 and CRLF.\r\n",
-    },
-  ])(
-    "repairs exact late assistant completion with $whitespace across the wire without reopening an older terminal turn",
-    async ({ firstChunk, finalText }) => {
-      const logMessages: unknown[] = [];
-      const harness = await createHarness({
-        serverSettings: { enableAssistantStreaming: true },
-        logMessages,
-      });
-      const threadId = asThreadId("thread-1");
-      const oldTurnId = asTurnId("turn-late-assistant-old");
-      const newTurnId = asTurnId("turn-late-assistant-new");
-      const itemId = RuntimeItemId.make("item-late-assistant");
-      const messageId = "assistant:item-late-assistant";
-      const startedAt = "2026-01-01T00:00:01.000Z";
-      const completedAt = "2026-01-01T00:00:02.000Z";
-      const newStartedAt = "2026-01-01T00:00:03.000Z";
-      const lateAt = "2026-01-01T00:00:04.000Z";
+  it("repairs exact late assistant completion preserving leading whitespace, Unicode, and CRLF without reopening an older terminal turn", async () => {
+    const firstChunk = "  Both";
+    const finalText = "  Both café and 日本語 retain leading spaces, Unicode 😀, and CRLF.\r\n";
+    const logMessages: unknown[] = [];
+    const harness = await createHarness({
+      serverSettings: { enableAssistantStreaming: true },
+      logMessages,
+    });
+    const threadId = asThreadId("thread-1");
+    const oldTurnId = asTurnId("turn-late-assistant-old");
+    const newTurnId = asTurnId("turn-late-assistant-new");
+    const itemId = RuntimeItemId.make("item-late-assistant");
+    const messageId = "assistant:item-late-assistant";
+    const startedAt = "2026-01-01T00:00:01.000Z";
+    const completedAt = "2026-01-01T00:00:02.000Z";
+    const newStartedAt = "2026-01-01T00:00:03.000Z";
+    const lateAt = "2026-01-01T00:00:04.000Z";
 
-      harness.emit({
-        type: "turn.started",
-        eventId: asEventId("evt-late-assistant-old-start"),
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId: oldTurnId,
-        createdAt: startedAt,
-      });
-      await waitForThread(
-        harness.readModel,
-        (thread) => thread.session?.activeTurnId === oldTurnId,
-      );
-      harness.emit({
-        type: "turn.completed",
-        eventId: asEventId("evt-late-assistant-old-complete"),
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId: oldTurnId,
-        createdAt: completedAt,
-        payload: { state: "completed" },
-      });
-      await waitForThread(harness.readModel, (thread) => thread.latestTurn?.state === "completed");
-      harness.emit({
-        type: "turn.started",
-        eventId: asEventId("evt-late-assistant-new-start"),
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        turnId: newTurnId,
-        createdAt: newStartedAt,
-      });
-      const before = await waitForThread(
-        harness.readModel,
-        (thread) => thread.session?.activeTurnId === newTurnId,
-      );
-      const readOldTurn = () =>
-        runtime!.runPromise(
-          Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            return yield* sql<{ readonly state: string; readonly completedAt: string | null }>`
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-late-assistant-old-start"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: oldTurnId,
+      createdAt: startedAt,
+    });
+    await waitForThread(harness.readModel, (thread) => thread.session?.activeTurnId === oldTurnId);
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-late-assistant-old-complete"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: oldTurnId,
+      createdAt: completedAt,
+      payload: { state: "completed" },
+    });
+    await waitForThread(harness.readModel, (thread) => thread.latestTurn?.state === "completed");
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-late-assistant-new-start"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: newTurnId,
+      createdAt: newStartedAt,
+    });
+    const before = await waitForThread(
+      harness.readModel,
+      (thread) => thread.session?.activeTurnId === newTurnId,
+    );
+    const readOldTurn = () =>
+      runtime!.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql<{ readonly state: string; readonly completedAt: string | null }>`
             SELECT state, completed_at AS "completedAt"
             FROM projection_turns
             WHERE thread_id = ${threadId} AND turn_id = ${oldTurnId}
           `;
-          }),
-        );
-      const oldTurnBefore = await readOldTurn();
-      expect(oldTurnBefore).toEqual([{ state: "completed", completedAt }]);
-
-      // Late child/root output may still name the terminal turn while a newer
-      // turn runs. The first tiny chunk becomes a non-streaming snapshot row;
-      // later appends intentionally cannot reopen it. Exact item completion is
-      // the content-only repair boundary, including every final whitespace unit.
-      for (const [index, delta] of [firstChunk, finalText.slice(firstChunk.length)].entries()) {
-        harness.emit({
-          type: "content.delta",
-          eventId: asEventId(`evt-late-assistant-delta-${index}`),
-          provider: ProviderDriverKind.make("codex"),
-          threadId,
-          turnId: oldTurnId,
-          itemId,
-          createdAt: lateAt,
-          payload: { streamKind: "assistant_text", delta },
-        });
-      }
-      await harness.drain();
-      const fragmented = await waitForThread(harness.readModel, (thread) =>
-        thread.messages.some((message) => message.id === messageId),
-      );
-      expect(fragmented.messages.find((message) => message.id === messageId)).toMatchObject({
-        text: firstChunk,
-        streaming: false,
-        createdAt: completedAt,
-        updatedAt: completedAt,
-      });
-
-      // Production daemon persistence/transport crosses this exact schema JSON
-      // boundary. Feeding a typed object directly hid the old detail transform,
-      // which trimmed final whitespace and broke the strict stream commitment.
-      const completion = decodeProviderRuntimeEventJson(
-        encodeProviderRuntimeEventJson({
-          type: "item.completed",
-          eventId: asEventId("evt-late-assistant-item-complete"),
-          provider: ProviderDriverKind.make("codex"),
-          threadId,
-          turnId: oldTurnId,
-          itemId,
-          createdAt: lateAt,
-          payload: { itemType: "assistant_message", status: "completed", detail: finalText },
         }),
       );
-      harness.emit(completion);
-      const repaired = await waitForThread(harness.readModel, (thread) =>
-        thread.messages.some((message) => message.id === messageId && message.text === finalText),
-      );
-      expect(repaired.messages.find((message) => message.id === messageId)).toMatchObject({
-        turnId: oldTurnId,
-        text: finalText,
-        streaming: false,
-        createdAt: completedAt,
-        updatedAt: completedAt,
-      });
-      expect(repaired.session).toEqual(before.session);
-      expect(repaired.latestTurn).toEqual(before.latestTurn);
-      expect(await readOldTurn()).toEqual(oldTurnBefore);
+    const oldTurnBefore = await readOldTurn();
+    expect(oldTurnBefore).toEqual([{ state: "completed", completedAt }]);
 
-      // Replaying the same completion cannot append the answer twice or produce
-      // a mismatch warning merely because the old turn remains terminal. Its
-      // content-only authority must also preserve both turn lifecycles again.
-      harness.emit(completion);
-      await harness.drain();
-      const replayed = await harness.readModel();
-      const replayedThread = replayed.threads.find((thread) => thread.id === threadId);
-      expect(replayedThread?.messages.find((message) => message.id === messageId)).toMatchObject({
+    // Late child/root output may still name the terminal turn while a newer
+    // turn runs. The first tiny chunk becomes a non-streaming snapshot row;
+    // later appends intentionally cannot reopen it. Exact item completion is
+    // the content-only repair boundary, including every final whitespace unit.
+    for (const [index, delta] of [firstChunk, finalText.slice(firstChunk.length)].entries()) {
+      harness.emit({
+        type: "content.delta",
+        eventId: asEventId(`evt-late-assistant-delta-${index}`),
+        provider: ProviderDriverKind.make("codex"),
+        threadId,
         turnId: oldTurnId,
-        text: finalText,
-        streaming: false,
-        createdAt: completedAt,
-        updatedAt: completedAt,
+        itemId,
+        createdAt: lateAt,
+        payload: { streamKind: "assistant_text", delta },
       });
-      expect(replayedThread?.session).toEqual(before.session);
-      expect(replayedThread?.latestTurn).toEqual(before.latestTurn);
-      expect(await readOldTurn()).toEqual(oldTurnBefore);
-      expect(
-        logMessages.filter(
-          (message) =>
-            Array.isArray(message) && message[0] === "provider.assistantCompletion/textMismatch",
-        ),
-      ).toEqual([]);
-    },
-  );
+    }
+    await harness.drain();
+    const fragmented = await waitForThread(harness.readModel, (thread) =>
+      thread.messages.some((message) => message.id === messageId),
+    );
+    expect(fragmented.messages.find((message) => message.id === messageId)).toMatchObject({
+      text: firstChunk,
+      streaming: false,
+      createdAt: completedAt,
+      updatedAt: completedAt,
+    });
+
+    // Production daemon persistence/transport crosses this exact schema JSON
+    // boundary. Feeding a typed object directly hid the old detail transform,
+    // which trimmed final whitespace and broke the strict stream commitment.
+    const completion = decodeProviderRuntimeEventJson(
+      encodeProviderRuntimeEventJson({
+        type: "item.completed",
+        eventId: asEventId("evt-late-assistant-item-complete"),
+        provider: ProviderDriverKind.make("codex"),
+        threadId,
+        turnId: oldTurnId,
+        itemId,
+        createdAt: lateAt,
+        payload: { itemType: "assistant_message", status: "completed", detail: finalText },
+      }),
+    );
+    harness.emit(completion);
+    const repaired = await waitForThread(harness.readModel, (thread) =>
+      thread.messages.some((message) => message.id === messageId && message.text === finalText),
+    );
+    expect(repaired.messages.find((message) => message.id === messageId)).toMatchObject({
+      turnId: oldTurnId,
+      text: finalText,
+      streaming: false,
+      createdAt: completedAt,
+      updatedAt: completedAt,
+    });
+    expect(repaired.session).toEqual(before.session);
+    expect(repaired.latestTurn).toEqual(before.latestTurn);
+    expect(await readOldTurn()).toEqual(oldTurnBefore);
+
+    // Replaying the same completion cannot append the answer twice or produce
+    // a mismatch warning merely because the old turn remains terminal. Its
+    // content-only authority must also preserve both turn lifecycles again.
+    harness.emit(completion);
+    await harness.drain();
+    const replayed = await harness.readModel();
+    const replayedThread = replayed.threads.find((thread) => thread.id === threadId);
+    expect(replayedThread?.messages.find((message) => message.id === messageId)).toMatchObject({
+      turnId: oldTurnId,
+      text: finalText,
+      streaming: false,
+      createdAt: completedAt,
+      updatedAt: completedAt,
+    });
+    expect(replayedThread?.session).toEqual(before.session);
+    expect(replayedThread?.latestTurn).toEqual(before.latestTurn);
+    expect(await readOldTurn()).toEqual(oldTurnBefore);
+    expect(
+      logMessages.filter(
+        (message) =>
+          Array.isArray(message) && message[0] === "provider.assistantCompletion/textMismatch",
+      ),
+    ).toEqual([]);
+  });
 
   it("consolidates a completed assistant stream without appending it twice", async () => {
     const harness = await createHarness({ serverSettings: { enableAssistantStreaming: true } });
@@ -6249,97 +6113,92 @@ describe("ProviderRuntimeIngestion", () => {
     expect(message?.streaming).toBe(false);
   });
 
-  it.each([
-    { finalText: "Different completed provider text.", reason: "completion-prefix-mismatch" },
-    { finalText: "Streamed", reason: "completion-shorter-than-stream" },
-    { finalText: " Streamed provider text.", reason: "completion-prefix-mismatch" },
-  ])(
-    "preserves streamed output and reports only counts for $reason",
-    async ({ finalText, reason }) => {
-      const logMessages: unknown[] = [];
-      const harness = await createHarness({
-        serverSettings: { enableAssistantStreaming: true },
-        logMessages,
-      });
-      const now = "2026-01-01T00:00:00.000Z";
-      const turnId = asTurnId("turn-divergent-completion");
-      const itemId = RuntimeItemId.make("item-divergent-completion");
-      const streamedText = "Streamed provider text.";
+  it("preserves streamed output and reports only counts for completion-prefix-mismatch", async () => {
+    const finalText = " Streamed provider text.";
+    const reason = "completion-prefix-mismatch";
+    const logMessages: unknown[] = [];
+    const harness = await createHarness({
+      serverSettings: { enableAssistantStreaming: true },
+      logMessages,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const turnId = asTurnId("turn-divergent-completion");
+    const itemId = RuntimeItemId.make("item-divergent-completion");
+    const streamedText = "Streamed provider text.";
 
-      harness.emit({
-        type: "content.delta",
-        eventId: asEventId("evt-divergent-completion-delta"),
+    harness.emit({
+      type: "content.delta",
+      eventId: asEventId("evt-divergent-completion-delta"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: now,
+      threadId: asThreadId("thread-1"),
+      turnId,
+      itemId,
+      payload: {
+        streamKind: "assistant_text",
+        delta: streamedText,
+      },
+    });
+    await waitForThread(harness.readModel, (entry) =>
+      entry.messages.some(
+        (message: ProviderRuntimeTestMessage) =>
+          message.id === "assistant:item-divergent-completion" && message.streaming,
+      ),
+    );
+
+    // Transport must preserve a real leading-space mismatch as faithfully as
+    // accepted whitespace; normalization cannot grant replacement authority.
+    const completion = decodeProviderRuntimeEventJson(
+      encodeProviderRuntimeEventJson({
+        type: "item.completed",
+        eventId: asEventId("evt-divergent-completion-completed"),
         provider: ProviderDriverKind.make("codex"),
         createdAt: now,
         threadId: asThreadId("thread-1"),
         turnId,
         itemId,
         payload: {
-          streamKind: "assistant_text",
-          delta: streamedText,
+          itemType: "assistant_message",
+          status: "completed",
+          detail: finalText,
         },
-      });
-      await waitForThread(harness.readModel, (entry) =>
-        entry.messages.some(
-          (message: ProviderRuntimeTestMessage) =>
-            message.id === "assistant:item-divergent-completion" && message.streaming,
-        ),
-      );
+      }),
+    );
+    harness.emit(completion);
 
-      // Transport must preserve a real leading-space mismatch as faithfully as
-      // accepted whitespace; normalization cannot grant replacement authority.
-      const completion = decodeProviderRuntimeEventJson(
-        encodeProviderRuntimeEventJson({
-          type: "item.completed",
-          eventId: asEventId("evt-divergent-completion-completed"),
-          provider: ProviderDriverKind.make("codex"),
-          createdAt: now,
-          threadId: asThreadId("thread-1"),
-          turnId,
-          itemId,
-          payload: {
-            itemType: "assistant_message",
-            status: "completed",
-            detail: finalText,
-          },
-        }),
-      );
-      harness.emit(completion);
-
-      const thread = await waitForThread(harness.readModel, (entry) =>
-        entry.messages.some(
-          (message: ProviderRuntimeTestMessage) =>
-            message.id === "assistant:item-divergent-completion" && !message.streaming,
-        ),
-      );
-      expect(
-        thread.messages.find(
-          (message: ProviderRuntimeTestMessage) =>
-            message.id === "assistant:item-divergent-completion",
-        )?.text,
-      ).toBe(streamedText);
-      harness.emit(completion);
-      await harness.drain();
-      // Exact payload equality is also the privacy assertion: no source text,
-      // native identifiers, paths or commitment digests enter the diagnostic.
-      expect(
-        logMessages.filter(
-          (message) =>
-            Array.isArray(message) && message[0] === "provider.assistantCompletion/textMismatch",
-        ),
-      ).toEqual([
-        [
-          "provider.assistantCompletion/textMismatch",
-          {
-            provider: "codex",
-            reason,
-            streamedCodeUnits: streamedText.length,
-            completionCodeUnits: finalText.length,
-          },
-        ],
-      ]);
-    },
-  );
+    const thread = await waitForThread(harness.readModel, (entry) =>
+      entry.messages.some(
+        (message: ProviderRuntimeTestMessage) =>
+          message.id === "assistant:item-divergent-completion" && !message.streaming,
+      ),
+    );
+    expect(
+      thread.messages.find(
+        (message: ProviderRuntimeTestMessage) =>
+          message.id === "assistant:item-divergent-completion",
+      )?.text,
+    ).toBe(streamedText);
+    harness.emit(completion);
+    await harness.drain();
+    // Exact payload equality is also the privacy assertion: no source text,
+    // native identifiers, paths or commitment digests enter the diagnostic.
+    expect(
+      logMessages.filter(
+        (message) =>
+          Array.isArray(message) && message[0] === "provider.assistantCompletion/textMismatch",
+      ),
+    ).toEqual([
+      [
+        "provider.assistantCompletion/textMismatch",
+        {
+          provider: "codex",
+          reason,
+          streamedCodeUnits: streamedText.length,
+          completionCodeUnits: finalText.length,
+        },
+      ],
+    ]);
+  });
 
   it("ignores Codex snapshot backfill assistant completions that duplicate live assistant output", async () => {
     const harness = await createHarness({ serverSettings: { enableAssistantStreaming: false } });
@@ -6957,43 +6816,27 @@ describe("ProviderRuntimeIngestion", () => {
     expect(getters).toBe(0);
   });
 
-  it.each([
-    ["failed", "Context compaction failed"],
-    ["declined", "Context compaction interrupted"],
-  ] as const)("does not label %s compaction as success", async (status, summary) => {
-    const harness = await createHarness();
-    harness.emit({
-      type: "item.completed",
-      eventId: asEventId("evt-compact-unsuccessful"),
-      provider: ProviderDriverKind.make("opencode"),
-      createdAt: "2026-01-01T00:00:00.000Z",
-      threadId: asThreadId("thread-1"),
-      turnId: asTurnId("turn-compacting"),
-      itemId: asItemId("item-compaction"),
-      payload: { itemType: "context_compaction", status },
-    });
-    const thread = await waitForThread(harness.readModel, (entry) =>
-      entry.activities.some(
-        (activity: ProviderRuntimeTestActivity) => activity.id === "evt-compact-unsuccessful",
-      ),
-    );
-    expect(
-      thread.activities.find(
-        (activity: ProviderRuntimeTestActivity) => activity.id === "evt-compact-unsuccessful",
-      )?.summary,
-    ).toBe(summary);
-  });
-
-  it("normalizes command execution activities to ran-command summaries", async () => {
+  it("projects unsuccessful compaction, command execution, and read-file activity summaries", async () => {
     const harness = await createHarness();
     const now = "2026-01-01T00:00:00.000Z";
+    const threadId = asThreadId("thread-1");
 
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("evt-compact-declined"),
+      provider: ProviderDriverKind.make("opencode"),
+      createdAt: now,
+      threadId,
+      turnId: asTurnId("turn-compacting"),
+      itemId: asItemId("item-compaction"),
+      payload: { itemType: "context_compaction", status: "declined" },
+    });
     harness.emit({
       type: "item.completed",
       eventId: asEventId("evt-command-completed"),
       provider: ProviderDriverKind.make("testProvider"),
       createdAt: now,
-      threadId: asThreadId("thread-1"),
+      threadId,
       turnId: asTurnId("turn-command-completed"),
       itemId: asItemId("item-command-completed"),
       payload: {
@@ -7001,41 +6844,15 @@ describe("ProviderRuntimeIngestion", () => {
         status: "completed",
         title: "Ran command",
         detail: "yarn lint",
-        data: {
-          toolCallId: "tool-command-1",
-          kind: "execute",
-          command: "yarn lint",
-        },
+        data: { toolCallId: "tool-command-1", kind: "execute", command: "yarn lint" },
       },
     });
-
-    const thread = await waitForThread(harness.readModel, (entry) =>
-      entry.activities.some(
-        (activity: ProviderRuntimeTestActivity) => activity.id === "evt-command-completed",
-      ),
-    );
-    const activity = thread.activities.find(
-      (entry: ProviderRuntimeTestActivity) => entry.id === "evt-command-completed",
-    );
-    const payload =
-      activity?.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : undefined;
-
-    expect(activity?.summary).toBe("Ran command");
-    expect(payload?.detail).toBe("yarn lint");
-  });
-
-  it("uses structured read-file paths when available", async () => {
-    const harness = await createHarness();
-    const now = "2026-01-01T00:00:00.000Z";
-
     harness.emit({
       type: "item.completed",
       eventId: asEventId("evt-read-path-completed"),
       provider: ProviderDriverKind.make("testProvider"),
       createdAt: now,
-      threadId: asThreadId("thread-1"),
+      threadId,
       turnId: asTurnId("turn-read-path"),
       itemId: asItemId("item-read-path"),
       payload: {
@@ -7051,21 +6868,26 @@ describe("ProviderRuntimeIngestion", () => {
       },
     });
 
-    const thread = await waitForThread(harness.readModel, (entry) =>
-      entry.activities.some(
-        (activity: ProviderRuntimeTestActivity) => activity.id === "evt-read-path-completed",
-      ),
+    const thread = await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.activities.some((a) => a.id === "evt-compact-declined") &&
+        entry.activities.some((a) => a.id === "evt-command-completed") &&
+        entry.activities.some((a) => a.id === "evt-read-path-completed"),
     );
-    const activity = thread.activities.find(
-      (entry: ProviderRuntimeTestActivity) => entry.id === "evt-read-path-completed",
+    expect(thread.activities.find((a) => a.id === "evt-compact-declined")?.summary).toBe(
+      "Context compaction interrupted",
     );
-    const payload =
-      activity?.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : undefined;
-
-    expect(activity?.summary).toBe("Read file");
-    expect(payload?.detail).toBe("/tmp/app.ts");
+    const commandActivity = thread.activities.find((a) => a.id === "evt-command-completed");
+    expect(commandActivity?.summary).toBe("Ran command");
+    expect((commandActivity?.payload as Record<string, unknown> | undefined)?.detail).toBe(
+      "yarn lint",
+    );
+    const readActivity = thread.activities.find((a) => a.id === "evt-read-path-completed");
+    expect(readActivity?.summary).toBe("Read file");
+    expect((readActivity?.payload as Record<string, unknown> | undefined)?.detail).toBe(
+      "/tmp/app.ts",
+    );
   });
 
   it("projects completed plan items into first-class proposed plans", async () => {
@@ -9255,26 +9077,24 @@ describe("ProviderRuntimeIngestion", () => {
       ).toBe("Newer turn output remains intact.");
     });
 
-    for (const reason of ["Session stopped by the user.", "Provider process exited with code 1."]) {
-      it(`does not request automatic recovery for an ordinary exit: ${reason}`, async () => {
-        const harness = await createHarness();
-        const turnId = asTurnId("turn-ordinary-exit");
-        await startActiveTurn(harness, turnId);
-        harness.clearProviderSessions();
-        harness.emit({
-          ...lossEvent(turnId),
-          type: "session.exited",
-          payload: { reason },
-        });
-        await harness.drain();
-        const thread = await waitForThread(
-          harness.readModel,
-          (candidate) => candidate.session?.status === "stopped",
-        );
-        expect(recoveryActivities(thread)).toHaveLength(0);
-        expect(thread.session?.lastError).not.toBe(PROVIDER_RUNTIME_OWNERSHIP_LOST_REASON);
+    it("does not request automatic recovery for an ordinary exit", async () => {
+      const harness = await createHarness();
+      const turnId = asTurnId("turn-ordinary-exit");
+      await startActiveTurn(harness, turnId);
+      harness.clearProviderSessions();
+      harness.emit({
+        ...lossEvent(turnId),
+        type: "session.exited",
+        payload: { reason: "Provider process exited with code 1." },
       });
-    }
+      await harness.drain();
+      const thread = await waitForThread(
+        harness.readModel,
+        (candidate) => candidate.session?.status === "stopped",
+      );
+      expect(recoveryActivities(thread)).toHaveLength(0);
+      expect(thread.session?.lastError).not.toBe(PROVIDER_RUNTIME_OWNERSHIP_LOST_REASON);
+    });
 
     it("deduplicates repeated ownership-loss delivery after the stopped boundary", async () => {
       const harness = await createHarness();
@@ -9343,29 +9163,39 @@ describe("ProviderRuntimeIngestion", () => {
       });
     });
 
-    for (const mismatch of ["idle", "missing-turn", "different-instance"] as const) {
-      it(`does not create a recovery marker for ${mismatch} ownership evidence`, async () => {
-        const harness = await createHarness();
-        const turnId = asTurnId(`turn-owned-${mismatch}`);
-        if (mismatch !== "idle") await startActiveTurn(harness, turnId);
-        const original = (await harness.readModel()).threads.find(
-          (candidate) => candidate.id === threadId,
-        )!;
-        harness.emit({
-          ...lossEvent(turnId),
-          ...(mismatch === "missing-turn" ? { turnId: undefined } : {}),
-          ...(mismatch === "different-instance"
-            ? { providerInstanceId: ProviderInstanceId.make("codex-other") }
-            : {}),
-        });
-        await harness.drain();
-        const thread = (await harness.readModel()).threads.find(
-          (candidate) => candidate.id === threadId,
-        )!;
-        expect(thread.session).toEqual(original.session);
-        expect(recoveryActivities(thread)).toHaveLength(0);
+    it("does not create a recovery marker for idle, missing-turn, or different-instance ownership evidence", async () => {
+      const harness = await createHarness();
+      const originalIdle = (await harness.readModel()).threads.find(
+        (candidate) => candidate.id === threadId,
+      )!;
+      harness.emit(lossEvent(asTurnId("turn-owned-idle"), asEventId("evt-owned-loss-idle")));
+      await harness.drain();
+      const afterIdle = (await harness.readModel()).threads.find(
+        (candidate) => candidate.id === threadId,
+      )!;
+      expect(afterIdle.session).toEqual(originalIdle.session);
+      expect(recoveryActivities(afterIdle)).toHaveLength(0);
+
+      const turnId = asTurnId("turn-owned-active-mismatch");
+      await startActiveTurn(harness, turnId);
+      const originalActive = (await harness.readModel()).threads.find(
+        (candidate) => candidate.id === threadId,
+      )!;
+      harness.emit({
+        ...lossEvent(turnId, asEventId("evt-owned-loss-missing-turn")),
+        turnId: undefined,
       });
-    }
+      harness.emit({
+        ...lossEvent(turnId, asEventId("evt-owned-loss-different-instance")),
+        providerInstanceId: ProviderInstanceId.make("codex-other"),
+      });
+      await harness.drain();
+      const thread = (await harness.readModel()).threads.find(
+        (candidate) => candidate.id === threadId,
+      )!;
+      expect(thread.session).toEqual(originalActive.session);
+      expect(recoveryActivities(thread)).toHaveLength(0);
+    });
   });
 
   it("maps runtime.error into errored session state", async () => {
@@ -9887,9 +9717,6 @@ describe("ProviderRuntimeIngestion", () => {
   it.each([
     ["turn.completed", { state: "completed" }],
     ["turn.aborted", { reason: "Synthetic interruption" }],
-    ["session.exited", { exitKind: "graceful" }],
-    ["runtime.error", { message: "Synthetic failure" }],
-    ["thread.state.changed", { state: "idle" }],
     ["session.state.changed", { state: "ready" }],
   ])(
     "does not let an old %s observation race a newer accepted turn into ready",

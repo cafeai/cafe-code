@@ -1,11 +1,14 @@
 import { assert, it, afterEach, describe, expect, vi } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import { VcsProcessExitError } from "@cafecode/contracts";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitHubCli from "./GitHubCli.ts";
+import * as GitHubSourceControlProvider from "./GitHubSourceControlProvider.ts";
 
 const processOutput = (stdout: string): VcsProcess.VcsProcessOutput => ({
   exitCode: ChildProcessSpawner.ExitCode(0),
@@ -292,5 +295,79 @@ describe("GitHubCli.layer", () => {
 
       assert.equal(error.message.includes("Pull request not found"), true);
     }).pipe(Effect.provide(layer)),
+  );
+});
+
+const makeProvider = (github: Partial<GitHubCli.GitHubCliShape>) =>
+  GitHubSourceControlProvider.make().pipe(Effect.provide(Layer.mock(GitHubCli.GitHubCli)(github)));
+
+describe("GitHubSourceControlProvider", () => {
+  it.effect("uses gh json listing for non-open change request state queries", () =>
+    Effect.gen(function* () {
+      let executeArgs: ReadonlyArray<string> = [];
+      const provider = yield* makeProvider({
+        execute: (input) => {
+          executeArgs = input.args;
+          return Effect.succeed(
+            processOutput(
+              JSON.stringify([
+                {
+                  number: 7,
+                  title: "Merged work",
+                  url: "https://github.com/cafeai/cafe-code/pull/7",
+                  baseRefName: "main",
+                  headRefName: "feature/merged",
+                  state: "merged",
+                  updatedAt: "2026-01-02T00:00:00.000Z",
+                },
+              ]),
+            ),
+          );
+        },
+      });
+
+      const changeRequests = yield* provider.listChangeRequests({
+        cwd: "/repo",
+        headSelector: "feature/merged",
+        state: "all",
+        limit: 10,
+      });
+
+      assert.deepStrictEqual(executeArgs, [
+        "pr",
+        "list",
+        "--head",
+        "feature/merged",
+        "--state",
+        "all",
+        "--limit",
+        "10",
+        "--json",
+        "number,title,url,baseRefName,headRefName,state,mergedAt,updatedAt,isCrossRepository,headRepository,headRepositoryOwner",
+      ]);
+      assert.strictEqual(changeRequests[0]?.provider, "github");
+      assert.strictEqual(changeRequests[0]?.state, "merged");
+      assert.deepStrictEqual(
+        changeRequests[0]?.updatedAt,
+        Option.some(DateTime.makeUnsafe("2026-01-02T00:00:00.000Z")),
+      );
+    }),
+  );
+
+  it.effect("treats empty non-open change request listing output as no results", () =>
+    Effect.gen(function* () {
+      const provider = yield* makeProvider({
+        execute: () => Effect.succeed(processOutput("")),
+      });
+
+      const changeRequests = yield* provider.listChangeRequests({
+        cwd: "/repo",
+        headSelector: "feature/empty",
+        state: "all",
+        limit: 10,
+      });
+
+      assert.deepStrictEqual(changeRequests, []);
+    }),
   );
 });

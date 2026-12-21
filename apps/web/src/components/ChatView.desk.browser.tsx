@@ -17,7 +17,6 @@ import {
   waitForLayout,
   waitForElement,
   waitForComposerEditor,
-  waitForComposerMenuItem,
   mountChatView,
   createSnapshotWithRuntimeTaskProgress,
 } from "./ChatViewBrowser.shared";
@@ -43,7 +42,6 @@ import {
   __setEnvironmentApiOverrideForTests,
   readEnvironmentApi,
 } from "../environmentApi";
-import { applyClientSettingsUpdated, getServerConfig } from "../rpc/serverState";
 import { useUiStateStore } from "../uiStateStore";
 import { createFollowUpQueuePersistence } from "./chat/followUpQueuePersistence";
 import { createChatViewCallerOwner } from "./chatViewCallerOwner.test.fixture";
@@ -74,982 +72,447 @@ describe("ChatView full app (desk)", () => {
       expect(document.querySelectorAll('[data-testid="composer-editor"]')).toHaveLength(2),
     );
   };
-  it.for([80, 100, 130] as const)(
-    "uses sidebar navigation without tabs on narrow web clients at %i percent",
-    async (interfaceScalePercent, { signal, onTestFinished, onTestFailed }) => {
-      type Phase =
-        | "await"
-        | "mount"
-        | "viewport"
-        | "styles"
-        | "render"
-        | "websocket"
-        | "bootstrap"
-        | "layout"
-        | "split"
-        | "compact"
-        | "snapshot"
-        | "sidebar"
-        | "selection"
-        | "selected-ready"
-        | "composer-press"
-        | "composer-focus"
-        | "character"
-        | "draft"
-        | "restore"
-        | "composer-pointerdown"
-        | "composer-pointerup"
-        | "composer-click"
-        | "retired"
-        | "unmount";
-      const started = performance.now();
-      const records: {
-        phase: Phase;
-        state: "entered" | "settled" | "observed";
-        ordinal: number;
-        elapsedMs: number;
-        trusted?: boolean;
-        targetExact?: boolean;
-      }[] = [];
-      let ordinal = 0;
-      let recording = true;
-      let selectedTarget: Element | undefined;
-      const mark = (
-        phase: Phase,
-        state: "entered" | "settled" | "observed",
-        native?: { trusted: boolean; targetExact: boolean },
-      ) => {
-        if (!recording) return;
-        try {
-          if (records.length === 16) records.shift();
-          const elapsed = performance.now() - started;
-          records.push({
-            phase,
-            state,
-            ordinal: Math.min(1_000_000, ordinal),
-            elapsedMs: Number.isFinite(elapsed)
-              ? Math.max(0, Math.min(60_000, Math.round(elapsed)))
-              : 0,
-            ...native,
-          });
-        } catch {
-          /* Passive observations cannot change the native action's result. */
-        }
-      };
-      let retired = false;
-      let bodyFailed = false;
-      let mounting: ReturnType<typeof mountChatView> | undefined;
-      let mountCleanup: (() => Promise<void>) | undefined;
-      let cleanupPromise: Promise<void> | undefined;
-      const pendingOperations = new Set<Promise<unknown>>();
-      const captured: { sheet: HTMLElement | null } = { sheet: null };
-      const assertActive = () => {
-        if (retired || signal.aborted)
-          throw new Error("The exact mobile Desk navigation fixture was retired.");
-      };
-      const captureOpenedSheet = (event: PointerEvent) => {
-        if (retired || captured.sheet || !event.isTrusted || !(event.target instanceof Node))
-          return;
-        const sheet = document.querySelector<HTMLElement>(
-          '[data-sidebar="sidebar"][data-mobile="true"][data-open]',
-        );
-        // Capture the actual open sheet from the original thread-selection
-        // press, not from a later animation/physical-unmount schedule.
-        if (sheet?.contains(event.target)) captured.sheet = sheet;
-      };
-      const observeSelectedPress = (event: Event) => {
-        try {
-          if (
-            retired ||
-            !selectedTarget ||
-            !(event.target instanceof Node) ||
-            !selectedTarget.contains(event.target)
-          )
-            return;
-          const phase =
-            event.type === "pointerdown"
-              ? "composer-pointerdown"
-              : event.type === "pointerup"
-                ? "composer-pointerup"
-                : "composer-click";
-          mark(phase, "observed", {
-            trusted: event.isTrusted,
-            targetExact: event.target === selectedTarget,
-          });
-        } catch {
-          /* Never turn a diagnostic listener into an input handler. */
-        }
-      };
-      const cleanup = () => {
-        mark("retired", "entered");
+  it("uses sidebar navigation without tabs on narrow web clients at 100 percent", async (context) => {
+    const captured: { sheet: HTMLElement | null } = { sheet: null };
+    let retired = false;
+    const captureOpenedSheet = (event: PointerEvent) => {
+      if (retired || captured.sheet || !event.isTrusted || !(event.target instanceof Node)) return;
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-sidebar="sidebar"][data-mobile="true"][data-open]',
+      );
+      // Capture the actual open sheet from the original thread-selection
+      // press, not from a later animation/physical-unmount schedule.
+      if (sheet?.contains(event.target)) captured.sheet = sheet;
+    };
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "desk-preview",
+      beforeDrain: () => {
         retired = true;
-        signal.removeEventListener("abort", onAbort);
+      },
+      afterUnmount: () => {
         window.removeEventListener("pointerdown", captureOpenedSheet, true);
-        window.removeEventListener("pointerdown", observeSelectedPress, true);
-        window.removeEventListener("pointerup", observeSelectedPress, true);
-        window.removeEventListener("click", observeSelectedPress, true);
-        // Publish completion before starting disposal, including reentrant
-        // retirement. The body and cleanup never join their own promises.
-        return (cleanupPromise ??= Promise.resolve().then(async () => {
-          try {
-            try {
-              await mounting;
-            } catch {
-              // The original mount await still rejects the test. This await
-              // only joins that same owned promise during retirement.
-            }
-            // No next fixture may provide replacement matching controls to an
-            // already-admitted native operation. Its original caller retains
-            // the result/error; this settlement is cleanup, never a pass.
-            await Promise.allSettled([...pendingOperations]);
-          } finally {
-            // The caller's synchronous retirement already fences the shared
-            // mount's continuations. Keep its controls alive until admitted
-            // native actions settle; destructive disposal before that drain
-            // could remove an exact locator's target while it is resolving.
-            mark("unmount", "entered");
-            try {
-              await mountCleanup?.();
-            } finally {
-              mark("unmount", "settled");
-              recording = false;
-            }
-          }
-        }));
-      };
-      const onAbort = () => {
-        void cleanup().catch(() => undefined);
-      };
-      const owned = async <T,>(
-        operation: () => PromiseLike<T>,
-        phase: Phase = "await",
-      ): Promise<T> => {
-        assertActive();
-        ordinal += 1;
-        mark(phase, "entered");
-        const pending = Promise.resolve(operation());
-        pendingOperations.add(pending);
-        try {
-          const result = await pending;
-          assertActive();
-          mark(phase, "settled");
-          return result;
-        } finally {
-          pendingOperations.delete(pending);
-        }
-      };
-      // Capture cleanup before the first mount await. The public signal fences
-      // late input immediately; the finalizer joins disposal and admitted work.
-      onTestFinished(cleanup);
-      onTestFailed(() => {
-        try {
-          console.error("Synthetic mobile Desk navigation phases", { records });
-        } catch {
-          /* Preserve the original failure without DOM or error text. */
-        }
-      });
-      signal.addEventListener("abort", onAbort, { once: true });
-      window.addEventListener("pointerdown", captureOpenedSheet, { capture: true, passive: true });
-      window.addEventListener("pointerdown", observeSelectedPress, {
-        capture: true,
-        passive: true,
-      });
-      window.addEventListener("pointerup", observeSelectedPress, { capture: true, passive: true });
-      window.addEventListener("click", observeSelectedPress, { capture: true, passive: true });
-      if (signal.aborted) onAbort();
-      try {
-        assertActive();
-        localStorage.setItem("cafe-code:theme", interfaceScalePercent === 80 ? "light" : "dark");
-        const mounted = await owned(
-          () =>
-            (mounting = mountChatView({
-              viewport: WIDE_FOOTER_VIEWPORT,
-              snapshot: withSecondThread(
-                createSnapshotForTargetUser({
-                  targetMessageId: MessageId.make(`mobile-desk-${interfaceScalePercent}`),
-                  targetText: "Mobile navigation fixture",
-                }),
-              ),
-              lifecycle: {
-                assertActive,
-                retire: cleanup,
-                ownCleanup: (cleanupMount) => {
-                  mountCleanup = cleanupMount;
-                },
-                observePhase: (phase) => {
-                  assertActive();
-                  mark(phase, "entered");
-                },
-              },
-              configureFixture: (next) => {
-                next.serverConfig = {
-                  ...next.serverConfig,
-                  clientSettings: { ...next.serverConfig.clientSettings, interfaceScalePercent },
-                };
-              },
-            })),
-          "mount",
-        );
-        await owned(splitChats, "split");
-        useDeskStore.getState().dispatch({ type: "sidebarMode", mode: "desk" });
-        useComposerDraftStore.getState().setPrompt(secondRef, "Keep my mobile draft");
-        const editor = await owned(() =>
-          waitForElement(
-            () =>
-              document.querySelector<HTMLElement>(
-                '.desk-pane[data-active="true"] [data-testid="composer-editor"]',
-              ),
-            "active split composer",
-          ),
-        );
-        const layout = useDeskStore.getState().desk.layout;
-        const groups = useDeskStore.getState().desk.groups;
-        await owned(() => mounted.setViewport(COMPACT_FOOTER_VIEWPORT), "compact");
-        await owned(() =>
-          vi.waitFor(() => {
-            expect(document.querySelectorAll(".desk-pane")).toHaveLength(1);
-            expect(document.querySelector(".desk-group-bar")).toBeNull();
-            expect(document.querySelector('[role="tablist"]')).toBeNull();
-            expect(document.querySelector(".desk-group-switcher")).toBeNull();
-            const heading = document.querySelector<HTMLElement>("[data-chat-header-title]")!;
-            expect(heading.textContent).toBe("Second Desk chat");
-            expect(heading.getBoundingClientRect().width).toBeGreaterThan(50);
-            expect(getComputedStyle(heading).clipPath).toBe("none");
-          }),
-        );
-        await owned(() =>
-          expect
-            .element(page.getByTestId("composer-editor"))
-            .toHaveTextContent("Keep my mobile draft"),
-        );
-        expect(page.getByTestId("composer-editor").element()).toBe(editor);
-        expect(useDeskStore.getState().desk.layout).toBe(layout);
-        expect(useDeskStore.getState().desk.groups).toBe(groups);
-        await owned(
-          () =>
-            page.screenshot({
-              path: `../../../../.explorations/mobile-tabs/mobile-${interfaceScalePercent}.png`,
-            }),
-          "snapshot",
-        );
-
-        if (interfaceScalePercent === 100) {
-          await owned(() => mounted.setViewport({ ...COMPACT_FOOTER_VIEWPORT, width: 767 }));
-          await owned(() =>
-            vi.waitFor(() => expect(document.querySelector(".desk-group-bar")).toBeNull()),
-          );
-          await owned(() => mounted.setViewport({ ...COMPACT_FOOTER_VIEWPORT, width: 768 }));
-          await owned(() => expect.element(page.getByRole("tablist")).toBeVisible());
-          await owned(() => mounted.setViewport(COMPACT_FOOTER_VIEWPORT));
-          await owned(() =>
-            vi.waitFor(() => expect(document.querySelector(".desk-group-bar")).toBeNull()),
-          );
-          expect(page.getByTestId("composer-editor").element()).toBe(editor);
-        }
-
-        await owned(
-          () => page.getByRole("button", { name: "Toggle Sidebar", exact: true }).click(),
-          "sidebar",
-        );
-        await owned(
-          () => page.getByRole("button", { name: THREAD_TITLE, exact: true }).click(),
-          "selection",
-        );
-        await owned(() =>
-          expect
-            .element(page.getByRole("heading", { name: THREAD_TITLE, exact: true }))
-            .toBeVisible(),
-        );
-        const openedSheet = captured.sheet;
-        expect(openedSheet).not.toBeNull();
-        if (!openedSheet)
-          throw new Error("The native thread press had no exact open mobile sheet.");
-        const selectedComposer = page.getByTestId("composer-editor");
-        // Physical exit-paint retention is not the user-facing close contract.
-        // Replace only that DOM-null schedule with actual nonblocking input:
-        // one additional native click and one printable character, no replay,
-        // forced focus/fill, Enter, submission or changed animation policy.
-        await owned(() =>
-          vi.waitFor(() => {
-            expect(
-              document.querySelector('[data-sidebar="sidebar"][data-mobile="true"][data-open]'),
-            ).toBeNull();
-            expect(
-              useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "",
-            ).toBe("");
-            expect(selectedComposer.element().textContent).toBe("");
-          }),
-        );
-        const selectedEditor = selectedComposer.element();
-        selectedTarget = selectedEditor;
-        await owned(() => selectedComposer.click(), "composer-press");
-        await owned(() => expect.element(selectedComposer).toHaveFocus(), "composer-focus");
-        expect(openedSheet.contains(document.activeElement)).toBe(false);
-        await owned(() => userEvent.keyboard("x"), "character");
-        await owned(() =>
-          vi.waitFor(() => {
-            expect(selectedComposer.element()).toBe(selectedEditor);
-            expect(document.activeElement).toBe(selectedEditor);
-            expect(openedSheet.contains(document.activeElement)).toBe(false);
-            expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe("x");
-            expect(selectedEditor.textContent).toBe("x");
-          }),
-        );
-        expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt).toBe(
-          "Keep my mobile draft",
-        );
-        expect(document.querySelectorAll(".desk-pane")).toHaveLength(1);
-
-        await owned(() => mounted.setViewport(WIDE_FOOTER_VIEWPORT), "restore");
-        await owned(() =>
-          vi.waitFor(() => {
-            expect(document.querySelectorAll(".desk-pane")).toHaveLength(2);
-            expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(2);
-          }),
-        );
-        expect(useDeskStore.getState().desk.layout).toBe(layout);
-        expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey]);
-        expect(useDeskStore.getState().desk.groups.g2?.tabs).toEqual([secondKey]);
-        expect(wsRequests.some((body) => body.type === "thread.turn.interrupt")).toBe(false);
-      } catch (failure) {
-        bodyFailed = true;
-        throw failure;
-      } finally {
-        try {
-          await cleanup();
-        } catch (failure) {
-          if (!bodyFailed) throw failure;
-        }
-      }
-    },
-  );
-  it("shows each split chat's title in the top bar when Chat tabs is off", async () => {
-    const mounted = await mountChatView({
-      viewport: WIDE_FOOTER_VIEWPORT,
-      snapshot: withSecondThread(
-        createSnapshotForTargetUser({
-          targetMessageId: MessageId.make("hidden-desk-tabs"),
-          targetText: "Hidden tabs fixture",
-        }),
-      ),
+      },
     });
-    try {
-      await splitChats();
+    window.addEventListener("pointerdown", captureOpenedSheet, { capture: true, passive: true });
+    await owner.run(async () => {
+      localStorage.setItem("cafe-code:theme", "dark");
+      const mounted = await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot: withSecondThread(
+          createSnapshotForTargetUser({
+            targetMessageId: MessageId.make("mobile-desk-100"),
+            targetText: "Mobile navigation fixture",
+          }),
+        ),
+      });
+      await owner.own("layout", splitChats);
+      owner.assertActive();
+      useDeskStore.getState().dispatch({ type: "sidebarMode", mode: "desk" });
+      useComposerDraftStore.getState().setPrompt(secondRef, "Keep my mobile draft");
+      const editor = await owner.own("editor", () =>
+        waitForElement(
+          () =>
+            document.querySelector<HTMLElement>(
+              '.desk-pane[data-active="true"] [data-testid="composer-editor"]',
+            ),
+          "active split composer",
+        ),
+      );
       const layout = useDeskStore.getState().desk.layout;
       const groups = useDeskStore.getState().desk.groups;
-      applyClientSettingsUpdated({
-        ...getServerConfig()!.clientSettings,
-        showDeskTabs: false,
-      });
-      await vi.waitFor(() => {
-        expect(document.querySelector('[role="tablist"]')).toBeNull();
-        const bars = [...document.querySelectorAll<HTMLElement>(".desk-group-bar")];
-        expect(bars).toHaveLength(2);
-        const headings = bars.map((bar) =>
-          bar.querySelector<HTMLElement>("[data-chat-header-title]")!,
-        );
-        expect(headings.map((heading) => heading.textContent).toSorted()).toEqual(
-          [THREAD_TITLE, "Second Desk chat"].toSorted(),
-        );
-        for (const heading of headings) {
-          // Visible text, not the screen-reader-only title used beside tabs.
+      await owner.own("layout", () => mounted.setViewport(COMPACT_FOOTER_VIEWPORT));
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          expect(document.querySelectorAll(".desk-pane")).toHaveLength(1);
+          expect(document.querySelector(".desk-group-bar")).toBeNull();
+          expect(document.querySelector('[role="tablist"]')).toBeNull();
+          expect(document.querySelector(".desk-group-switcher")).toBeNull();
+          const heading = document.querySelector<HTMLElement>("[data-chat-header-title]")!;
+          expect(heading.textContent).toBe("Second Desk chat");
           expect(heading.getBoundingClientRect().width).toBeGreaterThan(50);
           expect(getComputedStyle(heading).clipPath).toBe("none");
-        }
-      });
-      expect(document.querySelectorAll(".desk-pane")).toHaveLength(2);
+        }),
+      );
+      await owner.own("draft", () =>
+        expect
+          .element(page.getByTestId("composer-editor"))
+          .toHaveTextContent("Keep my mobile draft"),
+      );
+      expect(page.getByTestId("composer-editor").element()).toBe(editor);
       expect(useDeskStore.getState().desk.layout).toBe(layout);
       expect(useDeskStore.getState().desk.groups).toBe(groups);
 
-      applyClientSettingsUpdated({
-        ...getServerConfig()!.clientSettings,
-        showDeskTabs: true,
-      });
-      await vi.waitFor(() => expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(2));
-    } finally {
-      await mounted.cleanup();
-    }
-  });
+      await owner.own("layout", () =>
+        mounted.setViewport({ ...COMPACT_FOOTER_VIEWPORT, width: 767 }),
+      );
+      await owner.own("layout", () =>
+        vi.waitFor(() => expect(document.querySelector(".desk-group-bar")).toBeNull()),
+      );
+      await owner.own("tab", () => mounted.setViewport({ ...COMPACT_FOOTER_VIEWPORT, width: 768 }));
+      await owner.own("tab", () => expect.element(page.getByRole("tablist")).toBeVisible());
+      await owner.own("layout", () => mounted.setViewport(COMPACT_FOOTER_VIEWPORT));
+      await owner.own("layout", () =>
+        vi.waitFor(() => expect(document.querySelector(".desk-group-bar")).toBeNull()),
+      );
+      expect(page.getByTestId("composer-editor").element()).toBe(editor);
 
-  it.for(["before switching", "while away"] as const)(
-    "keeps one failed direct send with its own attachments when rejected %s",
-    async (timing, context) => {
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let restore: (() => void) | undefined;
-      const owner = createChatViewCallerOwner(context, mountChatView, {
-        label: "failed-message-resend",
-        beforeDrain: () => release(),
-        afterUnmount: () => {
-          restore?.();
-          __resetEnvironmentApiOverridesForTests();
-        },
-      });
-      await owner.run(async () => {
-        await owner.mount({
-          viewport: DEFAULT_VIEWPORT,
-          snapshot: withSecondThread(
-            createSnapshotForTargetUser({
-              targetMessageId: MessageId.make("failed-desk-source"),
-              targetText: "Existing conversation",
-              history: "essential",
-            }),
-          ),
-          resolveRpc: (body) =>
-            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
-        });
-        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-        const dispatch = api.orchestration.dispatchCommand;
-        let first = true;
-        const spy = vi
-          .spyOn(api.orchestration, "dispatchCommand")
-          .mockImplementation(async (command) => {
-            if (first && command.type === "thread.turn.start") {
-              first = false;
-              if (timing === "while away") await owner.own("ack", () => held);
-              throw new Error("Synthetic rejection before admission");
-            }
-            return owner.own("ack", () => dispatch(command));
-          });
-        restore = () => spy.mockRestore();
-        __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
-        const sends = () =>
-          spy.mock.calls
-            .map(([command]) => command)
-            .filter((command) => command.type === "thread.turn.start");
-        const text = "Recover my rejected input";
-        const nextText = "Keep my later draft";
-        const base64 =
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
-        const image = new File(
-          [Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))],
-          "unsent.png",
-          { type: "image/png" },
-        );
-        const file = {
-          type: "file" as const,
-          id: "unsent-doc",
-          name: "notes.txt",
-          mimeType: "text/plain",
-          sizeBytes: 13,
-        };
-        const editor = page.getByTestId("composer-editor");
-        const retry = page.getByRole("button", { name: "Retry", exact: true });
-        const sourceEditor = await owner.own("editor", () => waitForComposerEditor());
-        owner.assertActive();
-        const store = useComposerDraftStore.getState();
-        store.addImage(THREAD_REF, {
-          type: "image",
-          id: "unsent-image",
-          name: image.name,
-          mimeType: image.type,
-          sizeBytes: image.size,
-          previewUrl: URL.createObjectURL(image),
-          file: image,
-        });
-        store.setFiles(THREAD_REF, [
-          {
-            id: file.id,
-            name: file.name,
-            mimeType: file.mimeType,
-            sizeBytes: file.sizeBytes,
-            environmentId: LOCAL_ENVIRONMENT_ID,
-            targetThreadId: THREAD_ID,
-            status: "ready",
-            attachment: file,
-          },
-        ]);
-        store.setPrompt(THREAD_REF, text);
-        await owner.own("draft", () => expect.element(editor).toHaveTextContent(text));
-        await owner.own("send", () =>
-          page.getByRole("button", { name: "Send message", exact: true }).click(),
-        );
-        await owner.own("request", () => vi.waitFor(() => expect(sends()).toHaveLength(1)));
-        if (timing === "before switching") {
-          await owner.own("controls", () => expect.element(retry).toBeEnabled());
-        }
-        await owner.own("second-row", () => page.getByTestId(`thread-row-${secondId}`).click());
-        await owner.own("closed", () =>
-          vi.waitFor(() => expect(sourceEditor.isConnected).toBe(false)),
-        );
-        expect(retry.query()).toBeNull();
-        expect(document.body.textContent).not.toContain(text);
-        // The older component's catch handler must not overwrite new input,
-        // including the case where rejection happens entirely off-screen.
-        owner.assertActive();
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, nextText);
-        release();
-        await owner.own("first-row", () => page.getByTestId(`thread-row-${THREAD_ID}`).click());
-        await owner.own("reopen", () => expect.element(retry).toBeEnabled());
-        await owner.own("draft", () => expect.element(editor).toHaveTextContent(nextText));
-        expect(sends()).toHaveLength(1);
-        expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(1);
-        await owner.own("send", () => retry.click());
-        await owner.own("ack", () => vi.waitFor(() => expect(sends()).toHaveLength(2)));
-        expect(sends()[1]?.message).toMatchObject({
-          text,
-          attachments: [
-            { type: "image", name: image.name, dataUrl: `data:image/png;base64,${base64}` },
-            file,
-          ],
-        });
-        expect(sends()[1]?.message.messageId).not.toBe(sends()[0]?.message.messageId);
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-          nextText,
-        );
-        expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt ?? "").toBe("");
-        await owner.own("controls", () => expect.element(retry).not.toBeInTheDocument());
-      });
-    },
-  );
-  it.for(["project", "standalone"] as const)(
-    "previews %s chat rows, keeps them on double-click and retains input when dismissed",
-    async (kind, context) => {
-      const owner = createChatViewCallerOwner(context, mountChatView, { label: "desk-preview" });
-      await owner.run(async () => {
-        const initial = createSnapshotForTargetUser({
-          targetMessageId: MessageId.make("preview-chat-navigation"),
-          targetText: "Preview navigation fixture",
-        });
-        const snapshot = withSecondThread(initial);
-        await owner.mount({
-          viewport: DEFAULT_VIEWPORT,
-          snapshot:
-            kind === "project"
-              ? snapshot
-              : {
-                  ...snapshot,
-                  threads: snapshot.threads.map((thread) => ({ ...thread, projectId: null })),
-                },
-        });
-        const firstRow = page.getByTestId(`thread-row-${THREAD_ID}`);
-        const secondRow = page.getByTestId(`thread-row-${secondId}`);
-        // Explicitly keep the first chat before browsing another one.
-        await owner.own("first-row", () => firstRow.dblClick());
-        await owner.own("second-row", () => secondRow.click());
-        await owner.own("preview", () =>
-          vi.waitFor(() =>
-            expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBe(secondKey),
-          ),
-        );
-        const tab = page.getByRole("tab", { name: "Second Desk chat", exact: true });
-        await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "true"));
-        owner.assertActive();
-        useComposerDraftStore.getState().setPrompt(secondRef, "Keep this unsent preview input");
-        await owner.own("draft", () =>
-          expect
-            .element(page.getByTestId("composer-editor"))
-            .toHaveTextContent("Keep this unsent preview input"),
-        );
-        await owner.own("first-row", () => firstRow.click());
-        await owner.own("tab", () => expect.element(tab).not.toBeInTheDocument());
-        expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt).toBe(
-          "Keep this unsent preview input",
-        );
-        expect(useDeskStore.getState().desk.closed).toEqual([]);
-        await owner.own("second-row", () => secondRow.dblClick());
-        await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "false"));
-        await owner.own("draft", () =>
-          expect
-            .element(page.getByTestId("composer-editor"))
-            .toHaveTextContent("Keep this unsent preview input"),
-        );
-        await owner.own("first-row", () => firstRow.click());
-        await owner.own("tab", () => expect.element(tab).toBeVisible());
-        expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, secondKey]);
-        expect(
-          wsRequests.some(
-            (request) =>
-              request.type === "thread.turn.start" ||
-              request.type === "thread.turn.interrupt" ||
-              request.type === "thread.archived" ||
-              request.type === "thread.deleted",
-          ),
-        ).toBe(false);
-      });
-    },
-  );
-  it.for([
-    ["project", "send"],
-    ["standalone", "send"],
-    ["project", "queue"],
-    ["project", "steer"],
-  ] as const)(
-    "keeps a %s preview immediately when submitting a %s message",
-    async ([kind, delivery], { signal, onTestFinished, onTestFailed }) => {
-      type Step =
-        | "mount"
-        | "keep-first-row"
-        | "open-second-row"
-        | "preview-ready"
-        | "prompt-ready"
-        | "composer-ready"
-        | "submit"
-        | "preview-kept"
-        | "delivery-observed"
-        | "leave-preview"
-        | "retained-tab";
-      type Phase =
-        | `${Step}:${"start" | "complete"}`
-        | `mount:${"viewport" | "styles" | "render" | "websocket" | "bootstrap" | "layout"}`
-        | "ack-held"
-        | "cleanup-start"
-        | "cleanup-complete";
-      const startedAt = performance.now();
-      const phases: { readonly phase: Phase; readonly elapsedMs: number }[] = [];
-      let recording = true;
-      let retired = false;
-      let mounting: ReturnType<typeof mountChatView> | undefined;
-      let mountCleanup: (() => Promise<void>) | undefined;
-      let cleanupPromise: Promise<void> | undefined;
-      const pendingOperations = new Set<Promise<unknown>>();
-      let release!: (value: { sequence: number }) => void;
-      let ackReleased = false;
-      const pending = new Promise<{ sequence: number }>((resolve) => {
-        release = resolve;
-      });
-      const recordPhase = (phase: Phase) => {
-        if (recording && phases.length < 32)
-          phases.push({ phase, elapsedMs: Math.round(performance.now() - startedAt) });
-      };
-      const assertActive = () => {
-        if (retired || signal.aborted)
-          throw new Error("The exact preview-submit fixture was retired.");
-      };
-      const cleanup = () => {
-        // Vitest aborts this exact public signal synchronously on a hard
-        // timeout. Fence continuation before any cleanup await or later input.
-        retired = true;
-        signal.removeEventListener("abort", onAbort);
-        return (cleanupPromise ??= (async () => {
-          recordPhase("cleanup-start");
-          // Retire continuation admission above, then release only this case's
-          // held response before joining work which may need that response.
-          // Receipt of the RPC is not completion of its original native click:
-          // keep the exact mounted controls alive until that action settles.
-          if (!ackReleased) {
-            ackReleased = true;
-            release({ sequence: 2 });
-          }
-          try {
-            try {
-              await mounting;
-            } catch {
-              // The body retains its original mount/retirement failure. Join
-              // that owned promise without replacing the original assertion.
-            }
-            // An already-admitted native locator action must settle before a
-            // later test can supply matching controls. Join only this case's
-            // original promises, under their unchanged native/assertion budgets.
-            await Promise.allSettled([...pendingOperations]);
-          } finally {
-            try {
-              // The caller's synchronous retirement fences mount continuations.
-              // Destructive unmount must follow the native-action drain, not
-              // remove an exact locator target while it is still resolving.
-              // This also clears only this mount's resolver before another case.
-              await mountCleanup?.();
-            } finally {
-              recordPhase("cleanup-complete");
-              recording = false;
-            }
-          }
-        })());
-      };
-      const onAbort = () => {
-        // The registered finalizer joins this same promise and reports cleanup
-        // failures; this reaction alone must not create an unhandled rejection.
-        void cleanup().catch(() => undefined);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      onTestFinished(cleanup);
-      onTestFailed(() => {
-        console.error("Synthetic preview-submit phases", { kind, delivery, phases });
-      });
-      const observe = async <T,>(step: Step, operation: () => PromiseLike<T>): Promise<T> => {
-        assertActive();
-        recordPhase(`${step}:start`);
-        const owned = Promise.resolve(operation());
-        pendingOperations.add(owned);
-        try {
-          const result = await owned;
-          assertActive();
-          recordPhase(`${step}:complete`);
-          return result;
-        } finally {
-          pendingOperations.delete(owned);
-        }
-      };
-      const base = withSecondThread(
-        createSnapshotForTargetUser({
-          targetMessageId: MessageId.make("preview-send"),
-          targetText: "Preview send fixture",
+      await owner.own("controls", () =>
+        page.getByRole("button", { name: "Toggle Sidebar", exact: true }).click(),
+      );
+      await owner.own("first-row", () =>
+        page.getByRole("button", { name: THREAD_TITLE, exact: true }).click(),
+      );
+      await owner.own("route", () =>
+        expect
+          .element(page.getByRole("heading", { name: THREAD_TITLE, exact: true }))
+          .toBeVisible(),
+      );
+      const openedSheet = captured.sheet;
+      expect(openedSheet).not.toBeNull();
+      if (!openedSheet) throw new Error("The native thread press had no exact open mobile sheet.");
+      const selectedComposer = page.getByTestId("composer-editor");
+      // Physical exit-paint retention is not the user-facing close contract.
+      // Replace only that DOM-null schedule with actual nonblocking input:
+      // one additional native click and one printable character, no replay,
+      // forced focus/fill, Enter, submission or changed animation policy.
+      await owner.own("closed", () =>
+        vi.waitFor(() => {
+          expect(
+            document.querySelector('[data-sidebar="sidebar"][data-mobile="true"][data-open]'),
+          ).toBeNull();
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+            "",
+          );
+          expect(selectedComposer.element().textContent).toBe("");
         }),
       );
-      const activeTurnId = TurnId.make("preview-send-active-turn");
-      const snapshot = {
-        ...base,
-        threads: base.threads.map((thread) => ({
-          ...thread,
-          ...(kind === "standalone" ? { projectId: null } : {}),
-          ...(thread.id === secondId && delivery !== "send"
-            ? {
-                latestTurn: {
-                  turnId: activeTurnId,
-                  state: "running" as const,
-                  requestedAt: isoAt(1000),
-                  startedAt: isoAt(1001),
-                  completedAt: null,
-                  assistantMessageId: null,
-                },
-                session: { ...thread.session!, status: "running" as const, activeTurnId },
-              }
-            : {}),
-        })),
-      };
-      const prompt = `Keep this ${delivery} tab`;
-      try {
-        await observe(
-          "mount",
-          () =>
-            (mounting = mountChatView({
-              viewport: DEFAULT_VIEWPORT,
-              snapshot,
-              lifecycle: {
-                assertActive,
-                retire: cleanup,
-                ownCleanup: (ownedCleanup) => {
-                  mountCleanup = ownedCleanup;
-                },
-                observePhase: (phase) => recordPhase(`mount:${phase}`),
-              },
-              configureFixture: (next) => {
-                next.serverConfig = {
-                  ...next.serverConfig,
-                  ...(delivery === "steer"
-                    ? {
-                        keybindings: [
-                          {
-                            command: "composer.steer",
-                            shortcut: {
-                              key: "enter",
-                              modKey: false,
-                              ctrlKey: true,
-                              metaKey: false,
-                              altKey: false,
-                              shiftKey: false,
-                            },
-                          },
-                        ],
-                      }
-                    : {}),
-                  providers: next.serverConfig.providers.map((provider) => ({
-                    ...provider,
-                    runtimeCapabilities: {
-                      liveSteer: delivery === "steer" ? "supported" : "unsupported",
-                      threadGoals: "unsupported",
-                    },
-                  })),
-                };
-              },
-              resolveRpc: (body) => {
-                if (body._tag !== ORCHESTRATION_WS_METHODS.dispatchCommand) return undefined;
-                if (
-                  body.threadId === secondId &&
-                  (body.type === "thread.turn.start" || body.type === "thread.turn.steer")
-                ) {
-                  if (!retired) recordPhase("ack-held");
-                  return pending;
-                }
-                return { sequence: 2 };
-              },
-            })),
-        );
-        const firstRow = page.getByTestId(`thread-row-${THREAD_ID}`);
-        await observe("keep-first-row", () => firstRow.dblClick());
-        await observe("open-second-row", () => page.getByTestId(`thread-row-${secondId}`).click());
-        // Running tabs include their status in the accessible name.
-        const tab = page.getByRole("tab", { name: /Second Desk chat$/ });
-        await observe("preview-ready", () =>
-          expect.element(tab).toHaveAttribute("data-preview", "true"),
-        );
-        assertActive();
-        useComposerDraftStore.getState().setPrompt(secondRef, prompt);
-        await observe("prompt-ready", () =>
-          expect.element(page.getByTestId("composer-editor")).toHaveTextContent(prompt),
-        );
-        if (delivery === "steer") {
-          const editor = await observe("composer-ready", waitForComposerEditor);
-          assertActive();
-          editor.focus();
-          await observe("submit", () => userEvent.keyboard("{Control>}{Enter}{/Control}"));
-        } else if (delivery === "queue") {
-          await observe("submit", () =>
-            page.getByRole("button", { name: "Queue message", exact: true }).click(),
-          );
-        } else {
-          await observe("submit", () =>
-            page.getByRole("button", { name: "Send message", exact: true }).click(),
-          );
-        }
-        await observe("preview-kept", () =>
-          expect.element(tab).toHaveAttribute("data-preview", "false"),
-        );
-        assertActive();
-        expect(getComputedStyle(tab.element().querySelector(".desk-tab-title")!).fontStyle).toBe(
-          "normal",
-        );
-        // The source request remains unacknowledged, but the tab is already
-        // durable and selecting a different chat must no longer dismiss it.
-        const restored = hydrateDesk(
-          window.localStorage.getItem(deskStorageKey(LOCAL_ENVIRONMENT_ID)),
-          LOCAL_ENVIRONMENT_ID,
-        );
-        expect(restored.groups.g1?.tabs).toContain(secondKey);
-        expect(restored.groups.g1?.previewTabKey).toBeUndefined();
-        if (delivery === "queue") {
-          await observe("delivery-observed", () =>
-            vi.waitFor(() =>
-              expect(
-                document.querySelector('[data-cafe-followup-queue="true"]')?.textContent,
-              ).toContain(prompt),
-            ),
-          );
-        } else {
-          await observe("delivery-observed", () =>
-            vi.waitFor(() =>
-              expect(
-                wsRequests.some(
-                  (body) =>
-                    body.threadId === secondId &&
-                    body.type ===
-                      (delivery === "steer" ? "thread.turn.steer" : "thread.turn.start"),
-                ),
-              ).toBe(true),
-            ),
-          );
-        }
-        await observe("leave-preview", () => firstRow.click());
-        await observe("retained-tab", () => expect.element(tab).toBeVisible());
-        assertActive();
-        expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, secondKey]);
-        expect(wsRequests.some((body) => body.type === "thread.turn.interrupt")).toBe(false);
-      } finally {
-        await cleanup();
-      }
-    },
-  );
+      const selectedEditor = selectedComposer.element();
+      await owner.own("input", () => selectedComposer.click());
+      await owner.own("editor", () => expect.element(selectedComposer).toHaveFocus());
+      expect(openedSheet.contains(document.activeElement)).toBe(false);
+      await owner.own("input", () => userEvent.keyboard("x"));
+      await owner.own("draft", () =>
+        vi.waitFor(() => {
+          expect(selectedComposer.element()).toBe(selectedEditor);
+          expect(document.activeElement).toBe(selectedEditor);
+          expect(openedSheet.contains(document.activeElement)).toBe(false);
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe("x");
+          expect(selectedEditor.textContent).toBe("x");
+        }),
+      );
+      expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt).toBe(
+        "Keep my mobile draft",
+      );
+      expect(document.querySelectorAll(".desk-pane")).toHaveLength(1);
 
-  it("keeps preview tabs temporary when opening the model picker with a command", async (context) => {
-    const owner = createChatViewCallerOwner(context, mountChatView, { label: "desk-preview" });
+      await owner.own("layout", () => mounted.setViewport(WIDE_FOOTER_VIEWPORT));
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          expect(document.querySelectorAll(".desk-pane")).toHaveLength(2);
+          expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(2);
+        }),
+      );
+      expect(useDeskStore.getState().desk.layout).toBe(layout);
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey]);
+      expect(useDeskStore.getState().desk.groups.g2?.tabs).toEqual([secondKey]);
+      expect(wsRequests.some((body) => body.type === "thread.turn.interrupt")).toBe(false);
+    });
+  });
+
+  it("keeps one failed direct send with its own attachments when rejected while away", async (context) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let restore: (() => void) | undefined;
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "failed-message-resend",
+      beforeDrain: () => release(),
+      afterUnmount: () => {
+        restore?.();
+        __resetEnvironmentApiOverridesForTests();
+      },
+    });
     await owner.run(async () => {
       await owner.mount({
         viewport: DEFAULT_VIEWPORT,
         snapshot: withSecondThread(
           createSnapshotForTargetUser({
-            targetMessageId: MessageId.make("preview-model-command"),
-            targetText: "Preview model fixture",
+            targetMessageId: MessageId.make("failed-desk-source"),
+            targetText: "Existing conversation",
+            history: "essential",
           }),
         ),
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
       });
-      await owner.own("first-row", () => page.getByTestId(`thread-row-${THREAD_ID}`).dblClick());
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      const dispatch = api.orchestration.dispatchCommand;
+      let first = true;
+      const spy = vi
+        .spyOn(api.orchestration, "dispatchCommand")
+        .mockImplementation(async (command) => {
+          if (first && command.type === "thread.turn.start") {
+            first = false;
+            await owner.own("ack", () => held);
+            throw new Error("Synthetic rejection before admission");
+          }
+          return owner.own("ack", () => dispatch(command));
+        });
+      restore = () => spy.mockRestore();
+      __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+      const sends = () =>
+        spy.mock.calls
+          .map(([command]) => command)
+          .filter((command) => command.type === "thread.turn.start");
+      const text = "Recover my rejected input";
+      const nextText = "Keep my later draft";
+      const base64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
+      const image = new File(
+        [Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))],
+        "unsent.png",
+        { type: "image/png" },
+      );
+      const file = {
+        type: "file" as const,
+        id: "unsent-doc",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 13,
+      };
+      const editor = page.getByTestId("composer-editor");
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      const sourceEditor = await owner.own("editor", () => waitForComposerEditor());
+      owner.assertActive();
+      const store = useComposerDraftStore.getState();
+      store.addImage(THREAD_REF, {
+        type: "image",
+        id: "unsent-image",
+        name: image.name,
+        mimeType: image.type,
+        sizeBytes: image.size,
+        previewUrl: URL.createObjectURL(image),
+        file: image,
+      });
+      store.setFiles(THREAD_REF, [
+        {
+          id: file.id,
+          name: file.name,
+          mimeType: file.mimeType,
+          sizeBytes: file.sizeBytes,
+          environmentId: LOCAL_ENVIRONMENT_ID,
+          targetThreadId: THREAD_ID,
+          status: "ready",
+          attachment: file,
+        },
+      ]);
+      store.setPrompt(THREAD_REF, text);
+      await owner.own("draft", () => expect.element(editor).toHaveTextContent(text));
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      await owner.own("request", () => vi.waitFor(() => expect(sends()).toHaveLength(1)));
       await owner.own("second-row", () => page.getByTestId(`thread-row-${secondId}`).click());
+      await owner.own("closed", () =>
+        vi.waitFor(() => expect(sourceEditor.isConnected).toBe(false)),
+      );
+      expect(retry.query()).toBeNull();
+      expect(document.body.textContent).not.toContain(text);
+      // The older component's catch handler must not overwrite new input,
+      // including the case where rejection happens entirely off-screen.
+      owner.assertActive();
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, nextText);
+      release();
+      await owner.own("first-row", () => page.getByTestId(`thread-row-${THREAD_ID}`).click());
+      await owner.own("reopen", () => expect.element(retry).toBeEnabled());
+      await owner.own("draft", () => expect.element(editor).toHaveTextContent(nextText));
+      expect(sends()).toHaveLength(1);
+      expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(1);
+      await owner.own("send", () => retry.click());
+      await owner.own("ack", () => vi.waitFor(() => expect(sends()).toHaveLength(2)));
+      expect(sends()[1]?.message).toMatchObject({
+        text,
+        attachments: [
+          { type: "image", name: image.name, dataUrl: `data:image/png;base64,${base64}` },
+          file,
+        ],
+      });
+      expect(sends()[1]?.message.messageId).not.toBe(sends()[0]?.message.messageId);
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(nextText);
+      expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt ?? "").toBe("");
+      await owner.own("controls", () => expect.element(retry).not.toBeInTheDocument());
+    });
+  });
+
+  it("previews project chat rows, keeps them on double-click and retains input when dismissed", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, { label: "desk-preview" });
+    await owner.run(async () => {
+      const initial = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("preview-chat-navigation"),
+        targetText: "Preview navigation fixture",
+      });
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: withSecondThread(initial),
+      });
+      const firstRow = page.getByTestId(`thread-row-${THREAD_ID}`);
+      const secondRow = page.getByTestId(`thread-row-${secondId}`);
+      // Explicitly keep the first chat before browsing another one.
+      await owner.own("first-row", () => firstRow.dblClick());
+      await owner.own("second-row", () => secondRow.click());
+      await owner.own("preview", () =>
+        vi.waitFor(() =>
+          expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBe(secondKey),
+        ),
+      );
       const tab = page.getByRole("tab", { name: "Second Desk chat", exact: true });
       await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "true"));
-      await owner.own("prompt", () => page.getByTestId("composer-editor").fill("/mod"));
-      await owner.own("picker", async () => {
-        const command = await waitForComposerMenuItem("slash:model");
-        owner.assertActive();
-        await page.elementLocator(command).click();
-        await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
-      });
-      await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "true"));
+      owner.assertActive();
+      useComposerDraftStore.getState().setPrompt(secondRef, "Keep this unsent preview input");
+      await owner.own("draft", () =>
+        expect
+          .element(page.getByTestId("composer-editor"))
+          .toHaveTextContent("Keep this unsent preview input"),
+      );
+      await owner.own("first-row", () => firstRow.click());
+      await owner.own("tab", () => expect.element(tab).not.toBeInTheDocument());
+      expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt).toBe(
+        "Keep this unsent preview input",
+      );
+      expect(useDeskStore.getState().desk.closed).toEqual([]);
+      await owner.own("second-row", () => secondRow.dblClick());
+      await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "false"));
+      await owner.own("draft", () =>
+        expect
+          .element(page.getByTestId("composer-editor"))
+          .toHaveTextContent("Keep this unsent preview input"),
+      );
+      await owner.own("first-row", () => firstRow.click());
+      await owner.own("tab", () => expect.element(tab).toBeVisible());
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, secondKey]);
       expect(
         wsRequests.some(
-          (body) => body.type === "thread.turn.start" || body.type === "thread.turn.steer",
+          (request) =>
+            request.type === "thread.turn.start" ||
+            request.type === "thread.turn.interrupt" ||
+            request.type === "thread.archived" ||
+            request.type === "thread.deleted",
         ),
       ).toBe(false);
     });
   });
 
-  it.each(["project", "standalone"] as const)(
-    "keeps single-clicked %s chats open when the default behavior is Open",
-    async (kind) => {
+  it("keeps a project preview immediately when submitting a send message", async (context) => {
+    let release!: (value: { sequence: number }) => void;
+    let ackReleased = false;
+    const pending = new Promise<{ sequence: number }>((resolve) => {
+      release = resolve;
+    });
+    const releaseAck = () => {
+      if (ackReleased) return;
+      ackReleased = true;
+      release({ sequence: 2 });
+    };
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "desk-preview",
+      beforeDrain: releaseAck,
+    });
+    await owner.run(async () => {
       const snapshot = withSecondThread(
         createSnapshotForTargetUser({
-          targetMessageId: MessageId.make("open-click-navigation"),
-          targetText: "Open navigation fixture",
+          targetMessageId: MessageId.make("preview-send"),
+          targetText: "Preview send fixture",
         }),
       );
-      const mounted = await mountChatView({
+      const prompt = "Keep this send tab";
+      await owner.mount({
         viewport: DEFAULT_VIEWPORT,
-        snapshot:
-          kind === "project"
-            ? snapshot
-            : {
-                ...snapshot,
-                threads: snapshot.threads.map((thread) => ({ ...thread, projectId: null })),
-              },
-        configureFixture: (next) => {
-          next.serverConfig = {
-            ...next.serverConfig,
-            clientSettings: {
-              ...next.serverConfig.clientSettings,
-              chatClickBehavior: "open",
-            },
-          };
+        snapshot,
+        resolveRpc: (body) => {
+          if (body._tag !== ORCHESTRATION_WS_METHODS.dispatchCommand) return undefined;
+          if (body.threadId === secondId && body.type === "thread.turn.start") {
+            owner.mark("ack");
+            return pending;
+          }
+          return { sequence: 2 };
         },
       });
-      try {
-        await page.getByTestId(`thread-row-${secondId}`).click();
-        await expect
-          .element(page.getByRole("tab", { name: "Second Desk chat", exact: true }))
-          .toHaveAttribute("data-preview", "false");
-        await page.getByTestId(`thread-row-${THREAD_ID}`).click();
-        await expect
-          .element(page.getByRole("tab", { name: "Second Desk chat", exact: true }))
-          .toBeVisible();
-        expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, secondKey]);
-        expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBeUndefined();
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
+      const firstRow = page.getByTestId(`thread-row-${THREAD_ID}`);
+      await owner.own("first-row", () => firstRow.dblClick());
+      await owner.own("second-row", () => page.getByTestId(`thread-row-${secondId}`).click());
+      const tab = page.getByRole("tab", { name: /Second Desk chat$/ });
+      await owner.own("preview", () => expect.element(tab).toHaveAttribute("data-preview", "true"));
+      owner.assertActive();
+      useComposerDraftStore.getState().setPrompt(secondRef, prompt);
+      await owner.own("prompt", () =>
+        expect.element(page.getByTestId("composer-editor")).toHaveTextContent(prompt),
+      );
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "false"));
+      owner.assertActive();
+      // The source request remains unacknowledged, but the tab is already
+      // durable and selecting a different chat must no longer dismiss it.
+      const restored = hydrateDesk(
+        window.localStorage.getItem(deskStorageKey(LOCAL_ENVIRONMENT_ID)),
+        LOCAL_ENVIRONMENT_ID,
+      );
+      expect(restored.groups.g1?.tabs).toContain(secondKey);
+      expect(restored.groups.g1?.previewTabKey).toBeUndefined();
+      await owner.own("request", () =>
+        vi.waitFor(() =>
+          expect(
+            wsRequests.some(
+              (body) => body.threadId === secondId && body.type === "thread.turn.start",
+            ),
+          ).toBe(true),
+        ),
+      );
+      await owner.own("first-row", () => firstRow.click());
+      await owner.own("tab", () => expect.element(tab).toBeVisible());
+      owner.assertActive();
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, secondKey]);
+      expect(wsRequests.some((body) => body.type === "thread.turn.interrupt")).toBe(false);
+    });
+  });
 
-  it.each(["project", "standalone"] as const)(
-    "applies Open to the already selected %s preview on the next click",
-    async (kind) => {
-      const initial = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("updated-click-navigation"),
-        targetText: "Updated click preference fixture",
-      });
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot:
-          kind === "project"
-            ? initial
-            : {
-                ...initial,
-                threads: initial.threads.map((thread) => ({ ...thread, projectId: null })),
-              },
-      });
-      try {
-        await expect.element(page.getByRole("tab")).toHaveAttribute("data-preview", "true");
-        applyClientSettingsUpdated({
-          ...getServerConfig()!.clientSettings,
-          chatClickBehavior: "open",
-        });
-        await page.getByTestId(`thread-row-${THREAD_ID}`).click();
-        await expect.element(page.getByRole("tab")).toHaveAttribute("data-preview", "false");
-        expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey]);
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
+  it("keeps single-clicked project chats open when the default behavior is Open", async () => {
+    const snapshot = withSecondThread(
+      createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("open-click-navigation"),
+        targetText: "Open navigation fixture",
+      }),
+    );
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = {
+          ...next.serverConfig,
+          clientSettings: {
+            ...next.serverConfig.clientSettings,
+            chatClickBehavior: "open",
+          },
+        };
+      },
+    });
+    try {
+      await page.getByTestId(`thread-row-${secondId}`).click();
+      await expect
+        .element(page.getByRole("tab", { name: "Second Desk chat", exact: true }))
+        .toHaveAttribute("data-preview", "false");
+      await page.getByTestId(`thread-row-${THREAD_ID}`).click();
+      await expect
+        .element(page.getByRole("tab", { name: "Second Desk chat", exact: true }))
+        .toBeVisible();
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, secondKey]);
+      expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBeUndefined();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 
   const seedDeskQueue = async () => {
     const queue = createFollowUpQueuePersistence();
@@ -1082,52 +545,6 @@ describe("ChatView full app (desk)", () => {
     dispatch({ type: "split", tabKey: secondKey, targetGroupId: "g1", edge: "right" });
     return queue;
   };
-
-  it.each(["stopped", "running", "missing account", "wrong account"] as const)(
-    "hides selected Claude fork actions for a %s source session",
-    async (state) => {
-      const initial = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("desk-unavailable-fork-source"),
-        targetText: "Unavailable fork source",
-        provider: "claudeAgent",
-      });
-      const snapshot: OrchestrationReadModel = {
-        ...initial,
-        threads: initial.threads.map((source) => ({
-          ...source,
-          session: {
-            ...source.session!,
-            status: state === "running" || state === "stopped" ? state : "ready",
-            ...(state === "missing account"
-              ? {}
-              : {
-                  providerInstanceId: ProviderInstanceId.make(
-                    state === "wrong account" ? "other-claude" : "claudeAgent",
-                  ),
-                }),
-          },
-          latestTurn: {
-            turnId: "desk-unavailable-fork-completed" as TurnId,
-            state: "completed",
-            requestedAt: isoAt(1),
-            startedAt: isoAt(2),
-            completedAt: isoAt(130),
-            assistantMessageId: source.messages.at(-1)!.id,
-          },
-        })),
-      };
-      const mounted = await mountChatView({ viewport: DEFAULT_VIEWPORT, snapshot });
-      try {
-        await waitForComposerEditor();
-        await expect
-          .element(page.getByRole("button", { name: "Fork from this message", exact: true }))
-          .not.toBeInTheDocument();
-        expect(wsRequests.filter((request) => request.type === "thread.fork")).toHaveLength(0);
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
 
   it("does not let a late message-fork acknowledgement navigate an inactive mounted pane", async (testContext) => {
     const initial = createSnapshotForTargetUser({

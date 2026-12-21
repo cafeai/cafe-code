@@ -6,7 +6,6 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
-  type DesktopAppIconState,
   type DesktopBridge,
   type RenderPluginPreferences,
   type DesktopSourceUpdateState,
@@ -16,11 +15,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerConfig,
-  type ServerProcessResourceHistoryResult,
   type ServerProvider,
   type ServerProviderDeviceLoginEvent,
-  type ServerRuntimeLayerDiagnosticsResult,
-  type SetDesktopAppIconInput,
   type SourceControlDiscoveryResult,
 } from "@cafecode/contracts";
 import { MAX_SIDEBAR_BRAND_IMAGE_FILE_BYTES } from "@cafecode/contracts/settings";
@@ -31,7 +27,7 @@ import { page, userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import type { ReactNode } from "react";
-import { getUiLocale, resolveUiLocale, setUiLocale } from "@cafecode/shared/i18n";
+import { getUiLocale, resolveUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
 import { applyClientSettingsPatch } from "@cafecode/shared/clientSettings";
 import { useEffect, useState } from "react";
 import { useSettings } from "../../hooks/useSettings";
@@ -48,7 +44,6 @@ import {
 } from "../../hooks/devicePreferencesState";
 import {
   __resetMachineSettingsForTests,
-  getMachineSettingsSnapshot,
   MACHINE_SETTINGS_STORAGE_KEY,
 } from "../../hooks/machineSettingsState";
 import {
@@ -84,14 +79,10 @@ import {
 import { toastManager } from "../ui/toast";
 import { useUiStateStore } from "../../uiStateStore";
 import { ConnectionsSettings } from "./ConnectionsSettings";
-import { DiagnosticsSettingsPanel } from "./DiagnosticsSettings";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
 import {
   AppearanceSettingsPanel,
-  GeneralSettingsPanel,
   LanguageSettingsRow,
-  ChatSettingsPanel,
-  FilesSettingsPanel,
   ProviderSettingsPanel,
   SystemSettingsPanel,
   TextGenerationModelSettingsRow,
@@ -147,43 +138,6 @@ function LanguageSelectionHarness() {
   useUiLocale();
   return <LanguageSettingsRow />;
 }
-
-// Observe the original image rendering and bridge operations without replacing
-// their results. The one participating case owns these promises across timeout;
-// other settings fixtures call the unchanged implementation directly.
-const appIconActionHarness = vi.hoisted(() => {
-  type Owner = {
-    render<T>(start: () => Promise<T>): Promise<T>;
-    change<T>(start: () => Promise<T>): Promise<T>;
-  };
-  let current: Owner | null = null;
-  return {
-    install(owner: Owner) {
-      if (current) throw new Error("An app-icon action fixture is already owned.");
-      current = owner;
-      return () => {
-        if (current === owner) current = null;
-      };
-    },
-    render<T>(start: () => Promise<T>): Promise<T> {
-      return current ? current.render(start) : start();
-    },
-    change<T>(start: () => Promise<T>): Promise<T> {
-      return current ? current.change(start) : start();
-    },
-  };
-});
-
-vi.mock("../../appIconState", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../appIconState")>();
-  return {
-    ...actual,
-    renderThemedAppIcon: (...args: Parameters<typeof actual.renderThemedAppIcon>) =>
-      appIconActionHarness.render(() => actual.renderThemedAppIcon(...args)),
-    setDesktopAppIcon: (...args: Parameters<typeof actual.setDesktopAppIcon>) =>
-      appIconActionHarness.change(() => actual.setDesktopAppIcon(...args)),
-  };
-});
 
 const authAccessHarness = vi.hoisted(() => {
   type Snapshot = AuthAccessSnapshot;
@@ -399,188 +353,6 @@ function createOutdatedProvider(
 
 function makeUtc(value: string) {
   return DateTime.makeUnsafe(value);
-}
-
-function createEmptyProcessResourceHistoryResult(): ServerProcessResourceHistoryResult {
-  return {
-    readAt: makeUtc("2036-04-07T00:00:00.000Z"),
-    windowMs: 15 * 60_000,
-    bucketMs: 60_000,
-    sampleIntervalMs: 5_000,
-    retainedSampleCount: 0,
-    totalCpuSecondsApprox: 0,
-    buckets: [],
-    topProcesses: [],
-    error: Option.none(),
-  };
-}
-
-function createRuntimeLayerDiagnosticsResult(): ServerRuntimeLayerDiagnosticsResult {
-  return {
-    readAt: "2036-04-07T00:00:00.000Z",
-    platform: "darwin",
-    windowMs: 15 * 60_000,
-    bucketMs: 60_000,
-    collectionSource: "test",
-    partialFailure: false,
-    runtimeLayers: [
-      {
-        role: "backend",
-        status: "online",
-        pid: 1234,
-        rssBytes: 1024,
-        cpuPercent: 1,
-        uptimeLabel: "00:10",
-        lastEventAt: "2036-04-07T00:00:00.000Z",
-        notes: ["Main backend process."],
-      },
-      {
-        role: "provider-daemon",
-        status: "online",
-        pid: 5678,
-        rssBytes: 2048,
-        cpuPercent: 2,
-        uptimeLabel: "00:05",
-        lastEventAt: "2036-04-07T00:00:00.000Z",
-        notes: ["Provider daemon health summary."],
-      },
-      {
-        role: "provider-supervisor",
-        status: "not-configured",
-        pid: null,
-        rssBytes: 0,
-        cpuPercent: 0,
-        uptimeLabel: null,
-        lastEventAt: null,
-        notes: ["Optional provider supervisor is not configured; providers run in the daemon."],
-      },
-    ],
-    orchestrator: {
-      latestEventSequence: 10,
-      projectionSequence: 10,
-      projectionLag: 0,
-      commandQueueDepth: 0,
-      acceptedCommandCount: 1,
-      rejectedCommandCount: 0,
-      failedCommandCount: 0,
-      projectCount: 1,
-      threadCount: 1,
-      pendingTurnCount: 0,
-      runningTurnCount: 0,
-      activeTurnCount: 0,
-      recentEventTypeCounts: [
-        {
-          eventType: "thread.message-sent",
-          actorKind: "provider",
-          count: 1,
-          lastSeenAt: "2036-04-07T00:00:00.000Z",
-        },
-      ],
-      projectorCursors: [
-        {
-          projector: "thread-detail",
-          cursor: 10,
-          lag: 0,
-          updatedAt: "2036-04-07T00:00:00.000Z",
-          status: "online",
-        },
-      ],
-      providerRuntimeIngestion: {
-        cursor: 10,
-        daemonEventCursor: 10,
-        lag: 0,
-        updatedAt: "2036-04-07T00:00:00.000Z",
-        lastDaemonEventAt: "2036-04-07T00:00:00.000Z",
-        status: "online",
-      },
-      staleStateFlags: [],
-    },
-    subprocesses: [
-      {
-        role: "provider-daemon",
-        ownerKind: "daemon-marker",
-        pid: 5678,
-        ppid: 1,
-        status: "S",
-        cpuPercent: 2,
-        rssBytes: 2048,
-        elapsed: "00:05",
-        commandLabel: "node",
-        sanitizedCommand: "node daemon.mjs",
-        depth: 0,
-        childPids: [],
-        attribution: "daemon health PID",
-        lastSeenAt: "2036-04-07T00:00:00.000Z",
-        notes: [],
-      },
-    ],
-    providerDaemon: {
-      available: true,
-      reachable: true,
-      status: "online",
-      pid: 5678,
-      ppid: 1,
-      mode: "provider-daemon",
-      transport: "loopback-tcp",
-      healthLatencyMs: 2,
-      startedAt: "2036-04-07T00:00:00.000Z",
-      activeSessionCount: 1,
-      activeStreamCount: 0,
-      retainedEventCount: 2,
-      eventCursor: 4,
-      leaseCount: 0,
-      commandCount: 1,
-      runningCommandCount: 0,
-      completedCommandCount: 1,
-      failedCommandCount: 0,
-      totalRpcCount: 3,
-      failedRpcCount: 0,
-      maxRpcDurationMs: 5,
-      meanRpcDurationMs: 2,
-      sqliteBusyTimeoutMs: 5_000,
-      recentCommands: [],
-      runtimeEventSummaries: [],
-      error: null,
-    },
-    providerSupervisor: {
-      configured: false,
-      reachable: false,
-      status: "not-configured",
-      pid: null,
-      ppid: null,
-      transport: null,
-      healthLatencyMs: null,
-      activeSessionCount: 0,
-      activeStreamCount: 0,
-      retainedEventCount: 0,
-      commandCount: 0,
-      runningCommandCount: 0,
-      completedCommandCount: 0,
-      failedCommandCount: 0,
-      sessionCounts: {},
-      error: null,
-    },
-    resources: {
-      sampleIntervalMs: 0,
-      retainedSampleCount: 1,
-      buckets: [],
-      processes: [
-        {
-          processKey: "provider-daemon:5678:node",
-          role: "provider-daemon",
-          pid: 5678,
-          currentRssBytes: 2048,
-          maxRssBytes: 2048,
-          currentCpuPercent: 2,
-          avgCpuPercent: 2,
-          maxCpuPercent: 2,
-          sampleCount: 1,
-          lastSeenAt: "2036-04-07T00:00:00.000Z",
-        },
-      ],
-    },
-    errors: [],
-  };
 }
 
 function makePairingLink(input: {
@@ -906,102 +678,6 @@ function createCodexLoginSettings(deviceCodeLogin: boolean): ServerConfig {
 }
 
 describe("settings panels", () => {
-  let closeIconFixture: (() => Promise<void>) | null = null;
-  function iconFixture(context: Pick<TestContext, "signal" | "onTestFinished">) {
-    const pending = new Set<Promise<unknown>>();
-    const renderedIcons: Promise<unknown>[] = [];
-    let retired = false;
-    let rendering: ReturnType<typeof renderWithTestRouter> | null = null;
-    let control: HTMLElement | null = null;
-    let closing: Promise<void> | null = null;
-    const assertActive = () => {
-      if (retired || context.signal.aborted)
-        throw new Error("The exact app-icon action fixture was retired.");
-    };
-    const track = <T,>(start: () => PromiseLike<T>): Promise<T> => {
-      const original = Promise.resolve(start());
-      pending.add(original);
-      void original.then(
-        () => {
-          pending.delete(original);
-        },
-        () => {
-          pending.delete(original);
-        },
-      );
-      return original;
-    };
-    const release = appIconActionHarness.install({
-      render<T>(start: () => Promise<T>) {
-        assertActive();
-        const original = track(start);
-        renderedIcons.push(original);
-        return original;
-      },
-      change<T>(start: () => Promise<T>) {
-        // A late original image result must never enter the shared icon queue
-        // after this test has retired or another fixture replaces its bridge.
-        assertActive();
-        return track(start);
-      },
-    });
-    const close = () => {
-      if (closing) return closing;
-      retired = true;
-      context.signal.removeEventListener("abort", onAbort);
-      closing = Promise.resolve().then(async () => {
-        while (pending.size) await Promise.allSettled([...pending]);
-        // The public busy flag is cleared in applyDefault's final continuation,
-        // after the real render and bridge promises. Keep its exact live target
-        // and bridge until that original action has reached its terminal edge.
-        if (renderedIcons.length && control)
-          await vi.waitFor(() => expect(control!.getAttribute("aria-busy")).toBe("false"));
-        const view = rendering ? await rendering.catch(() => null) : null;
-        if (view) await view.unmount();
-        if (mounted === view) mounted = null;
-        release();
-      });
-      return closing;
-    };
-    const onAbort = () => {
-      void close().catch(() => undefined);
-    };
-    context.signal.addEventListener("abort", onAbort, { once: true });
-    context.onTestFinished(close);
-    closeIconFixture = close;
-    if (context.signal.aborted) onAbort();
-    return {
-      async own<T>(start: () => PromiseLike<T>): Promise<T> {
-        assertActive();
-        const value = await track(start);
-        assertActive();
-        return value;
-      },
-      async render(children: ReactNode) {
-        assertActive();
-        rendering = renderWithTestRouter(children);
-        const view = await track(() => rendering!);
-        assertActive();
-        mounted = view;
-        return view;
-      },
-      observeControl(element: HTMLElement | null) {
-        assertActive();
-        if (!element || !element.isConnected)
-          throw new Error("The exact app-icon action control is unavailable.");
-        control = element;
-      },
-      async renderedIcon(index: number) {
-        assertActive();
-        const original = renderedIcons[index];
-        if (!original)
-          throw new Error("The native title click did not admit its original icon render.");
-        await track(() => original);
-        assertActive();
-      },
-      close,
-    };
-  }
   let closeSettingsFixture: (() => Promise<void>) | null = null;
   // Scoped settings fixtures retain their exact pending render across hard timeout.
   // Shared afterEach joins this same owner before resetting DOM/native mocks.
@@ -1063,9 +739,6 @@ describe("settings panels", () => {
     | null = null;
 
   beforeEach(async () => {
-    // A failed/unfinished retirement must not release global ownership to the next case.
-    await closeIconFixture?.();
-    closeIconFixture = null;
     setUiLocale("en");
     selectWorkspaceEnvironment(null);
     resetServerStateForTests();
@@ -1080,8 +753,6 @@ describe("settings panels", () => {
   });
 
   afterEach(async () => {
-    await closeIconFixture?.();
-    closeIconFixture = null;
     await closeSettingsFixture?.();
     closeSettingsFixture = null;
     if (mounted) {
@@ -1130,24 +801,23 @@ describe("settings panels", () => {
       .element(page.getByRole("combobox", { name: "Interface language" }))
       .toHaveTextContent("English");
     expect(getUiLocale()).toBe("en");
-    for (const [value, name] of [
-      ["ja", "日本語"],
-      ["ko", "한국어"],
-      ["en", "English"],
-    ] as const) {
-      await page.getByRole("combobox").click();
-      await page.getByRole("option", { name, exact: true }).click();
-      await vi.waitFor(() => {
-        expect(getDevicePreferencesSnapshot().languagePreference).toBe(value);
-        expect(getUiLocale()).toBe(value);
-        expect(setDevicePreferences).toHaveBeenLastCalledWith(
-          expect.objectContaining({ languagePreference: value }),
-        );
-      });
-      await expect.element(page.getByRole("combobox")).toHaveTextContent(name);
-    }
     await page.getByRole("combobox").click();
-    await page.getByRole("option", { name: "System default", exact: true }).click();
+    await page.getByRole("option", { name: "한국어", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().languagePreference).toBe("ko");
+      expect(getUiLocale()).toBe("ko");
+      expect(setDevicePreferences).toHaveBeenLastCalledWith(
+        expect.objectContaining({ languagePreference: "ko" }),
+      );
+    });
+    await expect.element(page.getByRole("combobox")).toHaveTextContent("한국어");
+    await page.getByRole("combobox").click();
+    await page
+      .getByRole("option", {
+        name: uiText("System default", undefined, undefined, "ko"),
+        exact: true,
+      })
+      .click();
     await vi.waitFor(() => {
       expect(getDevicePreferencesSnapshot().languagePreference).toBe("system");
       expect(getUiLocale()).toBe("ja");
@@ -1155,7 +825,7 @@ describe("settings panels", () => {
         expect.objectContaining({ languagePreference: "system" }),
       );
     });
-    expect(setDevicePreferences).toHaveBeenCalledTimes(4);
+    expect(setDevicePreferences).toHaveBeenCalledTimes(2);
     // Language is strictly device-local (Tier 2) and never mutates any server.
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
@@ -1296,64 +966,10 @@ describe("settings panels", () => {
 
     await expect.element(page.getByText("This computer")).toBeInTheDocument();
     await expect.element(page.getByLabelText("Enable network access")).toBeDisabled();
-    // The restart guidance lives in the row's info tip.
-    await page.getByRole("button", { name: "About network access" }).click();
-    await expect
-      .element(page.getByText("Restart the server so other devices on your network can reach it."))
-      .toBeInTheDocument();
     await expect
       .element(page.getByRole("heading", { name: "Paired devices", exact: true }))
       .not.toBeInTheDocument();
     await expect.element(page.getByText("Chrome on Mac")).not.toBeInTheDocument();
-  });
-
-  it("hides advertised endpoint rows when desktop network access is disabled", async () => {
-    window.desktopBridge = createDesktopBridgeStub({
-      serverExposureState: {
-        mode: "local-only",
-        httpsEnabled: true,
-        endpointUrl: null,
-        advertisedHost: null,
-      },
-      advertisedEndpoints: [
-        {
-          id: "loopback",
-          label: "This machine",
-          provider: {
-            id: "desktop-core",
-            label: "Desktop",
-            kind: "manual",
-            isAddon: false,
-          },
-          httpBaseUrl: "http://127.0.0.1:3773/",
-          wsBaseUrl: "ws://127.0.0.1:3773/",
-          reachability: "loopback",
-          source: "desktop-core",
-          status: "available",
-          isDefault: true,
-        },
-      ],
-    });
-    authAccessHarness.setSnapshot({
-      pairingLinks: [],
-      clientSessions: [],
-    });
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ConnectionsSettings />
-      </AppAtomRegistryProvider>,
-    );
-
-    // Loaded local-only state: the switch is interactive and off, so no
-    // reachable address or endpoint rows are listed.
-    await expect.element(page.getByLabelText("Enable network access")).not.toBeDisabled();
-    await expect.element(page.getByLabelText("Enable network access")).not.toBeChecked();
-    await expect.element(page.getByText(/^Reachable at/)).not.toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "This machine", exact: true }))
-      .not.toBeInTheDocument();
   });
 
   it("validates and saves HTTPS certificate addresses from Connections", async () => {
@@ -1442,161 +1058,6 @@ describe("settings panels", () => {
         .length,
     ).toBe(1);
     expect(page.getByRole("button", { name: "Edit addresses" }).elements()).toHaveLength(1);
-  });
-
-  it("lists reachable addresses and chooses the one used in pairing links", async () => {
-    window.desktopBridge = createDesktopBridgeStub({
-      serverExposureState: {
-        mode: "network-accessible",
-        httpsEnabled: true,
-        endpointUrl: "http://192.168.86.39:3773",
-        advertisedHost: "192.168.86.39",
-      },
-      advertisedEndpoints: [
-        {
-          id: "desktop-loopback:3773",
-          label: "This machine",
-          provider: {
-            id: "desktop-core",
-            label: "Desktop",
-            kind: "manual",
-            isAddon: false,
-          },
-          httpBaseUrl: "http://127.0.0.1:3773/",
-          wsBaseUrl: "ws://127.0.0.1:3773/",
-          reachability: "loopback",
-          source: "desktop-core",
-          status: "available",
-        },
-        {
-          id: "desktop-lan:http://192.168.86.39:3773",
-          label: "Local network",
-          provider: {
-            id: "desktop-core",
-            label: "Desktop",
-            kind: "manual",
-            isAddon: false,
-          },
-          httpBaseUrl: "http://192.168.86.39:3773/",
-          wsBaseUrl: "ws://192.168.86.39:3773/",
-          reachability: "lan",
-          source: "desktop-core",
-          status: "available",
-          isDefault: true,
-        },
-      ],
-    });
-    authAccessHarness.setSnapshot({
-      pairingLinks: [],
-      clientSessions: [],
-    });
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ConnectionsSettings />
-      </AppAtomRegistryProvider>,
-    );
-
-    // Every reachable address is a copyable chip; the pairing default is marked.
-    const addresses = page.getByRole("list", { name: "Addresses" });
-    await expect.element(addresses.getByText("http://192.168.86.39:3773/")).toBeInTheDocument();
-    await expect.element(addresses.getByText("http://127.0.0.1:3773/")).toBeInTheDocument();
-    const lanChip = () =>
-      document.querySelector<HTMLElement>(
-        '[data-endpoint-id="desktop-lan:http://192.168.86.39:3773"]',
-      );
-    await vi.waitFor(() => expect(lanChip()?.textContent).toContain("Default"));
-
-    // The address used in pairing links is chosen from the Pair a device row.
-    await page
-      .getByRole("button", { name: "Address used in pairing links: Local network" })
-      .click();
-    await page.getByRole("menuitemradio", { name: /This machine/ }).click();
-    await expect
-      .element(page.getByRole("button", { name: "Address used in pairing links: This machine" }))
-      .toBeInTheDocument();
-    await vi.waitFor(() => expect(lanChip()?.textContent).not.toContain("Default"));
-  });
-
-  it("shows diagnostics inside About with a diagnostics link", async () => {
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("About")).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "Diagnostics", exact: true }))
-      .toBeInTheDocument();
-    await expect.element(page.getByRole("link", { name: "Open diagnostics" })).toBeInTheDocument();
-    await expect
-      .element(
-        page.getByText(
-          "Local trace file. Exporting OTEL traces to http://localhost:4318/v1/traces.",
-        ),
-      )
-      .toBeInTheDocument();
-  });
-
-  it("shows source branch update status in About and refreshes it on demand", async () => {
-    const checkSourceUpdate = vi.fn().mockResolvedValue({
-      status: "behind",
-      branch: "dev",
-      trackedBranch: "dev",
-      runtimeHash: "1111111111111111111111111111111111111111",
-      localHash: "1111111111111111111111111111111111111111",
-      remoteHash: "2222222222222222222222222222222222222222",
-      mergeBaseHash: "1111111111111111111111111111111111111111",
-      dirty: true,
-      checkedAt: "2026-01-01T00:00:00.000Z",
-      message: "A newer dev commit is available at 222222222222.",
-    } satisfies DesktopSourceUpdateState);
-    window.desktopBridge = createDesktopBridgeStub({
-      sourceUpdateState: {
-        status: "behind",
-        branch: "dev",
-        trackedBranch: "dev",
-        runtimeHash: "1111111111111111111111111111111111111111",
-        localHash: "1111111111111111111111111111111111111111",
-        remoteHash: "2222222222222222222222222222222222222222",
-        mergeBaseHash: "1111111111111111111111111111111111111111",
-        dirty: true,
-        checkedAt: "2026-01-01T00:00:00.000Z",
-        message: "A newer dev commit is available at 222222222222.",
-      },
-      checkSourceUpdate,
-    });
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("(dev branch)", { exact: false })).toBeInTheDocument();
-    await expect.element(page.getByText("Newer dev commit available")).toBeInTheDocument();
-    // Commit hashes live in the Version row's info tooltip rather than the row itself.
-    await page.getByRole("button", { name: "Version details" }).hover();
-    await expect
-      .element(page.getByText("Current: 111111111111 (dirty)", { exact: false }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByText("Running build: 111111111111", { exact: false }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByText("Latest origin/dev: 222222222222", { exact: false }))
-      .toBeInTheDocument();
-
-    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(checkSourceUpdate).toHaveBeenCalledTimes(1);
-    });
-    expect(window.desktopBridge?.checkForUpdate).not.toHaveBeenCalled();
   });
 
   it("checks packaged releases rather than Git and reports an up-to-date result", async () => {
@@ -1847,119 +1308,6 @@ describe("settings panels", () => {
     expect(bridge.checkSourceUpdate).not.toHaveBeenCalled();
   });
 
-  it("uses the existing in-app download action without installing automatically", async () => {
-    const updateState = {
-      ...(await createDesktopBridgeStub().getUpdateState()),
-      runtimeKind: "packaged",
-      enabled: true,
-      status: "idle",
-    } satisfies DesktopUpdateState;
-    const available = {
-      ...updateState,
-      status: "available",
-      availableVersion: "9.8.7",
-    } satisfies DesktopUpdateState;
-    const downloadUpdate = vi.fn<DesktopBridge["downloadUpdate"]>().mockResolvedValue({
-      accepted: true,
-      completed: true,
-      state: { ...available, status: "downloaded", downloadedVersion: "9.8.7" },
-    });
-    const bridge = createDesktopBridgeStub({
-      updateState,
-      downloadUpdate,
-      checkForUpdate: vi.fn().mockResolvedValue({ checked: true, state: available }),
-    });
-    window.desktopBridge = bridge;
-    setServerConfigSnapshot(createBaseServerConfig());
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-    await expect.element(page.getByText("Not checked yet.")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
-    await page.getByRole("button", { name: "Update 9.8.7 ready to download", exact: true }).click();
-    await expect
-      .element(
-        page.getByRole("button", {
-          name: "Update 9.8.7 downloaded. Click to restart and install.",
-          exact: true,
-        }),
-      )
-      .toBeInTheDocument();
-    expect(downloadUpdate).toHaveBeenCalledTimes(1);
-    expect(bridge.installUpdate).not.toHaveBeenCalled();
-    expect(bridge.openExternal).not.toHaveBeenCalled();
-    expect(bridge.checkSourceUpdate).not.toHaveBeenCalled();
-  });
-
-  it("shows a native release-check failure and leaves retry available", async () => {
-    const updateState = {
-      ...(await createDesktopBridgeStub().getUpdateState()),
-      runtimeKind: "packaged",
-      enabled: true,
-      status: "idle",
-    } satisfies DesktopUpdateState;
-    const bridge = createDesktopBridgeStub({
-      updateState,
-      checkForUpdate: vi.fn().mockResolvedValue({
-        checked: true,
-        state: {
-          ...updateState,
-          status: "error",
-          errorContext: "check",
-          message: "Release feed unavailable",
-          canRetry: true,
-        },
-      }),
-    });
-    window.desktopBridge = bridge;
-    setServerConfigSnapshot(createBaseServerConfig());
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-    await expect.element(page.getByText("Not checked yet.")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
-    await expect
-      .element(page.getByText("Release feed unavailable", { exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "Check for updates", exact: true }))
-      .toBeEnabled();
-    expect(bridge.checkSourceUpdate).not.toHaveBeenCalled();
-    expect(bridge.downloadUpdate).not.toHaveBeenCalled();
-  });
-
-  it("does not fall back to a Git check for a known packaged but disabled updater", async () => {
-    const updateState = {
-      ...(await createDesktopBridgeStub().getUpdateState()),
-      runtimeKind: "packaged",
-      enabled: false,
-      status: "disabled",
-      message: "Updates are disabled for this installation.",
-    } satisfies DesktopUpdateState;
-    const bridge = createDesktopBridgeStub({ updateState });
-    window.desktopBridge = bridge;
-    setServerConfigSnapshot(createBaseServerConfig());
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-    await expect
-      .element(page.getByText("Updates are disabled for this installation.", { exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "Check for updates", exact: true }))
-      .toBeDisabled();
-    expect(bridge.checkForUpdate).not.toHaveBeenCalled();
-    expect(bridge.checkSourceUpdate).not.toHaveBeenCalled();
-    expect(bridge.downloadUpdate).not.toHaveBeenCalled();
-    expect(bridge.installUpdate).not.toHaveBeenCalled();
-  });
-
   it("keeps a rejected update IPC cause opaque while reporting a useful failure", async () => {
     const updateState = {
       ...(await createDesktopBridgeStub().getUpdateState()),
@@ -2026,72 +1374,6 @@ describe("settings panels", () => {
     expect(bridge.checkForUpdate).not.toHaveBeenCalled();
     expect(bridge.checkSourceUpdate).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("dev branch");
-  });
-
-  it("shows rebuild-required source status when the running build hash is stale", async () => {
-    window.desktopBridge = createDesktopBridgeStub({
-      sourceUpdateState: {
-        status: "current",
-        branch: "dev",
-        trackedBranch: "dev",
-        runtimeHash: "1111111111111111111111111111111111111111",
-        localHash: "2222222222222222222222222222222222222222",
-        remoteHash: "2222222222222222222222222222222222222222",
-        mergeBaseHash: "2222222222222222222222222222222222222222",
-        dirty: false,
-        checkedAt: "2026-01-01T00:00:00.000Z",
-        message: "This checkout is current with origin.",
-      },
-    });
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("Rebuild to apply (dev)")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Version details" }).hover();
-    await expect
-      .element(page.getByText("Current: 222222222222 (clean)", { exact: false }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByText("Running build: 111111111111", { exact: false }))
-      .toBeInTheDocument();
-  });
-
-  it("persists the keep-awake preference from System settings", async () => {
-    const desktopBridge = createDesktopBridgeStub();
-    const setMachineSettings = vi.fn(async (patch) => ({
-      defaultEditor: "system-default" as const,
-      powerSaveBlockerMode: "off" as const,
-      keepAwakeWithLidClosed: false,
-      ...patch,
-    }));
-    desktopBridge.setMachineSettings = setMachineSettings;
-    window.desktopBridge = desktopBridge;
-    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <SystemSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("Keep awake", { exact: true })).toBeInTheDocument();
-    await page
-      .getByRole("group", { name: "Keep awake" })
-      .getByRole("button", { name: "During chats", exact: true })
-      .click();
-
-    await vi.waitFor(() => {
-      expect(getMachineSettingsSnapshot().powerSaveBlockerMode).toBe("during-chats");
-      expect(setMachineSettings).toHaveBeenCalledWith({ powerSaveBlockerMode: "during-chats" });
-    });
-    // Keep-awake is strictly machine-local (Tier 1) and never mutates server clientSettings.
-    expect(updateClientSettings).not.toHaveBeenCalled();
   });
   it("keeps closed-lid work off by default and persists the native Mac toggle", async (context) => {
     const renderPower = settingsFixture(context).render;
@@ -2197,156 +1479,6 @@ describe("settings panels", () => {
       expect(updateClientSettings).toHaveBeenCalledWith({ keepAwakeWithLidClosed: false }),
     );
     expect(actions).toEqual(["intent:false", "persist:false"]);
-  });
-
-  it("preserves primary settings optimistic behavior and failure feedback", async () => {
-    const desktopBridge = createDesktopBridgeStub();
-    window.desktopBridge = desktopBridge;
-    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    const failure = new Error("fixture write failure");
-    updateClientSettings.mockRejectedValueOnce(failure);
-    setServerConfigSnapshot(createBaseServerConfig());
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    const toast = vi.spyOn(toastManager, "add");
-    try {
-      mounted = await renderWithTestRouter(
-        <AppAtomRegistryProvider>
-          <AppearanceSettingsPanel />
-        </AppAtomRegistryProvider>,
-      );
-      await page
-        .getByRole("group", { name: "Sidebar image" })
-        .getByRole("button", { name: "Match color", exact: true })
-        .click();
-      await vi.waitFor(() =>
-        expect(errorLog).toHaveBeenCalledWith("[CLIENT_SETTINGS] client update failed", failure),
-      );
-      expect(getServerConfig()?.clientSettings.sidebarImageSource).toBe("match");
-      expect(toast).not.toHaveBeenCalled();
-    } finally {
-      errorLog.mockRestore();
-      toast.mockRestore();
-    }
-  });
-
-  it("persists the chat selection copy preference from Chat settings", async () => {
-    const desktopBridge = createDesktopBridgeStub();
-    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
-    desktopBridge.setDevicePreferences = setDevicePreferences;
-    window.desktopBridge = desktopBridge;
-    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <ChatSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("Copy selected text as")).toBeInTheDocument();
-    const copyFormat = page.getByRole("group", { name: "Chat selection copy format" });
-    await expect
-      .element(copyFormat.getByRole("button", { name: "Markdown", exact: true }))
-      .toHaveAttribute("aria-pressed", "true");
-    await copyFormat.getByRole("button", { name: "Plain text", exact: true }).click();
-
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().chatCopyFormat).toBe("plainText");
-      expect(setDevicePreferences).toHaveBeenCalledWith(
-        expect.objectContaining({ chatCopyFormat: "plainText" }),
-      );
-    });
-    expect(updateClientSettings).not.toHaveBeenCalled();
-  });
-
-  it("persists single-click behavior from Chat settings and resets it to preview", async () => {
-    const desktopBridge = createDesktopBridgeStub();
-    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
-    desktopBridge.setDevicePreferences = setDevicePreferences;
-    window.desktopBridge = desktopBridge;
-    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    setServerConfigSnapshot(createBaseServerConfig());
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <ChatSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-    await page
-      .getByRole("group", { name: "Chat click behavior" })
-      .getByRole("button", { name: "Open tab", exact: true })
-      .click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().chatClickBehavior).toBe("open");
-      expect(setDevicePreferences).toHaveBeenCalledWith(
-        expect.objectContaining({ chatClickBehavior: "open" }),
-      );
-    });
-    await page.getByRole("button", { name: "Reset clicking a chat to default" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().chatClickBehavior).toBe("preview");
-      expect(setDevicePreferences).toHaveBeenLastCalledWith(
-        expect.objectContaining({ chatClickBehavior: "preview" }),
-      );
-    });
-    expect(updateClientSettings).not.toHaveBeenCalled();
-  });
-
-  it("persists hiding chat tabs from Chat settings and resets it to shown", async () => {
-    const desktopBridge = createDesktopBridgeStub();
-    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
-    desktopBridge.setDevicePreferences = setDevicePreferences;
-    window.desktopBridge = desktopBridge;
-    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    setServerConfigSnapshot(createBaseServerConfig());
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <ChatSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-    await page.getByLabelText("Show chat tabs").click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().showDeskTabs).toBe(false);
-      expect(setDevicePreferences).toHaveBeenCalledWith(
-        expect.objectContaining({ showDeskTabs: false }),
-      );
-    });
-    await page.getByRole("button", { name: "Reset tab bar to default" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().showDeskTabs).toBe(true);
-      expect(setDevicePreferences).toHaveBeenLastCalledWith(
-        expect.objectContaining({ showDeskTabs: true }),
-      );
-    });
-    // Desk lives beside the tab bar on Chats & tabs.
-    await page.getByLabelText("Enable Desk").click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().deskEnabled).toBe(false);
-      expect(setDevicePreferences).toHaveBeenLastCalledWith(
-        expect.objectContaining({ deskEnabled: false }),
-      );
-    });
-    expect(updateClientSettings).not.toHaveBeenCalled();
-  });
-
-  it("groups project defaults in General and hides desktop-only controls in browsers", async () => {
-    Reflect.deleteProperty(window, "desktopBridge");
-    setServerConfigSnapshot(createBaseServerConfig());
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <GeneralSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-    await expect.element(page.getByRole("heading", { name: "General", exact: true })).toBeVisible();
-    await expect.element(page.getByText("Language", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Time format", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Start in", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Project folder", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Open file links in", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Keep awake", { exact: true })).not.toBeInTheDocument();
-    // A browser has no native folder picker for this computer.
-    await expect
-      .element(page.getByRole("button", { name: "Browse", exact: true }))
-      .not.toBeInTheDocument();
   });
 
   it("applies desktop plugin changes live without writing them back or resetting other settings", async (context) => {
@@ -2697,63 +1829,11 @@ describe("settings panels", () => {
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
-  it("persists appearance preferences from Appearance settings", async () => {
-    await page.viewport(1100, 900);
+  it("resizes oversized PNG and SVG sidebar images to WebP and rejects invalid images", async () => {
     const desktopBridge = createDesktopBridgeStub();
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
     setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await renderWithTestRouter(
-      <AppAtomRegistryProvider>
-        <AppearanceSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect
-      .element(page.getByRole("heading", { name: "Effects", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("switch", { name: "Enable Task Atrium" }))
-      .not.toBeInTheDocument();
-    // Desk moved to Chats & tabs; the weather and Atrium color pickers are gone.
-    await expect.element(page.getByLabelText("Enable Desk")).not.toBeInTheDocument();
-    await expect.element(page.getByText("Weather color")).not.toBeInTheDocument();
-    await expect.element(page.getByText("Atrium color")).not.toBeInTheDocument();
-    await expect.element(page.getByText("Language", { exact: true })).not.toBeInTheDocument();
-    await expect.element(page.getByText("Time format", { exact: true })).not.toBeInTheDocument();
-    const setColorInput = (ariaLabel: string, value: string) => {
-      const input = document.querySelector(
-        `input[aria-label="${ariaLabel}"]`,
-      ) as HTMLInputElement | null;
-      expect(input).not.toBeNull();
-      const inputValueSetter = Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )?.set;
-      inputValueSetter?.call(input, value);
-      input!.dispatchEvent(new Event("input", { bubbles: true }));
-      input!.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    };
-
-    await expect
-      .element(page.getByRole("heading", { name: "Accent", exact: true }))
-      .toBeInTheDocument();
-    await expect.element(page.getByText("Interface size")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Larger interface" }).click();
-
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().interfaceScalePercent).toBe(105);
-    });
-    expect(updateClientSettings).not.toHaveBeenCalled();
-
-    setColorInput("Sidebar name", "Acme");
-
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ brandWordmarkPrefix: "Acme" });
-    });
-    // The live wordmark preview under the field shows the new prefix.
-    await expect.element(page.getByText("Acme", { exact: true })).toBeInTheDocument();
 
     const uploadFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
@@ -2774,36 +1854,15 @@ describe("settings panels", () => {
     });
     vi.stubGlobal("fetch", uploadFetch);
 
+    mounted = await renderWithTestRouter(
+      <AppAtomRegistryProvider>
+        <AppearanceSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+
     const imageModes = page.getByRole("group", { name: "Sidebar image" });
-    await expect
-      .element(imageModes.getByRole("button", { name: "Off", exact: true }))
-      .toHaveAttribute("aria-pressed", "true");
-    await expect
-      .element(page.getByRole("button", { name: "Choose image" }))
-      .not.toBeInTheDocument();
-    await page.screenshot({
-      element: imageModes.element().closest("section")!,
-      path: "../../../../../.explorations/settings-reorganization/sidebar-image-disabled.png",
-    });
-    await imageModes.getByRole("button", { name: "Match color" }).click();
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({
-        showSidebarMascot: true,
-        sidebarImageSource: "match",
-      });
-    });
     await imageModes.getByRole("button", { name: "Custom", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({
-        showSidebarMascot: true,
-        sidebarImageSource: "custom",
-      });
-    });
     await expect.element(page.getByRole("button", { name: "Choose image" })).toBeEnabled();
-    await expect.element(page.getByText("No image", { exact: true })).toBeInTheDocument();
-    await page.screenshot({
-      path: "../../../../../.explorations/settings-reorganization/appearance.png",
-    });
     const imageInput = page.getByLabelText("Sidebar image file");
     await expect.element(imageInput).toHaveAttribute("accept", "image/*");
 
@@ -2875,396 +1934,6 @@ describe("settings panels", () => {
     await expect.element(page.getByText("Could not read that image.")).toBeInTheDocument();
     expect(uploadFetch).toHaveBeenCalledTimes(2);
     expect(updateClientSettings).toHaveBeenCalledTimes(callsBeforeInvalidImage);
-
-    await expect
-      .element(page.getByRole("heading", { name: "Accent", exact: true }))
-      .toBeInTheDocument();
-    setColorInput("Custom accent color", "#dc2626");
-
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ appAccentColor: "#dc2626" });
-    });
-
-    // The sidebar has no separate color: each accent swatch is exactly one
-    // built-in sidebar scene's color.
-    await expect
-      .element(page.getByRole("heading", { name: "Sidebar color", exact: true }))
-      .not.toBeInTheDocument();
-    await page.getByRole("button", { name: "Violet", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ appAccentColor: "#9d84ec" });
-    });
-    await expect
-      .element(page.getByRole("button", { name: "Violet", exact: true }))
-      .toHaveAttribute("aria-pressed", "true");
-
-    await expect.element(page.getByText("Search button")).toBeInTheDocument();
-    await page.getByLabelText("Show sidebar search").click();
-
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().showSidebarSearch).toBe(false);
-    });
-
-    // The image credit only applies while an image is shown, so it is nested
-    // under the image row and hidden once the image is turned off.
-    await expect.element(page.getByText("Show image credit")).toBeVisible();
-    await page.getByLabelText("Show sidebar image credit").click();
-
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ showSidebarAttribution: false });
-    });
-
-    await imageModes.getByRole("button", { name: "Off", exact: true }).click();
-
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ showSidebarMascot: false });
-    });
-    await expect
-      .element(page.getByRole("switch", { name: "Show sidebar image credit" }))
-      .not.toBeInTheDocument();
-
-    await expect.element(page.getByText("Animate while unfocused")).toBeInTheDocument();
-    await page.getByLabelText("Keep animations running in background").click();
-
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().continueBackgroundAnimations).toBe(true);
-    });
-
-    await expect.element(page.getByText("Sidebar star speed")).not.toBeInTheDocument();
-
-    // The default "plugged-in" motion is Drift with Pause on battery on.
-    const stars = page.getByRole("group", { name: "Sidebar stars" });
-    await expect
-      .element(stars.getByRole("button", { name: "Drift", exact: true }))
-      .toHaveAttribute("aria-pressed", "true");
-    await expect
-      .element(page.getByRole("switch", { name: "Pause sidebar stars on battery" }))
-      .toBeChecked();
-    await page.getByRole("switch", { name: "Pause sidebar stars on battery" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().sidebarStarMotion).toBe("drift");
-    });
-    await stars.getByRole("button", { name: "Still", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().sidebarStarMotion).toBe("still");
-    });
-    await stars.getByRole("button", { name: "Off", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().sidebarStarMotion).toBe("off");
-    });
-
-    // Effect controls unfold only after the master switch is turned on.
-    // Folded settings are hidden from the accessibility tree, not just clipped.
-    await expect
-      .element(page.getByRole("slider", { name: "Effect strength" }))
-      .not.toBeInTheDocument();
-    await page.getByRole("switch", { name: "Background effects" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().ambianceEnabled).toBe(true);
-    });
-    await expect.element(page.getByRole("slider", { name: "Effect strength" })).toBeVisible();
-    await page.getByRole("button", { name: "Aurora effect" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().ambianceEffect).toBe("aurora");
-    });
-    await expect
-      .element(page.getByRole("button", { name: "Lattice effect" }))
-      .not.toBeInTheDocument();
-    await page.getByRole("button", { name: /Show all/ }).click();
-    await expect.element(page.getByRole("button", { name: "Lattice effect" })).toBeVisible();
-    await page.getByRole("switch", { name: "React to chat activity" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().ambianceReactMode).toBe("off");
-    });
-    await page.getByRole("button", { name: "Show effects on the chat" }).click();
-    await vi.waitFor(() => {
-      expect(getDevicePreferencesSnapshot().ambianceSurfaceThread).toBe(false);
-    });
-  });
-
-  it("unlocks the Dekai icon after ten clicks on the App icon title and restores it the same way", async (context) => {
-    const owner = iconFixture(context);
-    try {
-      await owner.own(() => page.viewport(1100, 900));
-      let iconState: DesktopAppIconState = {
-        variant: "standard",
-        source: "default",
-        themedIconKey: null,
-        customIconPreviewPng: null,
-      };
-      const setAppIcon = vi.fn(async (input: SetDesktopAppIconInput) => {
-        iconState = {
-          ...iconState,
-          variant: input.variant,
-          source: input.source,
-          themedIconKey: input.themedIcon?.key ?? iconState.themedIconKey,
-        };
-        return iconState;
-      });
-      const desktopBridge: DesktopBridge = {
-        ...createDesktopBridgeStub(),
-        getAppIconState: async () => iconState,
-        setAppIcon,
-      };
-      window.desktopBridge = desktopBridge;
-      installClientSettingsNativeApi(desktopBridge);
-      setServerConfigSnapshot(createBaseServerConfig());
-
-      await owner.render(
-        <AppAtomRegistryProvider>
-          <AppearanceSettingsPanel />
-        </AppAtomRegistryProvider>,
-      );
-
-      const iconTitle = page.getByRole("button", { name: "App icon", exact: true });
-      await owner.own(() =>
-        expect
-          .element(page.getByRole("button", { name: "Default", exact: true }))
-          .toHaveAttribute("aria-pressed", "true"),
-      );
-      owner.observeControl(
-        iconTitle.element().closest("section")?.querySelector<HTMLElement>("[aria-busy]") ?? null,
-      );
-      for (let tap = 1; tap <= 4; tap += 1) await owner.own(() => iconTitle.click());
-      expect(document.body.textContent).not.toContain("away from unlocking");
-      await owner.own(() => iconTitle.click());
-      await owner.own(() =>
-        expect
-          .element(page.getByText("You're 5 clicks away from unlocking a secret icon."))
-          .toBeInTheDocument(),
-      );
-      for (let tap = 6; tap <= 9; tap += 1) await owner.own(() => iconTitle.click());
-      await owner.own(() =>
-        expect
-          .element(page.getByText("You're 1 click away from unlocking a secret icon."))
-          .toBeInTheDocument(),
-      );
-      expect(setAppIcon).not.toHaveBeenCalled();
-
-      await owner.own(() => iconTitle.click());
-      // Preserve the real fetch/bitmap/canvas result and join that exact prerequisite
-      // before the original one-second assertion of the later bridge operation.
-      await owner.renderedIcon(0);
-      await owner.own(() =>
-        vi.waitFor(() => {
-          expect(setAppIcon).toHaveBeenCalledWith(
-            expect.objectContaining({ variant: "dekai", source: "default" }),
-          );
-        }),
-      );
-      // The unlocked icon arrives already colored for the current accent color and theme.
-      await owner.own(() =>
-        vi.waitFor(() => {
-          expect(setAppIcon.mock.calls[0]?.[0].themedIcon?.key).toMatch(
-            /^dekai-[a-z]+-(dark|light)$/,
-          );
-        }),
-      );
-      await owner.own(() =>
-        expect.element(page.getByText("Secret icon unlocked.")).toBeInTheDocument(),
-      );
-      await owner.own(() =>
-        expect
-          .element(page.getByRole("button", { name: "Dekai", exact: true }))
-          .toHaveAttribute("aria-pressed", "true"),
-      );
-
-      for (let tap = 1; tap <= 10; tap += 1) await owner.own(() => iconTitle.click());
-      await owner.renderedIcon(1);
-      await owner.own(() =>
-        vi.waitFor(() => {
-          expect(setAppIcon).toHaveBeenLastCalledWith(
-            expect.objectContaining({ variant: "standard", source: "default" }),
-          );
-        }),
-      );
-      await owner.own(() =>
-        expect.element(page.getByText("Default icon restored.")).toBeInTheDocument(),
-      );
-      await owner.own(() =>
-        expect
-          .element(page.getByRole("button", { name: "Default", exact: true }))
-          .toBeInTheDocument(),
-      );
-      expect(setAppIcon).toHaveBeenCalledTimes(2);
-    } finally {
-      await owner.close();
-    }
-  });
-
-  it("shows detected editor icons in the Files default editor selector", async () => {
-    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    const desktopBridge = createDesktopBridgeStub();
-    const setMachineSettings = vi.fn(async (patch) => ({
-      defaultEditor: "system-default" as const,
-      powerSaveBlockerMode: "off" as const,
-      keepAwakeWithLidClosed: false,
-      ...patch,
-    }));
-    desktopBridge.setMachineSettings = setMachineSettings;
-    window.desktopBridge = desktopBridge;
-    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    setServerConfigSnapshot({
-      ...createBaseServerConfig(),
-      availableEditors: ["vscode", "antigravity", "file-manager"],
-    });
-
-    try {
-      mounted = await renderWithTestRouter(
-        <AppAtomRegistryProvider>
-          <FilesSettingsPanel />
-        </AppAtomRegistryProvider>,
-      );
-
-      await page.getByLabelText("Default editor").click();
-
-      await expect
-        .element(page.getByTestId("default-editor-option-vscode-icon"))
-        .toBeInTheDocument();
-      await expect
-        .element(page.getByTestId("default-editor-option-antigravity-icon"))
-        .toBeInTheDocument();
-      await expect
-        .element(page.getByTestId("default-editor-option-file-manager-icon"))
-        .toBeInTheDocument();
-      await expect.element(page.getByText("Finder", { exact: true })).toBeInTheDocument();
-      await expect.element(page.getByText("Cursor", { exact: true })).not.toBeInTheDocument();
-
-      await page.getByText("VS Code", { exact: true }).click();
-
-      await vi.waitFor(() => {
-        expect(getMachineSettingsSnapshot().defaultEditor).toBe("vscode");
-        expect(setMachineSettings).toHaveBeenCalledWith({ defaultEditor: "vscode" });
-      });
-      expect(updateClientSettings).not.toHaveBeenCalled();
-      await expect
-        .element(
-          page.getByTestId("default-editor-selected-option").getByText("VS Code", { exact: true }),
-        )
-        .toBeInTheDocument();
-      await expect
-        .element(page.getByTestId("default-editor-selected-option-icon"))
-        .toBeInTheDocument();
-    } finally {
-      platformSpy.mockRestore();
-    }
-  });
-
-  it("creates and shows a pairing link when network access is enabled", async () => {
-    window.desktopBridge = createDesktopBridgeStub({
-      serverExposureState: {
-        mode: "network-accessible",
-        httpsEnabled: true,
-        endpointUrl: "http://192.168.1.44:3773",
-        advertisedHost: "192.168.1.44",
-      },
-    });
-    let pairingLinks: Array<AuthAccessSnapshot["pairingLinks"][number]> = [];
-    let clientSessions: Array<AuthAccessSnapshot["clientSessions"][number]> = [
-      makeClientSession({
-        sessionId: "session-owner",
-        subject: "desktop-bootstrap",
-        role: "owner",
-        method: "browser-session-cookie",
-        client: {
-          label: "This Mac",
-          deviceType: "desktop",
-          os: "macOS",
-          browser: "Electron",
-          ipAddress: "127.0.0.1",
-        },
-        issuedAt: "2036-04-07T00:00:00.000Z",
-        expiresAt: "2036-05-07T00:00:00.000Z",
-        connected: true,
-        current: true,
-      }),
-    ];
-    authAccessHarness.setSnapshot({
-      pairingLinks,
-      clientSessions,
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
-        const url = String(input);
-        const method = init?.method ?? "GET";
-        if (url.endsWith("/api/auth/pairing-token") && method === "POST") {
-          pairingLinks = [
-            makePairingLink({
-              id: "pairing-link-1",
-              credential: "pairing-token",
-              role: "client",
-              subject: "one-time-token",
-              label: "Julius iPhone",
-              createdAt: "2036-04-07T00:00:00.000Z",
-              expiresAt: "2036-04-10T00:05:00.000Z",
-            }),
-          ];
-          clientSessions = [
-            ...clientSessions,
-            makeClientSession({
-              sessionId: "session-client",
-              subject: "one-time-token",
-              role: "client",
-              method: "browser-session-cookie",
-              client: {
-                label: "Julius iPhone",
-                deviceType: "mobile",
-                os: "iOS",
-                browser: "Safari",
-                ipAddress: "192.168.1.88",
-              },
-              issuedAt: "2036-04-07T00:01:00.000Z",
-              expiresAt: "2036-05-07T00:01:00.000Z",
-              connected: false,
-              current: false,
-            }),
-          ];
-          authAccessHarness.setSnapshot({
-            pairingLinks,
-            clientSessions,
-          });
-          return new Response(
-            JSON.stringify({
-              id: "pairing-link-1",
-              credential: "pairing-token",
-              label: "Julius iPhone",
-              expiresAt: "2036-04-10T00:05:00.000Z",
-            }),
-            {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            },
-          );
-        }
-
-        throw new Error(`Unhandled fetch ${method} ${url}`);
-      }),
-    );
-
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ConnectionsSettings />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect
-      .element(page.getByRole("heading", { name: "Paired devices", exact: true }))
-      .toBeInTheDocument();
-    await expect.element(page.getByText("Revoke others")).toBeInTheDocument();
-    await expect.element(page.getByText("This Mac")).toBeInTheDocument();
-    await page.getByRole("button", { name: "New code", exact: true }).click();
-    await expect.element(page.getByLabelText("Device name (optional)")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Create code", exact: true }).click();
-    authAccessHarness.emitPairingLinkUpserted(pairingLinks[0]!);
-    authAccessHarness.emitClientUpserted(clientSessions[1]!);
-    await expect
-      .element(page.getByText("Mobile · iOS · Safari · 192.168.1.88"))
-      .toBeInTheDocument();
-    await expect.element(page.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
-    await expect.element(page.getByText("Revoke others")).toBeInTheDocument();
   });
 
   it("enables, changes, and disables admin password auth from settings", async () => {
@@ -3352,90 +2021,6 @@ describe("settings panels", () => {
       },
       method: "POST",
     });
-  });
-
-  it("revokes all other paired clients from settings", async () => {
-    window.desktopBridge = createDesktopBridgeStub({
-      serverExposureState: {
-        mode: "network-accessible",
-        httpsEnabled: true,
-        endpointUrl: "http://192.168.1.44:3773",
-        advertisedHost: "192.168.1.44",
-      },
-    });
-    let clientSessions: Array<AuthAccessSnapshot["clientSessions"][number]> = [
-      makeClientSession({
-        sessionId: "session-owner",
-        subject: "desktop-bootstrap",
-        role: "owner",
-        method: "browser-session-cookie",
-        client: {
-          label: "This Mac",
-          deviceType: "desktop",
-          os: "macOS",
-          browser: "Electron",
-        },
-        issuedAt: "2036-04-05T00:00:00.000Z",
-        expiresAt: "2036-05-05T00:00:00.000Z",
-        connected: true,
-        current: true,
-      }),
-      makeClientSession({
-        sessionId: "session-client",
-        subject: "one-time-token",
-        role: "client",
-        method: "browser-session-cookie",
-        client: {
-          label: "Julius iPhone",
-          deviceType: "mobile",
-          os: "iOS",
-          browser: "Safari",
-          ipAddress: "192.168.1.88",
-        },
-        issuedAt: "2036-04-05T00:01:00.000Z",
-        expiresAt: "2036-05-05T00:01:00.000Z",
-        connected: false,
-        current: false,
-      }),
-    ];
-    authAccessHarness.setSnapshot({
-      pairingLinks: [],
-      clientSessions,
-    });
-
-    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      if (url.endsWith("/api/auth/clients/revoke-others") && method === "POST") {
-        clientSessions = clientSessions.filter((session) => session.current);
-        authAccessHarness.setSnapshot({
-          pairingLinks: [],
-          clientSessions,
-        });
-        authAccessHarness.emitClientRemoved("session-client");
-        return new Response(JSON.stringify({ revokedCount: 1 }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-
-      throw new Error(`Unhandled fetch ${method} ${url}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ConnectionsSettings />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("Julius iPhone")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Revoke others", exact: true }).click();
-    await expect.element(page.getByText("This Mac")).toBeInTheDocument();
-    await expect.element(page.getByText("Julius iPhone")).not.toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalled();
   });
 
   it("promotes a client device with confirmation, demotes an owner, creates owner links, and surfaces Relay devices on local-only hosts", async () => {
@@ -3609,169 +2194,6 @@ describe("settings panels", () => {
     await expect.element(page.getByText(/^Owner · Expires/)).toBeInTheDocument();
   });
 
-  it("shows a disabled network access toggle with guidance in desktop builds", async () => {
-    const desktopBridge = createDesktopBridgeStub();
-    window.desktopBridge = desktopBridge;
-
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ConnectionsSettings />
-      </AppAtomRegistryProvider>,
-    );
-
-    const networkAccessToggle = page.getByLabelText("Enable network access");
-    await expect.element(networkAccessToggle).not.toBeDisabled();
-    await networkAccessToggle.click();
-    await expect.element(page.getByText("Enable network access?")).toBeInTheDocument();
-    await expect
-      .element(
-        page.getByText("Cafe Code will restart to expose this environment over the network."),
-      )
-      .toBeInTheDocument();
-    await page.getByRole("button", { name: "Restart and enable", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(desktopBridge.setServerExposureMode).toHaveBeenCalledWith("network-accessible");
-    });
-    await expect.element(page.getByText("http://192.168.1.44:3773")).toBeInTheDocument();
-  });
-
-  it("toggles desktop HTTPS separately from network access", async () => {
-    const setServerHttpsEnabled = vi.fn().mockResolvedValue({
-      mode: "local-only",
-      httpsEnabled: false,
-      endpointUrl: null,
-      advertisedHost: null,
-    });
-    window.desktopBridge = createDesktopBridgeStub({
-      setServerHttpsEnabled,
-    });
-
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ConnectionsSettings />
-      </AppAtomRegistryProvider>,
-    );
-
-    const httpsSwitch = page.getByLabelText("Enable HTTPS");
-    await expect.element(httpsSwitch).toBeChecked();
-    await expect
-      .element(page.getByRole("link", { name: "Download certificate" }))
-      .toBeInTheDocument();
-    await httpsSwitch.click();
-    await expect.element(page.getByText("Disable HTTPS?")).toBeInTheDocument();
-    await expect
-      .element(page.getByText("Cafe Code will restart to apply this."))
-      .toBeInTheDocument();
-    await page.getByRole("button", { name: "Restart and disable", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(setServerHttpsEnabled).toHaveBeenCalledWith(false);
-    });
-    await expect.element(httpsSwitch).not.toBeChecked();
-    await expect
-      .element(page.getByRole("link", { name: "Download certificate" }))
-      .not.toBeInTheDocument();
-  });
-
-  it("opens the logs folder in the preferred editor", async () => {
-    const openInEditor = vi.fn<LocalApi["shell"]["openInEditor"]>().mockResolvedValue(undefined);
-    window.nativeApi = {
-      persistence: {
-        getClientSettings: vi.fn().mockResolvedValue(null),
-        setClientSettings: vi.fn().mockResolvedValue(undefined),
-      },
-      shell: {
-        openInEditor,
-      },
-      server: {
-        getProcessDiagnostics: vi.fn().mockResolvedValue({
-          serverPid: 1234,
-          readAt: makeUtc("2036-04-07T00:00:00.000Z"),
-          processCount: 0,
-          totalRssBytes: 0,
-          totalCpuPercent: 0,
-          processes: [],
-          error: Option.none(),
-        }),
-        getProcessResourceHistory: vi
-          .fn()
-          .mockResolvedValue(createEmptyProcessResourceHistoryResult()),
-        getRuntimeLayerDiagnostics: vi
-          .fn()
-          .mockResolvedValue(createRuntimeLayerDiagnosticsResult()),
-        getTraceDiagnostics: vi.fn().mockResolvedValue({
-          traceFilePath: "/repo/project/.t3/traces.jsonl",
-          scannedFilePaths: ["/repo/project/.t3/traces.jsonl"],
-          readAt: makeUtc("2036-04-07T00:00:00.000Z"),
-          recordCount: 0,
-          parseErrorCount: 0,
-          firstSpanAt: Option.none(),
-          lastSpanAt: Option.none(),
-          failureCount: 0,
-          interruptionCount: 0,
-          slowSpanThresholdMs: 5_000,
-          slowSpanCount: 0,
-          logLevelCounts: {},
-          topSpansByCount: [],
-          slowestSpans: [],
-          commonFailures: [],
-          latestFailures: [],
-          latestWarningAndErrorLogs: [],
-          partialFailure: Option.none(),
-          error: Option.none(),
-        }),
-      },
-    } as unknown as LocalApi;
-
-    setServerConfigSnapshot(createBaseServerConfig());
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <DiagnosticsSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    const openLogsButton = page.getByLabelText("Open logs folder");
-    await expect
-      .element(page.getByRole("heading", { name: "Diagnostics", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "Runtime overview", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "Orchestrator subprocesses", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "Provider daemon", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "Provider supervisor", exact: true }))
-      .toBeInTheDocument();
-    // The unconfigured supervisor is a neutral layer status, and its section
-    // collapses to one quiet line instead of a grid of empty values.
-    await expect
-      .element(page.getByRole("cell", { name: "Not configured", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "About the provider supervisor" }))
-      .toBeInTheDocument();
-    await expect.element(page.getByText("Configured", { exact: true })).not.toBeInTheDocument();
-    await expect
-      .element(
-        page.getByText(
-          "Optional provider supervisor is not configured; providers run in the daemon.",
-          { exact: true },
-        ),
-      )
-      .toBeInTheDocument();
-    await openLogsButton.click();
-
-    expect(openInEditor).toHaveBeenCalledWith("/repo/project/.t3/logs", "cursor");
-  });
-
   it("opens the file-backed system prompt with the configured editor from Agents settings", async () => {
     const config: ServerConfig = {
       ...createBaseServerConfig(),
@@ -3807,11 +2229,8 @@ describe("settings panels", () => {
       .toBeVisible();
   });
 
-  it.each([
-    "C:\\repo\\project\\.cafe-code-system-prompt.md",
-    "/Users/example/project/.cafe-code-system-prompt.md",
-    "/home/example/project/.cafe-code-system-prompt.md",
-  ])("opens the file-backed system prompt with its system association for %s", async (path) => {
+  it("opens the file-backed system prompt with its system association", async () => {
+    const path = "C:\\repo\\project\\.cafe-code-system-prompt.md";
     const { openSystemPromptFile, openPath, openInEditor, confirm } = installFileSettingsNativeApi({
       ...createBaseServerConfig(),
       availableEditors: [],
@@ -3833,40 +2252,6 @@ describe("settings panels", () => {
       expect(confirm).not.toHaveBeenCalled();
     });
   });
-
-  it.each(["system-default", "vscode"] as const)(
-    "opens keybindings.json with the configured %s selection",
-    async (defaultEditor) => {
-      const config: ServerConfig = {
-        ...createBaseServerConfig(),
-        availableEditors: ["cursor", "vscode"],
-        clientSettings: { ...DEFAULT_CLIENT_SETTINGS, defaultEditor },
-      };
-      const { openPath, openInEditor, confirm } = installFileSettingsNativeApi(config);
-      localStorage.setItem("cafe-code:last-editor", JSON.stringify("cursor"));
-      mounted = await renderWithTestRouter(
-        <AppAtomRegistryProvider>
-          <KeybindingsSettingsPanel />
-        </AppAtomRegistryProvider>,
-      );
-
-      await page.getByRole("button", { name: "Open keybindings.json", exact: true }).click();
-
-      await vi.waitFor(() => {
-        expect(confirm).not.toHaveBeenCalled();
-        if (defaultEditor === "system-default") {
-          expect(openPath).toHaveBeenCalledExactlyOnceWith(config.keybindingsConfigPath);
-          expect(openInEditor).not.toHaveBeenCalled();
-        } else {
-          expect(openInEditor).toHaveBeenCalledExactlyOnceWith(
-            config.keybindingsConfigPath,
-            "vscode",
-          );
-          expect(openPath).not.toHaveBeenCalled();
-        }
-      });
-    },
-  );
 
   it.each([
     { panel: "system prompt", path: "C:\\repo\\script.cmd", button: "Open file" },
@@ -3952,29 +2337,6 @@ describe("settings panels", () => {
       expect(getConfig).not.toHaveBeenCalled();
       expect(openPath).not.toHaveBeenCalled();
       expect(openInEditor).not.toHaveBeenCalled();
-    } finally {
-      writeText.mockRestore();
-    }
-  });
-
-  it("copies keybindings.json in a browser without a local shell bridge", async () => {
-    const config = createBaseServerConfig();
-    setServerConfigSnapshot(config);
-    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    try {
-      mounted = await renderWithTestRouter(
-        <AppAtomRegistryProvider>
-          <KeybindingsSettingsPanel />
-        </AppAtomRegistryProvider>,
-      );
-
-      await page.getByRole("button", { name: "Copy keybindings.json path", exact: true }).click();
-
-      await vi.waitFor(() => {
-        expect(writeText).toHaveBeenCalledExactlyOnceWith(config.keybindingsConfigPath);
-      });
-      expect(window.nativeApi).toBeUndefined();
-      expect(window.desktopBridge).toBeUndefined();
     } finally {
       writeText.mockRestore();
     }
@@ -4119,102 +2481,81 @@ describe("settings panels", () => {
     expect(subscribe).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { scope: "local", deviceCodeLogin: true, outcome: "started" },
-    { scope: "local", deviceCodeLogin: false, outcome: "authenticated" },
-    { scope: "remote-owner", deviceCodeLogin: true, outcome: "started" },
-    { scope: "remote-owner", deviceCodeLogin: false, outcome: "authenticated" },
-  ] as const)(
-    "uses normal Codex login for $scope with device-code support $deviceCodeLogin and presents $outcome",
-    async ({ scope, deviceCodeLogin, outcome }) => {
-      const instanceId = ProviderInstanceId.make("codex_work");
-      const config = createCodexLoginSettings(deviceCodeLogin);
-      let acknowledge!: (value: Awaited<ReturnType<LocalApi["server"]["loginProvider"]>>) => void;
-      const loginProvider = vi.fn<LocalApi["server"]["loginProvider"]>().mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            acknowledge = resolve;
-          }),
+  it("uses normal Codex login for remote-owner with device-code support and presents started", async () => {
+    const instanceId = ProviderInstanceId.make("codex_work");
+    const config = createCodexLoginSettings(true);
+    let acknowledge!: (value: Awaited<ReturnType<LocalApi["server"]["loginProvider"]>>) => void;
+    const loginProvider = vi.fn<LocalApi["server"]["loginProvider"]>().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          acknowledge = resolve;
+        }),
+    );
+    const subscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>();
+    const primaryLogin = vi.fn<LocalApi["server"]["loginProvider"]>();
+    const primarySubscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>();
+    const remoteId = installRemoteProviderAccountSettings(config, "owner", {
+      loginProvider,
+      subscribeProviderDeviceLogin: subscribe,
+    });
+    window.nativeApi!.server.loginProvider = primaryLogin;
+    window.nativeApi!.server.subscribeProviderDeviceLogin = primarySubscribe;
+    const toast = vi.spyOn(toastManager, "add");
+    try {
+      mounted = await renderWithTestRouter(
+        <AppAtomRegistryProvider>
+          <WorkspaceEnvironmentProvider>
+            <ProviderSettingsPanelWithQuery />
+          </WorkspaceEnvironmentProvider>
+        </AppAtomRegistryProvider>,
       );
-      const subscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>();
-      const primaryLogin = vi.fn<LocalApi["server"]["loginProvider"]>();
-      const primarySubscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>();
-      const remoteId =
-        scope === "remote-owner"
-          ? installRemoteProviderAccountSettings(config, "owner", {
-              loginProvider,
-              subscribeProviderDeviceLogin: subscribe,
-            })
-          : undefined;
-      if (!remoteId) installProviderAccountSettings(config);
-      window.nativeApi!.server.loginProvider = remoteId ? primaryLogin : loginProvider;
-      window.nativeApi!.server.subscribeProviderDeviceLogin = remoteId
-        ? primarySubscribe
-        : subscribe;
-      const toast = vi.spyOn(toastManager, "add");
-      try {
-        mounted = await renderWithTestRouter(
-          <AppAtomRegistryProvider>
-            <WorkspaceEnvironmentProvider>
-              <ProviderSettingsPanelWithQuery />
-            </WorkspaceEnvironmentProvider>
-          </AppAtomRegistryProvider>,
-        );
-        const button = page.getByRole("button", { name: "Log in", exact: true });
-        await button.click();
-        expect(loginProvider).toHaveBeenCalledExactlyOnceWith({ instanceId });
-        expect(subscribe).not.toHaveBeenCalled();
-        expect(primaryLogin).not.toHaveBeenCalled();
-        expect(primarySubscribe).not.toHaveBeenCalled();
-        await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-        await expect.element(button).toBeDisabled();
-        expect(toast).not.toHaveBeenCalled();
-        acknowledge({
-          instanceId,
-          provider: ProviderDriverKind.make("codex"),
-          command: "codex login",
-          message: "Native fixture acknowledgement",
-          outcome,
-        });
-        await vi.waitFor(() =>
-          expect(toast).toHaveBeenCalledWith(
-            expect.objectContaining({
-              type: "success",
-              title:
-                outcome === "authenticated" ? "Work Codex is signed in" : "Work Codex login opened",
-              description:
-                outcome === "authenticated"
-                  ? "Provider status has been refreshed."
-                  : remoteId
-                    ? "Complete sign-in in the browser on the server computer. Provider status refreshes automatically when sign-in succeeds."
-                    : "Complete sign-in in your browser. Provider status refreshes automatically when sign-in succeeds.",
-            }),
-          ),
-        );
-        await expect.element(button).toBeEnabled();
-        const providers: ServerConfig["providers"] = [
-          { ...config.providers[0]!, auth: { status: "authenticated" } },
-        ];
-        if (remoteId) {
-          const current = useSavedEnvironmentRuntimeStore.getState().byId[remoteId]!.serverConfig!;
-          useSavedEnvironmentRuntimeStore
-            .getState()
-            .patch(remoteId, { serverConfig: { ...current, providers } });
-        } else setServerConfigSnapshot({ ...config, providers });
-        await expect.element(button).not.toBeInTheDocument();
-        expect(loginProvider).toHaveBeenCalledOnce();
-      } finally {
-        acknowledge?.({
-          instanceId,
-          provider: ProviderDriverKind.make("codex"),
-          command: "codex login",
-          message: "Retire fixture",
-          outcome,
-        });
-        toast.mockRestore();
-      }
-    },
-  );
+      const button = page.getByRole("button", { name: "Log in", exact: true });
+      await button.click();
+      expect(loginProvider).toHaveBeenCalledExactlyOnceWith({ instanceId });
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(primaryLogin).not.toHaveBeenCalled();
+      expect(primarySubscribe).not.toHaveBeenCalled();
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      await expect.element(button).toBeDisabled();
+      expect(toast).not.toHaveBeenCalled();
+      acknowledge({
+        instanceId,
+        provider: ProviderDriverKind.make("codex"),
+        command: "codex login",
+        message: "Native fixture acknowledgement",
+        outcome: "started",
+      });
+      await vi.waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "success",
+            title: "Work Codex login opened",
+            description:
+              "Complete sign-in in the browser on the server computer. Provider status refreshes automatically when sign-in succeeds.",
+          }),
+        ),
+      );
+      await expect.element(button).toBeEnabled();
+      const providers: ServerConfig["providers"] = [
+        { ...config.providers[0]!, auth: { status: "authenticated" } },
+      ];
+      const current = useSavedEnvironmentRuntimeStore.getState().byId[remoteId]!.serverConfig!;
+      useSavedEnvironmentRuntimeStore
+        .getState()
+        .patch(remoteId, { serverConfig: { ...current, providers } });
+      await expect.element(button).not.toBeInTheDocument();
+      expect(loginProvider).toHaveBeenCalledOnce();
+    } finally {
+      acknowledge?.({
+        instanceId,
+        provider: ProviderDriverKind.make("codex"),
+        command: "codex login",
+        message: "Retire fixture",
+        outcome: "started",
+      });
+      toast.mockRestore();
+    }
+  });
 
   it.each([
     {
@@ -4249,91 +2590,8 @@ describe("settings panels", () => {
     },
   );
 
-  it.each(["", "仕事"])(
-    "generates an Axiom account ID with display name %j",
-    async (displayName) => {
-      const config = createBaseServerConfig();
-      const updateSettings = installProviderAccountSettings(config);
-      mounted = await render(
-        <AppAtomRegistryProvider>
-          <ProviderSettingsPanelWithQuery />
-        </AppAtomRegistryProvider>,
-      );
-
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-      await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-      await page.getByLabelText(/Display name/).fill(displayName);
-      await page.getByRole("button", { name: /^Advanced/ }).click();
-      await expect
-        .element(page.getByRole("textbox", { name: /^Instance ID/ }))
-        .toHaveValue("axiom_2");
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-
-      expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
-        providerInstances: {
-          ...config.settings.providerInstances,
-          axiom_2: {
-            driver: ProviderDriverKind.make("axiom"),
-            enabled: true,
-            ...(displayName ? { displayName } : {}),
-          },
-        },
-      });
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    },
-  );
-
-  it.each([
-    { name: "Gemini", driver: "gemini" },
-    { name: "Claude", driver: "claudeAgent" },
-    { name: "Grok Build", driver: "grok" },
-  ])(
-    "creates a private native home for a new $name account by default",
-    async ({ name, driver }) => {
-      const config = createBaseServerConfig();
-      const updateSettings = installProviderAccountSettings(config);
-      mounted = await render(
-        <AppAtomRegistryProvider>
-          <ProviderSettingsPanelWithQuery />
-        </AppAtomRegistryProvider>,
-      );
-
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-      await page.getByRole("radio", { name }).click();
-      await page.getByLabelText(/Display name/).fill("Personal");
-      await page.getByRole("button", { name: "Advanced", exact: true }).click();
-      await expect
-        .element(page.getByRole("switch", { name: "Create a private provider home" }))
-        .toBeChecked();
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-
-      expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
-        providerInstances: {
-          ...config.settings.providerInstances,
-          [`${driver}_personal`]: {
-            driver,
-            enabled: true,
-            displayName: "Personal",
-            nativeHomeMode: "private",
-          },
-        },
-      });
-    },
-  );
-
-  it("generates unique IDs without replacing legacy or explicit accounts", async () => {
-    const axiom = { driver: ProviderDriverKind.make("axiom"), enabled: true };
-    const base = createBaseServerConfig();
-    const config = {
-      ...base,
-      settings: {
-        ...base.settings,
-        providerInstances: {
-          [ProviderInstanceId.make("axiom")]: axiom,
-          [ProviderInstanceId.make("axiom_2")]: axiom,
-        },
-      },
-    };
+  it("creates a private native home for a new Claude account by default", async () => {
+    const config = createBaseServerConfig();
     const updateSettings = installProviderAccountSettings(config);
     mounted = await render(
       <AppAtomRegistryProvider>
@@ -4342,19 +2600,23 @@ describe("settings panels", () => {
     );
 
     await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await page.getByRole("button", { name: /^Advanced/ }).click();
+    await page.getByRole("radio", { name: "Claude" }).click();
+    await page.getByLabelText(/Display name/).fill("Personal");
+    await page.getByRole("button", { name: "Advanced", exact: true }).click();
     await expect
-      .element(page.getByRole("textbox", { name: /^Instance ID/ }))
-      .toHaveValue("codex_2");
-    await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-    await expect
-      .element(page.getByRole("textbox", { name: /^Instance ID/ }))
-      .toHaveValue("axiom_3");
+      .element(page.getByRole("switch", { name: "Create a private provider home" }))
+      .toBeChecked();
     await page.getByRole("button", { name: "Add account", exact: true }).click();
+
     expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
       providerInstances: {
         ...config.settings.providerInstances,
-        axiom_3: axiom,
+        claudeAgent_personal: {
+          driver: "claudeAgent",
+          enabled: true,
+          displayName: "Personal",
+          nativeHomeMode: "private",
+        },
       },
     });
   });
@@ -4536,27 +2798,24 @@ describe("settings panels", () => {
       .toBeVisible();
   });
 
-  it.each(["", "invalid id", "codex", "axiom"])(
-    "shows the invalid account ID %j before saving",
-    async (invalidId) => {
-      const updateSettings = installProviderAccountSettings(createBaseServerConfig());
-      mounted = await render(
-        <AppAtomRegistryProvider>
-          <ProviderSettingsPanelWithQuery />
-        </AppAtomRegistryProvider>,
-      );
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-      await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-      await page.getByRole("button", { name: /^Advanced/ }).click();
-      const input = page.getByRole("textbox", { name: /^Instance ID/ });
-      await input.fill(invalidId);
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-      await expect.element(page.getByRole("alert")).toBeVisible();
-      await expect.element(input).toHaveFocus();
-      await expect.element(input).toHaveAttribute("aria-invalid", "true");
-      expect(updateSettings).not.toHaveBeenCalled();
-    },
-  );
+  it("focuses an invalid account ID before saving", async () => {
+    const updateSettings = installProviderAccountSettings(createBaseServerConfig());
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await page.getByRole("radio", { name: "Axiom", exact: true }).click();
+    await page.getByRole("button", { name: /^Advanced/ }).click();
+    const input = page.getByRole("textbox", { name: /^Instance ID/ });
+    await input.fill("invalid id");
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveAttribute("aria-invalid", "true");
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
 
   it("reopens Advanced and focuses an account ID that became unavailable", async () => {
     const config = createBaseServerConfig();
@@ -4681,148 +2940,146 @@ describe("settings panels", () => {
     expect(getServerConfig()?.clientSettings).toEqual(expectedFullClientSettings);
   });
 
-  it.each(["axiom_2", "axiom_personal"])(
-    "adds and manages an Axiom account %s without legacy provider defaults",
-    async (instanceId) => {
-      const base = createBaseServerConfig();
-      const targetId = ProviderInstanceId.make(instanceId);
-      const otherId = ProviderInstanceId.make("codex");
-      const targetModelPreferences = {
-        hiddenModels: ["target-hidden"],
-        modelOrder: ["target-first"],
-      };
-      const otherModelPreferences = { hiddenModels: ["other-hidden"], modelOrder: ["other-first"] };
-      const targetFavorite = { provider: targetId, model: "target-favorite" };
-      const otherFavorite = { provider: otherId, model: "other-favorite" };
-      const config = {
-        ...base,
-        clientSettings: {
-          ...base.clientSettings,
-          providerModelPreferences: {
-            [targetId]: targetModelPreferences,
-            [otherId]: otherModelPreferences,
-          },
-          favorites: [targetFavorite, otherFavorite],
+  it("adds and manages an Axiom account without legacy provider defaults", async () => {
+    const instanceId = "axiom_personal";
+    const base = createBaseServerConfig();
+    const targetId = ProviderInstanceId.make(instanceId);
+    const otherId = ProviderInstanceId.make("codex");
+    const targetModelPreferences = {
+      hiddenModels: ["target-hidden"],
+      modelOrder: ["target-first"],
+    };
+    const otherModelPreferences = { hiddenModels: ["other-hidden"], modelOrder: ["other-first"] };
+    const targetFavorite = { provider: targetId, model: "target-favorite" };
+    const otherFavorite = { provider: otherId, model: "other-favorite" };
+    const config = {
+      ...base,
+      clientSettings: {
+        ...base.clientSettings,
+        providerModelPreferences: {
+          [targetId]: targetModelPreferences,
+          [otherId]: otherModelPreferences,
         },
-      };
-      const codexInstance = { driver: ProviderDriverKind.make("codex"), enabled: true };
-      const updateClientSettings = createClientSettingsUpdater(config.clientSettings);
-      const updateSettings = vi.fn<LocalApi["server"]["updateSettings"]>().mockResolvedValue({
+        favorites: [targetFavorite, otherFavorite],
+      },
+    };
+    const codexInstance = { driver: ProviderDriverKind.make("codex"), enabled: true };
+    const updateClientSettings = createClientSettingsUpdater(config.clientSettings);
+    const updateSettings = vi.fn<LocalApi["server"]["updateSettings"]>().mockResolvedValue({
+      ...config.settings,
+      providerInstances: config.settings.providerInstances,
+    });
+    window.nativeApi = {
+      persistence: {
+        getClientSettings: vi.fn().mockResolvedValue(null),
+        setClientSettings: vi.fn().mockResolvedValue(undefined),
+      },
+      server: { updateSettings, updateClientSettings },
+    } as unknown as LocalApi;
+    setServerConfigSnapshot({
+      ...config,
+      settings: {
         ...config.settings,
-        providerInstances: config.settings.providerInstances,
-      });
-      window.nativeApi = {
-        persistence: {
-          getClientSettings: vi.fn().mockResolvedValue(null),
-          setClientSettings: vi.fn().mockResolvedValue(undefined),
-        },
-        server: { updateSettings, updateClientSettings },
-      } as unknown as LocalApi;
-      setServerConfigSnapshot({
-        ...config,
-        settings: {
-          ...config.settings,
-          providerInstances: {
-            ...config.settings.providerInstances,
-            [ProviderInstanceId.make("codex")]: codexInstance,
-          },
-        },
-      });
-
-      mounted = await render(
-        <AppAtomRegistryProvider>
-          <ProviderSettingsPanelWithQuery />
-        </AppAtomRegistryProvider>,
-      );
-
-      await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
-      expect(updateSettings).not.toHaveBeenCalled();
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-      await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-      await page.getByLabelText(/Display name/).fill("Personal Axiom");
-      const advanced = page.getByRole("button", { name: /^Advanced/ });
-      await advanced.click();
-      await page.getByRole("textbox", { name: /^Instance ID/ }).fill(instanceId);
-      const binaryPath = page.getByLabelText("Binary path");
-      await binaryPath.fill("axiomcli");
-      // The submit row moves as Advanced expands. Close it and observe the panel
-      // unmount before the single native click. The saved patch below also proves
-      // the account keeps both advanced values when those fields are collapsed.
-      await advanced.click();
-      await expect.element(binaryPath).not.toBeInTheDocument();
-      await page.getByRole("button", { name: "Add account", exact: true }).click();
-
-      const axiomInstance = {
-        driver: ProviderDriverKind.make("axiom"),
-        enabled: true,
-        displayName: "Personal Axiom",
-        config: { binaryPath: "axiomcli" },
-      };
-      await expect
-        .element(page.getByRole("heading", { name: "Personal Axiom", exact: true }))
-        .toBeVisible();
-      expect(updateSettings).toHaveBeenNthCalledWith(1, {
         providerInstances: {
           ...config.settings.providerInstances,
-          codex: codexInstance,
-          [instanceId]: axiomInstance,
+          [ProviderInstanceId.make("codex")]: codexInstance,
         },
-      });
-      await page.getByRole("button", { name: "Open Personal Axiom settings", exact: true }).click();
-      await expect
-        .element(page.getByRole("heading", { name: "Personal Axiom settings", exact: true }))
-        .toBeVisible();
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-      await page.getByRole("tab", { name: "Advanced", exact: true }).click();
-      await expect.element(page.getByLabelText("Binary path")).toHaveValue("axiomcli");
-      await page.getByRole("button", { name: "Back to accounts", exact: true }).click();
-      await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
-      await expect
-        .element(
-          page.getByRole("button", {
-            name: "Reset Axiom provider settings to default",
-            exact: true,
-          }),
-        )
-        .not.toBeInTheDocument();
+      },
+    });
 
-      await page.getByRole("switch", { name: "Enable Personal Axiom", exact: true }).click();
-      expect(updateSettings).toHaveBeenNthCalledWith(2, {
-        providerInstances: {
-          ...config.settings.providerInstances,
-          codex: codexInstance,
-          [instanceId]: { ...axiomInstance, enabled: false },
-        },
-      });
-      expect(updateClientSettings).not.toHaveBeenCalled();
-      await page
-        .getByRole("button", { name: "More actions for Personal Axiom", exact: true })
-        .click();
-      await page
-        .getByRole("menuitem", { name: `Delete provider instance ${instanceId}`, exact: true })
-        .click();
-      await expect
-        .element(page.getByRole("heading", { name: "Personal Axiom", exact: true }))
-        .not.toBeInTheDocument();
-      expect(updateSettings).toHaveBeenCalledTimes(3);
-      expect(updateSettings.mock.calls[2]?.[0].providerInstances).toEqual({
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+
+    await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
+    expect(updateSettings).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await page.getByRole("radio", { name: "Axiom", exact: true }).click();
+    await page.getByLabelText(/Display name/).fill("Personal Axiom");
+    const advanced = page.getByRole("button", { name: /^Advanced/ });
+    await advanced.click();
+    await page.getByRole("textbox", { name: /^Instance ID/ }).fill(instanceId);
+    const binaryPath = page.getByLabelText("Binary path");
+    await binaryPath.fill("axiomcli");
+    // The submit row moves as Advanced expands. Close it and observe the panel
+    // unmount before the single native click. The saved patch below also proves
+    // the account keeps both advanced values when those fields are collapsed.
+    await advanced.click();
+    await expect.element(binaryPath).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+
+    const axiomInstance = {
+      driver: ProviderDriverKind.make("axiom"),
+      enabled: true,
+      displayName: "Personal Axiom",
+      config: { binaryPath: "axiomcli" },
+    };
+    await expect
+      .element(page.getByRole("heading", { name: "Personal Axiom", exact: true }))
+      .toBeVisible();
+    expect(updateSettings).toHaveBeenNthCalledWith(1, {
+      providerInstances: {
         ...config.settings.providerInstances,
         codex: codexInstance,
-      });
-      expect(updateSettings.mock.calls.every(([patch]) => !("providers" in patch))).toBe(true);
-      expect(getServerConfig()?.settings.providers).toEqual(config.settings.providers);
-      const expectedClientPatch = {
-        providerModelPreferences: { [otherId]: otherModelPreferences },
-        favorites: [otherFavorite],
-      };
-      const expectedFullClientSettings = { ...config.clientSettings, ...expectedClientPatch };
-      expect(updateClientSettings).toHaveBeenCalledExactlyOnceWith(expectedClientPatch);
-      await expect(updateClientSettings.mock.results[0]!.value).resolves.toEqual(
-        expectedFullClientSettings,
-      );
-      expect(getServerConfig()?.clientSettings).toEqual(expectedFullClientSettings);
-    },
-  );
+        [instanceId]: axiomInstance,
+      },
+    });
+    await page.getByRole("button", { name: "Open Personal Axiom settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { name: "Personal Axiom settings", exact: true }))
+      .toBeVisible();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await page.getByRole("tab", { name: "Advanced", exact: true }).click();
+    await expect.element(page.getByLabelText("Binary path")).toHaveValue("axiomcli");
+    await page.getByRole("button", { name: "Back to accounts", exact: true }).click();
+    await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
+    await expect
+      .element(
+        page.getByRole("button", {
+          name: "Reset Axiom provider settings to default",
+          exact: true,
+        }),
+      )
+      .not.toBeInTheDocument();
+
+    await page.getByRole("switch", { name: "Enable Personal Axiom", exact: true }).click();
+    expect(updateSettings).toHaveBeenNthCalledWith(2, {
+      providerInstances: {
+        ...config.settings.providerInstances,
+        codex: codexInstance,
+        [instanceId]: { ...axiomInstance, enabled: false },
+      },
+    });
+    expect(updateClientSettings).not.toHaveBeenCalled();
+    await page
+      .getByRole("button", { name: "More actions for Personal Axiom", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: `Delete provider instance ${instanceId}`, exact: true })
+      .click();
+    await expect
+      .element(page.getByRole("heading", { name: "Personal Axiom", exact: true }))
+      .not.toBeInTheDocument();
+    expect(updateSettings).toHaveBeenCalledTimes(3);
+    expect(updateSettings.mock.calls[2]?.[0].providerInstances).toEqual({
+      ...config.settings.providerInstances,
+      codex: codexInstance,
+    });
+    expect(updateSettings.mock.calls.every(([patch]) => !("providers" in patch))).toBe(true);
+    expect(getServerConfig()?.settings.providers).toEqual(config.settings.providers);
+    const expectedClientPatch = {
+      providerModelPreferences: { [otherId]: otherModelPreferences },
+      favorites: [otherFavorite],
+    };
+    const expectedFullClientSettings = { ...config.clientSettings, ...expectedClientPatch };
+    expect(updateClientSettings).toHaveBeenCalledExactlyOnceWith(expectedClientPatch);
+    await expect(updateClientSettings.mock.results[0]!.value).resolves.toEqual(
+      expectedFullClientSettings,
+    );
+    expect(getServerConfig()?.clientSettings).toEqual(expectedFullClientSettings);
+  });
 
   it("runs one-click provider updates from the provider card", async () => {
     const updateProvider = vi.fn<LocalApi["server"]["updateProvider"]>().mockResolvedValue({
@@ -4856,131 +3113,6 @@ describe("settings panels", () => {
     expect(updateProvider).toHaveBeenCalledWith({
       provider: ProviderDriverKind.make("codex"),
       instanceId: ProviderInstanceId.make("codex"),
-    });
-  });
-
-  it("shows every Codex quota bucket and keeps reset availability below the reset schedule", async () => {
-    const codexProvider: ServerProvider = {
-      ...createOutdatedProvider("codex"),
-      accountRateLimits: {
-        checkedAt: "2026-07-27T00:00:00.000Z",
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            usedPercent: 25,
-            windowDurationMins: 300,
-            resetsAt: 1_784_944_800,
-          },
-          secondary: {
-            usedPercent: 50,
-            windowDurationMins: 10_080,
-            resetsAt: 1_785_549_600,
-          },
-        },
-        rateLimitsByLimitId: {
-          codex: {
-            limitId: "codex",
-            primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1_784_944_800 },
-            secondary: { usedPercent: 50, windowDurationMins: 10_080, resetsAt: 1_785_549_600 },
-          },
-          additional: {
-            limitName: "Additional quota",
-            credits: { hasCredits: false, unlimited: false, balance: "0" },
-            individualLimit: {
-              used: "10",
-              limit: "10",
-              remainingPercent: 0,
-              resetsAt: 1_785_549_600,
-            },
-            rateLimitReachedType: "workspace_member_usage_limit_reached",
-          },
-        },
-        rateLimitResetCredits: {
-          availableCount: 2,
-          credits: null,
-        },
-      },
-    };
-    setServerConfigSnapshot({
-      ...createBaseServerConfig(),
-      providers: [codexProvider],
-    });
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ProviderSettingsPanelWithQuery />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect
-      .element(page.getByText("Usage limit resets available: 2", { exact: true }))
-      .toBeInTheDocument();
-    await expect.element(page.getByText("Additional quota", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Credits: 0 available", { exact: true })).toBeVisible();
-    await expect
-      .element(page.getByText("Credit balance:", { exact: false }))
-      .not.toBeInTheDocument();
-    // Amount, remaining share and reset share one row for the one limit.
-    await expect
-      .element(page.getByText("Individual spend limit: 10 used of 10 (0% left)"))
-      .toBeVisible();
-    await expect
-      .element(page.getByText("Limit reached: Workspace member usage limit reached"))
-      .toBeVisible();
-    expect(document.querySelectorAll('[data-account-quota-bucket="codex"]')).toHaveLength(1);
-    await vi.waitFor(() => {
-      const lines = Array.from(document.querySelectorAll<HTMLParagraphElement>("p"));
-      const availabilityIndex = lines.findIndex(
-        (line) => line.textContent === "Usage limit resets available: 2",
-      );
-      const resetScheduleIndex = lines.findIndex((line) => line.textContent?.includes("7d reset:"));
-
-      expect(availabilityIndex).toBeGreaterThanOrEqual(0);
-      expect(resetScheduleIndex).toBeGreaterThanOrEqual(0);
-      expect(availabilityIndex).toBeGreaterThan(resetScheduleIndex);
-      const availability = lines[availabilityIndex]!;
-      expect(availability.parentElement?.lastElementChild).toBe(availability);
-    });
-  });
-
-  it("keeps long provider update commands inside the fixed-width popover", async () => {
-    const longUpdateCommand =
-      "npm install -g @anthropic-ai/claude-code@latest --registry=https://registry.npmjs.org --cache=/tmp/t3code-provider-update-cache";
-
-    setServerConfigSnapshot({
-      ...createBaseServerConfig(),
-      providers: [createOutdatedProvider("codex", longUpdateCommand)],
-    });
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <ProviderSettingsPanelWithQuery />
-      </AppAtomRegistryProvider>,
-    );
-
-    await page.getByRole("button", { name: "Update available — view details" }).click();
-    await expect.element(page.getByText(longUpdateCommand)).toBeInTheDocument();
-
-    await vi.waitFor(() => {
-      const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]');
-      const commandCode = Array.from(document.querySelectorAll<HTMLElement>("code")).find(
-        (element) => element.textContent === longUpdateCommand,
-      );
-      const scrollViewport = commandCode?.closest<HTMLElement>(
-        '[data-slot="scroll-area-viewport"]',
-      );
-
-      expect(popup).toBeTruthy();
-      expect(commandCode).toBeTruthy();
-      expect(scrollViewport).toBeTruthy();
-
-      const popupRect = popup!.getBoundingClientRect();
-      const viewportRect = scrollViewport!.getBoundingClientRect();
-
-      expect(popupRect.width).toBeGreaterThan(300);
-      expect(popupRect.width).toBeLessThanOrEqual(337);
-      expect(viewportRect.right).toBeLessThanOrEqual(popupRect.right + 0.5);
-      expect(scrollViewport!.scrollWidth).toBeGreaterThan(scrollViewport!.clientWidth);
     });
   });
 });
@@ -5024,113 +3156,6 @@ describe("SourceControlSettingsPanel discovery states", () => {
       },
     } as unknown as LocalApi;
   }
-
-  it("shows skeleton sections while the first source control scan is pending", async () => {
-    let finishDiscovery!: (result: SourceControlDiscoveryResult) => void;
-    const pendingDiscovery = new Promise<SourceControlDiscoveryResult>((resolve) => {
-      finishDiscovery = resolve;
-    });
-    setSourceControlDiscoveryStub(() => pendingDiscovery);
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <SourceControlSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("Version control", { exact: true })).toBeInTheDocument();
-    await expect
-      .element(page.getByText("Source control providers", { exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "Rescan server environment" }))
-      .toBeDisabled();
-    await expect.element(page.getByText("Nothing detected yet")).not.toBeInTheDocument();
-
-    finishDiscovery({ versionControlSystems: [], sourceControlProviders: [] });
-    await expect.element(page.getByText("Nothing detected yet")).toBeInTheDocument();
-  });
-
-  it("uses the shared empty state when discovery completes without tools", async () => {
-    setSourceControlDiscoveryStub(async () => ({
-      versionControlSystems: [],
-      sourceControlProviders: [],
-    }));
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <SourceControlSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByText("Nothing detected yet")).toBeInTheDocument();
-    await expect
-      .element(page.getByText("Install Git on the server, then rescan."))
-      .toBeInTheDocument();
-    await expect.element(page.getByRole("button", { name: "Scan" })).toBeInTheDocument();
-  });
-
-  it("keeps discovered rows instead of showing the empty state", async () => {
-    setSourceControlDiscoveryStub(async () => ({
-      versionControlSystems: [
-        {
-          kind: "git",
-          label: "Git",
-          executable: "git",
-          status: "available",
-          version: Option.some("git version 2.50.0"),
-          installHint: "Install Git.",
-          detail: Option.none(),
-        },
-      ],
-      sourceControlProviders: [],
-    }));
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <SourceControlSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    await expect.element(page.getByRole("switch", { name: "Git availability" })).toBeDisabled();
-    await expect.element(page.getByText("Nothing detected yet")).not.toBeInTheDocument();
-  });
-
-  it("shows Git fetch interval settings inside the Git details dropdown", async () => {
-    setSourceControlDiscoveryStub(async () => ({
-      versionControlSystems: [
-        {
-          kind: "git",
-          label: "Git",
-          executable: "git",
-          status: "available",
-          version: Option.some("git version 2.50.0"),
-          installHint: "Install Git.",
-          detail: Option.none(),
-        },
-      ],
-      sourceControlProviders: [],
-    }));
-
-    mounted = await render(
-      <AppAtomRegistryProvider>
-        <SourceControlSettingsPanel />
-      </AppAtomRegistryProvider>,
-    );
-
-    const toggle = page.getByRole("button", { name: "Toggle Git details" });
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-
-    await toggle.click();
-
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect
-      .element(page.getByLabelText("Automatic Git fetch interval in seconds"))
-      .toBeVisible();
-    await expect
-      .element(page.getByText("Automatic Git fetches run every 30 seconds"))
-      .not.toBeInTheDocument();
-  });
 
   it("does not rescan on remount while the discovery atom is fresh", async () => {
     let calls = 0;

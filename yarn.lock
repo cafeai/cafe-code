@@ -576,6 +576,7 @@ __metadata:
     "@types/node": "catalog:"
     "@types/web-push": "npm:^3.6.4"
     "@types/yauzl": "npm:3.4.0"
+    "@typescript/native-preview": "catalog:"
     acorn: "npm:8.18.0"
     effect: "catalog:"
     effect-acp: "workspace:*"
@@ -610,6 +611,7 @@ __metadata:
     "@cafecode/contracts": "workspace:*"
     "@cafecode/shared": "workspace:*"
     "@effect/language-service": "catalog:"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     typescript: "catalog:"
     vite: "catalog:"
@@ -623,6 +625,7 @@ __metadata:
   dependencies:
     "@effect/language-service": "catalog:"
     "@effect/vitest": "catalog:"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     typescript: "catalog:"
     vite: "catalog:"
@@ -670,6 +673,7 @@ __metadata:
     "@effect/platform-node": "catalog:"
     "@effect/vitest": "catalog:"
     "@types/node": "catalog:"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     electron: "npm:43.8.4"
     electron-updater: "npm:^6.6.2"
@@ -688,6 +692,7 @@ __metadata:
     "@effect/language-service": "catalog:"
     "@oxlint/plugins": "npm:^1.85.0"
     "@types/node": "catalog:"
+    "@typescript/native-preview": "catalog:"
     electron-builder: "npm:26.15.3"
     oxfmt: "npm:^0.70.0"
     oxlint: "npm:^1.85.0"
@@ -715,6 +720,7 @@ __metadata:
     "@effect/platform-node": "catalog:"
     "@effect/vitest": "catalog:"
     "@oxlint/plugins": "npm:^1.85.0"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     typescript: "catalog:"
     vite: "catalog:"
@@ -730,6 +736,7 @@ __metadata:
     "@effect/language-service": "catalog:"
     "@types/node": "catalog:"
     "@types/ws": "npm:^8.18.1"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     tsdown: "catalog:"
     typescript: "catalog:"
@@ -751,6 +758,7 @@ __metadata:
     "@libp2p/utils": "npm:7.4.5"
     "@types/node": "catalog:"
     "@types/ws": "npm:^8.18.1"
+    "@typescript/native-preview": "catalog:"
     canonicalize: "npm:2.1.0"
     effect: "catalog:"
     typescript: "catalog:"
@@ -776,6 +784,7 @@ __metadata:
     "@formatjs/icu-messageformat-parser": "npm:3.5.21"
     "@modelcontextprotocol/sdk": "npm:^1.32.1"
     "@napi-rs/canvas": "npm:1.0.8"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     micromark-util-decode-string: "npm:^2.0.1"
     oxfmt: "npm:^0.70.0"
@@ -797,6 +806,7 @@ __metadata:
     "@effect/platform-node": "catalog:"
     "@effect/vitest": "catalog:"
     "@types/node": "catalog:"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     fflate: "npm:^0.8.3"
     intl-messageformat: "npm:12.1.3"
@@ -838,6 +848,7 @@ __metadata:
     "@tanstack/router-plugin": "npm:^1.168.40"
     "@types/react": "npm:~19.3.0"
     "@types/react-dom": "npm:~19.3.0"
+    "@typescript/native-preview": "catalog:"
     "@vitejs/plugin-react": "npm:^6.1.1"
     "@vitest/browser-playwright": "npm:5.0.5"
     "@xterm/addon-fit": "npm:^0.11.0"
@@ -4053,6 +4064,87 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@typescript/native-preview-darwin-arm64@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-darwin-arm64@npm:7.0.0-dev.20260707.2"
+  conditions: os=darwin & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview-darwin-x64@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-darwin-x64@npm:7.0.0-dev.20260707.2"
+  conditions: os=darwin & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview-linux-arm64@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-linux-arm64@npm:7.0.0-dev.20260707.2"
+  conditions: os=linux & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview-linux-arm@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-linux-arm@npm:7.0.0-dev.20260707.2"
+  conditions: os=linux & cpu=arm
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview-linux-x64@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-linux-x64@npm:7.0.0-dev.20260707.2"
+  conditions: os=linux & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview-win32-arm64@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-win32-arm64@npm:7.0.0-dev.20260707.2"
+  conditions: os=win32 & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview-win32-x64@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview-win32-x64@npm:7.0.0-dev.20260707.2"
+  conditions: os=win32 & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@typescript/native-preview@npm:7.0.0-dev.20260707.2":
+  version: 7.0.0-dev.20260707.2
+  resolution: "@typescript/native-preview@npm:7.0.0-dev.20260707.2"
+  dependencies:
+    "@typescript/native-preview-darwin-arm64": "npm:7.0.0-dev.20260707.2"
+    "@typescript/native-preview-darwin-x64": "npm:7.0.0-dev.20260707.2"
+    "@typescript/native-preview-linux-arm": "npm:7.0.0-dev.20260707.2"
+    "@typescript/native-preview-linux-arm64": "npm:7.0.0-dev.20260707.2"
+    "@typescript/native-preview-linux-x64": "npm:7.0.0-dev.20260707.2"
+    "@typescript/native-preview-win32-arm64": "npm:7.0.0-dev.20260707.2"
+    "@typescript/native-preview-win32-x64": "npm:7.0.0-dev.20260707.2"
+  dependenciesMeta:
+    "@typescript/native-preview-darwin-arm64":
+      optional: true
+    "@typescript/native-preview-darwin-x64":
+      optional: true
+    "@typescript/native-preview-linux-arm":
+      optional: true
+    "@typescript/native-preview-linux-arm64":
+      optional: true
+    "@typescript/native-preview-linux-x64":
+      optional: true
+    "@typescript/native-preview-win32-arm64":
+      optional: true
+    "@typescript/native-preview-win32-x64":
+      optional: true
+  bin:
+    tsgo: bin/tsgo
+  checksum: 10c0/42c527da5c4d61884e50591dba0a37e6d98f992e355037213f2039d606dd9fddfbacee308d40b4f3b4cfa06f79b07b7e86b45b92a83a9e60741f65e07a031982
+  languageName: node
+  linkType: hard
+
 "@ungap/structured-clone@npm:^1.0.0":
   version: 1.3.3
   resolution: "@ungap/structured-clone@npm:1.3.3"
@@ -5876,6 +5968,7 @@ __metadata:
     "@effect/platform-node": "catalog:"
     "@effect/vitest": "catalog:"
     "@types/node": "catalog:"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     typescript: "catalog:"
     vite: "catalog:"
@@ -5891,6 +5984,7 @@ __metadata:
     "@effect/openapi-generator": "catalog:"
     "@effect/platform-node": "catalog:"
     "@effect/vitest": "catalog:"
+    "@typescript/native-preview": "catalog:"
     effect: "catalog:"
     typescript: "catalog:"
     vite: "catalog:"

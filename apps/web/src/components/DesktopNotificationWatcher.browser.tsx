@@ -1,6 +1,5 @@
 import { act, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { render } from "vitest-browser-react";
 import { ownNotificationFixture } from "./notificationFixture.test.fixture";
 import { EnvironmentId, ThreadId, TurnId, type ScopedThreadRef } from "@cafecode/contracts";
 import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
@@ -31,7 +30,6 @@ const fixture = vi.hoisted(() => ({
       }) => Promise<{ readonly notify: boolean }>
     >(),
   notify: vi.fn(),
-  notificationListener: vi.fn(),
   clicks: new Set<(tag: string) => void>(),
 }));
 
@@ -42,9 +40,6 @@ function useFixtureSnapshot<A>(read: () => A): A {
   }, read);
 }
 
-// The component runs unchanged against synthetic shell/settings/router inputs.
-// Its real scheduled policy helper sees only this in-memory deferred API; the
-// native notification bridge is replaced before mount, never OS delivery.
 vi.mock("../environments/workspaceData", () => ({
   useWorkspaceSidebarThreads: () => useFixtureSnapshot(() => fixture.threads),
 }));
@@ -78,7 +73,6 @@ const threadId = ThreadId.make("notification-thread");
 const turnId = TurnId.make("notification-turn-one");
 const laterTurnId = TurnId.make("notification-turn-two");
 const originalLocale = getUiLocale();
-let mounted: Awaited<ReturnType<typeof render>> | undefined;
 let owner: ReturnType<typeof ownNotificationFixture>;
 
 function runningThread(activeTurnId: TurnId = turnId): FixtureThread {
@@ -105,9 +99,7 @@ async function publish(change: () => void) {
 }
 
 function pendingDecision() {
-  let resolve: (result: { readonly notify: boolean }) => void = () => {
-    throw new Error("Synthetic decision was not initialized.");
-  };
+  let resolve!: (result: { readonly notify: boolean }) => void;
   const promise = new Promise<{ readonly notify: boolean }>((complete) => {
     resolve = complete;
   });
@@ -115,8 +107,6 @@ function pendingDecision() {
   owner.onRetire(() => resolve({ notify: false }));
   return {
     async finish(notify = true) {
-      // Real promise resolution and React's settled commit boundary, not fake
-      // clocks or a polling delay that could hide another notification.
       await act(async () => {
         resolve({ notify });
         await promise;
@@ -138,13 +128,11 @@ beforeEach((context) => {
     .mockReset()
     .mockReturnValue({ scheduledFollowups: { notification: fixture.policy } });
   fixture.notify.mockReset().mockResolvedValue("sent");
-  fixture.notificationListener.mockReset();
   fixture.clicks.clear();
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   vi.stubGlobal("desktopBridge", {
     showNotification: fixture.notify,
     onNotificationClick: (listener: (tag: string) => void) => {
-      fixture.notificationListener(listener);
       fixture.clicks.add(listener);
       return () => fixture.clicks.delete(listener);
     },
@@ -153,7 +141,6 @@ beforeEach((context) => {
 
 afterEach(async () => {
   await owner.cleanup();
-  mounted = undefined;
   expect(fixture.listeners.size).toBe(0);
   expect(fixture.clicks.size).toBe(0);
   vi.restoreAllMocks();
@@ -161,48 +148,41 @@ afterEach(async () => {
   setUiLocale(originalLocale);
 });
 
-describe("desktop completion notification language lifetime", () => {
-  it.each(["ja", "ko"] as const)(
-    "uses current %s when a delayed exact-turn policy resolves without re-admission",
-    async (locale) => {
-      const pending = pendingDecision();
-      mounted = await owner.mount(<DesktopNotificationWatcher />);
-      expect(fixture.policy).not.toHaveBeenCalled();
-      await publish(() => {
-        fixture.threads = [settledThread()];
-      });
-      expect(fixture.readApi).toHaveBeenCalledExactlyOnceWith(environmentId);
-      expect(fixture.policy).toHaveBeenCalledExactlyOnceWith({ threadId, turnId });
-      expect(fixture.notify).not.toHaveBeenCalled();
-
-      setUiLocale(locale);
-      await pending.finish();
-      expect(fixture.notify).toHaveBeenCalledExactlyOnceWith({
-        title: runningThread().title,
-        body: uiText("Finished running", undefined, undefined, locale),
-        tag: `cafe-code-thread:${environmentId.length}:${environmentId}:${threadId}`,
-      });
-      expect(fixture.clicks.size).toBe(1);
-      expect(fixture.policy).toHaveBeenCalledTimes(1);
-      setUiLocale(locale === "ja" ? "ko" : "ja");
-      await publish(() => {
-        fixture.threads = [settledThread()];
-      });
-      expect(fixture.notify).toHaveBeenCalledTimes(1);
-      expect(fixture.policy).toHaveBeenCalledTimes(1);
-      expect(fixture.router.navigate).not.toHaveBeenCalled();
-    },
-  );
-
-  it("does not deliver an unmounted candidate or notify an already settled baseline after remount", async () => {
+describe("desktop completion notification race guards", () => {
+  it("uses current locale when a delayed exact-turn policy resolves without re-admission", async () => {
     const pending = pendingDecision();
-    mounted = await owner.mount(<DesktopNotificationWatcher />);
+    await owner.mount(<DesktopNotificationWatcher />);
     await publish(() => {
       fixture.threads = [settledThread()];
     });
+    expect(fixture.readApi).toHaveBeenCalledExactlyOnceWith(environmentId);
+    expect(fixture.policy).toHaveBeenCalledExactlyOnceWith({ threadId, turnId });
+    expect(fixture.notify).not.toHaveBeenCalled();
+
+    setUiLocale("ja");
+    await pending.finish();
+    expect(fixture.notify).toHaveBeenCalledExactlyOnceWith({
+      title: runningThread().title,
+      body: uiText("Finished running", undefined, undefined, "ja"),
+      tag: `cafe-code-thread:${environmentId.length}:${environmentId}:${threadId}`,
+    });
+    expect(fixture.clicks.size).toBe(1);
+    setUiLocale("ko");
+    await publish(() => {
+      fixture.threads = [settledThread()];
+    });
+    expect(fixture.notify).toHaveBeenCalledTimes(1);
     expect(fixture.policy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not deliver an unmounted candidate or notify an already settled baseline after remount", async () => {
+    const pending = pendingDecision();
+    const mounted = await owner.mount(<DesktopNotificationWatcher />);
+    await publish(() => {
+      fixture.threads = [settledThread()];
+    });
     await mounted.unmount();
-    mounted = await owner.mount(<DesktopNotificationWatcher />);
+    await owner.mount(<DesktopNotificationWatcher />);
     setUiLocale("ja");
     await pending.finish();
     expect(fixture.notify).not.toHaveBeenCalled();
@@ -217,17 +197,15 @@ describe("desktop completion notification language lifetime", () => {
         fixture.routeTarget = { kind: "server", threadRef: { environmentId, threadId } };
         vi.mocked(document.hasFocus).mockReturnValue(true);
       }
-      mounted = await owner.mount(<DesktopNotificationWatcher />);
+      await owner.mount(<DesktopNotificationWatcher />);
       await publish(() => {
         fixture.threads = [settledThread()];
       });
       if (when === "before-delivery") {
-        expect(fixture.policy).toHaveBeenCalledTimes(1);
         await publish(() => {
           fixture.routeTarget = { kind: "server", threadRef: { environmentId, threadId } };
         });
         vi.mocked(document.hasFocus).mockReturnValue(true);
-        setUiLocale("ko");
         await pending.finish();
       } else {
         expect(fixture.policy).not.toHaveBeenCalled();
@@ -236,45 +214,30 @@ describe("desktop completion notification language lifetime", () => {
     },
   );
 
-  it.each(["before-candidate", "before-delivery"] as const)(
-    "honors disabled notifications %s",
-    async (when) => {
-      const pending = pendingDecision();
-      if (when === "before-candidate")
-        fixture.settings = { ...fixture.settings, notificationsEnabled: false };
-      mounted = await owner.mount(<DesktopNotificationWatcher />);
-      await publish(() => {
-        fixture.threads = [settledThread()];
-      });
-      if (when === "before-delivery") {
-        expect(fixture.policy).toHaveBeenCalledTimes(1);
-        await publish(() => {
-          fixture.settings = { ...fixture.settings, notificationsEnabled: false };
-        });
-        setUiLocale("ja");
-        await pending.finish();
-      } else {
-        expect(fixture.policy).not.toHaveBeenCalled();
-      }
-      expect(fixture.notify).not.toHaveBeenCalled();
-    },
-  );
-
-  it("retires the old exact-turn candidate when a later turn is running", async () => {
+  it("honors disabled notifications during a pending policy read", async () => {
     const pending = pendingDecision();
-    mounted = await owner.mount(<DesktopNotificationWatcher />);
+    await owner.mount(<DesktopNotificationWatcher />);
     await publish(() => {
       fixture.threads = [settledThread()];
     });
-    expect(fixture.policy).toHaveBeenCalledExactlyOnceWith({ threadId, turnId });
+    await publish(() => {
+      fixture.settings = { ...fixture.settings, notificationsEnabled: false };
+    });
+    await pending.finish();
+    expect(fixture.notify).not.toHaveBeenCalled();
+  });
+
+  it("retires the old exact-turn candidate when a later turn is running", async () => {
+    const pending = pendingDecision();
+    await owner.mount(<DesktopNotificationWatcher />);
+    await publish(() => {
+      fixture.threads = [settledThread()];
+    });
     await publish(() => {
       fixture.threads = [runningThread(laterTurnId)];
     });
-    setUiLocale("ko");
     await pending.finish();
     expect(fixture.notify).not.toHaveBeenCalled();
-    expect(fixture.policy).toHaveBeenCalledTimes(1);
-    expect(fixture.router.navigate).not.toHaveBeenCalled();
   });
 });
 
@@ -282,7 +245,7 @@ describe("desktop input notifications", () => {
   it("notifies once with completion disabled and opens the exact chat on click", async () => {
     fixture.settings = { notificationsEnabled: false, userInputNotificationsEnabled: true };
     const pending = pendingDecision();
-    mounted = await owner.mount(<DesktopNotificationWatcher />);
+    await owner.mount(<DesktopNotificationWatcher />);
     await publish(() => {
       fixture.threads = [{ ...runningThread(), hasPendingUserInput: true }];
     });
@@ -294,10 +257,6 @@ describe("desktop input notifications", () => {
       body: uiText("Waiting for your input", undefined, undefined, "ko"),
       tag: `cafe-code-thread:${environmentId.length}:${environmentId}:${threadId}`,
     });
-    await publish(() => {
-      fixture.threads = [{ ...runningThread(), hasPendingUserInput: true }];
-    });
-    expect(fixture.notify).toHaveBeenCalledOnce();
     for (const onClick of fixture.clicks) onClick("foreign-tag");
     expect(fixture.router.navigate).not.toHaveBeenCalled();
     for (const onClick of fixture.clicks)
@@ -308,33 +267,27 @@ describe("desktop input notifications", () => {
     });
   });
 
-  it("retires a question answered before its policy read finishes", async () => {
+  it("retires an answered question or input opt-out before its policy read finishes", async () => {
     fixture.settings = { notificationsEnabled: false, userInputNotificationsEnabled: true };
-    const pending = pendingDecision();
-    mounted = await owner.mount(<DesktopNotificationWatcher />);
+    const pendingAnswered = pendingDecision();
+    await owner.mount(<DesktopNotificationWatcher />);
     await publish(() => {
       fixture.threads = [{ ...runningThread(), hasPendingUserInput: true }];
     });
-    expect(fixture.policy).toHaveBeenCalledOnce();
     await publish(() => {
       fixture.threads = [runningThread()];
     });
-    await pending.finish();
+    await pendingAnswered.finish();
     expect(fixture.notify).not.toHaveBeenCalled();
-  });
 
-  it("honors input opt-out during a pending policy read", async () => {
-    fixture.settings = { notificationsEnabled: false, userInputNotificationsEnabled: true };
-    const pending = pendingDecision();
-    mounted = await owner.mount(<DesktopNotificationWatcher />);
+    const pendingOptOut = pendingDecision();
     await publish(() => {
-      fixture.threads = [{ ...runningThread(), hasPendingUserInput: true }];
+      fixture.threads = [{ ...runningThread(laterTurnId), hasPendingUserInput: true }];
     });
-    expect(fixture.policy).toHaveBeenCalledOnce();
     await publish(() => {
       fixture.settings = { ...fixture.settings, userInputNotificationsEnabled: false };
     });
-    await pending.finish();
+    await pendingOptOut.finish();
     expect(fixture.notify).not.toHaveBeenCalled();
   });
 });

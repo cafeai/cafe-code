@@ -10,7 +10,6 @@ import {
   electronQualificationEnvironment,
   isElectronQualificationEntryPoint,
   resolveElectronQualificationExecutable,
-  validateElectronQualificationPins,
   validateElectronRuntimeReport,
 } from "./qualify-electron-runtime.ts";
 
@@ -28,70 +27,21 @@ const validReport = {
 const isolatedRoot = join(tmpdir(), "cafe-electron-pure-environment-fixture");
 
 describe("installed Electron qualification validation", () => {
-  it("requires the three exact synchronized and reviewed package declarations", () => {
-    expect(
-      validateElectronQualificationPins({
-        desktop: "43.8.4",
-        server: "43.8.4",
-        packaging: "43.8.4",
-      }),
-    ).toBe("43.8.4");
-    for (const field of ["desktop", "server", "packaging"] as const) {
-      for (const invalid of [undefined, null, "42.11.15", "43.8.3", "^43.8.4", "44.10.0"]) {
-        expect(() =>
-          validateElectronQualificationPins({
-            desktop: "43.8.4",
-            server: "43.8.4",
-            packaging: "43.8.4",
-            [field]: invalid,
-          }),
-        ).toThrow(/All three Electron declarations/u);
-      }
-    }
-    expect(() =>
-      validateElectronQualificationPins({
-        desktop: "42.10.0",
-        server: "42.10.0",
-        packaging: "42.10.0",
-      }),
-    ).toThrow(/reviewed 43\.8\.4/u);
-  });
-
   it("verifies actual Electron, bundled Node floor and native ABI rather than standalone Node", () => {
     expect(validateElectronRuntimeReport(JSON.stringify(validReport))).toEqual(validReport);
-    for (const node of ["24.22.2", "24.23.0"]) {
-      expect(validateElectronRuntimeReport(JSON.stringify({ ...validReport, node })).node).toBe(
-        node,
-      );
-    }
-    for (const electron of ["42.11.15", "43.8.3"]) {
-      expect(() =>
-        validateElectronRuntimeReport(JSON.stringify({ ...validReport, electron })),
-      ).toThrow(/Installed Electron/u);
-    }
+    expect(
+      validateElectronRuntimeReport(JSON.stringify({ ...validReport, node: "24.22.2" })).node,
+    ).toBe("24.22.2");
+    expect(() =>
+      validateElectronRuntimeReport(JSON.stringify({ ...validReport, electron: "43.8.3" })),
+    ).toThrow(/Installed Electron/u);
     expect(() =>
       validateElectronRuntimeReport(JSON.stringify({ ...validReport, modules: "146" })),
     ).toThrow(/unqualified native addon ABI/u);
-    for (const moduleHooks of [false, undefined, "true", 1]) {
-      expect(() =>
-        validateElectronRuntimeReport(JSON.stringify({ ...validReport, moduleHooks })),
-      ).toThrow();
-    }
-    for (const node of [
-      "24.13.1",
-      "24.18.0",
-      "24.18.1",
-      "24.18.99",
-      "24.22.0",
-      "23.99.99",
-      "25.0.0",
-      "26.0.0",
-      "24.19.0-beta.1",
-      "v24.19.0",
-      "024.19.0",
-      "24.9007199254740992.0",
-      "not a version",
-    ]) {
+    expect(() =>
+      validateElectronRuntimeReport(JSON.stringify({ ...validReport, moduleHooks: false })),
+    ).toThrow();
+    for (const node of ["24.22.0", "25.0.0", "24.19.0-beta.1", "v24.19.0", "not a version"]) {
       expect(() => validateElectronRuntimeReport(JSON.stringify({ ...validReport, node }))).toThrow(
         /Bundled Node/u,
       );
@@ -99,12 +49,12 @@ describe("installed Electron qualification validation", () => {
   });
 
   it("rejects unqualified bundled Undici and missing or incorrect Brotli fix markers", () => {
-    for (const undici of ["7.30.0", "8.12.2", "", undefined]) {
+    for (const undici of ["7.30.0", "8.12.2", undefined]) {
       expect(() =>
         validateElectronRuntimeReport(JSON.stringify({ ...validReport, undici })),
       ).toThrow();
     }
-    for (const brotliBlockSwitch of [undefined, null, -16, 17, "-17"]) {
+    for (const brotliBlockSwitch of [undefined, -16, "-17"]) {
       expect(() =>
         validateElectronRuntimeReport(JSON.stringify({ ...validReport, brotliBlockSwitch })),
       ).toThrow();

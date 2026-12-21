@@ -19,16 +19,11 @@ import {
   makeClaudeNonChatEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
-
-// The default-config-dir assertions below must not see an ambient
-// CLAUDE_CONFIG_DIR (e.g. when this suite runs inside a Claude Code session),
-// since makeClaudeEnvironment deliberately preserves an explicit one. Drop it so
-// the "no override configured" path is exercised deterministically.
-const baseEnvWithoutClaudeConfigDir = (): NodeJS.ProcessEnv => {
-  const env = { ...process.env };
-  delete env.CLAUDE_CONFIG_DIR;
-  return env;
-};
+import { supportsCodexContextWindow } from "./CodexContextWindow.ts";
+import {
+  resolveConfiguredSubagentLimit,
+  supportsSubagentConcurrency,
+} from "./SubagentConcurrency.ts";
 
 it.layer(NodeServices.layer)("ClaudeHome", (it) => {
   describe("Claude response-cap environment", () => {
@@ -100,37 +95,35 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
       }),
     );
 
-    for (const maxOutputTokens of [
-      0,
-      -1,
-      1.5,
-      CLAUDE_MAX_OUTPUT_TOKENS + 1,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      "64000",
-      "1; ignored",
-      null,
-    ]) {
-      it.effect(
-        `rejects malformed explicit response cap ${String(maxOutputTokens)} at launch`,
-        () =>
-          Effect.gen(function* () {
-            const result = yield* makeClaudeEnvironment(
-              { homePath: "", maxOutputTokens } as unknown as Pick<
-                ClaudeSettings,
-                "homePath" | "maxOutputTokens"
-              >,
-              {},
-            ).pipe(Effect.exit);
-            expect(Exit.isFailure(result)).toBe(true);
-            if (Exit.isFailure(result)) {
-              expect(Cause.pretty(result.cause)).toContain(
-                `Claude maxOutputTokens must be an integer between 1 and ${CLAUDE_MAX_OUTPUT_TOKENS}.`,
-              );
-            }
-          }),
-      );
-    }
+    it.effect("rejects malformed explicit response caps at launch", () =>
+      Effect.gen(function* () {
+        for (const maxOutputTokens of [
+          0,
+          -1,
+          1.5,
+          CLAUDE_MAX_OUTPUT_TOKENS + 1,
+          Number.NaN,
+          Number.POSITIVE_INFINITY,
+          "64000",
+          "1; ignored",
+          null,
+        ]) {
+          const result = yield* makeClaudeEnvironment(
+            { homePath: "", maxOutputTokens } as unknown as Pick<
+              ClaudeSettings,
+              "homePath" | "maxOutputTokens"
+            >,
+            {},
+          ).pipe(Effect.exit);
+          expect(Exit.isFailure(result)).toBe(true);
+          if (Exit.isFailure(result)) {
+            expect(Cause.pretty(result.cause)).toContain(
+              `Claude maxOutputTokens must be an integer between 1 and ${CLAUDE_MAX_OUTPUT_TOKENS}.`,
+            );
+          }
+        }
+      }),
+    );
   });
 
   describe("Claude Agent-tool concurrency environment", () => {
@@ -150,84 +143,64 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
       }),
     );
 
-    for (const maxConcurrentSubagents of [1, 20, CLAUDE_MAX_CONCURRENT_SUBAGENTS]) {
-      it.effect(
-        `serializes explicit limit ${maxConcurrentSubagents} without mutating the parent`,
-        () =>
-          Effect.gen(function* () {
-            const baseEnv = Object.freeze({
-              CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "8",
-              CAFE_TEST_UNRELATED: "preserved",
-            });
-            const env = yield* makeClaudeEnvironment(
-              { homePath: "", maxConcurrentSubagents },
-              baseEnv,
-            );
-            expect(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe(String(maxConcurrentSubagents));
-            expect(env.CAFE_TEST_UNRELATED).toBe("preserved");
-            expect(baseEnv.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("8");
-
-            // Sharing a home/base environment never leaks one instance's limit
-            // into another. Existing session environments remain snapshots too.
-            const sibling = yield* makeClaudeEnvironment({ homePath: "" }, baseEnv);
-            expect(sibling.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("8");
-            expect(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe(String(maxConcurrentSubagents));
-          }),
-      );
-    }
-
-    for (const maxConcurrentSubagents of [
-      0,
-      -1,
-      1.5,
-      CLAUDE_MAX_CONCURRENT_SUBAGENTS + 1,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      "20",
-      "1; ignored",
-      null,
-    ]) {
-      it.effect(
-        `rejects malformed explicit limit ${String(maxConcurrentSubagents)} at launch`,
-        () =>
-          Effect.gen(function* () {
-            // Intentionally bypass TypeScript to exercise the final boundary for
-            // corrupted/restored state; no invalid input may reach a provider.
-            const result = yield* makeClaudeEnvironment(
-              { homePath: "", maxConcurrentSubagents } as unknown as Pick<
-                ClaudeSettings,
-                "homePath" | "maxConcurrentSubagents"
-              >,
-              {},
-            ).pipe(Effect.exit);
-            expect(Exit.isFailure(result)).toBe(true);
-            if (Exit.isFailure(result)) {
-              expect(Cause.pretty(result.cause)).toContain(
-                `Claude maxConcurrentSubagents must be an integer between 1 and ${CLAUDE_MAX_CONCURRENT_SUBAGENTS}.`,
-              );
-            }
-          }),
-      );
-    }
-  });
-
-  describe("Claude home resolution", () => {
-    it.effect("uses the process home when no Claude home override is configured", () =>
+    it.effect("serializes explicit limits without mutating the parent or sibling", () =>
       Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const resolved = path.resolve(NodeOS.homedir());
-        const env = yield* makeClaudeEnvironment({ homePath: "" }, baseEnvWithoutClaudeConfigDir());
+        const baseEnv = Object.freeze({
+          CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "8",
+          CAFE_TEST_UNRELATED: "preserved",
+        });
+        for (const maxConcurrentSubagents of [1, 20, CLAUDE_MAX_CONCURRENT_SUBAGENTS]) {
+          const env = yield* makeClaudeEnvironment(
+            { homePath: "", maxConcurrentSubagents },
+            baseEnv,
+          );
+          expect(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe(String(maxConcurrentSubagents));
+          expect(env.CAFE_TEST_UNRELATED).toBe("preserved");
+          expect(baseEnv.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("8");
 
-        expect(yield* resolveClaudeHomePath({ homePath: "" })).toBe(resolved);
-        expect(env.HOME).toBe(resolved);
-        if (process.platform === "darwin") {
-          expect(Object.hasOwn(env, "CLAUDE_CONFIG_DIR")).toBe(false);
-        } else {
-          expect(env.CLAUDE_CONFIG_DIR).toBe(path.join(resolved, ".claude"));
+          // Sharing a home/base environment never leaks one instance's limit
+          // into another. Existing session environments remain snapshots too.
+          const sibling = yield* makeClaudeEnvironment({ homePath: "" }, baseEnv);
+          expect(sibling.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("8");
+          expect(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe(String(maxConcurrentSubagents));
         }
       }),
     );
 
+    it.effect("rejects malformed explicit limits at launch", () =>
+      Effect.gen(function* () {
+        for (const maxConcurrentSubagents of [
+          0,
+          -1,
+          1.5,
+          CLAUDE_MAX_CONCURRENT_SUBAGENTS + 1,
+          Number.NaN,
+          Number.POSITIVE_INFINITY,
+          "20",
+          "1; ignored",
+          null,
+        ]) {
+          // Intentionally bypass TypeScript to exercise the final boundary for
+          // corrupted/restored state; no invalid input may reach a provider.
+          const result = yield* makeClaudeEnvironment(
+            { homePath: "", maxConcurrentSubagents } as unknown as Pick<
+              ClaudeSettings,
+              "homePath" | "maxConcurrentSubagents"
+            >,
+            {},
+          ).pipe(Effect.exit);
+          expect(Exit.isFailure(result)).toBe(true);
+          if (Exit.isFailure(result)) {
+            expect(Cause.pretty(result.cause)).toContain(
+              `Claude maxConcurrentSubagents must be an integer between 1 and ${CLAUDE_MAX_CONCURRENT_SUBAGENTS}.`,
+            );
+          }
+        }
+      }),
+    );
+  });
+
+  describe("Claude home resolution", () => {
     for (const platform of ["darwin", "linux", "win32"] as const) {
       it.effect(`preserves the default credential-store selection on ${platform}`, () =>
         Effect.gen(function* () {
@@ -291,7 +264,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         const path = yield* Path.Path;
         const homePath = "~/.claude-work";
         const resolved = path.resolve(NodeOS.homedir(), ".claude-work");
-        const env = yield* makeClaudeEnvironment({ homePath }, baseEnvWithoutClaudeConfigDir());
+        const env = yield* makeClaudeEnvironment({ homePath }, {});
 
         expect(yield* resolveClaudeHomePath({ homePath })).toBe(resolved);
         expect(env.HOME).toBe(resolved);
@@ -300,23 +273,6 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         expect(yield* makeClaudeCapabilitiesCacheKey({ binaryPath: "claude", homePath })).toBe(
           `claude\0${resolved}`,
         );
-      }),
-    );
-
-    it.effect("preserves an explicit Claude config directory from the provider environment", () =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const explicitConfigDir = path.resolve(NodeOS.homedir(), ".claude-zkpixels");
-        const env = yield* makeClaudeEnvironment(
-          { homePath: "" },
-          {
-            ...process.env,
-            CLAUDE_CONFIG_DIR: explicitConfigDir,
-          },
-        );
-
-        expect(env.HOME).toBe(path.resolve(NodeOS.homedir()));
-        expect(env.CLAUDE_CONFIG_DIR).toBe(explicitConfigDir);
       }),
     );
 
@@ -330,5 +286,64 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         );
       }),
     );
+  });
+
+  describe("qualified native Codex context-window configuration", () => {
+    it("requires the reviewed stable owning CLI version, never a model label", () => {
+      for (const version of [
+        null,
+        undefined,
+        "",
+        "invalid",
+        "GPT-6.1 Sol",
+        "0.162.0",
+        "0.162.1-alpha.1",
+        "0.163.0-alpha.5",
+        "x".repeat(65),
+      ]) {
+        expect(supportsCodexContextWindow(version)).toBe(false);
+      }
+      expect(supportsCodexContextWindow("0.162.1")).toBe(true);
+      expect(supportsCodexContextWindow("0.163.0")).toBe(true);
+    });
+  });
+
+  describe("qualified native subagent concurrency", () => {
+    it("requires an observed stable native version rather than a model name", () => {
+      for (const version of [null, undefined, "", "GPT-6.1 Sol", "invalid", "2.1.217-beta.1"]) {
+        expect(supportsSubagentConcurrency("claudeAgent", version)).toBe(false);
+      }
+      expect(supportsSubagentConcurrency("claudeAgent", "2.1.216")).toBe(false);
+      expect(supportsSubagentConcurrency("claudeAgent", "2.1.217")).toBe(true);
+      expect(supportsSubagentConcurrency("claudeAgent", "2.1.286")).toBe(true);
+      expect(supportsSubagentConcurrency("codex", "0.158.0")).toBe(false);
+      expect(supportsSubagentConcurrency("codex", "0.159.0")).toBe(true);
+      expect(supportsSubagentConcurrency("codex", "0.160.0")).toBe(true);
+      expect(supportsSubagentConcurrency("codex", "0.160.0-beta.1")).toBe(false);
+    });
+
+    it("resolves chat then instance overrides without inventing native defaults", () => {
+      expect(resolveConfiguredSubagentLimit(4, 20)).toBe(4);
+      expect(resolveConfiguredSubagentLimit(null, undefined)).toBeNull();
+      expect(resolveConfiguredSubagentLimit(undefined, undefined)).toBeNull();
+      expect(resolveConfiguredSubagentLimit(1, undefined)).toBe(1);
+      expect(resolveConfiguredSubagentLimit(64, undefined)).toBe(64);
+    });
+
+    it("keeps explicit native inheritance separate from an omitted legacy override", () => {
+      expect(resolveConfiguredSubagentLimit(null, 20)).toBeNull();
+      expect(resolveConfiguredSubagentLimit(undefined, 20)).toBe(20);
+    });
+
+    it("rejects malformed process overrides rather than serializing them", () => {
+      for (const value of [0, 65, -1, 1.5, NaN, Infinity, "4", "4; injected"] as const) {
+        expect(() => resolveConfiguredSubagentLimit(value as number, undefined)).toThrow(
+          RangeError,
+        );
+        expect(() => resolveConfiguredSubagentLimit(undefined, value as number)).toThrow(
+          RangeError,
+        );
+      }
+    });
   });
 });

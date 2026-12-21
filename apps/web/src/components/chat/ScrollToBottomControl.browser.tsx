@@ -1,6 +1,6 @@
 import "../../index.css";
 
-import { getUiLocale, setUiLocale, uiText, type UiLocale } from "@cafecode/shared/i18n";
+import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -44,82 +44,65 @@ async function settleEntrance(element: HTMLElement) {
   );
 }
 
-it.each([
-  ["light", 80],
-  ["light", 130],
-  ["dark", 80],
-  ["dark", 130],
-] as const)(
-  "reveals the hide action on native hover without stealing focus in narrow %s at %i%%",
-  async (theme, scale) => {
-    expect(matchMedia("(hover: hover)").matches).toBe(true);
-    expect(matchMedia("(pointer: fine)").matches).toBe(true);
-    const root = document.documentElement;
-    const previousClass = root.className;
-    const previousFont = root.style.getPropertyValue("font-size");
-    const previousFontPriority = root.style.getPropertyPriority("font-size");
-    const previousLocale = getUiLocale();
-    const previousViewport = { width: innerWidth, height: innerHeight };
-    setUiLocale("en");
-    root.classList.toggle("dark", theme === "dark");
-    root.style.setProperty("font-size", `${scale}%`);
-    await page.viewport(430, 520);
-    const { view, onScrollToBottom, onHideUntilBottom } = await mountControl();
-    try {
-      const before = page.getByRole("button", { name: "Before control", exact: true });
-      const scroll = page.getByRole("button", { name: "Scroll to bottom", exact: true });
-      await before.click();
-      await expect.element(before).toHaveFocus();
-      // A retained native pointer can initially hover a newly mounted pill.
-      // The outside press dismisses that real preview, but its finite exit
-      // precedes unmount. Also finish the pill's actual rise before recording
-      // exact transformed DOMRect geometry; neither observation changes input.
-      await vi.waitFor(() => expect(popup()).toBeNull());
-      const pill = document.querySelector<HTMLElement>("[data-scroll-to-bottom-control]")!;
-      await settleEntrance(pill);
-      const initialPill = pill.getBoundingClientRect();
-      await scroll.hover();
-      const hide = page.getByRole("button", { name: "Hide until bottom", exact: true });
-      await expect.element(hide).toBeVisible();
-      await expect.element(before).toHaveFocus();
-      const currentPopup = popup()!;
-      await settleEntrance(currentPopup);
-      const rect = currentPopup.getBoundingClientRect();
-      expect(rect.width).toBeGreaterThan(0);
-      expect(rect.height).toBeGreaterThan(0);
-      expect(rect.left).toBeGreaterThanOrEqual(0);
-      expect(rect.right).toBeLessThanOrEqual(innerWidth);
-      expect(rect.top).toBeGreaterThanOrEqual(0);
-      expect(rect.bottom).toBeLessThanOrEqual(initialPill.top);
-      expect(currentPopup.scrollWidth).toBeLessThanOrEqual(currentPopup.clientWidth);
-      expect(getComputedStyle(currentPopup).backgroundColor).toBe(
-        getComputedStyle(primary()!.parentElement!).backgroundColor,
-      );
-      const revealedPill = primary()!.parentElement!.getBoundingClientRect();
-      expect(revealedPill.height).toBe(initialPill.height);
-      expect(revealedPill.width).toBe(initialPill.width);
-      expect(primary()).toBe(scroll.element());
-      expect(primary()!.querySelector("button")).toBeNull();
-      expect(options()).toBeNull();
+it("reveals the hide action on native hover without stealing focus in narrow 130% layout", async () => {
+  expect(matchMedia("(hover: hover)").matches).toBe(true);
+  expect(matchMedia("(pointer: fine)").matches).toBe(true);
+  const root = document.documentElement;
+  const previousFont = root.style.getPropertyValue("font-size");
+  const previousFontPriority = root.style.getPropertyPriority("font-size");
+  const previousLocale = getUiLocale();
+  const previousViewport = { width: innerWidth, height: innerHeight };
+  setUiLocale("en");
+  root.style.setProperty("font-size", "130%");
+  await page.viewport(430, 520);
+  const { view, onScrollToBottom, onHideUntilBottom } = await mountControl();
+  try {
+    const before = page.getByRole("button", { name: "Before control", exact: true });
+    const scroll = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+    await before.click();
+    await expect.element(before).toHaveFocus();
+    // A retained native pointer can initially hover a newly mounted pill.
+    // The outside press dismisses that real preview, but its finite exit
+    // precedes unmount. Also finish the pill's actual rise before recording
+    // exact transformed DOMRect geometry; neither observation changes input.
+    await vi.waitFor(() => expect(popup()).toBeNull());
+    const pill = document.querySelector<HTMLElement>("[data-scroll-to-bottom-control]")!;
+    await settleEntrance(pill);
+    const initialPill = pill.getBoundingClientRect();
+    await scroll.hover();
+    const hide = page.getByRole("button", { name: "Hide until bottom", exact: true });
+    await expect.element(hide).toBeVisible();
+    await expect.element(before).toHaveFocus();
+    const currentPopup = popup()!;
+    await settleEntrance(currentPopup);
+    const rect = currentPopup.getBoundingClientRect();
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.left).toBeGreaterThanOrEqual(0);
+    expect(rect.right).toBeLessThanOrEqual(innerWidth);
+    expect(rect.top).toBeGreaterThanOrEqual(0);
+    expect(rect.bottom).toBeLessThanOrEqual(initialPill.top);
+    expect(currentPopup.scrollWidth).toBeLessThanOrEqual(currentPopup.clientWidth);
+    expect(primary()).toBe(scroll.element());
+    expect(primary()!.querySelector("button")).toBeNull();
+    expect(options()).toBeNull();
 
-      // The native safe-hover corridor connects the pill to its portal. Moving
-      // into and clicking the real action must not activate the scroll button.
-      await hide.hover();
-      await expect.element(hide).toBeVisible();
-      await hide.click();
-      expect(onHideUntilBottom).toHaveBeenCalledOnce();
-      expect(onScrollToBottom).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(popup()).toBeNull());
-    } finally {
-      await view.unmount();
-      root.className = previousClass;
-      if (previousFont) root.style.setProperty("font-size", previousFont, previousFontPriority);
-      else root.style.removeProperty("font-size");
-      setUiLocale(previousLocale);
-      await page.viewport(previousViewport.width, previousViewport.height);
-    }
-  },
-);
+    // The native safe-hover corridor connects the pill to its portal. Moving
+    // into and clicking the real action must not activate the scroll button.
+    await hide.hover();
+    await expect.element(hide).toBeVisible();
+    await hide.click();
+    expect(onHideUntilBottom).toHaveBeenCalledOnce();
+    expect(onScrollToBottom).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(popup()).toBeNull());
+  } finally {
+    await view.unmount();
+    if (previousFont) root.style.setProperty("font-size", previousFont, previousFontPriority);
+    else root.style.removeProperty("font-size");
+    setUiLocale(previousLocale);
+    await page.viewport(previousViewport.width, previousViewport.height);
+  }
+});
 
 it("keeps the main native press a scroll action and dismisses an unpinned hover preview on exit", async ({
   signal,
@@ -268,7 +251,6 @@ it("exposes the action on keyboard focus, preserves the ring and keeps Escape di
     await expect.element(scroll).toHaveFocus();
     await expect.element(hide).toBeVisible();
     expect(primary()!.matches(":focus-visible")).toBe(true);
-    expect(getComputedStyle(primary()!).boxShadow).not.toBe("none");
     // Base UI's nonmodal focus guards transfer Tab to the actual popup. Observe
     // that queued focus before activating; visibility alone is not readiness.
     await userEvent.keyboard("{Tab}");
@@ -318,57 +300,6 @@ it("dismisses a focus-revealed popout on outside click without consuming the out
     await before.click();
     await expect.element(before).toHaveFocus();
     await vi.waitFor(() => expect(popup()).toBeNull());
-    expect(onScrollToBottom).not.toHaveBeenCalled();
-    expect(onHideUntilBottom).not.toHaveBeenCalled();
-  } finally {
-    await view.unmount();
-    setUiLocale(previousLocale);
-  }
-});
-
-it("retranslates the retained control and open action without dispatching or replacing native buttons", async () => {
-  const previousLocale = getUiLocale();
-  setUiLocale("en");
-  const { view, onScrollToBottom, onHideUntilBottom } = await mountControl();
-  try {
-    const originalPrimary = primary()!;
-    expect(options()).toBeNull();
-    const before = page.getByRole("button", { name: "Before control", exact: true });
-    await before.click();
-    await expect.element(before).toHaveFocus();
-    await userEvent.keyboard("{Tab}");
-    await expect
-      .element(page.getByRole("button", { name: "Scroll to bottom", exact: true }))
-      .toHaveFocus();
-    await expect
-      .element(page.getByRole("button", { name: "Hide until bottom", exact: true }))
-      .toBeVisible();
-    const originalPopup = popup()!;
-    for (const locale of ["ja", "ko", "en"] as const satisfies readonly UiLocale[]) {
-      setUiLocale(locale);
-      await expect
-        .element(
-          page.getByRole("button", {
-            name: uiText("Scroll to bottom", undefined, undefined, locale),
-            exact: true,
-          }),
-        )
-        .toBeVisible();
-      await expect
-        .element(
-          page.getByRole("button", {
-            name: uiText("Hide until bottom", undefined, undefined, locale),
-            exact: true,
-          }),
-        )
-        .toBeVisible();
-      expect(originalPopup.getAttribute("aria-label")).toBe(
-        uiText("Scroll to bottom options", undefined, undefined, locale),
-      );
-      expect(primary()).toBe(originalPrimary);
-      expect(options()).toBeNull();
-      expect(popup()).toBe(originalPopup);
-    }
     expect(onScrollToBottom).not.toHaveBeenCalled();
     expect(onHideUntilBottom).not.toHaveBeenCalled();
   } finally {

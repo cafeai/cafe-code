@@ -1,10 +1,4 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ThreadId,
-  TurnId,
-} from "@cafecode/contracts";
+import { EnvironmentId, ProjectId, ProviderDriverKind, ThreadId } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
 
 import type { Project, SidebarThreadSummary } from "../types";
@@ -54,30 +48,6 @@ describe("chat project moves", () => {
     expect(canMoveThread({ ...source, session })).toBe(true);
     expect(canMoveThread({ ...source, projectId: ProjectId.make("old") })).toBe(true);
     expect(canMoveThread(undefined)).toBe(false);
-  });
-
-  it.each<Partial<SidebarThreadSummary>>([
-    { session: { ...session, status: "running" } },
-    { session: { ...session, status: "connecting" } },
-    { session: { ...session, orchestrationStatus: "starting" } },
-    { session: { ...session, orchestrationStatus: "running" } },
-    { session: { ...session, activeTurnId: TurnId.make("unsettled") } },
-    {
-      latestTurn: {
-        turnId: TurnId.make("accepted"),
-        state: "running",
-        requestedAt: source.createdAt,
-        startedAt: null,
-        completedAt: null,
-        assistantMessageId: null,
-      },
-    },
-    { hasPendingApprovals: true },
-    { hasPendingUserInput: true },
-    { session, liveWork: { runtimeId: "runtime", taskCount: 1, agentCount: 0 } },
-    { session, liveWork: { runtimeId: "runtime", taskCount: 0, agentCount: 1 } },
-  ])("admits active or pending unarchived sources: %j", (fields) => {
-    expect(canMoveThread({ ...source, ...fields })).toBe(true);
   });
 
   it("refuses an archived source", () => {

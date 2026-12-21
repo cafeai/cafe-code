@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cafeMcpHistoryTitle, readCafeMcpInvocation } from "./cafeMcpPresentation";
+import { readCafeMcpInvocation } from "./cafeMcpPresentation";
 
 describe("Cafe MCP history presentation", () => {
   it.each([
@@ -50,33 +50,6 @@ describe("Cafe MCP history presentation", () => {
         data: { toolName: "cafe-code__list_threads" },
       }),
     ).toBeUndefined();
-  });
-
-  it("uses lifecycle wording and preserves asynchronous mutation semantics", () => {
-    expect(cafeMcpHistoryTitle({ tool: "list_threads", state: "running" })).toBe(
-      "Viewing Cafe Code threads",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "list_threads", state: "completed" })).toBe(
-      "Viewed Cafe Code threads",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "list_threads", state: "failed" })).toBe(
-      "Could not view Cafe Code threads",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "install_plugin", state: "completed" })).toBe(
-      "Installed a Cafe Code plugin",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "remove_plugin", state: "failed" })).toBe(
-      "Could not remove a Cafe Code plugin",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "restart_provider", state: "completed" })).toBe(
-      "Requested Cafe Code provider restart",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "restart_cafe_code", state: "completed" })).toBe(
-      "Requested Cafe Code desktop restart",
-    );
-    expect(cafeMcpHistoryTitle({ tool: "answer_thread_question", state: "completed" })).toBe(
-      "Submitted Cafe Code answer",
-    );
   });
 
   it("recognizes structured MCP refusal without interpreting result prose", () => {

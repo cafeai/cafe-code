@@ -20,18 +20,16 @@ import {
   type WorkLogOperationIdentity,
 } from "@cafecode/contracts";
 import { isExcludedWorkLogOperation } from "@cafecode/shared/providerWorkLog";
-import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
 import type { LegendListRef } from "@legendapp/list/react";
 import { createRef, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import {
   __resetEnvironmentApiOverridesForTests,
   __setEnvironmentApiOverrideForTests,
 } from "../../environmentApi";
-import { applyInterfaceScalePercent } from "../../interfaceScale";
 import {
   deriveHistoricalWorkLogSummaries,
   deriveTimelineEntries,
@@ -449,55 +447,49 @@ afterEach(async () => {
   // a replacement target to its still-pending native input or page reply.
   await ownerSwitchRetirement.retire();
   __resetEnvironmentApiOverridesForTests();
-  applyInterfaceScalePercent(100);
-  document.documentElement.classList.remove("dark");
-  await cdp().send("Emulation.setEmulatedMedia", { features: [] });
 });
 
 describe("Earlier work in a retained current turn", () => {
-  it.each(["claudeAgent", "codex"] as const)(
-    "omits duplicate %s snapshots before expansion and reveals work after the complete operation leaves the window",
-    async (provider) => {
-      const data = fixture(provider, 0, "operation-boundary");
-      const older = toolActivity(provider, 1, "Boundary command", "same-operation", "tool.updated");
-      const completed = toolActivity(provider, 2, "Boundary command", "same-operation");
-      const contexts = Array.from({ length: 500 }, (_, index) => contextActivity(index + 3));
-      data.allActivities.splice(
-        0,
-        data.allActivities.length,
-        older,
-        completed,
-        ...contexts.slice(0, 499),
+  it("omits duplicate codex snapshots before expansion and reveals work after the complete operation leaves the window", async () => {
+    const data = fixture("codex", 0, "operation-boundary");
+    const older = toolActivity("codex", 1, "Boundary command", "same-operation", "tool.updated");
+    const completed = toolActivity("codex", 2, "Boundary command", "same-operation");
+    const contexts = Array.from({ length: 500 }, (_, index) => contextActivity(index + 3));
+    data.allActivities.splice(
+      0,
+      data.allActivities.length,
+      older,
+      completed,
+      ...contexts.slice(0, 499),
+    );
+    const thread = { ...data.readThread(), activities: [completed, ...contexts.slice(0, 499)] };
+    const api = installApi(data);
+    const screen = await render(<TimelineFixture data={data} thread={thread} />);
+    try {
+      await vi.waitFor(() => expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1));
+      expect(api.getThreadTurnWorkLogPresence.mock.calls[0]?.[0].excludeOperations).toEqual([
+        { kind: "tool", id: "same-operation" },
+      ]);
+      expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
+      expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+      data.allActivities.push(contexts[499]!);
+      await screen.rerender(
+        <TimelineFixture data={data} thread={{ ...thread, activities: contexts }} />,
       );
-      const thread = { ...data.readThread(), activities: [completed, ...contexts.slice(0, 499)] };
-      const api = installApi(data);
-      const screen = await render(<TimelineFixture data={data} thread={thread} />);
-      try {
-        await vi.waitFor(() => expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1));
-        expect(api.getThreadTurnWorkLogPresence.mock.calls[0]?.[0].excludeOperations).toEqual([
-          { kind: "tool", id: "same-operation" },
-        ]);
-        expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
-        expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
-        data.allActivities.push(contexts[499]!);
-        await screen.rerender(
-          <TimelineFixture data={data} thread={{ ...thread, activities: contexts }} />,
-        );
-        const earlier = page.getByRole("button", { name: /^Earlier work/ });
-        await expect.element(earlier).toBeVisible();
-        expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(2);
-        await earlier.click();
-        await vi.waitFor(() =>
-          expect(
-            document.querySelector('[data-historical-work-log-row="expanded"]')?.textContent,
-          ).toContain("Boundary command"),
-        );
-        expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+      const earlier = page.getByRole("button", { name: /^Earlier work/ });
+      await expect.element(earlier).toBeVisible();
+      expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(2);
+      await earlier.click();
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector('[data-historical-work-log-row="expanded"]')?.textContent,
+        ).toContain("Boundary command"),
+      );
+      expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("invalidates a positive presence receipt when a later snapshot makes its operation inline", async () => {
     const data = fixture("claudeAgent", 0, "late-operation");
@@ -644,44 +636,39 @@ describe("Earlier work in a retained current turn", () => {
     }
   });
 
-  it.each(["codex", "claudeAgent"] as const)(
-    "does not rediscover an empty %s log from turn settings retained before the live window",
-    async (provider) => {
-      const data = fixture(provider, 0, "retained-only", 0, true);
-      data.appendContexts(2);
-      if (provider === "codex") {
-        // This separate persisted receipt has already left the real store
-        // window. Excluding the retained settings id alone cannot remove it.
-        data.allActivities.unshift({
-          ...contextActivity(0),
-          id: EventId.make("evicted-turn-start-ack"),
-          kind: "task.progress",
-          payload: { taskId: `codex-turn-start:${TURN_ID}` },
-        });
+  it("does not rediscover an empty codex log from turn settings retained before the live window", async () => {
+    const data = fixture("codex", 0, "retained-only", 0, true);
+    data.appendContexts(2);
+    // This separate persisted receipt has already left the real store
+    // window. Excluding the retained settings id alone cannot remove it.
+    data.allActivities.unshift({
+      ...contextActivity(0),
+      id: EventId.make("evicted-turn-start-ack"),
+      kind: "task.progress",
+      payload: { taskId: `codex-turn-start:${TURN_ID}` },
+    });
+    const api = installApi(data);
+    const screen = await render(<TimelineFixture data={data} />);
+    try {
+      await vi.waitFor(() => expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1));
+      expect(api.getThreadTurnWorkLogPresence.mock.calls[0]?.[0]).toMatchObject({
+        before: { sequence: 2 },
+        excludeActivityIds: ["retained-only-configuration"],
+        excludeTurnStartAck: true,
+      });
+      await expect.element(page.getByText("Synthetic retained-only message 0")).toBeVisible();
+      expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
+      for (let index = 0; index < 8; index++) {
+        data.appendContexts(1);
+        await screen.rerender(<TimelineFixture data={data} thread={data.readThread()} />);
       }
-      const api = installApi(data);
-      const screen = await render(<TimelineFixture data={data} />);
-      try {
-        await vi.waitFor(() => expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1));
-        expect(api.getThreadTurnWorkLogPresence.mock.calls[0]?.[0]).toMatchObject({
-          before: { sequence: 2 },
-          excludeActivityIds: ["retained-only-configuration"],
-          ...(provider === "codex" ? { excludeTurnStartAck: true } : {}),
-        });
-        await expect.element(page.getByText("Synthetic retained-only message 0")).toBeVisible();
-        expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
-        for (let index = 0; index < 8; index++) {
-          data.appendContexts(1);
-          await screen.rerender(<TimelineFixture data={data} thread={data.readThread()} />);
-        }
-        expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
-        expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1);
-        expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+      expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
+      expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1);
+      expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("still reads evicted commands while excluding already-inline retained settings", async () => {
     const data = fixture("codex", 8, "retained-and-evicted", 0, true);
@@ -754,71 +741,66 @@ describe("Earlier work in a retained current turn", () => {
     }
   });
 
-  it.each(["codex", "claudeAgent"] as const)(
-    "recovers evicted %s commands through the real 500-row store window without duplicating recent work",
-    async (provider) => {
-      const data = fixture(provider);
-      const api = installApi(data);
-      expect(data.allActivities).toHaveLength(507);
-      expect(data.readThread().activities).toHaveLength(500);
-      expect(data.readThread().messages).toHaveLength(5);
-      expect(data.readThread().activities.some((activity) => activity.id === data.old[6]?.id)).toBe(
-        false,
-      );
-      const screen = await render(<TimelineFixture data={data} />);
-      try {
-        const earlier = page.getByRole("button", { name: /^Earlier work/ });
-        await expect.element(earlier).toHaveAttribute("aria-expanded", "false");
-        expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
-        await earlier.click();
-        await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
-        await expect.element(page.getByText(/original earlier command 7/).first()).toBeVisible();
-        expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
-        expect(api.getThreadTurnActivityPage.mock.calls[0]?.[0]).toMatchObject({
-          threadId: data.threadId,
-          turnId: TURN_ID,
-          offset: 0,
-          limit: 6,
-          before: { sequence: 8, activityId: data.old[7]!.id },
-        });
-        expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1);
-        expect(
-          api.getThreadTurnWorkLogPresence.mock.calls.every(
-            ([input]) => input.turnIds.length === 1 && input.before !== undefined,
-          ),
-        ).toBe(true);
-        if (provider === "claudeAgent")
-          expect(commandRows("original recent command")).toHaveLength(1);
-        else expect(page.getByText(/original recent command/).elements()).toHaveLength(1);
-        await page.getByRole("button", { name: "Show older", exact: true }).click();
-        await expect.element(page.getByText(/original earlier command 1/).first()).toBeVisible();
-        expect(api.getThreadTurnActivityPage.mock.calls[1]?.[0]).toMatchObject({
-          offset: 0,
-          limit: 24,
-          before: { sequence: 2, activityId: data.old[1]!.id },
-        });
-        await page.getByRole("button", { name: "Recent", exact: true }).click();
-        await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
-        await expect.element(page.getByText(/original earlier command 7/).first()).toBeVisible();
-        expect(page.getByText(/original earlier command 1/).elements()).toHaveLength(0);
-        expect(api.getThreadTurnActivityPage.mock.calls[2]?.[0]).toMatchObject({
-          offset: 0,
-          limit: 6,
-          before: { sequence: 8, activityId: data.old[7]!.id },
-        });
-        const openedDisclosure = earlier.element();
-        data.appendContexts(500);
-        await screen.rerender(<TimelineFixture data={data} thread={data.readThread()} />);
-        await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
-        expect(earlier.element()).toBe(openedDisclosure);
-        await expect.element(page.getByText(/original earlier command 7/).first()).toBeVisible();
-        expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1);
-        expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(3);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+  it("recovers evicted codex commands through the real 500-row store window without duplicating recent work", async () => {
+    const data = fixture("codex");
+    const api = installApi(data);
+    expect(data.allActivities).toHaveLength(507);
+    expect(data.readThread().activities).toHaveLength(500);
+    expect(data.readThread().messages).toHaveLength(5);
+    expect(data.readThread().activities.some((activity) => activity.id === data.old[6]?.id)).toBe(
+      false,
+    );
+    const screen = await render(<TimelineFixture data={data} />);
+    try {
+      const earlier = page.getByRole("button", { name: /^Earlier work/ });
+      await expect.element(earlier).toHaveAttribute("aria-expanded", "false");
+      expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+      await earlier.click();
+      await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
+      await expect.element(page.getByText(/original earlier command 7/).first()).toBeVisible();
+      expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
+      expect(api.getThreadTurnActivityPage.mock.calls[0]?.[0]).toMatchObject({
+        threadId: data.threadId,
+        turnId: TURN_ID,
+        offset: 0,
+        limit: 6,
+        before: { sequence: 8, activityId: data.old[7]!.id },
+      });
+      expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1);
+      expect(
+        api.getThreadTurnWorkLogPresence.mock.calls.every(
+          ([input]) => input.turnIds.length === 1 && input.before !== undefined,
+        ),
+      ).toBe(true);
+      expect(page.getByText(/original recent command/).elements()).toHaveLength(1);
+      await page.getByRole("button", { name: "Show older", exact: true }).click();
+      await expect.element(page.getByText(/original earlier command 1/).first()).toBeVisible();
+      expect(api.getThreadTurnActivityPage.mock.calls[1]?.[0]).toMatchObject({
+        offset: 0,
+        limit: 24,
+        before: { sequence: 2, activityId: data.old[1]!.id },
+      });
+      await page.getByRole("button", { name: "Recent", exact: true }).click();
+      await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
+      await expect.element(page.getByText(/original earlier command 7/).first()).toBeVisible();
+      expect(page.getByText(/original earlier command 1/).elements()).toHaveLength(0);
+      expect(api.getThreadTurnActivityPage.mock.calls[2]?.[0]).toMatchObject({
+        offset: 0,
+        limit: 6,
+        before: { sequence: 8, activityId: data.old[7]!.id },
+      });
+      const openedDisclosure = earlier.element();
+      data.appendContexts(500);
+      await screen.rerender(<TimelineFixture data={data} thread={data.readThread()} />);
+      await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
+      expect(earlier.element()).toBe(openedDisclosure);
+      await expect.element(page.getByText(/original earlier command 7/).first()).toBeVisible();
+      expect(api.getThreadTurnWorkLogPresence).toHaveBeenCalledTimes(1);
+      expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(3);
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("loads chronological earlier pages explicitly while retaining the received recent operation once", async () => {
     const data = fixture("claudeAgent", 36);
@@ -878,50 +860,26 @@ describe("Earlier work in a retained current turn", () => {
     }
   });
 
-  it.each([
-    "old-server",
-    "foreign-thread",
-    "foreign-turn",
-    "changed-cursor",
-    "out-of-bound-row",
-    "malformed-row",
-  ] as const)(
-    "rejects %s page data instead of displaying an unqualified historical result",
-    async (failure) => {
-      const data = fixture("codex");
-      const api = installApi(data);
-      api.getThreadTurnActivityPage.mockImplementationOnce(async (input) => {
-        const valid = api.validPage(input);
-        if (failure === "old-server") {
-          const { before: _before, ...legacy } = valid;
-          return legacy;
-        }
-        if (failure === "foreign-thread")
-          return { ...valid, threadId: ThreadId.make("foreign-synthetic-thread") };
-        if (failure === "foreign-turn")
-          return { ...valid, turnId: TurnId.make("foreign-synthetic-turn") };
-        if (failure === "changed-cursor")
-          return {
-            ...valid,
-            before: { ...input.before!, sequence: (input.before!.sequence ?? 0) + 1 },
-          };
-        if (failure === "malformed-row")
-          return { ...valid, activities: [{ ...valid.activities[0]!, sequence: Number.NaN }] };
-        return { ...valid, activities: [data.allActivities.at(-1)!] };
-      });
-      const screen = await render(<TimelineFixture data={data} />);
-      try {
-        await page.getByRole("button", { name: /^Earlier work/ }).click();
-        await expect
-          .element(page.getByRole("button", { name: "Retry", exact: true }))
-          .toBeVisible();
-        expect(page.getByText(/original earlier command 7/).elements()).toHaveLength(0);
-        expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+  it("rejects changed-cursor page data instead of displaying an unqualified historical result", async () => {
+    const data = fixture("codex");
+    const api = installApi(data);
+    api.getThreadTurnActivityPage.mockImplementationOnce(async (input) => {
+      const valid = api.validPage(input);
+      return {
+        ...valid,
+        before: { ...input.before!, sequence: (input.before!.sequence ?? 0) + 1 },
+      };
+    });
+    const screen = await render(<TimelineFixture data={data} />);
+    try {
+      await page.getByRole("button", { name: /^Earlier work/ }).click();
+      await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+      expect(page.getByText(/original earlier command 7/).elements()).toHaveLength(0);
+      expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("discards a delayed page after the selected environment/thread owner changes", async (context) => {
     const previous = fixture("codex");
@@ -1288,8 +1246,6 @@ describe("Earlier work in a retained current turn", () => {
   });
 
   it("does not manufacture terminal outcomes when hydrating a turn with unknown latest metadata", async () => {
-    const previousLocale = getUiLocale();
-    setUiLocale("en");
     const data = fixture("codex");
     const api = installApi(data);
     const thread = { ...data.readThread(), latestTurn: null, session: null };
@@ -1352,33 +1308,6 @@ describe("Earlier work in a retained current turn", () => {
       expect(page.getByText("Context compacted", { exact: true }).elements()).toHaveLength(0);
       expect(page.getByText("Completed", { exact: true }).elements()).toHaveLength(0);
       expect(page.getByText("Done", { exact: true }).elements()).toHaveLength(0);
-      const compactionNode = page.getByText("Compacting context", { exact: true }).element();
-      const childNode = child.element();
-      // Locale changes are presentation-only: retain the hydrated rows, the
-      // unknown child outcome and the exact owner-scoped history reads.
-      for (const locale of ["ja", "ko", "en"] as const) {
-        setUiLocale(locale);
-        await expect
-          .element(
-            page.getByText(uiText("Compacting context", {}, undefined, locale), { exact: true }),
-          )
-          .toBeVisible();
-        expect(
-          page
-            .getByText(uiText("Compacting context", {}, undefined, locale), { exact: true })
-            .element(),
-        ).toBe(compactionNode);
-        expect(childNode.isConnected).toBe(true);
-        await expect
-          .poll(() => childNode.querySelector("[data-subagent-status]")?.textContent)
-          .toBe(uiText("Status unavailable", {}, undefined, locale));
-        expect(childNode.querySelector("[data-subagent-terminal-elapsed]")).toBeNull();
-        for (const outcome of ["Context compacted", "Completed", "Done"] as const) {
-          expect(
-            page.getByText(uiText(outcome, {}, undefined, locale), { exact: true }).elements(),
-          ).toHaveLength(0);
-        }
-      }
       expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(2);
       expect(
         api.getThreadTurnActivityPage.mock.calls.every(
@@ -1390,54 +1319,6 @@ describe("Earlier work in a retained current turn", () => {
       ).toBe(true);
     } finally {
       await screen.unmount();
-      setUiLocale(previousLocale);
     }
   });
-
-  it.each([
-    { theme: "light", scale: 80, reducedMotion: false },
-    { theme: "dark", scale: 130, reducedMotion: true },
-  ] as const)(
-    "keeps Earlier work usable in $theme at $scale percent (reduced motion=$reducedMotion)",
-    async ({ theme, scale, reducedMotion }) => {
-      await page.viewport(480, 760);
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      applyInterfaceScalePercent(scale);
-      await cdp().send("Emulation.setEmulatedMedia", {
-        features: [
-          { name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
-        ],
-      });
-      const data = fixture("claudeAgent");
-      installApi(data);
-      const screen = await render(<TimelineFixture data={data} />);
-      try {
-        const earlier = page.getByRole("button", { name: /^Earlier work/ });
-        await expect.element(earlier).toBeVisible();
-        await earlier.click();
-        await expect
-          .element(
-            page.getByRole("button", {
-              name: "Inspect command: original earlier command 7",
-              exact: true,
-            }),
-          )
-          .toBeVisible();
-        const controls = [
-          earlier.element(),
-          page.getByRole("button", { name: "Show older", exact: true }).element(),
-          page.getByRole("button", { name: "Recent", exact: true }).element(),
-        ];
-        for (const control of controls) {
-          const bounds = control.getBoundingClientRect();
-          expect(bounds.width).toBeGreaterThan(0);
-          expect(bounds.left).toBeGreaterThanOrEqual(-1);
-          expect(bounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
-        }
-        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
 });

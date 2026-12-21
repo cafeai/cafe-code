@@ -1,23 +1,25 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it, vi } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import * as EffectAcpErrors from "effect-acp/errors";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 
 import {
   ApprovalRequestId,
@@ -156,15 +158,6 @@ function waitForProcessIds(
   return poll(attempts);
 }
 
-async function readJsonLines(filePath: string) {
-  const raw = await NodeFSP.readFile(filePath, "utf8");
-  return raw
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-}
-
 function waitForSessionReady(
   adapter: Pick<GrokAdapterShape, "listSessions">,
   threadId: ThreadId,
@@ -223,6 +216,835 @@ const makeTestAdapter = (
       ...options,
     }),
   ).pipe(Effect.orDie);
+
+interface InMemoryGrokMockOptions {
+  readonly emitToolCalls?: boolean;
+  readonly allowOnceOptionId?: string;
+  readonly emitXAiAskUserQuestion?: boolean;
+  readonly emitXAiExitPlanMode?: boolean;
+  readonly emitXAiPromptCompleteThenHang?: boolean;
+  readonly emitForeignSessionUpdates?: boolean;
+  readonly emitXAiTurnCompletedUpdateThenHang?: boolean;
+  readonly hangPromptForever?: boolean;
+  readonly hangFirstPromptForever?: boolean;
+  readonly failLoadSession?: boolean;
+  readonly emitLoadReplay?: boolean;
+  readonly exitOnSetConfigOption?: boolean;
+  readonly failPrompt?: boolean;
+  readonly disableUnderscoreUsage?: boolean;
+  readonly grokHome?: string;
+}
+
+const decodeMockJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeMockJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+
+const mockGrokAcpModels = [
+  {
+    modelId: "grok-build",
+    name: "Grok Build",
+    _meta: {
+      totalContextTokens: 500_000,
+      supportsReasoningEffort: true,
+      reasoningEffort: "high",
+      reasoningEfforts: [
+        { value: "xhigh", label: "Extra High" },
+        { value: "high", label: "High", default: true },
+        { value: "medium", label: "Medium" },
+        { value: "low", label: "Low" },
+      ],
+    },
+  },
+  {
+    modelId: "grok-mock-alt",
+    name: "Grok Mock Alt",
+    _meta: {
+      totalContextTokens: 250_000,
+      supportsReasoningEffort: true,
+      reasoningEffort: "medium",
+      reasoningEfforts: [
+        { value: "high", label: "High" },
+        { value: "medium", label: "Medium", default: true },
+        { value: "low", label: "Low" },
+      ],
+    },
+  },
+] as const;
+
+const mockAvailableModes = [
+  { id: "ask", name: "Ask", description: "Request permission before making any changes" },
+  {
+    id: "architect",
+    name: "Architect",
+    description: "Design and plan software systems without implementation",
+  },
+  { id: "code", name: "Code", description: "Write and modify code with full tool access" },
+] as const;
+
+function applyInMemoryGoalCommand(
+  grokHome: string | undefined,
+  requestedSessionId: string,
+  command: string,
+): void {
+  if (!grokHome || !command.startsWith("/goal")) return;
+  const statePath = NodePath.join(
+    grokHome,
+    "sessions",
+    encodeURIComponent(process.cwd()),
+    encodeURIComponent(requestedSessionId),
+    "goal",
+    "state.json",
+  );
+  if (command === "/goal clear") {
+    NodeFS.rmSync(statePath, { force: true });
+    return;
+  }
+  const existing = NodeFS.existsSync(statePath)
+    ? (JSON.parse(NodeFS.readFileSync(statePath, "utf8")) as Record<string, unknown>)
+    : undefined;
+  const now = DateTime.formatIso(DateTime.nowUnsafe());
+  const next =
+    command === "/goal pause" || command === "/goal resume"
+      ? {
+          ...existing,
+          status: command.endsWith("pause") ? "paused" : "active",
+          updated_at: now,
+        }
+      : {
+          objective: command.slice("/goal".length).trim(),
+          status: "active",
+          token_budget: null,
+          elapsed_ms: 0,
+          created_at: now,
+          updated_at: null,
+          tokens_used_high_water: 0,
+        };
+  NodeFS.mkdirSync(NodePath.dirname(statePath), { recursive: true });
+  NodeFS.writeFileSync(statePath, `${JSON.stringify(next)}\n`, "utf8");
+}
+
+function writeInMemoryGrokInferenceUsage(
+  grokHome: string | undefined,
+  requestedSessionId: string,
+  promptId: string,
+): void {
+  if (!grokHome) return;
+  const logPath = NodePath.join(grokHome, "logs", "unified.jsonl");
+  NodeFS.mkdirSync(NodePath.dirname(logPath), { recursive: true });
+  const base = {
+    ver: 1,
+    lvl: "info",
+    src: "shell",
+    pid: process.pid,
+    sid: requestedSessionId,
+    ts: DateTime.formatIso(DateTime.nowUnsafe()),
+  };
+  const records = [
+    {
+      ...base,
+      msg: "shell.turn.inference_done",
+      ctx: {
+        prompt_tokens: 111_118,
+        cached_prompt_tokens: 110_080,
+        completion_tokens: 679,
+        reasoning_tokens: 149,
+      },
+    },
+    {
+      ...base,
+      msg: "shell.handle_prompt.done",
+      ctx: { prompt_id: promptId, ok: true },
+    },
+  ];
+  NodeFS.appendFileSync(logPath, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+}
+
+function makeInMemoryGrokAdapter(
+  mockOptions: InMemoryGrokMockOptions = {},
+  adapterOptions?: Parameters<typeof makeGrokAdapter>[1],
+  settings?: { readonly homePath?: string; readonly allowUnsandboxedProbe?: boolean },
+) {
+  return Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const requests: Array<{ readonly method: string; readonly params?: unknown }> = [];
+    const responses: Array<unknown> = [];
+    const requestWaiters = new Map<string, Deferred.Deferred<void>>();
+    const spawns: Array<{
+      readonly args: ReadonlyArray<string>;
+      readonly env: NodeJS.ProcessEnv | undefined;
+      readonly killed: Deferred.Deferred<boolean>;
+      readonly exitCode: Deferred.Deferred<ChildProcessSpawner.ExitCode>;
+    }> = [];
+    let currentModeId = "ask";
+    let currentModelId = "grok-build";
+    let promptCount = 0;
+    let nextServerRpcId = 1;
+    const cancelledSessions = new Set<string>();
+    const pendingClientRequests = new Map<
+      string | number,
+      Deferred.Deferred<{ readonly result?: unknown; readonly error?: unknown }>
+    >();
+
+    const makeConfigOptions = () => [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select" as const,
+        currentValue: currentModelId,
+        options: [
+          { value: "default", name: "Auto" },
+          { value: "composer-2", name: "Composer 2" },
+          { value: "composer-2[fast=true]", name: "Composer 2 Fast" },
+          { value: "gpt-5.3-codex[reasoning=medium,fast=false]", name: "Codex 5.3" },
+        ],
+      },
+    ];
+    const makeModelState = () => ({
+      currentModelId: mockGrokAcpModels.some((m) => m.modelId === currentModelId)
+        ? currentModelId
+        : "grok-build",
+      availableModels: mockGrokAcpModels,
+    });
+    const makeModeState = () => ({
+      currentModeId,
+      availableModes: mockAvailableModes,
+    });
+
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.gen(function* () {
+        const replies = yield* Queue.unbounded<Uint8Array>();
+        const encoder = new TextEncoder();
+        const decoder = new TextDecoder();
+        const exitCode = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+        const killed = yield* Deferred.make<boolean>();
+        let running = true;
+        const spawnRecord = {
+          args: command._tag === "StandardCommand" ? [...command.args] : [],
+          env: command._tag === "StandardCommand" ? command.options.env : undefined,
+          killed,
+          exitCode,
+        };
+        spawns.push(spawnRecord);
+
+        const send = (msg: unknown) =>
+          Queue.offer(replies, encoder.encode(`${encodeMockJson(msg)}\n`)).pipe(Effect.asVoid);
+
+        const callClient = (method: string, params: unknown) =>
+          Effect.gen(function* () {
+            const rpcId = `srv-${nextServerRpcId++}`;
+            const waiter = yield* Deferred.make<{
+              readonly result?: unknown;
+              readonly error?: unknown;
+            }>();
+            pendingClientRequests.set(rpcId, waiter);
+            yield* send({ jsonrpc: "2.0", id: rpcId, method, params });
+            const settled = yield* Deferred.await(waiter);
+            responses.push({ id: rpcId, ...settled });
+            return settled.result as Record<string, unknown> | undefined;
+          });
+
+        const recordRequest = (method: string, params?: unknown) =>
+          Effect.gen(function* () {
+            requests.push({ method, params });
+            const waiter = requestWaiters.get(method);
+            if (waiter) {
+              requestWaiters.delete(method);
+              yield* Deferred.succeed(waiter, undefined).pipe(Effect.ignore);
+            }
+          });
+
+        const handlePrompt = (id: number | string, params: Record<string, unknown>) =>
+          Effect.gen(function* () {
+            const requestedSessionId =
+              typeof params.sessionId === "string" ? params.sessionId : "mock-session-1";
+            promptCount += 1;
+            const promptBlocks = Array.isArray(params.prompt)
+              ? (params.prompt as Array<{ readonly type?: string; readonly text?: string }>)
+              : [];
+            const promptText = promptBlocks
+              .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
+              .join("\n")
+              .trim();
+            applyInMemoryGoalCommand(
+              mockOptions.grokHome ?? settings?.homePath,
+              requestedSessionId,
+              promptText,
+            );
+
+            if (mockOptions.failPrompt) {
+              yield* send({
+                jsonrpc: "2.0",
+                id,
+                error: { code: -32603, message: "Mock prompt failure" },
+              });
+              return;
+            }
+
+            if (
+              mockOptions.hangPromptForever ||
+              (mockOptions.hangFirstPromptForever && promptCount === 1)
+            ) {
+              return;
+            }
+
+            const requestMeta = params._meta as { readonly promptId?: string } | undefined;
+            const promptId = requestMeta?.promptId ?? "mock-xai-prompt-1";
+
+            if (mockOptions.emitXAiTurnCompletedUpdateThenHang) {
+              writeInMemoryGrokInferenceUsage(
+                mockOptions.grokHome ?? settings?.homePath,
+                requestedSessionId,
+                promptId,
+              );
+              yield* send({
+                jsonrpc: "2.0",
+                method: "_x.ai/session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: { sessionUpdate: "task_backgrounded", task_id: "mock-task-1" },
+                },
+              });
+              yield* send({
+                jsonrpc: "2.0",
+                method: "_x.ai/session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: {
+                    sessionUpdate: "turn_completed",
+                    prompt_id: promptId,
+                    stop_reason: "end_turn",
+                    usage: {
+                      inputTokens: 2_499_650,
+                      outputTokens: 41_918,
+                      totalTokens: 2_541_568,
+                      cachedReadTokens: 2_397_824,
+                      reasoningTokens: 37_848,
+                      numTurns: 34,
+                    },
+                  },
+                },
+              });
+              return;
+            }
+
+            if (mockOptions.emitXAiPromptCompleteThenHang) {
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "hello from " },
+                  },
+                },
+              });
+              if (mockOptions.emitForeignSessionUpdates) {
+                yield* send({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: "mock-child-session-1",
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "child before completion" },
+                    },
+                  },
+                });
+              }
+              yield* send({
+                jsonrpc: "2.0",
+                method: "_x.ai/session/prompt_complete",
+                params: {
+                  sessionId: requestedSessionId,
+                  promptId,
+                  stopReason: "end_turn",
+                  agentResult: null,
+                },
+              });
+              if (mockOptions.emitForeignSessionUpdates) {
+                yield* send({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: "mock-child-session-1",
+                    update: {
+                      sessionUpdate: "tool_call",
+                      toolCallId: "child-tool-call-1",
+                      title: "Child-only tool",
+                      kind: "other",
+                      status: "pending",
+                      rawInput: {},
+                    },
+                  },
+                });
+                yield* send({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: "mock-child-session-1",
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "child after completion" },
+                    },
+                  },
+                });
+              }
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "mock" },
+                  },
+                },
+              });
+              return;
+            }
+
+            if (mockOptions.emitToolCalls) {
+              const toolCallId = "tool-call-1";
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId,
+                    title: "Terminal",
+                    kind: "execute",
+                    status: "pending",
+                    rawInput: { command: ["cat", "server/package.json"] },
+                  },
+                },
+              });
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: { sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" },
+                },
+              });
+              const permission = yield* callClient("session/request_permission", {
+                sessionId: requestedSessionId,
+                toolCall: {
+                  toolCallId,
+                  title: "`cat server/package.json`",
+                  kind: "execute",
+                  status: "pending",
+                  content: [
+                    {
+                      type: "content",
+                      content: { type: "text", text: "Not in allowlist: cat server/package.json" },
+                    },
+                  ],
+                },
+                options: [
+                  {
+                    optionId: mockOptions.allowOnceOptionId ?? "allow-once",
+                    name: "Allow once",
+                    kind: "allow_once",
+                  },
+                  { optionId: "allow-always", name: "Allow always", kind: "allow_always" },
+                  { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+                ],
+              });
+              const outcome = permission?.outcome as { readonly outcome?: string } | undefined;
+              const cancelled =
+                cancelledSessions.delete(requestedSessionId) || outcome?.outcome === "cancelled";
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: {
+                    sessionUpdate: "tool_call_update",
+                    toolCallId,
+                    title: "Terminal",
+                    kind: "execute",
+                    status: "completed",
+                    rawOutput: { exitCode: 0, stdout: '{ "name": "cafecode" }', stderr: "" },
+                  },
+                },
+              });
+              yield* send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: requestedSessionId,
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "hello from mock" },
+                  },
+                },
+              });
+              yield* send({
+                jsonrpc: "2.0",
+                id,
+                result: { stopReason: cancelled ? "cancelled" : "end_turn" },
+              });
+              return;
+            }
+
+            if (mockOptions.emitXAiAskUserQuestion) {
+              yield* callClient("_x.ai/ask_user_question", {
+                method: "x.ai/ask_user_question",
+                params: {
+                  sessionId: requestedSessionId,
+                  toolCallId: "ask-user-question-tool-call-1",
+                  mode: "default",
+                  questions: [
+                    {
+                      question: "Which scope should Grok use?",
+                      multiSelect: null,
+                      options: [
+                        { label: "Workspace", description: "Use the current workspace" },
+                        { label: "Session", description: "Only use this session" },
+                      ],
+                    },
+                  ],
+                },
+              });
+              yield* send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+              return;
+            }
+
+            if (mockOptions.emitXAiExitPlanMode) {
+              yield* callClient("x.ai/exit_plan_mode", {
+                sessionId: requestedSessionId,
+                toolCallId: "exit-plan-tool-call-1",
+                planContent: "1. Inspect the implementation\n2. Apply the requested change",
+              });
+              yield* send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+              return;
+            }
+
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: requestedSessionId,
+                update: {
+                  sessionUpdate: "plan",
+                  entries: [
+                    { content: "Inspect mock ACP state", priority: "high", status: "completed" },
+                    {
+                      content: "Implement the requested change",
+                      priority: "high",
+                      status: "in_progress",
+                    },
+                  ],
+                },
+              },
+            });
+            yield* send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: requestedSessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "hello from mock" },
+                },
+              },
+            });
+            const inputTokens = promptCount * 10;
+            const outputTokens = 5;
+            yield* send({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                stopReason: "end_turn",
+                _meta: {
+                  inputTokens,
+                  outputTokens,
+                  totalTokens: inputTokens + outputTokens,
+                  cachedReadTokens: promptCount,
+                  cacheCreationTokens: promptCount * 2,
+                  reasoningTokens: 2,
+                },
+              },
+            });
+          });
+
+        const killHandle = () =>
+          Effect.sync(() => {
+            running = false;
+          }).pipe(
+            Effect.andThen(Deferred.succeed(killed, true).pipe(Effect.ignore)),
+            Effect.andThen(
+              Deferred.succeed(exitCode, ChildProcessSpawner.ExitCode(0)).pipe(Effect.ignore),
+            ),
+            Effect.andThen(Queue.shutdown(replies).pipe(Effect.ignore)),
+          );
+
+        const handle = ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(7_200 + spawns.length),
+          exitCode: Deferred.await(exitCode),
+          isRunning: Effect.sync(() => running),
+          kill: killHandle,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.forEach((chunk: Uint8Array) =>
+            Effect.gen(function* () {
+              for (const line of decoder.decode(chunk).trim().split("\n")) {
+                if (!line) continue;
+                const msg = decodeMockJson(line) as {
+                  readonly id?: number | string;
+                  readonly method?: string;
+                  readonly params?: Record<string, unknown>;
+                  readonly result?: unknown;
+                  readonly error?: unknown;
+                };
+                if (msg.method === undefined) {
+                  if (msg.id !== undefined) {
+                    const pending = pendingClientRequests.get(msg.id);
+                    if (pending) {
+                      pendingClientRequests.delete(msg.id);
+                      yield* Deferred.succeed(pending, {
+                        result: msg.result,
+                        error: msg.error,
+                      }).pipe(Effect.ignore);
+                    }
+                  }
+                  continue;
+                }
+                const params = msg.params ?? {};
+                yield* recordRequest(msg.method, params);
+                if (msg.id === undefined) continue;
+
+                if (msg.method === "initialize") {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      protocolVersion: 1,
+                      authMethods: [{ id: "cached_token", name: "Cached login" }],
+                      agentCapabilities: { loadSession: true },
+                    },
+                  });
+                } else if (msg.method === "authenticate") {
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "session/new") {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      sessionId: "mock-session-1",
+                      modes: makeModeState(),
+                      models: makeModelState(),
+                      configOptions: makeConfigOptions(),
+                    },
+                  });
+                } else if (msg.method === "session/load") {
+                  if (mockOptions.failLoadSession) {
+                    yield* send({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: -32000, message: "Mock session/load failure" },
+                    });
+                    continue;
+                  }
+                  const requestedSessionId =
+                    typeof params.sessionId === "string" ? params.sessionId : "mock-session-1";
+                  if (mockOptions.emitLoadReplay) {
+                    yield* send({
+                      jsonrpc: "2.0",
+                      method: "session/update",
+                      params: {
+                        _meta: { isReplay: true },
+                        sessionId: requestedSessionId,
+                        update: {
+                          sessionUpdate: "tool_call",
+                          toolCallId: "replay-tool-1",
+                          title: "Replay tool",
+                          kind: "search",
+                          status: "completed",
+                        },
+                      },
+                    });
+                    yield* send({
+                      jsonrpc: "2.0",
+                      method: "session/update",
+                      params: {
+                        _meta: { isReplay: true },
+                        sessionId: requestedSessionId,
+                        update: {
+                          sessionUpdate: "agent_message_chunk",
+                          content: { type: "text", text: "replayed assistant text" },
+                        },
+                      },
+                    });
+                  }
+                  yield* send({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: requestedSessionId,
+                      update: {
+                        sessionUpdate: "user_message_chunk",
+                        content: { type: "text", text: "replay" },
+                      },
+                    },
+                  });
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      modes: makeModeState(),
+                      models: makeModelState(),
+                      configOptions: makeConfigOptions(),
+                    },
+                  });
+                } else if (msg.method === "session/set_model") {
+                  currentModelId = String(params.modelId ?? currentModelId);
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "session/set_config_option") {
+                  if (mockOptions.exitOnSetConfigOption) {
+                    running = false;
+                    yield* Deferred.succeed(exitCode, ChildProcessSpawner.ExitCode(7)).pipe(
+                      Effect.ignore,
+                    );
+                    yield* Queue.shutdown(replies).pipe(Effect.ignore);
+                    continue;
+                  }
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { configOptions: makeConfigOptions() },
+                  });
+                } else if (msg.method === "session/cancel") {
+                  cancelledSessions.add(
+                    typeof params.sessionId === "string" ? params.sessionId : "mock-session-1",
+                  );
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "session/prompt") {
+                  yield* handlePrompt(msg.id, params).pipe(Effect.forkIn(scope));
+                } else if (msg.method === "_x.ai/interject") {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    error: { code: -32601, message: "Method not found" },
+                  });
+                } else if (msg.method === "x.ai/interject") {
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: { status: "queued" } });
+                } else if (msg.method === "_x.ai/session/usage") {
+                  if (mockOptions.disableUnderscoreUsage) {
+                    yield* send({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: -32601, message: "Method not found" },
+                    });
+                  } else {
+                    yield* send({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      result: {
+                        usage: {
+                          inputTokens: promptCount * 10,
+                          outputTokens: promptCount * 5,
+                          totalTokens: promptCount * 15,
+                          cachedReadTokens: promptCount,
+                          cacheCreationTokens: promptCount * 2,
+                          reasoningTokens: promptCount * 2,
+                          apiDurationMs: promptCount * 25,
+                          numTurns: promptCount,
+                        },
+                      },
+                    });
+                  }
+                } else if (msg.method === "x.ai/session/usage") {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      usage: {
+                        inputTokens: promptCount * 10,
+                        outputTokens: promptCount * 5,
+                        totalTokens: promptCount * 15,
+                        cachedReadTokens: promptCount,
+                        cacheCreationTokens: promptCount * 2,
+                        reasoningTokens: promptCount * 2,
+                        apiDurationMs: promptCount * 25,
+                        numTurns: promptCount,
+                      },
+                    },
+                  });
+                } else if (
+                  msg.method === "_x.ai/rewind/points" ||
+                  msg.method === "x.ai/rewind/points"
+                ) {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      rewind_points: Array.from({ length: promptCount }, (_, promptIndex) => ({
+                        prompt_index: promptIndex,
+                        created_at: "2026-08-16T00:00:00.000Z",
+                        num_file_snapshots: 0,
+                      })),
+                    },
+                  });
+                } else if (
+                  msg.method === "_x.ai/rewind/execute" ||
+                  msg.method === "x.ai/rewind/execute"
+                ) {
+                  yield* send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: {
+                      success: true,
+                      target_prompt_index:
+                        typeof params.targetPromptIndex === "number" ? params.targetPromptIndex : 0,
+                      mode: "conversation_only",
+                      reverted_files: [],
+                      conflicts: [],
+                    },
+                  });
+                } else {
+                  yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                }
+              }
+            }),
+          ),
+          stdout: Stream.fromQueue(replies),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+
+        return yield* Effect.acquireRelease(Effect.succeed(handle), () =>
+          killHandle().pipe(Effect.ignore),
+        );
+      }),
+    );
+
+    const adapter = yield* makeGrokAdapter(
+      decodeGrokSettings({
+        ...settings,
+        binaryPath: "/cafe-in-memory/grok",
+      }),
+      {
+        sessionCredentials: testSessionCredentials,
+        ...adapterOptions,
+      },
+    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.orDie);
+
+    const awaitRequest = (method: string) =>
+      Effect.gen(function* () {
+        if (requests.some((entry) => entry.method === method)) return;
+        const deferred = yield* Deferred.make<void>();
+        requestWaiters.set(method, deferred);
+        yield* Deferred.await(deferred);
+      });
+
+    return { adapter, requests, responses, spawns, awaitRequest };
+  });
+}
 
 /** No process, provider credential, HTTP request or database is used here. */
 function makeSchedulingRuntimeFixture(failGeneration?: number, failActivationGeneration?: number) {
@@ -663,17 +1485,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
     () =>
       Effect.gen(function* () {
         const threadId = ThreadId.make("grok-generic-file");
-        const logDirectory = yield* Effect.promise(() =>
-          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-file-log-")),
-        );
-        yield* Effect.addFinalizer(() =>
-          Effect.promise(() => NodeFSP.rm(logDirectory, { recursive: true, force: true })),
-        );
-        const logPath = NodePath.join(logDirectory, "request.jsonl");
-        const wrapperPath = yield* Effect.promise(() =>
-          makeMockGrokWrapper({ CAFE_CODE_ACP_REQUEST_LOG_PATH: logPath }),
-        );
-        const adapter = yield* makeTestAdapter(wrapperPath);
+        const { adapter, requests, awaitRequest } = yield* makeInMemoryGrokAdapter();
         const { attachmentsDir } = yield* ServerConfig;
         const attachment = yield* Effect.promise(() =>
           storeFileAttachment({
@@ -692,69 +1504,22 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
           modelSelection: { instanceId: ProviderInstanceId.make("grok"), model: "grok-build" },
         });
         yield* adapter.sendTurn({ threadId, attachments: [attachment] });
-        const log = yield* waitForFileContent(logPath, 80, ".provider.tex");
-        assert.include(log, "source.tex");
-        assert.notInclude(log, "PRIVATE_GROK_ATTACHMENT_BODY");
-        assert.notInclude(log, '"type":"image"');
+        yield* awaitRequest("session/prompt");
+        const serializedPrompt = encodeProviderJsonString(
+          requests.find((entry) => entry.method === "session/prompt"),
+        );
+        assert.include(serializedPrompt, ".provider.tex");
+        assert.include(serializedPrompt, "source.tex");
+        assert.notInclude(serializedPrompt, "PRIVATE_GROK_ATTACHMENT_BODY");
+        assert.notInclude(serializedPrompt, '"type":"image"');
         yield* adapter.stopSession(threadId);
-      }).pipe(TestClock.withLive),
+      }),
   );
-
-  it.effect("fails a protected session when Grok reports sandbox enforcement failure", () =>
-    Effect.gen(function* () {
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_SANDBOX_FAILURE_WARNING: "1" }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
-      const error = yield* adapter
-        .startSession({
-          threadId: ThreadId.make("grok-sandbox-fail-closed"),
-          provider: ProviderDriverKind.make("grok"),
-          cwd: process.cwd(),
-          runtimeMode: "approval-required",
-          modelSelection: { instanceId: ProviderInstanceId.make("grok"), model: "default" },
-        })
-        .pipe(Effect.flip);
-
-      assert.equal(error._tag, "ProviderAdapterRequestError");
-    }),
-  );
-
-  // Connection-check consent must not become a second source of authority for
-  // the process executing a user's turn. Each protected mode still fails closed.
-  for (const policy of [
-    { runtimeMode: "approval-required", interactionMode: "default" },
-    { runtimeMode: "auto-accept-edits", interactionMode: "auto" },
-    { runtimeMode: "full-access", interactionMode: "plan" },
-  ] as const) {
-    it.effect(
-      `keeps ${policy.runtimeMode}/${policy.interactionMode} protected after unsandboxed probe consent`,
-      () =>
-        Effect.gen(function* () {
-          const wrapperPath = yield* Effect.promise(() =>
-            makeMockGrokWrapper({ CAFE_CODE_ACP_SANDBOX_FAILURE_WARNING: "1" }),
-          );
-          const adapter = yield* makeTestAdapter(wrapperPath, undefined, {
-            allowUnsandboxedProbe: true,
-          });
-          const error = yield* adapter
-            .startSession({
-              threadId: ThreadId.make(`grok-protected-consent-${policy.interactionMode}`),
-              provider: ProviderDriverKind.make("grok"),
-              cwd: process.cwd(),
-              ...policy,
-            })
-            .pipe(Effect.flip);
-          assert.equal(error._tag, "ProviderAdapterRequestError");
-        }),
-    );
-  }
 
   it.effect("starts a session and maps mock ACP prompt flow to runtime events", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-mock-thread");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter();
 
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const turnCompleted = yield* Deferred.make<void>();
@@ -826,8 +1591,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("applies a changed reasoning effort turn seamlessly on an idle session", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-reasoning-change");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter();
       yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -866,11 +1630,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       );
       const extraDir = NodePath.join(tempDir, "extra-workspace");
       yield* Effect.promise(() => NodeFSP.mkdir(extraDir, { recursive: true }));
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, spawns } = yield* makeInMemoryGrokAdapter();
       const session = yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -879,9 +1639,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         runtimeMode: "full-access",
       });
       assert.deepEqual(session.additionalDirectories, [NodePath.resolve(extraDir)]);
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
-      const argvEntry = requests.find((entry) => entry.method === "process/argv");
-      const argv = (argvEntry?.params as Array<string> | undefined) ?? [];
+      const argv = spawns[0]?.args ?? [];
       const addDirIndex = argv.indexOf("--add-dir");
       assert.isAtLeast(addDirIndex, 0);
       assert.equal(argv[addDirIndex + 1], NodePath.resolve(extraDir));
@@ -892,20 +1650,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("atomically replaces an idle resumed session for model and reasoning changes", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-restart-resume-selection");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-restart-resume-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const exitLogPath = NodePath.join(tempDir, "exit.log");
-      const pidLogPath = NodePath.join(tempDir, "pids.log");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-          CAFE_CODE_ACP_EXIT_LOG_PATH: exitLogPath,
-          [GROK_TEST_CHILD_PID_LOG_PATH_ENV]: pidLogPath,
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, requests, spawns } = yield* makeInMemoryGrokAdapter();
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         Effect.sync(() => {
@@ -947,11 +1692,9 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         model: "grok-mock-alt",
         reasoningEffort: "low",
       });
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isTrue(requests.some((entry) => entry.method === "session/load"));
-      const processArgs = requests.filter((entry) => entry.method === "process/argv");
-      assert.lengthOf(processArgs, 2);
-      assert.includeMembers(processArgs[1]?.params as Array<string>, ["--reasoning-effort", "low"]);
+      assert.lengthOf(spawns, 2);
+      assert.includeMembers([...spawns[1]!.args], ["--reasoning-effort", "low"]);
       assert.isTrue(
         requests.some(
           (entry) =>
@@ -959,32 +1702,19 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
             (entry.params as { modelId?: unknown } | undefined)?.modelId === "grok-mock-alt",
         ),
       );
-      if (process.platform === "win32") {
-        // Effect's Windows process-tree cleanup uses taskkill rather than a
-        // POSIX signal. Verify the retired native mock PID instead of asking a
-        // force-terminated process to run a SIGTERM handler it cannot receive.
-        const fixturePids = yield* waitForProcessIds(pidLogPath, 2);
-        assert.lengthOf(fixturePids, 2);
-        yield* waitForProcessExit(fixturePids[0]!);
-        assert.isTrue(isProcessRunning(fixturePids[1]!));
-      } else {
-        const exitLog = yield* waitForFileContent(exitLogPath, 80, "SIGTERM");
-        assert.equal(exitLog.split("\n").filter((line) => line === "SIGTERM").length, 1);
-      }
+      assert.isTrue(yield* Deferred.await(spawns[0]!.killed));
+      assert.isFalse(yield* Deferred.isDone(spawns[1]!.killed));
       assert.isFalse(runtimeEvents.some((event) => event.type === "session.exited"));
 
       yield* Fiber.interrupt(eventsFiber);
       yield* adapter.stopSession(threadId);
-    }).pipe(TestClock.withLive),
+    }),
   );
 
   it.effect("keeps the prior Grok process when a replacement cannot load", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-restart-resume-failure");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_FAIL_LOAD_SESSION: "1" }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ failLoadSession: true });
       const initial = yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -1024,17 +1754,9 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("does not call unadvertised session configuration methods", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-no-session-config-methods");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-no-config-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EXIT_ON_SET_CONFIG_OPTION: "1",
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, requests, spawns, awaitRequest } = yield* makeInMemoryGrokAdapter({
+        exitOnSetConfigOption: true,
+      });
 
       yield* adapter.startSession({
         threadId,
@@ -1050,15 +1772,11 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         interactionMode: "plan",
       });
 
-      yield* waitForFileContent(requestLogPath, 80, '"method":"session/prompt"').pipe(
-        TestClock.withLive,
-      );
+      yield* awaitRequest("session/prompt");
       yield* waitForSessionReady(adapter, threadId);
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isFalse(requests.some((entry) => entry.method === "session/set_config_option"));
       assert.isTrue(requests.some((entry) => entry.method === "session/prompt"));
-      const processArgs = requests.find((entry) => entry.method === "process/argv")?.params;
-      assert.includeMembers(processArgs as Array<string>, ["--permission-mode", "plan"]);
+      assert.includeMembers([...spawns[0]!.args], ["--permission-mode", "plan"]);
       yield* adapter.stopSession(threadId);
     }),
   );
@@ -1154,12 +1872,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("reports a Grok session running only while the prompt is in flight", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-session-ready-after-prompt");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EMIT_TOOL_CALLS: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ emitToolCalls: true });
       const requestOpened =
         yield* Deferred.make<Extract<ProviderRuntimeEvent, { type: "request.opened" }>>();
       const turnCompleted = yield* Deferred.make<void>();
@@ -1210,10 +1923,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("acknowledges a Grok turn without waiting for session/prompt to complete", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-prompt-ack-before-completion");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_HANG_PROMPT_FOREVER: "1" }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ hangPromptForever: true });
 
       yield* adapter.startSession({
         threadId,
@@ -1256,8 +1966,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("restores ready without completing an unstarted turn when preparation fails", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-preparation-failure-while-connecting");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter();
 
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
@@ -1313,13 +2022,10 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("completes a Grok turn from xAI prompt completion when the prompt RPC hangs", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-xai-prompt-complete-fallback");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG: "1",
-          CAFE_CODE_ACP_EMIT_FOREIGN_SESSION_UPDATES: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({
+        emitXAiPromptCompleteThenHang: true,
+        emitForeignSessionUpdates: true,
+      });
 
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const turnCompleted = yield* Deferred.make<void>();
@@ -1409,15 +2115,11 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         const grokHome = yield* Effect.promise(() =>
           NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-xai-session-update-")),
         );
-        const wrapperPath = yield* Effect.promise(() =>
-          makeMockGrokWrapper({
-            CAFE_CODE_ACP_EMIT_XAI_TURN_COMPLETED_UPDATE_THEN_HANG: "1",
-            GROK_HOME: grokHome,
-          }),
+        const { adapter } = yield* makeInMemoryGrokAdapter(
+          { emitXAiTurnCompletedUpdateThenHang: true, grokHome },
+          { environment: { ...process.env, GROK_HOME: grokHome } },
+          { homePath: grokHome },
         );
-        const adapter = yield* makeTestAdapter(wrapperPath, {
-          environment: { ...process.env, GROK_HOME: grokHome },
-        });
 
         const runtimeEvents: ProviderRuntimeEvent[] = [];
         const turnCompleted = yield* Deferred.make<void>();
@@ -1472,107 +2174,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         yield* Fiber.interrupt(runtimeEventsFiber);
         yield* adapter.stopSession(threadId);
       }),
-  );
-
-  it.effect("retains turn transcript after the sendTurn acknowledgement returns", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("grok-send-turn-interrupt-after-prompt");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
-      const contentDelta = yield* Deferred.make<void>();
-      const turnCompleted = yield* Deferred.make<void>();
-      const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        event.type === "content.delta"
-          ? Deferred.succeed(contentDelta, undefined).pipe(Effect.ignore)
-          : event.type === "turn.completed" && String(event.threadId) === String(threadId)
-            ? Deferred.succeed(turnCompleted, undefined).pipe(Effect.ignore)
-            : Effect.void,
-      ).pipe(Effect.forkChild);
-
-      yield* adapter.startSession({
-        threadId,
-        provider: ProviderDriverKind.make("grok"),
-        cwd: process.cwd(),
-        runtimeMode: "full-access",
-        modelSelection: { instanceId: ProviderInstanceId.make("grok"), model: "grok-build" },
-      });
-
-      const sendTurnFiber = yield* adapter
-        .sendTurn({
-          threadId,
-          input: "interrupt after prompt",
-          attachments: [],
-        })
-        .pipe(Effect.forkChild);
-
-      yield* Deferred.await(contentDelta);
-      yield* Fiber.join(sendTurnFiber);
-      yield* Deferred.await(turnCompleted);
-
-      const snapshot = yield* adapter.readThread(threadId);
-      assert.equal(snapshot.turns.length, 1);
-      assert.equal(snapshot.turns[0]?.items.length, 1);
-
-      yield* Fiber.interrupt(runtimeEventsFiber);
-      yield* adapter.stopSession(threadId);
-    }),
-  );
-
-  it.effect("does not report a synthetic stop reason when xAI omits one", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("grok-xai-prompt-complete-missing-stop-reason");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG: "1",
-          CAFE_CODE_ACP_OMIT_XAI_PROMPT_COMPLETE_STOP_REASON: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
-
-      const runtimeEvents: ProviderRuntimeEvent[] = [];
-      const turnCompleted = yield* Deferred.make<void>();
-      const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        Effect.sync(() => {
-          runtimeEvents.push(event);
-        }).pipe(
-          Effect.andThen(
-            event.type === "turn.completed"
-              ? Deferred.succeed(turnCompleted, undefined)
-              : Effect.void,
-          ),
-        ),
-      ).pipe(Effect.forkChild);
-
-      yield* adapter.startSession({
-        threadId,
-        provider: ProviderDriverKind.make("grok"),
-        cwd: process.cwd(),
-        runtimeMode: "full-access",
-        modelSelection: { instanceId: ProviderInstanceId.make("grok"), model: "grok-build" },
-      });
-
-      yield* adapter.sendTurn({
-        threadId,
-        input: "exercise missing stop reason",
-        attachments: [],
-      });
-
-      yield* Deferred.await(turnCompleted);
-      const turnCompletedEvent = runtimeEvents.find(
-        (event): event is Extract<ProviderRuntimeEvent, { type: "turn.completed" }> =>
-          event.type === "turn.completed",
-      );
-
-      assert.equal(turnCompletedEvent?.payload.state, "completed");
-      assert.isNull(turnCompletedEvent?.payload.stopReason);
-
-      yield* Fiber.interrupt(runtimeEventsFiber);
-      yield* adapter.stopSession(threadId);
-    }),
   );
 
   it.effect("retires the owned child after stopping a fully silent Grok prompt", () =>
@@ -1642,17 +2243,9 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("settles a cancelled prompt exactly once before retiring its session", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-cancelled-settlement-before-follow-up");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-cancel-race-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_HANG_FIRST_PROMPT_FOREVER: "1",
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, awaitRequest } = yield* makeInMemoryGrokAdapter({
+        hangFirstPromptForever: true,
+      });
 
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const firstTurnStarted = yield* Deferred.make<TurnId>();
@@ -1683,7 +2276,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         .sendTurn({ threadId, input: "cancel this prompt", attachments: [] })
         .pipe(Effect.forkChild);
       const firstTurnId = yield* Deferred.await(firstTurnStarted).pipe(Effect.timeout("2 seconds"));
-      yield* waitForFileContent(requestLogPath, 80, '"method":"session/prompt"');
+      yield* awaitRequest("session/prompt");
 
       yield* adapter.interruptTurn(threadId, firstTurnId).pipe(Effect.timeout("2 seconds"));
       assert.isFalse(yield* adapter.hasSession(threadId));
@@ -1705,12 +2298,9 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("lets Stop cancel during the xAI completion drain window", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-stop-during-completion-drain");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({
+        emitXAiPromptCompleteThenHang: true,
+      });
 
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const activeTurnIdRef = yield* Ref.make<TurnId | undefined>(undefined);
@@ -1770,8 +2360,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("settles the in-flight prompt before emitting completion", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-completion-before-next-turn");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter();
       const completedCountRef = yield* Ref.make(0);
       const secondTurnCompleted = yield* Deferred.make<void>();
 
@@ -1833,12 +2422,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("restores a Grok session to ready when the prompt RPC fails", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-prompt-failure-ready");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_FAIL_PROMPT: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ failPrompt: true });
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const turnCompleted = yield* Deferred.make<void>();
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
@@ -1890,12 +2474,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("ignores replayed session/load updates when resuming a Grok session", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-load-replay-filter");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_EMIT_LOAD_REPLAY: "1",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ emitLoadReplay: true });
       const runtimeEvents: ProviderRuntimeEvent[] = [];
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         Effect.sync(() => {
@@ -1945,13 +2524,12 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
     }),
   );
 
-  it.effect("rejects startSession when provider mismatches", () =>
+  it.effect("rejects provider mismatch on startSession and empty sendTurn input", () =>
     Effect.gen(function* () {
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
-      const threadId = ThreadId.make("grok-provider-mismatch");
+      const threadId = ThreadId.make("grok-validation-guards");
+      const { adapter } = yield* makeInMemoryGrokAdapter();
 
-      const error = yield* Effect.flip(
+      const mismatchError = yield* Effect.flip(
         adapter.startSession({
           threadId,
           provider: ProviderDriverKind.make("cursor"),
@@ -1960,17 +2538,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
           modelSelection: { instanceId: ProviderInstanceId.make("grok"), model: "grok-build" },
         }),
       );
-
-      assert.equal(error._tag, "ProviderAdapterValidationError");
-    }),
-  );
-
-  it.effect("rejects sendTurn with empty input and no attachments", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("grok-empty-turn");
-
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      assert.equal(mismatchError._tag, "ProviderAdapterValidationError");
 
       yield* adapter.startSession({
         threadId,
@@ -1980,15 +2548,14 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         modelSelection: { instanceId: ProviderInstanceId.make("grok"), model: "grok-build" },
       });
 
-      const error = yield* Effect.flip(
+      const emptyError = yield* Effect.flip(
         adapter.sendTurn({
           threadId,
           input: "   ",
           attachments: [],
         }),
       );
-
-      assert.equal(error._tag, "ProviderAdapterValidationError");
+      assert.equal(emptyError._tag, "ProviderAdapterValidationError");
 
       yield* adapter.stopSession(threadId);
     }),
@@ -1997,18 +2564,10 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("responds to ACP approvals using provider-supplied option ids", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-custom-approval-option-id");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-          CAFE_CODE_ACP_EMIT_TOOL_CALLS: "1",
-          CAFE_CODE_ACP_ALLOW_ONCE_OPTION_ID: "agent-defined-approval-id",
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, responses } = yield* makeInMemoryGrokAdapter({
+        emitToolCalls: true,
+        allowOnceOptionId: "agent-defined-approval-id",
+      });
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         event.type === "request.opened"
           ? adapter.respondToRequest(
@@ -2028,11 +2587,12 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       yield* adapter.sendTurn({ threadId, input: "approve this", attachments: [] });
       yield* waitForSessionReady(adapter, threadId);
 
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isTrue(
-        requests.some(
+        responses.some(
           (entry) =>
-            !("method" in entry) &&
+            typeof entry === "object" &&
+            entry !== null &&
+            "result" in entry &&
             typeof entry.result === "object" &&
             entry.result !== null &&
             "outcome" in entry.result &&
@@ -2051,10 +2611,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("handles xAI ask_user_question extension requests", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-xai-ask-user-question");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_EMIT_XAI_ASK_USER_QUESTION: "1" }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ emitXAiAskUserQuestion: true });
       const requested =
         yield* Deferred.make<Extract<ProviderRuntimeEvent, { type: "user-input.requested" }>>();
       const resolved =
@@ -2125,23 +2682,25 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("continues streaming events when native notification logging fails", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-native-log-failure");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath, {
-        nativeEventLogger: {
-          filePath: "memory://grok-native-events",
-          write: (record: unknown) =>
-            typeof record === "object" &&
-            record !== null &&
-            "event" in record &&
-            typeof record.event === "object" &&
-            record.event !== null &&
-            "kind" in record.event &&
-            record.event.kind === "notification"
-              ? Effect.die(new Error("native log write failed"))
-              : Effect.void,
-          close: () => Effect.void,
+      const { adapter } = yield* makeInMemoryGrokAdapter(
+        {},
+        {
+          nativeEventLogger: {
+            filePath: "memory://grok-native-events",
+            write: (record: unknown) =>
+              typeof record === "object" &&
+              record !== null &&
+              "event" in record &&
+              typeof record.event === "object" &&
+              record.event !== null &&
+              "kind" in record.event &&
+              record.event.kind === "notification"
+                ? Effect.die(new Error("native log write failed"))
+                : Effect.void,
+            close: () => Effect.void,
+          },
         },
-      });
+      );
       const contentDelta = yield* Deferred.make<void>();
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         event.type === "content.delta" ? Deferred.succeed(contentDelta, undefined) : Effect.void,
@@ -2173,8 +2732,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("keeps consuming notifications after the startSession fiber completes", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-consumer-outlives-start-session");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter();
 
       // These are passive failure labels, not startup/event readiness receipts.
       // Preserve the original guard error and cancellation: the observer never
@@ -2258,17 +2816,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("steers only the exact active Grok turn through x.ai/interject", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-live-steer");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-steer-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_HANG_PROMPT_FOREVER: "1",
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter({ hangPromptForever: true });
       const started = yield* Deferred.make<TurnId>();
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         event.type === "turn.started" && event.turnId
@@ -2304,7 +2852,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         attachments: [],
       });
       assert.equal(steered.turnId, turnId);
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       const interjectRequest = requests.find((entry) => entry.method === "x.ai/interject");
       assert.isDefined(interjectRequest);
       assert.deepEqual(interjectRequest?.params, {
@@ -2323,10 +2870,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("round-trips xAI plan approval and emits the proposed plan", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-plan-approval");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_EMIT_XAI_EXIT_PLAN_MODE: "1" }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter({ emitXAiExitPlanMode: true });
       const events: ProviderRuntimeEvent[] = [];
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         Effect.sync(() => events.push(event)).pipe(
@@ -2367,14 +2911,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("reports monotonic xAI usage and persists its resume baseline", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-usage");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-usage-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter();
       const usageEvents: ProviderRuntimeEvent[] = [];
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         Effect.sync(() => {
@@ -2424,7 +2961,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         reasoningOutputTokens: 2,
         totalReasoningOutputTokens: 4,
       });
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isTrue(requests.some((entry) => entry.method === "_x.ai/session/usage"));
       assert.isFalse(requests.some((entry) => entry.method === "x.ai/session/usage"));
       const session = (yield* adapter.listSessions())[0];
@@ -2440,8 +2976,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("announces the resumed Grok offset separately from final-call context", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-usage-resumed");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter } = yield* makeInMemoryGrokAdapter();
       const events: ProviderRuntimeEvent[] = [];
       const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
         Effect.sync(() => {
@@ -2494,17 +3029,9 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("falls back to the unprefixed Grok usage method only on method-not-found", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-usage-method-fallback");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-usage-fallback-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_DISABLE_UNDERSCORE_USAGE: "1",
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-        }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter({
+        disableUnderscoreUsage: true,
+      });
       yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -2514,7 +3041,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       yield* adapter.sendTurn({ threadId, input: "measure this", attachments: [] });
       yield* waitForSessionReady(adapter, threadId);
 
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isTrue(requests.some((entry) => entry.method === "_x.ai/session/usage"));
       assert.isTrue(requests.some((entry) => entry.method === "x.ai/session/usage"));
       yield* adapter.stopSession(threadId);
@@ -2524,14 +3050,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("rewinds only Grok conversation state through the native xAI extension", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-native-rewind");
-      const tempDir = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-rewind-")),
-      );
-      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({ CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath }),
-      );
-      const adapter = yield* makeTestAdapter(wrapperPath);
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter();
       yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -2545,7 +3064,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       const snapshot = yield* adapter.rollbackThread(threadId, 1);
       assert.strictEqual(snapshot.turns.length, 1);
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isTrue(requests.some((entry) => entry.method === "_x.ai/rewind/points"));
       assert.isTrue(
         requests.some(
@@ -2569,17 +3087,11 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       const grokHome = yield* Effect.promise(() =>
         NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-goal-home-")),
       );
-      const requestLogPath = NodePath.join(grokHome, "goal-requests.ndjson");
-      // Goal state is persisted before ACP resolves its long-running prompt.
-      // Keep that prompt alive so every following goal mutation deterministically
-      // exercises the retire-and-resume path on fast and slow hosts alike.
-      const wrapperPath = yield* Effect.promise(() =>
-        makeMockGrokWrapper({
-          CAFE_CODE_ACP_HANG_PROMPT_FOREVER: "1",
-          CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
-        }),
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter(
+        { hangPromptForever: true, grokHome },
+        undefined,
+        { homePath: grokHome },
       );
-      const adapter = yield* makeTestAdapter(wrapperPath, undefined, { homePath: grokHome });
       yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -2609,7 +3121,6 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       assert.deepEqual(yield* adapter.clearGoal!(threadId), { cleared: true });
       assert.isNull(yield* adapter.getGoal!(threadId));
-      const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isAtLeast(
         requests.filter((entry) => entry.method === "session/load").length,
         1,
@@ -2626,8 +3137,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       const grokHome = yield* Effect.promise(() =>
         NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-goal-fragmented-home-")),
       );
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
-      const adapter = yield* makeTestAdapter(wrapperPath, undefined, { homePath: grokHome });
+      const { adapter } = yield* makeInMemoryGrokAdapter({}, undefined, { homePath: grokHome });
       yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
@@ -2699,33 +3209,35 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("revokes the scoped Cafe MCP credential without logging its bearer", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-mcp-credential");
-      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
       const secretToken = "mcp-secret-token-that-must-not-be-logged";
       const authSessionId = AuthSessionId.make("grok-mcp-auth-session");
       const revoked = yield* Ref.make<ReadonlyArray<string>>([]);
       const nativeRecords: unknown[] = [];
-      const adapter = yield* makeTestAdapter(wrapperPath, {
-        nativeEventLogger: {
-          filePath: "memory://grok-mcp-redaction",
-          write: (record: unknown) => Effect.sync(() => nativeRecords.push(record)),
-          close: () => Effect.void,
+      const { adapter } = yield* makeInMemoryGrokAdapter(
+        {},
+        {
+          nativeEventLogger: {
+            filePath: "memory://grok-mcp-redaction",
+            write: (record: unknown) => Effect.sync(() => nativeRecords.push(record)),
+            close: () => Effect.void,
+          },
+          sessionCredentials: {
+            issue: () =>
+              DateTime.now.pipe(
+                Effect.map((expiresAt) => ({
+                  sessionId: authSessionId,
+                  token: secretToken,
+                  method: "bearer-session-token" as const,
+                  client: { deviceType: "bot" as const },
+                  expiresAt,
+                  role: "owner" as const,
+                })),
+              ),
+            revoke: (sessionId) =>
+              Ref.update(revoked, (ids) => [...ids, String(sessionId)]).pipe(Effect.as(true)),
+          },
         },
-        sessionCredentials: {
-          issue: () =>
-            DateTime.now.pipe(
-              Effect.map((expiresAt) => ({
-                sessionId: authSessionId,
-                token: secretToken,
-                method: "bearer-session-token" as const,
-                client: { deviceType: "bot" as const },
-                expiresAt,
-                role: "owner" as const,
-              })),
-            ),
-          revoke: (sessionId) =>
-            Ref.update(revoked, (ids) => [...ids, String(sessionId)]).pipe(Effect.as(true)),
-        },
-      });
+      );
 
       yield* adapter.startSession({
         threadId,

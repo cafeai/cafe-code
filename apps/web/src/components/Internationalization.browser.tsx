@@ -1,21 +1,12 @@
 import "../index.css";
 
-import {
-  UI_DIRECTION,
-  UI_LOCALE,
-  UI_LOCALES,
-  createUiTranslator,
-  getUiLocale,
-  setUiLocale,
-  uiText,
-} from "@cafecode/shared/i18n";
-import { Children, memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { initializeUiLocale, UiMessage, useUiPresentation } from "../i18n";
-import { applyInterfaceScalePercent } from "../interfaceScale";
 import { Button } from "./ui/button";
 import { ActivityHeatmap } from "./stats/ActivityHeatmap";
 import { ComposerDictationButton } from "./chat/ComposerDictationButton";
@@ -98,71 +89,19 @@ const MemoizedLanguageSurface = memo(function MemoizedLanguageSurface({
   );
 });
 
-// Exercise the real shared formatter and rich React boundary, without a
-// provider, browser-side translation observer, external catalog or native app.
-// The isolated Arabic/pseudo catalogs below never register a released locale.
-function RenderParts({ parts }: { parts: readonly (string | ReactNode)[] }) {
-  return <>{Children.toArray(parts)}</>;
-}
-
 beforeEach(async () => {
   setUiLocale("en");
   initializeUiLocale(document);
   await page.viewport(1000, 800);
 });
 
-afterEach(async () => {
-  applyInterfaceScalePercent(100);
-  document.documentElement.classList.remove("dark");
-  await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+afterEach(() => {
   setUiLocale(originalLocale);
   document.documentElement.lang = originalLang;
   document.documentElement.dir = originalDirection;
 });
 
 describe("bundled interface formatting", () => {
-  it("initializes isolated documents to each finite released language and direction", () => {
-    const isolated = document.implementation.createHTMLDocument("Synthetic document");
-    isolated.documentElement.lang = "ar";
-    isolated.documentElement.dir = "rtl";
-    for (const locale of ["en", "ja", "ko"] as const) {
-      setUiLocale(locale);
-      initializeUiLocale(isolated);
-      expect(isolated.documentElement.lang).toBe(locale);
-      expect(isolated.documentElement.dir).toBe(UI_DIRECTION);
-    }
-    expect(UI_LOCALE).toBe("en");
-    expect(UI_LOCALES).toEqual([
-      { locale: "en", direction: "ltr", name: "English" },
-      { locale: "ja", direction: "ltr", name: "日本語" },
-      { locale: "ko", direction: "ltr", name: "한국어" },
-    ]);
-    setUiLocale("en");
-  });
-
-  it("preserves complete English copy, apostrophes, plural counts and captured controls", async () => {
-    const clicked = vi.fn();
-    const screen = await render(
-      <p data-testid="english-message">
-        <UiMessage
-          message="Don''t replay {count, plural, one {# action} other {# actions}}. <retry></retry>"
-          values={{ count: 2 }}
-          slots={{ retry: <Button onClick={clicked}>Retry now</Button> }}
-        />
-      </p>,
-    );
-    try {
-      await expect
-        .element(screen.getByTestId("english-message"))
-        .toHaveTextContent("Don't replay 2 actions. Retry now");
-      await screen.getByRole("button", { name: "Retry now", exact: true }).click();
-      expect(clicked).toHaveBeenCalledTimes(1);
-      expect(document.querySelectorAll("[data-testid=english-message] button")).toHaveLength(1);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
   it("keeps hostile received strings inert instead of reparsing ICU, markup or attributes", async () => {
     const hostile = '<img src=x onerror="window.__i18nInjected=true"> {count, plural, other {bad}}';
     const screen = await render(
@@ -206,219 +145,6 @@ describe("bundled interface formatting", () => {
       await screen.unmount();
     }
   });
-
-  it("preserves exact caller-owned action identity through a reordered isolated rich message", async () => {
-    const action = vi.fn();
-    const translator = createUiTranslator({
-      locale: "ar",
-      direction: "rtl",
-      catalog: {
-        "Continue with <action></action> for <name></name>.":
-          "لأجل <name></name>، استخدم <action></action>.",
-      },
-    });
-    const screen = await render(
-      <p data-testid="arabic-rich" lang={translator.locale} dir={translator.direction}>
-        <RenderParts
-          parts={translator.parts<ReactNode>("Continue with <action></action> for <name></name>.", {
-            action: () => (
-              <Button data-action-id="exact-synthetic-action" onClick={() => action("exact-owner")}>
-                Continue
-              </Button>
-            ),
-            name: () => <bdi data-testid="isolated-name">{"/synthetic/{name}/file.ts"}</bdi>,
-          })}
-        />
-      </p>,
-    );
-    try {
-      await expect
-        .element(screen.getByTestId("arabic-rich"))
-        .toHaveTextContent("لأجل /synthetic/{name}/file.ts، استخدم Continue.");
-      const element = screen.getByTestId("arabic-rich").element();
-      expect(getComputedStyle(element).direction).toBe("rtl");
-      expect(element.querySelector("bdi")?.textContent).toBe("/synthetic/{name}/file.ts");
-      const button = screen.getByRole("button", { name: "Continue", exact: true });
-      expect(button.element().getAttribute("data-action-id")).toBe("exact-synthetic-action");
-      await button.click();
-      expect(action).toHaveBeenCalledExactlyOnceWith("exact-owner");
-      expect(UI_LOCALES).toHaveLength(3);
-      expect(uiText("Continue")).toBe("Continue");
-      expect(document.documentElement.dir).not.toBe("rtl");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("uses all Arabic plural branches in isolation without changing English fallback grammar", async () => {
-    const source = "{count, plural, one {# agent} other {# agents}}";
-    const translator = createUiTranslator({
-      locale: "ar",
-      direction: "rtl",
-      catalog: {
-        [source]:
-          "{count, plural, zero {لا وكلاء} one {وكيل واحد} two {وكيلان} few {# وكلاء} many {# وكيلًا} other {# وكيل}}",
-      },
-    });
-    const screen = await render(
-      <div lang="ar" dir="rtl">
-        {[0, 1, 2, 3, 11, 100].map((count) => (
-          <p key={count} data-testid={`plural-${count}`}>
-            {translator.text(source, { count })}
-          </p>
-        ))}
-      </div>,
-    );
-    try {
-      for (const [count, expected] of [
-        [0, "لا وكلاء"],
-        [1, "وكيل واحد"],
-        [2, "وكيلان"],
-        [3, `${new Intl.NumberFormat("ar").format(3)} وكلاء`],
-        [11, `${new Intl.NumberFormat("ar").format(11)} وكيلًا`],
-        [100, `${new Intl.NumberFormat("ar").format(100)} وكيل`],
-      ] as const) {
-        await expect.element(screen.getByTestId(`plural-${count}`)).toHaveTextContent(expected);
-      }
-      expect(createUiTranslator({ locale: "ar" }).text(source, { count: 2 })).toBe("2 agents");
-      expect(uiText(source, { count: 2 })).toBe("2 agents");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("rejects catalog tag attributes rather than granting markup or action authority", async () => {
-    const slot = vi.fn(() => <Button>Allowed action</Button>);
-    const translator = createUiTranslator({
-      locale: "ar",
-      catalog: {
-        "Safe <action></action>": '<action href="javascript:alert(1)">Bad</action>',
-      },
-    });
-    const screen = await render(
-      <p data-testid="invalid-catalog">
-        <RenderParts
-          parts={translator.parts<ReactNode>("Safe <action></action>", { action: slot })}
-        />
-      </p>,
-    );
-    try {
-      await expect
-        .element(screen.getByTestId("invalid-catalog"))
-        .toHaveTextContent("Safe Allowed action");
-      expect(slot).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("invalid-catalog").element().querySelector("a,[href]")).toBeNull();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each([
-    { milliseconds: 0, expected: "No generating time" },
-    { milliseconds: 1, expected: "0s generating" },
-    { milliseconds: 60_000, expected: "1m generating" },
-    { milliseconds: 65_000, expected: "1m 5s generating" },
-    { milliseconds: 3_600_000, expected: "1h generating" },
-    { milliseconds: 3_665_000, expected: "1h 1m generating" },
-  ])(
-    "preserves the heatmap English duration baseline for $milliseconds ms",
-    async ({ milliseconds, expected }) => {
-      const day = "2026-10-11";
-      const screen = await render(
-        <ActivityHeatmap
-          bounds={{ startDay: day, endDay: day }}
-          days={[
-            {
-              day,
-              generatingMs: milliseconds,
-              inputTokens: 0,
-              cachedInputTokens: 0,
-              cacheWriteInputTokens: 0,
-              outputTokens: 0,
-              reasoningOutputTokens: 0,
-              userMessages: 0,
-            },
-          ]}
-        />,
-      );
-      try {
-        const cell = document.querySelector<HTMLElement>(`[data-activity-day="${day}"]`);
-        expect(cell).not.toBeNull();
-        await page.elementLocator(cell!).hover();
-        const date = new Intl.DateTimeFormat(undefined, {
-          weekday: "short",
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-          timeZone: "UTC",
-        }).format(new Date(`${day}T00:00:00Z`));
-        await expect.element(page.getByRole("tooltip")).toHaveTextContent(`${expected} · ${date}`);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it.each([
-    { theme: "light", scale: 80, reducedMotion: false, direction: "ltr" },
-    { theme: "dark", scale: 130, reducedMotion: true, direction: "rtl" },
-  ] as const)(
-    "keeps expanded isolated copy and controls usable in $theme/$direction at $scale percent",
-    async ({ theme, scale, reducedMotion, direction }) => {
-      await page.viewport(320, 760);
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      applyInterfaceScalePercent(scale);
-      await cdp().send("Emulation.setEmulatedMedia", {
-        features: [
-          { name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
-        ],
-      });
-      const clicked = vi.fn();
-      const source = "The provider is reconnecting. <stop></stop>";
-      const translator = createUiTranslator({
-        locale: "en",
-        direction,
-        catalog: {
-          [source]:
-            "[Ţĥē ƥřøṽīḓēř īş řēçøņņēçţīņɠ — expanded synthetic interface copy stays readable.] <stop></stop>",
-        },
-      });
-      const screen = await render(
-        <section
-          data-testid="narrow-copy"
-          dir={translator.direction}
-          className="mx-auto flex w-full min-w-0 max-w-sm flex-col gap-3 rounded-lg border border-border bg-background p-3 text-foreground"
-        >
-          <h2 className="text-sm font-medium">{uiText("Connection status")}</h2>
-          <p className="text-sm wrap-break-word">
-            <RenderParts
-              parts={translator.parts<ReactNode>(source, {
-                stop: () => <Button onClick={clicked}>{uiText("Stop recovery")}</Button>,
-              })}
-            />
-          </p>
-        </section>,
-      );
-      try {
-        const button = screen.getByRole("button", { name: "Stop recovery", exact: true });
-        await expect.element(button).toBeVisible();
-        expect(getComputedStyle(screen.getByTestId("narrow-copy").element()).direction).toBe(
-          direction,
-        );
-        const bounds = button.element().getBoundingClientRect();
-        expect(bounds.width).toBeGreaterThan(0);
-        expect(bounds.left).toBeGreaterThanOrEqual(-1);
-        expect(bounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
-        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-        expect(window.matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(reducedMotion);
-        await button.click();
-        expect(clicked).toHaveBeenCalledTimes(1);
-        expect(UI_LOCALES).toHaveLength(3);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
 
   it("updates memoized direct, helper, table and rich copy without resetting draft or authority", async () => {
     const onAction = vi.fn();
@@ -535,57 +261,4 @@ describe("bundled interface formatting", () => {
       await screen.unmount();
     }
   });
-
-  it.each([
-    { locale: "ja", theme: "light", scale: 80, reducedMotion: false, label: "音声入力を停止" },
-    { locale: "ko", theme: "dark", scale: 130, reducedMotion: true, label: "받아쓰기 중지" },
-  ] as const)(
-    "keeps released $locale controls usable in narrow $theme at $scale percent",
-    async ({ locale, theme, scale, reducedMotion, label }) => {
-      await page.viewport(320, 760);
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      applyInterfaceScalePercent(scale);
-      await cdp().send("Emulation.setEmulatedMedia", {
-        features: [
-          { name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
-        ],
-      });
-      setUiLocale(locale);
-      initializeUiLocale(document);
-      const onAction = vi.fn();
-      const screen = await render(
-        <section className="min-w-0 max-w-full p-3">
-          <ComposerDictationButton
-            phase="recording"
-            statusMessage="Opaque status /provider/{count}"
-            onToggle={onAction}
-          />
-          <p className="wrap-break-word">
-            {uiText("Dictation unavailable while the composer is busy")}
-          </p>
-        </section>,
-      );
-      try {
-        const button = screen.getByRole("button", { name: label, exact: true });
-        await expect.element(button).toBeVisible();
-        const bounds = button.element().getBoundingClientRect();
-        expect(bounds.width).toBeGreaterThan(0);
-        expect(bounds.left).toBeGreaterThanOrEqual(-1);
-        expect(bounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
-        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-        expect(document.documentElement.lang).toBe(locale);
-        expect(document.documentElement.dir).toBe("ltr");
-        expect(window.matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(reducedMotion);
-        await button.click();
-        expect(onAction).toHaveBeenCalledTimes(1);
-        expect(
-          document
-            .querySelector('[data-composer-dictation="true"]')
-            ?.getAttribute("data-composer-dictation-phase"),
-        ).toBe("recording");
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
 });

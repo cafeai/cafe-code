@@ -16,6 +16,7 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
     "allowSyntheticDefaultImports": true,
+    "types": ["node"],
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "plugins": [

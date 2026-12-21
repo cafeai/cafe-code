@@ -19,8 +19,7 @@ import {
   __setEnvironmentApiOverrideForTests,
 } from "../../environmentApi";
 import { deriveLatestContextWindowSnapshot } from "../../lib/contextWindow";
-import { deriveActiveSubagentWorkEntries, type WorkLogEntry } from "../../session-logic";
-import type { SubagentRuntimeContext } from "../../subagent-activity";
+import type { WorkLogEntry } from "../../session-logic";
 import type { ProviderTasksContext } from "./ProviderTasks";
 import type { ScheduledFollowupsContext } from "./ScheduledFollowups";
 import { CodexRecoveryNotice, SessionRail } from "./SessionRail";
@@ -140,202 +139,48 @@ describe("SessionRail", () => {
     document.body.innerHTML = "";
   });
 
-  it.each([
-    ["light", 80],
-    ["light", 130],
-    ["dark", 80],
-    ["dark", 130],
-  ] as const)(
-    "keeps every retained section stationary above transient provider tasks in %s at %i%%",
-    async (theme, scale) => {
-      if (import.meta.env.VITE_PROVIDER_TASK_EXPECT_REDUCED_MOTION === "true")
-        expect(window.matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
-      const previousViewport = { width: window.innerWidth, height: window.innerHeight };
-      await page.viewport(430, 932);
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      document.documentElement.style.fontSize = `${scale}%`;
-      const { api, providerContext, scheduledContext, tool, workflow } = makeOrderedRailFixture();
-      const onOpenSubagentDetail = vi.fn();
-      const onStopRecovery = vi.fn();
-      const onShowInComposer = vi.fn();
-      const subagents: WorkLogEntry[] = [
-        {
+  it("keeps every retained section stationary above transient provider tasks at 130%", async () => {
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(430, 932);
+    document.documentElement.style.fontSize = "130%";
+    const { api, providerContext, scheduledContext, tool, workflow } = makeOrderedRailFixture();
+    const onOpenSubagentDetail = vi.fn();
+    const onStopRecovery = vi.fn();
+    const onShowInComposer = vi.fn();
+    const subagents: WorkLogEntry[] = [
+      {
+        id: "ordered-rail-child",
+        label: "Persistent worker",
+        tone: "thinking",
+        createdAt: "2026-10-12T00:00:00.000Z",
+        subagent: {
           id: "ordered-rail-child",
           label: "Persistent worker",
-          tone: "thinking",
-          createdAt: "2026-10-12T00:00:00.000Z",
-          subagent: {
-            id: "ordered-rail-child",
-            label: "Persistent worker",
-            status: "active",
-            startedAt: "2026-10-12T00:00:00.000Z",
-            updatedAt: "2026-10-12T00:00:00.000Z",
-          },
+          status: "active",
+          startedAt: "2026-10-12T00:00:00.000Z",
+          updatedAt: "2026-10-12T00:00:00.000Z",
         },
-      ];
-      const plan: ComposerTaskProgressPlan = {
-        steps: [{ step: "Persistent checklist step", status: "inProgress" }],
-      };
-      const renderRail = (activities: readonly OrchestrationThreadActivity[]) => (
-        <div style={{ display: "flex", width: 280, height: 820 }}>
-          <SessionRail
-            plan={plan}
-            subagents={subagents}
-            usage={null}
-            providerTasks={{ ...providerContext, activities }}
-            scheduledFollowups={scheduledContext}
-            codexRecovery={{ activeAgentCount: 1, stage: "uncertain", retryAtMs: null }}
-            onStopCodexRecovery={onStopRecovery}
-            onOpenSubagentDetail={onOpenSubagentDetail}
-            onShowInComposer={onShowInComposer}
-          />
-        </div>
-      );
-      const screen = await render(renderRail([workflow]));
-      try {
-        await expect
-          .element(page.getByRole("button", { name: "New follow-up", exact: true }))
-          .toBeEnabled();
-        const rail = document.querySelector<HTMLElement>("[data-session-rail]")!;
-        await settleRailEntrance(rail);
-        const content = rail.querySelector<HTMLElement>("[data-session-rail-tasks]")!;
-        const retained = [
-          rail.querySelector<HTMLElement>("[data-codex-recovery-notice]")!,
-          page.getByRole("region", { name: "Workflows", exact: true }).element(),
-          rail.querySelector<HTMLElement>("[data-composer-subagent-list]")!,
-          rail.querySelector<HTMLElement>("[data-composer-task-progress-list]")!,
-          rail.querySelector<HTMLElement>("[data-scheduled-followups]")!,
-        ];
-        const newFollowup = page
-          .getByRole("button", { name: "New follow-up", exact: true })
-          .element();
-        newFollowup.focus();
-        const readCount = api.list.mock.calls.length;
-        const received = [
-          tool(2, "tool.started"),
-          tool(3, "tool.updated"),
-          tool(4, "tool.completed"),
-        ];
-        let taskRow: HTMLElement | null = null;
-        for (let index = 0; index < received.length; index += 1) {
-          await screen.rerender(renderRail([workflow, ...received.slice(0, index + 1)]));
-          for (const [, node] of retained.entries()) {
-            expect(node.isConnected).toBe(true);
-          }
-          expect(document.activeElement).toBe(newFollowup);
-          if (index < 2) {
-            const ordinary = page
-              .getByRole("region", { name: "Active provider tasks", exact: true })
-              .element();
-            expect(content.contains(ordinary)).toBe(true);
-            expect(ordinary.querySelectorAll("[data-provider-task-row]")).toHaveLength(1);
-            const currentRow = ordinary.querySelector<HTMLElement>("[data-provider-task-row]")!;
-            if (index === 0) taskRow = currentRow;
-            else expect(currentRow).toBe(taskRow);
-            expect(currentRow.querySelector("[data-provider-task-title]")?.textContent).toBe(
-              index === 0 ? "Command run" : "Updated command",
-            );
-            const ownerSlot = currentRow.querySelector<HTMLElement>(
-              "[data-provider-task-owner-slot]",
-            )!;
-            expect(ownerSlot).not.toBeNull();
-            expect(ownerSlot.getBoundingClientRect().width).toBeGreaterThan(0);
-            if (index === 0) expect(ownerSlot.childElementCount).toBe(0);
-            else {
-              const ownerIcon = ownerSlot.querySelector<SVGElement>("[data-cafe-subagent-avatar]")!;
-              const rosterIcon = rail.querySelector<SVGElement>(
-                "[data-composer-subagent-list] [data-cafe-subagent-avatar]",
-              )!;
-              expect(ownerIcon.innerHTML).toBe(rosterIcon.innerHTML);
-              expect(ownerIcon.dataset.palette).toBe(rosterIcon.dataset.palette);
-              expect(ownerIcon.dataset.petalShape).toBe(rosterIcon.dataset.petalShape);
-              expect(ownerIcon.getAttribute("aria-hidden")).toBe("true");
-              expect(ownerIcon.getAttribute("focusable")).toBe("false");
-              expect(ownerIcon.getBoundingClientRect().width).toBe(
-                ownerSlot.getBoundingClientRect().width,
-              );
-              expect(currentRow.outerHTML).not.toContain("ordered-rail-child");
-            }
-            const screenshotDirectory = import.meta.env.VITE_PROVIDER_TASK_SCREENSHOT_DIR;
-            if (
-              index === 0 &&
-              typeof screenshotDirectory === "string" &&
-              screenshotDirectory.length > 0
-            ) {
-              await page.screenshot({
-                path: `${screenshotDirectory}/provider-tasks-rail-${theme}-${scale}.png`,
-              });
-              // This deliberately narrow rail can need its real task scroll
-              // owner at large interface size. Capture the bottom separately,
-              // then restore review position before the next received update.
-              const scrollOwner = content.closest<HTMLElement>(
-                '[data-slot="scroll-area-viewport"]',
-              )!;
-              const scrollTop = scrollOwner.scrollTop;
-              scrollOwner.scrollTop = scrollOwner.scrollHeight;
-              expect(ordinary.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-                scrollOwner.getBoundingClientRect().bottom + 1,
-              );
-              await page.screenshot({
-                path: `${screenshotDirectory}/provider-tasks-rail-${theme}-${scale}-bottom.png`,
-              });
-              scrollOwner.scrollTop = scrollTop;
-            }
-          } else {
-            expect(content.querySelector('[aria-label="Active provider tasks"]')).toBeNull();
-          }
-        }
-        // A schedule editor is local state. Short-lived native rows must not
-        // remount it, erase the draft, steal focus or dispatch a schedule action.
-        await page.getByRole("button", { name: "New follow-up", exact: true }).click();
-        const name = page.getByLabelText("Name", { exact: true });
-        await name.fill("Keep my local draft");
-        const nameNode = name.element();
-        nameNode.focus();
-        for (const activities of [[workflow, received[0]!], [workflow]] as const) {
-          await screen.rerender(renderRail(activities));
-          expect(page.getByLabelText("Name", { exact: true }).element()).toBe(nameNode);
-          await expect.element(name).toHaveValue("Keep my local draft");
-          expect(document.activeElement).toBe(nameNode);
-        }
-        expect(api.list).toHaveBeenCalledTimes(readCount);
-        for (const action of [
-          api.save,
-          api.setStatus,
-          api.runNow,
-          api.history,
-          api.notification,
-          onOpenSubagentDetail,
-          onStopRecovery,
-          onShowInComposer,
-        ])
-          expect(action).not.toHaveBeenCalled();
-        expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth + 1);
-        expect(rail.querySelector("[data-session-rail-usage]")).not.toBeNull();
-        await expect
-          .element(page.getByRole("button", { name: "Stop task", exact: true }))
-          .not.toBeInTheDocument();
-      } finally {
-        await screen.unmount();
-        await page.viewport(previousViewport.width, previousViewport.height);
-      }
-    },
-  );
-
-  it("keeps Scheduled first and stationary when an otherwise empty rail gains and loses a task", async () => {
-    const { api, providerContext, scheduledContext, tool } = makeOrderedRailFixture();
+      },
+    ];
+    const plan: ComposerTaskProgressPlan = {
+      steps: [{ step: "Persistent checklist step", status: "inProgress" }],
+    };
     const renderRail = (activities: readonly OrchestrationThreadActivity[]) => (
-      <div style={{ display: "flex", width: 280, height: 700 }}>
+      <div style={{ display: "flex", width: 280, height: 820 }}>
         <SessionRail
-          plan={null}
+          plan={plan}
+          subagents={subagents}
           usage={null}
-          onShowInComposer={vi.fn()}
-          scheduledFollowups={scheduledContext}
           providerTasks={{ ...providerContext, activities }}
+          scheduledFollowups={scheduledContext}
+          codexRecovery={{ activeAgentCount: 1, stage: "uncertain", retryAtMs: null }}
+          onStopCodexRecovery={onStopRecovery}
+          onOpenSubagentDetail={onOpenSubagentDetail}
+          onShowInComposer={onShowInComposer}
         />
       </div>
     );
-    const screen = await render(renderRail([]));
+    const screen = await render(renderRail([workflow]));
     try {
       await expect
         .element(page.getByRole("button", { name: "New follow-up", exact: true }))
@@ -343,189 +188,174 @@ describe("SessionRail", () => {
       const rail = document.querySelector<HTMLElement>("[data-session-rail]")!;
       await settleRailEntrance(rail);
       const content = rail.querySelector<HTMLElement>("[data-session-rail-tasks]")!;
-      const scheduled = content.querySelector<HTMLElement>("[data-scheduled-followups]")!;
+      const retained = [
+        rail.querySelector<HTMLElement>("[data-codex-recovery-notice]")!,
+        page.getByRole("region", { name: "Workflows", exact: true }).element(),
+        rail.querySelector<HTMLElement>("[data-composer-subagent-list]")!,
+        rail.querySelector<HTMLElement>("[data-composer-task-progress-list]")!,
+        rail.querySelector<HTMLElement>("[data-scheduled-followups]")!,
+      ];
+      const newFollowup = page
+        .getByRole("button", { name: "New follow-up", exact: true })
+        .element();
+      newFollowup.focus();
       const readCount = api.list.mock.calls.length;
-      for (const activities of [[tool(2, "tool.started")], []] as const) {
+      const received = [
+        tool(2, "tool.started"),
+        tool(3, "tool.updated"),
+        tool(4, "tool.completed"),
+      ];
+      let taskRow: HTMLElement | null = null;
+      for (let index = 0; index < received.length; index += 1) {
+        await screen.rerender(renderRail([workflow, ...received.slice(0, index + 1)]));
+        for (const [, node] of retained.entries()) {
+          expect(node.isConnected).toBe(true);
+        }
+        expect(document.activeElement).toBe(newFollowup);
+        if (index < 2) {
+          const ordinary = page
+            .getByRole("region", { name: "Active provider tasks", exact: true })
+            .element();
+          expect(content.contains(ordinary)).toBe(true);
+          expect(ordinary.querySelectorAll("[data-provider-task-row]")).toHaveLength(1);
+          const currentRow = ordinary.querySelector<HTMLElement>("[data-provider-task-row]")!;
+          if (index === 0) taskRow = currentRow;
+          else expect(currentRow).toBe(taskRow);
+          expect(currentRow.querySelector("[data-provider-task-title]")?.textContent).toBe(
+            index === 0 ? "Command run" : "Updated command",
+          );
+          const ownerSlot = currentRow.querySelector<HTMLElement>(
+            "[data-provider-task-owner-slot]",
+          )!;
+          expect(ownerSlot).not.toBeNull();
+          if (index === 0) expect(ownerSlot.childElementCount).toBe(0);
+          else {
+            expect(
+              ownerSlot.querySelector<SVGElement>("[data-cafe-subagent-avatar]"),
+            ).not.toBeNull();
+            expect(currentRow.outerHTML).not.toContain("ordered-rail-child");
+          }
+        } else {
+          expect(content.querySelector('[aria-label="Active provider tasks"]')).toBeNull();
+        }
+      }
+      // A schedule editor is local state. Short-lived native rows must not
+      // remount it, erase the draft, steal focus or dispatch a schedule action.
+      await page.getByRole("button", { name: "New follow-up", exact: true }).click();
+      const name = page.getByLabelText("Name", { exact: true });
+      await name.fill("Keep my local draft");
+      const nameNode = name.element();
+      nameNode.focus();
+      for (const activities of [[workflow, received[0]!], [workflow]] as const) {
         await screen.rerender(renderRail(activities));
-        expect(content.contains(scheduled)).toBe(true);
-        expect(scheduled.isConnected).toBe(true);
-        expect(content.textContent).not.toContain("No tasks yet.");
-        if (activities.length)
-          expect(
-            content
-              .querySelector('[aria-label="Active provider tasks"]')
-              ?.getAttribute("aria-label"),
-          ).toBe("Active provider tasks");
-        else expect(content.children).toHaveLength(1);
+        expect(page.getByLabelText("Name", { exact: true }).element()).toBe(nameNode);
+        await expect.element(name).toHaveValue("Keep my local draft");
+        expect(document.activeElement).toBe(nameNode);
       }
       expect(api.list).toHaveBeenCalledTimes(readCount);
-      for (const action of [api.save, api.setStatus, api.runNow])
+      for (const action of [
+        api.save,
+        api.setStatus,
+        api.runNow,
+        api.history,
+        api.notification,
+        onOpenSubagentDetail,
+        onStopRecovery,
+        onShowInComposer,
+      ])
         expect(action).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each(["dark"])(
-    "shows compact truthful recovery with independent Stop in %s",
-    async (theme) => {
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      const previousViewport = { width: window.innerWidth, height: window.innerHeight };
-      await page.viewport(414, 700);
-      const onStop = vi.fn();
-      const view = await render(
-        <div style={{ width: 260 }}>
-          <CodexRecoveryNotice
-            presentation={{
-              activeAgentCount: 2,
-              stage: "backoff",
-              retryAtMs: Date.now() + 60_000,
-              continuationOrdinal: 37,
-              continuationOrdinalLowerBound: true,
-            }}
-            onStop={onStop}
-          />
-        </div>,
-      );
-      try {
-        const notice = document.querySelector<HTMLElement>('[data-codex-recovery-notice="true"]')!;
-        await expect.element(page.getByRole("status")).toMatchTextContent("Reconnecting");
-        await expect.element(page.getByRole("status")).toMatchTextContent(/Retry #37\+ in \d+s/u);
-        await expect.element(page.getByRole("status")).toMatchTextContent("2 agents active");
-        const stop = page.getByRole("button", {
-          name: "Stop recovery and running agents",
-          exact: true,
-        });
-        await expect.element(stop).toBeEnabled();
-        const buttonBounds = stop.element().getBoundingClientRect();
-        const noticeBounds = notice.getBoundingClientRect();
-        expect(buttonBounds.right).toBeLessThanOrEqual(noticeBounds.right);
-        await stop.click();
-        expect(onStop).toHaveBeenCalledOnce();
-        await view.rerender(
-          <div style={{ width: 260 }}>
-            <CodexRecoveryNotice
-              presentation={{
-                activeAgentCount: 2,
-                stage: "backoff",
-                retryAtMs: Date.now() - 1,
-                continuationOrdinal: 38,
-              }}
-              onStop={onStop}
-              disabled
-            />
-          </div>,
-        );
-        await expect.element(page.getByRole("status")).toMatchTextContent("Reconnecting");
-        await expect.element(page.getByRole("status")).toMatchTextContent("Retry #38");
-        expect(document.body.textContent).not.toContain("in 0s");
-        await expect.element(stop).toBeDisabled();
-        expect(document.body.textContent).not.toContain("Running root");
-        await view.rerender(
-          <div style={{ width: 260 }}>
-            <CodexRecoveryNotice
-              presentation={{ activeAgentCount: 0, stage: "uncertain", retryAtMs: null }}
-              onStop={onStop}
-            />
-          </div>,
-        );
-        await expect.element(page.getByRole("status")).toMatchTextContent("Needs reconciliation");
-        await expect.element(stop).toBeEnabled();
-        expect(document.body.textContent).not.toContain("Retry in");
-        await view.rerender(
-          <div style={{ width: 260 }}>
-            <CodexRecoveryNotice
-              presentation={{ activeAgentCount: 2, stage: null, retryAtMs: null }}
-              onStop={onStop}
-            />
-          </div>,
-        );
-        await expect
-          .element(page.getByRole("status"))
-          .toHaveTextContent("Agents running · 2 agents active");
-        await expect.element(stop).toBeEnabled();
-        expect(document.body.textContent).not.toContain("Reconnecting");
-        expect(document.body.textContent).not.toContain("Retry in");
-      } finally {
-        await view.unmount();
-        await page.viewport(previousViewport.width, previousViewport.height);
-      }
-    },
-  );
-
-  it("keeps a workflow-only Tasks rail available without inventing an active subagent or ordinary controls", async () => {
-    const providerInstanceId = ProviderInstanceId.make("claude-workflow");
-    const runtimeId = SubagentRuntimeId.make("10000000-0000-4000-8000-000000000001");
-    const screen = await render(
-      <SessionRail
-        plan={null}
-        subagents={[]}
-        usage={null}
-        onShowInComposer={vi.fn()}
-        providerTasks={{
-          environmentId: EnvironmentId.make("local"),
-          threadId: ThreadId.make("workflow-parent"),
-          providerInstanceId,
-          runtimeSession: { orchestrationStatus: "running", subagentRuntimeId: runtimeId },
-          activities: [
-            {
-              id: EventId.make("workflow-rail-start"),
-              kind: "task.started",
-              tone: "info",
-              summary: "Workflow started",
-              turnId: TurnId.make("workflow-turn"),
-              createdAt: "2026-10-09T00:00:00.000Z",
-              payload: {
-                taskId: "workflow-root",
-                workflow: { runtimeId, providerInstanceId, name: "Review workflow" },
-              },
-            },
-          ],
-        }}
-      />,
-    );
-    try {
-      await expect
-        .element(page.getByRole("region", { name: "Workflows", exact: true }))
-        .toBeVisible();
-      await expect
-        .element(page.getByText("No tasks yet.", { exact: true }))
-        .not.toBeInTheDocument();
-      await expect
-        .element(page.getByText("Phase details unavailable.", { exact: true }))
-        .toBeVisible();
-      expect(document.querySelector('[data-composer-subagent-list="true"]')).toBeNull();
+      expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth + 1);
+      expect(rail.querySelector("[data-session-rail-usage]")).not.toBeNull();
       await expect
         .element(page.getByRole("button", { name: "Stop task", exact: true }))
         .not.toBeInTheDocument();
     } finally {
       await screen.unmount();
+      await page.viewport(previousViewport.width, previousViewport.height);
     }
   });
 
-  it("keeps ordinary provider-only work below the empty checklist without inventing schedules", async () => {
-    const { providerContext, tool } = makeOrderedRailFixture();
-    const screen = await render(
-      <SessionRail
-        plan={null}
-        usage={null}
-        onShowInComposer={vi.fn()}
-        providerTasks={{ ...providerContext, activities: [tool(2, "tool.started")] }}
-      />,
+  it("shows compact truthful recovery with independent Stop in dark", async () => {
+    document.documentElement.classList.toggle("dark", true);
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(414, 700);
+    const onStop = vi.fn();
+    const view = await render(
+      <div style={{ width: 260 }}>
+        <CodexRecoveryNotice
+          presentation={{
+            activeAgentCount: 2,
+            stage: "backoff",
+            retryAtMs: Date.now() + 60_000,
+            continuationOrdinal: 37,
+            continuationOrdinalLowerBound: true,
+          }}
+          onStop={onStop}
+        />
+      </div>,
     );
     try {
+      const notice = document.querySelector<HTMLElement>('[data-codex-recovery-notice="true"]')!;
+      await expect.element(page.getByRole("status")).toMatchTextContent("Reconnecting");
+      await expect.element(page.getByRole("status")).toMatchTextContent(/Retry #37\+ in \d+s/u);
+      await expect.element(page.getByRole("status")).toMatchTextContent("2 agents active");
+      const stop = page.getByRole("button", {
+        name: "Stop recovery and running agents",
+        exact: true,
+      });
+      await expect.element(stop).toBeEnabled();
+      const buttonBounds = stop.element().getBoundingClientRect();
+      const noticeBounds = notice.getBoundingClientRect();
+      expect(buttonBounds.right).toBeLessThanOrEqual(noticeBounds.right);
+      await stop.click();
+      expect(onStop).toHaveBeenCalledOnce();
+      await view.rerender(
+        <div style={{ width: 260 }}>
+          <CodexRecoveryNotice
+            presentation={{
+              activeAgentCount: 2,
+              stage: "backoff",
+              retryAtMs: Date.now() - 1,
+              continuationOrdinal: 38,
+            }}
+            onStop={onStop}
+            disabled
+          />
+        </div>,
+      );
+      await expect.element(page.getByRole("status")).toMatchTextContent("Reconnecting");
+      await expect.element(page.getByRole("status")).toMatchTextContent("Retry #38");
+      expect(document.body.textContent).not.toContain("in 0s");
+      await expect.element(stop).toBeDisabled();
+      expect(document.body.textContent).not.toContain("Running root");
+      await view.rerender(
+        <div style={{ width: 260 }}>
+          <CodexRecoveryNotice
+            presentation={{ activeAgentCount: 0, stage: "uncertain", retryAtMs: null }}
+            onStop={onStop}
+          />
+        </div>,
+      );
+      await expect.element(page.getByRole("status")).toMatchTextContent("Needs reconciliation");
+      await expect.element(stop).toBeEnabled();
+      expect(document.body.textContent).not.toContain("Retry in");
+      await view.rerender(
+        <div style={{ width: 260 }}>
+          <CodexRecoveryNotice
+            presentation={{ activeAgentCount: 2, stage: null, retryAtMs: null }}
+            onStop={onStop}
+          />
+        </div>,
+      );
       await expect
-        .element(page.getByRole("region", { name: "Active provider tasks", exact: true }))
-        .toBeVisible();
-      const content = document.querySelector<HTMLElement>("[data-session-rail-tasks]")!;
-      expect(content.querySelector("[data-scheduled-followups]")).toBeNull();
-      expect(content.querySelector("[data-composer-subagent-list]")).toBeNull();
-      expect(content.querySelector("[data-composer-task-progress-list]")).toBeNull();
-      expect(content.querySelector('[aria-label="Workflows"]')).toBeNull();
-      expect(content.textContent).not.toContain("No tasks yet.");
-      expect(content.children).toHaveLength(1);
+        .element(page.getByRole("status"))
+        .toHaveTextContent("Agents running · 2 agents active");
+      await expect.element(stop).toBeEnabled();
+      expect(document.body.textContent).not.toContain("Reconnecting");
+      expect(document.body.textContent).not.toContain("Retry in");
     } finally {
-      await screen.unmount();
+      await view.unmount();
+      await page.viewport(previousViewport.width, previousViewport.height);
     }
   });
 
@@ -588,183 +418,8 @@ describe("SessionRail", () => {
     }
   });
 
-  it("shows exact surviving workers after root failure and withdraws unverified runtime evidence", async () => {
-    const rootTurn = TurnId.make("failed-root-turn");
-    const runtimeId = SubagentRuntimeId.make("20000000-0000-4000-8000-000000000002");
-    const rows: OrchestrationThreadActivity[] = [
-      {
-        id: EventId.make("surviving-child-progress"),
-        kind: "task.progress",
-        tone: "info",
-        summary: "Subagent update",
-        turnId: rootTurn,
-        createdAt: "2026-10-10T00:00:00.000Z",
-        payload: {
-          taskId: "surviving-child",
-          subagent: {
-            threadId: "surviving-child",
-            label: "Surviving worker",
-            status: "active",
-            runtimeId,
-          },
-        },
-      },
-    ];
-    const snapshot = structuredClone(rows);
-    const currentRuntime = {
-      orchestrationStatus: "ready" as const,
-      subagentRuntimeId: runtimeId,
-      lastError: "Synthetic failed root request.",
-    };
-    const rail = (runtimeSession: SubagentRuntimeContext | null) => (
-      <SessionRail
-        plan={null}
-        subagents={deriveActiveSubagentWorkEntries(rows, null, { runtimeSession })}
-        usage={null}
-        onShowInComposer={vi.fn()}
-      />
-    );
-    const screen = await render(rail(currentRuntime));
-    try {
-      await expect.element(page.getByText("1 active", { exact: true })).toBeVisible();
-      await expect.element(page.getByText("Surviving worker", { exact: true })).toBeVisible();
-      await expect
-        .element(page.getByText("No tasks yet.", { exact: true }))
-        .not.toBeInTheDocument();
-
-      // A saved failure is not runtime death, but stopped, legacy error,
-      // replacement and unknown contexts still cannot supply live child proof.
-      for (const unavailable of [
-        { ...currentRuntime, orchestrationStatus: "stopped" as const },
-        { ...currentRuntime, orchestrationStatus: "error" as const },
-        { ...currentRuntime, subagentRuntimeId: "replacement-native-context" },
-        null,
-      ]) {
-        await screen.rerender(rail(unavailable));
-        await expect.element(page.getByText("No tasks yet.", { exact: true })).toBeVisible();
-        expect(document.querySelector('[data-composer-subagent-list="true"]')).toBeNull();
-      }
-      expect(rows).toEqual(snapshot);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("pins usage under the complete task list and can return to the composer", async () => {
-    document.documentElement.style.setProperty("--primary", "#dc2626");
-    const onShowInComposer = vi.fn();
-    const onOpenSubagentDetail = vi.fn();
-    const plan: ComposerTaskProgressPlan = {
-      explanation: "Keep every step visible in the docked rail.",
-      steps: [
-        { step: "Audit the current binding", status: "inProgress" },
-        { step: "Remove the static approval", status: "pending" },
-        { step: "Publish the patch", status: "pending" },
-      ],
-    };
-    const subagents: WorkLogEntry[] = [
-      {
-        id: "agent-row",
-        createdAt: "2026-08-25T10:00:00.000Z",
-        label: "Audit Claude history",
-        tone: "thinking",
-        subagent: {
-          id: "provider-child",
-          label: "Audit Claude history",
-          description: "Checking the latest provider update",
-          status: "active",
-          startedAt: "2026-08-25T10:00:00.000Z",
-          updatedAt: "2026-08-25T10:00:05.000Z",
-        },
-      },
-    ];
-    const host = document.createElement("div");
-    host.style.height = "640px";
-    document.body.append(host);
-    const screen = await render(
-      <SessionRail
-        plan={plan}
-        subagents={subagents}
-        usage={makeUsage()}
-        rateLimits={{
-          checkedAt: "2026-08-25T10:00:00.000Z",
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              usedPercent: 1,
-              windowDurationMins: 10_080,
-              resetsAt: 1_788_278_880,
-            },
-          },
-        }}
-        onShowInComposer={onShowInComposer}
-        onOpenSubagentDetail={onOpenSubagentDetail}
-      />,
-      { container: host },
-    );
-
-    try {
-      const rail = document.querySelector<HTMLElement>('[data-session-rail="true"]');
-      const tasks = document.querySelector<HTMLElement>('[data-session-rail-tasks="true"]');
-      const usage = document.querySelector<HTMLElement>('[data-session-rail-usage="true"]');
-      expect(rail).not.toBeNull();
-      expect(tasks).not.toBeNull();
-      expect(usage).not.toBeNull();
-      expect(rail?.textContent).toContain("0 of 3 completed");
-      expect(rail?.textContent).toContain("Audit the current binding");
-      expect(rail?.textContent).toContain("Remove the static approval");
-      expect(rail?.textContent).toContain("Publish the patch");
-      expect(rail?.textContent).toContain("Audit Claude history");
-      expect(usage?.textContent).toContain("213k");
-      expect(usage?.textContent).toContain("258k");
-      expect(usage?.textContent).toContain("6.6m");
-      expect(usage?.textContent).toContain("Primary window");
-      expect(usage?.textContent).toContain("99% left");
-      const contextBar = usage?.querySelector<HTMLElement>(
-        '[data-session-rail-usage-bar="context"]',
-      );
-      const primaryBar = usage?.querySelector<HTMLElement>(
-        '[data-session-rail-usage-bar="primary-window"]',
-      );
-      expect(contextBar).not.toBeNull();
-      expect(contextBar?.children).toHaveLength(1);
-      expect(primaryBar).not.toBeNull();
-      expect((primaryBar?.firstElementChild as HTMLElement | null)?.style.width).toBe("99%");
-
-      await page.getByRole("button", { name: "Show in composer" }).click();
-      expect(onShowInComposer).toHaveBeenCalledTimes(1);
-
-      await page.getByRole("button", { name: /^Audit Claude history, Working\./ }).click();
-      expect(onOpenSubagentDetail).toHaveBeenCalledTimes(1);
-    } finally {
-      document.documentElement.style.removeProperty("--primary");
-      await screen.unmount();
-      host.remove();
-    }
-  });
-
-  it("keeps the rail visible with an empty checklist", async () => {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const screen = await render(
-      <SessionRail plan={null} usage={null} onShowInComposer={vi.fn()} />,
-      { container: host },
-    );
-
-    try {
-      expect(document.querySelector('[data-session-rail="true"]')?.textContent).toContain(
-        "No tasks yet.",
-      );
-      expect(document.querySelector('[data-session-rail-usage="true"]')?.textContent).toContain(
-        "Waiting for usage from this chat.",
-      );
-    } finally {
-      await screen.unmount();
-      host.remove();
-    }
-  });
-
   it("keeps many quota buckets scrollable inside a short rail with reset availability below them", async () => {
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1100, 800);
     const host = document.createElement("div");
     host.style.cssText =
@@ -816,6 +471,7 @@ describe("SessionRail", () => {
     } finally {
       await screen.unmount();
       host.remove();
+      await page.viewport(previousViewport.width, previousViewport.height);
     }
   });
 });

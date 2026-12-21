@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@cafecode/client-runtime";
+import { scopeProjectRef, scopeThreadRef } from "@cafecode/client-runtime";
 import {
   CheckpointRef,
   DEFAULT_MODEL,
@@ -18,8 +18,12 @@ import {
   TurnId,
   type OrchestrationEvent,
   type OrchestrationQueuedFollowUp,
+  type OrchestrationSession,
   type OrchestrationShellSnapshot,
   type OrchestrationShellStreamEvent,
+  type OrchestrationThread,
+  type OrchestrationThreadShell,
+  type SubagentLimits,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
 
@@ -32,6 +36,8 @@ import {
   selectBootstrapCompleteForEnvironment,
   selectEnvironmentState,
   selectProjectsAcrossEnvironments,
+  selectSidebarThreadsAcrossEnvironments,
+  selectSidebarThreadsForProjectRef,
   selectThreadByRef,
   selectThreadDetailHydratedByRef,
   selectThreadExistsByRef,
@@ -4539,5 +4545,835 @@ describe("incremental orchestration updates", () => {
     );
     expect(threadsOf(clearedHydrated)[0]?.queuedFollowUps).toBeUndefined();
     expect(threadsOf(clearedHydrated)[0]?.followUpQueuePaused).toBeUndefined();
+  });
+});
+
+describe("independent exact-chat Codex context-policy authority", () => {
+  const environmentId = EnvironmentId.make("context-local");
+  const threadId = ThreadId.make("context-chat");
+  const timestamp = "2026-10-12T00:00:00.000Z";
+  const empty: AppState = { activeEnvironmentId: environmentId, environmentStateById: {} };
+
+  function detail(value?: number | null, id = threadId): OrchestrationThread {
+    return {
+      id,
+      projectId: null,
+      title: "Synthetic context chat",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      ...(value !== undefined ? { codexContextWindowOverride: value } : {}),
+      branch: null,
+      worktreePath: null,
+      latestTurn: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: null,
+      deletedAt: null,
+      messages: [],
+      activities: [],
+      proposedPlans: [],
+      checkpoints: [],
+      session: null,
+      goal: null,
+    };
+  }
+
+  function shell(value?: number | null, id = threadId): OrchestrationThreadShell {
+    return {
+      ...detail(value, id),
+      latestUserMessageAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+    };
+  }
+
+  function meta(sequence: number, value?: number | null): OrchestrationEvent {
+    return {
+      type: "thread.meta-updated",
+      sequence,
+      eventId: EventId.make(`context-${sequence}`),
+      aggregateKind: "thread",
+      aggregateId: threadId,
+      occurredAt: timestamp,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      payload: {
+        threadId,
+        title: "Unrelated metadata",
+        updatedAt: timestamp,
+        ...(value !== undefined ? { codexContextWindowOverride: value } : {}),
+      },
+    };
+  }
+
+  function authority(state: AppState) {
+    const current = selectEnvironmentState(state, environmentId);
+    return {
+      value: current.threadShellById[threadId]?.codexContextWindowOverride,
+      sequence: current.codexContextPolicySequenceByThreadId?.[threadId],
+    };
+  }
+
+  it.each([750_000, null, undefined])(
+    "refuses old shell/detail replacements of a newer policy (%s)",
+    (older) => {
+      const current = syncServerThreadDetail(empty, detail(500_000), environmentId, 5);
+      expect(
+        authority(
+          applyShellEvent(
+            current,
+            { kind: "thread-upserted", sequence: 4, thread: shell(older) },
+            environmentId,
+          ),
+        ),
+      ).toEqual({ value: 500_000, sequence: 5 });
+      expect(authority(syncServerThreadDetail(current, detail(older), environmentId, 4))).toEqual({
+        value: 500_000,
+        sequence: 5,
+      });
+      expect(authority(syncServerThreadDetail(current, detail(older), environmentId))).toEqual({
+        value: 500_000,
+        sequence: 5,
+      });
+    },
+  );
+
+  it("retains explicit Reset and advances equal-value witnesses without unrelated certification", () => {
+    let state = syncServerThreadDetail(empty, detail(500_000), environmentId, 5);
+    state = applyOrchestrationEvent(state, meta(6, null), environmentId);
+    expect(authority(state)).toEqual({ value: null, sequence: 6 });
+    state = applyOrchestrationEvent(state, meta(9), environmentId);
+    expect(authority(state)).toEqual({ value: null, sequence: 6 });
+    const event = meta(10);
+    if (event.type !== "thread.meta-updated") throw new Error("fixture discriminant");
+    state = applyOrchestrationEvent(
+      state,
+      { ...event, payload: { ...event.payload, subagentLimits: { codex: 12 } } },
+      environmentId,
+    );
+    expect(authority(state)).toEqual({ value: null, sequence: 6 });
+    state = syncServerThreadDetail(state, detail(null), environmentId, 12);
+    expect(authority(state)).toEqual({ value: null, sequence: 12 });
+    expect(authority(applyOrchestrationEvent(state, meta(11, 1_000_000), environmentId))).toEqual({
+      value: null,
+      sequence: 12,
+    });
+  });
+
+  it("another chat/environment or an old omission cannot retire the owning policy", () => {
+    let current = syncServerThreadDetail(empty, detail(500_000), environmentId, 5);
+    current = applyShellEvent(
+      current,
+      {
+        kind: "thread-upserted",
+        sequence: 30,
+        thread: shell(750_000, ThreadId.make("other-chat")),
+      },
+      environmentId,
+    );
+    current = syncServerThreadDetail(
+      current,
+      detail(null),
+      EnvironmentId.make("other-environment"),
+      40,
+    );
+    const omitted = syncServerShellSnapshot(
+      current,
+      { snapshotSequence: 4, projects: [], threads: [], updatedAt: timestamp },
+      environmentId,
+    );
+    expect(authority(omitted)).toEqual({ value: 500_000, sequence: 5 });
+    expect(
+      authority(
+        applyShellEvent(omitted, { kind: "thread-removed", sequence: 4, threadId }, environmentId),
+      ),
+    ).toEqual({ value: 500_000, sequence: 5 });
+    expect(
+      authority(
+        applyShellEvent(omitted, { kind: "thread-removed", sequence: 6, threadId }, environmentId),
+      ),
+    ).toEqual({ value: undefined, sequence: undefined });
+  });
+});
+
+describe("renderer thread error provenance", () => {
+  const originLocalEnvironmentId = EnvironmentId.make("error-origin-local");
+  const originRemoteEnvironmentId = EnvironmentId.make("error-origin-remote");
+  const threadId = ThreadId.make("error-origin-chat");
+  const timestamp = "2026-10-12T00:00:00.000Z";
+  const providerError = "Synthetic provider stream disconnected before completion";
+  const localError = "Synthetic local attachment validation failed";
+  const empty: AppState = {
+    activeEnvironmentId: originLocalEnvironmentId,
+    environmentStateById: {},
+  };
+
+  function session(lastError: string | null = providerError): OrchestrationSession {
+    return {
+      threadId,
+      status: lastError === null ? "ready" : "error",
+      providerName: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      runtimeMode: "approval-required",
+      activeTurnId: null,
+      lastError,
+      updatedAt: timestamp,
+    };
+  }
+
+  function metadata(nativeSession: OrchestrationSession | null) {
+    return {
+      id: threadId,
+      projectId: null,
+      title: "Synthetic error provenance chat",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      branch: null,
+      worktreePath: null,
+      latestTurn: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: null,
+      deletedAt: null,
+      session: nativeSession,
+    };
+  }
+
+  function detail(nativeSession: OrchestrationSession | null = session()): OrchestrationThread {
+    return {
+      ...metadata(nativeSession),
+      messages: [],
+      proposedPlans: [],
+      activities: [],
+      checkpoints: [],
+      goal: null,
+    };
+  }
+
+  function shell(nativeSession: OrchestrationSession | null = session()): OrchestrationThreadShell {
+    return {
+      ...metadata(nativeSession),
+      latestUserMessageAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+    };
+  }
+
+  function shellSnapshot(
+    nativeSession: OrchestrationSession | null = session(),
+    sequence = 1,
+  ): OrchestrationShellSnapshot {
+    return {
+      snapshotSequence: sequence,
+      projects: [],
+      threads: [shell(nativeSession)],
+      updatedAt: timestamp,
+    };
+  }
+
+  function sessionEvent(
+    nativeSession: OrchestrationSession,
+    sequence = 2,
+  ): Extract<OrchestrationEvent, { type: "thread.session-set" }> {
+    return {
+      sequence,
+      eventId: EventId.make(`error-origin-session-${sequence}`),
+      aggregateKind: "thread",
+      aggregateId: threadId,
+      occurredAt: timestamp,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "thread.session-set",
+      payload: { threadId, session: nativeSession },
+    };
+  }
+
+  it.each([originLocalEnvironmentId, originRemoteEnvironmentId])(
+    "marks provider errors received through detail or shell snapshots in %s",
+    (environmentId) => {
+      const ref = scopeThreadRef(environmentId, threadId);
+      const nativeDetail = detail();
+      const nativeShell = shellSnapshot();
+      const beforeDetail = JSON.stringify(nativeDetail);
+      const beforeShell = JSON.stringify(nativeShell);
+      for (const state of [
+        syncServerThreadDetail(empty, nativeDetail, environmentId, 1),
+        syncServerShellSnapshot(empty, nativeShell, environmentId),
+      ]) {
+        const thread = selectThreadByRef(state, ref);
+        expect(thread?.error).toBe(providerError);
+        expect(thread?.errorOrigin).toBe("provider");
+        expect(thread?.session?.lastError).toBe(providerError);
+        // Provenance comes from the receiving path, not a Work Log receipt,
+        // terminal-turn witness, or a materialized native runtime identity.
+        expect(thread?.activities).toEqual([]);
+        expect(thread?.latestTurn).toBeNull();
+        expect(thread?.session?.subagentRuntimeId).toBeUndefined();
+      }
+      expect(JSON.stringify(nativeDetail)).toBe(beforeDetail);
+      expect(JSON.stringify(nativeShell)).toBe(beforeShell);
+    },
+  );
+
+  it("marks local validation without altering the canonical provider failure", () => {
+    const ref = scopeThreadRef(originLocalEnvironmentId, threadId);
+    const received = syncServerThreadDetail(empty, detail(), originLocalEnvironmentId, 1);
+    const canonicalSession = selectThreadByRef(received, ref)?.session;
+    const failedLocally = setError(received, ref, localError);
+
+    expect(selectThreadByRef(failedLocally, ref)).toMatchObject({
+      error: localError,
+      errorOrigin: "local",
+    });
+    expect(selectThreadByRef(failedLocally, ref)?.session).toBe(canonicalSession);
+    expect(canonicalSession?.lastError).toBe(providerError);
+    expect(setError(failedLocally, ref, localError)).toBe(failedLocally);
+
+    const cleared = setError(failedLocally, ref, null);
+    expect(selectThreadByRef(cleared, ref)?.error).toBeNull();
+    expect(selectThreadByRef(cleared, ref)?.errorOrigin).toBeUndefined();
+    expect(selectThreadByRef(cleared, ref)?.session).toBe(canonicalSession);
+    expect(canonicalSession?.lastError).toBe(providerError);
+  });
+
+  it("changes same-text local provenance back to provider on an authoritative session event", () => {
+    const ref = scopeThreadRef(originLocalEnvironmentId, threadId);
+    const received = syncServerThreadDetail(empty, detail(), originLocalEnvironmentId, 1);
+    const failedLocally = setError(received, ref, providerError);
+    const localEnvironment = selectEnvironmentState(failedLocally, originLocalEnvironmentId);
+    const localThread = selectThreadByRef(failedLocally, ref);
+
+    expect(failedLocally).not.toBe(received);
+    expect(localThread?.errorOrigin).toBe("local");
+    const refreshed = applyOrchestrationEvent(
+      failedLocally,
+      sessionEvent(session()),
+      originLocalEnvironmentId,
+    );
+    const refreshedEnvironment = selectEnvironmentState(refreshed, originLocalEnvironmentId);
+    const refreshedThread = selectThreadByRef(refreshed, ref);
+    expect(refreshedThread?.error).toBe(providerError);
+    expect(refreshedThread?.errorOrigin).toBe("provider");
+    expect(refreshedThread).not.toBe(localThread);
+    expect(refreshedEnvironment.threadShellById[threadId]).not.toBe(
+      localEnvironment.threadShellById[threadId],
+    );
+    // Even with identical provider error text and timestamps, an origin-only
+    // update must invalidate the renderer shell without rewriting native truth.
+    expect(refreshedThread?.session).toBe(localThread?.session);
+    expect(refreshedEnvironment.threadSessionById).toBe(localEnvironment.threadSessionById);
+  });
+
+  it.each(["snapshot", "upsert", "detail"] as const)(
+    "does not carry local provenance into a same-text authoritative %s refresh",
+    (channel) => {
+      const ref = scopeThreadRef(originLocalEnvironmentId, threadId);
+      const received = syncServerShellSnapshot(empty, shellSnapshot(), originLocalEnvironmentId);
+      const failedLocally = setError(received, ref, providerError);
+      const localThread = selectThreadByRef(failedLocally, ref);
+      expect(localThread?.errorOrigin).toBe("local");
+
+      const refreshed =
+        channel === "snapshot"
+          ? syncServerShellSnapshot(
+              failedLocally,
+              shellSnapshot(session(), 2),
+              originLocalEnvironmentId,
+            )
+          : channel === "upsert"
+            ? applyShellEvent(
+                failedLocally,
+                { kind: "thread-upserted", sequence: 2, thread: shell() },
+                originLocalEnvironmentId,
+              )
+            : syncServerThreadDetail(failedLocally, detail(), originLocalEnvironmentId, 2);
+      const refreshedThread = selectThreadByRef(refreshed, ref);
+      expect(refreshedThread?.error).toBe(providerError);
+      expect(refreshedThread?.errorOrigin).toBe("provider");
+      expect(refreshedThread?.session?.lastError).toBe(providerError);
+      expect(refreshedThread).not.toBe(localThread);
+      expect(
+        selectEnvironmentState(refreshed, originLocalEnvironmentId).threadShellById[threadId],
+      ).not.toBe(
+        selectEnvironmentState(failedLocally, originLocalEnvironmentId).threadShellById[threadId],
+      );
+    },
+  );
+
+  it.each(["snapshot", "upsert", "detail", "session"] as const)(
+    "clears the renderer origin when the authoritative %s clears the error",
+    (channel) => {
+      const ref = scopeThreadRef(originLocalEnvironmentId, threadId);
+      const received = syncServerThreadDetail(empty, detail(), originLocalEnvironmentId, 1);
+      const failedLocally = setError(received, ref, localError);
+      const healthySession = session(null);
+      const cleared =
+        channel === "snapshot"
+          ? syncServerShellSnapshot(
+              failedLocally,
+              shellSnapshot(healthySession, 2),
+              originLocalEnvironmentId,
+            )
+          : channel === "upsert"
+            ? applyShellEvent(
+                failedLocally,
+                { kind: "thread-upserted", sequence: 2, thread: shell(healthySession) },
+                originLocalEnvironmentId,
+              )
+            : channel === "detail"
+              ? syncServerThreadDetail(
+                  failedLocally,
+                  detail(healthySession),
+                  originLocalEnvironmentId,
+                  2,
+                )
+              : applyOrchestrationEvent(
+                  failedLocally,
+                  sessionEvent(healthySession),
+                  originLocalEnvironmentId,
+                );
+      expect(selectThreadByRef(cleared, ref)?.error).toBeNull();
+      expect(selectThreadByRef(cleared, ref)?.errorOrigin).toBeUndefined();
+      expect(selectThreadByRef(cleared, ref)?.session?.lastError).toBeUndefined();
+    },
+  );
+
+  it("does not retain a local origin across detail hydration without a provider session", () => {
+    const ref = scopeThreadRef(originLocalEnvironmentId, threadId);
+    const received = syncServerShellSnapshot(empty, shellSnapshot(null), originLocalEnvironmentId);
+    const failedLocally = setError(received, ref, localError);
+    const hydrated = syncServerThreadDetail(
+      failedLocally,
+      detail(null),
+      originLocalEnvironmentId,
+      2,
+    );
+
+    expect(selectThreadByRef(failedLocally, ref)?.errorOrigin).toBe("local");
+    expect(selectThreadByRef(hydrated, ref)?.error).toBeNull();
+    expect(selectThreadByRef(hydrated, ref)?.errorOrigin).toBeUndefined();
+    expect(selectThreadByRef(hydrated, ref)?.session).toBeNull();
+  });
+
+  it("binds local provenance to the exact environment even for equal thread identifiers", () => {
+    const localRef = scopeThreadRef(originLocalEnvironmentId, threadId);
+    const remoteRef = scopeThreadRef(originRemoteEnvironmentId, threadId);
+    const withLocal = syncServerThreadDetail(empty, detail(), originLocalEnvironmentId, 1);
+    const both = syncServerThreadDetail(withLocal, detail(), originRemoteEnvironmentId, 1);
+    const remoteBefore = selectEnvironmentState(both, originRemoteEnvironmentId);
+    const failedLocally = setError(both, localRef, providerError);
+
+    expect(selectThreadByRef(failedLocally, localRef)?.errorOrigin).toBe("local");
+    expect(selectThreadByRef(failedLocally, remoteRef)?.errorOrigin).toBe("provider");
+    expect(selectEnvironmentState(failedLocally, originRemoteEnvironmentId)).toBe(remoteBefore);
+
+    const localBefore = selectEnvironmentState(failedLocally, originLocalEnvironmentId);
+    const refreshedRemote = applyOrchestrationEvent(
+      failedLocally,
+      sessionEvent(session()),
+      originRemoteEnvironmentId,
+    );
+    expect(selectEnvironmentState(refreshedRemote, originLocalEnvironmentId)).toBe(localBefore);
+    expect(selectThreadByRef(refreshedRemote, localRef)?.errorOrigin).toBe("local");
+    expect(selectThreadByRef(refreshedRemote, remoteRef)?.errorOrigin).toBe("provider");
+  });
+});
+
+describe("shell snapshot project membership", () => {
+  const snapshotLocalEnvironmentId = EnvironmentId.make("snapshot-local");
+  const snapshotRemoteEnvironmentId = EnvironmentId.make("snapshot-remote");
+  const firstProjectId = ProjectId.make("snapshot-first-project");
+  const secondProjectId = ProjectId.make("snapshot-second-project");
+  const timestamp = "2026-10-05T00:00:00.000Z";
+  const empty: AppState = {
+    activeEnvironmentId: snapshotLocalEnvironmentId,
+    environmentStateById: {},
+  };
+
+  function shell(id: string, projectId: ProjectId | null): OrchestrationThreadShell {
+    return {
+      id: ThreadId.make(id),
+      projectId,
+      title: id,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      latestTurn: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: null,
+      deletedAt: null,
+      session: null,
+      latestUserMessageAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+    };
+  }
+
+  function snapshot(
+    threads: readonly OrchestrationThreadShell[],
+    snapshotSequence: number,
+  ): OrchestrationShellSnapshot {
+    return {
+      snapshotSequence,
+      projects: [firstProjectId, secondProjectId].map((id) => ({
+        id,
+        title: id,
+        workspaceRoot: `/synthetic/${id}`,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })),
+      threads,
+      updatedAt: timestamp,
+    };
+  }
+
+  it.each([snapshotLocalEnvironmentId, snapshotRemoteEnvironmentId])(
+    "keeps project threads discoverable through repeated snapshots in %s",
+    (environmentId) => {
+      const otherEnvironmentId =
+        environmentId === snapshotLocalEnvironmentId
+          ? snapshotRemoteEnvironmentId
+          : snapshotLocalEnvironmentId;
+      const threads = [
+        shell("first-chat", firstProjectId),
+        shell("second-chat", firstProjectId),
+        shell("other-project-chat", secondProjectId),
+        shell("standalone-chat", null),
+      ];
+      let state = syncServerShellSnapshot(empty, snapshot(threads, 1), otherEnvironmentId);
+      const otherEnvironment = selectEnvironmentState(state, otherEnvironmentId);
+
+      for (const sequence of [1, 2, 3]) {
+        state = syncServerShellSnapshot(state, snapshot(threads, sequence), environmentId);
+        const environment = selectEnvironmentState(state, environmentId);
+        expect(environment.threadIds).toEqual(threads.map((thread) => thread.id));
+        expect(environment.threadIdsByProjectId).toEqual({
+          [firstProjectId]: [threads[0]!.id, threads[1]!.id],
+          [secondProjectId]: [threads[2]!.id],
+        });
+        expect(
+          selectSidebarThreadsForProjectRef(
+            state,
+            scopeProjectRef(environmentId, firstProjectId),
+          ).map((thread) => thread.id),
+        ).toEqual([threads[0]!.id, threads[1]!.id]);
+        expect(selectSidebarThreadsAcrossEnvironments(state)).toHaveLength(8);
+        expect(environment.messageIdsByThreadId).toEqual({});
+        expect(selectEnvironmentState(state, otherEnvironmentId)).toBe(otherEnvironment);
+      }
+    },
+  );
+
+  it("registers a project thread whose Desk detail arrived before the shell snapshot", () => {
+    const thread = shell("desk-chat", firstProjectId);
+    const message = {
+      id: MessageId.make("desk-message"),
+      role: "user" as const,
+      text: "Synthetic saved message",
+      turnId: null,
+      streaming: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const current = syncServerThreadDetail(
+      empty,
+      {
+        ...thread,
+        subagentLimits: { codex: 6 },
+        messages: [message],
+        activities: [],
+        proposedPlans: [],
+        checkpoints: [],
+        goal: null,
+      },
+      snapshotLocalEnvironmentId,
+      5,
+    );
+    const before = selectEnvironmentState(current, snapshotLocalEnvironmentId);
+    const next = syncServerShellSnapshot(
+      current,
+      snapshot([thread], 4),
+      snapshotLocalEnvironmentId,
+    );
+    const environment = selectEnvironmentState(next, snapshotLocalEnvironmentId);
+
+    expect(
+      selectSidebarThreadsForProjectRef(
+        next,
+        scopeProjectRef(snapshotLocalEnvironmentId, firstProjectId),
+      ).map((row) => row.id),
+    ).toEqual([thread.id]);
+    expect(environment.messageByThreadId[thread.id]).toBe(before.messageByThreadId[thread.id]);
+    expect(environment.threadShellById[thread.id]?.subagentLimits).toEqual({ codex: 6 });
+    expect(environment.subagentPolicySequenceByThreadId?.[thread.id]).toBe(5);
+  });
+
+  it("rebuilds only current project memberships when refreshed chats move or disappear", () => {
+    const moved = shell("moved-chat", firstProjectId);
+    const standalone = shell("detached-chat", firstProjectId);
+    const removed = shell("removed-chat", secondProjectId);
+    const current = syncServerShellSnapshot(
+      empty,
+      snapshot([moved, standalone, removed], 1),
+      snapshotLocalEnvironmentId,
+    );
+    const next = syncServerShellSnapshot(
+      current,
+      snapshot(
+        [
+          { ...moved, projectId: secondProjectId },
+          { ...standalone, projectId: null },
+        ],
+        2,
+      ),
+      snapshotLocalEnvironmentId,
+    );
+    const environment = selectEnvironmentState(next, snapshotLocalEnvironmentId);
+
+    expect(environment.threadIdsByProjectId).toEqual({ [secondProjectId]: [moved.id] });
+    expect(environment.threadIds).toEqual([moved.id, standalone.id]);
+    expect(environment.threadShellById[removed.id]).toBeUndefined();
+    expect(
+      selectSidebarThreadsForProjectRef(
+        next,
+        scopeProjectRef(snapshotLocalEnvironmentId, firstProjectId),
+      ),
+    ).toEqual([]);
+    expect(
+      selectSidebarThreadsForProjectRef(
+        next,
+        scopeProjectRef(snapshotLocalEnvironmentId, secondProjectId),
+      ).map((thread) => thread.id),
+    ).toEqual([moved.id]);
+  });
+});
+
+describe("exact-thread subagent policy authority", () => {
+  const environmentId = EnvironmentId.make("policy-local");
+  const threadId = ThreadId.make("policy-chat");
+  const timestamp = "2026-10-03T00:00:00.000Z";
+  const empty: AppState = { activeEnvironmentId: environmentId, environmentStateById: {} };
+
+  function detail(limits?: SubagentLimits, id = threadId): OrchestrationThread {
+    return {
+      id,
+      projectId: null,
+      title: "Synthetic policy chat",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      ...(limits !== undefined ? { subagentLimits: limits } : {}),
+      branch: null,
+      worktreePath: null,
+      latestTurn: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: null,
+      deletedAt: null,
+      messages: [],
+      activities: [],
+      proposedPlans: [],
+      checkpoints: [],
+      session: null,
+      goal: null,
+    };
+  }
+
+  function shell(limits?: SubagentLimits, id = threadId): OrchestrationThreadShell {
+    return {
+      ...detail(limits, id),
+      latestUserMessageAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+    };
+  }
+
+  function meta(sequence: number, limits?: SubagentLimits): OrchestrationEvent {
+    return {
+      type: "thread.meta-updated",
+      sequence,
+      eventId: EventId.make(`policy-event-${sequence}`),
+      aggregateKind: "thread",
+      aggregateId: threadId,
+      occurredAt: timestamp,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      payload: {
+        threadId,
+        title: "An unrelated metadata change",
+        updatedAt: timestamp,
+        ...(limits !== undefined ? { subagentLimits: limits } : {}),
+      },
+    };
+  }
+
+  function authority(state: AppState) {
+    const current = selectEnvironmentState(state, environmentId);
+    return {
+      limits: current.threadShellById[threadId]?.subagentLimits,
+      sequence: current.subagentPolicySequenceByThreadId?.[threadId],
+    };
+  }
+
+  it.each([{ codex: 9 }, undefined])(
+    "preserves newer detail policy over older shell rows (%j)",
+    (older) => {
+      const current = syncServerThreadDetail(empty, detail({ codex: 6 }), environmentId, 5);
+      const event = applyShellEvent(
+        current,
+        { kind: "thread-upserted", sequence: 4, thread: shell(older) },
+        environmentId,
+      );
+      expect(authority(event)).toEqual({ limits: { codex: 6 }, sequence: 5 });
+      const snapshot = syncServerShellSnapshot(
+        current,
+        {
+          snapshotSequence: 4,
+          projects: [],
+          threads: [shell(older)],
+          updatedAt: timestamp,
+        },
+        environmentId,
+      );
+      expect(authority(snapshot)).toEqual({ limits: { codex: 6 }, sequence: 5 });
+    },
+  );
+
+  it.each([{ codex: 9 }, undefined])(
+    "preserves newer shell policy over older or unsequenced detail (%j)",
+    (older) => {
+      const current = applyShellEvent(
+        empty,
+        { kind: "thread-upserted", sequence: 5, thread: shell({ codex: 6 }) },
+        environmentId,
+      );
+      for (const sequence of [4, undefined]) {
+        expect(
+          authority(syncServerThreadDetail(current, detail(older), environmentId, sequence)),
+        ).toEqual({ limits: { codex: 6 }, sequence: 5 });
+      }
+      const absent = syncServerThreadDetail(current, detail(), environmentId, 6);
+      expect(authority(absent)).toEqual({ limits: undefined, sequence: 6 });
+      const reset = syncServerThreadDetail(absent, detail({}), environmentId, 7);
+      expect(authority(reset)).toEqual({ limits: {}, sequence: 7 });
+    },
+  );
+
+  it("advances equal-policy snapshot witnesses while rejecting old metadata replacements", () => {
+    let state = syncServerThreadDetail(empty, detail({ codex: 6 }), environmentId, 5);
+    state = syncServerThreadDetail(state, detail({ codex: 6 }), environmentId, 8);
+    expect(authority(state)).toEqual({ limits: { codex: 6 }, sequence: 8 });
+    state = applyOrchestrationEvent(state, meta(7, { codex: 9 }), environmentId);
+    expect(authority(state)).toEqual({ limits: { codex: 6 }, sequence: 8 });
+    state = applyOrchestrationEvent(state, meta(9, {}), environmentId);
+    expect(authority(state)).toEqual({ limits: {}, sequence: 9 });
+  });
+
+  it("does not certify policy through omitted metadata, another chat or another environment", () => {
+    let state = syncServerThreadDetail(empty, detail({ codex: 6 }), environmentId, 5);
+    state = applyOrchestrationEvent(state, meta(20), environmentId);
+    state = applyShellEvent(
+      state,
+      {
+        kind: "thread-upserted",
+        sequence: 30,
+        thread: shell({ codex: 10 }, ThreadId.make("other-chat")),
+      },
+      environmentId,
+    );
+    state = syncServerThreadDetail(
+      state,
+      detail({ codex: 12 }),
+      EnvironmentId.make("other-environment"),
+      40,
+    );
+    expect(authority(state)).toEqual({ limits: { codex: 6 }, sequence: 5 });
+    const event = meta(50);
+    const turn: OrchestrationEvent = {
+      ...event,
+      type: "thread.turn-start-requested",
+      payload: {
+        threadId,
+        messageId: MessageId.make("policy-message"),
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: timestamp,
+      },
+    };
+    state = applyOrchestrationEvent(state, turn, environmentId);
+    expect(authority(state)).toEqual({ limits: { codex: 6 }, sequence: 5 });
+    state = applyOrchestrationEvent(
+      state,
+      { ...turn, sequence: 51, payload: { ...turn.payload, subagentLimits: {} } },
+      environmentId,
+    );
+    expect(authority(state)).toEqual({ limits: {}, sequence: 51 });
+  });
+
+  it("removes exact-thread authority with the deleted shell", () => {
+    const current = syncServerThreadDetail(empty, detail({ codex: 6 }), environmentId, 5);
+    const next = applyShellEvent(
+      current,
+      { kind: "thread-removed", sequence: 6, threadId },
+      environmentId,
+    );
+    expect(authority(next)).toEqual({ limits: undefined, sequence: undefined });
+  });
+
+  it("preserves a newer focused row over old omission/removal and admits current deletion", () => {
+    const current = syncServerThreadDetail(empty, detail({ codex: 6 }), environmentId, 5);
+    const omitted = syncServerShellSnapshot(
+      current,
+      {
+        snapshotSequence: 4,
+        projects: [],
+        threads: [],
+        updatedAt: timestamp,
+      },
+      environmentId,
+    );
+    expect(authority(omitted)).toEqual({ limits: { codex: 6 }, sequence: 5 });
+    expect(selectEnvironmentState(omitted, environmentId).threadIds).toContain(threadId);
+    const shellRemoved = applyShellEvent(
+      omitted,
+      { kind: "thread-removed", sequence: 4, threadId },
+      environmentId,
+    );
+    expect(shellRemoved).toBe(omitted);
+    const deleted: OrchestrationEvent = {
+      ...meta(4),
+      type: "thread.deleted",
+      payload: { threadId, deletedAt: timestamp },
+    };
+    expect(applyOrchestrationEvent(omitted, deleted, environmentId)).toBe(omitted);
+    const newerOmission = syncServerShellSnapshot(
+      omitted,
+      {
+        snapshotSequence: 6,
+        projects: [],
+        threads: [],
+        updatedAt: timestamp,
+      },
+      environmentId,
+    );
+    expect(authority(newerOmission)).toEqual({ limits: undefined, sequence: undefined });
+    expect(selectEnvironmentState(newerOmission, environmentId).threadIds).not.toContain(threadId);
   });
 });

@@ -1,11 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import type { ServerConfigShape } from "../../config.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerAuthPolicy } from "../Services/ServerAuthPolicy.ts";
+import { deriveAuthClientMetadata } from "../utils.ts";
 import { ServerAuthPolicyLive } from "./ServerAuthPolicy.ts";
 
 const makeServerAuthPolicyLayer = (overrides?: Partial<ServerConfigShape>) =>
@@ -140,4 +142,28 @@ it.layer(NodeServices.layer)("ServerAuthPolicyLive", (it) => {
       ),
     ),
   );
+});
+
+describe("deriveAuthClientMetadata", () => {
+  it("labels Electron user agents as Electron instead of Chrome", () => {
+    const metadata = deriveAuthClientMetadata({
+      request: {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) t3code/0.0.15 Chrome/136.0.7103.93 Electron/36.3.2 Safari/537.36",
+        },
+        remoteAddress: Option.some("::ffff:127.0.0.1"),
+        source: {
+          remoteAddress: "::ffff:127.0.0.1",
+        },
+      } as never,
+    });
+
+    expect(metadata).toMatchObject({
+      browser: "Electron",
+      deviceType: "desktop",
+      ipAddress: "127.0.0.1",
+      os: "macOS",
+    });
+  });
 });

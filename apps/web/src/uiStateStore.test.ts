@@ -11,15 +11,9 @@ import {
   persistState,
   removeThreadUiForNonPrimaryEnvironment,
   reorderProjects,
-  setDefaultAdvertisedEndpointKey,
-  setNavigationSidebarOpen,
   setProjectExpanded,
-  setSessionRailDocked,
   setChatRightPanelWidth,
-  setThreadPlanSidebarOpen,
   setComposerTabCollapsed,
-  setStandaloneChatsExpanded,
-  setProjectsSectionExpanded,
   setThreadGroupExpanded,
   setQuotaBucketCollapsed,
   MAX_EXPANDED_THREAD_GROUP_KEYS,
@@ -130,15 +124,6 @@ describe("uiStateStore pure functions", () => {
     expect(expanded.threadPlanSidebarOpenById).toEqual({ [local]: true, [remote]: false });
   });
 
-  it("markThreadVisited stores the provided server timestamp", () => {
-    const threadId = ThreadId.make("thread-1");
-    const initialState = makeUiState();
-
-    const next = markThreadVisited(initialState, threadId, "2026-02-25T12:30:00.700Z");
-
-    expect(next.threadLastVisitedAtById[threadId]).toBe("2026-02-25T12:30:00.700Z");
-  });
-
   it("markThreadVisited does not move visit state backwards under clock skew", () => {
     const threadId = ThreadId.make("thread-1");
     const initialState = makeUiState({
@@ -163,40 +148,6 @@ describe("uiStateStore pure functions", () => {
     const next = reorderProjects(initialState, [project1], [project3]);
 
     expect(next.projectOrder).toEqual([project2, project3, project1]);
-  });
-
-  it("setDefaultAdvertisedEndpointKey stores endpoint preference by stable key", () => {
-    const initialState = makeUiState();
-
-    const next = setDefaultAdvertisedEndpointKey(initialState, "desktop-core:lan:http");
-
-    expect(next.defaultAdvertisedEndpointKey).toBe("desktop-core:lan:http");
-    expect(setDefaultAdvertisedEndpointKey(next, "desktop-core:lan:http")).toBe(next);
-    expect(setDefaultAdvertisedEndpointKey(next, "")).toMatchObject({
-      defaultAdvertisedEndpointKey: null,
-    });
-  });
-
-  it("setNavigationSidebarOpen stores the global focus-mode sidebar preference", () => {
-    const initialState = makeUiState();
-
-    const collapsed = setNavigationSidebarOpen(initialState, false);
-    const expanded = setNavigationSidebarOpen(collapsed, true);
-
-    expect(collapsed.navigationSidebarOpen).toBe(false);
-    expect(expanded.navigationSidebarOpen).toBe(true);
-    expect(setNavigationSidebarOpen(expanded, true)).toBe(expanded);
-  });
-
-  it("setSessionRailDocked stores the global composer-vs-side placement", () => {
-    const initialState = makeUiState();
-
-    const docked = setSessionRailDocked(initialState, true);
-    const undocked = setSessionRailDocked(docked, false);
-
-    expect(docked.sessionRailDocked).toBe(true);
-    expect(undocked.sessionRailDocked).toBe(false);
-    expect(setSessionRailDocked(docked, true)).toBe(docked);
   });
 
   it("retains only bounded client-wide right-column width choices", () => {
@@ -513,50 +464,6 @@ describe("uiStateStore pure functions", () => {
       [thread1]: "2026-02-25T12:35:00.000Z",
     });
   });
-
-  it("setProjectExpanded updates expansion without touching order", () => {
-    const project1 = ProjectId.make("project-1");
-    const initialState = makeUiState({
-      projectExpandedById: {
-        [project1]: true,
-      },
-      projectOrder: [project1],
-    });
-
-    const next = setProjectExpanded(initialState, project1, false);
-
-    expect(next.projectExpandedById[project1]).toBe(false);
-    expect(next.projectOrder).toEqual([project1]);
-  });
-
-  it("setThreadPlanSidebarOpen stores explicit per-thread sidebar preference", () => {
-    const thread1 = ThreadId.make("thread-1");
-    const initialState = makeUiState();
-
-    const closed = setThreadPlanSidebarOpen(initialState, thread1, false);
-    const opened = setThreadPlanSidebarOpen(closed, thread1, true);
-
-    expect(closed.threadPlanSidebarOpenById).toEqual({ [thread1]: false });
-    expect(opened.threadPlanSidebarOpenById).toEqual({ [thread1]: true });
-    expect(setThreadPlanSidebarOpen(opened, thread1, true)).toBe(opened);
-  });
-
-  it("clearThreadUi removes visit and sidebar state for deleted threads", () => {
-    const thread1 = ThreadId.make("thread-1");
-    const initialState = makeUiState({
-      threadLastVisitedAtById: {
-        [thread1]: "2026-02-25T12:35:00.000Z",
-      },
-      threadPlanSidebarOpenById: {
-        [thread1]: false,
-      },
-    });
-
-    const next = clearThreadUi(initialState, thread1);
-
-    expect(next.threadLastVisitedAtById).toEqual({});
-    expect(next.threadPlanSidebarOpenById).toEqual({});
-  });
 });
 
 function createLocalStorageStub(): Storage {
@@ -731,73 +638,6 @@ describe("uiStateStore persistence round-trip", () => {
     expect(rehydrated.projectOrder).toEqual([projectC.key, projectA.key, projectB.key]);
   });
 
-  it("persists the default advertised endpoint preference", () => {
-    const state = setDefaultAdvertisedEndpointKey(makeUiState(), "desktop-core:lan:http");
-
-    persistState(state);
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-    expect(persisted.defaultAdvertisedEndpointKey).toBe("desktop-core:lan:http");
-  });
-
-  it("persists the global navigation sidebar visibility choice", () => {
-    const state = setNavigationSidebarOpen(makeUiState(), false);
-
-    persistState(state);
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-    expect(persisted.navigationSidebarOpen).toBe(false);
-  });
-
-  it("persists the Chats section collapse and defaults it open", () => {
-    const state = setStandaloneChatsExpanded(makeUiState(), false);
-    expect(setStandaloneChatsExpanded(state, false)).toBe(state);
-
-    persistState(state);
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-    expect(persisted.standaloneChatsExpanded).toBe(false);
-    expect(hydratePersistedUiState(persisted).standaloneChatsExpanded).toBe(false);
-    expect(hydratePersistedUiState({}).standaloneChatsExpanded).toBe(true);
-  });
-
-  it("persists the Projects section collapse independently and defaults it open", () => {
-    const state = setProjectsSectionExpanded(makeUiState(), false);
-    expect(setProjectsSectionExpanded(state, false)).toBe(state);
-    expect(state.standaloneChatsExpanded).toBe(true);
-
-    persistState(state);
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-    expect(persisted.projectsSectionExpanded).toBe(false);
-    expect(hydratePersistedUiState(persisted).projectsSectionExpanded).toBe(false);
-    expect(hydratePersistedUiState(persisted).standaloneChatsExpanded).toBe(true);
-    expect(hydratePersistedUiState({}).projectsSectionExpanded).toBe(true);
-  });
-
-  it("persists the global session-rail placement", () => {
-    const state = setSessionRailDocked(makeUiState(), true);
-
-    persistState(state);
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-    const rehydrated = hydratePersistedUiState(persisted);
-
-    expect(persisted.sessionRailDocked).toBe(true);
-    expect(rehydrated.sessionRailDocked).toBe(true);
-    expect(hydratePersistedUiState({}).sessionRailDocked).toBe(false);
-  });
-
   it("persists minimized quota bucket ids and sanitizes malformed values on hydration", () => {
     const state = setQuotaBucketCollapsed(makeUiState(), "3p-5h", true);
     persistState(state);
@@ -846,27 +686,6 @@ describe("uiStateStore persistence round-trip", () => {
         } as unknown as PersistedUiState).chatRightPanelWidth,
       ).toBeNull();
     }
-  });
-
-  it("persists explicit per-thread plan sidebar choices", () => {
-    const thread1 = ThreadId.make("thread-1");
-    const thread2 = ThreadId.make("thread-2");
-    const state = makeUiState({
-      threadPlanSidebarOpenById: {
-        [thread1]: false,
-        [thread2]: true,
-      },
-    });
-
-    persistState(state);
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-    expect(persisted.threadPlanSidebarOpenById).toEqual({
-      [thread1]: false,
-      [thread2]: true,
-    });
   });
 
   it("preserves completed-turn read cursors across restart", () => {

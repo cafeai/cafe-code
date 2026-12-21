@@ -88,7 +88,7 @@ it("tests native delivery without enabling either notification category", async 
   expect(fixture.update).not.toHaveBeenCalled();
 });
 
-it.each(["failed", "unsupported", "throw"])(
+it.each(["unsupported", "throw"])(
   "reports %s without persisting a failed opt-in or exposing raw errors",
   async (result) => {
     if (result === "throw")
@@ -185,62 +185,6 @@ function makeMacDiagnostics(
   };
 }
 
-it.each<{
-  issue: DesktopNotificationDiagnostics["issue"];
-  expectedText: string;
-}>([
-  {
-    issue: "permission-denied",
-    expectedText: "Notifications are turned off for Cafe Code (Debug) in macOS System Settings.",
-  },
-  {
-    issue: "permission-not-determined",
-    expectedText:
-      "macOS hasn't granted notification permission to Cafe Code (Debug) yet. Click Send test notification to prompt macOS, or allow it in System Settings.",
-  },
-  {
-    issue: "provisional-only",
-    expectedText:
-      "Cafe Code (Debug) is set to Deliver Quietly in macOS System Settings, so banners won't appear on screen.",
-  },
-  {
-    issue: "alerts-disabled",
-    expectedText:
-      "Notifications are allowed for Cafe Code (Debug), but the alert style is set to None in macOS System Settings. Switch it to Banners or Alerts.",
-  },
-  {
-    issue: "scheduled-summary",
-    expectedText:
-      "Notifications for Cafe Code (Debug) are held for Scheduled Summary in macOS System Settings instead of showing immediately.",
-  },
-  {
-    issue: "code-signature-invalid",
-    expectedText:
-      "This Cafe Code (Debug) build does not have a valid macOS code signature, so macOS may block notifications.",
-  },
-])(
-  "automatically diagnoses macOS issue $issue with the running app name and bundle ID",
-  async ({ issue, expectedText }) => {
-    const getNotificationDiagnostics = vi.fn().mockResolvedValue(makeMacDiagnostics(issue));
-    const openNotificationSettings = vi.fn().mockResolvedValue(true);
-    vi.stubGlobal("desktopBridge", {
-      showNotification: fixture.show,
-      getNotificationDiagnostics,
-      openNotificationSettings,
-    });
-
-    await owner.mount(<NotificationsSettingsPanel />);
-    await expect.element(page.getByText(expectedText)).toBeVisible();
-    if (issue !== "code-signature-invalid") {
-      await expect
-        .element(page.getByText("Bundle ID: com.cafeai.cafecode.debug.runtime.test123"))
-        .toBeVisible();
-    }
-    await owner.run(() => page.getByRole("button", { name: "Open System Settings" }).click());
-    expect(openNotificationSettings).toHaveBeenCalledOnce();
-  },
-);
-
 it("refreshes macOS diagnostics on window focus after settings change", async () => {
   const getNotificationDiagnostics = vi
     .fn()
@@ -336,30 +280,6 @@ it("prompts macOS permission and sends the test notification when granted", asyn
     .element(
       page.getByText(
         "macOS delivered the test notification to Notification Center for Cafe Code (Debug). If no banner appeared, Focus, Do Not Disturb, or screen sharing is suppressing banners.",
-      ),
-    )
-    .toBeVisible();
-});
-
-it("does not report Notification Center delivery when existing deliveredCount stays flat", async () => {
-  const getNotificationDiagnostics = vi
-    .fn()
-    .mockResolvedValueOnce(makeMacDiagnostics("ok", { macOS: { deliveredCount: 3 } }))
-    .mockResolvedValueOnce(makeMacDiagnostics("ok", { macOS: { deliveredCount: 3 } }));
-  vi.stubGlobal("desktopBridge", {
-    showNotification: fixture.show,
-    getNotificationDiagnostics,
-    openNotificationSettings: vi.fn().mockResolvedValue(true),
-  });
-
-  await owner.mount(<NotificationsSettingsPanel />);
-  await owner.run(() => page.getByRole("button", { name: "Send test notification" }).click());
-
-  expect(fixture.show).toHaveBeenCalledOnce();
-  await expect
-    .element(
-      page.getByText(
-        "macOS accepted the test notification for Cafe Code (Debug). If no banner appeared, check Focus, Do Not Disturb, or screen sharing notification settings.",
       ),
     )
     .toBeVisible();

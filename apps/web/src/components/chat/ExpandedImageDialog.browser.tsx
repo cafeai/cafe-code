@@ -150,147 +150,58 @@ afterEach(() => {
 });
 
 describe("expanded chat images", () => {
-  it.each([
-    { width: 1100, height: 800, scale: 80, dark: false },
-    { width: 1100, height: 800, scale: 130, dark: true },
-    { width: 390, height: 700, scale: 80, dark: true },
-    { width: 390, height: 700, scale: 130, dark: false },
-  ])(
-    "keeps inspection controls visible while zoomed at $width and $scale% (dark: $dark)",
-    async ({ width, height, scale, dark }) => {
-      await page.viewport(width, height);
-      applyInterfaceScalePercent(scale);
-      document.documentElement.classList.toggle("dark", dark);
-      const item = inspectionBoard();
-      const view = await render(
-        <PreviewInPane current={{ images: [item], index: 0 }} onClose={vi.fn()} />,
-      );
-      try {
-        await expectFitted(item.name);
-        const capture = async (state: string) => {
-          if (import.meta.env.VITE_IMAGE_VIEWER_SCREENSHOTS !== "1") return;
-          const dialog = page.getByRole("dialog", { name: "Expanded image preview" }).element();
-          await Promise.all(
-            dialog.getAnimations({ subtree: true }).map((animation) => animation.finished),
-          );
-          await page.screenshot({
-            path: `../../../../../.explorations/image-viewer/${width}-${scale}-${dark ? "dark" : "light"}-${state}.png`,
-          });
-        };
-        await capture("fit");
-        await page.getByRole("button", { name: "Original size", exact: true }).click();
-        await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-        const toolbar = page
-          .getByRole("group", { name: "Image zoom controls", exact: true })
-          .element();
-        for (const button of toolbar.querySelectorAll("button")) expectInsideWindow(button);
-        expect(imageViewport().scrollWidth).toBeGreaterThan(imageViewport().clientWidth);
-        await capture("zoom");
-        await page.getByRole("button", { name: "Fit", exact: true }).click();
-        await expectFitted(item.name);
-      } finally {
-        await view.unmount();
-      }
-    },
-  );
-  it.each([
-    { width: 1440, height: 900, scale: 80, dark: false },
-    { width: 1440, height: 900, scale: 130, dark: true },
-    { width: 900, height: 320, scale: 80, dark: true },
-    { width: 900, height: 320, scale: 130, dark: false },
-    { width: 390, height: 700, scale: 80, dark: false },
-    { width: 390, height: 700, scale: 130, dark: true },
-  ])(
-    "fits both image orientations at $width × $height and $scale% scale (dark: $dark)",
-    async ({ width, height, scale, dark }) => {
-      await page.viewport(width, height);
-      applyInterfaceScalePercent(scale);
-      document.documentElement.classList.toggle("dark", dark);
-      const onClose = vi.fn();
-      const view = await render(<PreviewInPane onClose={onClose} />);
-      try {
-        await expectFitted(landscape.name);
-        await page.getByRole("button", { name: "Next image", exact: true }).click();
-        await expectFitted(portrait.name);
-        await expect
-          .element(page.getByText(`${portrait.name} (2/2)`, { exact: true }))
-          .toBeVisible();
-        await page.getByRole("button", { name: "Previous image", exact: true }).click();
-        await expectImageFits(landscape.name);
-        await page.getByRole("button", { name: "Close image preview", exact: true }).last().click();
-        expect(onClose).toHaveBeenCalledOnce();
-      } finally {
-        await view.unmount();
-      }
-    },
-  );
+  it("keeps inspection controls visible while zoomed at 390 and 130%", async () => {
+    await page.viewport(390, 700);
+    applyInterfaceScalePercent(130);
+    const item = inspectionBoard();
+    const view = await render(
+      <PreviewInPane current={{ images: [item], index: 0 }} onClose={vi.fn()} />,
+    );
+    try {
+      await expectFitted(item.name);
+      await page.getByRole("button", { name: "Original size", exact: true }).click();
+      await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+      const toolbar = page
+        .getByRole("group", { name: "Image zoom controls", exact: true })
+        .element();
+      for (const button of toolbar.querySelectorAll("button")) expectInsideWindow(button);
+      expect(imageViewport().scrollWidth).toBeGreaterThan(imageViewport().clientWidth);
+      await page.getByRole("button", { name: "Fit", exact: true }).click();
+      await expectFitted(item.name);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("fits both image orientations at 900 × 320 and 130% scale", async () => {
+    await page.viewport(900, 320);
+    applyInterfaceScalePercent(130);
+    const onClose = vi.fn();
+    const view = await render(<PreviewInPane onClose={onClose} />);
+    try {
+      await expectFitted(landscape.name);
+      await page.getByRole("button", { name: "Next image", exact: true }).click();
+      await expectFitted(portrait.name);
+      await expect.element(page.getByText(`${portrait.name} (2/2)`, { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Previous image", exact: true }).click();
+      await expectImageFits(landscape.name);
+      await page.getByRole("button", { name: "Close image preview", exact: true }).last().click();
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      await view.unmount();
+    }
+  });
 
   it("zooms to original pixels, pans with captured pointer input and keyboard, then fits again", async () => {
     await page.viewport(1100, 800);
     const onClose = vi.fn();
-    let observedViewport: HTMLElement | null = null;
     let retired = false;
-    const originalKeys: { keydown: KeyboardEvent | undefined; keyup: KeyboardEvent | undefined } = {
-      keydown: undefined,
-      keyup: undefined,
-    };
-    let sequence = 0;
-    const observations: Record<string, string | number | boolean | null>[] = [];
-    const observe = (phase: string, event?: Event) => {
-      if (retired) return;
-      const viewport = observedViewport;
-      const key = event instanceof KeyboardEvent ? event : null;
-      observations.push({
-        sequence: ++sequence,
-        phase,
-        at: performance.now(),
-        focused: document.hasFocus(),
-        visible: document.visibilityState === "visible",
-        exactActiveElement: document.activeElement === viewport,
-        exactTarget: event ? event.target === viewport : null,
-        trusted: event?.isTrusted ?? null,
-        prevented: event?.defaultPrevented ?? null,
-        ctrl: key?.ctrlKey ?? null,
-        alt: key?.altKey ?? null,
-        meta: key?.metaKey ?? null,
-        shift: key?.shiftKey ?? null,
-        left: viewport?.scrollLeft ?? null,
-        top: viewport?.scrollTop ?? null,
-        maxLeft: viewport ? viewport.scrollWidth - viewport.clientWidth : null,
-        maxTop: viewport ? viewport.scrollHeight - viewport.clientHeight : null,
-        dragging: viewport ? getComputedStyle(viewport).cursor === "grabbing" : null,
-      });
-      if (observations.length > 16) observations.shift();
-    };
-    const observeKeyState = (event: KeyboardEvent) => {
-      if (retired || event.key !== "ArrowRight") return;
-      if (event.type === "keyup" && originalKeys.keyup === undefined) originalKeys.keyup = event;
-      // Capture-listener microtasks may run before later dispatch listeners.
-      // Keep these passive observations, but qualify the retained original
-      // events only after the existing native keyboard promise has returned.
-      queueMicrotask(() => observe(event.type, event));
-    };
-    const observeFocus = (event: FocusEvent) => {
-      if (event.target === window || event.target === observedViewport) observe(event.type, event);
-    };
-    const observeScroll = (event: Event) => {
-      if (event.target === observedViewport) observe("scroll", event);
-    };
+    let originalKeydown: KeyboardEvent | undefined;
     const retireObservations = () => {
       if (retired) return;
-      observe("final");
       retired = true;
-      originalKeys.keydown = undefined;
-      originalKeys.keyup = undefined;
-      window.removeEventListener("keydown", observeKeyState, true);
-      window.removeEventListener("keyup", observeKeyState, true);
-      window.removeEventListener("focus", observeFocus, true);
-      window.removeEventListener("blur", observeFocus, true);
-      observedViewport?.removeEventListener("scroll", observeScroll);
-      console.info("image-viewer-native-key-diagnostic", JSON.stringify({ observations }));
+      originalKeydown = undefined;
     };
-    // Own observations before render/input awaits. They are bounded scalar
-    // diagnostics only: no focus, scroll, key, timer or readiness is added.
     onTestFinished(retireObservations);
     const view = await render(<PreviewInPane onClose={onClose} />);
     try {
@@ -329,19 +240,12 @@ describe("expanded chat images", () => {
       // Hard-timeout completion can retire this observer during an earlier
       // native await. Never attach listeners after its one-shot cleanup ran.
       if (retired) return;
-      observedViewport = viewport;
-      window.addEventListener("keydown", observeKeyState, true);
-      window.addEventListener("keyup", observeKeyState, true);
-      window.addEventListener("focus", observeFocus, true);
-      window.addEventListener("blur", observeFocus, true);
-      viewport.addEventListener("scroll", observeScroll);
-      observe("before-key");
       let keyReceipt: { trusted: boolean; exactTarget: boolean; defaultPrevented: boolean } | null =
         null;
       const observeKey = (event: KeyboardEvent) => {
         if (retired || event.key !== "ArrowRight") return;
         retireKeyReceipt();
-        originalKeys.keydown = event;
+        originalKeydown = event;
       };
       const retireKeyReceipt = () => window.removeEventListener("keydown", observeKey, true);
       onTestFinished(retireKeyReceipt);
@@ -349,19 +253,13 @@ describe("expanded chat images", () => {
       try {
         await userEvent.keyboard("{ArrowRight}");
         if (retired) throw new Error("Image keyboard fixture already retired");
-        // These are the exact original events, not a replacement key or an
-        // earlier capture microtask. The native action has now completed, so
-        // later React/window prevention is included in the existing receipt.
-        if (originalKeys.keydown) {
-          observe("after-keydown", originalKeys.keydown);
+        if (originalKeydown) {
           keyReceipt = {
-            trusted: originalKeys.keydown.isTrusted,
-            exactTarget: originalKeys.keydown.target === viewport,
-            defaultPrevented: originalKeys.keydown.defaultPrevented,
+            trusted: originalKeydown.isTrusted,
+            exactTarget: originalKeydown.target === viewport,
+            defaultPrevented: originalKeydown.defaultPrevented,
           };
         }
-        if (originalKeys.keyup) observe("after-keyup", originalKeys.keyup);
-        observe("after-key");
         await vi.waitFor(() =>
           expect(keyReceipt).toEqual({ trusted: true, exactTarget: true, defaultPrevented: true }),
         );

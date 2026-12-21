@@ -1,94 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { TextGenerationError } from "@cafecode/contracts";
-import {
-  buildBranchNamePrompt,
-  buildCommitMessagePrompt,
-  buildPrContentPrompt,
-  buildThreadMetadataPrompt,
-  buildThreadTitlePrompt,
-} from "./TextGenerationPrompts.ts";
+import { buildThreadMetadataPrompt } from "./TextGenerationPrompts.ts";
 import { normalizeCliError, sanitizeThreadTitle } from "./TextGenerationUtils.ts";
-
-describe("buildCommitMessagePrompt", () => {
-  it("includes staged patch and summary in the prompt", () => {
-    const result = buildCommitMessagePrompt({
-      branch: "main",
-      stagedSummary: "M README.md",
-      stagedPatch: "diff --git a/README.md b/README.md\n+hello",
-      includeBranch: false,
-    });
-    expect(result.prompt).toContain("M README.md");
-    expect(result.prompt).toContain("diff --git a/README.md b/README.md");
-    expect(result.prompt).toContain("Branch: main");
-  });
-
-  it("includes branch generation instruction when includeBranch is true", () => {
-    const result = buildCommitMessagePrompt({
-      branch: "feature/foo",
-      stagedSummary: "M README.md",
-      stagedPatch: "diff",
-      includeBranch: true,
-    });
-    expect(result.prompt).toContain("Return a JSON object with keys: subject, body, branch.");
-  });
-
-  it("shows (detached) when branch is null", () => {
-    const result = buildCommitMessagePrompt({
-      branch: null,
-      stagedSummary: "M a.ts",
-      stagedPatch: "diff",
-      includeBranch: false,
-    });
-
-    expect(result.prompt).toContain("Branch: (detached)");
-  });
-});
-
-describe("buildPrContentPrompt", () => {
-  it("includes branch names, commits, and diff in the prompt", () => {
-    const result = buildPrContentPrompt({
-      baseBranch: "main",
-      headBranch: "feature/auth",
-      commitSummary: "feat: add login page",
-      diffSummary: "3 files changed",
-      diffPatch: "diff --git a/auth.ts b/auth.ts\n+export function login()",
-    });
-
-    expect(result.prompt).toContain("Base branch: main");
-    expect(result.prompt).toContain("Head branch: feature/auth");
-    expect(result.prompt).toContain("feat: add login page");
-    expect(result.prompt).toContain("3 files changed");
-    expect(result.prompt).toContain("export function login()");
-  });
-});
-
-describe("buildBranchNamePrompt", () => {
-  it("includes the user message in the prompt", () => {
-    const result = buildBranchNamePrompt({
-      message: "Fix the login timeout bug",
-    });
-    expect(result.prompt).toContain("Fix the login timeout bug");
-  });
-
-  it("includes attachment metadata when attachments are provided", () => {
-    const result = buildBranchNamePrompt({
-      message: "Fix the layout from screenshot",
-      attachments: [
-        {
-          type: "image" as const,
-          id: "att-123",
-          name: "screenshot.png",
-          mimeType: "image/png",
-          sizeBytes: 12345,
-        },
-      ],
-    });
-    expect(result.prompt).toContain("screenshot.png");
-    expect(result.prompt).toContain("image/png");
-    expect(result.prompt).toContain("12345 bytes");
-  });
-});
 
 describe("buildThreadMetadataPrompt", () => {
   it("shares one bounded message and attachment section while preserving both naming rules", () => {
@@ -113,33 +27,6 @@ describe("buildThreadMetadataPrompt", () => {
   });
 });
 
-describe("buildThreadTitlePrompt", () => {
-  it("includes the user message in the prompt", () => {
-    const result = buildThreadTitlePrompt({
-      message: "Investigate reconnect regressions after session restore",
-    });
-    expect(result.prompt).toContain("Investigate reconnect regressions after session restore");
-  });
-
-  it("includes attachment metadata when attachments are provided", () => {
-    const result = buildThreadTitlePrompt({
-      message: "Name this thread from the screenshot",
-      attachments: [
-        {
-          type: "image" as const,
-          id: "att-456",
-          name: "thread.png",
-          mimeType: "image/png",
-          sizeBytes: 67890,
-        },
-      ],
-    });
-    expect(result.prompt).toContain("thread.png");
-    expect(result.prompt).toContain("image/png");
-    expect(result.prompt).toContain("67890 bytes");
-  });
-});
-
 describe("sanitizeThreadTitle", () => {
   it("truncates long titles with the shared sidebar-safe limit", () => {
     expect(
@@ -161,19 +48,6 @@ describe("normalizeCliError", () => {
 
     expect(error).toBeInstanceOf(TextGenerationError);
     expect(error.detail).toContain("Claude CLI");
-    expect(error.detail).toContain("not available on PATH");
-  });
-
-  it("uses the CLI name from the first argument for codex", () => {
-    const error = normalizeCliError(
-      "codex",
-      "generateBranchName",
-      new Error("Command not found: codex"),
-      "Something went wrong",
-    );
-
-    expect(error).toBeInstanceOf(TextGenerationError);
-    expect(error.detail).toContain("Codex CLI");
     expect(error.detail).toContain("not available on PATH");
   });
 

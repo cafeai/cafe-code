@@ -12,7 +12,7 @@
     "build": "node scripts/build-desktop.mjs",
     "start": "node scripts/start-electron.mjs",
     "start:debug": "node scripts/start-electron.mjs --cafe-debug",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsgo --noEmit",
     "test": "vitest run --config ../../vitest.config.ts --passWithNoTests",
     "smoke-test": "node scripts/smoke-test.mjs",
     "test:mac-keep-awake": "node scripts/test-mac-keep-awake-native.mjs"
@@ -30,6 +30,7 @@
     "@effect/language-service": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

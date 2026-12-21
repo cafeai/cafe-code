@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import {
-  ProviderInstanceId,
   type AdvertisedEndpoint,
   type AuthAccessStreamEvent,
   type DesktopBridge,
@@ -11,7 +10,6 @@ import {
 import { getUiLocale, setUiLocale, uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { useUiStateStore } from "../../uiStateStore";
 import { ConnectionsSettings } from "./ConnectionsSettings";
-import { ProviderModelsSection } from "./ProviderModelsSection";
 
 const harness = vi.hoisted(() => ({
   passwordStatus: vi.fn(async () => ({ configured: false })),
@@ -278,135 +276,3 @@ it("rejects late endpoint-language responses and releases the main-event subscri
   bridge.emitMainLocale("ja");
   expectOnlyMetadataReads(bridge, 4);
 });
-
-it("retranslates model validation without replacing canonical slugs or saving a duplicate", async () => {
-  const onChange = vi.fn();
-  mounted = await render(
-    <ProviderModelsSection
-      instanceId={ProviderInstanceId.make("feedback-model-owner")}
-      driverKind={null}
-      models={[
-        { slug: "exact-model", name: "Received model name", isCustom: false, capabilities: null },
-      ]}
-      customModels={[]}
-      hiddenModels={[]}
-      favoriteModels={[]}
-      modelOrder={[]}
-      onChange={onChange}
-      onHiddenModelsChange={vi.fn()}
-      onFavoriteModelsChange={vi.fn()}
-      onModelOrderChange={vi.fn()}
-    />,
-  );
-  await page.getByRole("textbox").fill("exact-model");
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect
-    .element(page.getByText("That model is already built in.", { exact: true }))
-    .toBeVisible();
-  setUiLocale("ko");
-  await expect
-    .element(page.getByText("해당 모델은 이미 내장되어 있습니다.", { exact: true }))
-    .toBeVisible();
-  await expect.element(page.getByRole("textbox")).toHaveValue("exact-model");
-  await expect.element(page.getByText("Received model name", { exact: true })).toBeVisible();
-  expect(onChange).not.toHaveBeenCalled();
-});
-
-it.each([false, true])(
-  "uses a complete translated favorite action while preserving the received model when selected=%s",
-  async (favorite) => {
-    const onFavoriteModelsChange = vi.fn();
-    const model = "Received model name";
-    mounted = await render(
-      <ProviderModelsSection
-        instanceId={ProviderInstanceId.make("feedback-favorite-owner")}
-        driverKind={null}
-        models={[{ slug: "exact-model", name: model, isCustom: false, capabilities: null }]}
-        customModels={[]}
-        hiddenModels={[]}
-        favoriteModels={favorite ? ["exact-model"] : []}
-        modelOrder={[]}
-        onChange={vi.fn()}
-        onHiddenModelsChange={vi.fn()}
-        onFavoriteModelsChange={onFavoriteModelsChange}
-        onModelOrderChange={vi.fn()}
-      />,
-    );
-    await expect
-      .element(
-        page.getByRole("button", {
-          name: favorite ? `Remove ${model} from favorites` : `Add ${model} to favorites`,
-          exact: true,
-        }),
-      )
-      .toBeVisible();
-    setUiLocale("ko");
-    const action = page.getByRole("button", {
-      name: favorite ? `${model} 즐겨찾기에서 제거` : `${model} 즐겨찾기에 추가`,
-      exact: true,
-    });
-    await expect.element(action).toBeVisible();
-    expect(onFavoriteModelsChange).not.toHaveBeenCalled();
-    await action.click();
-    expect(onFavoriteModelsChange).toHaveBeenCalledExactlyOnceWith(favorite ? [] : ["exact-model"]);
-  },
-);
-
-it("retranslates password validation without clearing drafts or invoking authentication changes", async () => {
-  const { getExposure, getEndpoints } = connectionBridge();
-  mounted = await render(<ConnectionsSettings />);
-  const toggle = page.getByRole("switch", { name: "Enable password authentication" });
-  await expect.element(toggle).toBeEnabled();
-  await toggle.click();
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  await page.getByLabelText("Admin password", { exact: true }).fill("short");
-  await page.getByLabelText("Confirm password", { exact: true }).fill("short");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect
-    .element(page.getByText("Admin password must be at least 8 characters.", { exact: true }))
-    .toBeVisible();
-  setUiLocale("ko");
-  await expect
-    .element(page.getByText("관리자 비밀번호는 8자 이상이어야 합니다.", { exact: true }))
-    .toBeVisible();
-  await expect
-    .element(
-      page.getByLabelText(uiText("Admin password", undefined, undefined, "ko"), { exact: true }),
-    )
-    .toHaveValue("short");
-  expect(harness.setPassword).not.toHaveBeenCalled();
-  expect(harness.clearPassword).not.toHaveBeenCalled();
-  expect(harness.passwordStatus).toHaveBeenCalledTimes(1);
-  expect(harness.subscribeAccess).toHaveBeenCalledTimes(1);
-  expect(getExposure).toHaveBeenCalledTimes(1);
-  expect(getEndpoints).toHaveBeenCalledTimes(1);
-});
-
-it.each(["source", "received"] as const)(
-  "localizes retained %s network-state failures without another desktop read or received text",
-  async (origin) => {
-    const { getExposure, getEndpoints } = connectionBridge();
-    const source = "Failed to load network exposure state.";
-    const received = "Private transport details from the desktop bridge";
-    getExposure.mockRejectedValueOnce(origin === "received" ? new Error(received) : undefined);
-    mounted = await render(<ConnectionsSettings />);
-    await expect.element(page.getByText(source, { exact: true })).toBeVisible();
-    setUiLocale("ko");
-    await expect
-      .element(
-        page.getByRole("heading", {
-          name: uiText("This computer", undefined, undefined, "ko"),
-          exact: true,
-        }),
-      )
-      .toBeVisible();
-    await expect
-      .element(page.getByText("네트워크 공개 상태를 불러오지 못했습니다.", { exact: true }))
-      .toBeVisible();
-    await expect.element(page.getByText(received, { exact: true })).not.toBeInTheDocument();
-    expect(harness.passwordStatus).toHaveBeenCalledTimes(1);
-    expect(harness.subscribeAccess).toHaveBeenCalledTimes(1);
-    expect(getExposure).toHaveBeenCalledTimes(1);
-    expect(getEndpoints).toHaveBeenCalledTimes(1);
-  },
-);

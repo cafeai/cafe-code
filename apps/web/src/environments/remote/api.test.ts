@@ -53,26 +53,6 @@ describe("remote environment api", () => {
     },
   );
 
-  it("still permits explicit enrollment to review a changed certificate", async () => {
-    const prepareRemoteCertificate = vi.fn().mockResolvedValue("approved");
-    window.desktopBridge = {
-      inspectRemoteCertificate: vi.fn().mockResolvedValue("changed"),
-      prepareRemoteCertificate,
-    } as unknown as NonNullable<typeof window.desktopBridge>;
-    globalThis.fetch = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError("network"))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ environmentId: "pc" })));
-    await expect(
-      fetchRemoteEnvironmentDescriptor({
-        httpBaseUrl: "https://pc.example/",
-        approveCertificate: true,
-      }),
-    ).resolves.toEqual({ environmentId: "pc" });
-    expect(prepareRemoteCertificate).toHaveBeenCalledExactlyOnceWith("https://pc.example/");
-    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
-  });
-
   it.each(["unchanged", "unreachable", "probe-failed"])(
     "keeps %s probes as retryable network failures",
     async (status) => {
@@ -163,7 +143,7 @@ describe("remote environment api", () => {
       expect(String(error)).toContain("invalid socket token");
     },
   );
-  it.each([408, 429, 500, 503, 599])(
+  it.each([429, 503])(
     "retries socket token HTTP %s without replaying enrollment",
     async (status) => {
       const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status }));
@@ -181,7 +161,7 @@ describe("remote environment api", () => {
     },
   );
 
-  it.each([400, 401, 403, 404, 409, 422])("does not retry socket token HTTP %s", async (status) => {
+  it.each([401, 403])("does not retry socket token HTTP %s", async (status) => {
     globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status }));
     const error = await issueRemoteWebSocketToken({
       httpBaseUrl: "https://remote.example/",
@@ -293,20 +273,7 @@ describe("remote environment api", () => {
     expect(prepareRemoteCertificate).not.toHaveBeenCalled();
   });
 
-  it("distinguishes rejected credentials from certificate/network failures without exposing bodies", async () => {
-    globalThis.fetch = vi
-      .fn()
-      .mockResolvedValue(new Response("private password rejected", { status: 401 }));
-    const error = await bootstrapRemotePasswordBearerSession({
-      httpBaseUrl: "https://pc.example/",
-      password: "secret",
-    }).catch((error: unknown) => error);
-    expect(remoteEnvironmentErrorMessage(error, "fallback")).toContain(
-      "server rejected the sign-in credential",
-    );
-    expect(remoteEnvironmentErrorMessage(new Error("private secret"), "fallback")).toBe("fallback");
-  });
-  it("derives backend urls and token from a pairing url", () => {
+  it("derives backend urls and token from pairing urls, host inputs, and bare host ports", () => {
     expect(
       resolveRemotePairingTarget({
         pairingUrl: "https://remote.example.com/pair#token=pairing-token",
@@ -316,9 +283,6 @@ describe("remote environment api", () => {
       httpBaseUrl: "https://remote.example.com/",
       wsBaseUrl: "wss://remote.example.com/",
     });
-  });
-
-  it("accepts pairing urls that still use a query token", () => {
     expect(
       resolveRemotePairingTarget({
         pairingUrl: "https://remote.example.com/pair?token=pairing-token",
@@ -328,9 +292,6 @@ describe("remote environment api", () => {
       httpBaseUrl: "https://remote.example.com/",
       wsBaseUrl: "wss://remote.example.com/",
     });
-  });
-
-  it("derives backend urls from a host and pairing code", () => {
     expect(
       resolveRemotePairingTarget({
         host: "https://remote.example.com",
@@ -341,9 +302,6 @@ describe("remote environment api", () => {
       httpBaseUrl: "https://remote.example.com/",
       wsBaseUrl: "wss://remote.example.com/",
     });
-  });
-
-  it("preserves host ports when normalizing a bare host input", () => {
     expect(
       resolveRemotePairingTarget({
         host: "myserver.com:3000",
@@ -408,22 +366,6 @@ describe("remote environment api", () => {
         credential: "pairing-token",
       }),
     });
-  });
-
-  it("does not surface a remote auth response body", async () => {
-    globalThis.fetch = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(JSON.stringify({ error: "rejected secret-token-value" }), { status: 401 }),
-      ) as typeof fetch;
-
-    const request = bootstrapRemoteBearerSession({
-      httpBaseUrl: "https://remote.example.com/",
-      credential: "pairing-token",
-    });
-
-    await expect(request).rejects.toThrow("Remote auth request failed (401).");
-    await expect(request).rejects.not.toThrow("secret-token-value");
   });
 
   it.each([

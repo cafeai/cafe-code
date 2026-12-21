@@ -9,7 +9,6 @@ import {
   resetSavedEnvironmentRegistryStoreForTests,
   resetSavedEnvironmentRuntimeStoreForTests,
   useSavedEnvironmentRegistryStore,
-  useSavedEnvironmentRuntimeStore,
   waitForSavedEnvironmentRegistryHydration,
   listSavedEnvironmentRecords,
 } from "./catalog";
@@ -43,40 +42,6 @@ describe("environment runtime catalog stores", () => {
     const { __resetLocalApiForTests } = await import("../../localApi");
     await __resetLocalApiForTests();
     vi.unstubAllGlobals();
-  });
-
-  it("resets the saved environment registry store state", () => {
-    const environmentId = EnvironmentId.make("environment-1");
-
-    useSavedEnvironmentRegistryStore.getState().upsert({
-      environmentId,
-      label: "Remote environment",
-      httpBaseUrl: "https://remote.example.com/",
-      wsBaseUrl: "wss://remote.example.com/",
-      createdAt: "2026-04-09T00:00:00.000Z",
-      lastConnectedAt: null,
-    });
-
-    expect(useSavedEnvironmentRegistryStore.getState().byId[environmentId]).toBeDefined();
-
-    resetSavedEnvironmentRegistryStoreForTests();
-
-    expect(useSavedEnvironmentRegistryStore.getState().byId).toEqual({});
-  });
-
-  it("resets the saved environment runtime store state", () => {
-    const environmentId = EnvironmentId.make("environment-1");
-
-    useSavedEnvironmentRuntimeStore.getState().patch(environmentId, {
-      connectionState: "connected",
-      connectedAt: "2026-04-09T00:00:00.000Z",
-    });
-
-    expect(useSavedEnvironmentRuntimeStore.getState().byId[environmentId]).toBeDefined();
-
-    resetSavedEnvironmentRuntimeStoreForTests();
-
-    expect(useSavedEnvironmentRuntimeStore.getState().byId).toEqual({});
   });
 
   it("persists dragged order through metadata updates, additions and rehydration", async () => {

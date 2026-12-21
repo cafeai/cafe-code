@@ -1,6 +1,11 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@cafecode/contracts";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@cafecode/contracts/settings";
 import { describe, expect, it } from "vitest";
+import {
+  providerModelKey,
+  sortModelsForProviderInstance,
+  sortProviderModelItems,
+} from "./modelOrdering";
 import { deriveProviderInstanceEntries } from "./providerInstances";
 import {
   getAppModelOptionsForInstance,
@@ -681,5 +686,49 @@ describe("text-generation helper selection", () => {
         [],
       ),
     ).toEqual({ ...selection, options: [{ id: "reasoningEffort", value: "medium" }] });
+  });
+});
+
+describe("model ordering", () => {
+  const codexWorkId = ProviderInstanceId.make("codex_work");
+  const claudeId = ProviderInstanceId.make("claudeAgent");
+
+  it("groups favorites first while preserving provider model order inside each group", () => {
+    const models = [
+      { slug: "gpt-5.5" },
+      { slug: "gpt-5.4-mini" },
+      { slug: "crest-alpha" },
+      { slug: "gpt-5.3-codex" },
+    ];
+
+    expect(
+      sortModelsForProviderInstance(models, {
+        favoriteModels: ["gpt-5.5", "gpt-5.4-mini", "crest-alpha"],
+        groupFavorites: true,
+        modelOrder: ["gpt-5.4-mini", "gpt-5.5", "crest-alpha", "gpt-5.3-codex"],
+      }).map((model) => model.slug),
+    ).toEqual(["gpt-5.4-mini", "gpt-5.5", "crest-alpha", "gpt-5.3-codex"]);
+  });
+
+  it("sorts the favorites view by provider order, then provider model order", () => {
+    const items = [
+      { instanceId: codexWorkId, slug: "gpt-5.4-mini" },
+      { instanceId: codexWorkId, slug: "gpt-5.5" },
+      { instanceId: codexWorkId, slug: "crest-alpha" },
+      { instanceId: claudeId, slug: "claude-opus-4-6" },
+    ];
+    const favoriteKeys = [
+      providerModelKey(codexWorkId, "gpt-5.5"),
+      providerModelKey(claudeId, "claude-opus-4-6"),
+      providerModelKey(codexWorkId, "gpt-5.4-mini"),
+      providerModelKey(codexWorkId, "crest-alpha"),
+    ];
+
+    expect(
+      sortProviderModelItems(items, {
+        favoriteModelKeys: favoriteKeys,
+        instanceOrder: [codexWorkId, claudeId],
+      }).map((item) => item.slug),
+    ).toEqual(["gpt-5.4-mini", "gpt-5.5", "crest-alpha", "claude-opus-4-6"]);
   });
 });

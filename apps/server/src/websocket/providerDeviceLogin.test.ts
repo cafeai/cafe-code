@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ProviderAdapterValidationError } from "../provider/Errors.ts";
 import { providerDeviceLogin, submitProviderLoginCode } from "./providerDeviceLogin.ts";
+import { canLoginProvider, canLoginProviderDeviceCode } from "./providerLoginAccess.ts";
 
 const instanceId = ProviderInstanceId.make("codex_work");
 const instructions: ServerProviderDeviceLoginEvent = {
@@ -299,4 +300,113 @@ describe("private device login access", () => {
         expect(ownedLoginIds.has(loginId)).toBe(false);
       }),
   );
+});
+
+describe("provider login authorization", () => {
+  it("honors legacy config.enabled vs explicit instance.enabled precedence", () => {
+    const legacyDisabled: ProviderInstanceConfig = {
+      driver: ProviderDriverKind.make("codex"),
+      config: { enabled: false },
+    };
+    const explicitEnabledOverride: ProviderInstanceConfig = {
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      config: { enabled: false },
+    };
+    const legacyEnabled: ProviderInstanceConfig = {
+      driver: ProviderDriverKind.make("codex"),
+      config: { enabled: true },
+    };
+
+    expect(
+      canLoginProvider({ role: "owner", secureSecretTransport: true, instance: legacyEnabled }),
+    ).toBe(true);
+    expect(
+      canLoginProviderDeviceCode({
+        role: "client",
+        secureSecretTransport: true,
+        instance: legacyEnabled,
+      }),
+    ).toBe(true);
+    expect(
+      canLoginProvider({ role: "owner", secureSecretTransport: true, instance: legacyDisabled }),
+    ).toBe(false);
+    expect(
+      canLoginProviderDeviceCode({
+        role: "client",
+        secureSecretTransport: true,
+        instance: legacyDisabled,
+      }),
+    ).toBe(false);
+    expect(
+      canLoginProvider({
+        role: "owner",
+        secureSecretTransport: true,
+        instance: explicitEnabledOverride,
+      }),
+    ).toBe(true);
+  });
+
+  for (const driver of ["codex", "claudeAgent", "axiom"]) {
+    it(`requires an owner, secure transport and enabled ${driver} instance`, () => {
+      const instance = { driver: ProviderDriverKind.make(driver) };
+      expect(canLoginProvider({ role: "owner", secureSecretTransport: true, instance })).toBe(true);
+      for (const role of ["client", "viewer", "member", "", "admin"])
+        expect(canLoginProvider({ role, secureSecretTransport: true, instance })).toBe(false);
+      expect(canLoginProvider({ role: "owner", secureSecretTransport: false, instance })).toBe(
+        false,
+      );
+      expect(
+        canLoginProvider({
+          role: "owner",
+          secureSecretTransport: true,
+          instance: { ...instance, enabled: false },
+        }),
+      ).toBe(false);
+      expect(
+        canLoginProvider({ role: "owner", secureSecretTransport: true, instance: undefined }),
+      ).toBe(false);
+    });
+  }
+
+  it("admits only authenticated Owner and Client roles to secure enabled Codex, Gemini, and Grok remote login", () => {
+    for (const driver of ["codex", "gemini", "grok"]) {
+      const instance = { driver: ProviderDriverKind.make(driver), enabled: true };
+      for (const role of ["owner", "client"]) {
+        expect(canLoginProviderDeviceCode({ role, secureSecretTransport: true, instance })).toBe(
+          true,
+        );
+        expect(canLoginProviderDeviceCode({ role, secureSecretTransport: false, instance })).toBe(
+          false,
+        );
+        expect(
+          canLoginProviderDeviceCode({ role, secureSecretTransport: true, instance: undefined }),
+        ).toBe(false);
+        expect(
+          canLoginProviderDeviceCode({
+            role,
+            secureSecretTransport: true,
+            instance: { ...instance, enabled: false },
+          }),
+        ).toBe(false);
+      }
+      for (const role of ["viewer", "member", "", "admin"])
+        expect(canLoginProviderDeviceCode({ role, secureSecretTransport: true, instance })).toBe(
+          false,
+        );
+      expect(canLoginProvider({ role: "client", secureSecretTransport: true, instance })).toBe(
+        false,
+      );
+    }
+    for (const role of ["owner", "client"]) {
+      for (const driver of ["claudeAgent", "axiom"])
+        expect(
+          canLoginProviderDeviceCode({
+            role,
+            secureSecretTransport: true,
+            instance: { driver: ProviderDriverKind.make(driver) },
+          }),
+        ).toBe(false);
+    }
+  });
 });

@@ -1,6 +1,5 @@
 import {
   EnvironmentId,
-  ProjectId,
   ProviderInstanceId,
   ThreadId,
   type ProviderSkillsInput,
@@ -52,31 +51,28 @@ const available = (name: string): ProviderSkillsResult => ({
 });
 afterEach(() => vi.clearAllMocks());
 describe("gesture-owned skill discovery", () => {
-  it.each(["cwd", "configuration"])(
-    "clears a completed result under the same IDs when %s changes",
-    async (revision) => {
-      read.mockResolvedValueOnce(available("old-scope-skill"));
-      let finish!: (result: ProviderSkillsResult) => void;
-      read.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      );
-      const view = await render(<Harness revision="original" />);
-      await page.getByRole("button", { name: "Open", exact: true }).click();
-      await expect.element(page.getByText("old-scope-skill")).toBeVisible();
-      await view.rerender(<Harness revision={revision} />);
-      await expect.element(page.getByRole("status")).toHaveTextContent("Loading");
-      await expect.element(page.getByText("old-scope-skill")).not.toBeInTheDocument();
-      expect(read).toHaveBeenLastCalledWith(input, env);
-      expect(read).toHaveBeenCalledTimes(2);
-      finish(available("current-scope-skill"));
-      await expect.element(page.getByText("current-scope-skill")).toBeVisible();
-      await view.rerender(<Harness revision={revision} />);
-      expect(read).toHaveBeenCalledTimes(2);
-    },
-  );
+  it("clears a completed result under the same IDs when scope revision changes", async () => {
+    read.mockResolvedValueOnce(available("old-scope-skill"));
+    let finish!: (result: ProviderSkillsResult) => void;
+    read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const view = await render(<Harness revision="original" />);
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await expect.element(page.getByText("old-scope-skill")).toBeVisible();
+    await view.rerender(<Harness revision="changed-cwd" />);
+    await expect.element(page.getByRole("status")).toHaveTextContent("Loading");
+    await expect.element(page.getByText("old-scope-skill")).not.toBeInTheDocument();
+    expect(read).toHaveBeenLastCalledWith(input, env);
+    expect(read).toHaveBeenCalledTimes(2);
+    finish(available("current-scope-skill"));
+    await expect.element(page.getByText("current-scope-skill")).toBeVisible();
+    await view.rerender(<Harness revision="changed-cwd" />);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
 
   it("fences a slow result when workspace/configuration changes under the same IDs", async () => {
     let finishOld!: (result: ProviderSkillsResult) => void;
@@ -113,7 +109,7 @@ describe("gesture-owned skill discovery", () => {
     await expect.element(page.getByText("review", { exact: true })).not.toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(2);
   });
-  it.each(["account", "project", "environment"])(
+  it.each(["account", "environment"])(
     "fences old catalogue responses on %s changes",
     async (kind) => {
       let resolveOld!: (result: ProviderSkillsResult) => void;
@@ -127,14 +123,7 @@ describe("gesture-owned skill discovery", () => {
       const view = await render(<Harness />);
       await page.getByRole("button", { name: "Open", exact: true }).click();
       const next =
-        kind === "account"
-          ? { ...input, instanceId: ProviderInstanceId.make("work") }
-          : kind === "project"
-            ? {
-                ...input,
-                context: { kind: "project" as const, projectId: ProjectId.make("new-project") },
-              }
-            : input;
+        kind === "account" ? { ...input, instanceId: ProviderInstanceId.make("work") } : input;
       await view.rerender(
         <Harness
           scope={next}

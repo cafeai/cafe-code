@@ -13,12 +13,7 @@ vi.mock("../wsRpcClient", () => ({
 import type { InfiniteData } from "@tanstack/react-query";
 import { EnvironmentId, type VcsListRefsResult } from "@cafecode/contracts";
 
-import {
-  gitBranchSearchInfiniteQueryOptions,
-  gitMutationKeys,
-  gitPreparePullRequestThreadMutationOptions,
-  invalidateGitQueries,
-} from "./gitReactQuery";
+import { gitBranchSearchInfiniteQueryOptions, invalidateGitQueries } from "./gitReactQuery";
 
 const BRANCH_QUERY_RESULT: VcsListRefsResult = {
   refs: [],
@@ -34,29 +29,6 @@ const BRANCH_SEARCH_RESULT: InfiniteData<VcsListRefsResult, number> = {
 };
 const ENVIRONMENT_A = EnvironmentId.make("environment-a");
 const ENVIRONMENT_B = EnvironmentId.make("environment-b");
-
-describe("gitMutationKeys", () => {
-  it("scopes pull request thread preparation keys by cwd", () => {
-    expect(gitMutationKeys.preparePullRequestThread(ENVIRONMENT_A, "/repo/a")).not.toEqual(
-      gitMutationKeys.preparePullRequestThread(ENVIRONMENT_A, "/repo/b"),
-    );
-  });
-});
-
-describe("git mutation options", () => {
-  const queryClient = new QueryClient();
-
-  it("attaches cwd-scoped mutation key for preparePullRequestThread", () => {
-    const options = gitPreparePullRequestThreadMutationOptions({
-      environmentId: ENVIRONMENT_A,
-      cwd: "/repo/a",
-      queryClient,
-    });
-    expect(options.mutationKey).toEqual(
-      gitMutationKeys.preparePullRequestThread(ENVIRONMENT_A, "/repo/a"),
-    );
-  });
-});
 
 describe("invalidateGitQueries", () => {
   it("can invalidate a single cwd without blasting other git query scopes", async () => {

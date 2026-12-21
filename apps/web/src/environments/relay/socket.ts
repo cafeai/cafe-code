@@ -14,7 +14,7 @@ export class RelayWebSocket extends EventTarget implements WebSocket {
   readonly protocol = "cafe-relay.ndjson";
   binaryType: BinaryType = "arraybuffer";
   bufferedAmount = 0;
-  readyState: number = this.CONNECTING;
+  readyState: 0 | 1 | 2 | 3 = this.CONNECTING;
   onopen: ((this: WebSocket, event: Event) => unknown) | null = null;
   onerror: ((this: WebSocket, event: Event) => unknown) | null = null;
   onclose: ((this: WebSocket, event: CloseEvent) => unknown) | null = null;

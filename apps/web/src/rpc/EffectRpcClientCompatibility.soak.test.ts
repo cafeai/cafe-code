@@ -9,6 +9,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/unstable/rpc";
+import type { FromServerEncoded } from "effect/unstable/rpc/RpcMessage";
 import * as Socket from "effect/unstable/socket/Socket";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -457,6 +458,167 @@ describe("pinned Effect typed RPC registry compatibility", () => {
         // independently clear routing and retained serialized schema/context.
         expect(registries.map(({ size }) => size)).toEqual([64, 32, 0, 32, 0]);
       }),
+    );
+  });
+});
+
+interface ProtocolFixture {
+  readonly protocol: RpcClient.Protocol["Service"];
+  readonly routingMap: CapturedRegistry;
+  readonly generations: SocketGeneration[];
+  readonly received: Array<{ readonly clientId: number; readonly message: FromServerEncoded }>;
+}
+
+async function withProtocolFixture<E>(
+  run: (fixture: ProtocolFixture) => Effect.Effect<void, E>,
+  options?: { readonly retry?: boolean },
+): Promise<void> {
+  const generations: SocketGeneration[] = [];
+  const received: ProtocolFixture["received"] = [];
+  const socket = Socket.make({
+    runRaw: (handler, socketOptions) =>
+      Effect.gen(function* () {
+        const inbox = yield* Queue.unbounded<string, Socket.SocketError>();
+        generations.push({ inbox, sent: [] });
+        yield* socketOptions?.onOpen ?? Effect.void;
+        return yield* Queue.take(inbox).pipe(
+          Effect.flatMap((message) => {
+            const result = handler(message);
+            return Effect.isEffect(result) ? result : Effect.void;
+          }),
+          Effect.forever,
+        );
+      }),
+    writer: Effect.succeed((chunk) =>
+      Effect.sync(() => {
+        const current = generations.at(-1);
+        if (!current) throw new Error("The controlled socket has not opened.");
+        current.sent.push(typeof chunk === "string" ? chunk : String(chunk));
+      }),
+    ),
+  });
+  const nativeMap = globalThis.Map;
+  const routingEntry = [...registryAllocationLines().entries()].find(([, k]) => k === "routing");
+  expect(routingEntry).toBeDefined();
+  const routingLine = routingEntry![0];
+  let routingMap: CapturedRegistry | undefined;
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        globalThis.Map = new Proxy(nativeMap, {
+          construct(target, argumentsList, newTarget) {
+            const stack = new Error().stack ?? "";
+            if (
+              stack.includes(`${runtimeUrl}:${routingLine}:`) ||
+              stack.includes(`${runtimePath}:${routingLine}:`)
+            ) {
+              if (routingMap) throw new Error("Unexpected second protocol routing map.");
+              routingMap = new CapturedRegistry("routing");
+              globalThis.Map = nativeMap;
+              return routingMap;
+            }
+            return Reflect.construct(target, argumentsList, newTarget);
+          },
+        });
+        const protocol = yield* RpcClient.makeProtocolSocket({
+          retryPolicy: options?.retry === false ? Schedule.recurs(0) : Schedule.forever,
+          retryTransientErrors: false,
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              globalThis.Map = nativeMap;
+            }),
+          ),
+        );
+        if (!routingMap) throw new Error("The installed protocol routing map was not captured.");
+        for (const clientId of [1, 2]) {
+          yield* protocol
+            .run(clientId, (message) =>
+              Effect.sync(() => {
+                received.push({ clientId, message });
+              }),
+            )
+            .pipe(Effect.forkScoped);
+        }
+        yield* eventually(() => expect(generations).toHaveLength(1));
+        yield* run({ protocol, routingMap, generations, received });
+      }),
+    ).pipe(
+      Effect.provideService(Socket.Socket, socket),
+      Effect.provide(RpcSerialization.layerJson),
+    ),
+  ).finally(() => {
+    globalThis.Map = nativeMap;
+  });
+  expect(routingMap?.size).toBe(0);
+}
+
+function protocolRequest(id: string, stream: boolean) {
+  return {
+    _tag: "Request" as const,
+    id,
+    tag: stream ? "fixture.stream" : "fixture.unary",
+    payload: {},
+    headers: [],
+  };
+}
+
+describe("pinned Effect socket RPC protocol.send compatibility", () => {
+  it("retires only the interrupted request and keeps unrelated client routing intact", async () => {
+    await withProtocolFixture(({ protocol, routingMap }) =>
+      Effect.gen(function* () {
+        for (let index = 0; index < 4_096; index += 1) {
+          const id = `interrupt:${index}`;
+          yield* protocol.send(1, protocolRequest(id, index % 2 === 0));
+          expect(routingMap.size).toBe(1);
+          yield* protocol.send(2, { _tag: "Interrupt", requestId: id });
+          expect(routingMap.get(id)).toBe(1);
+          yield* protocol.send(1, { _tag: "Interrupt", requestId: id });
+          expect(routingMap.size).toBe(0);
+        }
+        expect(routingMap.peakSize).toBe(1);
+      }),
+    );
+  });
+
+  it("retires a request route when the real JSON encoder throws before writing", async () => {
+    await withProtocolFixture(({ protocol, routingMap, generations }) =>
+      Effect.gen(function* () {
+        const circularPayload: { self?: unknown } = {};
+        circularPayload.self = circularPayload;
+        const result = yield* Effect.exit(
+          Effect.suspend(() =>
+            protocol.send(1, {
+              ...protocolRequest("encoder-failure", false),
+              payload: circularPayload,
+            }),
+          ),
+        );
+        expect(result._tag).toBe("Failure");
+        expect(routingMap.size).toBe(0);
+        expect(generations[0]!.sent).toHaveLength(0);
+      }),
+    );
+  });
+
+  it("rejects a lazy send evaluated after its socket generation has failed", async () => {
+    await withProtocolFixture(
+      ({ protocol, routingMap, generations, received }) =>
+        Effect.gen(function* () {
+          const deferredSend = protocol.send(1, protocolRequest("late-evaluation", false));
+          yield* Queue.fail(
+            generations[0]!.inbox,
+            new Socket.SocketError({ reason: new Socket.SocketCloseError({ code: 1012 }) }),
+          );
+          yield* eventually(() => expect(received).toHaveLength(2));
+          const result = yield* Effect.exit(deferredSend);
+          expect(result._tag).toBe("Failure");
+          expect(routingMap.size).toBe(0);
+          expect(generations[0]!.sent).toHaveLength(0);
+          expect(generations).toHaveLength(1);
+        }),
+      { retry: false },
     );
   });
 });

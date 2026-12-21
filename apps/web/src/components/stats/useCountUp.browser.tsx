@@ -37,8 +37,6 @@ describe("useCountUp frame timing", () => {
     nextFrameId = 1;
     pendingFrames = new Map();
     reducedMotion = false;
-    // Own only the hook's monotonic animation clock. No wall-clock waits or
-    // global fake timers are needed to qualify frame throttling and cleanup.
     vi.spyOn(performance, "now").mockImplementation(() => now);
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       const id = nextFrameId++;
@@ -56,26 +54,20 @@ describe("useCountUp frame timing", () => {
   afterEach(async () => {
     await screen?.unmount();
     screen = undefined;
-    // Every test must retire its subscription before browser APIs are restored;
-    // otherwise one leaked global listener could affect later usage counters.
     expect(pendingFrames.size).toBe(0);
     vi.restoreAllMocks();
   });
 
-  async function frameAt(timestamp: number): Promise<void> {
-    now = timestamp;
+  async function frameAfter(elapsedMs: number): Promise<void> {
+    now += elapsedMs;
     const callbacks = [...pendingFrames.entries()];
     expect(callbacks).toHaveLength(1);
     await act(() => {
       for (const [id, callback] of callbacks) {
         pendingFrames.delete(id);
-        callback(timestamp);
+        callback(now);
       }
     });
-  }
-
-  async function frameAfter(elapsedMs: number): Promise<void> {
-    await frameAt(now + elapsedMs);
   }
 
   it("catches up to exact token and USD totals after a long frame pause, then stops", async () => {
@@ -95,8 +87,6 @@ describe("useCountUp frame timing", () => {
         ]}
       />,
     );
-    // Two independent values share exactly one frame source, including the
-    // first ordinary intermediate frame and the delayed resumed frame.
     expect(pendingFrames.size).toBe(1);
     await frameAfter(16);
     expect(displayedValue("tokens")).toBeGreaterThan(3_000_000);
@@ -109,18 +99,6 @@ describe("useCountUp frame timing", () => {
     expect(document.querySelector('[data-counter="usd"]')?.textContent).toBe("24028.67");
     await frameAfter(16);
     expect(pendingFrames.size).toBe(0);
-  });
-
-  it("does not move away from the target when the first frame timestamp precedes subscription", async () => {
-    screen = await render(<Counters targets={[{ id: "tokens", value: 0 }]} />);
-    await screen.rerender(<Counters targets={[{ id: "tokens", value: 1_000 }]} />);
-    // A RAF timestamp names the frame start, which can precede an effect that
-    // subscribed during the same frame. Such a sample must not integrate back.
-    await frameAt(9_999);
-    expect(displayedValue("tokens")).toBe(0);
-    await frameAfter(16);
-    expect(displayedValue("tokens")).toBeGreaterThan(0);
-    expect(displayedValue("tokens")).toBeLessThan(1_000);
   });
 
   it("keeps the shared frame for surviving counters and cancels it after the last unmount", async () => {

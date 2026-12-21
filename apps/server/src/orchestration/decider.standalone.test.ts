@@ -234,6 +234,18 @@ describe("standalone orchestration admission", () => {
     ).rejects.toThrow("does not exist");
   });
 
+  it("rejects moves to deleted projects", async () => {
+    const withDeletedProject = await apply(
+      {
+        type: "project.delete",
+        commandId: CommandId.make("cmd-project-target-deleted"),
+        projectId,
+      },
+      model([thread()]),
+    );
+    await expect(decide(meta(projectId), withDeletedProject)).rejects.toThrow("has been deleted");
+  });
+
   it.each(["starting", "running"] as const)(
     "changes association while the session is %s and clears stale worktree metadata",
     async (status) => {

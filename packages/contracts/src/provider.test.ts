@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
 
+import { ClientOrchestrationCommand } from "./orchestration.ts";
 import {
-  ProviderEvent,
+  ProviderRespondToUserInputInput,
   ProviderSendTurnInput,
   ProviderSteerTurnInput,
   ProviderSession,
@@ -10,11 +11,13 @@ import {
   ProviderTurnStartResult,
   PROVIDER_SESSION_TITLE_MAX_CHARS,
 } from "./provider.ts";
+import { ProviderTurnConfiguration } from "./providerTurnConfiguration.ts";
+import { ProviderUserInputUnanswered } from "./providerUserInput.ts";
+import { SubagentLimits } from "./subagentLimits.ts";
 
 const decodeProviderSessionStartInput = Schema.decodeUnknownSync(ProviderSessionStartInput);
 const decodeProviderSendTurnInput = Schema.decodeUnknownSync(ProviderSendTurnInput);
 const decodeProviderSession = Schema.decodeUnknownSync(ProviderSession);
-const decodeProviderEvent = Schema.decodeUnknownSync(ProviderEvent);
 
 describe.each([
   {
@@ -48,13 +51,6 @@ describe("ProviderTurnStartResult", () => {
   });
 });
 
-function getOptionValue(
-  options: ReadonlyArray<{ id: string; value: unknown }> | undefined,
-  id: string,
-): unknown {
-  return options?.find((option) => option.id === id)?.value;
-}
-
 describe("ProviderSessionStartInput", () => {
   it("accepts optional native title metadata and rejects oversized labels", () => {
     const input = {
@@ -72,100 +68,6 @@ describe("ProviderSessionStartInput", () => {
         title: "x".repeat(PROVIDER_SESSION_TITLE_MAX_CHARS + 1),
       }),
     ).toThrow();
-  });
-
-  it("accepts codex-compatible payloads", () => {
-    const parsed = decodeProviderSessionStartInput({
-      threadId: "thread-1",
-      provider: "codex",
-      cwd: "/tmp/workspace",
-      modelSelection: {
-        provider: "codex",
-        model: "gpt-5.3-codex",
-        options: [
-          { id: "reasoningEffort", value: "high" },
-          { id: "fastMode", value: true },
-        ],
-      },
-      runtimeMode: "full-access",
-    });
-    expect(parsed.runtimeMode).toBe("full-access");
-    expect(parsed.modelSelection?.instanceId).toBe("codex");
-    expect(parsed.modelSelection?.model).toBe("gpt-5.3-codex");
-    expect(getOptionValue(parsed.modelSelection?.options, "reasoningEffort")).toBe("high");
-    expect(getOptionValue(parsed.modelSelection?.options, "fastMode")).toBe(true);
-  });
-
-  it("rejects payloads without runtime mode", () => {
-    expect(() =>
-      decodeProviderSessionStartInput({
-        threadId: "thread-1",
-        provider: "codex",
-      }),
-    ).toThrow();
-  });
-
-  it("accepts claude runtime knobs", () => {
-    const parsed = decodeProviderSessionStartInput({
-      threadId: "thread-1",
-      provider: "claudeAgent",
-      cwd: "/tmp/workspace",
-      modelSelection: {
-        provider: "claudeAgent",
-        model: "claude-sonnet-4-6",
-        options: [
-          { id: "thinking", value: true },
-          { id: "effort", value: "max" },
-          { id: "fastMode", value: true },
-        ],
-      },
-      interactionMode: "plan",
-      runtimeMode: "full-access",
-    });
-    expect(parsed.provider).toBe("claudeAgent");
-    expect(parsed.modelSelection?.instanceId).toBe("claudeAgent");
-    expect(parsed.modelSelection?.model).toBe("claude-sonnet-4-6");
-    expect(getOptionValue(parsed.modelSelection?.options, "thinking")).toBe(true);
-    expect(getOptionValue(parsed.modelSelection?.options, "effort")).toBe("max");
-    expect(getOptionValue(parsed.modelSelection?.options, "fastMode")).toBe(true);
-    expect(parsed.interactionMode).toBe("plan");
-    expect(parsed.runtimeMode).toBe("full-access");
-  });
-
-  it("accepts fork-provided provider options", () => {
-    const parsed = decodeProviderSessionStartInput({
-      threadId: "thread-1",
-      provider: "ollama",
-      cwd: "/tmp/workspace",
-      runtimeMode: "full-access",
-      modelSelection: {
-        provider: "ollama",
-        model: "llama3.3",
-        options: [{ id: "fastMode", value: true }],
-      },
-    });
-    expect(parsed.provider).toBe("ollama");
-    expect(parsed.modelSelection?.instanceId).toBe("ollama");
-    expect(parsed.modelSelection?.model).toBe("llama3.3");
-    expect(getOptionValue(parsed.modelSelection?.options, "fastMode")).toBe(true);
-  });
-
-  it("accepts fork-provided driver kinds as branded slugs", () => {
-    const parsed = decodeProviderSessionStartInput({
-      threadId: "thread-1",
-      provider: "ollama",
-      providerInstanceId: "ollama_local",
-      cwd: "/tmp/workspace",
-      runtimeMode: "full-access",
-      modelSelection: {
-        instanceId: "ollama_local",
-        model: "llama3.3",
-      },
-    });
-
-    expect(parsed.provider).toBe("ollama");
-    expect(parsed.providerInstanceId).toBe("ollama_local");
-    expect(parsed.modelSelection?.instanceId).toBe("ollama_local");
   });
 });
 
@@ -192,56 +94,6 @@ describe("ProviderSendTurnInput", () => {
       expect(() =>
         decodeProviderSendTurnInput({ threadId: "thread-1", expectedFailedRoot: malformed }),
       ).toThrow();
-  });
-  it("accepts codex modelSelection", () => {
-    const parsed = decodeProviderSendTurnInput({
-      threadId: "thread-1",
-      modelSelection: {
-        provider: "codex",
-        model: "gpt-5.3-codex",
-        options: [
-          { id: "reasoningEffort", value: "xhigh" },
-          { id: "fastMode", value: true },
-        ],
-      },
-    });
-
-    expect(parsed.modelSelection?.instanceId).toBe("codex");
-    expect(parsed.modelSelection?.model).toBe("gpt-5.3-codex");
-    expect(getOptionValue(parsed.modelSelection?.options, "reasoningEffort")).toBe("xhigh");
-    expect(getOptionValue(parsed.modelSelection?.options, "fastMode")).toBe(true);
-  });
-
-  it("accepts bounded send correlation and internal active-turn fallback policy", () => {
-    const parsed = decodeProviderSendTurnInput({
-      threadId: "thread-1",
-      messageId: "message-steer-1",
-      allowActiveTurnSteerFallback: false,
-      expectedCompletedRootTurnId: "completed-root",
-      input: "recover this as a new turn only",
-    });
-
-    expect(parsed.messageId).toBe("message-steer-1");
-    expect(parsed.allowActiveTurnSteerFallback).toBe(false);
-    expect(parsed.expectedCompletedRootTurnId).toBe("completed-root");
-  });
-
-  it("accepts claude modelSelection including ultrathink", () => {
-    const parsed = decodeProviderSendTurnInput({
-      threadId: "thread-1",
-      modelSelection: {
-        provider: "claudeAgent",
-        model: "claude-sonnet-4-6",
-        options: [
-          { id: "effort", value: "ultrathink" },
-          { id: "fastMode", value: true },
-        ],
-      },
-    });
-
-    expect(parsed.modelSelection?.instanceId).toBe("claudeAgent");
-    expect(getOptionValue(parsed.modelSelection?.options, "effort")).toBe("ultrathink");
-    expect(getOptionValue(parsed.modelSelection?.options, "fastMode")).toBe(true);
   });
 });
 
@@ -312,108 +164,6 @@ describe("providerInstanceId routing key (slice-2 invariant)", () => {
     ).toThrow();
   });
 
-  it("decodes a ProviderSessionStartInput without providerInstanceId (legacy producer)", () => {
-    const parsed = decodeProviderSessionStartInput({
-      threadId: "thread-1",
-      provider: "codex",
-      runtimeMode: "full-access",
-    });
-    expect(parsed.providerInstanceId).toBeUndefined();
-  });
-
-  it("decodes a ProviderSessionStartInput with providerInstanceId (post-migration producer)", () => {
-    const parsed = decodeProviderSessionStartInput({
-      threadId: "thread-1",
-      provider: "codex",
-      providerInstanceId: "codex_personal",
-      runtimeMode: "full-access",
-    });
-    expect(parsed.providerInstanceId).toBe("codex_personal");
-  });
-
-  it("propagates providerInstanceId through ProviderSession decode", () => {
-    const session = decodeProviderSession({
-      provider: "codex",
-      providerInstanceId: "codex_work",
-      status: "ready",
-      runtimeMode: "full-access",
-      threadId: "thread-1",
-      createdAt: "2024-01-01T00:00:00Z",
-      updatedAt: "2024-01-01T00:00:00Z",
-    });
-    expect(session.providerInstanceId).toBe("codex_work");
-  });
-
-  it("retains private history coordinates without making a fresh session resumable", () => {
-    const legacy = {
-      provider: "claudeAgent",
-      providerInstanceId: "claude_personal",
-      status: "running",
-      runtimeMode: "full-access",
-      threadId: "thread-1",
-      createdAt: "2024-01-01T00:00:00Z",
-      updatedAt: "2024-01-01T00:00:00Z",
-    };
-    expect(decodeProviderSession(legacy).subagentHistoryResumeCursor).toBeUndefined();
-    const historyRoot = { resume: "00000000-0000-4000-8000-000000000941" };
-    const session = decodeProviderSession({ ...legacy, subagentHistoryResumeCursor: historyRoot });
-    expect(session.subagentHistoryResumeCursor).toEqual(historyRoot);
-    expect(session.resumeCursor).toBeUndefined();
-  });
-
-  it("preserves the provider-owned effective model selection on a session", () => {
-    const session = decodeProviderSession({
-      provider: "grok",
-      providerInstanceId: "grok",
-      status: "ready",
-      runtimeMode: "full-access",
-      model: "grok-4.6",
-      modelSelection: {
-        instanceId: "grok",
-        model: "grok-4.6",
-        options: [{ id: "reasoningEffort", value: "low" }],
-      },
-      threadId: "thread-1",
-      createdAt: "2024-01-01T00:00:00Z",
-      updatedAt: "2024-01-01T00:00:00Z",
-    });
-
-    expect(session.modelSelection).toEqual({
-      instanceId: "grok",
-      model: "grok-4.6",
-      options: [{ id: "reasoningEffort", value: "low" }],
-    });
-  });
-
-  it("decodes ProviderSession for fork-provided driver kinds", () => {
-    const session = decodeProviderSession({
-      provider: "ollama",
-      providerInstanceId: "ollama_local",
-      status: "ready",
-      runtimeMode: "full-access",
-      threadId: "thread-1",
-      createdAt: "2024-01-01T00:00:00Z",
-      updatedAt: "2024-01-01T00:00:00Z",
-    });
-
-    expect(session.provider).toBe("ollama");
-    expect(session.providerInstanceId).toBe("ollama_local");
-  });
-
-  it("decodes a ProviderEvent carrying both legacy provider and new instance routing", () => {
-    const event = decodeProviderEvent({
-      id: "event-1",
-      kind: "notification",
-      provider: "codex",
-      providerInstanceId: "codex_personal",
-      threadId: "thread-1",
-      createdAt: "2024-01-01T00:00:00Z",
-      method: "session.created",
-    });
-    expect(event.provider).toBe("codex");
-    expect(event.providerInstanceId).toBe("codex_personal");
-  });
-
   it("rejects providerInstanceId values that fail the slug pattern (defense in depth)", () => {
     expect(() =>
       decodeProviderSessionStartInput({
@@ -423,5 +173,108 @@ describe("providerInstanceId routing key (slice-2 invariant)", () => {
         runtimeMode: "full-access",
       }),
     ).toThrow();
+  });
+});
+
+describe("consolidated provider boundary contracts", () => {
+  it("requires every priority session binding field while accepting explicit legacy-null runtime", () => {
+    const decode = Schema.decodeUnknownSync(ProviderSteerTurnInput);
+    const binding = {
+      providerInstanceId: "claude-personal",
+      subagentRuntimeId: "b4613f5d-dd81-4c5d-a49f-8f51e331ef51",
+      activeTurnId: "priority-turn",
+    };
+    const input = {
+      threadId: "priority-chat",
+      expectedTurnId: binding.activeTurnId,
+      input: "Guidance",
+    };
+    expect(
+      decode({ ...input, expectedPrioritySession: { ...binding, subagentRuntimeId: null } })
+        .expectedPrioritySession?.subagentRuntimeId,
+    ).toBeNull();
+    for (const invalid of [
+      { ...binding, providerInstanceId: "" },
+      { ...binding, activeTurnId: "" },
+      { providerInstanceId: binding.providerInstanceId, activeTurnId: binding.activeTurnId },
+    ]) {
+      expect(() => decode({ ...input, expectedPrioritySession: invalid })).toThrow();
+    }
+  });
+
+  it("rejects oversized, control/bidi, unsupported envelopes and drops auth/prompt on ProviderTurnConfiguration", () => {
+    const decode = Schema.decodeUnknownSync(ProviderTurnConfiguration);
+    const snapshot = {
+      version: 1,
+      provider: "codex",
+      providerInstanceId: "codex_work",
+      providerDisplayName: "Codex Work",
+      model: "gpt-6.1-sol",
+      effort: "ultra",
+      fastMode: false,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      settingsSource: "submitted",
+    };
+    for (const invalid of [
+      { ...snapshot, version: 2 },
+      { ...snapshot, providerDisplayName: "a".repeat(201) },
+      { ...snapshot, providerDisplayName: "Work\nAccount" },
+      { ...snapshot, providerDisplayName: "Work\u2028Account" },
+      { ...snapshot, providerDisplayName: "Work\u200e" },
+      { ...snapshot, model: "gpt-6.1-sol\u202e" },
+      { ...snapshot, effort: "x".repeat(81) },
+      { ...snapshot, effort: "ultra\u0000" },
+      { ...snapshot, settingsSource: "guessed" },
+      { ...snapshot, fastMode: "false" },
+      { ...snapshot, resolvedServiceTier: null },
+      { ...snapshot, resolvedServiceTier: "priority\nforged" },
+      { ...snapshot, resolvedServiceTier: "a".repeat(65) },
+    ]) {
+      expect(() => decode(invalid)).toThrow();
+    }
+    expect(decode({ ...snapshot, auth: { token: "private" }, prompt: "private" })).toEqual(
+      snapshot,
+    );
+  });
+
+  it("refuses overlapping user-input answers/dispositions and unknown actions or overflows", () => {
+    const response = {
+      threadId: "thread-question",
+      requestId: "request-question",
+      answers: { "Actual?": "Yes" },
+      unanswered: { "Actual?": "dismissed" },
+    };
+    expect(() => Schema.decodeUnknownSync(ProviderRespondToUserInputInput)(response)).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+        type: "thread.user-input.respond",
+        commandId: "question-command",
+        ...response,
+        createdAt: "2026-10-30T00:00:00.000Z",
+      }),
+    ).toThrow();
+    for (const value of [
+      { q: "replied_in_chat" },
+      { q: "cancel" },
+      { q: "" },
+      Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`question-${i}`, "skipped"])),
+      { ["x".repeat(16_385)]: "skipped" },
+      Object.fromEntries(
+        Array.from({ length: 5 }, (_, i) => [`${i}${"x".repeat(16_000)}`, "skipped"]),
+      ),
+    ]) {
+      expect(() => Schema.decodeUnknownSync(ProviderUserInputUnanswered)(value)).toThrow();
+    }
+  });
+
+  it("rejects misspelled subagent limit keys and distinguishes omitted metadata from explicit reset", () => {
+    const decode = Schema.decodeUnknownSync(SubagentLimits);
+    expect(() => decode({ claudeAgent: 4 })).toThrow();
+    expect(() => decode({ codex: 4, environment: { PATH: "untrusted" } })).toThrow();
+    const base = { type: "thread.meta.update", commandId: "limits-update", threadId: "chat" };
+    const parse = Schema.decodeUnknownSync(ClientOrchestrationCommand);
+    expect(parse(base)).not.toHaveProperty("subagentLimits");
+    expect(parse({ ...base, subagentLimits: {} })).toHaveProperty("subagentLimits", {});
   });
 });

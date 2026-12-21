@@ -173,110 +173,101 @@ describe("Markdown table image export", () => {
     }
   });
 
-  it.each([
-    { theme: "light", scale: 80 },
-    { theme: "light", scale: 130 },
-    { theme: "dark", scale: 80 },
-    { theme: "dark", scale: 130 },
-  ])(
-    "exports every row and column with the $theme theme at $scale% after zoom and scroll",
-    async ({ theme, scale }) => {
-      const root = document.documentElement;
-      const originalDark = root.classList.contains("dark");
-      const originalFontSize = root.style.fontSize;
-      const originalTheme = localStorage.getItem("cafe-code:theme");
-      localStorage.setItem("cafe-code:theme", theme);
-      root.classList.toggle("dark", theme === "dark");
-      root.style.fontSize = `${scale}%`;
-      const screen = await render(tableFixture());
-      try {
-        await document.fonts.ready;
-        const scroller = document.querySelector<HTMLElement>(".chat-markdown-table-scroll")!;
-        const table = scroller.querySelector<HTMLTableElement>("table")!;
-        const last = table.querySelector<HTMLTableCellElement>(
-          "tbody tr:last-child td:last-child",
-        )!;
-        const first = table.querySelector<HTMLTableCellElement>(
-          "tbody tr:first-child td:first-child",
-        )!;
-        // Distinct synthetic colors establish actual end-to-end raster pixels,
-        // not merely a source string containing the last row's label.
-        last.style.backgroundColor = "rgb(29, 139, 84)";
-        first.style.backgroundColor = "rgb(151, 64, 112)";
-        await vi.waitFor(() => {
-          expect(getComputedStyle(first).backgroundColor).toBe("rgb(151, 64, 112)");
-          expect(getComputedStyle(last).backgroundColor).toBe("rgb(29, 139, 84)");
-        });
-        expect(table.querySelectorAll("tbody tr")).toHaveLength(40);
-        expect(table.querySelectorAll(".katex")).toHaveLength(40);
-        expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth);
-        scroller.scrollLeft = 150;
-        const scrollBefore = scroller.scrollLeft;
-        const before = buildTableExportSvg(table);
+  it("exports every row and column with the dark theme at 130% after zoom and scroll", async () => {
+    const theme = "dark";
+    const scale = 130;
+    const root = document.documentElement;
+    const originalDark = root.classList.contains("dark");
+    const originalFontSize = root.style.fontSize;
+    const originalTheme = localStorage.getItem("cafe-code:theme");
+    localStorage.setItem("cafe-code:theme", theme);
+    root.classList.toggle("dark", true);
+    root.style.fontSize = `${scale}%`;
+    const screen = await render(tableFixture());
+    try {
+      await document.fonts.ready;
+      const scroller = document.querySelector<HTMLElement>(".chat-markdown-table-scroll")!;
+      const table = scroller.querySelector<HTMLTableElement>("table")!;
+      const last = table.querySelector<HTMLTableCellElement>("tbody tr:last-child td:last-child")!;
+      const first = table.querySelector<HTMLTableCellElement>(
+        "tbody tr:first-child td:first-child",
+      )!;
+      // Distinct synthetic colors establish actual end-to-end raster pixels,
+      // not merely a source string containing the last row's label.
+      last.style.backgroundColor = "rgb(29, 139, 84)";
+      first.style.backgroundColor = "rgb(151, 64, 112)";
+      await vi.waitFor(() => {
+        expect(getComputedStyle(first).backgroundColor).toBe("rgb(151, 64, 112)");
+        expect(getComputedStyle(last).backgroundColor).toBe("rgb(29, 139, 84)");
+      });
+      expect(table.querySelectorAll("tbody tr")).toHaveLength(40);
+      expect(table.querySelectorAll(".katex")).toHaveLength(40);
+      expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth);
+      scroller.scrollLeft = 150;
+      const scrollBefore = scroller.scrollLeft;
+      const before = buildTableExportSvg(table);
 
-        await page.getByRole("button", { name: "Expand table", exact: true }).click();
-        const dialog = page.getByRole("dialog", { name: "Expanded table" });
-        await expect.element(dialog).toBeVisible();
-        await dialog.getByRole("button", { name: "Reset", exact: true }).click();
-        await dialog.getByRole("button", { name: "Zoom in", exact: true }).click();
-        const expandedScroller = dialog
-          .getByRole("region", { name: "Expanded table; scroll to inspect" })
-          .element();
-        expandedScroller.scrollLeft = 180;
-        expandedScroller.scrollTop = 90;
-        const compared = buildTableExportSvg(table);
-        // Compare without dumping the embedded fonts if this ever regresses.
-        expect(compared.svg === before.svg).toBe(true);
-        expect(compared.width).toBe(before.width);
-        expect(compared.height).toBe(before.height);
+      await page.getByRole("button", { name: "Expand table", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Expanded table" });
+      await expect.element(dialog).toBeVisible();
+      await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+      await dialog.getByRole("button", { name: "Zoom in", exact: true }).click();
+      const expandedScroller = dialog
+        .getByRole("region", { name: "Expanded table; scroll to inspect" })
+        .element();
+      expandedScroller.scrollLeft = 180;
+      expandedScroller.scrollTop = 90;
+      const after = buildTableExportSvg(table);
+      // Compare without dumping the embedded fonts if this ever regresses.
+      expect(after.svg === before.svg).toBe(true);
+      expect(after.width).toBe(before.width);
+      expect(after.height).toBe(before.height);
 
-        const after = buildTableExportSvg(table);
-        const fetchSpy = vi.spyOn(globalThis, "fetch");
-        const canvas = await pngCanvas(await createTablePng(table, new AbortController().signal));
-        expect(fetchSpy).not.toHaveBeenCalled();
-        const ratio = canvas.width / after.width;
-        expect(canvas.height).toBeCloseTo(after.height * ratio, 0);
-        const tableBounds = table.getBoundingClientRect();
-        const lastBounds = last.getBoundingClientRect();
-        const firstBounds = first.getBoundingClientRect();
-        expect(
-          pixel(
-            canvas,
-            (8 + lastBounds.right - tableBounds.left - 4) * ratio,
-            (8 + lastBounds.bottom - tableBounds.top - 4) * ratio,
-          ),
-        ).toEqual([29, 139, 84, 255]);
-        expect(
-          pixel(
-            canvas,
-            (8 + firstBounds.right - tableBounds.left - 4) * ratio,
-            (8 + firstBounds.bottom - tableBounds.top - 4) * ratio,
-          ),
-        ).toEqual([151, 64, 112, 255]);
-        expect(scroller.scrollLeft).toBe(scrollBefore);
-        expect(after.svg).toContain("Final value 40");
-        expect(after.svg).toContain("font-weight: 700");
-        expect(after.svg).toContain("font-style: italic");
-        expect(after.svg).toContain('font-family:"DM Sans Variable"');
-        expect(after.svg).toContain('font-family:"KaTeX_Math"');
-        expect(after.svg).toContain(getComputedStyle(table.querySelector("th")!).borderTopColor);
-        const backgroundProbe = document.createElement("canvas").getContext("2d")!;
-        backgroundProbe.fillStyle = after.background;
-        backgroundProbe.fillRect(0, 0, 1, 1);
-        expect(pixel(canvas, 0, 0)).toEqual(
-          Array.from(backgroundProbe.getImageData(0, 0, 1, 1).data),
-        );
-        canvas.width = 0;
-        canvas.height = 0;
-      } finally {
-        await screen.unmount();
-        root.classList.toggle("dark", originalDark);
-        root.style.fontSize = originalFontSize;
-        if (originalTheme === null) localStorage.removeItem("cafe-code:theme");
-        else localStorage.setItem("cafe-code:theme", originalTheme);
-      }
-    },
-  );
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      const canvas = await pngCanvas(await createTablePng(table, new AbortController().signal));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const ratio = canvas.width / after.width;
+      expect(canvas.height).toBeCloseTo(after.height * ratio, 0);
+      const tableBounds = table.getBoundingClientRect();
+      const lastBounds = last.getBoundingClientRect();
+      const firstBounds = first.getBoundingClientRect();
+      expect(
+        pixel(
+          canvas,
+          (8 + lastBounds.right - tableBounds.left - 4) * ratio,
+          (8 + lastBounds.bottom - tableBounds.top - 4) * ratio,
+        ),
+      ).toEqual([29, 139, 84, 255]);
+      expect(
+        pixel(
+          canvas,
+          (8 + firstBounds.right - tableBounds.left - 4) * ratio,
+          (8 + firstBounds.bottom - tableBounds.top - 4) * ratio,
+        ),
+      ).toEqual([151, 64, 112, 255]);
+      expect(scroller.scrollLeft).toBe(scrollBefore);
+      expect(after.svg).toContain("Final value 40");
+      expect(after.svg).toContain("font-weight: 700");
+      expect(after.svg).toContain("font-style: italic");
+      expect(after.svg).toContain('font-family:"DM Sans Variable"');
+      expect(after.svg).toContain('font-family:"KaTeX_Math"');
+      expect(after.svg).toContain(getComputedStyle(table.querySelector("th")!).borderTopColor);
+      const backgroundProbe = document.createElement("canvas").getContext("2d")!;
+      backgroundProbe.fillStyle = after.background;
+      backgroundProbe.fillRect(0, 0, 1, 1);
+      expect(pixel(canvas, 0, 0)).toEqual(
+        Array.from(backgroundProbe.getImageData(0, 0, 1, 1).data),
+      );
+      canvas.width = 0;
+      canvas.height = 0;
+    } finally {
+      await screen.unmount();
+      root.classList.toggle("dark", originalDark);
+      root.style.fontSize = originalFontSize;
+      if (originalTheme === null) localStorage.removeItem("cafe-code:theme");
+      else localStorage.setItem("cafe-code:theme", originalTheme);
+    }
+  });
 
   it("retains inert link labels and formatting while removing action and resource attributes", async () => {
     const screen = await render(

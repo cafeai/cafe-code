@@ -1,15 +1,17 @@
 import { EnvironmentId } from "@cafecode/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-const catalog = vi.hoisted(() => ({ record: vi.fn(), token: vi.fn() }));
+const catalog = vi.hoisted(() => ({ record: vi.fn(), token: vi.fn(), primaryCreate: vi.fn() }));
 vi.mock("./primary", () => ({
   readPrimaryEnvironmentDescriptor: () => ({ environmentId: "primary" }),
   resolvePrimaryEnvironmentHttpUrl: (path: string) => `https://primary.example${path}`,
+  createServerPairingCredential: catalog.primaryCreate,
 }));
 vi.mock("./runtime/catalog", () => ({
   getSavedEnvironmentRecord: catalog.record,
   readSavedEnvironmentBearerToken: catalog.token,
 }));
 import { createTwoFactorApi, TwoFactorApiError } from "./twoFactorApi";
+import { createWorkspaceAuthApi } from "./workspaceAuth";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -81,5 +83,41 @@ describe("two-factor management server ownership", () => {
     expect(error).toMatchObject({ kind: "limited" });
     expect(String(error)).not.toContain("private");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("workspace auth administration ownership", () => {
+  it("binds remote administration to its bearer and final server address without forwarding cookies or secrets through redirects", async () => {
+    catalog.record.mockReturnValue({ httpBaseUrl: "https://pc.example:3775" });
+    catalog.token.mockResolvedValue("owner-bearer");
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ revokedCount: 2 }), { status: 200 }),
+    );
+    globalThis.fetch = fetchMock;
+    const auth = createWorkspaceAuthApi(EnvironmentId.make("remote"));
+    await auth.setServerAdminPassword("new-password");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "https://pc.example:3775/api/auth/admin-password",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        headers: expect.objectContaining({ authorization: "Bearer owner-bearer" }),
+        body: JSON.stringify({ password: "new-password" }),
+      }),
+    );
+    expect(await auth.revokeOtherServerClientSessions()).toBe(2);
+    expect(catalog.primaryCreate).not.toHaveBeenCalled();
+  });
+
+  it("does not publish remote error bodies or automatically replay auth mutations", async () => {
+    catalog.record.mockReturnValue({ httpBaseUrl: "https://pc.example:3775" });
+    catalog.token.mockResolvedValue("owner-bearer");
+    const fetchMock = vi.fn(async () => new Response("private-password-detail", { status: 403 }));
+    globalThis.fetch = fetchMock;
+    await expect(
+      createWorkspaceAuthApi(EnvironmentId.make("remote")).createServerPairingCredential(),
+    ).rejects.toThrow("Remote auth request failed (403).");
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });

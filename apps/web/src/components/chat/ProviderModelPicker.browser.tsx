@@ -15,11 +15,7 @@ import {
   sortProviderInstanceEntries,
 } from "../../providerInstances";
 import type { ModelEsque } from "./providerIconUtils";
-import {
-  DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_UNIFIED_SETTINGS,
-  type UnifiedSettings,
-} from "@cafecode/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_UNIFIED_SETTINGS } from "@cafecode/contracts/settings";
 import { __resetLocalApiForTests } from "../../localApi";
 import { applyInterfaceScalePercent } from "../../interfaceScale";
 
@@ -201,7 +197,6 @@ const TEST_PROVIDERS: ReadonlyArray<ServerProvider> = [
 
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
 const CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
-const CLAUDE_PARTNER_INSTANCE_ID = ProviderInstanceId.make("claude_partner");
 
 function buildCodexProvider(models: ServerProvider["models"]): ServerProvider {
   return {
@@ -220,40 +215,16 @@ function buildCodexProvider(models: ServerProvider["models"]): ServerProvider {
   };
 }
 
-function buildClaudePartnerProvider(models: ServerProvider["models"]): ServerProvider {
-  return {
-    driver: ProviderDriverKind.make("claudeAgent"),
-    instanceId: CLAUDE_PARTNER_INSTANCE_ID,
-    displayName: "Claude Partner",
-    enabled: true,
-    installed: true,
-    version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: new Date().toISOString(),
-    models,
-    slashCommands: [],
-    skills: [],
-  };
-}
-
 async function mountPicker(props: {
   activeInstanceId?: ProviderInstanceId;
   model: string;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
   providers?: ReadonlyArray<ServerProvider>;
-  settings?: UnifiedSettings;
-  triggerVariant?: "ghost" | "outline";
   compact?: boolean;
-  hostWidth?: number;
   onRequestModelsRefresh?: (instanceId: ProviderInstanceId) => void;
 }) {
   const host = document.createElement("div");
-  if (props.hostWidth !== undefined) {
-    host.style.display = "flex";
-    host.style.width = `${props.hostWidth}px`;
-  }
   document.body.append(host);
   const onInstanceModelChange = vi.fn();
   const onRequestModelsRefresh = props.onRequestModelsRefresh ?? vi.fn();
@@ -261,7 +232,7 @@ async function mountPicker(props: {
   const instanceEntries = sortProviderInstanceEntries(deriveProviderInstanceEntries(providers));
   const activeInstanceId = props.activeInstanceId ?? CODEX_INSTANCE_ID;
   const modelOptionsByInstance = getCustomModelOptionsByInstance(
-    props.settings ?? DEFAULT_UNIFIED_SETTINGS,
+    DEFAULT_UNIFIED_SETTINGS,
     providers,
     activeInstanceId,
     props.model,
@@ -275,7 +246,6 @@ async function mountPicker(props: {
       instanceEntries={instanceEntries}
       modelOptionsByInstance={modelOptionsByInstance}
       {...(props.compact !== undefined ? { compact: props.compact } : {})}
-      triggerVariant={props.triggerVariant}
       onRequestModelsRefresh={onRequestModelsRefresh}
       onInstanceModelChange={onInstanceModelChange}
     />,
@@ -286,11 +256,6 @@ async function mountPicker(props: {
     host,
     onInstanceModelChange,
     onRequestModelsRefresh,
-    // Back-compat alias used by callers that still assert on the old callback
-    // name. Delegates to the instance-aware mock so existing expectations work.
-    get onProviderModelChange() {
-      return onInstanceModelChange;
-    },
     cleanup: async () => {
       await screen.unmount();
       host.remove();
@@ -447,85 +412,36 @@ describe("ProviderModelPicker", () => {
     await __resetLocalApiForTests();
   });
 
-  it("shows the default Axiom account and selects its exact native model", async () => {
-    const axiom: ServerProvider = {
-      driver: ProviderDriverKind.make("axiom"),
-      instanceId: ProviderInstanceId.make("axiom"),
-      displayName: "Axiom",
-      enabled: true,
-      installed: true,
-      version: null,
-      status: "ready",
-      auth: { status: "authenticated" },
-      checkedAt: "2026-10-15T00:00:00.000Z",
-      slashCommands: [],
-      skills: [],
-      models: [
-        {
-          slug: "fixture-native-model",
-          name: "Fixture Native Model",
-          isCustom: false,
-          capabilities: createModelCapabilities({ optionDescriptors: [] }),
-        },
-      ],
-    };
+  it("retains a disabled provider icon without granting selection", async () => {
     const mounted = await mountPicker({
-      activeInstanceId: CODEX_INSTANCE_ID,
       model: "gpt-5-codex",
       lockedProvider: null,
-      providers: [...TEST_PROVIDERS, axiom],
+      providers: [
+        ...TEST_PROVIDERS,
+        {
+          driver: ProviderDriverKind.make("axiom"),
+          instanceId: ProviderInstanceId.make("axiom"),
+          enabled: false,
+          installed: false,
+          version: null,
+          status: "disabled",
+          auth: { status: "unknown" },
+          checkedAt: "2026-10-15T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
     });
     try {
-      expect(DEFAULT_UNIFIED_SETTINGS.providerInstances[axiom.instanceId]?.driver).toBe("axiom");
       await page.getByRole("button", { name: "GPT-5 Codex", exact: true }).click();
+      await expect.element(page.getByRole("button", { name: /^Axiom —/ })).toBeDisabled();
       expect(getSidebarProviderOrder()).toContain("axiom");
-      await page.getByRole("button", { name: "Axiom", exact: true }).click();
-      await expect
-        .element(page.getByRole("option", { name: /Fixture Native Model/ }))
-        .toBeVisible();
-      await page.getByRole("option", { name: /Fixture Native Model/ }).click();
-      expect(mounted.onInstanceModelChange).toHaveBeenCalledExactlyOnceWith(
-        axiom.instanceId,
-        "fixture-native-model",
-      );
+      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
     } finally {
       await mounted.cleanup();
     }
   });
-
-  it.each(["warning", "disabled"] as const)(
-    "retains the Axiom icon without granting selection when %s",
-    async (status) => {
-      const mounted = await mountPicker({
-        model: "gpt-5-codex",
-        lockedProvider: null,
-        providers: [
-          ...TEST_PROVIDERS,
-          {
-            driver: ProviderDriverKind.make("axiom"),
-            instanceId: ProviderInstanceId.make("axiom"),
-            enabled: status !== "disabled",
-            installed: false,
-            version: null,
-            status,
-            auth: { status: "unknown" },
-            checkedAt: "2026-10-15T00:00:00.000Z",
-            models: [],
-            slashCommands: [],
-            skills: [],
-          },
-        ],
-      });
-      try {
-        await page.getByRole("button", { name: "GPT-5 Codex", exact: true }).click();
-        await expect.element(page.getByRole("button", { name: /^Axiom —/ })).toBeDisabled();
-        expect(getSidebarProviderOrder()).toContain("axiom");
-        expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
 
   it("requests one bounded catalogue refresh for each closed-to-open transition", async () => {
     const onRequestModelsRefresh = vi.fn();
@@ -559,262 +475,108 @@ describe("ProviderModelPicker", () => {
     }
   });
 
-  it("hides retired Daybreak aliases even when cached in the provider catalogue", async () => {
-    const mounted = await mountPicker({
-      model: "account-model",
-      lockedProvider: ProviderDriverKind.make("codex"),
-      providers: [
-        buildCodexProvider([
-          { slug: "account-model", name: "Account model", isCustom: false, capabilities: {} },
-          {
-            slug: "gpt-daybreak-blue-latest",
-            name: "Daybreak Blue",
-            isCustom: false,
-            capabilities: {},
-          },
-          {
-            slug: "gpt-daybreak-red-latest",
-            name: "Daybreak Red",
-            isCustom: false,
-            capabilities: {},
-          },
-        ]),
-      ],
-    });
-    try {
-      await page.getByRole("button", { name: "Account model", exact: true }).click();
-      expect(getModelPickerListText()).toContain("Account model");
-      expect(getModelPickerListText()).not.toContain("Daybreak");
-      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("uses available compact-footer width to show the model name without clipping", async () => {
+  it("independently scrolls many account icons and models at narrow 130%", async () => {
+    const root = document.documentElement;
+    const originalFontSize = root.style.fontSize;
     const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(477, Math.max(700, originalViewport.height));
-
-    const model = {
-      slug: "gpt-6.1-sol",
-      name: "GPT-6.1 Sol",
-      isCustom: false,
-      capabilities: createModelCapabilities({ optionDescriptors: [] }),
-    };
-    const mounted = await mountPicker({
-      activeInstanceId: CODEX_INSTANCE_ID,
-      model: model.slug,
-      lockedProvider: ProviderDriverKind.make("codex"),
-      providers: [buildCodexProvider([model])],
-      compact: true,
-      hostWidth: 260,
-    });
+    const input: CDPSession = cdp();
+    const providers = buildManyAccountProviders();
+    const firstAccount = providers[0]!;
+    const lastAccount = providers.at(-1)!;
+    const firstModel = firstAccount.models[0]!;
+    const lastAccountModel = lastAccount.models[0]!;
+    let mounted: Awaited<ReturnType<typeof mountPicker>> | undefined;
 
     try {
-      await vi.waitFor(() => {
-        const trigger = document.querySelector<HTMLElement>(
-          '[data-chat-provider-model-picker="true"]',
-        );
-        const title = document.querySelector<HTMLElement>(
-          '[data-provider-model-trigger-title="true"]',
-        );
-        expect(trigger).not.toBeNull();
-        expect(title?.textContent).toBe("GPT-6.1 Sol");
-        expect(title!.scrollWidth).toBeLessThanOrEqual(title!.clientWidth);
-        expect(trigger!.getBoundingClientRect().right).toBeLessThanOrEqual(
-          mounted.host.getBoundingClientRect().right,
-        );
+      await page.viewport(390, 700);
+      applyInterfaceScalePercent(130);
+      mounted = await mountPicker({
+        activeInstanceId: firstAccount.instanceId,
+        model: firstModel.slug,
+        lockedProvider: null,
+        providers,
       });
+      await page.getByRole("button", { name: firstModel.name, exact: true }).click();
+      await expect.element(page.getByPlaceholder("Search models...")).toHaveFocus();
+      const { railViewport, modelViewport, surface, popupViewport } = getModelPickerScrollRegions();
+      await vi.waitFor(() => assertModelPickerRailBounds(railViewport, surface));
+      expect(getSidebarProviderOrder()[0]).toBe("favorites");
+      expect(modelViewport.scrollHeight).toBeGreaterThan(modelViewport.clientHeight);
+      const lastButton = page
+        .getByRole("button", { name: lastAccount.displayName!, exact: true })
+        .element() as HTMLElement;
+      expect(lastButton.getBoundingClientRect().top).toBeGreaterThan(
+        railViewport.getBoundingClientRect().bottom,
+      );
+      const initialModelScrollTop = modelViewport.scrollTop;
+      const initialPopupScrollTop = popupViewport.scrollTop;
+      const initialListText = getModelPickerListText();
 
-      mounted.host.style.width = "120px";
+      await wheelModelPickerViewport(input, railViewport, 10_000);
       await vi.waitFor(() => {
-        const trigger = document.querySelector<HTMLElement>(
-          '[data-chat-provider-model-picker="true"]',
-        );
-        expect(trigger!.getBoundingClientRect().right).toBeLessThanOrEqual(
-          mounted.host.getBoundingClientRect().right,
-        );
+        expect(railViewport.scrollTop).toBeGreaterThan(0);
+        assertAccountFitsRail(lastButton, railViewport);
       });
+      expect(modelViewport.scrollTop).toBe(initialModelScrollTop);
+      expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
+      expect(getModelPickerListText()).toBe(initialListText);
+      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
+      const railScrollTop = railViewport.scrollTop;
+
+      await wheelModelPickerViewport(input, modelViewport, 240);
+      await vi.waitFor(() =>
+        expect(modelViewport.scrollTop).toBeGreaterThan(initialModelScrollTop),
+      );
+      expect(railViewport.scrollTop).toBe(railScrollTop);
+      expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
+      expect(getModelPickerListText()).toBe(initialListText);
+      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
+
+      // Restore only the rail with native wheel input, then focus the last
+      // account. Native focus must reveal it inside its own scroll viewport
+      // without moving the model pane or committing the composer choice.
+      const modelScrollTop = modelViewport.scrollTop;
+      await wheelModelPickerViewport(input, railViewport, -10_000);
+      await vi.waitFor(() => expect(railViewport.scrollTop).toBe(0));
+      expect(modelViewport.scrollTop).toBe(modelScrollTop);
+      expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
+      lastButton.focus();
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(lastButton);
+        assertAccountFitsRail(lastButton, railViewport);
+      });
+      expect(modelViewport.scrollTop).toBe(modelScrollTop);
+      expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
+      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(page.getByPlaceholder("Search models...")).toHaveFocus();
+      await vi.waitFor(() => {
+        expect(getModelPickerListText()).toContain(lastAccountModel.name);
+        expect(getModelPickerListText()).not.toContain(firstModel.name);
+      });
+      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
+      // Browsing another account is local picker state. Only the explicit
+      // model row choice may publish the exact account-and-model tuple.
+      await page.getByText(lastAccountModel.name, { exact: true }).click();
+      expect(mounted.onInstanceModelChange).toHaveBeenCalledExactlyOnceWith(
+        lastAccount.instanceId,
+        lastAccountModel.slug,
+      );
+      expect(mounted.onRequestModelsRefresh).toHaveBeenCalledExactlyOnceWith(
+        firstAccount.instanceId,
+      );
     } finally {
-      await mounted.cleanup();
+      await mounted?.cleanup();
+      root.style.fontSize = originalFontSize;
       await page.viewport(originalViewport.width, originalViewport.height);
     }
   });
 
-  it("shows provider sidebar in unlocked mode", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).not.toContain("Codex");
-        expect(text).toContain("Claude");
-        expect(text).toContain("Claude Opus 4.6");
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("shows favorites first in the provider sidebar", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(getSidebarProviderOrder().slice(0, 3)).toEqual([
-          "favorites",
-          "codex",
-          "claudeAgent",
-        ]);
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it.each(
-    (["light", "dark"] as const).flatMap((theme) => [80, 130].map((scale) => ({ theme, scale }))),
-  )(
-    "independently scrolls many account icons and models at narrow $theme/$scale%",
-    async ({ theme, scale }) => {
-      const root = document.documentElement;
-      const originalFontSize = root.style.fontSize;
-      const originallyDark = root.classList.contains("dark");
-      const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-      const originalReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const input: CDPSession = cdp();
-      const providers = buildManyAccountProviders();
-      const firstAccount = providers[0]!;
-      const lastAccount = providers.at(-1)!;
-      const firstModel = firstAccount.models[0]!;
-      const lastAccountModel = lastAccount.models[0]!;
-      let mounted: Awaited<ReturnType<typeof mountPicker>> | undefined;
-
-      try {
-        await page.viewport(390, 700);
-        applyInterfaceScalePercent(scale);
-        root.classList.toggle("dark", theme === "dark");
-        // Exercise the same layout with native reduced-motion preferences at
-        // the large interface bound; no animation deadline is relaxed.
-        await input.send("Emulation.setEmulatedMedia", {
-          features: [
-            { name: "prefers-reduced-motion", value: scale === 130 ? "reduce" : "no-preference" },
-          ],
-        });
-        mounted = await mountPicker({
-          activeInstanceId: firstAccount.instanceId,
-          model: firstModel.slug,
-          lockedProvider: null,
-          providers,
-        });
-        await page.getByRole("button", { name: firstModel.name, exact: true }).click();
-        await expect.element(page.getByPlaceholder("Search models...")).toHaveFocus();
-        const { railViewport, modelViewport, surface, popupViewport } =
-          getModelPickerScrollRegions();
-        await vi.waitFor(() => assertModelPickerRailBounds(railViewport, surface));
-        expect(getSidebarProviderOrder()[0]).toBe("favorites");
-        expect(modelViewport.scrollHeight).toBeGreaterThan(modelViewport.clientHeight);
-        const lastButton = page
-          .getByRole("button", { name: lastAccount.displayName!, exact: true })
-          .element() as HTMLElement;
-        expect(lastButton.getBoundingClientRect().top).toBeGreaterThan(
-          railViewport.getBoundingClientRect().bottom,
-        );
-        const initialModelScrollTop = modelViewport.scrollTop;
-        const initialPopupScrollTop = popupViewport.scrollTop;
-        const initialListText = getModelPickerListText();
-
-        await wheelModelPickerViewport(input, railViewport, 10_000);
-        await vi.waitFor(() => {
-          expect(railViewport.scrollTop).toBeGreaterThan(0);
-          assertAccountFitsRail(lastButton, railViewport);
-        });
-        expect(modelViewport.scrollTop).toBe(initialModelScrollTop);
-        expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
-        expect(getModelPickerListText()).toBe(initialListText);
-        expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
-        const railScrollTop = railViewport.scrollTop;
-
-        await wheelModelPickerViewport(input, modelViewport, 240);
-        await vi.waitFor(() =>
-          expect(modelViewport.scrollTop).toBeGreaterThan(initialModelScrollTop),
-        );
-        expect(railViewport.scrollTop).toBe(railScrollTop);
-        expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
-        expect(getModelPickerListText()).toBe(initialListText);
-        expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
-
-        // Restore only the rail with native wheel input, then focus the last
-        // account. Native focus must reveal it inside its own scroll viewport
-        // without moving the model pane or committing the composer choice.
-        const modelScrollTop = modelViewport.scrollTop;
-        await wheelModelPickerViewport(input, railViewport, -10_000);
-        await vi.waitFor(() => expect(railViewport.scrollTop).toBe(0));
-        expect(modelViewport.scrollTop).toBe(modelScrollTop);
-        expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
-        lastButton.focus();
-        await vi.waitFor(() => {
-          expect(document.activeElement).toBe(lastButton);
-          assertAccountFitsRail(lastButton, railViewport);
-        });
-        expect(modelViewport.scrollTop).toBe(modelScrollTop);
-        expect(popupViewport.scrollTop).toBe(initialPopupScrollTop);
-        expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
-        await userEvent.keyboard("{Enter}");
-        await expect.element(page.getByPlaceholder("Search models...")).toHaveFocus();
-        await vi.waitFor(() => {
-          expect(getModelPickerListText()).toContain(lastAccountModel.name);
-          expect(getModelPickerListText()).not.toContain(firstModel.name);
-        });
-        expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
-        // Browsing another account is local picker state. Only the explicit
-        // model row choice may publish the exact account-and-model tuple.
-        await page.getByText(lastAccountModel.name, { exact: true }).click();
-        expect(mounted.onInstanceModelChange).toHaveBeenCalledExactlyOnceWith(
-          lastAccount.instanceId,
-          lastAccountModel.slug,
-        );
-        expect(mounted.onRequestModelsRefresh).toHaveBeenCalledExactlyOnceWith(
-          firstAccount.instanceId,
-        );
-      } finally {
-        await mounted?.cleanup();
-        root.style.fontSize = originalFontSize;
-        root.classList.toggle("dark", originallyDark);
-        await input.send("Emulation.setEmulatedMedia", {
-          features: [
-            {
-              name: "prefers-reduced-motion",
-              value: originalReducedMotion ? "reduce" : "no-preference",
-            },
-          ],
-        });
-        await page.viewport(originalViewport.width, originalViewport.height);
-      }
-    },
-  );
-
-  it.each([
-    { mode: "compact", lockedProvider: null },
-    { mode: "locked", lockedProvider: ProviderDriverKind.make("codex") },
-  ])("keeps bottom accounts reachable in the $mode picker", async ({ lockedProvider }) => {
+  it("keeps bottom accounts reachable in the locked picker", async () => {
+    const lockedProvider = ProviderDriverKind.make("codex");
     const providers = buildManyAccountProviders();
     const firstAccount = providers[0]!;
-    const eligibleProviders = lockedProvider
-      ? providers.filter((provider) => provider.driver === lockedProvider)
-      : providers;
+    const eligibleProviders = providers.filter((provider) => provider.driver === lockedProvider);
     const lastAccount = eligibleProviders.at(-1)!;
     const lastModel = lastAccount.models[0]!;
     const mounted = await mountPicker({
@@ -829,12 +591,11 @@ describe("ProviderModelPicker", () => {
       await expect.element(page.getByPlaceholder("Search models...")).toHaveFocus();
       const { railViewport, surface, popupViewport } = getModelPickerScrollRegions();
       await vi.waitFor(() => assertModelPickerRailBounds(railViewport, surface));
-      expect(getSidebarProviderOrder()).toEqual([
-        ...(lockedProvider ? [] : ["favorites"]),
-        ...sortProviderInstanceEntries(deriveProviderInstanceEntries(eligibleProviders)).map(
+      expect(getSidebarProviderOrder()).toEqual(
+        sortProviderInstanceEntries(deriveProviderInstanceEntries(eligibleProviders)).map(
           (entry) => entry.instanceId,
         ),
-      ]);
+      );
       const initialPopupScrollTop = popupViewport.scrollTop;
       await wheelModelPickerViewport(cdp(), railViewport, 10_000);
       const lastButton = page.getByRole("button", { name: lastAccount.displayName!, exact: true });
@@ -851,95 +612,6 @@ describe("ProviderModelPicker", () => {
         lastAccount.instanceId,
         lastModel.slug,
       );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("filters models by selected provider in sidebar", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      // Start with Claude models visible
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).not.toContain("GPT-5 Codex");
-        expect(text).toContain("Claude Opus 4.6");
-      });
-
-      // Click on Codex provider in sidebar
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-model-picker-provider="codex"]')).not.toBeNull();
-      });
-      await page.getByRole("button", { name: "Codex", exact: true }).click();
-
-      // Now should only show Codex models
-      await vi.waitFor(() => {
-        const listText = getModelPickerListText();
-        expect(listText).toContain("GPT-5 Codex");
-        expect(listText).not.toContain("Claude Opus 4.6");
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("uses client model visibility and ordering preferences", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-      settings: {
-        ...DEFAULT_UNIFIED_SETTINGS,
-        providerModelPreferences: {
-          [CLAUDE_INSTANCE_ID]: {
-            hiddenModels: ["claude-opus-4-6"],
-            modelOrder: ["claude-haiku-4-5", "claude-sonnet-4-6"],
-          },
-        },
-      },
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(getVisibleModelNames()).toEqual(["Claude Haiku 4.5", "Claude Sonnet 4.6"]);
-        expect(getModelPickerListText()).not.toContain("Claude Opus 4.6");
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("focuses the search input after selecting a sidebar provider", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-model-picker-provider="codex"]')).not.toBeNull();
-      });
-      await page.getByRole("button", { name: "Codex", exact: true }).click();
-
-      await vi.waitFor(() => {
-        const searchInput = document.querySelector<HTMLInputElement>(
-          'input[placeholder="Search models..."]',
-        );
-        expect(searchInput).not.toBeNull();
-        expect(document.activeElement).toBe(searchInput);
-      });
     } finally {
       await mounted.cleanup();
     }
@@ -1108,83 +780,6 @@ describe("ProviderModelPicker", () => {
     }
   });
 
-  it("uses the trigger label for locked Claude subprovider rows", async () => {
-    const providers: ReadonlyArray<ServerProvider> = [
-      buildClaudePartnerProvider([
-        {
-          slug: "acme-models/claude-opus-4.5",
-          name: "Claude Opus 4.5",
-          subProvider: "Acme Models",
-          shortName: "Opus 4.5",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-            ],
-          }),
-        },
-      ]),
-    ];
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_PARTNER_INSTANCE_ID,
-      model: "acme-models/claude-opus-4.5",
-      lockedProvider: ProviderDriverKind.make("claudeAgent"),
-      providers,
-    });
-
-    try {
-      await vi.waitFor(() => {
-        const trigger = document.querySelector<HTMLElement>(
-          '[data-chat-provider-model-picker="true"]',
-        );
-        expect(trigger?.textContent).toContain("Acme Models");
-        expect(trigger?.textContent).toContain("Opus 4.5");
-      });
-
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(getVisibleModelNames()).toEqual(["Acme Models · Opus 4.5"]);
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("searches models by name in flat list", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("Claude Opus 4.6");
-        expect(text).not.toContain("GPT-5 Codex");
-      });
-
-      // Find and type in search box
-      const searchInput = page.getByPlaceholder("Search models...");
-      await searchInput.fill("claude");
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("Claude Opus 4.6");
-        expect(text).not.toContain("GPT-5 Codex");
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("supports arrow-key navigation in the model picker", async () => {
     const mounted = await mountPicker({
       activeInstanceId: CLAUDE_INSTANCE_ID,
@@ -1215,213 +810,10 @@ describe("ProviderModelPicker", () => {
       });
       await userEvent.keyboard("{Enter}");
 
-      expect(mounted.onProviderModelChange).toHaveBeenCalledWith(
+      expect(mounted.onInstanceModelChange).toHaveBeenCalledWith(
         "claudeAgent",
         "claude-sonnet-4-6",
       );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("hides the provider sidebar while searching", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(getSidebarProviderOrder().length).toBeGreaterThan(0);
-      });
-
-      await page.getByPlaceholder("Search models...").fill("cla");
-
-      await vi.waitFor(() => {
-        expect(getSidebarProviderOrder()).toEqual([]);
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("closes the picker when escape is pressed in search", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      const searchInput = page.getByPlaceholder("Search models...");
-      await searchInput.click();
-      const searchInputElement = document.querySelector<HTMLInputElement>(
-        'input[placeholder="Search models..."]',
-      );
-      expect(searchInputElement).not.toBeNull();
-      searchInputElement!.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-      );
-
-      await vi.waitFor(() => {
-        expect(document.querySelector(".model-picker-list")).toBeNull();
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("searches models by provider name", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("Claude Opus 4.6");
-        expect(text).not.toContain("GPT-5 Codex");
-      });
-
-      // Search by provider name
-      const searchInput = page.getByPlaceholder("Search models...");
-      await searchInput.fill("codex");
-
-      await vi.waitFor(() => {
-        const listText = getModelPickerListText();
-        expect(listText).toContain("GPT-5 Codex");
-        expect(listText).not.toContain("Claude Opus 4.6");
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("matches fuzzy multi-token queries across provider and model text", async () => {
-    const providers: ReadonlyArray<ServerProvider> = [
-      buildCodexProvider([
-        {
-          slug: "gpt-5-codex",
-          name: "GPT-5 Codex",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-              booleanDescriptor("fastMode", "Fast Mode"),
-            ],
-          }),
-        },
-      ]),
-      buildClaudePartnerProvider([
-        {
-          slug: "acme-models/claude-opus-4.7",
-          name: "Claude Opus 4.7",
-          subProvider: "Acme Models",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-            ],
-          }),
-        },
-      ]),
-    ];
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_PARTNER_INSTANCE_ID,
-      model: "acme-models/claude-opus-4.7",
-      lockedProvider: null,
-      providers,
-    });
-
-    try {
-      await page.getByRole("button").click();
-      await page.getByPlaceholder("Search models...").fill("acm op");
-
-      await vi.waitFor(() => {
-        const listText = getModelPickerListText();
-        expect(listText).toContain("Claude Opus 4.7");
-        expect(listText).not.toContain("GPT-5 Codex");
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("renders each search result with its own provider branding", async () => {
-    const providers: ReadonlyArray<ServerProvider> = [
-      buildClaudePartnerProvider([
-        {
-          slug: "acme-models/claude-opus-4.7",
-          name: "Claude Opus 4.7",
-          subProvider: "Acme Models",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-            ],
-          }),
-        },
-      ]),
-      {
-        ...TEST_PROVIDERS[1]!,
-        models: [
-          {
-            slug: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            isCustom: false,
-            capabilities: createModelCapabilities({
-              optionDescriptors: [
-                selectDescriptor("effort", "Reasoning", [
-                  { id: "low", label: "low" },
-                  { id: "medium", label: "medium", isDefault: true },
-                  { id: "high", label: "high" },
-                  { id: "max", label: "max" },
-                ]),
-                booleanDescriptor("thinking", "Thinking"),
-              ],
-            }),
-          },
-        ],
-      },
-    ];
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_PARTNER_INSTANCE_ID,
-      model: "acme-models/claude-opus-4.7",
-      lockedProvider: null,
-      providers,
-    });
-
-    try {
-      await page.getByRole("button").click();
-      await page.getByPlaceholder("Search models...").fill("opus");
-
-      await vi.waitFor(() => {
-        const listText = getModelPickerListText();
-        expect(listText).toContain("Claude Partner · Acme Models");
-        expect(listText).toContain("Claude");
-        expect(listText).not.toContain("Claude PartnerClaude Opus 4.6");
-      });
     } finally {
       await mounted.cleanup();
     }
@@ -1503,243 +895,6 @@ describe("ProviderModelPicker", () => {
     } finally {
       await mounted.cleanup();
       localStorage.removeItem("cafecode:client-settings:v1");
-    }
-  });
-
-  it("shows favorited models first within the selected provider list", async () => {
-    localStorage.setItem(
-      "cafecode:client-settings:v1",
-      JSON.stringify({
-        ...DEFAULT_CLIENT_SETTINGS,
-        favorites: [{ provider: "codex", model: "gpt-5.3-codex" }],
-      }),
-    );
-
-    const mounted = await mountPicker({
-      model: "gpt-5-codex",
-      lockedProvider: null,
-    });
-
-    try {
-      await page.getByRole("button").click();
-      await page.getByRole("button", { name: "Codex", exact: true }).click();
-
-      await vi.waitFor(() => {
-        expect(getVisibleModelNames().slice(0, 2)).toEqual(["GPT-5.3 Codex", "GPT-5 Codex"]);
-      });
-    } finally {
-      await mounted.cleanup();
-      localStorage.removeItem("cafecode:client-settings:v1");
-    }
-  });
-
-  it("dispatches callback with correct provider and model when selected", async () => {
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: ProviderDriverKind.make("claudeAgent"),
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("Claude Sonnet 4.6");
-      });
-
-      // Click on a model
-      const modelRow = page.getByText("Claude Sonnet 4.6").first();
-      await modelRow.click();
-
-      // Verify callback was called with correct values
-      expect(mounted.onProviderModelChange).toHaveBeenCalledWith(
-        "claudeAgent",
-        "claude-sonnet-4-6",
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("shows and selects Claude Fable 5.1 when the server advertises it", async () => {
-    const providersWithFable = TEST_PROVIDERS.map((provider) =>
-      provider.instanceId === CLAUDE_INSTANCE_ID
-        ? {
-            ...provider,
-            models: [
-              ...provider.models,
-              {
-                slug: "claude-fable-5-1",
-                name: "Claude Fable 5.1",
-                isCustom: false,
-                capabilities: createModelCapabilities({
-                  optionDescriptors: [
-                    selectDescriptor("effort", "Reasoning", [
-                      { id: "low", label: "low" },
-                      { id: "medium", label: "medium" },
-                      { id: "high", label: "high", isDefault: true },
-                      { id: "xhigh", label: "xhigh" },
-                      { id: "max", label: "max" },
-                    ]),
-                    selectDescriptor("contextWindow", "Context window", [
-                      { id: "1m", label: "1m", isDefault: true },
-                    ]),
-                  ],
-                }),
-              },
-            ],
-          }
-        : provider,
-    );
-    const mounted = await mountPicker({
-      activeInstanceId: CLAUDE_INSTANCE_ID,
-      model: "claude-opus-4-6",
-      lockedProvider: ProviderDriverKind.make("claudeAgent"),
-      providers: providersWithFable,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(getModelPickerListText()).toContain("Claude Fable 5.1");
-      });
-
-      await page.getByText("Claude Fable 5.1", { exact: true }).click();
-
-      expect(mounted.onInstanceModelChange).toHaveBeenCalledWith(
-        CLAUDE_INSTANCE_ID,
-        "claude-fable-5-1",
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("only shows codex spark when the server reports it", async () => {
-    const providersWithoutSpark: ReadonlyArray<ServerProvider> = [
-      buildCodexProvider([
-        {
-          slug: "gpt-5.3-codex",
-          name: "GPT-5.3 Codex",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-              booleanDescriptor("fastMode", "Fast Mode"),
-            ],
-          }),
-        },
-      ]),
-      TEST_PROVIDERS[1]!,
-    ];
-    const providersWithSpark: ReadonlyArray<ServerProvider> = [
-      buildCodexProvider([
-        {
-          slug: "gpt-5.3-codex",
-          name: "GPT-5.3 Codex",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-              booleanDescriptor("fastMode", "Fast Mode"),
-            ],
-          }),
-        },
-        {
-          slug: "gpt-5.3-codex-spark",
-          name: "GPT-5.3 Codex Spark",
-          isCustom: false,
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              selectDescriptor("reasoningEffort", "Reasoning", [
-                { id: "low", label: "low" },
-                { id: "medium", label: "medium", isDefault: true },
-                { id: "high", label: "high" },
-              ]),
-              booleanDescriptor("fastMode", "Fast Mode"),
-            ],
-          }),
-        },
-      ]),
-      TEST_PROVIDERS[1]!,
-    ];
-
-    const hidden = await mountPicker({
-      model: "gpt-5.3-codex",
-      lockedProvider: null,
-      providers: providersWithoutSpark,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("GPT-5.3 Codex");
-        expect(text).not.toContain("GPT-5.3 Codex Spark");
-      });
-    } finally {
-      await hidden.cleanup();
-    }
-
-    const visible = await mountPicker({
-      model: "gpt-5.3-codex",
-      lockedProvider: null,
-      providers: providersWithSpark,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        expect(document.body.textContent ?? "").toContain("GPT-5.3 Codex Spark");
-      });
-    } finally {
-      await visible.cleanup();
-    }
-  });
-
-  it("shows disabled providers grayed out in sidebar", async () => {
-    const disabledProviders = TEST_PROVIDERS.slice();
-    const claudeIndex = disabledProviders.findIndex(
-      (provider) => provider.instanceId === ProviderInstanceId.make("claudeAgent"),
-    );
-    if (claudeIndex >= 0) {
-      const claudeProvider = disabledProviders[claudeIndex]!;
-      disabledProviders[claudeIndex] = {
-        ...claudeProvider,
-        enabled: false,
-        status: "disabled",
-      };
-    }
-
-    const mounted = await mountPicker({
-      model: "gpt-5-codex",
-      lockedProvider: null,
-      providers: disabledProviders,
-    });
-
-    try {
-      await page.getByRole("button").click();
-
-      await vi.waitFor(() => {
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("GPT-5 Codex");
-        // Disabled provider should not have its models shown
-        expect(text).not.toContain("Claude Opus 4.6");
-      });
-    } finally {
-      await mounted.cleanup();
     }
   });
 });

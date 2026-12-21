@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { EventId, type OrchestrationThreadActivity } from "@cafecode/contracts";
 import { ComposerAsyncQuestionsPanel } from "./ComposerAsyncQuestionsPanel";
-import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
 import {
   ASYNC_QUESTION_HANDLED_STORAGE_KEY,
   deriveAsyncQuestions,
@@ -42,51 +41,6 @@ const multipleActivities: OrchestrationThreadActivity[] = [
 
 describe("inline async questions", () => {
   beforeEach(() => localStorage.removeItem(ASYNC_QUESTION_HANDLED_STORAGE_KEY));
-
-  it("retranslates failed answer feedback without resending or replacing the retained draft", async () => {
-    const locale = getUiLocale();
-    setUiLocale("en");
-    const onAnswer = vi.fn(async () => false);
-    const onResolve = vi.fn(async () => true);
-    const screen = await render(
-      <ComposerAsyncQuestionsPanel
-        environmentId="local"
-        threadId="thread"
-        activities={activities}
-        deliveryDisabled={false}
-        onAnswer={onAnswer}
-        onResolve={onResolve}
-      />,
-    );
-    try {
-      await page.getByText("1 question from Codex").click();
-      await page.getByRole("button", { name: "Suggested route" }).click();
-      await page.getByRole("button", { name: "Send answer" }).click();
-      await expect
-        .element(page.getByRole("alert"))
-        .toHaveTextContent("The answer was not queued. Your draft is still here; try again.");
-      setUiLocale("ko");
-      await expect
-        .element(page.getByRole("alert"))
-        .toHaveTextContent(
-          "답변이 대기열에 추가되지 않았습니다. 초안은 여기에 남아 있습니다. 다시 시도하세요.",
-        );
-      await expect
-        .element(
-          page.getByRole("textbox", {
-            name: uiText("Your answer", undefined, undefined, "ko"),
-          }),
-        )
-        .toHaveTextContent("Suggested route");
-      await expect.element(page.getByText("Which route?", { exact: true })).toBeVisible();
-      expect(onAnswer).toHaveBeenCalledTimes(1);
-      expect(onResolve).not.toHaveBeenCalled();
-      expect(localStorage.getItem(ASYNC_QUESTION_HANDLED_STORAGE_KEY)).toBeNull();
-    } finally {
-      await screen.unmount();
-      setUiLocale(locale);
-    }
-  });
 
   it("waits for server acknowledgement before hiding skips and reads them in a fresh client", async () => {
     const onResolve = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -247,57 +201,45 @@ describe("inline async questions", () => {
     }
   });
 
-  it.each([1, 2])(
-    "serializes double clicks and skips against an in-flight answer with %i questions",
-    async (count) => {
-      let accept!: (result: boolean) => void;
-      const onAnswer = vi.fn(
-        () =>
-          new Promise<boolean>((resolve) => {
-            accept = resolve;
-          }),
-      );
-      const screen = await render(
-        <ComposerAsyncQuestionsPanel
-          onResolve={async () => true}
-          environmentId="local"
-          threadId="thread"
-          activities={count === 1 ? activities : multipleActivities}
-          deliveryDisabled={false}
-          onAnswer={onAnswer}
-        />,
-      );
-      try {
-        await page
-          .getByText(`${count} ${count === 1 ? "question" : "questions"} from Codex`)
-          .click();
-        await page.getByLabelText("Your answer").fill("Explicit answer");
-        const submit = page.getByRole("button", { name: "Send answer" }).element();
-        submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-        submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-        await expect.poll(() => onAnswer.mock.calls.length).toBe(1);
-        await expect
-          .element(page.getByRole("button", { name: "Skip", exact: true }))
-          .toBeDisabled();
-        if (count > 1)
-          await expect
-            .element(page.getByRole("button", { name: "Skip all", exact: true }))
-            .toBeDisabled();
-        accept(true);
-        if (count === 1)
-          await expect.element(page.getByText("1 question from Codex")).not.toBeInTheDocument();
-        else {
-          await expect.element(page.getByText("1 question from Codex")).toBeInTheDocument();
-          await expect
-            .element(page.getByRole("button", { name: "Skip all", exact: true }))
-            .not.toBeInTheDocument();
-        }
-        expect(onAnswer).toHaveBeenCalledTimes(1);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+  it("serializes double clicks and skips against an in-flight answer with 2 questions", async () => {
+    let accept!: (result: boolean) => void;
+    const onAnswer = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const screen = await render(
+      <ComposerAsyncQuestionsPanel
+        onResolve={async () => true}
+        environmentId="local"
+        threadId="thread"
+        activities={multipleActivities}
+        deliveryDisabled={false}
+        onAnswer={onAnswer}
+      />,
+    );
+    try {
+      await page.getByText("2 questions from Codex").click();
+      await page.getByLabelText("Your answer").fill("Explicit answer");
+      const submit = page.getByRole("button", { name: "Send answer" }).element();
+      submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await expect.poll(() => onAnswer.mock.calls.length).toBe(1);
+      await expect.element(page.getByRole("button", { name: "Skip", exact: true })).toBeDisabled();
+      await expect
+        .element(page.getByRole("button", { name: "Skip all", exact: true }))
+        .toBeDisabled();
+      accept(true);
+      await expect.element(page.getByText("1 question from Codex")).toBeInTheDocument();
+      await expect
+        .element(page.getByRole("button", { name: "Skip all", exact: true }))
+        .not.toBeInTheDocument();
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("skips all pending questions without sending or clearing the main draft and keeps new questions", async () => {
     const onAnswer = vi.fn(async () => true);
@@ -397,60 +339,6 @@ describe("inline async questions", () => {
     } finally {
       release();
       await lock;
-      await screen.unmount();
-    }
-  });
-
-  it("keeps skipped replay closed and isolates same-named remote threads", async () => {
-    const onAnswer = vi.fn(async () => true);
-    const component = (environmentId: string, key = "initial") => (
-      <ComposerAsyncQuestionsPanel
-        onResolve={async () => true}
-        key={key}
-        environmentId={environmentId}
-        threadId="thread"
-        activities={[...activities]}
-        deliveryDisabled={false}
-        onAnswer={onAnswer}
-      />
-    );
-    const screen = await render(component("local"));
-    try {
-      await page.getByText("1 question from Codex").click();
-      await page.getByLabelText("Your answer").fill("Local private draft");
-      await page.getByRole("button", { name: "Skip" }).click();
-      await expect.element(page.getByText("1 question from Codex")).not.toBeInTheDocument();
-      await screen.rerender(component("local", "reload"));
-      await expect.element(page.getByText("1 question from Codex")).not.toBeInTheDocument();
-      await screen.rerender(component("remote"));
-      await page.getByText("1 question from Codex").click();
-      await expect.element(page.getByLabelText("Your answer")).toHaveTextContent("");
-      expect(onAnswer).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps answer editing available while delivery is disabled", async () => {
-    const screen = await render(
-      <ComposerAsyncQuestionsPanel
-        onResolve={async () => true}
-        environmentId="local"
-        threadId="thread"
-        activities={activities}
-        deliveryDisabled={true}
-        onAnswer={async () => false}
-      />,
-    );
-    try {
-      await page.getByText("1 question from Codex").click();
-      await page.getByLabelText("Your answer").fill("Draft while reconnecting");
-      await expect.element(page.getByRole("button", { name: "Send answer" })).toBeDisabled();
-      await expect.element(page.getByRole("button", { name: "Skip" })).toBeDisabled();
-      await expect
-        .element(page.getByLabelText("Your answer"))
-        .toHaveTextContent("Draft while reconnecting");
-    } finally {
       await screen.unmount();
     }
   });

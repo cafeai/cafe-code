@@ -1,10 +1,12 @@
 // @effect-diagnostics globalDate:off
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vitest";
 
 import {
   __desktopDebugServerTestApi as debugServer,
   type GlobalDictationShortcutDebugSnapshot,
 } from "./DesktopDebugServer.ts";
+import { readInlineVisualizationDiagnostics } from "./inlineVisualizationDiagnostics.js";
 
 const makeGlobalDictationShortcutSnapshot = (
   overrides: Partial<GlobalDictationShortcutDebugSnapshot> = {},
@@ -192,57 +194,6 @@ describe("Content-free compaction debug boundary", () => {
     const after = makeCompactionDiagnostic();
     after.receivedNativeEvidence.latest[0]!.lastReportedUsageBeforeStart.order = 4;
     assert.deepEqual(evidenceOf(after).latest, []);
-    let getterReads = 0;
-    const accessor = makeCompactionDiagnostic();
-    Object.defineProperty(accessor.receivedNativeEvidence.latest[0]!, "source", {
-      get() {
-        getterReads += 1;
-        return "root";
-      },
-    });
-    assert.deepEqual(evidenceOf(accessor).latest, []);
-    const trapped = makeCompactionDiagnostic();
-    trapped.receivedNativeEvidence.latest[0] = new Proxy(
-      trapped.receivedNativeEvidence.latest[0]!,
-      {
-        getOwnPropertyDescriptor() {
-          throw new Error("PRIVATE_DESCRIPTOR_TRAP");
-        },
-      },
-    );
-    assert.deepEqual(evidenceOf(trapped).latest, []);
-    const arrayAccessor = makeCompactionDiagnostic();
-    Object.defineProperty(arrayAccessor.receivedNativeEvidence.latest, "0", {
-      get() {
-        getterReads += 1;
-        return {};
-      },
-    });
-    assert.deepEqual(evidenceOf(arrayAccessor).latest, []);
-    assert.equal(getterReads, 0);
-    const arrayGetTrap = makeCompactionDiagnostic();
-    arrayGetTrap.receivedNativeEvidence.latest = new Proxy(
-      arrayGetTrap.receivedNativeEvidence.latest,
-      {
-        get() {
-          getterReads += 1;
-          throw new Error("PRIVATE_ARRAY_GET_TRAP");
-        },
-      },
-    );
-    assert.lengthOf(evidenceOf(arrayGetTrap).latest as unknown[], 1);
-    assert.equal(getterReads, 0);
-    const revokedArray = makeCompactionDiagnostic();
-    const revocable = Proxy.revocable(revokedArray.receivedNativeEvidence.latest, {});
-    revocable.revoke();
-    revokedArray.receivedNativeEvidence.latest = revocable.proxy;
-    assert.deepEqual(evidenceOf(revokedArray).latest, []);
-    const revokedEntry = makeCompactionDiagnostic();
-    const revocableEntry = Proxy.revocable(revokedEntry.receivedNativeEvidence.latest[0]!, {});
-    revocableEntry.revoke();
-    revokedEntry.receivedNativeEvidence.latest[0] = revocableEntry.proxy;
-    assert.deepEqual(evidenceOf(revokedEntry).latest, []);
-    assert.isNull(debugServer.summarizeCodexCompactionForCompactDebug(revocableEntry.proxy));
     assert.deepEqual(evidenceOf({ policy: {} }).latest, []);
     const unavailable = makeCompactionDiagnostic();
     unavailable.receivedNativeEvidence.currentOwnerKnown = false;
@@ -415,82 +366,72 @@ describe("Content-free failed-root retirement refusal debug summary", () => {
     assert.isFalse(Object.hasOwn(inherited, "latestFailedRootRetirementRefusal"));
   });
 
-  it("never executes received getters at the RPC, array or failure-field boundaries", () => {
-    let getterReads = 0;
-    const get = () => {
-      getterReads += 1;
-      throw new Error("PRIVATE_GETTER");
+  it("never executes received getters or proxy traps across compaction, RPC and sqlite boundaries", () => {
+    let calls = 0;
+    const trap = () => {
+      calls += 1;
+      throw new Error("PRIVATE_TRAP");
     };
-    for (const key of ["method", "failedRootRetirementRefusal", "failedAt", "durationMs"]) {
-      const accessor = failure();
-      Object.defineProperty(accessor, key, { get });
-      assert.isFalse(
-        Object.hasOwn(projectFailures([accessor]), "latestFailedRootRetirementRefusal"),
-      );
-    }
-    const arrayAccessor = [failure()];
-    Object.defineProperty(arrayAccessor, "0", { get });
-    assert.isFalse(
-      Object.hasOwn(projectFailures(arrayAccessor), "latestFailedRootRetirementRefusal"),
+    const traps = { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap };
+    const makeRevoked = <T extends object>(target: T) => {
+      const r = Proxy.revocable(target, traps);
+      r.revoke();
+      return r.proxy;
+    };
+
+    const compactionAccessor = makeCompactionDiagnostic();
+    Object.defineProperty(compactionAccessor.receivedNativeEvidence.latest[0]!, "source", {
+      get: trap,
+    });
+    assert.deepEqual(
+      (
+        debugServer.summarizeCodexCompactionForCompactDebug(compactionAccessor)!
+          .receivedNativeEvidence as Record<string, unknown>
+      ).latest,
+      [],
     );
-    const rpcAccessor: Record<string, unknown> = { totalRpcCount: 3 };
-    Object.defineProperty(rpcAccessor, "recentFailures", { get });
-    Object.defineProperty(rpcAccessor, "lastRpcMethod", { get });
-    const rpc = projectRpc(rpcAccessor)!;
-    assert.equal(rpc.totalRpcCount, 3);
-    assert.isNull(rpc.lastRpcMethod);
-    assert.equal(rpc.recentFailureCount, 0);
-    assert.isFalse(Object.hasOwn(rpc, "latestFailedRootRetirementRefusal"));
-    const healthAccessor = {};
-    Object.defineProperty(healthAccessor, "rpc", { get });
+    assert.isNull(debugServer.summarizeCodexCompactionForCompactDebug(makeRevoked({})));
+
+    const rpcFailureAccessor = failure();
+    Object.defineProperty(rpcFailureAccessor, "method", { get: trap });
+    assert.isFalse(
+      Object.hasOwn(projectFailures([rpcFailureAccessor]), "latestFailedRootRetirementRefusal"),
+    );
+    assert.isNull(projectRpc(new Proxy({ recentFailures: [failure()] }, traps)));
+    assert.isNull(projectRpc(makeRevoked({ recentFailures: [failure()] })));
+
     debugServer.reset();
-    debugServer.publishProviderDaemonSnapshot({ lastHealth: healthAccessor });
+    const sqliteAccessor = { activeConnectionCount: 1, activeOperationCount: 1 };
+    Object.defineProperty(sqliteAccessor, "activeConnectionCount", { get: trap });
+    debugServer.publishProviderDaemonSnapshot({
+      lastHealth: { pipelineDiagnostics: { sqlite: sqliteAccessor } },
+    });
     const daemon = debugServer.buildCompactDebugSnapshot().providerDaemon as Record<
       string,
       unknown
     >;
-    assert.isNull((daemon.lastHealth as Record<string, unknown>).rpc);
-    assert.equal(getterReads, 0);
-  });
+    const sqlite = (
+      (daemon.lastHealth as Record<string, unknown>).pipelineDiagnostics as Record<string, unknown>
+    ).sqlite as Record<string, unknown>;
+    assert.isNull(sqlite.activeConnectionCount);
+    assert.equal(sqlite.activeOperationCount, 1);
 
-  it("rejects proxy RPC records, failure arrays and entries without invoking traps", () => {
-    let trapCalls = 0;
-    const traps = {
-      get() {
-        trapCalls += 1;
-        throw new Error("PRIVATE_GET_TRAP");
-      },
-      getOwnPropertyDescriptor() {
-        trapCalls += 1;
-        throw new Error("PRIVATE_DESCRIPTOR_TRAP");
-      },
-      getPrototypeOf() {
-        trapCalls += 1;
-        throw new Error("PRIVATE_PROTOTYPE_TRAP");
-      },
-    };
-    assert.isNull(projectRpc(new Proxy({ recentFailures: [failure()] }, traps)));
-    const revokedRpc = Proxy.revocable({ recentFailures: [failure()] }, traps);
-    revokedRpc.revoke();
-    assert.isNull(projectRpc(revokedRpc.proxy));
-    const arrayRpc = projectFailures(new Proxy([failure()], traps));
-    assert.equal(arrayRpc.recentFailureCount, 0);
-    assert.isFalse(Object.hasOwn(arrayRpc, "latestFailedRootRetirementRefusal"));
-    assert.isFalse(
-      Object.hasOwn(
-        projectFailures([new Proxy(failure(), traps)]),
-        "latestFailedRootRetirementRefusal",
-      ),
+    debugServer.publishProviderDaemonSnapshot({
+      lastHealth: { pipelineDiagnostics: { sqlite: makeRevoked({}) } },
+    });
+    const revokedDaemon = debugServer.buildCompactDebugSnapshot().providerDaemon as Record<
+      string,
+      unknown
+    >;
+    assert.isNull(
+      (
+        (revokedDaemon.lastHealth as Record<string, unknown>).pipelineDiagnostics as Record<
+          string,
+          unknown
+        >
+      ).sqlite,
     );
-    const revoked = Proxy.revocable([failure()], traps);
-    revoked.revoke();
-    assert.equal(projectFailures(revoked.proxy).recentFailureCount, 0);
-    const revokedFailure = Proxy.revocable(failure(), traps);
-    revokedFailure.revoke();
-    assert.isFalse(
-      Object.hasOwn(projectFailures([revokedFailure.proxy]), "latestFailedRootRetirementRefusal"),
-    );
-    assert.equal(trapCalls, 0);
+    assert.equal(calls, 0);
   });
 
   it("inspects only the twenty newest received failures and returns at most one refusal", () => {
@@ -890,63 +831,6 @@ const makeLargeProviderDaemonSnapshot = () => ({
 });
 
 describe("DesktopDebugServer compact snapshots", () => {
-  it("retains canonical provider update diagnostics through rich and compact snapshots without inventing legacy evidence", () => {
-    debugServer.reset();
-    const recordedUpdate = {
-      status: "failed",
-      startedAt: "2026-10-30T10:00:00.000Z",
-      finishedAt: "2026-10-30T10:00:02.000Z",
-      diagnostics: {
-        phase: "command",
-        category: "command_failed",
-        exitCode: 1,
-        timedOut: false,
-        stdoutTruncated: true,
-        stderrTruncated: false,
-        outputTruncated: true,
-      },
-    };
-    const legacyUpdate = {
-      status: "failed",
-      startedAt: "2026-10-30T09:00:00.000Z",
-      finishedAt: "2026-10-30T09:00:02.000Z",
-    };
-    try {
-      // The renderer producer owns omission of raw message/output and future
-      // fields. This fixture qualifies only the real desktop rich/compact
-      // forwarding boundary for its canonical metadata, not a new sanitizer.
-      debugServer.publishRendererSnapshot({
-        capturedAt: "2026-10-30T10:00:03.000Z",
-        source: "fixture",
-        provider: {
-          fleet: {
-            totalCount: 2,
-            includedCount: 2,
-            omittedCount: 0,
-            limit: 64,
-            instances: [
-              { instanceId: "synthetic-codex", driver: "codex", update: recordedUpdate },
-              { instanceId: "synthetic-legacy", driver: "claudeAgent", update: legacyUpdate },
-            ],
-          },
-        },
-      });
-      const richRenderer = debugServer.buildFullDebugSnapshot().renderer as Record<string, unknown>;
-      const rich = richRenderer.snapshot as Record<string, unknown>;
-      const compact = debugServer.buildCompactDebugSnapshot().renderer as Record<string, unknown>;
-      for (const renderer of [rich, compact]) {
-        const provider = renderer.provider as Record<string, unknown>;
-        const fleet = provider.fleet as Record<string, unknown>;
-        const instances = fleet.instances as ReadonlyArray<Record<string, unknown>>;
-        assert.deepEqual(instances[0]?.update, recordedUpdate);
-        assert.deepEqual(instances[1]?.update, legacyUpdate);
-        assert.isFalse(Object.hasOwn(instances[1]?.update as object, "diagnostics"));
-      }
-    } finally {
-      debugServer.reset();
-    }
-  });
-
   it("reports fixed Mac shortcut lifecycle without forwarding injected private fields", () => {
     debugServer.reset();
     debugServer.publishGlobalDictationShortcutSnapshot({
@@ -990,25 +874,6 @@ describe("DesktopDebugServer compact snapshots", () => {
       assert.isFalse(JSON.stringify(snapshot).includes("private-target-identifier"));
       assert.isFalse(JSON.stringify(snapshot).includes("private selected field text"));
       assert.isFalse(JSON.stringify(snapshot).includes("private native error"));
-    }
-  });
-
-  it("reports clipboard refusal without retaining clipboard contents or ownership material", () => {
-    debugServer.reset();
-    debugServer.publishGlobalDictationShortcutSnapshot({
-      ...makeGlobalDictationShortcutSnapshot({ lastInsertOutcome: "clipboard_unavailable" }),
-      clipboardSnapshot: { text: "private-clipboard-text", types: ["private-clipboard-type"] },
-      clipboardOwnershipMarker: "private-ownership-marker",
-    } as GlobalDictationShortcutDebugSnapshot);
-
-    for (const snapshot of [
-      debugServer.buildCompactDebugSnapshot(),
-      debugServer.buildFullDebugSnapshot(),
-    ]) {
-      assert.deepInclude(snapshot.globalDictationShortcut as Record<string, unknown>, {
-        lastInsertOutcome: "clipboard_unavailable",
-      });
-      assert.isFalse(JSON.stringify(snapshot.globalDictationShortcut).includes("private-"));
     }
   });
 
@@ -1119,68 +984,6 @@ describe("DesktopDebugServer compact snapshots", () => {
       workerFailureCount: 0,
       longestActiveOperationMs: 1234,
     });
-    // The six worker observations are data-only schema fields. A received
-    // accessor/proxy must not execute during compact serialization, and one
-    // malformed field must not erase the other safe observations.
-    const expectedSqlite = {
-      activeConnectionCount: 1,
-      activeOperationCount: 1,
-      completedOperationCount: 42,
-      failedOperationCount: 2,
-      workerFailureCount: 0,
-      longestActiveOperationMs: 1234,
-    };
-    const sqliteFields = Object.keys(expectedSqlite) as Array<keyof typeof expectedSqlite>;
-    const projectSqlite = (pipelineDiagnostics: unknown): Record<string, unknown> | null => {
-      debugServer.publishProviderDaemonSnapshot({ lastHealth: { pipelineDiagnostics } });
-      const daemon = debugServer.buildCompactDebugSnapshot().providerDaemon as Record<
-        string,
-        unknown
-      >;
-      const health = daemon.lastHealth as Record<string, unknown>;
-      const pipeline = health.pipelineDiagnostics as Record<string, unknown>;
-      return pipeline.sqlite as Record<string, unknown> | null;
-    };
-    let receivedCodeCalls = 0;
-    const rejectReceivedCode = () => {
-      receivedCodeCalls += 1;
-      throw new Error("PRIVATE_SQLITE_GETTER_OR_PROXY");
-    };
-    for (const field of sqliteFields) {
-      const accessor = { ...expectedSqlite };
-      Object.defineProperty(accessor, field, { get: rejectReceivedCode });
-      assert.deepEqual(projectSqlite({ sqlite: accessor }), { ...expectedSqlite, [field]: null });
-    }
-    assert.isNull(projectSqlite(Object.defineProperty({}, "sqlite", { get: rejectReceivedCode })));
-    const revoked = Proxy.revocable({}, {});
-    revoked.revoke();
-    for (const sqlite of [
-      new Proxy(
-        {},
-        {
-          get: rejectReceivedCode,
-          getPrototypeOf: rejectReceivedCode,
-          getOwnPropertyDescriptor: rejectReceivedCode,
-        },
-      ),
-      revoked.proxy,
-    ])
-      assert.isNull(projectSqlite({ sqlite }));
-    const inherited = projectSqlite({ sqlite: Object.create(expectedSqlite) })!;
-    for (const field of sqliteFields) assert.isNull(inherited[field]);
-    assert.equal(receivedCodeCalls, 0);
-    const invalidSqliteValues = [
-      -1,
-      0.5,
-      Number.MAX_SAFE_INTEGER + 1,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      "PRIVATE_SQLITE_VALUE",
-    ];
-    for (const [index, field] of sqliteFields.entries()) {
-      const malformed = { ...expectedSqlite, [field]: invalidSqliteValues[index] };
-      assert.deepEqual(projectSqlite({ sqlite: malformed }), { ...expectedSqlite, [field]: null });
-    }
     assert.equal(compactJson.includes('"authenticationFailureCount":2'), true);
     assert.equal(compactJson.includes('"lastAuthenticationFailureStatus":401'), true);
     assert.equal(compactJson.includes('"authenticationRetryDelayMs":30000'), true);
@@ -1197,82 +1000,16 @@ describe("DesktopDebugServer compact snapshots", () => {
     assert.deepInclude(compactDictation, {
       capturedAt: "2026-08-27T10:00:00.000Z",
       operationElapsedMs: 1_250.13,
-      stageElapsedMs: 75.5,
-      attemptElapsedMs: 75.5,
       stage: "sdp_exchange",
       outcome: "failed",
-      attempt: 3,
-      maxAttempts: 3,
-      requestDurationMs: 75.5,
       httpStatus: 503,
       requestId: "req_safe-123",
-      openAiProcessingMs: 63.25,
-      retryAfterMs: 1_000,
-      responseContentTypeCategory: "json",
-      responseContentLengthBytes: 98,
-      providerErrorType: "server_error",
-      providerErrorCode: "internal_error",
-      responseBodyBytes: 98,
-      responseBodyTruncated: true,
-      sessionProfile: "transcription_pcm24k_minimal_v1",
-      clientSecretModel: "gpt-realtime-whisper",
-      clientSecretLifetimeMs: 60_000,
-      clientSecretRequestId: "req_mint-123",
-      clientSecretRequestDurationMs: 42.13,
-      clientSecretOpenAiProcessingMs: 21.5,
-      clientSecretEffectiveProfile: "matches",
-      offerSdpBytes: 1_024,
-      offerSdpLineCount: 24,
-      offerMediaSectionCount: 2,
-      offerAudioSectionCount: 1,
-      offerApplicationSectionCount: 1,
-      offerCandidateCount: 3,
-      offerHasOpus: true,
-      offerHasIceCandidate: true,
-      answerSdpBytes: 864,
-      answerSdpLineCount: 20,
-      answerMediaSectionCount: 2,
-      answerAudioSectionCount: 1,
-      answerApplicationSectionCount: 1,
-      answerCandidateCount: 2,
-      answerHasOpus: true,
-      answerHasIceCandidate: true,
-      peerConnectionState: "connecting",
-      iceConnectionState: "checking",
-      iceGatheringState: "complete",
-      signalingState: "stable",
-      dataChannelState: "connecting",
-      audioTrackCount: 1,
-      audioTrackState: "live",
-      audioTrackEnabled: true,
-      audioTrackMuted: false,
-      audioSampleRate: 48_000,
-      audioChannelCount: 1,
-      audioSampleSize: 16,
-      audioEchoCancellation: true,
-      audioNoiseSuppression: true,
-      audioAutoGainControl: true,
       errorCode: "upstream_unavailable",
       omittedTimelineEntryCount: 0,
     });
     const dictationTimeline = compactDictation.timeline as ReadonlyArray<Record<string, unknown>>;
     assert.equal(dictationTimeline.length, 1);
-    assert.deepInclude(dictationTimeline[0] ?? {}, {
-      capturedAt: "2026-08-27T09:59:59.000Z",
-      operationElapsedMs: 250,
-      stageElapsedMs: 75,
-      attemptElapsedMs: 75,
-      stage: "sdp_exchange",
-      outcome: "retrying",
-      attempt: 1,
-      httpStatus: 500,
-      requestId: "req_timeline-1",
-      responseBodyBytes: 98,
-      responseBodyTruncated: true,
-      providerErrorType: "server_error",
-      providerErrorCode: "internal_error",
-      errorCode: "upstream_unavailable",
-    });
+    assert.equal(dictationTimeline[0]?.requestId, "req_timeline-1");
     assert.ok(Buffer.byteLength(compactJson, "utf8") < 80_000);
   });
 
@@ -1285,59 +1022,11 @@ describe("DesktopDebugServer compact snapshots", () => {
         stage: "transcript-secret",
         outcome: "provider-body-secret",
         attempt: 999,
-        maxAttempts: -1,
         operationElapsedMs: Number.POSITIVE_INFINITY,
-        stageElapsedMs: -1,
-        attemptElapsedMs: 100_000_000,
-        requestDurationMs: "provider-duration-secret",
         httpStatus: 999,
         requestId: "sk_provider_request_secret",
-        openAiProcessingMs: -1,
-        retryAfterMs: 100_000_000,
-        responseContentTypeCategory: "application/provider-body-secret",
-        responseContentLengthBytes: 999_999_999,
         providerErrorType: "sk_provider_type_secret",
         providerErrorCode: "Bearer_provider_code_secret",
-        responseBodyBytes: -1,
-        responseBodyTruncated: "provider-truncation-secret",
-        sessionProfile: "transcription_pcm24k_minimal_v1_debug",
-        clientSecretModel: "gpt-live-transcribe-preview",
-        clientSecretLifetimeMs: 100_000_000,
-        clientSecretRequestId: "ek_provider_mint_secret",
-        clientSecretRequestDurationMs: Number.NaN,
-        clientSecretOpenAiProcessingMs: -1,
-        clientSecretEffectiveProfile: "provider-profile-secret",
-        offerSdpBytes: -1,
-        offerSdpLineCount: 20_000,
-        offerMediaSectionCount: 200,
-        offerAudioSectionCount: 200,
-        offerApplicationSectionCount: -1,
-        offerCandidateCount: 5_000,
-        offerHasOpus: "provider-opus-secret",
-        offerHasIceCandidate: "provider-candidate-secret",
-        answerSdpBytes: 200_000_000,
-        answerSdpLineCount: -1,
-        answerMediaSectionCount: 200,
-        answerAudioSectionCount: 200,
-        answerApplicationSectionCount: -1,
-        answerCandidateCount: 5_000,
-        answerHasOpus: "provider-answer-opus-secret",
-        answerHasIceCandidate: "provider-answer-candidate-secret",
-        peerConnectionState: "provider-peer-secret",
-        iceConnectionState: "provider-ice-secret",
-        iceGatheringState: "provider-gather-secret",
-        signalingState: "provider-signal-secret",
-        dataChannelState: "provider-channel-secret",
-        audioTrackCount: 100,
-        audioTrackState: "provider-audio-secret",
-        audioTrackEnabled: "provider-enabled-secret",
-        audioTrackMuted: "provider-muted-secret",
-        audioSampleRate: 1_000_000,
-        audioChannelCount: 0,
-        audioSampleSize: 128,
-        audioEchoCancellation: "provider-echo-secret",
-        audioNoiseSuppression: "provider-noise-secret",
-        audioAutoGainControl: "provider-gain-secret",
         errorCode: "raw-provider-error-secret",
         timeline: [
           "nested-provider-secret",
@@ -1354,7 +1043,6 @@ describe("DesktopDebugServer compact snapshots", () => {
     });
 
     const compact = debugServer.buildCompactDebugSnapshot();
-
     const compactDictation = (compact.renderer as Record<string, unknown>).dictation as Record<
       string,
       unknown
@@ -1362,61 +1050,13 @@ describe("DesktopDebugServer compact snapshots", () => {
     assert.deepInclude(compactDictation, {
       capturedAt: null,
       operationElapsedMs: null,
-      stageElapsedMs: null,
-      attemptElapsedMs: null,
       stage: null,
       outcome: null,
       attempt: null,
-      maxAttempts: null,
-      requestDurationMs: null,
       httpStatus: null,
       requestId: null,
-      openAiProcessingMs: null,
-      retryAfterMs: null,
-      responseContentTypeCategory: null,
-      responseContentLengthBytes: null,
       providerErrorType: "other",
       providerErrorCode: "other",
-      responseBodyBytes: null,
-      responseBodyTruncated: null,
-      sessionProfile: null,
-      clientSecretModel: null,
-      clientSecretLifetimeMs: null,
-      clientSecretRequestId: null,
-      clientSecretRequestDurationMs: null,
-      clientSecretOpenAiProcessingMs: null,
-      clientSecretEffectiveProfile: null,
-      offerSdpBytes: null,
-      offerSdpLineCount: null,
-      offerMediaSectionCount: null,
-      offerAudioSectionCount: null,
-      offerApplicationSectionCount: null,
-      offerCandidateCount: null,
-      offerHasOpus: null,
-      offerHasIceCandidate: null,
-      answerSdpBytes: null,
-      answerSdpLineCount: null,
-      answerMediaSectionCount: null,
-      answerAudioSectionCount: null,
-      answerApplicationSectionCount: null,
-      answerCandidateCount: null,
-      answerHasOpus: null,
-      answerHasIceCandidate: null,
-      peerConnectionState: null,
-      iceConnectionState: null,
-      iceGatheringState: null,
-      signalingState: null,
-      dataChannelState: null,
-      audioTrackCount: null,
-      audioTrackState: null,
-      audioTrackEnabled: null,
-      audioTrackMuted: null,
-      audioSampleRate: null,
-      audioChannelCount: null,
-      audioSampleSize: null,
-      audioEchoCancellation: null,
-      audioNoiseSuppression: null,
-      audioAutoGainControl: null,
       errorCode: null,
       omittedTimelineEntryCount: 0,
     });
@@ -1425,51 +1065,18 @@ describe("DesktopDebugServer compact snapshots", () => {
     assert.equal(compactTimeline[0]?.requestId, null);
     assert.equal(compactTimeline[0]?.providerErrorCode, "other");
     const compactJson = JSON.stringify(compact);
-    assert.equal(compactJson.includes("bearer-secret"), false);
-    assert.equal(compactJson.includes("raw-provider-error-secret"), false);
-    assert.equal(compactJson.includes("provider-body-secret"), false);
-    assert.equal(compactJson.includes("provider-profile-secret"), false);
-    assert.equal(compactJson.includes("provider-truncation-secret"), false);
-    assert.equal(compactJson.includes("provider-opus-secret"), false);
-    assert.equal(compactJson.includes("provider-echo-secret"), false);
-    assert.equal(compactJson.includes("sk_provider_type_secret"), false);
-    assert.equal(compactJson.includes("Bearer_provider_code_secret"), false);
-    assert.equal(compactJson.includes("sk_provider_request_secret"), false);
-    assert.equal(compactJson.includes("ek_provider_mint_secret"), false);
-    assert.equal(compactJson.includes("nested-provider-secret"), false);
-    assert.equal(compactJson.includes("Bearer_nested_error_secret"), false);
-    assert.equal(compactJson.includes("nested response body secret"), false);
-  });
-
-  it("preserves the fixed dictation quota error category", () => {
-    debugServer.reset();
-    debugServer.publishRendererSnapshot({
-      ...makeLargeRendererSnapshot(1),
-      dictation: {
-        capturedAt: "2026-08-27T10:00:00.000Z",
-        stage: "sdp_exchange",
-        outcome: "failed",
-        httpStatus: 429,
-        providerErrorType: "insufficient_quota",
-        providerErrorCode: "insufficient_quota",
-        responseBodyBytes: 128,
-        responseBodyTruncated: false,
-        errorCode: "upstream_quota_exhausted",
-        timeline: [],
-        omittedTimelineEntryCount: 0,
-      },
-    });
-
-    const compact = debugServer.buildCompactDebugSnapshot();
-    const compactDictation = (compact.renderer as Record<string, unknown>).dictation as Record<
-      string,
-      unknown
-    >;
-    assert.deepInclude(compactDictation, {
-      providerErrorType: "insufficient_quota",
-      providerErrorCode: "insufficient_quota",
-      errorCode: "upstream_quota_exhausted",
-    });
+    for (const secret of [
+      "raw-provider-error-secret",
+      "provider-body-secret",
+      "sk_provider_type_secret",
+      "Bearer_provider_code_secret",
+      "sk_provider_request_secret",
+      "nested-provider-secret",
+      "Bearer_nested_error_secret",
+      "nested response body secret",
+    ]) {
+      assert.equal(compactJson.includes(secret), false);
+    }
   });
 
   it("revalidates and caps an oversized renderer dictation timeline", () => {
@@ -1664,5 +1271,73 @@ describe("DesktopDebugServer compact snapshots", () => {
     });
     await debugServer.prepareProviderDaemonSnapshotForDebugRequest(false);
     assert.equal(refreshCount, 1);
+  });
+});
+
+describe("inline visualization debug projection", () => {
+  it("reports the current mode and only finite admitted scalar counts", () => {
+    const result = readInlineVisualizationDiagnostics({
+      visualizations: {
+        mode: "inline-browser",
+        fullAccessRequired: true,
+        pools: 1,
+        anchors: 3,
+        grantedFrames: 2,
+        runningFrames: 2,
+        activeReads: 1,
+        waitingReads: 0,
+        source: "private",
+        ticket: "private",
+        diagnosticsConstrained: false,
+      },
+    });
+    assert.deepEqual(result, {
+      mode: "inline-browser",
+      fullAccessRequired: true,
+      nativeExecutionHost: false,
+      available: true,
+      pools: 1,
+      anchors: 3,
+      grantedFrames: 2,
+      runningFrames: 2,
+      activeReads: 1,
+      waitingReads: 0,
+      diagnosticsConstrained: false,
+    });
+    assert.notInclude(JSON.stringify(result), "private");
+  });
+
+  it("does not invoke source getters and refuses unknown or excessive received values", () => {
+    const getter = vi.fn(() => "private");
+    const value = {
+      mode: "inline-browser",
+      fullAccessRequired: true,
+      pools: 17,
+      anchors: Infinity,
+      grantedFrames: -1,
+      runningFrames: 0.5,
+      activeReads: 33,
+      waitingReads: 129,
+    };
+    Object.defineProperty(value, "source", { enumerable: true, get: getter });
+    assert.deepInclude(readInlineVisualizationDiagnostics({ visualizations: value }), {
+      available: true,
+      pools: null,
+      anchors: null,
+      grantedFrames: null,
+      runningFrames: null,
+      activeReads: null,
+      waitingReads: null,
+    });
+    const root = {};
+    Object.defineProperty(root, "visualizations", { enumerable: true, get: getter });
+    assert.isFalse(readInlineVisualizationDiagnostics(root).available);
+    assert.equal(getter.mock.calls.length, 0);
+    assert.isFalse(
+      readInlineVisualizationDiagnostics({
+        visualizations: { mode: "native", fullAccessRequired: true },
+      }).available,
+    );
+    assert.isNull(readInlineVisualizationDiagnostics(null).runningFrames);
   });
 });

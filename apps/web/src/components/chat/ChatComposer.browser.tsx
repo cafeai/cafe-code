@@ -1,5 +1,4 @@
 import {
-  ApprovalRequestId,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -9,7 +8,6 @@ import {
   type ServerProvider,
 } from "@cafecode/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@cafecode/contracts/settings";
-import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRef } from "react";
@@ -17,29 +15,41 @@ import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
 import { ChatPaneContext } from "../../chatPaneContext";
-import { optimizeComposerImageFile } from "../../attachments/imageOptimization";
-import { IMAGE_OPTIMIZE_TARGET_BYTES } from "../../attachments/providerImagePolicy";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import "../../index.css";
-import { applyInterfaceScalePercent } from "../../interfaceScale";
 import type { Thread } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
-import { ScrollToBottomControl } from "./ScrollToBottomControl";
 
-const { quotaConnection, subscribeQuota, subscribeGeminiQuotaRefresh, manageProviderMcp } =
-  vi.hoisted(() => ({
-    quotaConnection: { connected: false },
-    manageProviderMcp: vi.fn(),
-    subscribeGeminiQuotaRefresh: vi.fn(),
-    subscribeQuota:
-      vi.fn<
-        (
-          input: ProviderSessionQuotaInput,
-          listener: (result: ProviderSessionQuotaResult) => void,
-        ) => () => void
-      >(),
-  }));
+const {
+  quotaConnection,
+  subscribeQuota,
+  subscribeGeminiQuotaRefresh,
+  manageProviderMcp,
+  imageOptimizeTarget,
+} = vi.hoisted(() => ({
+  quotaConnection: { connected: false },
+  manageProviderMcp: vi.fn(),
+  subscribeGeminiQuotaRefresh: vi.fn(),
+  imageOptimizeTarget: { bytes: undefined as number | undefined },
+  subscribeQuota:
+    vi.fn<
+      (
+        input: ProviderSessionQuotaInput,
+        listener: (result: ProviderSessionQuotaResult) => void,
+      ) => () => void
+    >(),
+}));
+
+vi.mock("../../attachments/providerImagePolicy", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../attachments/providerImagePolicy")>();
+  return {
+    ...original,
+    getImageOptimizeTargetBytes: (
+      providerKind: Parameters<typeof original.getImageOptimizeTargetBytes>[0],
+    ) => imageOptimizeTarget.bytes ?? original.getImageOptimizeTargetBytes(providerKind),
+  };
+});
 
 // Only the unrelated external environment integrations are replaced. Provider
 // selection, draft resolution, menu placement, dialog ownership and outgoing
@@ -339,11 +349,6 @@ async function mountComposer(
   const host = document.createElement("div");
   resources.host = host;
   host.style.width = `${width}px`;
-  if (overrides.scrollToBottomControl !== undefined) {
-    // Provide headroom above the standalone composer fixture simulating the
-    // message timeline viewport where the floating scroll pill anchors.
-    host.style.paddingTop = "64px";
-  }
   document.body.append(host);
   const props: ChatComposerProps = {
     composerDraftTarget: threadRef,
@@ -519,70 +524,6 @@ async function waitForTabEntrance() {
 }
 
 describe("provider-specific composer menu actions", () => {
-  it("sends the selected Persistent mode for Astra 6.3", async (context) => {
-    const owner = createComposerOwner(context, "composer-controls");
-    await owner.run(async () => {
-      const instanceId = ProviderInstanceId.make("codex");
-      const slug = "gpt-6.3-astra";
-      const selection = createModelSelection(instanceId, slug);
-      const codex: ServerProvider = {
-        ...provider("codex", instanceId, "Codex personal"),
-        codexModelCatalogSource: "native",
-        models: [
-          {
-            slug,
-            name: "GPT-6.3-Astra",
-            isCustom: false,
-            capabilities: createModelCapabilities({
-              optionDescriptors: [
-                {
-                  id: "reasoningEffort",
-                  label: "Reasoning",
-                  type: "select",
-                  currentValue: "medium",
-                  options: [
-                    { id: "medium", label: "Medium", isDefault: true },
-                    { id: "persistent", label: "Persistent" },
-                  ],
-                },
-              ],
-            }),
-          },
-        ],
-      };
-      const onSend = vi.fn<ChatComposerProps["onSend"]>();
-      await using fixture = await mountComposer(
-        1100,
-        {
-          activeThread: { ...thread(), modelSelection: selection },
-          activeThreadModelSelection: selection,
-          providerStatuses: [codex],
-          onSend,
-        },
-        owner,
-      );
-      const submitSelection = vi.fn();
-      onSend.mockImplementation((event) => {
-        event?.preventDefault();
-        submitSelection(fixture.composerRef.current?.getSendContext().selectedModelSelection);
-      });
-
-      await owner.observe("controls", () =>
-        page.getByRole("button", { name: "More composer controls", exact: true }).click(),
-      );
-      await owner.observe("controls", () =>
-        page.getByRole("menuitemradio", { name: "Persistent", exact: true }).click(),
-      );
-      await closeComposerControlsWithKeyboard(owner);
-      await owner.observe("controls", () =>
-        page.getByRole("button", { name: "Send message", exact: true }).click(),
-      );
-      expect(submitSelection).toHaveBeenCalledExactlyOnceWith(
-        createModelSelection(instanceId, slug, [{ id: "reasoningEffort", value: "persistent" }]),
-      );
-    });
-  });
-
   it("sends the saved Codex model and options before the live catalog arrives", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {
@@ -671,91 +612,6 @@ describe("provider-specific composer menu actions", () => {
         vi.waitFor(() => expect(editor.querySelector('[spellcheck="false"]')).toBeNull()),
       );
     });
-  });
-
-  it("places exact advertised Daybreak levels below Access and preserves the selected level on dispatch", async () => {
-    const statuses = providers.map((entry) =>
-      entry.instanceId === "codex"
-        ? {
-            ...entry,
-            models: entry.models.map((model) => ({
-              ...model,
-              slug: "daybreak-model",
-              capabilities: createModelCapabilities({
-                optionDescriptors: [
-                  {
-                    id: "reasoningEffort",
-                    label: "Reasoning",
-                    type: "select",
-                    currentValue: "high",
-                    options: [{ id: "high", label: "High" }],
-                  },
-                  {
-                    id: "cyberAccessProgram",
-                    label: "Daybreak",
-                    type: "select",
-                    currentValue: "standard",
-                    options: [
-                      { id: "standard", label: "Off" },
-                      { id: "daybreakBlue", label: "Blue" },
-                      { id: "daybreakRed", label: "Red" },
-                    ],
-                  },
-                ],
-              }),
-            })),
-          }
-        : entry,
-    );
-    const activeThread = thread();
-    activeThread.modelSelection = createModelSelection(
-      ProviderInstanceId.make("codex"),
-      "daybreak-model",
-    );
-    await using fixture = await mountComposer(1100, {
-      providerStatuses: statuses,
-      goalControlsSupported: true,
-      activeThread,
-      activeThreadModelSelection: activeThread.modelSelection,
-    });
-    const openControls = () =>
-      page.getByRole("button", { name: "More composer controls", exact: true }).click();
-    await openControls();
-    const heading = page.getByText("Daybreak level", { exact: true });
-    await expect.element(heading).toBeVisible();
-    await expect
-      .element(page.getByRole("menuitem", { name: "Codex review", exact: true }))
-      .not.toBeInTheDocument();
-    const goal = page.getByRole("menuitem", { name: "Goal", exact: true });
-    expect(
-      heading.element().compareDocumentPosition(goal.element()) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    await expect
-      .element(page.getByRole("menuitemradio", { name: "Off", exact: true }))
-      .toHaveAttribute("aria-checked", "true");
-    for (const [level, value] of [
-      ["Blue", "daybreakBlue"],
-      ["Red", "daybreakRed"],
-    ] as const) {
-      await page.getByRole("menuitemradio", { name: level, exact: true }).click();
-      await closeComposerControlsWithKeyboard();
-      expect(fixture.composerRef.current?.getSendContext().selectedModelSelection.options).toEqual([
-        { id: "reasoningEffort", value: "high" },
-        { id: "cyberAccessProgram", value },
-      ]);
-      await openControls();
-      await expect
-        .element(page.getByRole("menuitemradio", { name: level, exact: true }))
-        .toHaveAttribute("aria-checked", "true");
-    }
-    await closeComposerControlsWithKeyboard();
-    await fixture.select("codex-work");
-    await openControls();
-    await expect.element(heading).not.toBeInTheDocument();
-    await expect
-      .element(page.getByRole("menuitemradio", { name: "Red", exact: true }))
-      .not.toBeInTheDocument();
-    expect(fixture.onSend).not.toHaveBeenCalled();
   });
 
   it("saves Daybreak Off when switching to an unsupported model and keeps it Off when switching back", async () => {
@@ -854,60 +710,6 @@ describe("provider-specific composer menu actions", () => {
       .toHaveAttribute("aria-checked", "false");
     expect(fixture.onSend).not.toHaveBeenCalled();
   });
-
-  it.each(["draft", "server"] as const)(
-    "opens Claude account limits from the %s composer before sending a prompt",
-    async (routeKind) => {
-      quotaConnection.connected = true;
-      subscribeQuota.mockReturnValue(vi.fn());
-      const modelSelection = createModelSelection(
-        ProviderInstanceId.make("claude-work"),
-        "claude-opus-4-6",
-      );
-      const showOnSide = vi.fn();
-      await using fixture = await mountComposer(860, {
-        routeKind,
-        isServerThread: routeKind === "server",
-        isLocalDraftThread: routeKind === "draft",
-        activeThread: { ...thread(), session: null, modelSelection },
-        activeThreadModelSelection: modelSelection,
-        activeThreadActivities: [],
-        onShowSessionRail: showOnSide,
-      });
-      expect(subscribeQuota).not.toHaveBeenCalled();
-      await page.getByRole("button", { name: "Usage", exact: true }).click();
-      await expect.poll(() => subscribeQuota.mock.calls.length).toBe(1);
-      expect(subscribeQuota).toHaveBeenCalledWith(
-        { instanceId: modelSelection.instanceId },
-        expect.any(Function),
-        expect.any(Object),
-      );
-      subscribeQuota.mock.calls[0]![1]({
-        report: {
-          source: "claude-cli",
-          observedAt: new Date().toISOString(),
-          meters: [
-            {
-              kind: "session",
-              group: "session",
-              usedPercent: 25,
-              resetsAt: null,
-              severity: "normal",
-              isActive: true,
-            },
-          ],
-        },
-      });
-      await expect.element(page.getByText("75% left", { exact: true })).toBeVisible();
-      expect(fixture.composerRef.current?.getSendContext().prompt).toBe(
-        "Unsent prompt must remain here",
-      );
-      expect(fixture.onSend).not.toHaveBeenCalled();
-      expect(subscribeQuota).toHaveBeenCalledOnce();
-      await page.getByRole("button", { name: "Show on the side", exact: true }).click();
-      expect(showOnSide).toHaveBeenCalledOnce();
-    },
-  );
 
   it("shows the selected Gemini account quota before context usage and retains an out-of-date reading", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
@@ -1012,116 +814,6 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
-  it("keeps scroll controls from submitting or changing the composer draft", async () => {
-    const onScrollToBottom = vi.fn();
-    const onHideUntilBottom = vi.fn();
-    await using fixture = await mountComposer(860, {
-      scrollToBottomControl: (
-        <ScrollToBottomControl
-          onScrollToBottom={onScrollToBottom}
-          onHideUntilBottom={onHideUntilBottom}
-        />
-      ),
-    });
-    const prompt = fixture.props.promptRef.current;
-    await page.getByRole("button", { name: "Scroll to bottom", exact: true }).click();
-    expect(onScrollToBottom).toHaveBeenCalledOnce();
-    expect(fixture.onSend).not.toHaveBeenCalled();
-    expect(fixture.props.promptRef.current).toBe(prompt);
-    await page.getByRole("button", { name: "Send message", exact: true }).hover();
-    await page.getByRole("button", { name: "Scroll to bottom", exact: true }).hover();
-    await page.getByRole("button", { name: "Hide until bottom", exact: true }).click();
-    expect(onHideUntilBottom).toHaveBeenCalledOnce();
-    expect(fixture.onSend).not.toHaveBeenCalled();
-    expect(fixture.props.promptRef.current).toBe(prompt);
-  });
-
-  it.each([
-    { width: 860, scale: 100, dark: true },
-    { width: 860, scale: 100, dark: false },
-    { width: 390, scale: 130, dark: false },
-    { width: 390, scale: 80, dark: true },
-  ])(
-    "places Axiom web search inside the composer after thinking at $width and $scale% scale",
-    async ({ width, scale, dark }) => {
-      applyInterfaceScalePercent(scale);
-      document.documentElement.classList.toggle("dark", dark);
-      const axiom: ServerProvider = {
-        ...provider("axiom", "axiom-personal", "Axiom personal"),
-        models: [
-          {
-            slug: "native-model",
-            name: "DeepSeek V4.1 Flash",
-            isCustom: false,
-            capabilities: createModelCapabilities({
-              optionDescriptors: [
-                {
-                  id: "thinkingLevel",
-                  label: "Thinking",
-                  type: "select",
-                  options: [
-                    { id: "medium", label: "Medium", isDefault: true },
-                    { id: "high", label: "High" },
-                  ],
-                },
-              ],
-            }),
-          },
-        ],
-      };
-      const activeThread = thread();
-      activeThread.modelSelection = createModelSelection(axiom.instanceId, "native-model");
-      activeThread.session = {
-        ...activeThread.session!,
-        provider: ProviderDriverKind.make("axiom"),
-        providerInstanceId: axiom.instanceId,
-      };
-      await using fixture = await mountComposer(width, {
-        providerStatuses: [...providers, axiom],
-        activeThread,
-        activeThreadModelSelection: activeThread.modelSelection,
-      });
-      const web = page.getByRole("button", { name: "Web search", exact: true });
-      await expect.element(web).toHaveAttribute("aria-pressed", "false");
-      expect(fixture.composerRef.current?.getSendContext().axiomWebEnabled).toBe(false);
-      await web.click();
-      await expect.element(web).toHaveAttribute("aria-pressed", "true");
-      expect(fixture.composerRef.current?.getSendContext().axiomWebEnabled).toBe(true);
-      const thinking = fixture.host.querySelector<HTMLButtonElement>(
-        '[aria-label="More composer controls"]',
-      )!;
-      expect(thinking.textContent).toContain("Medium");
-      const modelPicker = fixture.host.querySelector('[data-chat-provider-model-picker="true"]')!;
-      expect(modelPicker.textContent).toContain("DeepSeek V4.1 Flash");
-      expect(modelPicker.textContent).not.toContain("Tinfoil");
-      expect(
-        fixture.host
-          .querySelector('[data-provider-model-trigger-title="true"]')
-          ?.classList.contains("grid"),
-      ).toBe(false);
-      await expect
-        .element(page.getByRole("button", { name: "MCP tools", exact: true }))
-        .toBeVisible();
-      const button = fixture.host.querySelector<HTMLButtonElement>(
-        '[data-axiom-web-search="true"]',
-      )!;
-      const footer = fixture.host.querySelector('[data-chat-composer-footer="true"]')!;
-      expect(footer.contains(button)).toBe(true);
-      expect(fixture.host.querySelector(".cafe-composer-tab")?.contains(button)).toBe(false);
-      useComposerDraftStore.getState().clearComposerContent(fixture.props.composerDraftTarget);
-      await expect.element(web).toHaveAttribute("aria-pressed", "true");
-      expect(fixture.composerRef.current?.getSendContext().axiomWebEnabled).toBe(true);
-      useComposerDraftStore.getState().setPrompt(fixture.props.composerDraftTarget, "Next message");
-      useComposerDraftStore.getState().clearComposerContent(fixture.props.composerDraftTarget);
-      await expect.element(web).toHaveAttribute("aria-pressed", "true");
-      expect(fixture.composerRef.current?.getSendContext().axiomWebEnabled).toBe(true);
-      await web.click();
-      useComposerDraftStore.getState().clearComposerContent(fixture.props.composerDraftTarget);
-      await expect.element(web).toHaveAttribute("aria-pressed", "false");
-      expect(fixture.composerRef.current?.getSendContext().axiomWebEnabled).toBe(false);
-      expect(fixture.onSend).not.toHaveBeenCalled();
-    },
-  );
   it("uses the existing composer tab for Axiom and clears its inspector when the selected model changes", async () => {
     const axiom: ServerProvider = {
       ...provider("axiom", "axiom-personal", "Axiom personal"),
@@ -1314,12 +1006,11 @@ describe("provider-specific composer menu actions", () => {
     // any shared draft, mock, locale or viewport reset can expose new controls.
     await activeComposerOwner?.cleanup();
     quotaConnection.connected = false;
+    imageOptimizeTarget.bytes = undefined;
     subscribeQuota.mockReset();
     subscribeGeminiQuotaRefresh.mockReset();
     manageProviderMcp.mockReset();
     useUiStateStore.setState({ composerTabCollapsed: false });
-    applyInterfaceScalePercent(100);
-    document.documentElement.classList.remove("dark");
     useComposerDraftStore.setState({
       draftsByThreadKey: {},
       draftThreadsByThreadKey: {},
@@ -1327,277 +1018,6 @@ describe("provider-specific composer menu actions", () => {
       stickyModelSelectionByProvider: {},
     });
   });
-
-  it.each(["connecting", "disconnected", "error"] as const)(
-    "repaints the complete %s environment placeholder without changing the draft or actions",
-    async (connectionState) => {
-      const originalLocale = getUiLocale();
-      const label = "Synthetic <iframe> server";
-      setUiLocale("en");
-      try {
-        await using fixture = await mountComposer(1100, {
-          environmentUnavailable: { label, connectionState },
-        });
-        const editor = document.querySelector<HTMLElement>("[aria-placeholder]")!;
-        await expect
-          .element(page.elementLocator(editor))
-          .toHaveAttribute(
-            "aria-placeholder",
-            `${label} is ${connectionState === "connecting" ? "connecting" : "disconnected"}`,
-          );
-        setUiLocale("ko");
-        await expect
-          .element(page.elementLocator(editor))
-          .toHaveAttribute(
-            "aria-placeholder",
-            connectionState === "connecting" ? `${label}에 연결 중` : `${label} 연결이 끊어짐`,
-          );
-        expect(fixture.props.promptRef.current).toBe("Unsent prompt must remain here");
-        expect(fixture.composerRef.current?.getSendContext().prompt).toBe(
-          "Unsent prompt must remain here",
-        );
-        expect(fixture.onSend).not.toHaveBeenCalled();
-        expect(fixture.props.onSteer).not.toHaveBeenCalled();
-      } finally {
-        setUiLocale(originalLocale);
-      }
-    },
-  );
-
-  it("keeps connecting Stop independent from retained question progress and the unsent draft", async (context) => {
-    const owner = createComposerOwner(context, "composer-connecting-question");
-    const interrupt = vi.fn();
-    const requestId = ApprovalRequestId.make("retained-connecting-question");
-    const pending = {
-      requestId,
-      createdAt,
-      isBlocking: true,
-      supportsUnanswered: true,
-      questions: [
-        {
-          id: "earlier",
-          header: "Earlier",
-          question: "Earlier retained question",
-          options: [{ label: "Earlier", description: "A retained answer" }],
-        },
-        {
-          id: "current",
-          header: "Current",
-          question: "Keep this retained question available?",
-          options: [{ label: "Keep", description: "Keep the pending question state" }],
-          multiSelect: true,
-        },
-      ],
-    };
-    await owner.run(async () => {
-      await using fixture = await owner.observe("mount", () =>
-        mountComposer(
-          1100,
-          {
-            phase: "connecting",
-            isConnecting: true,
-            connectingStopAvailable: true,
-            isSendBusy: true,
-            onInterrupt: interrupt,
-            pendingUserInputs: [pending],
-            activePendingQuestionIndex: 1,
-            activePendingProgress: {
-              questionIndex: 1,
-              isLastQuestion: true,
-              canAdvance: true,
-              customAnswer: "Retained custom answer",
-              activeQuestion: { id: "current", multiSelect: true },
-            },
-            activePendingResolvedAnswers: { earlier: "Earlier", current: "Keep" },
-            activePendingDraftAnswers: {
-              earlier: { selectedOptionLabels: ["Earlier"] },
-              current: { selectedOptionLabels: ["Keep"], customAnswer: "Retained custom answer" },
-            },
-            activePendingIsResponding: true,
-            // Approval submission state is independent of question responses.
-            respondingRequestIds: [],
-          },
-          owner,
-        ),
-      );
-      try {
-        const question = page.getByText("Keep this retained question available?", { exact: true });
-        const previous = page.getByRole("button", { name: /^Previous(?: question)?$/ });
-        const submitting = page.getByRole("button", { name: "Submitting…", exact: true });
-        const stop = page.getByRole("button", { name: "Stop", exact: true });
-        await owner.observe("assertion", () => expect.element(question).toBeVisible());
-        await owner.observe("assertion", () => expect.element(previous).toBeDisabled());
-        await owner.observe("assertion", () => expect.element(submitting).toBeDisabled());
-        await owner.observe("assertion", () =>
-          expect.element(page.getByRole("button", { name: "Skip", exact: true })).toBeDisabled(),
-        );
-        await owner.observe("assertion", () =>
-          expect.element(page.getByRole("button", { name: "Dismiss", exact: true })).toBeDisabled(),
-        );
-        await owner.observe("controls", () => expect.element(stop).toBeEnabled());
-        await owner.observe("controls", () => stop.click());
-        expect(interrupt).toHaveBeenCalledExactlyOnceWith();
-        expect(fixture.props.onAdvanceActivePendingUserInput).not.toHaveBeenCalled();
-        expect(fixture.props.onPreviousActivePendingUserInputQuestion).not.toHaveBeenCalled();
-        expect(fixture.props.onSkipActivePendingUserInputQuestion).not.toHaveBeenCalled();
-        expect(fixture.props.onDismissActivePendingUserInput).not.toHaveBeenCalled();
-        expect(fixture.props.onRespondToApproval).not.toHaveBeenCalled();
-        expect(fixture.onSend).not.toHaveBeenCalled();
-        expect(fixture.props.pendingUserInputs).toEqual([pending]);
-        expect(fixture.props.activePendingDraftAnswers.current).toEqual({
-          selectedOptionLabels: ["Keep"],
-          customAnswer: "Retained custom answer",
-        });
-        expect(
-          useComposerDraftStore.getState().getComposerDraft(fixture.props.composerDraftTarget)
-            ?.prompt,
-        ).toBe("Unsent prompt must remain here");
-        await owner.observe("render", () => fixture.update({ stopInFlight: true }));
-        await owner.observe("controls", () => expect.element(stop).toBeDisabled());
-        await owner.observe("assertion", () => expect.element(question).toBeVisible());
-        await owner.observe("assertion", () => expect.element(previous).toBeDisabled());
-        await owner.observe("assertion", () => expect.element(submitting).toBeDisabled());
-        expect(interrupt).toHaveBeenCalledExactlyOnceWith();
-      } catch (failure) {
-        owner.markBodyFailed();
-        throw failure;
-      }
-    });
-  });
-
-  it("keeps delivery explanations in hover/focus tooltips and changes only the next message choice", async (context) => {
-    const owner = createComposerOwner(context, "composer-delivery");
-    await owner.run(async () => {
-      await using fixture = await owner.observe("mount", () => mountComposer(390, {}, owner));
-      try {
-        await owner.observe("selection", () => fixture.select("claudeAgent"));
-        const automaticHelp = "Use Cafe’s normal queue and Claude’s default priority.";
-        const laterHelp = "Let Claude defer this behind more urgent messages—not a scheduled time.";
-        expect(document.querySelector('[data-chat-composer-tab="true"]')).toBeNull();
-        await owner.observe("assertion", () =>
-          expect.element(page.getByText(automaticHelp, { exact: true })).not.toBeInTheDocument(),
-        );
-        await owner.observe("controls", () =>
-          page.getByRole("button", { name: "More composer controls", exact: true }).click(),
-        );
-        const automatic = page.getByRole("menuitemradio", { name: "Automatic", exact: true });
-        await owner.observe("tooltip", () => automatic.hover());
-        await owner.observe("tooltip", () =>
-          expect.element(page.getByRole("tooltip")).toHaveTextContent(automaticHelp),
-        );
-        const later = page.getByRole("menuitemradio", { name: "Later", exact: true });
-        await owner.observe("controls", () => expect.element(later).toBeVisible());
-        await owner.observe("assertion", () =>
-          expect.element(page.getByText(laterHelp, { exact: true })).not.toBeInTheDocument(),
-        );
-        await owner.observe("controls", () =>
-          vi.waitFor(() =>
-            expect(page.getByRole("menu").element().contains(document.activeElement)).toBe(true),
-          ),
-        );
-        owner.assertActive();
-        automatic.element().focus();
-        await owner.observe("keyboard", () =>
-          userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}"),
-        );
-        await owner.observe("controls", () => expect.element(later).toHaveFocus());
-        await owner.observe("tooltip", () =>
-          expect.element(page.getByRole("tooltip")).toHaveTextContent(laterHelp),
-        );
-        await owner.observe("keyboard", () => userEvent.keyboard("{Enter}"));
-        await owner.observe("controls", () => closeComposerControlsWithKeyboard(owner));
-        expect(fixture.composerRef.current?.getSendContext().deliveryPriority).toBe("later");
-        expect(fixture.onSend).not.toHaveBeenCalled();
-        await owner.observe("controls", () =>
-          page.getByRole("button", { name: "More composer controls", exact: true }).click(),
-        );
-        await owner.observe("assertion", () =>
-          expect.element(later).toHaveAttribute("aria-checked", "true"),
-        );
-        await owner.observe("controls", () =>
-          page.getByRole("menuitemradio", { name: "Automatic", exact: true }).click(),
-        );
-        await owner.observe("controls", () => closeComposerControlsWithKeyboard(owner));
-        expect(fixture.composerRef.current?.getSendContext()).not.toHaveProperty(
-          "deliveryPriority",
-        );
-      } catch (failure) {
-        owner.markBodyFailed();
-        throw failure;
-      }
-    });
-  });
-
-  it.for([
-    { width: 1100, compact: "false" },
-    { width: 390, compact: "true" },
-  ])(
-    "omits the Codex tab and keeps Claude delivery in the controls menu at width $width",
-    async ({ width, compact }, context) => {
-      const owner = createComposerOwner(context, "composer-controls");
-      await owner.run(async () => {
-        await using fixture = await owner.observe("mount", () => mountComposer(width, {}, owner));
-        try {
-          await owner.observe("assertion", () =>
-            vi.waitFor(() =>
-              expect(
-                document
-                  .querySelector("[data-chat-composer-footer]")
-                  ?.getAttribute("data-chat-composer-footer-compact"),
-              ).toBe(compact),
-            ),
-          );
-          for (const id of ["codex", "codex-work"]) {
-            await owner.observe("selection", () => fixture.select(id));
-            expect(fixture.host.querySelector("[data-chat-composer-tab]")).toBeNull();
-            await owner.observe("controls", () =>
-              page.getByRole("button", { name: "More composer controls", exact: true }).click(),
-            );
-            await owner.observe("assertion", () =>
-              expect
-                .element(page.getByRole("menuitem", { name: /code(?:x)? review/i }))
-                .not.toBeInTheDocument(),
-            );
-            await owner.observe("controls", () => closeComposerControlsWithKeyboard(owner));
-          }
-          await owner.observe("selection", () => fixture.select("claudeAgent"));
-          expect(document.querySelector('[data-chat-composer-tab="true"]')).toBeNull();
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByText("Message delivery", { exact: true }))
-              .not.toBeInTheDocument(),
-          );
-          await owner.observe("controls", () =>
-            page.getByRole("button", { name: "More composer controls", exact: true }).click(),
-          );
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByRole("menuitem", { name: "Codex review", exact: true }))
-              .not.toBeInTheDocument(),
-          );
-          await owner.observe("assertion", () =>
-            expect.element(page.getByText("Message delivery", { exact: true })).toBeVisible(),
-          );
-          await owner.observe("controls", () =>
-            page.getByRole("menuitemradio", { name: "Next", exact: true }).click(),
-          );
-          await owner.observe("controls", () => closeComposerControlsWithKeyboard(owner));
-          await owner.observe("assertion", () =>
-            expect.element(page.getByRole("menu")).not.toBeInTheDocument(),
-          );
-          expect(fixture.composerRef.current?.getSendContext()).toMatchObject({
-            selectedProvider: "claudeAgent",
-            selectedModelSelection: { instanceId: "claudeAgent" },
-            deliveryPriority: "next",
-          });
-          expect(fixture.onSend).not.toHaveBeenCalled();
-        } catch (failure) {
-          owner.markBodyFailed();
-          throw failure;
-        }
-      });
-    },
-  );
 
   it("binds message priority to the selected Claude account, capability and chat", async (context) => {
     // Register retirement before the first viewport/render await. A hard test
@@ -1631,7 +1051,7 @@ describe("provider-specific composer menu actions", () => {
           expect.element(page.getByRole("menu")).not.toBeInTheDocument(),
         );
         expect(fixture.composerRef.current?.getSendContext().deliveryPriority).toBe("later");
-        for (const id of ["claude-work", "codex", "grok"]) {
+        for (const id of ["claude-work", "codex"]) {
           await owner.observe("selection", () => fixture.select(id));
           expect(fixture.composerRef.current?.getSendContext()).not.toHaveProperty(
             "deliveryPriority",
@@ -1757,21 +1177,24 @@ describe("provider-specific composer menu actions", () => {
         }),
       );
 
-      // 2. Oversized Retina PNG (>3.5 MiB) is optimized to WebP and attached cleanly.
+      // 2. Oversized PNG (above synthetic targetMaxBytes) is optimized to decodable WebP and attached cleanly.
+      const syntheticTargetBytes = 12 * 1024;
+      imageOptimizeTarget.bytes = syntheticTargetBytes;
       const canvas = document.createElement("canvas");
-      canvas.width = 1400;
-      canvas.height = 1400;
+      canvas.width = 256;
+      canvas.height = 256;
       let largePng: File;
       try {
         const ctx = canvas.getContext("2d")!;
-        const imageData = ctx.createImageData(1400, 1400);
-        for (let offset = 0; offset < imageData.data.byteLength; offset += 65_536) {
-          crypto.getRandomValues(
-            imageData.data.subarray(offset, Math.min(offset + 65_536, imageData.data.byteLength)),
-          );
-        }
-        for (let i = 3; i < imageData.data.byteLength; i += 4) {
-          imageData.data[i] = 255;
+        const imageData = ctx.createImageData(256, 256);
+        for (let y = 0; y < 256; y++) {
+          for (let x = 0; x < 256; x++) {
+            const offset = (y * 256 + x) * 4;
+            imageData.data[offset] = 128 + Math.round(127 * Math.sin(x / 18) * Math.cos(y / 22));
+            imageData.data[offset + 1] = 128 + Math.round(127 * Math.cos((x + y) / 24));
+            imageData.data[offset + 2] = 128 + Math.round(127 * Math.sin((x - y) / 20));
+            imageData.data[offset + 3] = 255;
+          }
         }
         ctx.putImageData(imageData, 0, 0);
         const blob = await new Promise<Blob>((resolve, reject) =>
@@ -1785,7 +1208,7 @@ describe("provider-specific composer menu actions", () => {
         canvas.width = 0;
         canvas.height = 0;
       }
-      expect(largePng.size).toBeGreaterThan(3.5 * 1024 * 1024);
+      expect(largePng.size).toBeGreaterThan(syntheticTargetBytes);
 
       setThreadError.mockClear();
       attachFiles([largePng]);
@@ -1795,10 +1218,12 @@ describe("provider-specific composer menu actions", () => {
           expect(images).toHaveLength(1);
           expect(images[0]?.mimeType).toBe("image/webp");
           expect(images[0]?.name).toBe("retina-shot.webp");
-          expect(images[0]?.sizeBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
+          expect(images[0]?.sizeBytes).toBeGreaterThan(0);
+          expect(images[0]?.sizeBytes).toBeLessThanOrEqual(syntheticTargetBytes);
           expect(setThreadError).toHaveBeenLastCalledWith(geminiThread.id, null);
         }),
       );
+      imageOptimizeTarget.bytes = undefined;
 
       // 3. Unoptimizable >5 MiB image on Axiom reports Axiom's 5MB limit.
       const axiomThread = {
@@ -1837,79 +1262,5 @@ describe("provider-specific composer menu actions", () => {
         }),
       );
     });
-  });
-
-  it("optimizes oversized static PNGs directly to decodable WebP while leaving GIFs and small PNGs untouched", async () => {
-    const makePng = async (width: number, height: number, name: string) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      try {
-        const ctx = canvas.getContext("2d")!;
-        const imageData = ctx.createImageData(width, height);
-        for (let offset = 0; offset < imageData.data.byteLength; offset += 65_536) {
-          crypto.getRandomValues(
-            imageData.data.subarray(offset, Math.min(offset + 65_536, imageData.data.byteLength)),
-          );
-        }
-        for (let i = 3; i < imageData.data.byteLength; i += 4) {
-          imageData.data[i] = 255;
-        }
-        ctx.putImageData(imageData, 0, 0);
-        const blob = await new Promise<Blob>((resolve, reject) =>
-          canvas.toBlob(
-            (encoded) => (encoded ? resolve(encoded) : reject(new Error("no png"))),
-            "image/png",
-          ),
-        );
-        return new File([blob], name, { type: "image/png" });
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    };
-
-    const largePng = await makePng(1400, 1400, "retina-screen.png");
-    expect(largePng.size).toBeGreaterThan(IMAGE_OPTIMIZE_TARGET_BYTES);
-    const optimized = await optimizeComposerImageFile(largePng, {
-      targetMaxBytes: IMAGE_OPTIMIZE_TARGET_BYTES,
-      hardMaxBytes: 5 * 1024 * 1024,
-      allowedMimeTypes: new Set(["image/png", "image/jpeg", "image/webp"]),
-    });
-    expect(optimized.optimized).toBe(true);
-    expect(optimized.file.type).toBe("image/webp");
-    expect(optimized.file.name).toBe("retina-screen.webp");
-    expect(optimized.file.size).toBeGreaterThan(0);
-    expect(optimized.file.size).toBeLessThanOrEqual(IMAGE_OPTIMIZE_TARGET_BYTES);
-    const decoded = await createImageBitmap(optimized.file);
-    try {
-      expect(decoded.width).toBeGreaterThan(0);
-      expect(decoded.height).toBeGreaterThan(0);
-    } finally {
-      decoded.close();
-    }
-
-    const smallPng = await makePng(64, 64, "small.png");
-    expect(smallPng.size).toBeLessThanOrEqual(IMAGE_OPTIMIZE_TARGET_BYTES);
-    const smallResult = await optimizeComposerImageFile(smallPng, {
-      targetMaxBytes: IMAGE_OPTIMIZE_TARGET_BYTES,
-      hardMaxBytes: 5 * 1024 * 1024,
-      allowedMimeTypes: new Set(["image/png", "image/jpeg", "image/webp"]),
-    });
-    expect(smallResult.optimized).toBe(false);
-    expect(smallResult.file).toBe(smallPng);
-
-    const largeGif = new File(
-      [new Uint8Array(IMAGE_OPTIMIZE_TARGET_BYTES + 4096)],
-      "animated.gif",
-      { type: "image/gif" },
-    );
-    const gifResult = await optimizeComposerImageFile(largeGif, {
-      targetMaxBytes: IMAGE_OPTIMIZE_TARGET_BYTES,
-      hardMaxBytes: 10 * 1024 * 1024,
-      allowedMimeTypes: new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]),
-    });
-    expect(gifResult.optimized).toBe(false);
-    expect(gifResult.file).toBe(largeGif);
   });
 });

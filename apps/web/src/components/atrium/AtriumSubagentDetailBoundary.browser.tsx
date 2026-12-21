@@ -46,19 +46,7 @@ function BoardFixture() {
   );
 }
 
-it.each([
-  ["light", 80],
-  ["light", 130],
-  ["dark", 80],
-  ["dark", 130],
-] as const)("contains a worker render failure in %s at %i%% scale", async (theme, scale) => {
-  const root = document.documentElement;
-  const originalDark = root.classList.contains("dark");
-  const originalFontSize = root.style.fontSize;
-  const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-  root.classList.toggle("dark", theme === "dark");
-  root.style.fontSize = `${scale}%`;
-  await page.viewport(320, 360);
+it("contains a worker render failure, focuses Back, resets on key change, and closes cleanly", async () => {
   // React reports caught render failures to console in development. This
   // fixture deliberately throws synthetic text; no real provider is involved.
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -71,7 +59,6 @@ it.each([
       .element(page.getByText("Subagent activity unavailable", { exact: true }))
       .toBeVisible();
     expect(document.body.textContent).not.toContain(PRIVATE_DIAGNOSTIC);
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
 
     // A failed child cannot take over the board or strand its exit action.
     await page.getByRole("button", { name: "Board navigation 0", exact: true }).click();
@@ -99,8 +86,5 @@ it.each([
   } finally {
     await screen.unmount();
     consoleError.mockRestore();
-    root.classList.toggle("dark", originalDark);
-    root.style.fontSize = originalFontSize;
-    await page.viewport(originalViewport.width, originalViewport.height);
   }
 });

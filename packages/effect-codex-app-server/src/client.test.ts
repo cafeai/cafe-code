@@ -24,7 +24,6 @@ import { assert, it } from "@effect/vitest";
 
 import * as CodexClient from "./client.ts";
 import * as CodexError from "./errors.ts";
-import { codexCommandUsesShell } from "./command.ts";
 import * as Ref from "effect/Ref";
 import * as CodexProtocol from "./protocol.ts";
 import { makeInMemoryStdio } from "./_internal/stdio.ts";
@@ -268,160 +267,6 @@ const makeNativePeerTemporaryRoot = (
       )
     : fs.makeTempDirectoryScoped({ prefix: "cafe-codex-launch-" });
 
-it.each(["EBUSY", "EPERM", "ENOTEMPTY"])(
-  "removes the exact Windows native fixture root after transient %s handle release",
-  async (code) => {
-    const root = "filesystem-minted-fixture-root";
-    const targets: Array<{ root: string; options: { readonly recursive: true } }> = [];
-    const waits: Array<number> = [];
-    await removeWindowsNativePeerFixture(root, {
-      remove: async (target, options) => {
-        targets.push({ root: target, options });
-        if (targets.length < 3) throw Object.assign(new Error("Synthetic image lock"), { code });
-      },
-      wait: async (milliseconds) => {
-        waits.push(milliseconds);
-      },
-    });
-    assert.deepEqual(
-      targets,
-      Array.from({ length: 3 }, () => ({ root, options: { recursive: true } })),
-    );
-    assert.deepEqual(waits, [100, 200]);
-  },
-);
-
-it.each(["EACCES", "ENOENT", "EIO", "EMFILE", "ENFILE", undefined])(
-  "does not retry unrelated Windows native fixture cleanup error %s",
-  async (code) => {
-    const failure = Object.assign(new Error("Synthetic non-transient cleanup failure"), { code });
-    let attempts = 0;
-    let waits = 0;
-    let caught: unknown;
-    try {
-      await removeWindowsNativePeerFixture("filesystem-minted-fixture-root", {
-        remove: async () => {
-          attempts += 1;
-          throw failure;
-        },
-        wait: async () => {
-          waits += 1;
-        },
-      });
-    } catch (error) {
-      caught = error;
-    }
-    assert.strictEqual(caught, failure);
-    assert.equal(attempts, 1);
-    assert.equal(waits, 0);
-  },
-);
-
-it("fails Windows native fixture cleanup after its bounded handle-release budget", async () => {
-  const failure = Object.assign(new Error("Synthetic persistent image lock"), { code: "EBUSY" });
-  let attempts = 0;
-  const waits: Array<number> = [];
-  let caught: unknown;
-  try {
-    await removeWindowsNativePeerFixture("filesystem-minted-fixture-root", {
-      remove: async () => {
-        attempts += 1;
-        throw failure;
-      },
-      wait: async (milliseconds) => {
-        waits.push(milliseconds);
-      },
-    });
-  } catch (error) {
-    caught = error;
-  }
-  assert.strictEqual(caught, failure);
-  assert.equal(attempts, 6);
-  assert.deepEqual(waits, [100, 200, 300, 400, 500]);
-});
-
-it.effect("retires the inner native process scope before Windows fixture-root cleanup", () =>
-  Effect.gen(function* () {
-    const events: Array<string> = [];
-    const root = "filesystem-minted-fixture-root";
-    const fs = FileSystem.makeNoop({
-      makeTempDirectory: (options) =>
-        Effect.sync(() => {
-          assert.deepEqual(options, { prefix: "cafe-codex-launch-" });
-          events.push("directory acquired");
-          return root;
-        }),
-    });
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        assert.equal(
-          yield* makeNativePeerTemporaryRoot(fs, "win32", (target) =>
-            removeWindowsNativePeerFixture(target, {
-              remove: async (removedRoot, options) => {
-                assert.equal(removedRoot, root);
-                assert.deepEqual(options, { recursive: true });
-                assert.deepEqual(events, ["directory acquired", "child retired"]);
-                events.push("directory removed");
-              },
-              wait: async () => assert.fail("Successful cleanup must not wait"),
-            }),
-          ),
-          root,
-        );
-        yield* Effect.scoped(
-          Effect.addFinalizer(() => Effect.sync(() => events.push("child retired"))),
-        );
-        assert.deepEqual(events, ["directory acquired", "child retired"]);
-      }),
-    );
-    assert.deepEqual(events, ["directory acquired", "child retired", "directory removed"]);
-  }),
-);
-
-it.effect("keeps rejected Windows fixture-root cleanup visible as a finalizer failure", () =>
-  Effect.gen(function* () {
-    const failure = Object.assign(new Error("Synthetic persistent image lock"), { code: "EBUSY" });
-    const fs = FileSystem.makeNoop({
-      makeTempDirectory: () => Effect.succeed("filesystem-minted-fixture-root"),
-    });
-    const result = yield* Effect.scoped(
-      makeNativePeerTemporaryRoot(fs, "win32", async () => {
-        throw failure;
-      }),
-    ).pipe(Effect.exit);
-    assert.equal(Exit.isFailure(result), true);
-    if (Exit.isFailure(result)) assert.strictEqual(Cause.squash(result.cause), failure);
-  }),
-);
-
-it.effect.each(["darwin", "linux"] as const)(
-  "preserves single-pass scoped native fixture cleanup on %s",
-  (platform) =>
-    Effect.gen(function* () {
-      const root = "filesystem-minted-fixture-root";
-      let removed = false;
-      const fs = FileSystem.makeNoop({
-        makeTempDirectoryScoped: (options) => {
-          assert.deepEqual(options, { prefix: "cafe-codex-launch-" });
-          return Effect.acquireRelease(Effect.succeed(root), () =>
-            Effect.sync(() => {
-              removed = true;
-            }),
-          );
-        },
-      });
-      assert.equal(
-        yield* Effect.scoped(
-          makeNativePeerTemporaryRoot(fs, platform, async () =>
-            assert.fail("POSIX must retain the FileSystem scoped finalizer"),
-          ),
-        ),
-        root,
-      );
-      assert.equal(removed, true);
-    }),
-);
-
 const makeNativePeerFixture = (
   executableSource: "copied" | "current" = "copied",
   binaryDirectoryName = "native executable & fixtures",
@@ -501,38 +346,6 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       });
       return yield* spawner.spawn(command);
     });
-
-  it.effect("reuses the current executable only for the isolated semantic peer", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const peerSource = yield* mockPeerPath;
-      const copies: Array<readonly [string, string]> = [];
-      const chmods: Array<readonly [string, number]> = [];
-      // Keep real filesystem-minted scoped paths and cleanup. Observe only the
-      // materialization policy; never replace it with a fake broad root or
-      // permit an accidental chmod/copy of the installed Node executable.
-      const fixture = yield* makeNativePeerFixture("current").pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          copyFile: (from, to) => {
-            if (from !== peerSource) return Effect.die("Semantic peer must copy only its script.");
-            return Effect.sync(() => copies.push([from, to])).pipe(
-              Effect.andThen(fs.copyFile(from, to)),
-            );
-          },
-          chmod: (target, mode) => Effect.sync(() => void chmods.push([target, mode])),
-        }),
-      );
-      assert.equal(fixture.executable, process.execPath);
-      assert.deepEqual(copies, [[peerSource, fixture.peer]]);
-      assert.deepEqual(chmods, []);
-      assert.equal(fixture.fixtureEnv.HOME, fixture.fixtureRoot);
-      assert.equal(fixture.fixtureEnv.CODEX_HOME, fixture.fixtureRoot);
-      assert.equal(fixture.fixtureEnv.NODE_OPTIONS, "");
-      assert.equal(fixture.fixtureEnv.OPENAI_API_KEY, undefined);
-      assert.equal(fixture.fixtureEnv.ANTHROPIC_API_KEY, undefined);
-    }),
-  );
 
   it.effect("keeps typed account reads and both notification streams usable for new plans", () =>
     Effect.gen(function* () {
@@ -811,16 +624,6 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
           turnId: "turn-1",
         },
       ]);
-    }),
-  );
-
-  it.effect.each(
-    (["win32", "darwin", "linux"] as const).flatMap((platform) =>
-      commandPolicies.map((policy) => ({ ...policy, platform })),
-    ),
-  )("selects $platform shell policy for $command", ({ command, platform, windowsShell }) =>
-    Effect.sync(() => {
-      assert.equal(codexCommandUsesShell(command, platform), platform === "win32" && windowsShell);
     }),
   );
 

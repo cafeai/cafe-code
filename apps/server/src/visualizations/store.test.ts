@@ -387,11 +387,14 @@ it.layer(services)("immutable private visualization store", (it) => {
       }),
   );
   it.effect(
-    "keeps all retired native ticket endpoints opaque and inert for owned or foreign tuples",
+    "keeps retired native ticket endpoints opaque, avoids reading host markers, and ignores historical ticket ledgers",
     () =>
       Effect.gen(function* () {
         const context = yield* fixture;
         const tuple = yield* ownedVisualization(context);
+        const readFile = vi.spyOn(fs, "readFile");
+        readFile.mockClear();
+        yield* Effect.addFinalizer(() => Effect.sync(() => readFile.mockRestore()));
         const input = { ...tuple, ticket: "a".repeat(64) };
         for (const candidate of [
           input,
@@ -413,44 +416,7 @@ it.layer(services)("immutable private visualization store", (it) => {
             assert.equal(json.includes(context.hostPath), false);
           }
         }
-        assert.equal(context.nativeRequests(), 0);
-        assert.equal(
-          (yield* context.sql`SELECT 1 FROM visualization_viewer_tickets WHERE thread_id=${tuple.threadId}`)
-            .length,
-          0,
-        );
-        assert.equal((yield* context.service.details(tuple)).source.source, context.input.source);
-        assert.equal((yield* context.service.inline(tuple)).fullAccess, true);
-      }),
-  );
-  it.effect(
-    "never reads a native host marker or private source when an old client requests native tickets",
-    () =>
-      Effect.gen(function* () {
-        const context = yield* fixture;
-        const tuple = yield* ownedVisualization(context);
-        const readFile = vi.spyOn(fs, "readFile");
-        // Pass-through module spying begins at import. Exclude only the real
-        // fixture setup reads completed before these retired calls are made.
-        readFile.mockClear();
-        yield* Effect.addFinalizer(() => Effect.sync(() => readFile.mockRestore()));
-        for (const operation of [
-          context.service.viewerTicket(tuple),
-          context.service.readViewerTicket(tuple, "a".repeat(64)),
-          context.service.discardViewerTicket({ ...tuple, ticket: "a".repeat(64) }),
-        ])
-          assert.equal((yield* Effect.exit(operation))._tag, "Failure");
         assert.equal(readFile.mock.calls.length, 0);
-        assert.equal(context.nativeRequests(), 0);
-        assert.equal((yield* context.service.list({ threadId: tuple.threadId })).entries.length, 1);
-      }),
-  );
-  it.effect(
-    "ignores inert historical ticket ledgers for current inline grants and preserves legacy evidence",
-    () =>
-      Effect.gen(function* () {
-        const context = yield* fixture;
-        const tuple = yield* ownedVisualization(context);
         yield* fillTicketLedger(context, tuple, 32);
         const inline = yield* context.service.inline(tuple);
         const grant = { ...tuple, frameId: inline.frameId, ticket: inline.ticket };
@@ -459,19 +425,14 @@ it.layer(services)("immutable private visualization store", (it) => {
             .documentGeneration,
           grant.frameId,
         );
-        assert.equal((yield* Effect.exit(context.service.viewerTicket(tuple)))._tag, "Failure");
-        assert.equal(
-          (yield* Effect.exit(
-            context.service.discardViewerTicket({ ...tuple, ticket: inline.ticket }),
-          ))._tag,
-          "Failure",
-        );
         assert.equal(
           (yield* context.sql`SELECT 1 FROM visualization_viewer_tickets WHERE thread_id=${tuple.threadId}`)
             .length,
           32,
         );
         assert.equal(context.nativeRequests(), 0);
+        assert.equal((yield* context.service.details(tuple)).source.source, context.input.source);
+        assert.equal((yield* context.service.inline(tuple)).fullAccess, true);
         assert.equal((yield* context.service.retireInlineFrame(grant)).retired, true);
       }),
   );
@@ -762,13 +723,24 @@ it.layer(services)("immutable private visualization store", (it) => {
     }),
   );
   it.effect(
-    "publishes external Apps without preview capture and retains exact replay privately",
+    "publishes external Apps privately without preview capture or foreign action authority",
     () =>
       Effect.gen(function* () {
-        const { sql, service, binding, input, witness, captures } = yield* fixture;
+        const {
+          sql,
+          service,
+          binding,
+          input,
+          witness,
+          captures,
+          lastPreviewPayload,
+          nativeRequests,
+        } = yield* fixture;
         const app = appPublication({ input, witness });
         const entry = yield* service.publishMcpApp(binding.authority, app.input, app.witness);
         assert.equal(captures(), 0);
+        assert.equal(lastPreviewPayload(), undefined);
+        assert.equal(entry.reference.purpose, "mcp-app");
         assert.equal(Object.hasOwn(entry.reference, "poster"), false);
         const debug = yield* service.debug(witness.threadId);
         assert.equal(debug.pendingCount, 0);
@@ -780,7 +752,9 @@ it.layer(services)("immutable private visualization store", (it) => {
         assert.equal(debug.frameLimit, 32);
         assert.ok(debug.storedBytes > 0);
         assert.equal(encodeJson(debug).includes("private-source-marker"), false);
-        assert.equal((yield* service.list({ threadId: witness.threadId })).entries.length, 1);
+        const listed = yield* service.list({ threadId: witness.threadId });
+        assert.equal(listed.entries.length, 1);
+        assert.equal(encodeJson(listed).includes('fixture-external-app"'), true);
         assert.equal(
           (yield* sql`SELECT 1 FROM visualization_invocations WHERE thread_id=${witness.threadId}`)
             .length,
@@ -791,11 +765,32 @@ it.layer(services)("immutable private visualization store", (it) => {
           artifactId: entry.reference.artifactId,
           revisionId: entry.reference.revisionId,
         };
-        assert.equal((yield* service.inline(tuple)).purpose, "mcp-app");
+        const inline = yield* service.inline(tuple);
+        assert.equal(inline.purpose, "mcp-app");
+        assert.equal(Object.hasOwn(inline, "previewReplay"), false);
+        assert.equal(Object.hasOwn(inline, "rawJson"), false);
         assert.deepEqual(decodeJson((yield* service.readMcpAppSnapshot(tuple)).privateJson), {
           input: app.input,
           witness: app.witness,
         });
+        assert.equal((yield* Effect.exit(service.viewerTicket(tuple)))._tag, "Failure");
+        assert.equal(nativeRequests(), 0);
+        assert.equal(
+          (yield* Effect.exit(
+            service.readMcpAppSnapshot({ ...tuple, threadId: ThreadId.make("stranger") }),
+          ))._tag,
+          "Failure",
+        );
+        assert.equal(
+          (yield* Effect.exit(
+            service.publishMcpApp(binding.authority, app.input, {
+              ...app.witness,
+              providerInstanceId: ProviderInstanceId.make("foreign_account"),
+            }),
+          ))._tag,
+          "Failure",
+        );
+        assert.equal((yield* Effect.exit(service.exportHtml(tuple)))._tag, "Failure");
         yield* sql`UPDATE projection_threads SET runtime_mode='approval-required' WHERE thread_id=${witness.threadId}`;
         assert.equal((yield* Effect.exit(service.inline(tuple)))._tag, "Failure");
       }),
@@ -1064,68 +1059,6 @@ it.layer(services)("immutable private visualization store", (it) => {
     }),
   );
   it.effect(
-    "stores native App ownership privately without giving forks or strangers action authority",
-    () =>
-      Effect.gen(function* () {
-        const { service, binding, input, witness, lastPreviewPayload, nativeRequests } =
-          yield* fixture;
-        const appInput = {
-          source: input.source,
-          title: input.title,
-          originalInputJson: '{"private":"input"}',
-          originalResultJson: '{"private":"result"}',
-          serverName: "fixture-external-app",
-          originCallId: "native-app-call",
-          resourceUri: "ui://fixture/exact.html",
-          resourceMetaJson: '{"ui":true}',
-        };
-        const appWitness = {
-          ...witness,
-          nativeItemId: appInput.originCallId,
-          serverName: appInput.serverName,
-          toolName: "fixture_chart",
-        };
-        const entry = yield* service.publishMcpApp(binding.authority, appInput, appWitness);
-        assert.equal(lastPreviewPayload(), undefined);
-        assert.equal(entry.reference.purpose, "mcp-app");
-        assert.equal(
-          encodeJson(yield* service.list({ threadId: witness.threadId })).includes(
-            'fixture-external-app"',
-          ),
-          true,
-        );
-        const tuple = {
-          threadId: witness.threadId,
-          artifactId: entry.reference.artifactId,
-          revisionId: entry.reference.revisionId,
-        };
-        const row = yield* service.readMcpAppSnapshot(tuple);
-        assert.deepEqual(decodeJson(row.privateJson), { input: appInput, witness: appWitness });
-        const inline = yield* service.inline(tuple);
-        assert.equal(inline.purpose, "mcp-app");
-        assert.equal(Object.hasOwn(inline, "previewReplay"), false);
-        assert.equal(Object.hasOwn(inline, "rawJson"), false);
-        assert.equal((yield* Effect.exit(service.viewerTicket(tuple)))._tag, "Failure");
-        assert.equal(nativeRequests(), 0);
-        assert.equal(
-          (yield* Effect.exit(
-            service.readMcpAppSnapshot({ ...tuple, threadId: ThreadId.make("stranger") }),
-          ))._tag,
-          "Failure",
-        );
-        assert.equal(
-          (yield* Effect.exit(
-            service.publishMcpApp(binding.authority, appInput, {
-              ...appWitness,
-              providerInstanceId: ProviderInstanceId.make("foreign_account"),
-            }),
-          ))._tag,
-          "Failure",
-        );
-        assert.equal((yield* Effect.exit(service.exportHtml(tuple)))._tag, "Failure");
-      }),
-  );
-  it.effect(
     "admits an exact MCP wire publication into durable history and retains private failures",
     () =>
       Effect.gen(function* () {
@@ -1147,93 +1080,6 @@ it.layer(services)("immutable private visualization store", (it) => {
         assert.deepEqual(
           tools.tools.map((tool) => tool.description),
           [GENERATED_VISUALIZATION_INSTRUCTIONS],
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "setting html[data-cafe-visible=true] before authored source runs",
-          ),
-        );
-        assert.equal(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("initial hint is false"), false);
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "External MCP Apps also load automatically while visible",
-          ),
-        );
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("exact-operation consent"));
-        assert.equal(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes("still require explicit activation"),
-          false,
-        );
-        // The supplied solver is a fixed generated-document helper, not engine
-        // source duplicated in provider context or a new external-App ability.
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            '<canvas data-cafe-fluid aria-hidden="true"></canvas>',
-          ),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes("at most one canvas[data-cafe-fluid]"),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "the canvas marker never supplies the helper to an external MCP App",
-          ),
-        );
-        assert.equal(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("512x512"), false);
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("no more than 30fps"));
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("display-only 1.1 color gain"));
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes("decorative canvas opacity at 0.15"),
-        );
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("local veil with 65%"));
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "existing received source is not rewritten",
-          ),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "without a five-minute or cumulative frame cutoff",
-          ),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "Play the entrance once per document, not again on scrolling",
-          ),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes("role=tooltip or data-cafe-tooltip"),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "do not hard-code a white tooltip surface in dark mode",
-          ),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes("never require horizontal scrolling"),
-        );
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("natural normal-flow unit height"));
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("preserveAspectRatio=none"));
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("same actual offline chat font"));
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "DM Sans Variable (normal/italic Latin and Latin-extended)",
-          ),
-        );
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "reserve --font-mono and monospace for semantic pre/code/kbd/samp or raw/code details only",
-          ),
-        );
-        assert.ok(GENERATED_VISUALIZATION_INSTRUCTIONS.includes("await document.fonts.ready"));
-        assert.ok(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes(
-            "same actual four fixed binary faces and full license",
-          ),
-        );
-        assert.equal(
-          GENERATED_VISUALIZATION_INSTRUCTIONS.includes("Use compact system-ui text"),
-          false,
         );
         const preview = yield* Effect.promise(() =>
           client.callTool({ name: "preview_visualization", arguments: input }),

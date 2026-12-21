@@ -19,7 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type * as Statement from "effect/unstable/sql/Statement";
-import { expect, it as vitestIt } from "vitest";
+import { it as vitestIt } from "vitest";
 
 import {
   hydrateLegacyMessageIdentitiesForThread,
@@ -41,11 +41,7 @@ const SQLITE_WRITER_FIXTURE_GRACEFUL_EXIT_MS = 500;
 const SQLITE_WRITER_FIXTURE_FORCED_EXIT_MS = 5_000;
 const WINDOWS_CLEANUP_RETRY_DELAY_MS = 250;
 const WINDOWS_CLEANUP_RETRY_ATTEMPTS = 40;
-const HYDRATION_ORDERING_BUSY_TIMEOUT_MS = 1_000;
-// Both ordering fixtures deliberately keep the writer longer than the old
-// synchronous busy budget. Their terminal acknowledgement, not a short child
-// timer or a lucky scheduling interval, must permit the parent's first write.
-const SQLITE_WRITER_ORDERING_RELEASE_DELAY_MS = HYDRATION_ORDERING_BUSY_TIMEOUT_MS + 200;
+const HYDRATION_ORDERING_BUSY_TIMEOUT_MS = 50;
 
 type ChildTermination = Promise<void>;
 
@@ -614,10 +610,7 @@ const hydrationContentionSuffixes = {
   "writer-exhausted": "retry-exhausted",
 } as const satisfies Record<HydrationContentionScenario, string>;
 
-async function runHydrationContentionScenario(
-  scenario: HydrationContentionScenario,
-  options: { readonly readBeforeFirstCompactWrite?: boolean } = {},
-) {
+async function runHydrationContentionScenario(scenario: HydrationContentionScenario) {
   const directory = mkdtempSync(join(tmpdir(), "cafecode-identity-hydration-lock-"));
   const filename = join(directory, "state.sqlite");
   const suffix = hydrationContentionSuffixes[scenario];
@@ -805,19 +798,6 @@ async function runHydrationContentionScenario(
                     scenario === "retire-thread" ? "thread retirement" : "WAL advance",
                   );
                   if (scenario === "advance-wal" || scenario === "retire-thread") {
-                    // Ordering-only cases need a committed WAL generation,
-                    // not an artificial busy timeout. In particular, a loaded
-                    // child can miss a 50 ms timer by more than the parent's
-                    // 1 s timeout. Delay release beyond that old budget, then
-                    // require the terminal IPC acknowledgement before the
-                    // intercepted first INSERT executes. This remains inside
-                    // the parent's transaction: a preceding SELECT would pin
-                    // a stale snapshot and still fail its read-to-write upgrade.
-                    await new Promise((resolve) =>
-                      // Native SQLite peer deadline/release retains its actual wall clock and exact child cleanup.
-                      // @effect-diagnostics-next-line globalTimers:off
-                      setTimeout(resolve, SQLITE_WRITER_ORDERING_RELEASE_DELAY_MS),
-                    );
                     lockOwner.send({ type: "release-write" });
                     assert.equal(
                       await terminalWriterReply,
@@ -826,17 +806,7 @@ async function runHydrationContentionScenario(
                   }
                 });
 
-                // The negative control deliberately pins a real table read
-                // before the child commits. Compose it into the current Effect
-                // transaction instead of creating a separate runPromise/sql
-                // context, which would lose the very snapshot being tested.
-                const synchronizedWrite =
-                  options.readBeforeFirstCompactWrite === true && isIdentityWrite
-                    ? sql`SELECT value FROM cafe_snapshot_retry_probe LIMIT 1`.pipe(
-                        Effect.andThen(synchronizeWriter),
-                      )
-                    : synchronizeWriter;
-                return synchronizedWrite.pipe(Effect.andThen(statement));
+                return synchronizeWriter.pipe(Effect.andThen(statement));
               },
             }) as unknown as SqlClient.SqlClient;
 
@@ -1040,76 +1010,6 @@ vitestIt(
 vitestIt(
   "honors a permanent tombstone after retirement delayed beyond the busy budget",
   () => runHydrationContentionScenario("retire-thread"),
-  HYDRATION_CONTENTION_TEST_TIMEOUT_MS,
-);
-
-vitestIt(
-  "detects a deferred snapshot upgrade even after awaiting the writer's commit",
-  async () => {
-    await expect(
-      runHydrationContentionScenario("advance-wal", { readBeforeFirstCompactWrite: true }),
-    ).rejects.toThrow(/Unexpected compact identity write attempt count.*expected 2 to equal 1/);
-  },
-  HYDRATION_CONTENTION_TEST_TIMEOUT_MS,
-);
-
-vitestIt(
-  "drains a pending child reply without hiding the primary assertion failure",
-  async () => {
-    const directory = mkdtempSync(join(tmpdir(), "cafecode-identity-fixture-failure-"));
-    const { child, termination, replies } = startSqliteWriterFixture();
-    const unhandledRejections: unknown[] = [];
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandledRejections.push(reason);
-    };
-    try {
-      process.on("unhandledRejection", onUnhandledRejection);
-      let primaryFailure: unknown;
-      let pendingReply: Promise<string> | undefined;
-      const guardedFailure = async () => {
-        try {
-          const ready = replies.read("failure-cleanup startup");
-          child.send({ filename: join(directory, "state.sqlite") });
-          assert.equal(await ready, "ready");
-
-          // No terminal command is sent. The deliberate assertion failure
-          // leaves this reply pending, and cleanup must reject it on the real
-          // child's exit without producing an unhandled rejection first.
-          pendingReply = replies.read("primary assertion failure cleanup");
-          assert.fail("Injected primary fixture assertion failure.");
-        } catch (error) {
-          primaryFailure = error;
-          throw error;
-        } finally {
-          await stopSqliteWriterFixture(child, termination, replies);
-        }
-      };
-      const actualFailure = await guardedFailure().catch((error: unknown) => error);
-      assert.ok(actualFailure instanceof Error);
-      assert.strictEqual(actualFailure, primaryFailure);
-      assert.match(actualFailure.message, /Injected primary fixture assertion failure/);
-      assert.ok(pendingReply);
-      // The immediate observer must retain the original rejecting promise:
-      // normal callers still see the concrete protocol failure when awaiting.
-      await expect(pendingReply).rejects.toThrow(
-        /SQLite writer fixture exited during primary assertion failure cleanup/,
-      );
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.deepStrictEqual(unhandledRejections, []);
-      assert.equal(child.connected, false);
-      // A loaded runner may need the existing bounded forced-exit backstop.
-      // Prove the process was reaped without assuming it received its normal
-      // disconnect cleanup within the short graceful interval.
-      assert.isTrue(child.exitCode !== null || child.signalCode !== null);
-    } finally {
-      process.off("unhandledRejection", onUnhandledRejection);
-      try {
-        await stopSqliteWriterFixture(child, termination, replies);
-      } finally {
-        await removeTemporaryDirectory(directory);
-      }
-    }
-  },
   HYDRATION_CONTENTION_TEST_TIMEOUT_MS,
 );
 

@@ -350,4 +350,77 @@ it.layer(NodeServices.layer)("explicit data profiles", (it) => {
       }
     }),
   );
+
+  it.effect("admits daemon migration progress only from its explicit private bootstrap field", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-daemon-config-" });
+      const bootstrap = {
+        mode: "provider-daemon" as const,
+        cafeCodeHome: baseDir,
+        token: "synthetic-bootstrap-token-000000000000000000000000",
+      };
+      const without = yield* resolveProviderDaemonServerConfig({
+        bootstrap,
+        logLevel: "Info",
+        runtimeRole: "provider-daemon",
+      });
+      expect(without.startupProgressFd).toBeUndefined();
+      const admitted = yield* resolveProviderDaemonServerConfig({
+        bootstrap: { ...bootstrap, startupProgressFd: 4 },
+        logLevel: "Info",
+        runtimeRole: "provider-daemon",
+      });
+      expect(admitted.startupProgressFd).toBe(4);
+      // The progress field never changes capability delivery or ordinary runtime
+      // paths; no database, providers, profiles or credentials are opened here.
+      expect(admitted.dbPath).toBe(without.dbPath);
+      expect(admitted.providerDaemon).toBeUndefined();
+    }),
+  );
+
+  it.effect("reads CAFE_CODE_TRACE_MIN_LEVEL for provider-daemon and supervisor configs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-daemon-trace-level-" });
+      const bootstrap = {
+        mode: "provider-daemon" as const,
+        cafeCodeHome: baseDir,
+        token: "synthetic-bootstrap-token-000000000000000000000000",
+      };
+
+      const defaultConfig = yield* resolveProviderDaemonServerConfig({
+        bootstrap,
+        logLevel: "Info",
+        runtimeRole: "provider-daemon",
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+      expect(defaultConfig.traceMinLevel).toBe("Info");
+
+      const debugConfig = yield* resolveProviderDaemonServerConfig({
+        bootstrap,
+        logLevel: "Info",
+        runtimeRole: "provider-daemon",
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { CAFE_CODE_TRACE_MIN_LEVEL: "Debug" } }),
+          ),
+        ),
+      );
+      expect(debugConfig.traceMinLevel).toBe("Debug");
+
+      const invalidFallbackConfig = yield* resolveProviderDaemonServerConfig({
+        bootstrap,
+        logLevel: "Info",
+        runtimeRole: "provider-supervisor",
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { CAFE_CODE_TRACE_MIN_LEVEL: "NotALevel" } }),
+          ),
+        ),
+      );
+      expect(invalidFallbackConfig.traceMinLevel).toBe("Info");
+    }),
+  );
 });

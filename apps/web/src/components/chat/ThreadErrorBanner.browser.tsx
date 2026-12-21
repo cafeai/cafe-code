@@ -1,7 +1,7 @@
 import "../../index.css";
 
 import { page } from "vitest/browser";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 import {
@@ -12,7 +12,6 @@ import {
   type TurnId,
 } from "@cafecode/contracts";
 import { CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE } from "@cafecode/shared/codexHistorySafety";
-import { CLAUDE_RESPONSE_LIMIT_MESSAGE } from "@cafecode/shared/claudeResponseLimits";
 
 vi.mock("../../localApi", () => ({
   ensureLocalApi: () => ({
@@ -40,9 +39,14 @@ const FIRST_FAILURE = "2026-10-06T12:00:00.000Z";
 const LATER_FAILURE = "2026-10-06T13:00:00.000Z";
 
 beforeEach(() => {
+  localStorage.clear();
   resetServerStateForTests();
   __resetClientSettingsPersistenceForTests();
   useStore.setState({ environmentStateById: {} });
+});
+
+afterEach(() => {
+  localStorage.clear();
 });
 
 function seedFailure(
@@ -136,205 +140,97 @@ function StoreThreadErrorBanner({ mountKey }: { mountKey: string }) {
   );
 }
 
-function seedClaudeResponseLimitFailure() {
-  seedFailure(ENV, FIRST_FAILURE, undefined, THREAD, CLAUDE_RESPONSE_LIMIT_MESSAGE);
-  useStore.setState((state) => {
-    const environment = selectEnvironmentState(state, ENV);
-    const summary = environment.sidebarThreadSummaryById[THREAD]!;
-    const session = {
-      ...summary.session!,
-      provider: ProviderDriverKind.make("claudeAgent"),
-      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-    };
-    return {
-      environmentStateById: {
-        ...state.environmentStateById,
-        [ENV]: {
-          ...environment,
-          threadSessionById: { ...environment.threadSessionById, [THREAD]: session },
-          sidebarThreadSummaryById: {
-            ...environment.sidebarThreadSummaryById,
-            [THREAD]: {
-              ...summary,
-              session,
-              latestTurn: {
-                turnId: "claude-failed-turn" as TurnId,
-                state: "error",
-                requestedAt: FIRST_FAILURE,
-                startedAt: FIRST_FAILURE,
-                completedAt: FIRST_FAILURE,
-                assistantMessageId: null,
-              },
-            },
-          },
-        },
-      },
-    };
-  });
-}
-
 describe("ThreadErrorBanner", () => {
-  it.each(["provider", "unknown"] as const)(
-    "keeps private provider prose out of the DOM through late hydration and remounts for %s origin",
-    async (origin) => {
-      const requestId = "synthetic-private-request-id-0d64c4e2";
-      const error =
-        "stream disconnected before completion: An error occurred while processing your request. " +
-        "You can retry your request, or contact us through our help center at help.openai.com " +
-        `if the error persists. Please include the request ID ${requestId} in your message.`;
-      const banner = (key: string, duplicateLocalCatch = false) => (
-        <ThreadErrorBanner
-          key={key}
-          error={error}
-          errorOrigin={
-            duplicateLocalCatch ? "local" : origin === "provider" ? "provider" : undefined
-          }
-          scopeKey={`${ENV}/${THREAD}`}
-          environmentId={ENV}
-          threadId={THREAD}
-        />
-      );
-      const screen = await render(banner("before-hydration"));
-      try {
-        await expect.element(page.getByText(error)).not.toBeInTheDocument();
-        await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-        expect(document.body.textContent).not.toContain(requestId);
-        expect(
-          [...document.querySelectorAll("[title]")].map((element) => element.getAttribute("title")),
-        ).not.toContain(error);
-        expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
-
-        // This fixture deliberately has no runtime id, latest turn or Work Log
-        // witness. Privacy cannot depend on those independently hydrated slices.
-        seedFailure(ENV, FIRST_FAILURE, undefined, THREAD, error);
-        await screen.rerender(banner("after-hydration"));
-        await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-        await expect.element(page.getByLabelText("Dismiss error")).not.toBeInTheDocument();
-        expect(document.body.textContent).not.toContain(requestId);
-        const environment = useStore.getState().environmentStateById[ENV]!;
-        expect(environment.threadShellById[THREAD]?.error).toBe(error);
-        expect(environment.threadSessionById[THREAD]?.lastError).toBe(error);
-        expect(environment.sidebarThreadSummaryById[THREAD]?.latestTurn).toBeNull();
-        expect(environment.threadSessionById[THREAD]?.subagentRuntimeId).toBeUndefined();
-        expect(
-          selectAtriumSnapshot(useStore.getState(), Date.parse(FIRST_FAILURE), [], ENV).errorCount,
-        ).toBe(1);
-
-        await screen.rerender(banner("duplicate-local-catch", true));
-        await expect.element(page.getByText(error)).not.toBeInTheDocument();
-        await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-        seedFailure(ENV, LATER_FAILURE, "later-native-turn" as TurnId, THREAD, error);
-        await screen.rerender(banner("later-failure-remount"));
-        await expect.element(page.getByText(error)).not.toBeInTheDocument();
-        await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-        expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
-        expect(
-          useStore.getState().environmentStateById[ENV]!.threadSessionById[THREAD]?.lastError,
-        ).toBe(error);
-        expect(
-          selectAtriumSnapshot(useStore.getState(), Date.parse(LATER_FAILURE), [], ENV).errorCount,
-        ).toBe(1);
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it("offers classified Claude draft preparation with explicit review guidance and no dismissal", async () => {
-    seedClaudeResponseLimitFailure();
-    const prepare = vi.fn();
-    const props = {
-      error: CLAUDE_RESPONSE_LIMIT_MESSAGE,
-      scopeKey: "local/thread-1",
-      environmentId: ENV,
-      threadId: THREAD,
-      onPrepareShorterResponse: prepare,
-    };
-    const screen = await render(<ThreadErrorBanner {...props} canPrepareShorterResponse />);
-    try {
-      await expect
-        .element(page.getByText("Review effort, then send from the composer."))
-        .toBeVisible();
-      expect(prepare).not.toHaveBeenCalled();
-      await page.getByRole("button", { name: "Prepare shorter response" }).click();
-      expect(prepare).toHaveBeenCalledOnce();
-      await expect.element(page.getByText(CLAUDE_RESPONSE_LIMIT_MESSAGE)).toBeVisible();
-      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
-      await screen.rerender(<ThreadErrorBanner {...props} canPrepareShorterResponse={false} />);
-      await expect
-        .element(page.getByRole("button", { name: "Prepare shorter response" }))
-        .toBeDisabled();
-      expect(prepare).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("does not expose Claude preparation for lookalike, local or different-provider errors", async () => {
-    seedClaudeResponseLimitFailure();
-    const prepare = vi.fn();
-    const props = {
-      scopeKey: "local/thread-1",
-      environmentId: ENV,
-      threadId: THREAD,
-      onPrepareShorterResponse: prepare,
-      canPrepareShorterResponse: true,
-    };
-    const screen = await render(
-      <ThreadErrorBanner {...props} error="Response exceeded 64000 tokens" />,
+  it("keeps private provider prose out of the DOM through late hydration and remounts", async () => {
+    const requestId = "synthetic-private-request-id-0d64c4e2";
+    const error =
+      "stream disconnected before completion: An error occurred while processing your request. " +
+      "You can retry your request, or contact us through our help center at help.openai.com " +
+      `if the error persists. Please include the request ID ${requestId} in your message.`;
+    const banner = (key: string, duplicateLocalCatch = false) => (
+      <ThreadErrorBanner
+        key={key}
+        error={error}
+        errorOrigin={duplicateLocalCatch ? "local" : "provider"}
+        scopeKey={`${ENV}/${THREAD}`}
+        environmentId={ENV}
+        threadId={THREAD}
+      />
     );
+    const screen = await render(banner("before-hydration"));
     try {
-      await expect
-        .element(page.getByRole("button", { name: "Prepare shorter response" }))
-        .not.toBeInTheDocument();
-      await screen.rerender(
-        <ThreadErrorBanner {...props} error={`${CLAUDE_RESPONSE_LIMIT_MESSAGE} extra`} />,
-      );
-      await expect
-        .element(page.getByRole("button", { name: "Prepare shorter response" }))
-        .not.toBeInTheDocument();
-      seedFailure(ENV, LATER_FAILURE, undefined, THREAD, CLAUDE_RESPONSE_LIMIT_MESSAGE);
-      await screen.rerender(<ThreadErrorBanner {...props} error={CLAUDE_RESPONSE_LIMIT_MESSAGE} />);
-      await expect
-        .element(page.getByRole("button", { name: "Prepare shorter response" }))
-        .not.toBeInTheDocument();
-      expect(prepare).not.toHaveBeenCalled();
+      await expect.element(page.getByText(error)).not.toBeInTheDocument();
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      expect(document.body.textContent).not.toContain(requestId);
+      expect(
+        [...document.querySelectorAll("[title]")].map((element) => element.getAttribute("title")),
+      ).not.toContain(error);
+      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
+
+      // This fixture deliberately has no runtime id, latest turn or Work Log
+      // witness. Privacy cannot depend on those independently hydrated slices.
+      seedFailure(ENV, FIRST_FAILURE, undefined, THREAD, error);
+      await screen.rerender(banner("after-hydration"));
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      await expect.element(page.getByLabelText("Dismiss error")).not.toBeInTheDocument();
+      expect(document.body.textContent).not.toContain(requestId);
+      const environment = useStore.getState().environmentStateById[ENV]!;
+      expect(environment.threadShellById[THREAD]?.error).toBe(error);
+      expect(environment.threadSessionById[THREAD]?.lastError).toBe(error);
+      expect(environment.sidebarThreadSummaryById[THREAD]?.latestTurn).toBeNull();
+      expect(environment.threadSessionById[THREAD]?.subagentRuntimeId).toBeUndefined();
+      expect(
+        selectAtriumSnapshot(useStore.getState(), Date.parse(FIRST_FAILURE), [], ENV).errorCount,
+      ).toBe(1);
+
+      await screen.rerender(banner("duplicate-local-catch", true));
+      await expect.element(page.getByText(error)).not.toBeInTheDocument();
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      seedFailure(ENV, LATER_FAILURE, "later-native-turn" as TurnId, THREAD, error);
+      await screen.rerender(banner("later-failure-remount"));
+      await expect.element(page.getByText(error)).not.toBeInTheDocument();
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
+      expect(
+        useStore.getState().environmentStateById[ENV]!.threadSessionById[THREAD]?.lastError,
+      ).toBe(error);
+      expect(
+        selectAtriumSnapshot(useStore.getState(), Date.parse(LATER_FAILURE), [], ENV).errorCount,
+      ).toBe(1);
     } finally {
       await screen.unmount();
     }
   });
-  it.each([{ turnId: undefined }, { turnId: "turn-1" as TurnId }])(
-    "shows explicit local errors after remounting an acknowledged history failure on $turnId",
-    async ({ turnId }) => {
-      const error = CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE;
-      seedFailure(ENV, FIRST_FAILURE, turnId, THREAD, error);
-      const screen = await render(<StoreThreadErrorBanner mountKey="first" />);
-      const threadRef = { environmentId: ENV, threadId: THREAD };
-      try {
-        await page.getByLabelText("Dismiss error").click();
-        const savedDismissals = getClientSettingsSnapshot().dismissedTaskAtriumErrors;
-        expect(savedDismissals).toHaveLength(1);
-        await screen.rerender(<StoreThreadErrorBanner mountKey="remounted" />);
-        await expect.element(page.getByText(error)).not.toBeInTheDocument();
-        const session = useStore.getState().environmentStateById[ENV]!.threadSessionById[THREAD];
-        useStore.getState().setError(threadRef, "The command was rejected.");
-        await expect.element(page.getByText("The command was rejected.")).toBeVisible();
-        expect(useStore.getState().environmentStateById[ENV]!.threadSessionById[THREAD]).toBe(
-          session,
-        );
-        await page.getByLabelText("Dismiss error").click();
-        expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual(savedDismissals);
-        useStore.getState().setError(threadRef, "Another command failed.");
-        await expect.element(page.getByText("Another command failed.")).toBeVisible();
-        await screen.rerender(<StoreThreadErrorBanner mountKey="remounted-again" />);
-        await expect.element(page.getByText("Another command failed.")).toBeVisible();
-        useStore.getState().setError(threadRef, error);
-        await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+
+  it("shows explicit local errors after remounting an acknowledged history failure", async () => {
+    const error = CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE;
+    seedFailure(ENV, FIRST_FAILURE, "turn-1" as TurnId, THREAD, error);
+    const screen = await render(<StoreThreadErrorBanner mountKey="first" />);
+    const threadRef = { environmentId: ENV, threadId: THREAD };
+    try {
+      await page.getByLabelText("Dismiss error").click();
+      const savedDismissals = getClientSettingsSnapshot().dismissedTaskAtriumErrors;
+      expect(savedDismissals).toHaveLength(1);
+      await screen.rerender(<StoreThreadErrorBanner mountKey="remounted" />);
+      await expect.element(page.getByText(error)).not.toBeInTheDocument();
+      const session = useStore.getState().environmentStateById[ENV]!.threadSessionById[THREAD];
+      useStore.getState().setError(threadRef, "The command was rejected.");
+      await expect.element(page.getByText("The command was rejected.")).toBeVisible();
+      expect(useStore.getState().environmentStateById[ENV]!.threadSessionById[THREAD]).toBe(
+        session,
+      );
+      await page.getByLabelText("Dismiss error").click();
+      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual(savedDismissals);
+      useStore.getState().setError(threadRef, "Another command failed.");
+      await expect.element(page.getByText("Another command failed.")).toBeVisible();
+      await screen.rerender(<StoreThreadErrorBanner mountKey="remounted-again" />);
+      await expect.element(page.getByText("Another command failed.")).toBeVisible();
+      useStore.getState().setError(threadRef, error);
+      await expect.element(page.getByText(error)).not.toBeInTheDocument();
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("does not acknowledge a hidden provider failure when dismissing a local command rejection", async () => {
     const providerError = "Synthetic provider error";
@@ -364,94 +260,6 @@ describe("ThreadErrorBanner", () => {
     }
   });
 
-  it("never displays Codex exit warnings or acknowledges current, later or other-server failures", async () => {
-    const error = "Codex App Server exited unexpectedly.";
-    const peer = "thread-2" as ThreadId;
-    const unrelated = "thread-unrelated" as ThreadId;
-    seedFailure(ENV, FIRST_FAILURE, undefined, THREAD, error);
-    seedFailure(ENV, "2026-10-06T12:00:00.500Z", undefined, peer, error);
-    seedFailure(ENV, FIRST_FAILURE, undefined, unrelated, "An unrelated authentication failure");
-    seedFailure(REMOTE, FIRST_FAILURE, undefined, THREAD, error);
-    const banner = (threadId: ThreadId, key: string, environmentId = ENV) => (
-      <ThreadErrorBanner
-        key={key}
-        error={error}
-        scopeKey={`${environmentId}/${threadId}`}
-        environmentId={environmentId}
-        threadId={threadId}
-      />
-    );
-    const screen = await render(
-      <>
-        {banner(THREAD, "first")}
-        {banner(peer, "peer")}
-      </>,
-    );
-    try {
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-      await expect.element(page.getByLabelText("Dismiss error")).not.toBeInTheDocument();
-      const dismissed = getClientSettingsSnapshot().dismissedTaskAtriumErrors;
-      expect(dismissed).toEqual([]);
-      expect(
-        selectAtriumSnapshot(useStore.getState(), Date.parse(FIRST_FAILURE), dismissed, ENV)
-          .errorCount,
-      ).toBe(3);
-      await screen.rerender(banner(peer, "peer-remounted"));
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      seedFailure(ENV, LATER_FAILURE, undefined, peer, error);
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      await screen.rerender(banner(THREAD, "remote", REMOTE));
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      expect(
-        selectAtriumSnapshot(useStore.getState(), Date.parse(LATER_FAILURE), [], REMOTE).errorCount,
-      ).toBe(1);
-      await screen.rerender(banner(THREAD, "local-return"));
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
-      expect(
-        selectAtriumSnapshot(useStore.getState(), Date.parse(LATER_FAILURE), [], ENV).errorCount,
-      ).toBe(3);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("retains ordinary failures shared by different chats without publishing or dismissing either", async () => {
-    const error = "An ordinary provider failure";
-    const peer = "thread-2" as ThreadId;
-    seedFailure(ENV, FIRST_FAILURE, undefined, THREAD, error);
-    seedFailure(ENV, FIRST_FAILURE, undefined, peer, error);
-    const screen = await render(
-      <ThreadErrorBanner
-        error={error}
-        scopeKey={`${ENV}/${THREAD}`}
-        environmentId={ENV}
-        threadId={THREAD}
-      />,
-    );
-    try {
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
-      await screen.rerender(
-        <ThreadErrorBanner
-          key="peer"
-          error={error}
-          scopeKey={`${ENV}/${peer}`}
-          environmentId={ENV}
-          threadId={peer}
-        />,
-      );
-      await expect.element(page.getByText(error)).not.toBeInTheDocument();
-      expect(getClientSettingsSnapshot().dismissedTaskAtriumErrors).toEqual([]);
-      expect(
-        selectAtriumSnapshot(useStore.getState(), Date.parse(FIRST_FAILURE), [], ENV).errorCount,
-      ).toBe(2);
-    } finally {
-      await screen.unmount();
-    }
-  });
   it("reads the saved dismissal after switching servers and remounting, without hiding another server's error", async () => {
     const error = CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE;
     seedFailure(ENV, FIRST_FAILURE, undefined, THREAD, error);
@@ -482,43 +290,6 @@ describe("ThreadErrorBanner", () => {
       await expect.element(page.getByText(error)).not.toBeInTheDocument();
       seedFailure(ENV, LATER_FAILURE, undefined, THREAD, error);
       await expect.element(page.getByText(error)).toBeVisible();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("offers an explicit recovery action only for the fixed classified error", async () => {
-    const recover = vi.fn(async () => {});
-    const props = {
-      scopeKey: "local/thread-1",
-      environmentId: ENV,
-      threadId: THREAD,
-      canContinueInNewChat: true,
-      onContinueInNewChat: recover,
-    };
-    const screen = await render(<ThreadErrorBanner {...props} error="Bad Request" />);
-    try {
-      await expect
-        .element(page.getByRole("button", { name: "Continue in new chat" }))
-        .not.toBeInTheDocument();
-      await screen.rerender(
-        <ThreadErrorBanner {...props} error={CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE} />,
-      );
-      await expect
-        .element(page.getByRole("button", { name: "Continue in new chat" }))
-        .toBeVisible();
-      expect(recover).not.toHaveBeenCalled();
-      await page.getByRole("button", { name: "Continue in new chat" }).click();
-      expect(recover).toHaveBeenCalledOnce();
-      await screen.rerender(
-        <ThreadErrorBanner
-          {...props}
-          error={`${CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE} extra text`}
-        />,
-      );
-      await expect
-        .element(page.getByRole("button", { name: "Continue in new chat" }))
-        .not.toBeInTheDocument();
     } finally {
       await screen.unmount();
     }

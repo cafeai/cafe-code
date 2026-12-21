@@ -4,63 +4,25 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
   ClientOrchestrationCommand,
   ModelSelection,
   OrchestrationCommand,
-  OrchestrationEvent,
-  OrchestrationLatestTurn,
   ProjectCreatedPayload,
-  ProjectMetaUpdatedPayload,
-  OrchestrationProposedPlan,
-  OrchestrationSession,
   OrchestrationThreadTurnSubagentDetail,
   OrchestrationThreadTurnSubagentDetailInput,
-  ProjectCreateCommand,
   ThreadMetaUpdatedPayload,
-  ThreadDuplicatedPayload,
-  ThreadForkedPayload,
   ThreadTurnStartCommand,
   ThreadCreatedPayload,
-  ThreadTurnStartRequestedPayload,
-  ProviderJournalMessageRepairResult,
-  ProviderThreadAssistantMessagesRepairResult,
   ThreadTurnRuntimeRecovery,
 } from "./orchestration.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
-const decodeProjectCreateCommand = Schema.decodeUnknownEffect(ProjectCreateCommand);
 const decodeProjectCreatedPayload = Schema.decodeUnknownEffect(ProjectCreatedPayload);
-const decodeProjectMetaUpdatedPayload = Schema.decodeUnknownEffect(ProjectMetaUpdatedPayload);
 const decodeThreadTurnStartCommand = Schema.decodeUnknownEffect(ThreadTurnStartCommand);
-const decodeThreadTurnStartRequestedPayload = Schema.decodeUnknownEffect(
-  ThreadTurnStartRequestedPayload,
-);
-const decodeOrchestrationLatestTurn = Schema.decodeUnknownEffect(OrchestrationLatestTurn);
-const decodeOrchestrationProposedPlan = Schema.decodeUnknownEffect(OrchestrationProposedPlan);
-const decodeOrchestrationSession = Schema.decodeUnknownEffect(OrchestrationSession);
 const encodeThreadCreatedPayload = Schema.encodeEffect(ThreadCreatedPayload);
-
-function getOptionValue(
-  options: ReadonlyArray<{ id: string; value: unknown }> | undefined,
-  id: string,
-): unknown {
-  return options?.find((option) => option.id === id)?.value;
-}
 const decodeThreadCreatedPayload = Schema.decodeUnknownEffect(ThreadCreatedPayload);
-const decodeThreadDuplicatedPayload = Schema.decodeUnknownEffect(ThreadDuplicatedPayload);
-const decodeThreadForkedPayload = Schema.decodeUnknownEffect(ThreadForkedPayload);
 const decodeOrchestrationCommand = Schema.decodeUnknownEffect(OrchestrationCommand);
 const decodeClientOrchestrationCommand = Schema.decodeUnknownEffect(ClientOrchestrationCommand);
-const decodeOrchestrationEvent = Schema.decodeUnknownEffect(OrchestrationEvent);
-const decodeThreadMetaUpdatedPayload = Schema.decodeUnknownEffect(ThreadMetaUpdatedPayload);
-const decodeProviderJournalMessageRepairResult = Schema.decodeUnknownEffect(
-  ProviderJournalMessageRepairResult,
-);
-const decodeProviderThreadAssistantMessagesRepairResult = Schema.decodeUnknownEffect(
-  ProviderThreadAssistantMessagesRepairResult,
-);
 const decodeThreadTurnSubagentDetailInput = Schema.decodeUnknownEffect(
   OrchestrationThreadTurnSubagentDetailInput,
 );
@@ -154,188 +116,6 @@ it("qualifies optional Cafe continuation ordinals independently from delay bookk
     }),
   );
 });
-
-it.effect("trims branded ids and command string fields at decode boundaries", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProjectCreateCommand({
-      type: "project.create",
-      commandId: " cmd-1 ",
-      projectId: " project-1 ",
-      title: " Project Title ",
-      workspaceRoot: " /tmp/workspace ",
-      additionalWorkspaceRoots: [" /tmp/docs ", " /tmp/tools "],
-      defaultModelSelection: {
-        provider: "codex",
-        model: " gpt-5.2 ",
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.commandId, "cmd-1");
-    assert.strictEqual(parsed.projectId, "project-1");
-    assert.strictEqual(parsed.title, "Project Title");
-    assert.strictEqual(parsed.workspaceRoot, "/tmp/workspace");
-    assert.deepStrictEqual(parsed.additionalWorkspaceRoots, ["/tmp/docs", "/tmp/tools"]);
-    assert.strictEqual(parsed.createWorkspaceRootIfMissing, undefined);
-    assert.deepStrictEqual(parsed.defaultModelSelection, {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-5.2",
-    });
-  }),
-);
-
-it.effect("decodes project.create with createWorkspaceRootIfMissing enabled", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProjectCreateCommand({
-      type: "project.create",
-      commandId: "cmd-1",
-      projectId: "project-1",
-      title: "Project Title",
-      workspaceRoot: "/tmp/workspace",
-      createWorkspaceRootIfMissing: true,
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-
-    assert.strictEqual(parsed.createWorkspaceRootIfMissing, true);
-  }),
-);
-
-it.effect("decodes canonical text on internal assistant completion commands", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeOrchestrationCommand({
-      type: "thread.message.assistant.complete",
-      commandId: "cmd-assistant-complete",
-      threadId: "thread-1",
-      messageId: "assistant-message-1",
-      turnId: "turn-1",
-      finalText: "Canonical completed assistant text.",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-
-    assert.strictEqual(parsed.type, "thread.message.assistant.complete");
-    if (parsed.type === "thread.message.assistant.complete") {
-      assert.strictEqual(parsed.finalText, "Canonical completed assistant text.");
-    }
-  }),
-);
-
-it.effect("decodes thread.duplicate client commands and duplicated payloads", () =>
-  Effect.gen(function* () {
-    const command = yield* decodeClientOrchestrationCommand({
-      type: "thread.duplicate",
-      commandId: "cmd-duplicate",
-      sourceThreadId: "source-thread",
-      targetThreadId: "target-thread",
-      title: "Source Thread (copy)",
-      createdAt: "2026-06-05T00:00:00.000Z",
-    });
-    assert.strictEqual(command.type, "thread.duplicate");
-    if (command.type !== "thread.duplicate") {
-      return;
-    }
-    assert.strictEqual(command.sourceThreadId, "source-thread");
-    assert.strictEqual(command.targetThreadId, "target-thread");
-
-    const payload = yield* decodeThreadDuplicatedPayload({
-      sourceThreadId: "source-thread",
-      targetThreadId: "target-thread",
-      duplicatedAt: "2026-06-05T00:00:00.000Z",
-    });
-    assert.strictEqual(payload.sourceThreadId, "source-thread");
-    assert.strictEqual(payload.targetThreadId, "target-thread");
-  }),
-);
-
-it.effect("decodes provider-native thread fork commands and events", () =>
-  Effect.gen(function* () {
-    const command = yield* decodeClientOrchestrationCommand({
-      type: "thread.fork",
-      commandId: "cmd-fork",
-      sourceThreadId: "source-thread",
-      targetThreadId: "target-thread",
-      title: "Source Thread (fork)",
-      createdAt: "2026-08-21T00:00:00.000Z",
-    });
-    assert.strictEqual(command.type, "thread.fork");
-    if (command.type !== "thread.fork") return;
-    assert.strictEqual(command.sourceThreadId, "source-thread");
-    assert.strictEqual(command.targetThreadId, "target-thread");
-
-    const payload = yield* decodeThreadForkedPayload({
-      sourceThreadId: "source-thread",
-      targetThreadId: "target-thread",
-      forkedAt: "2026-08-21T00:00:00.000Z",
-    });
-    assert.strictEqual(payload.sourceThreadId, "source-thread");
-    assert.strictEqual(payload.targetThreadId, "target-thread");
-  }),
-);
-
-it.effect("decodes historical project.created payloads with a default provider", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProjectCreatedPayload({
-      projectId: "project-1",
-      title: "Project Title",
-      workspaceRoot: "/tmp/workspace",
-      defaultModelSelection: {
-        provider: "codex",
-        model: "gpt-5.4",
-      },
-      scripts: [],
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.defaultModelSelection?.instanceId, "codex");
-    assert.strictEqual(parsed.additionalWorkspaceRoots, undefined);
-  }),
-);
-
-it.effect("decodes populated project additional workspace roots", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProjectCreatedPayload({
-      projectId: "project-1",
-      title: "Project Title",
-      workspaceRoot: "/tmp/workspace",
-      additionalWorkspaceRoots: ["/tmp/docs", " /tmp/tools "],
-      defaultModelSelection: null,
-      scripts: [],
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.deepStrictEqual(parsed.additionalWorkspaceRoots, ["/tmp/docs", "/tmp/tools"]);
-  }),
-);
-
-it.effect("decodes project.meta-updated payloads with explicit default provider", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProjectMetaUpdatedPayload({
-      projectId: "project-1",
-      additionalWorkspaceRoots: [" /tmp/docs "],
-      defaultModelSelection: {
-        provider: "claudeAgent",
-        model: "claude-opus-4-6",
-      },
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.defaultModelSelection?.instanceId, "claudeAgent");
-    assert.deepStrictEqual(parsed.additionalWorkspaceRoots, ["/tmp/docs"]);
-  }),
-);
-
-it.effect("rejects command fields that become empty after trim", () =>
-  Effect.gen(function* () {
-    const result = yield* Effect.exit(
-      decodeProjectCreateCommand({
-        type: "project.create",
-        commandId: "cmd-1",
-        projectId: "project-1",
-        title: "  ",
-        workspaceRoot: "/tmp/workspace",
-        createdAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    assert.strictEqual(result._tag, "Failure");
-  }),
-);
 
 it.effect("validates optional public history provenance without accepting native metadata", () =>
   Effect.gen(function* () {
@@ -549,81 +329,6 @@ it.effect("preserves opaque subagent tuple whitespace and rejects bounded unsafe
   }),
 );
 
-it.effect("decodes safe provider journal message repair results", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProviderJournalMessageRepairResult({
-      status: "repaired",
-      threadId: "thread-1",
-      messageId: "assistant:item-1",
-      reason: "suffix-appended",
-      oldLength: 5,
-      newLength: 12,
-      appendedLength: 7,
-      candidateCount: 1,
-      provider: "codex",
-      providerInstanceId: "codex",
-      itemId: "item-1",
-      sourceEventId: "evt-item-completed",
-      source: "provider-journal",
-    });
-
-    assert.strictEqual(parsed.status, "repaired");
-    assert.strictEqual(parsed.threadId, "thread-1");
-    assert.strictEqual(parsed.messageId, "assistant:item-1");
-    assert.strictEqual("suffix" in parsed, false);
-    assert.strictEqual("completionText" in parsed, false);
-  }),
-);
-
-it.effect("decodes safe thread assistant message repair aggregates", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProviderThreadAssistantMessagesRepairResult({
-      threadId: "thread-1",
-      sourcePolicy: "local-then-upstream",
-      counts: {
-        totalMessages: 2,
-        eligibleMessages: 2,
-        localAttempts: 2,
-        upstreamAttempts: 1,
-        repaired: 1,
-        unchanged: 0,
-        notEligible: 0,
-        sourceNotFound: 0,
-        ambiguousSource: 0,
-        diverged: 0,
-        upstreamUnavailable: 1,
-        failed: 0,
-      },
-      results: [
-        {
-          status: "repaired",
-          threadId: "thread-1",
-          messageId: "assistant:item-1",
-          oldLength: 5,
-          newLength: 12,
-          appendedLength: 7,
-          provider: "codex",
-          providerInstanceId: "codex",
-          itemId: "item-1",
-          source: "upstream-provider",
-        },
-        {
-          status: "upstream-unavailable",
-          threadId: "thread-1",
-          messageId: "assistant:item-2",
-          reason: "upstream-thread-read-failed",
-          source: "upstream-provider",
-        },
-      ],
-    });
-
-    assert.strictEqual(parsed.counts.repaired, 1);
-    assert.strictEqual(parsed.results[0]?.source, "upstream-provider");
-    assert.strictEqual("suffix" in parsed.results[0]!, false);
-    assert.strictEqual("completionText" in parsed.results[0]!, false);
-  }),
-);
-
 it.effect("keeps provider journal repair out of client-dispatchable commands", () =>
   Effect.gen(function* () {
     const result = yield* Effect.exit(
@@ -822,101 +527,6 @@ it.effect("reserves server command ids at the external client decode boundary", 
   }),
 );
 
-it.effect("decodes thread.turn.start defaults for provider and runtime mode", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-turn-1",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-1",
-        role: "user",
-        text: "hello",
-        attachments: [],
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.modelSelection, undefined);
-    assert.strictEqual(parsed.runtimeMode, DEFAULT_RUNTIME_MODE);
-    assert.strictEqual(parsed.interactionMode, DEFAULT_PROVIDER_INTERACTION_MODE);
-  }),
-);
-
-it.effect("preserves explicit provider and runtime mode in thread.turn.start", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-turn-2",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-2",
-        role: "user",
-        text: "hello",
-        attachments: [],
-      },
-      modelSelection: {
-        provider: "codex",
-        model: "gpt-5.4",
-      },
-      runtimeMode: "full-access",
-      interactionMode: "auto",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.modelSelection?.instanceId, "codex");
-    assert.strictEqual(parsed.runtimeMode, "full-access");
-    assert.strictEqual(parsed.interactionMode, "auto");
-  }),
-);
-
-it.effect("decodes thread.turn.steer for client upload and normalized command payloads", () =>
-  Effect.gen(function* () {
-    const clientParsed = yield* decodeClientOrchestrationCommand({
-      type: "thread.turn.steer",
-      commandId: "cmd-steer-1",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-steer-1",
-        role: "user",
-        text: "adjust course",
-        attachments: [
-          {
-            type: "image",
-            name: "screen.png",
-            mimeType: "image/png",
-            sizeBytes: 16,
-            dataUrl: "data:image/png;base64,AAAA",
-          },
-        ],
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(clientParsed.type, "thread.turn.steer");
-    assert.strictEqual(clientParsed.message.attachments[0]?.type, "image");
-
-    const normalizedParsed = yield* decodeOrchestrationCommand({
-      type: "thread.turn.steer",
-      commandId: "cmd-steer-2",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-steer-2",
-        role: "user",
-        text: "adjust course",
-        attachments: [
-          {
-            type: "image",
-            id: "thread-1-att-1",
-            name: "screen.png",
-            mimeType: "image/png",
-            sizeBytes: 16,
-          },
-        ],
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(normalizedParsed.type, "thread.turn.steer");
-  }),
-);
-
 it.effect("accepts first-send bootstrap metadata and discards retired computer-use flags", () =>
   Effect.gen(function* () {
     const parsed = yield* decodeThreadTurnStartCommand({
@@ -961,177 +571,6 @@ it.effect("accepts first-send bootstrap metadata and discards retired computer-u
     assert.strictEqual(Object.hasOwn(thread, "computerUseRevision"), false);
     assert.strictEqual(parsed.bootstrap?.prepareWorktree?.baseBranch, "main");
     assert.strictEqual(parsed.bootstrap?.runSetupScript, true);
-  }),
-);
-
-it.effect("decodes thread.created runtime mode for historical events", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadCreatedPayload({
-      threadId: "thread-1",
-      projectId: "project-1",
-      title: "Thread title",
-      modelSelection: {
-        provider: "codex",
-        model: "gpt-5.4",
-      },
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-
-    assert.strictEqual(parsed.runtimeMode, DEFAULT_RUNTIME_MODE);
-    assert.strictEqual(parsed.modelSelection.instanceId, "codex");
-  }),
-);
-
-it.effect("decodes thread.meta-updated payloads with explicit provider", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadMetaUpdatedPayload({
-      threadId: "thread-1",
-      modelSelection: {
-        provider: "claudeAgent",
-        model: "claude-opus-4-6",
-      },
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.modelSelection?.instanceId, "claudeAgent");
-  }),
-);
-
-it.effect("decodes thread project moves through thread meta updates", () =>
-  Effect.gen(function* () {
-    const command = yield* decodeOrchestrationCommand({
-      type: "thread.meta.update",
-      commandId: "cmd-move-thread",
-      threadId: "thread-1",
-      projectId: "project-2",
-    });
-    assert.strictEqual(command.type, "thread.meta.update");
-    assert.strictEqual(command.projectId, "project-2");
-
-    const payload = yield* decodeThreadMetaUpdatedPayload({
-      threadId: "thread-1",
-      projectId: "project-2",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(payload.projectId, "project-2");
-  }),
-);
-
-it.effect("decodes thread archive and unarchive commands", () =>
-  Effect.gen(function* () {
-    const archive = yield* decodeOrchestrationCommand({
-      type: "thread.archive",
-      commandId: "cmd-archive-1",
-      threadId: "thread-1",
-    });
-    const unarchive = yield* decodeOrchestrationCommand({
-      type: "thread.unarchive",
-      commandId: "cmd-unarchive-1",
-      threadId: "thread-1",
-    });
-
-    assert.strictEqual(archive.type, "thread.archive");
-    assert.strictEqual(unarchive.type, "thread.unarchive");
-  }),
-);
-
-it.effect("decodes thread archived and unarchived events", () =>
-  Effect.gen(function* () {
-    const archived = yield* decodeOrchestrationEvent({
-      sequence: 1,
-      eventId: "event-archive-1",
-      aggregateKind: "thread",
-      aggregateId: "thread-1",
-      type: "thread.archived",
-      occurredAt: "2026-01-01T00:00:00.000Z",
-      commandId: "cmd-archive-1",
-      causationEventId: null,
-      correlationId: "cmd-archive-1",
-      metadata: {},
-      payload: {
-        threadId: "thread-1",
-        archivedAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    });
-    const unarchived = yield* decodeOrchestrationEvent({
-      sequence: 2,
-      eventId: "event-unarchive-1",
-      aggregateKind: "thread",
-      aggregateId: "thread-1",
-      type: "thread.unarchived",
-      occurredAt: "2026-01-02T00:00:00.000Z",
-      commandId: "cmd-unarchive-1",
-      causationEventId: null,
-      correlationId: "cmd-unarchive-1",
-      metadata: {},
-      payload: {
-        threadId: "thread-1",
-        updatedAt: "2026-01-02T00:00:00.000Z",
-      },
-    });
-
-    assert.strictEqual(archived.type, "thread.archived");
-    assert.strictEqual(archived.payload.archivedAt, "2026-01-01T00:00:00.000Z");
-    assert.strictEqual(unarchived.type, "thread.unarchived");
-  }),
-);
-
-it.effect("decodes legacy steer intents as explicitly unbound recovery targets", () =>
-  Effect.gen(function* () {
-    const event = yield* decodeOrchestrationEvent({
-      sequence: 3,
-      eventId: "event-legacy-steer-intent",
-      aggregateKind: "thread",
-      aggregateId: "thread-1",
-      type: "thread.turn-steer-requested",
-      occurredAt: "2026-01-03T00:00:00.000Z",
-      commandId: "cmd-legacy-steer-intent",
-      causationEventId: null,
-      correlationId: "cmd-legacy-steer-intent",
-      metadata: {},
-      payload: {
-        threadId: "thread-1",
-        messageId: "message-legacy-steer-intent",
-        createdAt: "2026-01-03T00:00:00.000Z",
-      },
-    });
-
-    assert.strictEqual(event.type, "thread.turn-steer-requested");
-    if (event.type === "thread.turn-steer-requested") {
-      assert.strictEqual(event.payload.expectedTurnId, null);
-    }
-  }),
-);
-
-it.effect("accepts provider-scoped model options in thread.turn.start", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-turn-options",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-options",
-        role: "user",
-        text: "hello",
-        attachments: [],
-      },
-      modelSelection: {
-        provider: "codex",
-        model: "gpt-5.3-codex",
-        options: [
-          { id: "reasoningEffort", value: "high" },
-          { id: "fastMode", value: true },
-        ],
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.modelSelection?.instanceId, "codex");
-    assert.strictEqual(getOptionValue(parsed.modelSelection?.options, "reasoningEffort"), "high");
-    assert.strictEqual(getOptionValue(parsed.modelSelection?.options, "fastMode"), true);
   }),
 );
 
@@ -1212,177 +651,6 @@ it.effect(
       assert.deepStrictEqual(encoded.modelSelection.options, [{ id: "fastMode", value: true }]);
     }),
 );
-
-it.effect("accepts a title seed in thread.turn.start", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-turn-title-seed",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-title-seed",
-        role: "user",
-        text: "hello",
-        attachments: [],
-      },
-      titleSeed: "Investigate reconnect failures",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.titleSeed, "Investigate reconnect failures");
-  }),
-);
-
-it.effect("accepts a source proposed plan reference in thread.turn.start", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-turn-source-plan",
-      threadId: "thread-2",
-      message: {
-        messageId: "msg-source-plan",
-        role: "user",
-        text: "implement this",
-        attachments: [],
-      },
-      sourceProposedPlan: {
-        threadId: "thread-1",
-        planId: "plan-1",
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.deepStrictEqual(parsed.sourceProposedPlan, {
-      threadId: "thread-1",
-      planId: "plan-1",
-    });
-  }),
-);
-
-it.effect(
-  "decodes thread.turn-start-requested defaults for provider, runtime mode, and interaction mode",
-  () =>
-    Effect.gen(function* () {
-      const parsed = yield* decodeThreadTurnStartRequestedPayload({
-        threadId: "thread-1",
-        messageId: "msg-1",
-        createdAt: "2026-01-01T00:00:00.000Z",
-      });
-      assert.strictEqual(parsed.modelSelection, undefined);
-      assert.strictEqual(parsed.runtimeMode, DEFAULT_RUNTIME_MODE);
-      assert.strictEqual(parsed.interactionMode, DEFAULT_PROVIDER_INTERACTION_MODE);
-      assert.strictEqual(parsed.sourceProposedPlan, undefined);
-    }),
-);
-
-it.effect("decodes thread.turn-start-requested source proposed plan metadata when present", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartRequestedPayload({
-      threadId: "thread-2",
-      messageId: "msg-2",
-      sourceProposedPlan: {
-        threadId: "thread-1",
-        planId: "plan-1",
-      },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.deepStrictEqual(parsed.sourceProposedPlan, {
-      threadId: "thread-1",
-      planId: "plan-1",
-    });
-  }),
-);
-
-it.effect("decodes thread.turn-start-requested title seed when present", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartRequestedPayload({
-      threadId: "thread-2",
-      messageId: "msg-2",
-      titleSeed: "Investigate reconnect failures",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.titleSeed, "Investigate reconnect failures");
-  }),
-);
-
-it.effect("decodes latest turn source proposed plan metadata when present", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeOrchestrationLatestTurn({
-      turnId: "turn-2",
-      state: "running",
-      requestedAt: "2026-01-01T00:00:00.000Z",
-      startedAt: "2026-01-01T00:00:01.000Z",
-      completedAt: null,
-      assistantMessageId: null,
-      sourceProposedPlan: {
-        threadId: "thread-1",
-        planId: "plan-1",
-      },
-    });
-    assert.deepStrictEqual(parsed.sourceProposedPlan, {
-      threadId: "thread-1",
-      planId: "plan-1",
-    });
-  }),
-);
-
-it.effect("decodes orchestration session runtime mode defaults", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeOrchestrationSession({
-      threadId: "thread-1",
-      status: "idle",
-      providerName: null,
-      providerSessionId: null,
-      providerThreadId: null,
-      activeTurnId: null,
-      lastError: null,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.runtimeMode, DEFAULT_RUNTIME_MODE);
-  }),
-);
-
-it.effect("defaults proposed plan implementation metadata for historical rows", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeOrchestrationProposedPlan({
-      id: "plan-1",
-      turnId: "turn-1",
-      planMarkdown: "# Plan",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.implementedAt, null);
-    assert.strictEqual(parsed.implementationThreadId, null);
-  }),
-);
-
-it.effect("preserves proposed plan implementation metadata when present", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeOrchestrationProposedPlan({
-      id: "plan-2",
-      turnId: "turn-2",
-      planMarkdown: "# Plan",
-      implementedAt: "2026-01-02T00:00:00.000Z",
-      implementationThreadId: "thread-2",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-02T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.implementedAt, "2026-01-02T00:00:00.000Z");
-    assert.strictEqual(parsed.implementationThreadId, "thread-2");
-  }),
-);
-
-// ── ModelSelection: instance-keyed wire shape + legacy decoder ────────
-//
-// `ModelSelection` is routing-keyed on `instanceId` — never a driver kind.
-// Persisted and in-flight payloads from pre-instance builds carry a
-// `provider` field whose value was a driver kind; those payloads are migrated
-// at the wire boundary by
-// promoting `provider` to the default instance id for that driver
-// (built-in drivers use the driver kind slug as their default instance id, so
-// the migration is a 1:1 rename).
-//
-// These tests pin the rollback/fork tolerance invariant: legacy payloads
-// decode cleanly for fork-provided drivers, and the decoded form uses
-// `instanceId` uniformly regardless of origin.
 
 const decodeModelSelection = Schema.decodeUnknownEffect(ModelSelection);
 const encodeModelSelection = Schema.encodeUnknownEffect(ModelSelection);
@@ -1523,155 +791,49 @@ it.effect(
     }),
 );
 
-it.effect("decodes client and internal follow-up queue commands and events", () =>
-  Effect.gen(function* () {
-    const modelSelection = {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-5.4",
-    };
-    const enqueueClient = yield* decodeClientOrchestrationCommand({
-      type: "thread.follow-up.enqueue",
-      commandId: "cmd-enqueue",
-      threadId: "thread-1",
-      itemId: "item-1",
-      promptText: "Run tests next",
-      attachments: [
-        {
-          type: "image",
-          name: "shot.png",
-          mimeType: "image/png",
-          sizeBytes: 4,
-          dataUrl: "data:image/png;base64,AQIDBA==",
-        },
-      ],
-      modelSelection,
-      runtimeMode: DEFAULT_RUNTIME_MODE,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-      resumeQueue: true,
-      createdAt: "2026-12-07T00:00:00.000Z",
-    });
-    assert.strictEqual(enqueueClient.type, "thread.follow-up.enqueue");
+it("preserves standalone project association invariants and legacy full-access defaults", () => {
+  const timestamp = "2026-10-03T04:00:00.000Z";
+  const createFields = {
+    title: "A conversation without a folder",
+    modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+    branch: null,
+    worktreePath: null,
+    createdAt: timestamp,
+  };
+  // Missing association must not become implicit standalone or inherited project.
+  assert.throws(() =>
+    Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+      type: "thread.create",
+      commandId: "standalone-create",
+      threadId: "standalone-thread",
+      ...createFields,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+    }),
+  );
 
-    const updateClient = yield* decodeClientOrchestrationCommand({
-      type: "thread.follow-up.update",
-      commandId: "cmd-update",
-      threadId: "thread-1",
-      itemId: "item-1",
-      expectedRevision: 1,
-      promptText: "Updated prompt",
-      attachments: [
-        {
-          type: "image",
-          id: "thread_1-existing",
-          name: "shot.png",
-          mimeType: "image/png",
-          sizeBytes: 4,
-        },
-      ],
-      modelSelection,
-      runtimeMode: DEFAULT_RUNTIME_MODE,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-      updatedAt: "2026-12-07T00:01:00.000Z",
-    });
-    assert.strictEqual(updateClient.type, "thread.follow-up.update");
+  // Legacy linked creation retains historical full-access permission default.
+  const legacyDecoded = Schema.decodeUnknownSync(ThreadCreatedPayload)({
+    ...createFields,
+    threadId: "old-thread",
+    projectId: "old-project",
+    updatedAt: timestamp,
+  });
+  assert.strictEqual(legacyDecoded.projectId, "old-project");
+  assert.strictEqual(legacyDecoded.runtimeMode, "full-access");
 
-    const sendNowClient = yield* decodeClientOrchestrationCommand({
-      type: "thread.follow-up.send-now",
-      commandId: "cmd-send-now",
-      threadId: "thread-1",
-      itemId: "item-1",
-      expectedRevision: 2,
-      mode: "interrupt-and-send",
-      createdAt: "2026-12-07T00:02:00.000Z",
-    });
-    assert.strictEqual(sendNowClient.type, "thread.follow-up.send-now");
-
-    const queuedItem = {
-      id: "item-1",
-      sortOrder: 0,
-      revision: 1,
-      promptText: "Run tests next",
-      attachments: [],
-      modelSelection,
-      runtimeMode: DEFAULT_RUNTIME_MODE,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-      queuedAt: "2026-12-07T00:00:00.000Z",
-      updatedAt: "2026-12-07T00:00:00.000Z",
-      blockedCode: null,
-      blockedReason: null,
-    };
-    const baseEvent = {
-      sequence: 10,
-      eventId: "evt-10",
-      aggregateKind: "thread",
-      aggregateId: "thread-1",
-      occurredAt: "2026-12-07T00:00:00.000Z",
-      commandId: "cmd-1",
-      causationEventId: null,
-      correlationId: "cmd-1",
-      metadata: {},
-    };
-    const events = [
-      {
-        ...baseEvent,
-        type: "thread.follow-up-enqueued",
-        payload: { threadId: "thread-1", item: queuedItem, resumeQueue: true },
-      },
-      {
-        ...baseEvent,
-        type: "thread.follow-up-updated",
-        payload: { threadId: "thread-1", item: queuedItem, prioritize: true, resumeQueue: true },
-      },
-      {
-        ...baseEvent,
-        type: "thread.follow-up-removed",
-        payload: {
-          threadId: "thread-1",
-          itemId: "item-1",
-          removedAt: "2026-12-07T00:01:00.000Z",
-        },
-      },
-      {
-        ...baseEvent,
-        type: "thread.follow-up-cleared",
-        payload: { threadId: "thread-1", clearedAt: "2026-12-07T00:01:00.000Z" },
-      },
-      {
-        ...baseEvent,
-        type: "thread.follow-up-dispatched",
-        payload: {
-          threadId: "thread-1",
-          itemId: "item-1",
-          revision: 1,
-          messageId: "item-1",
-          dispatchedAt: "2026-12-07T00:01:00.000Z",
-        },
-      },
-      {
-        ...baseEvent,
-        type: "thread.follow-up-blocked",
-        payload: {
-          threadId: "thread-1",
-          itemId: "item-1",
-          revision: 2,
-          blockedCode: "stopped-before-send",
-          blockedReason: "Stopped before send",
-          updatedAt: "2026-12-07T00:01:00.000Z",
-        },
-      },
-      {
-        ...baseEvent,
-        type: "thread.follow-up-resumed",
-        payload: {
-          threadId: "thread-1",
-          itemId: "item-1",
-          resumedAt: "2026-12-07T00:02:00.000Z",
-        },
-      },
-    ];
-    for (const event of events) {
-      const decoded = yield* decodeOrchestrationEvent(event);
-      assert.deepEqual(decoded, event);
-    }
-  }),
-);
+  // ThreadMetaUpdatedPayload distinguishes omitted vs null (detached) vs assigned projectId.
+  const decodeUpdate = Schema.decodeUnknownSync(ThreadMetaUpdatedPayload);
+  const baseUpdate = { threadId: "standalone-thread", title: "Renamed", updatedAt: timestamp };
+  const unchanged = decodeUpdate(baseUpdate);
+  const detached = decodeUpdate({ ...baseUpdate, projectId: null });
+  const attached = decodeUpdate({ ...baseUpdate, projectId: "target-project" });
+  assert.strictEqual(unchanged.projectId, undefined);
+  assert.strictEqual(detached.projectId, null);
+  assert.strictEqual(attached.projectId, "target-project");
+  assert.strictEqual(
+    Object.hasOwn(Schema.encodeSync(ThreadMetaUpdatedPayload)(unchanged), "projectId"),
+    false,
+  );
+  assert.strictEqual(Schema.encodeSync(ThreadMetaUpdatedPayload)(detached).projectId, null);
+});

@@ -18,7 +18,7 @@ import {
 } from "@cafecode/contracts";
 import * as NetService from "@cafecode/shared/Net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { deriveServerPaths } from "../config.ts";
+import { deriveServerPaths, ensureServerDirectories } from "../config.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import { resolveServerConfig, type CliServerFlags } from "./config.ts";
 
@@ -810,6 +810,24 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
       });
+    }),
+  );
+
+  it.effect("removes the legacy anonymous analytics identifier without reading it", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "cafe-code-config-test-",
+      });
+      const derivedPaths = yield* deriveServerPaths(baseDir, undefined);
+      const legacyAnonymousIdPath = path.join(derivedPaths.stateDir, "anonymous-id");
+
+      yield* fileSystem.makeDirectory(derivedPaths.stateDir, { recursive: true });
+      yield* fileSystem.writeFileString(legacyAnonymousIdPath, "legacy-stable-id");
+      yield* ensureServerDirectories(derivedPaths);
+
+      assert.isFalse(yield* fileSystem.exists(legacyAnonymousIdPath));
     }),
   );
 });

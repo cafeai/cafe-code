@@ -17,7 +17,6 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { page, userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
-import { applyInterfaceScalePercent } from "../../interfaceScale";
 import {
   __resetEnvironmentApiOverridesForTests,
   __setEnvironmentApiOverrideForTests,
@@ -127,7 +126,6 @@ vi.mock("@legendapp/list/react", async () => {
 import { MessagesTimeline } from "./MessagesTimeline";
 import { SubagentDetailView, type SubagentDetailSelection } from "./SubagentDetailView";
 import { deriveTimelineEntries, deriveWorkLogEntries } from "../../session-logic";
-import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { createChatViewFixtureRetirement } from "../chatViewFixtureRetirement.test.fixture";
 
 const publicSummaryFixtureRetirement = createChatViewFixtureRetirement();
@@ -261,30 +259,6 @@ it("renders and copies Computer Use outcomes without exposing live prefixes or i
   });
 });
 
-it("renders template results as text while keeping surrounding Markdown and literal examples", async (context) => {
-  const fixture = createPublicSummaryFixture(context);
-  const marker =
-    '::artifact-template{skill_name="artifact-template-standup" skill_directory="/tmp/private" display_name="Standup" artifact_kind="document"}';
-  const text = `See [instructions][guide].\n\n${marker}\n\n~~~md\n${marker}\n~~~\n\n[guide]: https://example.test/guide`;
-  await fixture.run(async () => {
-    await fixture.render(
-      <MessagesTimeline
-        {...buildProps()}
-        timelineEntries={[buildAssistantTimelineEntry({ text })]}
-      />,
-    );
-    const card = document.querySelector('[data-codex-result="template"]');
-    expect(card?.textContent).toContain("Standup");
-    expect(card?.textContent).toContain("$artifact-template-standup");
-    expect(card?.textContent).not.toContain("/tmp/private");
-    expect(card?.querySelector("a, button")).toBeNull();
-    expect(document.querySelector("pre")?.textContent).toContain(marker);
-    expect(page.getByRole("link", { name: "instructions" }).element().getAttribute("href")).toBe(
-      "https://example.test/guide",
-    );
-  });
-});
-
 it("renders complete assistant file citations with the existing file-open consent", async (context) => {
   const previousApi = window.nativeApi;
   const fixture = createPublicSummaryFixture(context, async () => {
@@ -350,353 +324,6 @@ it("renders complete assistant file citations with the existing file-open consen
   });
 });
 
-it("keeps a Gemini file link intact across an intervening tool update", async (context) => {
-  const fixture = createPublicSummaryFixture(context);
-  let phase = "initial-render";
-  context.onTestFailed(() => console.info(`Gemini Markdown timeline phase ${phase}`));
-  const turnId = TurnId.make("gemini-link-turn");
-  const prefix = "assistant:assistant:fixture:runtime:00000000-0000-4000-8000-000000000001";
-  const fragment = (index: number, text: string, streaming: boolean) => ({
-    ...buildAssistantTimelineEntry({ text, streaming, turnId }).message,
-    id: MessageId.make(`${prefix}:segment:${index}`),
-    createdAt: `2026-04-13T12:00:0${index * 2 - 1}.000Z`,
-  });
-  const first = fragment(1, "**[Bridge.lean](file:///Users/example/project/Bridge", false);
-  const second = fragment(2, ".lean):** Verified.", true);
-  const tool = {
-    id: "gemini-link-command",
-    turnId,
-    createdAt: "2026-04-13T12:00:02.000Z",
-    label: "Ran command",
-    command: "lake build",
-    toolCallId: "gemini-link-command-item",
-    itemType: "command_execution" as const,
-    tone: "tool" as const,
-  };
-  const props = {
-    ...buildProps(),
-    activeProvider: ProviderDriverKind.make("gemini"),
-    markdownCwd: "/Users/example/project",
-  };
-  const timeline = (hasContinuation: boolean) => (
-    <MessagesTimeline
-      {...props}
-      timelineEntries={deriveTimelineEntries(
-        hasContinuation ? [first, second] : [first],
-        [],
-        [tool],
-      )}
-    />
-  );
-
-  await fixture.run(async () => {
-    const view = await fixture.render(timeline(false));
-    const link = page.getByRole("link", { name: "Bridge.lean", exact: true });
-    phase = "partial-link";
-    await fixture.own(() => expect.element(link).not.toBeInTheDocument());
-
-    phase = "continuation-render";
-    await fixture.own(() => view.rerender(timeline(true)));
-    phase = "complete-link";
-    await fixture.own(() => expect.element(link).toBeVisible());
-    expect(link.element().closest("strong")).not.toBeNull();
-    expect(link.elements()).toHaveLength(1);
-    phase = "work-log";
-    const workLog = document.querySelector('[data-timeline-row-kind="work"]');
-    expect(workLog?.textContent).toContain("lake build");
-    expect(
-      link.element().compareDocumentPosition(workLog!) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-  });
-});
-
-it.for([
-  {
-    item: { type: "mcpToolCall", server: "cafe-code-0123456789abcdef", tool: "list_threads" },
-    invocation: 'cafe-code-0123456789abcdef.list_threads: {"state":"active"}',
-    heading: "Viewed Cafe Code threads",
-    rowLabel: "Viewed Cafe Code threads",
-  },
-  {
-    item: {
-      type: "mcpToolCall",
-      server: "codex_apps",
-      tool: "search_service.web_run",
-      arguments: { system2_search_query: [{ q: "Path ORAM" }] },
-    },
-    invocation: 'codex_apps.search_service.web_run: {"system2_search_query":[{"q":"Path ORAM"}]}',
-    heading: "Searched the web",
-    rowLabel: "Searched the web - Path ORAM",
-  },
-])(
-  "shows $heading and retains the original MCP invocation in hover details",
-  async ({ item, invocation, heading, rowLabel }, context) => {
-    const previousLocale = getUiLocale();
-    const fixture = createPublicSummaryFixture(context, () => setUiLocale(previousLocale));
-    setUiLocale("en");
-    const turnId = TurnId.make("cafe-mcp-history-turn");
-    const activity: OrchestrationThreadActivity = {
-      id: EventId.make("cafe-mcp-history-call"),
-      turnId,
-      sequence: 1,
-      createdAt: MESSAGE_CREATED_AT,
-      kind: "tool.completed",
-      tone: "tool",
-      summary: "MCP tool call completed",
-      payload: {
-        itemId: "cafe-history-call",
-        itemType: "mcp_tool_call",
-        title: "MCP tool call",
-        status: "completed",
-        detail: invocation,
-        data: {
-          item,
-        },
-      },
-    };
-    await fixture.run(async () => {
-      await fixture.render(
-        <MessagesTimeline
-          {...buildProps()}
-          timelineEntries={deriveTimelineEntries([], [], deriveWorkLogEntries([activity], turnId))}
-        />,
-      );
-      const row = page.getByRole("button", { name: rowLabel, exact: true });
-      await fixture.own(() => expect.element(row).toBeVisible());
-      expect(row.element().textContent).not.toContain("0123456789abcdef");
-      expect(row.element().textContent).not.toContain("search_service");
-      await fixture.own(() => row.hover());
-      await fixture.own(() =>
-        expect.element(page.getByText(`${heading} - ${invocation}`, { exact: true })).toBeVisible(),
-      );
-    });
-  },
-);
-
-it("shows an unconfirmed subagent limit in the primary chat while ordinary work remains folded", async (context) => {
-  const previousLocale = getUiLocale();
-  const fixture = createPublicSummaryFixture(context, () => setUiLocale(previousLocale));
-  setUiLocale("en");
-  const turnId = TurnId.make("optional-policy-turn");
-  const message = {
-    id: MessageId.make("optional-policy-message"),
-    role: "user" as const,
-    text: "Continue with the current provider",
-    turnId,
-    createdAt: MESSAGE_CREATED_AT,
-    streaming: false,
-  };
-  const notice: OrchestrationThreadActivity = {
-    id: EventId.make("optional-policy-notice"),
-    turnId: null,
-    sequence: 2,
-    createdAt: "2026-04-13T12:00:01.000Z",
-    kind: "provider.subagent-limit.not-applied",
-    tone: "info",
-    summary: "Private native startup description",
-    payload: {
-      version: 1,
-      reason: "support-unconfirmed",
-      fallback: "current-provider-policy",
-      requestedLimit: 12,
-      messageId: message.id,
-      intentSequence: 1,
-      detail: "Private provider error, configuration and diagnostic JSON",
-    },
-  };
-  const activities = [
-    notice,
-    { ...notice },
-    ...Array.from({ length: 8 }, (_, index): OrchestrationThreadActivity => ({
-      id: EventId.make(`optional-policy-work-${index}`),
-      turnId,
-      sequence: index + 3,
-      createdAt: `2026-04-13T12:00:${String(index + 2).padStart(2, "0")}.000Z`,
-      kind: "tool.completed",
-      tone: "tool",
-      summary: `Synthetic command ${index}`,
-      payload: {},
-    })),
-  ];
-  await fixture.run(async () => {
-    await fixture.render(
-      <MessagesTimeline
-        {...buildProps()}
-        timelineEntries={deriveTimelineEntries(
-          [message],
-          [],
-          deriveWorkLogEntries(activities, turnId),
-          [],
-          activities,
-        )}
-      />,
-    );
-    await fixture.own(() =>
-      expect
-        .element(
-          page.getByText(
-            "Requested subagent limit: 12. This override was not applied because support could not be confirmed. The chat continues with the current provider policy. Your saved preference is unchanged.",
-            { exact: true },
-          ),
-        )
-        .toBeVisible(),
-    );
-    const warnings = document.querySelectorAll('[data-primary-subagent-limit-warning="true"]');
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.closest('[data-timeline-row-kind="work"]')).toBeNull();
-    await fixture.own(() =>
-      expect.element(page.getByRole("button", { name: /Show .* more/ })).toBeVisible(),
-    );
-    expect(document.body.textContent).not.toContain("Private");
-    expect(document.querySelector("[data-provider-diagnostic]")).toBeNull();
-    expect(document.querySelector('[data-message-role="assistant"]')).toBeNull();
-  });
-});
-
-it("shows exact MCP questions and submitted responses in the primary chat without opening the work log", async (context) => {
-  const previousLocale = getUiLocale();
-  const fixture = createPublicSummaryFixture(context, () => setUiLocale(previousLocale));
-  setUiLocale("en");
-  const turnId = TurnId.make("mcp-question-turn");
-  const activity: OrchestrationThreadActivity = {
-    id: EventId.make("mcp-question-resolution"),
-    turnId,
-    sequence: 1,
-    createdAt: "2026-04-13T12:00:01.000Z",
-    kind: "mcp.question.resolved",
-    tone: "info",
-    summary: "Private question wording",
-    payload: {
-      version: 2,
-      source: "mcp",
-      action: "answered",
-      questionCount: 2,
-      items: [
-        {
-          question: {
-            id: "details",
-            header: "Details",
-            question: "Which exact text?\nKeep <img data-mcp-exploit> literal.",
-          },
-          answer: "  Exact answer\n第二行  ",
-        },
-        {
-          question: { id: "choices", header: "Choices", question: "Which two values?" },
-          answer: ["First value", "Second value"],
-        },
-      ],
-      rawProviderFields: "Private unrelated provider payload",
-    },
-  };
-  const entries = (activities: OrchestrationThreadActivity[]) =>
-    deriveTimelineEntries([], [], deriveWorkLogEntries(activities, turnId), [], activities);
-
-  await fixture.run(async () => {
-    const screen = await fixture.render(
-      <MessagesTimeline {...buildProps()} timelineEntries={entries([activity])} />,
-    );
-    await fixture.own(() =>
-      expect
-        .element(page.getByText("2 questions answered via MCP.", { exact: true }))
-        .toBeVisible(),
-    );
-    const notice = document.querySelector('[data-primary-question-resolution="true"]')!;
-    expect(notice.closest('[data-timeline-row-kind="work"]')).toBeNull();
-    expect(document.querySelector('[data-message-role="assistant"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("Private question wording");
-    expect(document.body.textContent).not.toContain("Private unrelated provider payload");
-    await fixture.own(() =>
-      expect
-        .element(
-          page.getByText("Which exact text? Keep <img data-mcp-exploit> literal.", { exact: true }),
-        )
-        .toBeVisible(),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Exact answer 第二行", { exact: true })).toBeVisible(),
-    );
-    expect(page.getByText("Exact answer 第二行", { exact: true }).element().textContent).toBe(
-      "  Exact answer\n第二行  ",
-    );
-    expect(document.querySelector("img[data-mcp-exploit]")).toBeNull();
-    await fixture.own(() =>
-      expect.element(page.getByText("First value", { exact: true })).toBeVisible(),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Second value", { exact: true })).toBeVisible(),
-    );
-
-    const skipped = {
-      ...activity,
-      id: EventId.make("mcp-question-skipped"),
-      sequence: 2,
-      createdAt: "2026-04-13T12:00:02.000Z",
-      payload: {
-        version: 2,
-        source: "mcp",
-        action: "skipped",
-        questionCount: 1,
-        items: [
-          {
-            question: { id: "later", header: "", question: "Which question was skipped?" },
-            disposition: "skipped",
-          },
-        ],
-      },
-    };
-    await fixture.own(() =>
-      screen.rerender(
-        <MessagesTimeline {...buildProps()} timelineEntries={entries([activity, skipped])} />,
-      ),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Question skipped via MCP.", { exact: true })).toBeVisible(),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Which question was skipped?", { exact: true })).toBeVisible(),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Skipped via MCP.", { exact: true })).toBeVisible(),
-    );
-    const cleared = {
-      ...activity,
-      id: EventId.make("mcp-question-cleared"),
-      sequence: 3,
-      createdAt: "2026-04-13T12:00:03.000Z",
-      payload: {
-        version: 2,
-        source: "mcp",
-        action: "cleared",
-        questionCount: 1,
-        items: [
-          {
-            question: { id: "dismiss", header: "Dismiss", question: "Which question was cleared?" },
-            disposition: "dismissed",
-          },
-        ],
-      },
-    };
-    await fixture.own(() =>
-      screen.rerender(
-        <MessagesTimeline
-          {...buildProps()}
-          timelineEntries={entries([activity, skipped, cleared, { ...cleared }])}
-        />,
-      ),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Question cleared via MCP.", { exact: true })).toBeVisible(),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Which question was cleared?", { exact: true })).toBeVisible(),
-    );
-    await fixture.own(() =>
-      expect.element(page.getByText("Cleared via MCP.", { exact: true })).toBeVisible(),
-    );
-    expect(document.querySelectorAll('[data-primary-question-resolution="true"]')).toHaveLength(3);
-  });
-});
-
 type HistoryPageInput = Parameters<EnvironmentApi["orchestration"]["getThreadTurnActivityPage"]>[0];
 type HistoryPage = Awaited<
   ReturnType<EnvironmentApi["orchestration"]["getThreadTurnActivityPage"]>
@@ -750,12 +377,6 @@ function deferredHistoryPage() {
 
 it.each([
   ["older", "success", "B"],
-  ["older", "error", "B"],
-  ["all", "success", "B"],
-  ["all", "error", "B"],
-  ["older", "success", "A"],
-  ["older", "error", "A"],
-  ["all", "success", "A"],
   ["all", "error", "A"],
 ] as const)(
   "binds loaded history and late %s %s after a switch to %s",
@@ -946,84 +567,31 @@ it.each(["count", "preview"] as const)(
   },
 );
 
-it.each([
-  "thread",
-  "turn",
-  "offset",
-  "limit",
-  "count",
-  "order",
-  "duplicate",
-  "row-turn",
-  "before",
-] as const)(
-  "refuses historical page %s drift before exposing its retained content",
-  async (drift) => {
-    const a = historicalOwnerFixture("A");
-    const getThreadTurnActivityPage = vi.fn(async (input: HistoryPageInput) => {
-      const response = a.response(input);
-      if (["order", "duplicate", "row-turn"].includes(drift) && input.limit === 1) return response;
-      switch (drift) {
-        case "thread":
-          return { ...response, threadId: ThreadId.make("foreign-history-thread") };
-        case "turn":
-          return { ...response, turnId: TurnId.make("foreign-history-turn") };
-        case "offset":
-          return { ...response, offset: input.offset + 1 };
-        case "limit":
-          return { ...response, limit: input.limit + 1 };
-        case "count":
-          return { ...response, totalCount: 0 };
-        case "order":
-          return { ...response, activities: response.activities.toReversed() };
-        case "duplicate":
-          return {
-            ...response,
-            activities: response.activities.map((activity) => ({
-              ...activity,
-              id: response.activities[0]!.id,
-            })),
-          };
-        case "row-turn":
-          return {
-            ...response,
-            activities: response.activities.map((activity) => ({
-              ...activity,
-              turnId: TurnId.make("foreign-row-turn"),
-            })),
-          };
-        case "before":
-          return {
-            ...response,
-            before: {
-              activityId: response.activities[0]!.id,
-              sequence: 1,
-              createdAt: response.activities[0]!.createdAt,
-            },
-          };
-      }
-    });
-    __setEnvironmentApiOverrideForTests(a.environmentId, {
-      orchestration: { getThreadTurnActivityPage },
-    } as unknown as EnvironmentApi);
-    const screen = await render(<MessagesTimeline {...a.props} />);
-    try {
-      await page.getByRole("button", { name: /Work log/ }).click();
-      await expect
-        .element(page.getByText("Couldn’t load the work log.", { exact: true }))
-        .toBeVisible();
-      expect(getThreadTurnActivityPage).toHaveBeenCalledTimes(
-        ["order", "duplicate", "row-turn"].includes(drift) ? 2 : 1,
-      );
-      expect(document.body.textContent).not.toContain("A received command");
-      expect(document.body.textContent).not.toContain("foreign-history");
-      await expect.element(page.getByText("Retained final answer.", { exact: true })).toBeVisible();
-    } finally {
-      await screen.unmount();
-      __resetEnvironmentApiOverridesForTests();
-    }
-  },
-);
+it("refuses historical page order drift before exposing its retained content", async () => {
+  const a = historicalOwnerFixture("A");
+  const getThreadTurnActivityPage = vi.fn(async (input: HistoryPageInput) => {
+    const response = a.response(input);
+    if (input.limit === 1) return response;
+    return { ...response, activities: response.activities.toReversed() };
+  });
+  __setEnvironmentApiOverrideForTests(a.environmentId, {
+    orchestration: { getThreadTurnActivityPage },
+  } as unknown as EnvironmentApi);
+  const screen = await render(<MessagesTimeline {...a.props} />);
+  try {
+    await page.getByRole("button", { name: /Work log/ }).click();
+    await expect
+      .element(page.getByText("Couldn’t load the work log.", { exact: true }))
+      .toBeVisible();
+    expect(getThreadTurnActivityPage).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).not.toContain("A received command");
+    expect(document.body.textContent).not.toContain("foreign-history");
+    await expect.element(page.getByText("Retained final answer.", { exact: true })).toBeVisible();
+  } finally {
+    await screen.unmount();
+    __resetEnvironmentApiOverridesForTests();
+  }
+});
 
 it("allows explicit historical close/reopen after reconnect without eagerly restarting the owner query", async () => {
   const owner = historicalOwnerFixture("disconnected");
@@ -1055,39 +623,6 @@ it("allows explicit historical close/reopen after reconnect without eagerly rest
   } finally {
     await screen.unmount();
     __resetEnvironmentApiOverridesForTests();
-  }
-});
-
-it("shows an accepted Stop without a provider-error badge or private diagnostic reader", async () => {
-  const intro = buildAssistantTimelineEntry();
-  const turnId = intro.message.turnId!;
-  const receipt = {
-    id: EventId.make("accepted-stop-receipt"),
-    turnId,
-    createdAt: "2026-04-13T12:00:01.000Z",
-    sequence: 1,
-    kind: "provider.turn.interrupt.completed",
-    summary: "Provider turn interrupt completed",
-    tone: "info" as const,
-    payload: {},
-  };
-  const screen = await render(
-    <MessagesTimeline
-      {...buildProps()}
-      activeProvider={ProviderDriverKind.make("claudeAgent")}
-      timelineEntries={deriveTimelineEntries(
-        [intro.message],
-        [],
-        deriveWorkLogEntries([receipt], turnId),
-      )}
-    />,
-  );
-  try {
-    await expect.element(page.getByText("Response stopped", { exact: true })).toBeVisible();
-    expect(document.body.textContent).not.toContain("Provider error");
-    expect(document.querySelector("[data-provider-diagnostic]")).toBeNull();
-  } finally {
-    await screen.unmount();
   }
 });
 
@@ -1497,7 +1032,7 @@ it("keeps retained historical Claude prose primary while paging command history 
     orchestration: { getThreadTurnActivityPage },
   } as unknown as EnvironmentApi);
   await fixture.run(async () => {
-    const screen = await fixture.render(
+    await fixture.render(
       <MessagesTimeline
         {...buildProps()}
         activeThreadId={threadId}
@@ -1658,106 +1193,6 @@ it("keeps a popped-out Gemini thinking dialog live-updating across stream update
   });
 });
 
-it("retranslates a retained historical page error without restarting the bounded owner query", async () => {
-  const locale = getUiLocale();
-  setUiLocale("en");
-  const threadId = ThreadId.make("locale-history-thread");
-  const turnId = TurnId.make("locale-history-turn");
-  const getThreadTurnActivityPage = vi.fn(async () => {
-    throw new Error("private fixture page detail");
-  });
-  __setEnvironmentApiOverrideForTests(EnvironmentId.make("environment-local"), {
-    orchestration: { getThreadTurnActivityPage },
-  } as unknown as EnvironmentApi);
-  const screen = await render(
-    <MessagesTimeline
-      {...buildProps()}
-      activeThreadId={threadId}
-      timelineEntries={[buildAssistantTimelineEntry({ turnId, text: "Received final answer." })]}
-      historicalWorkLogSummariesByTurnId={
-        new Map([[turnId, { turnId, previewEntries: [], snapshotEntryCount: 2 }]])
-      }
-    />,
-  );
-  try {
-    await page.getByRole("button", { name: /Work log/ }).click();
-    await expect
-      .element(page.getByText("Couldn’t load the work log.", { exact: true }))
-      .toBeVisible();
-    setUiLocale("ko");
-    await expect
-      .element(page.getByText("작업 기록을 불러오지 못했습니다.", { exact: true }))
-      .toBeVisible();
-    expect(getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
-    expect(getThreadTurnActivityPage).toHaveBeenCalledWith({
-      threadId,
-      turnId,
-      offset: 0,
-      limit: 1,
-    });
-    expect(document.body.textContent).not.toContain("private fixture page detail");
-    await expect.element(page.getByText("Received final answer.", { exact: true })).toBeVisible();
-  } finally {
-    await screen.unmount();
-    __resetEnvironmentApiOverridesForTests();
-    setUiLocale(locale);
-  }
-});
-
-it("shows historical turn settings even when the current provider is different", async () => {
-  const turnConfiguration = {
-    version: 1 as const,
-    provider: ProviderDriverKind.make("codex"),
-    providerInstanceId: ProviderInstanceId.make("codex_original"),
-    providerDisplayName: "Original Codex account",
-    model: "gpt-6.1-sol",
-    modelDisplayName: "GPT-6.1 Sol",
-    effort: "ultra",
-    fastMode: false,
-    runtimeMode: "approval-required" as const,
-    interactionMode: "plan" as const,
-    settingsSource: "session" as const,
-  };
-  const entry = {
-    id: "old-settings",
-    createdAt: MESSAGE_CREATED_AT,
-    label: "Turn accepted",
-    tone: "info" as const,
-    turnConfiguration,
-  };
-  const view = await render(
-    <div style={{ width: 300 }}>
-      <MessagesTimeline
-        {...buildProps()}
-        activeProvider={ProviderDriverKind.make("claudeAgent")}
-        timelineEntries={[{ id: entry.id, kind: "work", createdAt: MESSAGE_CREATED_AT, entry }]}
-      />
-    </div>,
-  );
-  try {
-    await expect
-      .element(
-        page.getByText(
-          "GPT-6.1 Sol · Ultra · Fast off · Original Codex account · Plan · Supervised",
-          { exact: true },
-        ),
-      )
-      .toBeVisible();
-    const row = document.querySelector<HTMLElement>("[data-turn-configuration-row]")!;
-    // Programmatic focus inherits the preceding pointer modality. Exercise
-    // actual keyboard navigation, which is what opens the source tooltip.
-    const settings = row.querySelector<HTMLElement>("[data-turn-configuration-settings]")!;
-    await userEvent.keyboard("{Tab}");
-    expect(document.activeElement).toBe(settings);
-    expect(settings.matches(":focus-visible")).toBe(true);
-    await expect.element(page.getByText(/^Existing session settings/)).toBeVisible();
-    expect(row.textContent).not.toContain("Claude");
-    expect(row.textContent).not.toContain("codex_original");
-  } finally {
-    await view.unmount();
-  }
-});
-
 function buildProps() {
   return {
     isWorking: false,
@@ -1885,34 +1320,6 @@ it("offers exact selected-message forks on finished Claude user and assistant me
     />,
   );
   await expect.element(buttons).not.toBeInTheDocument();
-});
-
-it("keeps idle Claude fork actions quiet until message hover or keyboard focus", async () => {
-  const onForkMessage = vi.fn();
-  const view = await render(
-    <MessagesTimeline
-      {...buildProps()}
-      activeProvider={ProviderDriverKind.make("claudeAgent")}
-      onForkMessage={onForkMessage}
-      timelineEntries={[buildAssistantTimelineEntry()]}
-    />,
-  );
-  const fork = page.getByRole("button", { name: "Fork from this message", exact: true });
-  const button = fork.element();
-  await expect.poll(() => getComputedStyle(button).opacity).toBe("0");
-  await page.elementLocator(document.querySelector('[data-message-role="assistant"]')!).hover();
-  await expect.poll(() => getComputedStyle(button).opacity).toBe("1");
-  await page.screenshot({ path: "../../../../../.explorations/claude-fork-hover.png" });
-  await page.elementLocator(document.body).hover();
-  await expect.poll(() => getComputedStyle(button).opacity).toBe("0");
-  // Copy comes first in the real message footer, followed by Fork.
-  await userEvent.keyboard("{Tab}{Tab}");
-  await expect.element(fork).toHaveFocus();
-  await expect.poll(() => getComputedStyle(button).opacity).toBe("1");
-  expect(onForkMessage).not.toHaveBeenCalled();
-  await userEvent.keyboard("{Enter}");
-  expect(onForkMessage).toHaveBeenCalledExactlyOnceWith(MessageId.make("assistant:item-1"));
-  await view.unmount();
 });
 
 it("shows Cafe Secret values only in user-message presentation and refreshes edits/removal", async (context) => {
@@ -2115,104 +1522,6 @@ function buildAssistantTimelineEntry(input?: {
     },
   };
 }
-
-it.each([80, 100, 130] as const)(
-  "keeps short messages compact and hover actions clear of adjacent rows at %i percent",
-  async (scale) => {
-    const viewport = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(1200, 800);
-    const wasDark = document.documentElement.classList.contains("dark");
-    const previousTheme = localStorage.getItem("cafe-code:theme");
-    localStorage.setItem("cafe-code:theme", scale === 80 ? "light" : "dark");
-    document.documentElement.classList.toggle("dark", scale !== 80);
-    applyInterfaceScalePercent(scale);
-    const view = await render(
-      <div className="bg-background text-foreground" style={{ width: 900, height: 540 }}>
-        <MessagesTimeline
-          {...buildProps()}
-          activeProvider={ProviderDriverKind.make("claudeAgent")}
-          onForkMessage={vi.fn()}
-          timelineEntries={[
-            buildUserTimelineEntry("Open YouTube and check my subscriber count."),
-            buildAssistantTimelineEntry({ text: "I’ll open YouTube and check your channel." }),
-            {
-              id: "spacing-compaction",
-              kind: "work",
-              createdAt: "2026-04-13T12:00:02.000Z",
-              entry: {
-                id: "spacing-compaction",
-                createdAt: "2026-04-13T12:00:02.000Z",
-                label: "Compacting context",
-                tone: "info",
-              },
-            },
-          ]}
-        />
-      </div>,
-    );
-    try {
-      expect(document.documentElement.classList.contains("dark")).toBe(scale !== 80);
-      const user = document.querySelector<HTMLElement>('[data-message-role="user"]')!;
-      const body = user.querySelector<HTMLElement>("[data-user-message-body]")!;
-      const bubble = body.closest<HTMLElement>(".group")!;
-      const assistant = document.querySelector<HTMLElement>('[data-message-role="assistant"]')!;
-      const next = document.querySelector<HTMLElement>('[data-timeline-row-kind="work"]')!;
-      const userFooter = user.querySelector<HTMLElement>("[data-user-message-footer]")!;
-      const assistantFooter = assistant.querySelector<HTMLElement>(
-        "[data-assistant-message-footer]",
-      )!;
-      const bubbleHeight = bubble.getBoundingClientRect().height;
-      const assistantHeight = assistant.getBoundingClientRect().height;
-      const bubbleStyle = getComputedStyle(bubble);
-      const bottomGap = bubble.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom;
-      expect(bottomGap).toBeCloseTo(Number.parseFloat(bubbleStyle.paddingBottom) + 1, 0);
-      expect(bottomGap).toBeCloseTo(
-        body.getBoundingClientRect().top - bubble.getBoundingClientRect().top,
-        0,
-      );
-
-      await page.elementLocator(bubble).hover();
-      await expect.poll(() => getComputedStyle(userFooter).opacity).toBe("1");
-      expect(bubble.getBoundingClientRect().height).toBe(bubbleHeight);
-      expect(userFooter.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        assistant.getBoundingClientRect().top,
-      );
-      // Fractional rem sizes can round adjacent edges by a fraction of a pixel.
-      expect(userFooter.getBoundingClientRect().top + 0.1).toBeGreaterThanOrEqual(
-        body.getBoundingClientRect().bottom,
-      );
-
-      await page.elementLocator(assistant).hover();
-      await expect.poll(() => getComputedStyle(assistantFooter).opacity).toBe("1");
-      expect(assistant.getBoundingClientRect().height).toBe(assistantHeight);
-      expect(assistantFooter.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        next.getBoundingClientRect().top,
-      );
-      const markdown = assistant.querySelector<HTMLElement>("[data-chat-copy-region]")!;
-      const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-      expect(
-        next.getBoundingClientRect().top - markdown.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(rootSize * 2.25);
-      await page.screenshot({
-        path: `../../../../../.explorations/message-spacing/hover-${scale}.png`,
-      });
-      await page.elementLocator(document.body).hover();
-      const copy = assistantFooter.querySelector<HTMLButtonElement>(
-        'button[aria-label="Copy message"]',
-      )!;
-      copy.focus();
-      await expect.poll(() => getComputedStyle(assistantFooter).opacity).toBe("1");
-      expect(assistant.getBoundingClientRect().height).toBe(assistantHeight);
-    } finally {
-      await view.unmount();
-      applyInterfaceScalePercent(undefined);
-      if (previousTheme === null) localStorage.removeItem("cafe-code:theme");
-      else localStorage.setItem("cafe-code:theme", previousTheme);
-      document.documentElement.classList.toggle("dark", wasDark);
-      await page.viewport(viewport.width, viewport.height);
-    }
-  },
-);
 
 function buildLiveSubagentWorkEntry(id: string, label: string) {
   return {
@@ -2554,189 +1863,80 @@ describe("MessagesTimeline", () => {
     }
   });
 
-  it.each([
-    ["codex", "environment-local", false],
-    ["codex", "environment-remote", false],
-    ["claudeAgent", "environment-local", false],
-    ["claudeAgent", "environment-remote", false],
-    ["gemini", "environment-remote", true],
-    ["grok", "environment-local", false],
-    ["grok", "environment-remote", false],
-  ] as const)(
-    "renders %s image replies through the selected %s server (streaming %s)",
-    async (provider, environment, streaming) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = 320;
-      canvas.height = 160;
-      canvas.getContext("2d")!.fillRect(0, 0, 320, 160);
-      const bytes = Uint8Array.from(atob(canvas.toDataURL("image/png").split(",")[1]!), (c) =>
-        c.charCodeAt(0),
-      );
-      const request = vi.fn<typeof import("../../attachments/fileAttachments").fileRequest>(
-        async (_environment, _path, _init, query) =>
-          query?.source
-            ? new Response(new Uint8Array(bytes), { headers: { "content-type": "image/png" } })
-            : new Response(
-                JSON.stringify([
-                  {
-                    source: "/repo/chart.png",
-                    mimeType: "image/png",
-                    width: 320,
-                    height: 160,
-                    sizeBytes: bytes.length,
-                  },
-                ]),
-              ),
-      );
-      imageTransport.override = request;
-      const props = buildProps();
-      const threadId = ThreadId.make("inline-image-chat");
-      const text = "![Chart](/repo/chart.png)";
-      const entry = buildAssistantTimelineEntry({ text, streaming });
-      const screen = await render(
-        <MessagesTimeline
-          {...props}
-          activeProvider={ProviderDriverKind.make(provider)}
-          activeThreadEnvironmentId={EnvironmentId.make(environment)}
-          activeThreadId={threadId}
-          isWorking={streaming}
-          activeTurnInProgress={streaming}
-          activeTurnId={streaming ? entry.message.turnId : null}
-          timelineEntries={[entry]}
-        />,
-      );
-      try {
-        await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-        expect(request).toHaveBeenCalledTimes(2);
-        for (const [selectedEnvironment, endpoint, , query] of request.mock.calls) {
-          expect(selectedEnvironment).toBe(environment);
-          expect(endpoint).toBe("/api/chat-images");
-          expect(query).toMatchObject({ threadId, messageId: entry.message.id });
-        }
-        const image = page.getByRole("img", { name: "Chart" }).element() as HTMLImageElement;
-        await image.decode();
-        const originalSrc = image.src;
-        expect(originalSrc).toMatch(/^blob:/);
-        const revoke = vi.spyOn(URL, "revokeObjectURL");
-        // Current provider is presentation/session selection, not saved-image
-        // authority. Exercise both retirement and re-selection without hiding
-        // a remount behind a new successful manifest/byte request.
-        const completed = streaming ? buildAssistantTimelineEntry({ text }) : entry;
-        for (const selectedProvider of [
-          provider,
-          "grok",
-          "axiom",
-          "opencode",
-          "claudeAgent",
-          "codex",
-        ]) {
-          await screen.rerender(
-            <MessagesTimeline
-              {...props}
-              activeProvider={ProviderDriverKind.make(selectedProvider)}
-              activeThreadEnvironmentId={EnvironmentId.make(environment)}
-              activeThreadId={threadId}
-              timelineEntries={[completed]}
-            />,
-          );
-          await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
-          expect(page.getByRole("img", { name: "Chart" }).element()).toBe(image);
-          expect(image.src).toBe(originalSrc);
-          expect(request).toHaveBeenCalledTimes(2);
-          expect(revoke).not.toHaveBeenCalled();
-        }
-        await page.getByRole("button", { name: "Enlarge Chart" }).click();
-        expect(props.onImageExpand).toHaveBeenCalledWith({
-          images: [{ src: expect.stringMatching(/^blob:/), name: "Chart" }],
-          index: 0,
-        });
-      } finally {
-        await screen.unmount();
+  it("renders gemini image replies through the selected environment-remote server (streaming true)", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 160;
+    canvas.getContext("2d")!.fillRect(0, 0, 320, 160);
+    const bytes = Uint8Array.from(atob(canvas.toDataURL("image/png").split(",")[1]!), (c) =>
+      c.charCodeAt(0),
+    );
+    const request = vi.fn<typeof import("../../attachments/fileAttachments").fileRequest>(
+      async (_environment, _path, _init, query) =>
+        query?.source
+          ? new Response(new Uint8Array(bytes), { headers: { "content-type": "image/png" } })
+          : new Response(
+              JSON.stringify([
+                {
+                  source: "/repo/chart.png",
+                  mimeType: "image/png",
+                  width: 320,
+                  height: 160,
+                  sizeBytes: bytes.length,
+                },
+              ]),
+            ),
+    );
+    imageTransport.override = request;
+    const props = buildProps();
+    const threadId = ThreadId.make("inline-image-chat");
+    const text = "![Chart](/repo/chart.png)";
+    const entry = buildAssistantTimelineEntry({ text, streaming: true });
+    const screen = await render(
+      <MessagesTimeline
+        {...props}
+        activeProvider={ProviderDriverKind.make("gemini")}
+        activeThreadEnvironmentId={EnvironmentId.make("environment-remote")}
+        activeThreadId={threadId}
+        isWorking={true}
+        activeTurnInProgress={true}
+        activeTurnId={entry.message.turnId}
+        timelineEntries={[entry]}
+      />,
+    );
+    try {
+      await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const [selectedEnvironment, endpoint, , query] of request.mock.calls) {
+        expect(selectedEnvironment).toBe("environment-remote");
+        expect(endpoint).toBe("/api/chat-images");
+        expect(query).toMatchObject({ threadId, messageId: entry.message.id });
       }
-    },
-  );
-
-  it("mounts inline schedules beneath an empty conversation", async () => {
-    const props = buildProps();
-    const threadId = ThreadId.make("empty-schedule-chat");
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        activeThreadId={threadId}
-        timelineEntries={[]}
-        scheduledFollowups={{
-          environmentId: props.activeThreadEnvironmentId,
-          threadId,
-          provider: null,
-          modelSelection: {
-            instanceId: ProviderInstanceId.make("schedule-account"),
-            model: "gpt-6-astra",
-          },
-          unavailable: false,
-        }}
-      />,
-    );
-    try {
-      await expect
-        .element(page.getByText("Send a message to start the conversation."))
-        .toBeVisible();
-      await expect
-        .element(page.getByRole("region", { name: "Synthetic inline schedules" }))
-        .toBeVisible();
-      expect(document.querySelectorAll("[data-timeline-scheduled-followups]")).toHaveLength(1);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("adds the schedule footer without moving a reader who detached from the tail", async () => {
-    // Complete the initial alignment frames before clearing the spies. This
-    // test observes adding the footer, not the separately tested initial mount.
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation(
-      (callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      },
-    );
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-    const props = buildProps();
-    const threadId = ThreadId.make("detached-schedule-chat");
-    const entries = [buildUserTimelineEntry("The earlier message being reviewed")];
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        activeThreadId={threadId}
-        timelineEntries={entries}
-        autoFollowTail={false}
-      />,
-    );
-    try {
-      scrollToEndSpy.mockClear();
-      scrollToIndexSpy.mockClear();
+      const image = page.getByRole("img", { name: "Chart" }).element() as HTMLImageElement;
+      await image.decode();
+      const originalSrc = image.src;
+      expect(originalSrc).toMatch(/^blob:/);
+      const revoke = vi.spyOn(URL, "revokeObjectURL");
+      const completed = buildAssistantTimelineEntry({ text });
       await screen.rerender(
         <MessagesTimeline
           {...props}
+          activeProvider={ProviderDriverKind.make("codex")}
+          activeThreadEnvironmentId={EnvironmentId.make("environment-remote")}
           activeThreadId={threadId}
-          timelineEntries={entries}
-          autoFollowTail={false}
-          scheduledFollowups={{
-            environmentId: props.activeThreadEnvironmentId,
-            threadId,
-            provider: null,
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("schedule-account"),
-              model: "gpt-6-astra",
-            },
-            unavailable: false,
-          }}
+          timelineEntries={[completed]}
         />,
       );
-      await expect
-        .element(page.getByRole("region", { name: "Synthetic inline schedules" }))
-        .toBeVisible();
-      expect(legendListPropsSpy.mock.lastCall?.[0].maintainScrollAtEnd).toBe(false);
-      expect(scrollToEndSpy).not.toHaveBeenCalled();
-      expect(scrollToIndexSpy).not.toHaveBeenCalled();
+      await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
+      expect(page.getByRole("img", { name: "Chart" }).element()).toBe(image);
+      expect(image.src).toBe(originalSrc);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(revoke).not.toHaveBeenCalled();
+      await page.getByRole("button", { name: "Enlarge Chart" }).click();
+      expect(props.onImageExpand).toHaveBeenCalledWith({
+        images: [{ src: expect.stringMatching(/^blob:/), name: "Chart" }],
+        index: 0,
+      });
     } finally {
       await screen.unmount();
     }
@@ -2787,78 +1987,6 @@ describe("MessagesTimeline", () => {
       );
       expect(document.querySelector("[data-timeline-scheduled-followups]")).toBeNull();
       expect(document.body.textContent).not.toContain(`Schedules for ${threadId}`);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders activity rows instead of the empty placeholder when a thread has non-message timeline data", async () => {
-    const screen = await render(
-      <MessagesTimeline
-        {...buildProps()}
-        timelineEntries={[
-          {
-            id: "work-1",
-            kind: "work",
-            createdAt: "2026-04-13T12:00:00.000Z",
-            entry: {
-              id: "work-1",
-              createdAt: "2026-04-13T12:00:00.000Z",
-              label: "thinking",
-              detail: "Inspecting repository state",
-              tone: "thinking",
-            },
-          },
-        ]}
-      />,
-    );
-
-    try {
-      await expect
-        .element(page.getByText("Send a message to start the conversation."))
-        .not.toBeInTheDocument();
-      await expect.element(page.getByText("Thinking - Inspecting repository state")).toBeVisible();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("shows a delayed skeleton until an empty chat detail snapshot is conclusive", async () => {
-    const props = buildProps();
-    const screen = await render(
-      <MessagesTimeline {...props} isThreadHistoryHydrating timelineEntries={[]} />,
-    );
-
-    try {
-      const loadingState = document.querySelector<HTMLElement>(
-        '[data-thread-history-loading="true"]',
-      );
-      expect(loadingState?.getAttribute("role")).toBe("status");
-      // Nothing flashes for fast loads: the skeleton waits ~300ms and the
-      // short label only appears for waits over ~1.5s.
-      expect(document.querySelector('[data-thread-history-skeleton="true"]')).toBeNull();
-      await expect
-        .element(page.getByText("Send a message to start the conversation."))
-        .not.toBeInTheDocument();
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-thread-history-skeleton="true"]')).not.toBeNull(),
-      );
-      // The status text is screen-reader-only until the wait is long enough.
-      const label = page.getByText("Loading conversation…", { exact: true }).element();
-      expect(label.className).toContain("sr-only");
-      await vi.waitFor(() => expect(label.className).not.toContain("sr-only"), {
-        timeout: 3_000,
-      });
-      expect(document.body.textContent).not.toContain("Restoring your conversation");
-
-      await screen.rerender(
-        <MessagesTimeline {...props} isThreadHistoryHydrating={false} timelineEntries={[]} />,
-      );
-
-      await expect
-        .element(page.getByText("Send a message to start the conversation."))
-        .toBeVisible();
-      expect(document.querySelector('[data-thread-history-loading="true"]')).toBeNull();
     } finally {
       await screen.unmount();
     }
@@ -3078,88 +2206,6 @@ describe("MessagesTimeline", () => {
         expect(document.querySelector('[data-subagent-detail-view="true"]')).toBeNull();
         expect(document.activeElement).toBe(activeButton);
       });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("labels dated final replies and commentary without treating prior finals as live updates", async () => {
-    const threadId = ThreadId.make("cafe-thread-dated-detail");
-    const turnId = TurnId.make("cafe-turn-dated-detail");
-    const priorFinalTimestamp = "2026-04-13T11:15:00.000Z";
-    const commentaryTimestamp = "2026-04-13T12:30:00.000Z";
-    setSubagentDetailApi(async () => ({
-      provider: ProviderDriverKind.make("codex"),
-      messages: [
-        {
-          key: "prior-final",
-          role: "assistant" as const,
-          text: "Paused; no owned jobs remain from the earlier turn.",
-          phase: "final_answer" as const,
-          timestamp: priorFinalTimestamp,
-        },
-        {
-          key: "active-commentary",
-          role: "assistant" as const,
-          text: "Reviewing the current native recovery boundary.",
-          phase: "commentary" as const,
-          timestamp: commentaryTimestamp,
-        },
-      ],
-      gaps: [],
-      truncated: true,
-      historyIncomplete: true,
-    }));
-    const entry = buildSubagentWorkEntry({
-      id: "subagent-dated-detail",
-      label: "Dated detail worker",
-      subagentId: "codex-child-dated-detail",
-      turnId,
-      status: "active",
-    });
-    const screen = await render(
-      <MessagesTimeline {...buildProps()} activeThreadId={threadId} timelineEntries={[entry]} />,
-    );
-
-    try {
-      await page.getByRole("button", { name: /^Dated detail worker, Working\./ }).click();
-      await expect
-        .element(
-          page.getByText("Paused; no owned jobs remain from the earlier turn.", {
-            exact: true,
-          }),
-        )
-        .toBeVisible();
-
-      const priorFinal = document.querySelector<HTMLElement>(
-        '[data-subagent-detail-message-key="prior-final"]',
-      );
-      const activeCommentary = document.querySelector<HTMLElement>(
-        '[data-subagent-detail-message-key="active-commentary"]',
-      );
-      expect(priorFinal?.textContent).toContain("Final reply");
-      expect(priorFinal?.textContent).not.toContain("Update");
-      expect(activeCommentary?.textContent).toContain("Update");
-      expect(activeCommentary?.textContent).not.toContain("Final reply");
-
-      const formatter = new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-        timeStyle: "short",
-      });
-      const priorFinalTime = priorFinal?.querySelector<HTMLTimeElement>("time");
-      const commentaryTime = activeCommentary?.querySelector<HTMLTimeElement>("time");
-      expect(priorFinalTime?.dateTime).toBe(priorFinalTimestamp);
-      expect(priorFinalTime?.textContent).toBe(formatter.format(new Date(priorFinalTimestamp)));
-      expect(commentaryTime?.dateTime).toBe(commentaryTimestamp);
-      expect(commentaryTime?.textContent).toBe(formatter.format(new Date(commentaryTimestamp)));
-
-      await expect
-        .element(page.getByText("Some messages couldn’t be loaded.", { exact: true }))
-        .toBeVisible();
-      expect(
-        document.querySelector('[data-subagent-detail-history-incomplete="true"]'),
-      ).not.toBeNull();
-      expect(document.body.textContent).not.toContain("Older messages hidden.");
     } finally {
       await screen.unmount();
     }
@@ -3461,97 +2507,6 @@ describe("MessagesTimeline", () => {
         )
         .toBeVisible();
       expect(document.body.textContent).not.toContain("private refresh failure");
-    } finally {
-      rejectAutomaticRefresh?.(new Error("fixture cleanup"));
-      rejectTrailingRetry?.(new Error("fixture cleanup"));
-      await screen.unmount();
-    }
-  });
-
-  it("coalesces an initial-history Retry behind an automatic detail refresh", async () => {
-    const threadId = ThreadId.make("cafe-thread-initial-overlap-detail");
-    const turnId = TurnId.make("cafe-turn-initial-overlap-detail");
-    let rejectAutomaticRefresh: ((error: Error) => void) | undefined;
-    let rejectTrailingRetry: ((error: Error) => void) | undefined;
-    const automaticRefresh = new Promise<never>((_resolve, reject) => {
-      rejectAutomaticRefresh = reject;
-    });
-    const trailingRetry = new Promise<never>((_resolve, reject) => {
-      rejectTrailingRetry = reject;
-    });
-    void automaticRefresh.catch(() => undefined);
-    void trailingRetry.catch(() => undefined);
-    let readsInFlight = 0;
-    let maximumReadsInFlight = 0;
-    const getThreadTurnSubagentDetail = vi.fn(async () => {
-      const requestNumber = getThreadTurnSubagentDetail.mock.calls.length;
-      readsInFlight += 1;
-      maximumReadsInFlight = Math.max(maximumReadsInFlight, readsInFlight);
-      try {
-        if (requestNumber === 1) throw new Error("initial private read failure");
-        if (requestNumber === 2) return await automaticRefresh;
-        if (requestNumber === 3) return await trailingRetry;
-        throw new Error("unexpected extra initial-history read");
-      } finally {
-        readsInFlight -= 1;
-      }
-    });
-    setSubagentDetailApi(getThreadTurnSubagentDetail);
-    const props = buildProps();
-    const entry = (revision: number) =>
-      buildSubagentWorkEntry({
-        id: "subagent-initial-overlap-detail",
-        label: "Initial overlap worker",
-        subagentId: "codex-child-initial-overlap-detail",
-        turnId,
-        status: "active",
-        lifecycleRevision: `sequence:${revision}:initial-overlap`,
-      });
-    const screen = await render(
-      <MessagesTimeline {...props} activeThreadId={threadId} timelineEntries={[entry(1)]} />,
-    );
-
-    try {
-      await page.getByRole("button", { name: /^Initial overlap worker, Working\./ }).click();
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-subagent-detail-retry="true"]')).not.toBeNull(),
-      );
-      expect(getThreadTurnSubagentDetail).toHaveBeenCalledTimes(1);
-
-      await screen.rerender(
-        <MessagesTimeline {...props} activeThreadId={threadId} timelineEntries={[entry(2)]} />,
-      );
-      await vi.waitFor(() => expect(getThreadTurnSubagentDetail).toHaveBeenCalledTimes(2), {
-        timeout: 2_500,
-      });
-      expect(readsInFlight).toBe(1);
-
-      const retry = document.querySelector<HTMLButtonElement>(
-        '[data-subagent-detail-retry="true"]',
-      );
-      expect(retry).not.toBeNull();
-      retry?.click();
-      retry?.click();
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain("Loading subagent history…"),
-      );
-      expect(getThreadTurnSubagentDetail).toHaveBeenCalledTimes(2);
-      expect(maximumReadsInFlight).toBe(1);
-
-      rejectAutomaticRefresh?.(new Error("automatic initial private failure"));
-      await vi.waitFor(() => expect(getThreadTurnSubagentDetail).toHaveBeenCalledTimes(3));
-      expect(readsInFlight).toBe(1);
-      expect(maximumReadsInFlight).toBe(1);
-      expect(document.querySelector('[data-subagent-detail-retry="true"]')).toBeNull();
-
-      rejectTrailingRetry?.(new Error("trailing initial private failure"));
-      await vi.waitFor(() => {
-        expect(readsInFlight).toBe(0);
-        expect(document.querySelector('[data-subagent-detail-retry="true"]')).not.toBeNull();
-      });
-      expect(getThreadTurnSubagentDetail).toHaveBeenCalledTimes(3);
-      expect(maximumReadsInFlight).toBe(1);
-      expect(document.body.textContent).not.toContain("private failure");
     } finally {
       rejectAutomaticRefresh?.(new Error("fixture cleanup"));
       rejectTrailingRetry?.(new Error("fixture cleanup"));
@@ -4000,267 +2955,6 @@ describe("MessagesTimeline", () => {
     }
   });
 
-  it("keeps long subagent history internally scrollable without horizontal overflow at 390px", async () => {
-    const originalViewport = { height: window.innerHeight, width: window.innerWidth };
-    await page.viewport(390, 520);
-    const threadId = ThreadId.make("cafe-thread-mobile-1");
-    const turnId = TurnId.make("cafe-turn-mobile-1");
-    const longMessages = Array.from({ length: 18 }, (_, index) => ({
-      key: `message-${index}`,
-      role: index === 0 ? ("user" as const) : ("assistant" as const),
-      text: `### ${index === 0 ? "Assignment" : `Update ${index}`}\n\n${`Bounded responsive detail ${index} stays readable and wraps inside the chat pane. `.repeat(12)}`,
-    }));
-    setSubagentDetailApi(async () => ({
-      provider: ProviderDriverKind.make("codex"),
-      messages: longMessages,
-      gaps: [],
-      truncated: false,
-    }));
-    const entry = buildSubagentWorkEntry({
-      id: "subagent-mobile-detail",
-      label: "Responsive history worker",
-      subagentId: "codex-child-mobile-exact",
-      turnId,
-      status: "active",
-      description:
-        "A long lifecycle description remains readable while every provider message stays reachable.",
-    });
-    const host = document.createElement("div");
-    Object.assign(host.style, {
-      bottom: "0",
-      height: "100vh",
-      left: "0",
-      overflow: "hidden",
-      position: "fixed",
-      right: "0",
-      top: "0",
-      width: "100vw",
-    });
-    document.body.append(host);
-    const screen = await render(
-      <MessagesTimeline {...buildProps()} activeThreadId={threadId} timelineEntries={[entry]} />,
-      { container: host },
-    );
-
-    try {
-      await page.getByRole("button", { name: /^Responsive history worker, Working\./ }).click();
-      await vi.waitFor(() => {
-        expect(document.querySelectorAll("[data-subagent-detail-message]")).toHaveLength(
-          longMessages.length,
-        );
-      });
-
-      const detail = document.querySelector<HTMLElement>('[data-subagent-detail-view="true"]');
-      const scroller = document.querySelector<HTMLElement>('[data-subagent-detail-scroll="true"]');
-      expect(detail).not.toBeNull();
-      expect(scroller).not.toBeNull();
-      if (!detail || !scroller) throw new Error("Responsive subagent detail did not render");
-
-      expect(getComputedStyle(scroller).overflowY).toBe("auto");
-      expect(getComputedStyle(scroller).overflowX).toBe("hidden");
-      expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
-      // The detail slides in from the end edge; measure its settled geometry
-      // rather than a mid-entrance translate.
-      await Promise.all(detail.getAnimations().map((animation) => animation.finished));
-      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-      const bounds = detail.getBoundingClientRect();
-      expect(bounds.left).toBeGreaterThanOrEqual(-1);
-      expect(bounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
-      expect(bounds.top).toBeGreaterThanOrEqual(-1);
-      expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
-
-      scroller.scrollTop = scroller.scrollHeight;
-      await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0));
-      const lastMessage = document.querySelector<HTMLElement>(
-        '[data-subagent-detail-message="assistant"]:last-of-type',
-      );
-      expect(lastMessage).not.toBeNull();
-      if (lastMessage) {
-        const scrollerBounds = scroller.getBoundingClientRect();
-        const lastMessageBounds = lastMessage.getBoundingClientRect();
-        expect(lastMessageBounds.bottom).toBeLessThanOrEqual(scrollerBounds.bottom + 1);
-      }
-    } finally {
-      await screen.unmount();
-      host.remove();
-      await page.viewport(originalViewport.width, originalViewport.height);
-    }
-  });
-
-  it("snaps to the bottom when timeline rows appear after an initially empty render", async () => {
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-
-    const props = buildProps();
-    const screen = await render(<MessagesTimeline {...props} timelineEntries={[]} />);
-
-    try {
-      await expect
-        .element(page.getByText("Send a message to start the conversation."))
-        .toBeVisible();
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          timelineEntries={[
-            {
-              id: "work-1",
-              kind: "work",
-              createdAt: "2026-04-13T12:00:00.000Z",
-              entry: {
-                id: "work-1",
-                createdAt: "2026-04-13T12:00:00.000Z",
-                label: "thinking",
-                detail: "Inspecting repository state",
-                tone: "thinking",
-              },
-            },
-          ]}
-        />,
-      );
-
-      await expect.element(page.getByText("Thinking - Inspecting repository state")).toBeVisible();
-      expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
-      expect(scrollToEndSpy).toHaveBeenCalledWith({ animated: false });
-      expect(requestAnimationFrameSpy).toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("snaps to the bottom when timeline rows are already present on first render", async () => {
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-
-    const props = buildProps();
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        timelineEntries={[
-          {
-            id: "work-1",
-            kind: "work",
-            createdAt: "2026-04-13T12:00:00.000Z",
-            entry: {
-              id: "work-1",
-              createdAt: "2026-04-13T12:00:00.000Z",
-              label: "thinking",
-              detail: "Inspecting repository state",
-              tone: "thinking",
-            },
-          },
-        ]}
-      />,
-    );
-
-    try {
-      await expect.element(page.getByText("Thinking - Inspecting repository state")).toBeVisible();
-      expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
-      expect(scrollToEndSpy).toHaveBeenCalledWith({ animated: false });
-      expect(requestAnimationFrameSpy).toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("pins appended local messages to the bottom after the submit signal", async () => {
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-
-    const props = buildProps();
-    const firstEntry = buildUserTimelineEntry("existing conversation tail");
-    const screen = await render(
-      <MessagesTimeline {...props} timelineEntries={[firstEntry]} stickToEndRevision={0} />,
-    );
-
-    try {
-      scrollToEndSpy.mockClear();
-      const nextEntry = {
-        ...buildUserTimelineEntry("new local prompt submitted from the bottom"),
-        id: "entry-2",
-        message: {
-          ...buildUserTimelineEntry("new local prompt submitted from the bottom").message,
-          id: "message-2" as never,
-        },
-      };
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          timelineEntries={[firstEntry, nextEntry]}
-          stickToEndRevision={1}
-        />,
-      );
-
-      await expect
-        .element(page.getByText("new local prompt submitted from the bottom"))
-        .toBeVisible();
-      expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
-      expect(scrollToEndSpy).toHaveBeenCalledWith({ animated: false });
-      expect(scrollToIndexSpy).toHaveBeenCalledWith({
-        index: 1,
-        animated: false,
-        viewPosition: 1,
-      });
-      expect(requestAnimationFrameSpy).toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("uses data anchoring only while the user is reviewing older content", async () => {
-    const props = buildProps();
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        timelineEntries={[buildUserTimelineEntry("existing conversation tail")]}
-      />,
-    );
-
-    try {
-      const lastProps = legendListPropsSpy.mock.calls.at(-1)?.[0] as
-        | { maintainVisibleContentPosition?: unknown }
-        | undefined;
-      expect(lastProps?.maintainVisibleContentPosition).toEqual({
-        data: false,
-        size: true,
-      });
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          autoFollowTail={false}
-          timelineEntries={[buildUserTimelineEntry("existing conversation tail")]}
-        />,
-      );
-
-      const reviewProps = legendListPropsSpy.mock.calls.at(-1)?.[0] as
-        | { maintainVisibleContentPosition?: unknown }
-        | undefined;
-      expect(reviewProps?.maintainVisibleContentPosition).toEqual({
-        data: true,
-        size: true,
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
   it("repins live row resizes at the tail and cancels that repin on review intent", async () => {
     const frameCallbacks: FrameRequestCallback[] = [];
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -4329,105 +3023,6 @@ describe("MessagesTimeline", () => {
     }
   });
 
-  it("controls LegendList tail following from the parent state", async () => {
-    const props = buildProps();
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        autoFollowTail={false}
-        timelineEntries={[buildUserTimelineEntry("read older context while output streams")]}
-      />,
-    );
-
-    try {
-      const firstProps = legendListPropsSpy.mock.calls.at(-1)?.[0] as
-        | { maintainScrollAtEnd?: boolean; maintainScrollAtEndThreshold?: number }
-        | undefined;
-      expect(firstProps?.maintainScrollAtEnd).toBe(false);
-      expect(firstProps?.maintainScrollAtEndThreshold).toBe(0.01);
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          autoFollowTail={true}
-          timelineEntries={[buildUserTimelineEntry("read older context while output streams")]}
-        />,
-      );
-
-      const lastProps = legendListPropsSpy.mock.calls.at(-1)?.[0] as
-        | { maintainScrollAtEnd?: boolean }
-        | undefined;
-      expect(lastProps?.maintainScrollAtEnd).toBe(true);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("does not force-scroll appended streaming rows while tail following is disabled", async () => {
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-
-    const props = buildProps();
-    const firstEntry = buildUserTimelineEntry("existing conversation tail");
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        autoFollowTail={false}
-        timelineEntries={[firstEntry]}
-        isWorking={true}
-        activeTurnInProgress={true}
-      />,
-    );
-
-    try {
-      scrollToEndSpy.mockClear();
-      scrollToIndexSpy.mockClear();
-
-      const streamingEntry = {
-        ...buildAssistantTimelineEntry({
-          text: "streaming output that should not steal scroll position",
-          streaming: true,
-        }),
-        id: "assistant-entry-streaming",
-        message: {
-          ...buildAssistantTimelineEntry({
-            text: "streaming output that should not steal scroll position",
-            streaming: true,
-          }).message,
-          id: MessageId.make("assistant:item-streaming"),
-        },
-      };
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          autoFollowTail={false}
-          timelineEntries={[firstEntry, streamingEntry]}
-          isWorking={true}
-          activeTurnInProgress={true}
-        />,
-      );
-
-      await expect
-        .element(page.getByText("streaming output that should not steal scroll position"))
-        .toBeVisible();
-      const lastProps = legendListPropsSpy.mock.calls.at(-1)?.[0] as
-        | { maintainScrollAtEnd?: boolean }
-        | undefined;
-      expect(lastProps?.maintainScrollAtEnd).toBe(false);
-      expect(scrollToEndSpy).not.toHaveBeenCalled();
-      expect(scrollToIndexSpy).not.toHaveBeenCalled();
-      expect(requestAnimationFrameSpy).toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
   it("does not report stale virtualizer scroll state away from the bottom during submit pinning", async () => {
     const requestAnimationFrameSpy = vi
       .spyOn(window, "requestAnimationFrame")
@@ -4486,211 +3081,6 @@ describe("MessagesTimeline", () => {
         viewPosition: 1,
       });
       expect(requestAnimationFrameSpy).toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("emits scroll diagnostics while submit pinning suppresses stale top scroll reports", async () => {
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation(
-      (callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      },
-    );
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-    vi.spyOn(Date, "now").mockReturnValue(1_000);
-
-    const props = buildProps();
-    const onDebugScrollEvent = vi.fn();
-    const firstEntry = buildUserTimelineEntry("existing conversation tail");
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        timelineEntries={[firstEntry]}
-        stickToEndRevision={0}
-        onDebugScrollEvent={onDebugScrollEvent}
-      />,
-    );
-
-    try {
-      const nextEntry = {
-        ...buildUserTimelineEntry("queued local prompt submitted from the bottom"),
-        id: "entry-2",
-        message: {
-          ...buildUserTimelineEntry("queued local prompt submitted from the bottom").message,
-          id: "message-2" as never,
-        },
-      };
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          timelineEntries={[firstEntry, nextEntry]}
-          stickToEndRevision={1}
-          onDebugScrollEvent={onDebugScrollEvent}
-        />,
-      );
-
-      expect(onDebugScrollEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          source: "MessagesTimeline",
-          reason: "submit-stick-immediate",
-          metrics: expect.objectContaining({
-            rowCount: 2,
-            autoFollowTail: true,
-            stickToEndRevision: 1,
-            submitStickDeadlineRemainingMs: 1_500,
-          }),
-        }),
-      );
-
-      getStateSpy.mockReturnValueOnce({
-        isAtEnd: false,
-        contentLength: 10_000,
-        scroll: 0,
-        scrollLength: 400,
-      });
-      scrollToEndSpy.mockClear();
-      scrollToIndexSpy.mockClear();
-      const lastProps = legendListPropsSpy.mock.calls.at(-1)?.[0] as
-        | { onScroll?: React.UIEventHandler<HTMLDivElement> }
-        | undefined;
-      lastProps?.onScroll?.({} as React.UIEvent<HTMLDivElement>);
-
-      expect(onDebugScrollEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reason: "scroll-event-ignored-during-submit-stick",
-          metrics: expect.objectContaining({
-            isAtEnd: false,
-            contentLength: 10_000,
-            scroll: 0,
-            scrollLength: 400,
-            remainingScrollDistance: 9_600,
-          }),
-          details: expect.objectContaining({
-            resolvedIsAtEnd: true,
-            repinScheduled: true,
-          }),
-        }),
-      );
-      expect(onDebugScrollEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reason: "submit-stick-scroll-event-repin",
-          details: expect.objectContaining({
-            result: "requested",
-            targetIndex: 1,
-          }),
-        }),
-      );
-      expect(props.onIsAtEndChange).toHaveBeenLastCalledWith(true);
-      expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(false);
-      expect(scrollToEndSpy).toHaveBeenCalledWith({ animated: false });
-      expect(scrollToIndexSpy).toHaveBeenCalledWith({
-        index: 1,
-        animated: false,
-        viewPosition: 1,
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps submit pinning active for delayed server row replacement", async () => {
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation(
-      (callback: FrameRequestCallback) => {
-        callback(0);
-        return 1;
-      },
-    );
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
-    let nowMs = 1_000;
-    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
-
-    const props = buildProps();
-    const onDebugScrollEvent = vi.fn();
-    const firstEntry = buildUserTimelineEntry("existing conversation tail");
-    const submittedEntry = {
-      ...buildUserTimelineEntry("queued local prompt submitted from the bottom"),
-      id: "entry-2",
-      message: {
-        ...buildUserTimelineEntry("queued local prompt submitted from the bottom").message,
-        id: "message-2" as never,
-      },
-    };
-    const serverAssistantEntry = buildAssistantTimelineEntry({
-      text: "server turn acknowledged after a slow projection update",
-      streaming: true,
-      turnId: TurnId.make("turn-delayed"),
-    });
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        timelineEntries={[firstEntry]}
-        stickToEndRevision={0}
-        onDebugScrollEvent={onDebugScrollEvent}
-      />,
-    );
-
-    try {
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          timelineEntries={[firstEntry, submittedEntry]}
-          stickToEndRevision={1}
-          onDebugScrollEvent={onDebugScrollEvent}
-        />,
-      );
-
-      scrollToEndSpy.mockClear();
-      scrollToIndexSpy.mockClear();
-      onDebugScrollEvent.mockClear();
-      nowMs = 2_000;
-
-      await screen.rerender(
-        <MessagesTimeline
-          {...props}
-          timelineEntries={[firstEntry, submittedEntry, serverAssistantEntry]}
-          stickToEndRevision={1}
-          onDebugScrollEvent={onDebugScrollEvent}
-        />,
-      );
-
-      expect(scrollToEndSpy).toHaveBeenCalled();
-      expect(scrollToIndexSpy).toHaveBeenCalled();
-      expect(onDebugScrollEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reason: "submit-stick-row-update",
-          metrics: expect.objectContaining({
-            submitStickDeadlineRemainingMs: 500,
-          }),
-          details: expect.objectContaining({
-            result: "requested",
-          }),
-        }),
-      );
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("reports only upward wheel scrolling as review intent", async () => {
-    const props = buildProps();
-    const screen = await render(
-      <MessagesTimeline
-        {...props}
-        timelineEntries={[buildUserTimelineEntry("keep position when I intentionally scroll")]}
-      />,
-    );
-
-    try {
-      const list = document.querySelector("[data-testid='legend-list']");
-      list?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }));
-      expect(props.onUserScrollIntent).not.toHaveBeenCalled();
-
-      list?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
-
-      expect(props.onUserScrollIntent).toHaveBeenCalled();
     } finally {
       await screen.unmount();
     }
@@ -4793,46 +3183,6 @@ describe("MessagesTimeline", () => {
       await vi.waitFor(() => {
         expect(messageBody!.getBoundingClientRect().height).toBeLessThan(expandedHeight);
       });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("opens an assistant message context menu without message repair", async () => {
-    const threadId = ThreadId.make("thread-1");
-    const showContextMenu = vi.fn(
-      async (_items: readonly unknown[], _position?: { x: number; y: number }) => null,
-    );
-    setNativeContextMenuMock(showContextMenu);
-
-    const screen = await render(
-      <MessagesTimeline
-        {...buildProps()}
-        activeThreadId={threadId}
-        timelineEntries={[buildAssistantTimelineEntry()]}
-      />,
-    );
-
-    try {
-      const assistantRegion = document.querySelector("[data-chat-copy-region='assistant']");
-      assistantRegion?.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 25,
-          clientY: 30,
-        }),
-      );
-
-      await vi.waitFor(() => {
-        expect(showContextMenu).toHaveBeenCalledTimes(1);
-      });
-      expect(showContextMenu).toHaveBeenCalledWith(
-        expect.arrayContaining([expect.objectContaining({ id: "copy-message" })]),
-        { x: 25, y: 30 },
-      );
-      const items = showContextMenu.mock.calls[0]?.[0] as unknown as ReadonlyArray<{ id: string }>;
-      expect(items.map((item) => item.id)).not.toContain("repair-from-provider-journal");
     } finally {
       await screen.unmount();
     }

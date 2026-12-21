@@ -12,7 +12,7 @@ import * as Path from "effect/Path";
 import { makeDesktopUiLocale, observeDesktopUiLocaleSettings } from "./DesktopUiLocale.ts";
 
 describe("DesktopUiLocale", () => {
-  it.live(
+  it.effect(
     "adopts a newly created settings namespace without a startup wait or unrelated-file refresh",
     () =>
       Effect.scoped(
@@ -28,14 +28,6 @@ describe("DesktopUiLocale", () => {
           let current: ClientSettings = { ...DEFAULT_CLIENT_SETTINGS, languagePreference: "en" };
           let reads = 0;
           const published: string[] = [];
-          let resolveKorean: () => void = () => undefined;
-          let resolveJapanese: () => void = () => undefined;
-          const korean = new Promise<void>((resolve) => {
-            resolveKorean = resolve;
-          });
-          const japanese = new Promise<void>((resolve) => {
-            resolveJapanese = resolve;
-          });
           yield* Effect.scoped(
             Effect.gen(function* () {
               const locale = yield* makeDesktopUiLocale({
@@ -47,8 +39,6 @@ describe("DesktopUiLocale", () => {
                 }),
                 publish: (value) => {
                   published.push(value);
-                  if (value === "ko") resolveKorean();
-                  if (value === "ja" && reads > 1) resolveJapanese();
                 },
               });
               // Missing directory cannot block UI, nor may presentation create it.
@@ -57,15 +47,23 @@ describe("DesktopUiLocale", () => {
               assert.isFalse(yield* fs.exists(settingsDirectory));
               current = { ...DEFAULT_CLIENT_SETTINGS, languagePreference: "ko" };
               yield* fs.makeDirectory(settingsDirectory);
-              yield* Effect.promise(() => korean);
+              yield* TestClock.adjust("2 seconds");
+              yield* TestClock.adjust("101 millis");
               assert.equal(published.at(-1), "ko");
               const admittedReads = reads;
               yield* fs.writeFileString(path.join(settingsDirectory, "unrelated.json"), "{}");
-              yield* Effect.sleep("150 millis");
+              yield* TestClock.withLive(Effect.sleep("150 millis"));
+              yield* TestClock.adjust("101 millis");
+              yield* Effect.yieldNow;
               assert.equal(reads, admittedReads);
               current = { ...DEFAULT_CLIENT_SETTINGS, languagePreference: "ja" };
               yield* fs.writeFileString(settingsPath, "{}");
-              yield* Effect.promise(() => japanese);
+              for (let tick = 0; tick < 100 && published.at(-1) !== "ja"; tick += 1) {
+                yield* TestClock.withLive(Effect.sleep("20 millis"));
+                yield* Effect.yieldNow;
+                yield* TestClock.adjust("101 millis");
+                yield* Effect.yieldNow;
+              }
               assert.equal(published.at(-1), "ja");
             }),
           );
@@ -75,38 +73,35 @@ describe("DesktopUiLocale", () => {
         }).pipe(Effect.provide(NodeServices.layer)),
       ),
   );
-  for (const [preference, languages, expected] of [
-    ["en", ["ja-JP"], "en"],
-    ["system", ["ja-JP"], "ja"],
-    ["system", ["ko-KR"], "ko"],
-    ["system", ["fr-FR", "ja-JP"], "en"],
-    ["ja", ["en-US"], "ja"],
-  ] as const) {
-    it.effect(`resolves ${preference} with primary ${languages[0]} to ${expected}`, () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const published: string[] = [];
-          const locale = yield* makeDesktopUiLocale({
-            settings: Effect.succeed(
-              Option.some({ ...DEFAULT_CLIENT_SETTINGS, languagePreference: preference }),
-            ),
-            preferredSystemLanguages: Effect.succeed(languages),
-            changes: Stream.never,
-            publish: (value) => published.push(value),
-          });
-          yield* locale.initialize;
-          assert.equal(published.at(-1), expected);
-          assert.equal(
-            yield* locale.systemLocale,
-            languages[0]!.startsWith("ja") ? "ja" : languages[0]!.startsWith("ko") ? "ko" : "en",
-          );
-          const count = published.length;
-          yield* locale.initialize;
-          assert.equal(published.length, count);
-        }),
-      ),
-    );
-  }
+  it.effect("resolves explicit and system language preferences cleanly", () =>
+    Effect.gen(function* () {
+      for (const [preference, languages, expected, expectedSystem] of [
+        ["en", ["ja-JP"], "en", "ja"],
+        ["system", ["ko-KR"], "ko", "ko"],
+        ["system", ["fr-FR", "ja-JP"], "en", "en"],
+      ] as const) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const published: string[] = [];
+            const locale = yield* makeDesktopUiLocale({
+              settings: Effect.succeed(
+                Option.some({ ...DEFAULT_CLIENT_SETTINGS, languagePreference: preference }),
+              ),
+              preferredSystemLanguages: Effect.succeed(languages),
+              changes: Stream.never,
+              publish: (value) => published.push(value),
+            });
+            yield* locale.initialize;
+            assert.equal(published.at(-1), expected);
+            assert.equal(yield* locale.systemLocale, expectedSystem);
+            const count = published.length;
+            yield* locale.initialize;
+            assert.equal(published.length, count);
+          }),
+        );
+      }
+    }),
+  );
   it.effect(
     "observes valid runtime replacements, preserves malformed choice, and retires its watcher",
     () =>

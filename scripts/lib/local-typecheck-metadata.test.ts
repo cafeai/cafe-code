@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Schema from "effect/Schema";
 import { describe, expect, it, vi, type TestContext } from "vitest";
+import { qualifiedTsgoVersion } from "./local-typecheck.ts";
 import {
   LocalTypecheckMetadataError,
   retireLocalTypecheckMetadata,
@@ -33,11 +34,17 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 const encode = Schema.encodeSync(Schema.UnknownFromJsonString);
-const generated = encode({
+const legacyGenerated = encode({
   fileNames: ["source.ts"],
   fileInfos: [{ version: "a".repeat(64), affectsGlobalScope: true }],
   options: { noEmit: true, incremental: true },
   version: "5.9.3",
+});
+const generated = encode({
+  fileNames: ["source.ts"],
+  fileInfos: [{ version: "a".repeat(64), affectsGlobalScope: true }],
+  options: { noEmit: true, incremental: true },
+  version: qualifiedTsgoVersion,
 });
 
 function fixture(context: TestContext) {
@@ -70,6 +77,9 @@ describe.skipIf(process.platform === "win32")("default local compiler metadata r
     writeFileSync(join(owned.cwd, "source.ts"), "export const preserved = true;\n");
     await owned.retire();
     expect(readdirSync(owned.cwd).sort()).toEqual(["custom.tsbuildinfo", "source.ts"]);
+    writeFileSync(owned.path, legacyGenerated, { mode: 0o600 });
+    await owned.retire();
+    expect(readdirSync(owned.cwd).sort()).toEqual(["custom.tsbuildinfo", "source.ts"]);
     expect(readFileSync(join(owned.cwd, "custom.tsbuildinfo"), "utf8")).toBe(generated);
     expect(readFileSync(join(owned.cwd, "source.ts"), "utf8")).toBe(
       "export const preserved = true;\n",
@@ -98,10 +108,11 @@ describe.skipIf(process.platform === "win32")("default local compiler metadata r
     for (const bytes of [
       "not JSON",
       encode({}),
-      encode({ version: "5.9.3", fileNames: [], fileInfos: [] }),
+      encode({ version: qualifiedTsgoVersion, fileNames: [], fileInfos: [] }),
       encode({ version: "5.9.2", fileNames: ["source.ts"], fileInfos: ["hash"] }),
-      encode({ version: "5.9.3", fileNames: ["source.ts"], fileInfos: [] }),
-      encode({ version: "5.9.3", fileNames: ["source.ts"], fileInfos: [{}] }),
+      encode({ version: "7.0.0", fileNames: ["source.ts"], fileInfos: ["hash"] }),
+      encode({ version: qualifiedTsgoVersion, fileNames: ["source.ts"], fileInfos: [] }),
+      encode({ version: qualifiedTsgoVersion, fileNames: ["source.ts"], fileInfos: [{}] }),
     ]) {
       writeFileSync(owned.path, bytes, { mode: 0o600 });
       await expect(owned.retire()).rejects.toBeInstanceOf(LocalTypecheckMetadataError);

@@ -31,9 +31,14 @@ import {
   ServerClientSettingsService,
   type ServerClientSettingsShape,
 } from "../serverClientSettings.ts";
+import { getUiLocale, getUiTranslator, setUiLocale } from "@cafecode/shared/i18n";
 import { webAppIconUrl } from "@cafecode/shared/webAppBranding";
 import {
+  WebPushSubscriptionInput,
   makeWebPushNotifications,
+  webPushCompletionBody,
+  webPushUserInputBody,
+  withWebPushSubscriptionLocale,
   type WebPushNotificationsShape,
   type WebPushNotificationsError,
 } from "./WebPushNotifications.ts";
@@ -638,5 +643,67 @@ describe("session-owned Web Push", () => {
         yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledOnce()));
       }),
     );
+  });
+});
+
+describe("recipient-scoped Web Push locale", () => {
+  const ownerSubscription = {
+    endpoint: "https://push.example/one",
+    keys: { p256dh: "key-one", auth: "auth-one" },
+    label: "Opaque device",
+    createdAt: "2026-10-11T00:00:00Z",
+  };
+
+  it.each(["en", "ja", "ko"] as const)("formats %s independently of server state", (locale) => {
+    const original = getUiLocale();
+    try {
+      setUiLocale("ko");
+      expect(webPushCompletionBody(locale)).toBe(getUiTranslator(locale).text("Finished running"));
+      expect(webPushCompletionBody(undefined)).toBe("Finished running");
+      expect(webPushUserInputBody(locale)).toBe(
+        getUiTranslator(locale).text("Waiting for your input"),
+      );
+      expect(webPushUserInputBody(undefined)).toBe("Waiting for your input");
+      expect(getUiLocale()).toBe("ko");
+    } finally {
+      setUiLocale(original);
+    }
+  });
+
+  it("preserves ownership/opaque metadata and cannot resurrect a removed endpoint", () => {
+    const sibling = { ...ownerSubscription, endpoint: "https://push.example/two" };
+    const result = withWebPushSubscriptionLocale([ownerSubscription, sibling], {
+      ...ownerSubscription,
+      uiLocale: "ja",
+    });
+    expect(result).toEqual([{ ...ownerSubscription, uiLocale: "ja" }, sibling]);
+    expect(result[1]).toBe(sibling);
+    expect(ownerSubscription).not.toHaveProperty("uiLocale");
+    expect(withWebPushSubscriptionLocale([], { ...ownerSubscription, uiLocale: "ko" })).toEqual([]);
+    for (const input of [
+      {
+        ...ownerSubscription,
+        keys: { ...ownerSubscription.keys, auth: "foreign" },
+        uiLocale: "ko" as const,
+      },
+      {
+        ...ownerSubscription,
+        keys: { ...ownerSubscription.keys, p256dh: "foreign" },
+        uiLocale: "ko" as const,
+      },
+    ]) {
+      expect(withWebPushSubscriptionLocale([ownerSubscription], input)).toEqual([
+        ownerSubscription,
+      ]);
+    }
+  });
+
+  it("strictly admits finite optional locales, retaining English-compatible legacy records", () => {
+    const decode = Schema.decodeUnknownSync(WebPushSubscriptionInput);
+    expect(decode(ownerSubscription)).not.toHaveProperty("uiLocale");
+    for (const uiLocale of ["en", "ja", "ko"])
+      expect(decode({ ...ownerSubscription, uiLocale }).uiLocale).toBe(uiLocale);
+    for (const uiLocale of ["system", "ja-JP", {}, null, "../../secret"])
+      expect(() => decode({ ...ownerSubscription, uiLocale })).toThrow();
   });
 });

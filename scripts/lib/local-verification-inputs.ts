@@ -45,11 +45,13 @@ const knownWorkspaces = new Set([
   "apps/server",
   "apps/web",
   "apps/desktop",
+  "apps/relay",
   "packages/contracts",
   "packages/shared",
   "packages/client-runtime",
   "packages/effect-acp",
   "packages/effect-codex-app-server",
+  "packages/relay",
   "oxlint-plugin-cafecode",
   "scripts",
   "packaging/desktop-runtime",
@@ -1179,7 +1181,7 @@ export function createLocalVerificationFingerprint(
       }
       if (task.scope.kind === "typecheck") {
         const compiler = await realpath(task.scope.compiler);
-        if (!inside(join(root, "node_modules/typescript"), compiler)) refuse();
+        if (!inside(join(root, "node_modules/@typescript"), compiler)) refuse();
         addFile(compiler);
       }
       // Bind the running executable and actual Yarn/Corepack program bytes,

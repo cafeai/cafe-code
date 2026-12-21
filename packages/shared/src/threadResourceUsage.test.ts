@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { hasLowCodexUsage } from "./providerUsageReset.ts";
 import {
   deriveAvailableRateLimitResetCount,
   deriveCodexRateLimitBuckets,
@@ -224,5 +225,31 @@ describe("reported account quota", () => {
         rateLimitResetCredits: { availableCount: 0, credits: null },
       }),
     ).toBe(0);
+  });
+
+  it("applies the >95% Codex reset threshold against the canonical bucket", () => {
+    for (const usedPercent of [null, Number.NaN, 95]) {
+      expect(
+        hasLowCodexUsage({
+          checkedAt: observedAt,
+          rateLimits: { primary: { usedPercent } },
+        }),
+      ).toBe(false);
+    }
+    expect(
+      hasLowCodexUsage({
+        checkedAt: observedAt,
+        rateLimits: { primary: { usedPercent: 100 } },
+        rateLimitsByLimitId: {
+          codex: { primary: { usedPercent: 10 }, secondary: { usedPercent: 95 } },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      hasLowCodexUsage({
+        checkedAt: observedAt,
+        rateLimits: { secondary: { usedPercent: 95.001 } },
+      }),
+    ).toBe(true);
   });
 });

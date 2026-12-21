@@ -9,12 +9,14 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { ServerConfig } from "./config.ts";
 import { BrandingImageStoreLive } from "./branding/BrandingImageStore.ts";
 import { ServerClientSettingsLive, ServerClientSettingsService } from "./serverClientSettings.ts";
+import { readSystemPromptFileForInjection } from "./systemPromptFile.ts";
 
 const makeServerClientSettingsLayer = () =>
   ServerClientSettingsLive.pipe(
@@ -135,5 +137,28 @@ it.layer(NodeServices.layer)("server client settings", (it) => {
         assert.equal(event.value.brandWordmarkPrefix, "Streamed");
       }
     }).pipe(Effect.provide(makeServerClientSettingsLayer())),
+  );
+
+  it.effect(
+    "reads non-empty trimmed system prompt content and treats missing or blank files as disabled",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-system-prompt-" });
+        const promptPath = path.join(tempDir, "userdata", "system-prompt.md");
+
+        assert.isUndefined(yield* readSystemPromptFileForInjection(promptPath));
+
+        yield* fs.makeDirectory(path.dirname(promptPath), { recursive: true });
+        yield* fs.writeFileString(promptPath, "  Follow repo instructions.  \n");
+        assert.equal(
+          yield* readSystemPromptFileForInjection(promptPath),
+          "Follow repo instructions.",
+        );
+
+        yield* fs.writeFileString(promptPath, "\n\t  \n");
+        assert.isUndefined(yield* readSystemPromptFileForInjection(promptPath));
+      }),
   );
 });

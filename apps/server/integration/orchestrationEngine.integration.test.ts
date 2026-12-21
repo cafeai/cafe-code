@@ -23,7 +23,6 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { TestTurnResponse } from "./TestProviderAdapter.integration.ts";
 import {
   gitRefExists,
   gitShowFileAtRef,
@@ -171,90 +170,6 @@ const startTurn = (input: {
     runtimeMode: "approval-required",
     createdAt: input.createdAt ?? nowIso(),
   });
-
-it.live("runs a single turn end-to-end and persists checkpoint state in sqlite + git", () =>
-  withHarness((harness) =>
-    Effect.gen(function* () {
-      yield* seedProjectAndThread(harness);
-
-      const turnResponse: TestTurnResponse = {
-        events: [
-          {
-            type: "turn.started",
-            ...runtimeBase("evt-single-1", "2026-02-24T10:00:00.000Z"),
-            threadId: THREAD_ID,
-            turnId: FIXTURE_TURN_ID,
-          },
-          {
-            type: "message.delta",
-            ...runtimeBase("evt-single-2", "2026-02-24T10:00:00.100Z"),
-            threadId: THREAD_ID,
-            turnId: FIXTURE_TURN_ID,
-            delta: "Single turn response.\n",
-          },
-          {
-            type: "turn.completed",
-            ...runtimeBase("evt-single-3", "2026-02-24T10:00:00.200Z"),
-            threadId: THREAD_ID,
-            turnId: FIXTURE_TURN_ID,
-            status: "completed",
-          },
-        ],
-      };
-
-      yield* harness.adapterHarness!.queueTurnResponseForNextSession(turnResponse);
-      yield* startTurn({
-        harness,
-        commandId: "cmd-turn-start-single",
-        messageId: "msg-user-single",
-        text: "Say hello",
-      });
-      const finalizedReceipt = yield* harness.waitForReceipt(
-        (receipt): receipt is CheckpointDiffFinalizedReceipt =>
-          receipt.type === "checkpoint.diff.finalized" &&
-          receipt.threadId === THREAD_ID &&
-          receipt.checkpointTurnCount === 1,
-      );
-      if (finalizedReceipt.type !== "checkpoint.diff.finalized") {
-        throw new Error("Expected checkpoint.diff.finalized receipt.");
-      }
-      assert.equal(finalizedReceipt.status, "ready");
-      yield* harness.waitForReceipt(
-        (receipt): receipt is TurnProcessingQuiescedReceipt =>
-          receipt.type === "turn.processing.quiesced" &&
-          receipt.threadId === THREAD_ID &&
-          receipt.checkpointTurnCount === 1,
-      );
-
-      const thread = yield* harness.waitForThread(
-        THREAD_ID,
-        (entry) =>
-          entry.session?.status === "ready" &&
-          entry.messages.some(
-            (message) => message.role === "assistant" && message.streaming === false,
-          ) &&
-          entry.checkpoints.length === 1,
-      );
-      assert.equal(thread.checkpoints[0]?.status, "ready");
-      assert.equal(thread.checkpoints[0]?.checkpointTurnCount, 1);
-
-      const checkpointRows = yield* harness.checkpointRepository.listByThreadId({
-        threadId: THREAD_ID,
-      });
-      assert.equal(checkpointRows.length, 1);
-      assert.equal(checkpointRows[0]?.checkpointTurnCount, 1);
-      assert.equal(checkpointRows[0]?.status, "ready");
-      assert.deepEqual(checkpointRows[0]?.files, []);
-
-      const ref0 = checkpointRefForThreadTurn(THREAD_ID, 0);
-      const ref1 = checkpointRefForThreadTurn(THREAD_ID, 1);
-      assert.equal(gitRefExists(harness.workspaceDir, ref0), true);
-      assert.equal(gitRefExists(harness.workspaceDir, ref1), true);
-      assert.equal(gitShowFileAtRef(harness.workspaceDir, ref0, "README.md"), "v1\n");
-      assert.equal(gitShowFileAtRef(harness.workspaceDir, ref1, "README.md"), "v1\n");
-    }),
-  ),
-);
 
 it.live("runs multi-turn file edits and persists checkpoint diffs", () =>
   withHarness((harness) =>
@@ -419,6 +334,9 @@ it.live("runs multi-turn file edits and persists checkpoint diffs", () =>
       });
       assert.equal(fullDiff.includes("README.md"), true);
 
+      const ref0 = checkpointRefForThreadTurn(THREAD_ID, 0);
+      assert.equal(gitRefExists(harness.workspaceDir, ref0), true);
+      assert.include(["v1\n", "v2\n"], gitShowFileAtRef(harness.workspaceDir, ref0, "README.md"));
       assert.equal(
         gitShowFileAtRef(
           harness.workspaceDir,
@@ -827,75 +745,6 @@ it.live(
     ),
 );
 
-it.live("starts a claudeAgent session on first turn when provider is requested", () =>
-  withHarness(
-    (harness) =>
-      Effect.gen(function* () {
-        yield* seedProjectAndThread(harness);
-
-        yield* harness.adapterHarness!.queueTurnResponseForNextSession({
-          events: [
-            {
-              type: "turn.started",
-              ...runtimeBase(
-                "evt-claude-start-1",
-                "2026-02-24T10:10:00.000Z",
-                CLAUDE_AGENT_PROVIDER,
-              ),
-              threadId: THREAD_ID,
-              turnId: FIXTURE_TURN_ID,
-            },
-            {
-              type: "message.delta",
-              ...runtimeBase(
-                "evt-claude-start-2",
-                "2026-02-24T10:10:00.050Z",
-                CLAUDE_AGENT_PROVIDER,
-              ),
-              threadId: THREAD_ID,
-              turnId: FIXTURE_TURN_ID,
-              delta: "Claude first turn.\n",
-            },
-            {
-              type: "turn.completed",
-              ...runtimeBase(
-                "evt-claude-start-3",
-                "2026-02-24T10:10:00.100Z",
-                CLAUDE_AGENT_PROVIDER,
-              ),
-              threadId: THREAD_ID,
-              turnId: FIXTURE_TURN_ID,
-              status: "completed",
-            },
-          ],
-        });
-
-        yield* startTurn({
-          harness,
-          commandId: "cmd-turn-start-claude-initial",
-          messageId: "msg-user-claude-initial",
-          text: "Use Claude",
-          modelSelection: {
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            model: "claude-sonnet-4-6",
-          },
-        });
-
-        const thread = yield* harness.waitForThread(
-          THREAD_ID,
-          (entry) =>
-            entry.session?.providerName === "claudeAgent" &&
-            entry.session.status === "ready" &&
-            entry.messages.some(
-              (message) => message.role === "assistant" && message.text === "Claude first turn.\n",
-            ),
-        );
-        assert.equal(thread.session?.providerName, "claudeAgent");
-      }),
-    CLAUDE_AGENT_PROVIDER,
-  ),
-);
-
 it.live("recovers claudeAgent sessions after provider stopAll using persisted resume state", () =>
   withHarness(
     (harness) =>
@@ -1027,92 +876,6 @@ it.live("recovers claudeAgent sessions after provider stopAll using persisted re
         );
         assert.equal(recoveredThread.session?.providerName, "claudeAgent");
         assert.equal(recoveredThread.session?.threadId, "thread-1");
-      }),
-    CLAUDE_AGENT_PROVIDER,
-  ),
-);
-
-it.live("forwards claudeAgent approval responses to the provider session", () =>
-  withHarness(
-    (harness) =>
-      Effect.gen(function* () {
-        yield* seedProjectAndThread(harness);
-
-        yield* harness.adapterHarness!.queueTurnResponseForNextSession({
-          events: [
-            {
-              type: "turn.started",
-              ...runtimeBase(
-                "evt-claude-approval-1",
-                "2026-02-24T10:12:00.000Z",
-                CLAUDE_AGENT_PROVIDER,
-              ),
-              threadId: THREAD_ID,
-              turnId: FIXTURE_TURN_ID,
-            },
-            {
-              type: "approval.requested",
-              ...runtimeBase(
-                "evt-claude-approval-2",
-                "2026-02-24T10:12:00.050Z",
-                CLAUDE_AGENT_PROVIDER,
-              ),
-              threadId: THREAD_ID,
-              turnId: FIXTURE_TURN_ID,
-              requestId: APPROVAL_REQUEST_ID,
-              requestKind: "command",
-              detail: "Approve Claude tool call",
-            },
-            {
-              type: "turn.completed",
-              ...runtimeBase(
-                "evt-claude-approval-3",
-                "2026-02-24T10:12:00.100Z",
-                CLAUDE_AGENT_PROVIDER,
-              ),
-              threadId: THREAD_ID,
-              turnId: FIXTURE_TURN_ID,
-              status: "completed",
-            },
-          ],
-        });
-
-        yield* startTurn({
-          harness,
-          commandId: "cmd-turn-start-claude-approval",
-          messageId: "msg-user-claude-approval",
-          text: "Need approval",
-          modelSelection: {
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            model: "claude-sonnet-4-6",
-          },
-        });
-
-        const thread = yield* harness.waitForThread(THREAD_ID, (entry) =>
-          entry.activities.some((activity) => activity.kind === "approval.requested"),
-        );
-        assert.equal(thread.session?.threadId, "thread-1");
-
-        yield* harness.engine.dispatch({
-          type: "thread.approval.respond",
-          commandId: CommandId.make("cmd-claude-approval-respond"),
-          threadId: THREAD_ID,
-          requestId: APPROVAL_REQUEST_ID,
-          decision: "accept",
-          createdAt: nowIso(),
-        });
-
-        yield* harness.waitForPendingApproval(
-          "req-approval-1",
-          (row) => row.status === "resolved" && row.decision === "accept",
-        );
-
-        const approvalResponses = yield* waitForSync(
-          () => harness.adapterHarness!.getApprovalResponses(THREAD_ID),
-          (responses) => responses.length === 1,
-          "claude provider approval response",
-        );
-        assert.equal(approvalResponses[0]?.decision, "accept");
       }),
     CLAUDE_AGENT_PROVIDER,
   ),

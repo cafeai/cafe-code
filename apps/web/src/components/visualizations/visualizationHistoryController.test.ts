@@ -50,15 +50,48 @@ function deferred<Value>() {
 }
 function harness(list: (input: VisualizationListInput) => Promise<VisualizationListResult>) {
   let state: VisualizationHistoryState = { entries: [], loading: false, failed: false };
+  const waiters = new Set<() => void>();
+  let scheduled = false;
+  const notify = () => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      for (const wake of [...waiters]) wake();
+    });
+  };
+  const wrappedList = vi.fn((input: VisualizationListInput) => {
+    const result = list(input);
+    notify();
+    return result;
+  });
   const controller = createVisualizationHistoryController({
     threadId,
     current: () => true,
-    list,
+    list: wrappedList,
     publish: (value) => {
       state = value;
+      notify();
     },
   });
-  return { controller, state: () => state };
+  const waitUntil = (predicate: () => boolean) => {
+    if (predicate()) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const check = () => {
+        if (!predicate()) return;
+        waiters.delete(check);
+        if (timer !== undefined) clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(() => {
+        waiters.delete(check);
+        reject(new Error("Timed out waiting for visualization history condition"));
+      }, 2_000);
+      waiters.add(check);
+    });
+  };
+  return { controller, state: () => state, list: wrappedList, waitUntil };
 }
 const viewport = (value: VisualizationTimelineEntry, keys: readonly string[] = []) => ({
   oldestAt: value.occurredAt,
@@ -83,11 +116,11 @@ describe("viewport-positioned visualization history", () => {
       };
       try {
         h.controller.invalidate();
-        await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+        await h.waitUntil(() => h.list.mock.calls.length === 1);
         h.controller.observeViewport(tail);
         h.controller.observeViewport(tail);
         pending.resolve({ entries });
-        await vi.waitFor(() => expect(h.state().loading).toBe(false));
+        await h.waitUntil(() => h.state().loading === false);
         expect(h.state()).toEqual({ entries, loading: false, failed: false });
         h.controller.observeViewport(tail);
         expect(list).toHaveBeenCalledTimes(1);
@@ -113,20 +146,20 @@ describe("viewport-positioned visualization history", () => {
     };
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await h.waitUntil(() => h.list.mock.calls.length === 1);
       h.controller.observeViewport(tail);
       h.controller.invalidate();
       pending[0]!.resolve({ entries: [] });
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      await h.waitUntil(() => h.list.mock.calls.length === 2);
       // Streaming chat revisions invalidate absence coverage while the reader
       // alternates between the visible boundary and the latest history page.
       h.controller.invalidate();
       pending[1]!.resolve({ entries: [] });
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      await h.waitUntil(() => h.list.mock.calls.length === 3);
       expect(list.mock.calls[2]?.[0]).toEqual({ threadId });
       h.controller.observeViewport(tail);
       pending[2]!.resolve({ entries: [] });
-      await vi.waitFor(() => expect(h.state().loading).toBe(false));
+      await h.waitUntil(() => h.state().loading === false);
       expect(h.state()).toEqual({ entries: [], loading: false, failed: false });
       expect(list).toHaveBeenCalledTimes(3);
     } finally {
@@ -146,9 +179,11 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(h.state().entries).toEqual([newest]));
+      await h.waitUntil(() => h.state().entries.length === 1);
+      expect(h.state().entries).toEqual([newest]);
       h.controller.observeViewport(viewport(old));
-      await vi.waitFor(() => expect(h.state().entries).toEqual([old, newest]));
+      await h.waitUntil(() => h.state().entries.length === 2);
+      expect(h.state().entries).toEqual([old, newest]);
       expect(list.mock.calls.map(([input]) => input)).toEqual([
         { threadId },
         { threadId, atOrBefore: old.occurredAt },
@@ -173,11 +208,11 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(h.state().entries).toHaveLength(50));
+      await h.waitUntil(() => h.state().entries.length === 50);
       h.controller.observeViewport(viewport(tied[0]!, [visualizationEntryIdentity(tied[0]!)]));
       expect(list).toHaveBeenCalledTimes(1);
       h.controller.observeViewport(viewport(tied[49]!, [visualizationEntryIdentity(tied[49]!)]));
-      await vi.waitFor(() => expect(h.state().entries).toHaveLength(52));
+      await h.waitUntil(() => h.state().entries.length === 52);
       expect(list.mock.calls[1]?.[0]).toEqual({ threadId, cursor });
       h.controller.observeViewport(viewport(tied[49]!, [visualizationEntryIdentity(tied[49]!)]));
       expect(list).toHaveBeenCalledTimes(2);
@@ -196,17 +231,22 @@ describe("viewport-positioned visualization history", () => {
     );
     const h = harness(list);
     h.controller.invalidate();
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    await h.waitUntil(() => h.list.mock.calls.length === 1);
     h.controller.observeViewport(viewport(first));
     h.controller.observeViewport(viewport(second));
     expect(list).toHaveBeenCalledTimes(1);
     pending.resolve({ entries: [newest], nextCursor: "a0000000-0000-4000-8000-000000000000" });
-    await vi.waitFor(() => expect(h.state().entries).toEqual([second, newest]));
+    await h.waitUntil(() => h.state().entries.length === 2);
+    expect(h.state().entries).toEqual([second, newest]);
     expect(list.mock.calls[1]?.[0]).toEqual({ threadId, atOrBefore: second.occurredAt });
     h.controller.close();
     const closed = deferred<VisualizationListResult>();
     const retirementObserved = deferred<void>();
-    const staleList = vi.fn(() => closed.promise);
+    const staleListCalled = deferred<void>();
+    const staleList = vi.fn(() => {
+      staleListCalled.resolve();
+      return closed.promise;
+    });
     let owned = true;
     const publish = vi.fn();
     const stale = createVisualizationHistoryController({
@@ -220,7 +260,7 @@ describe("viewport-positioned visualization history", () => {
     });
     try {
       stale.invalidate();
-      await vi.waitFor(() => expect(staleList).toHaveBeenCalledTimes(1));
+      await staleListCalled.promise;
       stale.observeViewport(viewport(first));
       const admittedPublications = publish.mock.calls.length;
       owned = false;
@@ -251,12 +291,13 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.observeViewport(viewport(anchor));
-      await vi.waitFor(() => expect(h.state().entries).toEqual([anchor]));
+      await h.waitUntil(() => h.state().entries.length === 1 && h.state().loading === false);
+      expect(h.state().entries).toEqual([anchor]);
       h.controller.observeViewport(viewport(anchor, [visualizationEntryIdentity(anchor)]));
       const admitted = h.state().entries[0];
       for (let page = 0; page < 22; page += 1) {
         h.controller.invalidate();
-        await vi.waitFor(() => expect(h.state().loading).toBe(false));
+        await h.waitUntil(() => h.state().loading === false);
         expect(h.state().entries.length).toBeLessThanOrEqual(1_000);
         expect(h.state().entries.find((value) => value.originItemId === anchor.originItemId)).toBe(
           admitted,
@@ -264,7 +305,7 @@ describe("viewport-positioned visualization history", () => {
       }
       const beforeSeek = list.mock.calls.length;
       h.controller.observeViewport(viewport(entry(5)));
-      await vi.waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(beforeSeek));
+      await h.waitUntil(() => h.list.mock.calls.length > beforeSeek);
       expect(list.mock.calls.at(-1)?.[0]).toEqual({ threadId, atOrBefore: entry(5).occurredAt });
     } finally {
       h.controller.close();
@@ -283,7 +324,8 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(h.state().entries).toEqual([newest]));
+      await h.waitUntil(() => h.state().entries.length === 1 && h.state().loading === false);
+      expect(h.state().entries).toEqual([newest]);
       h.controller.observeViewport({ ...viewport(old), oldestAt: "2026-02-31T00:00:00.000Z" });
       h.controller.observeViewport({ ...viewport(old), newestAt: "+010000-01-01T00:00:00.000Z" });
       h.controller.observeViewport({ ...viewport(old), oldestAt: newest.occurredAt });
@@ -293,12 +335,13 @@ describe("viewport-positioned visualization history", () => {
       });
       expect(list).toHaveBeenCalledTimes(1);
       h.controller.observeViewport(viewport(old));
-      await vi.waitFor(() => expect(h.state().failed).toBe(true));
+      await h.waitUntil(() => h.state().failed === true);
       expect(h.state().entries).toEqual([newest]);
       h.controller.observeViewport(viewport(old));
       expect(list).toHaveBeenCalledTimes(2);
       h.controller.retry();
-      await vi.waitFor(() => expect(h.state().entries).toEqual([old, newest]));
+      await h.waitUntil(() => h.state().entries.length === 2 && h.state().loading === false);
+      expect(h.state().entries).toEqual([old, newest]);
       expect(list.mock.calls[2]?.[0]).toEqual(list.mock.calls[1]?.[0]);
       expect(h.state().failed).toBe(false);
     } finally {
@@ -325,10 +368,10 @@ describe("viewport-positioned visualization history", () => {
       const h = harness(list);
       try {
         h.controller.invalidate();
-        await vi.waitFor(() => expect(h.state().entries).toHaveLength(1));
+        await h.waitUntil(() => h.state().entries.length === 1 && h.state().loading === false);
         const stable = h.state().entries[0];
         h.controller.observeViewport(viewport(chart, [visualizationEntryIdentity(chart)]));
-        await vi.waitFor(() => expect(h.state().failed).toBe(true));
+        await h.waitUntil(() => h.state().failed === true);
         expect(list).toHaveBeenCalledTimes(kind === "stalled" ? 2 : 3);
         expect(h.state().entries[0]).toBe(stable);
         h.controller.observeViewport(viewport(chart, [visualizationEntryIdentity(chart)]));
@@ -354,9 +397,9 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(h.state().entries).toHaveLength(1));
+      await h.waitUntil(() => h.state().entries.length === 1 && h.state().loading === false);
       h.controller.observeViewport(viewport(chart, [visualizationEntryIdentity(chart)]));
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      await h.waitUntil(() => h.list.mock.calls.length === 2);
       expect(list.mock.calls[1]?.[0]).toEqual({ threadId, cursor });
     } finally {
       h.controller.close();
@@ -375,15 +418,12 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await h.waitUntil(() => h.list.mock.calls.length === 1);
       h.controller.observeViewport(viewport(old));
       for (let index = 0; index < 100; index += 1) h.controller.invalidate();
       expect(list).toHaveBeenCalledTimes(1);
       first.resolve({ entries: [latest], nextCursor: "a0000000-0000-4000-8000-000000000000" });
-      await vi.waitFor(() => {
-        expect(h.state().loading).toBe(false);
-        expect(list).toHaveBeenCalledTimes(3);
-      });
+      await h.waitUntil(() => h.state().loading === false && h.list.mock.calls.length === 3);
       expect(list.mock.calls.map(([input]) => input)).toEqual([
         { threadId },
         { threadId, atOrBefore: old.occurredAt },
@@ -412,15 +452,14 @@ describe("viewport-positioned visualization history", () => {
     const h = harness(list);
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(h.state().entries).toEqual([initial]));
+      await h.waitUntil(() => h.state().entries.length === 1 && h.state().loading === false);
+      expect(h.state().entries).toEqual([initial]);
       h.controller.observeViewport(viewport(gap));
       expect(list).toHaveBeenCalledTimes(1);
       published = true;
       h.controller.invalidate();
-      await vi.waitFor(() => {
-        expect(h.state().entries).toEqual([initial, gap, burst]);
-        expect(h.state().loading).toBe(false);
-      });
+      await h.waitUntil(() => h.state().entries.length === 3 && h.state().loading === false);
+      expect(h.state().entries).toEqual([initial, gap, burst]);
       expect(list.mock.calls.map(([input]) => input)).toEqual([
         { threadId },
         { threadId, atOrBefore: gap.occurredAt },
@@ -447,7 +486,7 @@ describe("viewport-positioned visualization history", () => {
     };
     try {
       h.controller.invalidate();
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await h.waitUntil(() => h.list.mock.calls.length === 1);
       h.controller.observeViewport({
         oldestAt: oldest.occurredAt,
         newestAt: newest.occurredAt,
@@ -459,21 +498,21 @@ describe("viewport-positioned visualization history", () => {
         entries: [latest],
         nextCursor: "a0000000-0000-4000-8000-000000000000",
       });
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      await h.waitUntil(() => h.list.mock.calls.length === 2);
       expect(list.mock.calls[1]?.[0]).toEqual({ threadId, atOrBefore: newest.occurredAt });
       invalidate();
       pending[1]!.resolve({
         entries: [newest],
         nextCursor: "a0000000-0000-4000-8000-000000000000",
       });
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      await h.waitUntil(() => h.list.mock.calls.length === 3);
       expect(list.mock.calls[2]?.[0]).toEqual({ threadId });
       invalidate();
       pending[2]!.resolve({
         entries: [latest],
         nextCursor: "a0000000-0000-4000-8000-000000000000",
       });
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+      await h.waitUntil(() => h.list.mock.calls.length === 4);
       expect(list.mock.calls[3]?.[0]).toEqual({ threadId, atOrBefore: oldest.occurredAt });
     } finally {
       h.controller.close();
