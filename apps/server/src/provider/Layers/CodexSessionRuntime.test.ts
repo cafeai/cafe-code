@@ -37,6 +37,7 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Sink from "effect/Sink";
@@ -182,6 +183,13 @@ const childMetadata = (id: string, parentThreadId: string): AncestryMetadata => 
   sessionId: id,
   source: { subAgent: { thread_spawn: { depth: 1, parent_thread_id: parentThreadId } } },
 });
+
+// The real command validator runs before the mock spawner. Use an inert,
+// fully qualified executable on each host to avoid resolving ambient PATH.
+const mockCodexBinaryPath =
+  process.platform === "win32"
+    ? "C:\\test-only\\never-launched-provider.exe"
+    : "/test-only/never-launched-provider.exe";
 
 const nativeGoalThreadId = "synthetic-goal-thread";
 const defaultGoalRecord = {
@@ -659,10 +667,7 @@ for (const request of [
         let accessorReads = 0;
         const runtimeOptions = {
           threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-          binaryPath:
-            process.platform === "win32"
-              ? "C:\\test-only\\never-launched-provider.exe"
-              : "/test-only/never-launched-provider.exe",
+          binaryPath: mockCodexBinaryPath,
           environment: {},
           cwd: process.cwd(),
           runtimeMode: "full-access",
@@ -1278,7 +1283,7 @@ for (const scenario of ["fresh", "resume", "active-resume", "stop", "refused"] a
       }
       const runtime = yield* makeCodexSessionRuntime({
         threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-        binaryPath: "/test-only/never-launched-provider.exe",
+        binaryPath: mockCodexBinaryPath,
         environment: {},
         cwd: process.cwd(),
         runtimeMode: "full-access",
@@ -1351,7 +1356,7 @@ effectIt.effect(
       const peer = yield* makeInMemoryGoalPeer();
       const runtime = yield* makeCodexSessionRuntime({
         threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-        binaryPath: "/test-only/never-launched-provider.exe",
+        binaryPath: mockCodexBinaryPath,
         environment: {},
         cwd: process.cwd(),
         runtimeMode: "full-access",
@@ -1451,7 +1456,7 @@ effectIt.effect("keeps a native human command pending until an explicit one-time
     const peer = yield* makeInMemoryGoalPeer();
     const runtime = yield* makeCodexSessionRuntime({
       threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-      binaryPath: "/test-only/never-launched-provider.exe",
+      binaryPath: mockCodexBinaryPath,
       environment: {},
       cwd: process.cwd(),
       runtimeMode: "full-access",
@@ -1509,7 +1514,7 @@ effectIt.effect(
       });
       const runtime = yield* makeCodexSessionRuntime({
         threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-        binaryPath: "/test-only/never-launched-provider.exe",
+        binaryPath: mockCodexBinaryPath,
         environment: {},
         cwd: process.cwd(),
         runtimeMode: "full-access",
@@ -1555,7 +1560,7 @@ effectIt.effect(
       const peer = yield* makeInMemoryGoalPeer();
       const runtime = yield* makeCodexSessionRuntime({
         threadId: ThreadId.make("synthetic-goal-cafe-thread"),
-        binaryPath: "/test-only/never-launched-provider.exe",
+        binaryPath: mockCodexBinaryPath,
         environment: {},
         cwd: process.cwd(),
         runtimeMode: "full-access",
@@ -4605,18 +4610,32 @@ describe("Codex protocol diagnostic redaction", () => {
         () =>
           decodeNativeNotificationForDiagnostics({ method: "thread/attachment/updated", params }),
         (cause: unknown) => {
-          assert.match(String(cause), /private-attachment-schema-sentinel/);
-          const diagnostic = sanitizeCodexProtocolDiagnosticPayload({
-            direction: "incoming",
-            stage: "decode_failed",
-            payload: { method: "thread/attachment/updated", cause: String(cause) },
-          });
-          assert.deepEqual(diagnostic, {
-            method: "thread/attachment/updated",
-            diagnosticClass: "private-metadata-redacted",
-            stage: "decode_failed",
-          });
-          assert.doesNotMatch(JSON.stringify(diagnostic), /private-attachment-schema-sentinel/);
+          if (!Schema.isSchemaError(cause)) {
+            assert.fail("Expected a typed attachment metadata failure");
+          }
+          const failure = SchemaIssue.makeFormatterStandardSchemaV1()(cause.issue);
+          assert.deepStrictEqual(
+            failure.issues.map((issue) => issue.path),
+            [["params", invalidField]],
+          );
+          // Effect now omits received values. Exercise the actual error and an
+          // explicitly sensitive older-style cause so redaction stays observable.
+          for (const detail of [
+            String(cause),
+            "Expected string, got private-attachment-schema-sentinel",
+          ]) {
+            const diagnostic = sanitizeCodexProtocolDiagnosticPayload({
+              direction: "incoming",
+              stage: "decode_failed",
+              payload: { method: "thread/attachment/updated", cause: detail },
+            });
+            assert.deepEqual(diagnostic, {
+              method: "thread/attachment/updated",
+              diagnosticClass: "private-metadata-redacted",
+              stage: "decode_failed",
+            });
+            assert.doesNotMatch(JSON.stringify(diagnostic), /private-attachment-schema-sentinel/);
+          }
           return true;
         },
       );
@@ -9759,10 +9778,7 @@ describe("Codex steer processing diagnostics", () => {
 
             const runtime = yield* makeCodexSessionRuntime({
               threadId: ThreadId.make(`synthetic-idle-steer-${options.threadSuffix}`),
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\test-only\\never-launched-provider.exe"
-                  : "/test-only/never-launched-provider.exe",
+              binaryPath: mockCodexBinaryPath,
               environment: {},
               cwd: process.cwd(),
               runtimeMode: "full-access",

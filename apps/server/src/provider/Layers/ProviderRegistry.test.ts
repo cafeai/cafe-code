@@ -91,6 +91,13 @@ const encodedDefaultServerSettings = deepMerge(encodeServerSettings(DEFAULT_SERV
 
 const defaultClaudeSettings: ClaudeSettings = Schema.decodeSync(ClaudeSettings)({});
 const defaultCodexSettings: CodexSettings = decodeCodexSettings({});
+// The real command validator runs before the mock spawner. Use an inert,
+// fully qualified executable on each host to avoid resolving ambient PATH.
+const mockCodexBinaryPath =
+  process.platform === "win32"
+    ? "C:\\cafecode-fixture-missing\\codex.exe"
+    : "/cafecode-fixture-missing/codex.exe";
+
 // A fake subprocess does not isolate the filesystem work performed after its
 // login response. Omit ambient HOME/CODEX_HOME and credentials from every
 // lightweight status fixture; explicit homes below contain synthetic auth only.
@@ -3258,7 +3265,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
               code: 1,
             }));
             const status = yield* checkCodexCliProviderStatus(
-              { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+              { ...defaultCodexSettings, binaryPath: mockCodexBinaryPath },
               isolatedCodexProbeEnvironment,
             ).pipe(Effect.provide(layer));
 
@@ -3296,10 +3303,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             const status = yield* checkCodexCliProviderStatus(
               {
                 ...defaultCodexSettings,
-                binaryPath:
-                  process.platform === "win32"
-                    ? "C:\\cafecode-fixture-missing\\codex.exe"
-                    : "/cafecode-fixture-missing/codex.exe",
+                binaryPath: mockCodexBinaryPath,
               },
               isolatedCodexProbeEnvironment,
             ).pipe(
@@ -3321,10 +3325,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             {
               ...defaultCodexSettings,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             },
             isolatedCodexProbeEnvironment,
           ).pipe(
@@ -3388,10 +3389,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             {
               ...defaultCodexSettings,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             },
             isolatedCodexProbeEnvironment,
           ).pipe(
@@ -3501,10 +3499,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             decodeCodexSettings({
               homePath,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             }),
             isolatedCodexProbeEnvironment,
           ).pipe(
@@ -3584,10 +3579,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             const status = yield* checkCodexCliProviderStatus(
               decodeCodexSettings({
                 homePath,
-                binaryPath:
-                  process.platform === "win32"
-                    ? "C:\\cafecode-fixture-missing\\codex.exe"
-                    : "/cafecode-fixture-missing/codex.exe",
+                binaryPath: mockCodexBinaryPath,
               }),
               isolatedCodexProbeEnvironment,
             ).pipe(Effect.provide(layer));
@@ -3619,10 +3611,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             const status = yield* checkCodexCliProviderStatus(
               decodeCodexSettings({
                 homePath,
-                binaryPath:
-                  process.platform === "win32"
-                    ? "C:\\cafecode-fixture-missing\\codex.exe"
-                    : "/cafecode-fixture-missing/codex.exe",
+                binaryPath: mockCodexBinaryPath,
               }),
               isolatedCodexProbeEnvironment,
             ).pipe(
@@ -3770,10 +3759,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             decodeCodexSettings({
               homePath,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             }),
             isolatedCodexProbeEnvironment,
           ).pipe(
@@ -4132,10 +4118,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             decodeCodexSettings({
               homePath,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             }),
             isolatedCodexProbeEnvironment,
           ).pipe(
@@ -4179,10 +4162,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             decodeCodexSettings({
               homePath,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             }),
             isolatedCodexProbeEnvironment,
           ).pipe(Effect.provide(layer));
@@ -4204,10 +4184,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const status = yield* checkCodexCliProviderStatus(
             {
               ...defaultCodexSettings,
-              binaryPath:
-                process.platform === "win32"
-                  ? "C:\\cafecode-fixture-missing\\codex.exe"
-                  : "/cafecode-fixture-missing/codex.exe",
+              binaryPath: mockCodexBinaryPath,
             },
             isolatedCodexProbeEnvironment,
           ).pipe(

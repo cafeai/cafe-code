@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import { Command } from "effect/unstable/cli";
 import { fromJsonStringPretty } from "@cafecode/shared/schemaJson";
 
@@ -139,10 +140,15 @@ it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
         Effect.flip,
       );
 
-      assert.equal(
-        error.message,
-        'SchemaError(Expected string, got undefined\n  at ["GITHUB_OUTPUT"])',
-      );
+      // Check the exact missing setting without coupling this test to whether
+      // Effect includes the received value in its formatted error.
+      if (error._tag !== "ConfigError" || !Schema.isSchemaError(error.cause)) {
+        assert.fail("Expected a configuration schema error for the missing output path");
+      }
+      const failure = SchemaIssue.makeFormatterStandardSchemaV1()(error.cause.issue);
+      assert.deepStrictEqual(failure.issues, [
+        { path: ["GITHUB_OUTPUT"], message: "Expected string" },
+      ]);
     }),
   );
 });
