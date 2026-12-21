@@ -300,6 +300,26 @@ async function fetchGrokAccountRateLimits(input: {
  * Grok's fixed CLI-proxy origin. It is never returned, logged, persisted by
  * Cafe, placed in argv, or made visible to the renderer.
  */
+// Read just the account binding through the same strict decoder as usage.
+// An expired or missing login cannot authorize remote history deletion.
+export const grokHistoryAccount = (
+  settings: GrokSettings,
+  environment: NodeJS.ProcessEnv,
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+) =>
+  Effect.gen(function* () {
+    const authPath = resolveGrokAuthFilePath({ path, settings, environment });
+    if (yield* fileSystem.readLink(authPath).pipe(Effect.isSuccess)) return undefined;
+    const info = yield* fileSystem.stat(authPath);
+    if (info.type !== "File" || Number(info.size) > 1048576) return undefined;
+    const credentials = extractGrokUsageCredentials(
+      yield* fileSystem.readFileString(authPath),
+      ProviderDateTime.toEpochMillis(yield* ProviderDateTime.now),
+    );
+    return credentials ? { home: path.dirname(authPath), userId: credentials.userId } : undefined;
+  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+
 export const readGrokAccountRateLimits = Effect.fn("readGrokAccountRateLimits")(function* (
   settings: GrokSettings,
   environment: NodeJS.ProcessEnv,

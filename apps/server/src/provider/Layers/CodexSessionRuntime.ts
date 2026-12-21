@@ -503,7 +503,62 @@ export function buildCodexAppServerArgs(
   ];
 }
 
+// Only the exact, idle native thread may be removed. Keep the claim check
+// immediately before the one destructive RPC, including on fallback profiles.
+export function removeIdleCodexThread<E>(
+  expectedId: string,
+  thread: { id: string; status: { type: string } },
+  remove: (input: { threadId: string }) => Effect.Effect<unknown, E>,
+) {
+  if (thread.id !== expectedId) return Effect.succeed("changed" as const);
+  if (thread.status.type === "active") return Effect.succeed("busy" as const);
+  return remove({ threadId: expectedId }).pipe(Effect.as("removed" as const));
+}
+
+// A one-shot client with no resume, turn, tools, or lifecycle bridge. Native
+// thread/delete enforces the provider's own descendant and fork protections.
+export const deleteCodexHistory = (options: {
+  binaryPath: string;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  threadId: string;
+}) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(
+        CodexClient.layerCommand({
+          command: options.binaryPath,
+          args: buildCodexAppServerArgs({}),
+          cwd: options.cwd,
+          env: Object.fromEntries(
+            Object.entries(options.env).filter(
+              (entry): entry is [string, string] => entry[1] !== undefined,
+            ),
+          ),
+          logIncoming: false,
+          logOutgoing: false,
+          logger: () => Effect.void,
+          maxIncomingLineBytes: CODEX_SUBAGENT_SUMMARY_MAX_INCOMING_LINE_BYTES,
+          maxIncomingBytes: CODEX_SUBAGENT_SUMMARY_MAX_INCOMING_BYTES,
+        }),
+      );
+      const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
+        Effect.provide(context),
+      );
+      yield* client.request("initialize", buildCodexInitializeParams());
+      yield* client.notify("initialized", undefined);
+      const { thread } = yield* client.request("thread/read", {
+        threadId: options.threadId,
+        includeTurns: false,
+      });
+      return yield* removeIdleCodexThread(options.threadId, thread, (input) =>
+        client.request("thread/delete", input),
+      );
+    }),
+  );
+
 export interface CodexSessionRuntimeOptions {
+  readonly recordHistory?: import("../nativeHistory.ts").NativeHistory["record"];
   readonly computerUse?: {
     readonly registration: ComputerUseRegistration;
     readonly settingsPath: string;
@@ -3061,6 +3116,7 @@ const requestCodexThreadOpen = <M extends CodexThreadOpenMethod>(
   );
 
 export const openCodexThread = (input: {
+  readonly recordHistory?: import("../nativeHistory.ts").NativeHistory["record"] | undefined;
   readonly computerUse?: ComputerUseRegistration | undefined;
   readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
   readonly customInstructions?: string | undefined;
@@ -3105,9 +3161,20 @@ export const openCodexThread = (input: {
     codexContextWindowOverride: input.codexContextWindowOverride,
   });
 
-  if (resumeThreadId === undefined) {
-    return requestCodexThreadOpen(input.client, "thread/start", startParams);
-  }
+  // A manual resume may fall back to a fresh native thread. Only the
+  // successful method is evidence, never the requested cursor or a changed id.
+  const observe = (created: boolean) => (opened: CodexThreadOpenResponse) =>
+    input.recordHistory?.({
+      threadId: input.threadId,
+      cwd: input.cwd,
+      nativeId: opened.thread.id,
+      created,
+    }) ?? Effect.void;
+  const fresh = () =>
+    requestCodexThreadOpen(input.client, "thread/start", startParams).pipe(
+      Effect.tap(observe(true)),
+    );
+  if (resumeThreadId === undefined) return fresh();
 
   return requestCodexThreadOpen(input.client, "thread/resume", {
     threadId: resumeThreadId,
@@ -3135,6 +3202,7 @@ export const openCodexThread = (input: {
           )
         : Effect.succeed(opened),
     ),
+    Effect.tap(observe(false)),
     Effect.catchIf(
       (error) => input.requireExactResume !== true && isRecoverableThreadResumeError(error),
       (error) =>
@@ -3144,7 +3212,7 @@ export const openCodexThread = (input: {
           resumeThreadId,
           recoverable: true,
           cause: error.message,
-        }).pipe(Effect.andThen(requestCodexThreadOpen(input.client, "thread/start", startParams))),
+        }).pipe(Effect.andThen(fresh)),
     ),
   );
 };
@@ -9645,6 +9713,7 @@ export const makeCodexSessionRuntime = (
             )
           : undefined;
       const opened = yield* openCodexThread({
+        recordHistory: options.recordHistory,
         computerUse,
         globalMcpServers: admittedGlobalMcpServers,
         client,

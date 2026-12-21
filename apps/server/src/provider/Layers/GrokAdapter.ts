@@ -149,6 +149,7 @@ function encodeJsonStringForDiagnostics(input: unknown): string | undefined {
 }
 
 export interface GrokAdapterLiveOptions {
+  readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   readonly environment?: NodeJS.ProcessEnv;
   readonly nativeEventLogPath?: string;
   readonly nativeEventLogger?: EventNdjsonLogger;
@@ -1991,6 +1992,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               options?.environment?.GROK_HOME?.trim() ||
               process.env.GROK_HOME?.trim() ||
               path.join(NodeOS.homedir(), ".grok");
+            if (options?.nativeHistory)
+              yield* options.nativeHistory.record({
+                threadId: input.threadId,
+                cwd,
+                nativeId: started.sessionId,
+                created: !resumeSessionId,
+              });
             const goalStatePath = path.join(
               grokHome,
               "sessions",

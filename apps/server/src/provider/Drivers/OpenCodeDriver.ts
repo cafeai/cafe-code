@@ -18,6 +18,8 @@ import { posix as posixPath, win32 as win32Path } from "node:path";
 import { OpenCodeSettings, ProviderDriverKind, type ServerProvider } from "@cafecode/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
+import { deleteOpenCodeHistory } from "../openCodeNativeHistory.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -285,7 +287,34 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
       let observedVersion: string | null = null;
       let resolvedMajor: number | null = null;
 
+      const nativeHistory = yield* makeNativeHistory({
+        driver: DRIVER_KIND,
+        instanceId,
+        remote: isExternalServer,
+        descendants: false,
+        validId: (id) => /^ses_[A-Za-z0-9]{8,128}$/.test(id),
+        scope: Effect.succeed(
+          historyDigest([
+            config.serverUrl,
+            config.serverPassword,
+            processEnv.HOME,
+            processEnv.USERPROFILE,
+            processEnv.XDG_DATA_HOME,
+            processEnv.OPENCODE_DB,
+            config.binaryPath,
+          ]),
+        ),
+        remove: (target) =>
+          deleteOpenCodeHistory(
+            openCodeRuntime,
+            effectiveConfig,
+            processEnv,
+            observedVersion ? resolveOpenCodeProtocolForVersion(observedVersion) : undefined,
+            target,
+          ),
+      });
       const adapter = yield* makeOpenCodeAdapter(effectiveConfig, {
+        nativeHistory,
         instanceId,
         environment: processEnv,
         getProtocol: () =>
@@ -363,6 +392,7 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
         accentColor,
         enabled,
         snapshot,
+        nativeHistory,
         adapter,
         textGeneration,
       } satisfies ProviderInstance;

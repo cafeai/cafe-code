@@ -1146,6 +1146,7 @@ interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
 }
 
 export interface ClaudeAdapterLiveOptions {
+  readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   readonly commandCatalogConfigurationKey?: string;
   readonly getNativeVersion?: () => string | null | undefined;
   /** Cached owning-driver status only; this getter must never launch a probe. */
@@ -4360,7 +4361,7 @@ function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: str
   return encodeClaudeProjectDirectoryName(canonicalCwd);
 }
 
-function resolveClaudeConfigDirectory(path: Path.Path, env: NodeJS.ProcessEnv): string {
+export function resolveClaudeConfigDirectory(path: Path.Path, env: NodeJS.ProcessEnv): string {
   const configDir = readPlatformEnvValue(env, "CLAUDE_CONFIG_DIR")?.trim();
   if (configDir) {
     return path.resolve(configDir);
@@ -6733,6 +6734,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       context.rewindMessageIds = undefined;
       if (context.resumeSessionId !== undefined) context.forkMessageIds = Object.create(null);
     }
+    if (
+      options?.nativeHistory &&
+      context.session.cwd &&
+      message.type === "system" &&
+      message.subtype === "init" &&
+      captureClaudeCredentialInit(context, message)?.nativeSessionId === nextThreadId &&
+      sessions.get(context.session.threadId) === context
+    )
+      yield* options.nativeHistory.record({
+        threadId: context.session.threadId,
+        cwd: context.session.cwd,
+        nativeId: nextThreadId,
+        created: context.resumeSessionId === undefined,
+      });
     context.resumeSessionId = message.session_id;
     // History authorization only needs the exact native conversation identity.
     // Keep it separate from updateResumeCursor's completion/rewind discipline:
@@ -12753,6 +12768,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       },
       catch: refusal,
     });
+    if (options?.nativeHistory)
+      yield* options.nativeHistory.record({
+        threadId: input.targetThreadId,
+        cwd,
+        nativeId: forked.sessionId,
+        created: true,
+      });
     // Any uncertain publication preserves its private candidate for recovery;
     // it never grants authority to delete or retry against the source.
     return {
@@ -13788,6 +13810,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (!liveContext && sessions.has(threadId)) {
       return yield* new ProviderAdapterRewindOutcomeUnknownError();
     }
+    if (options?.nativeHistory)
+      yield* options.nativeHistory.record({
+        threadId,
+        cwd,
+        nativeId: forked.sessionId,
+        created: true,
+      });
     return {
       ...closedSession,
       status: "closed" as const,

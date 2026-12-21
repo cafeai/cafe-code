@@ -7,6 +7,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
+import { axiomAccountKey } from "../acp/AxiomAcpSupport.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -33,6 +35,46 @@ import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment
 import { defaultProviderContinuationIdentity, type ProviderDriver } from "../ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
 import { axiomAccountHealth } from "../axiomAccount.ts";
+
+export function confirmAxiomHistoryDeletion<E>(
+  target: { nativeId: string; account: string },
+  request: (method: string, params: Record<string, unknown>) => Effect.Effect<unknown, E>,
+) {
+  return Effect.gen(function* () {
+    const { status } = yield* request("_axiom/account/status", {}).pipe(
+      Effect.flatMap((value) => decodeAxiom(AxiomAccount, value)),
+    );
+    if (
+      status.state !== "valid" ||
+      !status.account ||
+      axiomAccountKey(status.account.id) !== target.account
+    )
+      return "changed" as const;
+    // The native preview token is single use and belongs to this exact control
+    // connection. Refuse added or substituted threads even for a valid login.
+    const threadIds = [target.nativeId];
+    const preview = yield* request("_axiom/thread/delete_preview", { threadIds }).pipe(
+      Effect.flatMap((value) =>
+        decodeAxiom(
+          Schema.Struct({
+            confirmationToken: Schema.NonEmptyString,
+            threads: Schema.Array(Schema.Struct({ threadId: Schema.String })),
+          }),
+          value,
+        ),
+      ),
+    );
+    if (preview.threads.length !== 1 || preview.threads[0]?.threadId !== target.nativeId)
+      return "changed" as const;
+    const result = yield* request("_axiom/thread/delete_confirm", {
+      threadIds,
+      confirmationToken: preview.confirmationToken,
+    }).pipe(
+      Effect.flatMap((value) => decodeAxiom(Schema.Struct({ deleted: Schema.Number }), value)),
+    );
+    return result.deleted === 1 ? ("removed" as const) : ("unconfirmed" as const);
+  });
+}
 
 const DRIVER = ProviderDriverKind.make("axiom");
 const decodeSettings = Schema.decodeSync(AxiomSettings);
@@ -282,7 +324,36 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             }),
         ),
       );
+      const nativeHistory = yield* makeNativeHistory({
+        driver: DRIVER,
+        instanceId,
+        descendants: false,
+        validId: (id) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/.test(id),
+        scope: Effect.succeed(
+          historyDigest([
+            axiomConfigurationKey(config, environment),
+            processEnvironment.HOME,
+            processEnvironment.USERPROFILE,
+            processEnvironment.AXIOM_HOME,
+          ]),
+        ),
+        remove: (target) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const { client, extension } = yield* makeAxiomBackgroundControl(
+                config,
+                server.stateDir,
+                processEnvironment,
+              );
+              if (extension.features.threadCatalog !== 1) return "unavailable" as const;
+              return yield* confirmAxiomHistoryDeletion(target, (method, params) =>
+                client.raw.request(method, params),
+              );
+            }),
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+      });
       const adapter = yield* makeAxiomAdapter(config, {
+        nativeHistory,
         instanceId,
         environment: processEnvironment,
         onAccountChanged: (snapshot.refreshAfterAccountChange ?? snapshot.refresh).pipe(
@@ -299,6 +370,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
         accentColor,
         enabled,
         snapshot,
+        nativeHistory,
         adapter,
         textGeneration,
       };

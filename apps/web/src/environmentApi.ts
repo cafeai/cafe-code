@@ -46,6 +46,7 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
       getThreadTurnSubagentDetail: rpcClient.orchestration.getThreadTurnSubagentDetail,
       controlTask: rpcClient.orchestration.controlTask,
       getThreadTurnWorkLogPresence: rpcClient.orchestration.getThreadTurnWorkLogPresence,
+      previewThreadDeletion: rpcClient.orchestration.previewThreadDeletion,
       hardDeleteThread: rpcClient.orchestration.hardDeleteThread,
       setFollowUpEditHold: rpcClient.orchestration.setFollowUpEditHold,
       markThreadRead: rpcClient.orchestration.markThreadRead,

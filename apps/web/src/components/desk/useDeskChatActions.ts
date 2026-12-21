@@ -2,6 +2,9 @@ import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ContextMenuItem, ScopedThreadRef } from "@cafecode/contracts";
 import { create } from "zustand";
+import { scopedThreadKey } from "@cafecode/client-runtime";
+import { newCommandId } from "../../lib/utils";
+import { reviewPermanentDeletion } from "../../lib/providerHistoryDeletion";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
 import type { ThreadRouteTarget } from "../../threadRoutes";
@@ -132,34 +135,42 @@ export function useDeskChatActions() {
       } else {
         // Permanent deletion always asks; it is the one chat removal without
         // Undo. No stop, soft deletion or filesystem work precedes consent.
-        if (
-          !(await api.dialogs.confirm(
-            [
-              uiText(
-                'Delete chat "{title}" permanently?',
-                { title: metadata.title },
-                undefined,
-                uiLocale,
-              ),
-              uiText(
-                "This removes local chat history, activity, provider session mappings, attachments, and checkpoint metadata.",
-                undefined,
-                undefined,
-                uiLocale,
-              ),
-              uiText("This cannot be undone.", undefined, undefined, uiLocale),
-            ].join("\n"),
-          ))
-        )
-          return true;
+        const trashCommandId = newCommandId();
+        const tickets = await reviewPermanentDeletion(
+          [ref],
+          [
+            uiText(
+              'Delete chat "{title}" permanently?',
+              { title: metadata.title },
+              undefined,
+              uiLocale,
+            ),
+            uiText(
+              "This removes local chat history, activity, provider session mappings, attachments, and checkpoint metadata.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+            uiText("This cannot be undone.", undefined, undefined, uiLocale),
+          ].join("\n"),
+          uiLocale,
+          api.dialogs.confirm,
+          trashCommandId,
+        );
+        if (!tickets) return true;
         // Consent can be declined. Show progress only after a positive answer,
         // and retain it through the stop, soft deletion and purge acknowledgement.
         setActionPhase(key, "deleting");
         // Retain the established soft-delete navigation and session stop.
         // If final purge fails, recovery evidence remains in Trash;
         // do not silently retry an indeterminate destructive acknowledgement.
-        await deleteThread(ref);
-        await hardDeleteThread(ref, { confirm: false });
+        const historyTicket = tickets.get(scopedThreadKey(ref));
+        if (historyTicket) await deleteThread(ref, { trashCommandId });
+        else await deleteThread(ref);
+        await hardDeleteThread(ref, {
+          confirm: false,
+          ...(historyTicket ? { historyTicket } : {}),
+        });
       }
       const desk = useDeskStore.getState().desk;
       if (desk.environmentId === ref.environmentId) {

@@ -13,6 +13,9 @@ import {
 } from "@cafecode/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
+import { removeGeminiHistory } from "../nativeHistoryCommands.ts";
+import { geminiSubagentRecordHome } from "../acp/GeminiAcpRuntime.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -482,7 +485,35 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
           }),
         ),
       );
+      const historyHome = geminiSubagentRecordHome(input.nativeHome, environment);
+      const nativeHistory = yield* makeNativeHistory({
+        driver: DRIVER,
+        instanceId: input.instanceId,
+        scope: Effect.succeed(
+          historyHome ? historyDigest([historyHome, input.nativeHome]) : undefined,
+        ),
+        remove: ({ nativeId }) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              if (!historyHome) return "unavailable" as const;
+              const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "cafecode-gemini-history-" });
+              const cli = yield* qualifyConfiguredGeminiCli(probeOptions, cwd);
+              return yield* removeGeminiHistory({
+                id: nativeId,
+                binary: cli.binaryPath,
+                cwd,
+                nativeHome: cli.nativeHome,
+                environment,
+                spawner,
+                exists: fs.exists(
+                  historyHome + "/antigravity-cli/conversations/" + nativeId + ".db",
+                ),
+              });
+            }),
+          ),
+      });
       const adapter = yield* makeGeminiAdapter(settings, {
+        nativeHistory,
         instanceId: input.instanceId,
         environment,
         nativeHome: input.nativeHome,
@@ -559,6 +590,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         accentColor: input.accentColor,
         enabled: input.enabled,
         snapshot,
+        nativeHistory,
         adapter: { ...adapter, ...geminiLogin },
         textGeneration,
       };

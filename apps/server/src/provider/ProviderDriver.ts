@@ -72,6 +72,7 @@ export interface ProviderDriverMetadata {
  * state.
  */
 export interface ProviderInstance {
+  readonly nativeHistory?: import("./nativeHistory.ts").NativeHistory;
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind;
   readonly continuationIdentity: ProviderContinuationIdentity;

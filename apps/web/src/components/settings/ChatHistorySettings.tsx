@@ -18,6 +18,10 @@ import { type ScopedThreadRef } from "@cafecode/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { useHorizontalCanvasSwipe, usePullToRefresh } from "../../hooks/useTouchGestures";
+import { Switch } from "../ui/switch";
+import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { reportHistoryDeletion, reviewPermanentDeletion } from "../../lib/providerHistoryDeletion";
+import type { ThreadHistoryOutcome } from "@cafecode/contracts";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readWorkspaceApi } from "../../environments/workspaceApi";
 import { groupThreadHistory } from "../sidebar/standaloneNavigation.logic";
@@ -175,6 +179,33 @@ function HistorySettingsNavigation({ deleted }: { deleted: boolean }) {
         {uiText("Trash", undefined, undefined, uiLocale)}
       </Link>
     </nav>
+  );
+}
+
+function ProviderHistorySetting() {
+  const locale = useUiLocale();
+  const checked = useSettings((settings) => settings.deleteProviderHistory);
+  const { updateSettings } = useUpdateSettings();
+  const label = uiText("Also delete provider history", undefined, undefined, locale);
+  return (
+    <label className="flex items-center justify-between gap-5 rounded-xl border border-border bg-muted/25 px-4 py-3">
+      <span className="min-w-0">
+        <span className="block text-sm font-medium">{label}</span>
+        <span className="mt-1 block max-w-prose text-sm leading-relaxed text-muted-foreground">
+          {uiText(
+            "When you permanently delete a chat, include sessions Cafe created on this server. You can change this at confirmation. Archiving and moving to Trash keep provider history.",
+            undefined,
+            undefined,
+            locale,
+          )}
+        </span>
+      </span>
+      <Switch
+        aria-label={label}
+        checked={checked ?? true}
+        onCheckedChange={(value) => updateSettings({ deleteProviderHistory: value })}
+      />
+    </label>
   );
 }
 
@@ -358,6 +389,7 @@ export function ArchivedThreadsPanel() {
         onTouchEnd={tabSwipeHandlers.onTouchEnd}
         onTouchCancel={tabSwipeHandlers.onTouchCancel}
       >
+        <ProviderHistorySetting />
         {archivedGroups.length === 0 ? (
           isLoadingArchive || showArchiveSkeleton ? (
             showArchiveSkeleton ? (
@@ -493,20 +525,32 @@ function DeletedThreadGroupsSection({
   const deleteForever = async (entry: DeletedThreadGroupEntry) => {
     const api = readWorkspaceApi();
     if (!api) return;
-    const confirmed = await api.dialogs.confirm(
+    const tickets = await reviewPermanentDeletion(
+      entry.threadIds.map((id) => scopeThreadRef(entry.environmentId, id)),
       uiText(
         'Permanently delete group "{title}" and its {count, plural, one {# chat} other {# chats}}? This cannot be undone.',
         { title: entry.group.title, count: entry.threadIds.length },
         undefined,
         uiLocale,
       ),
+      uiLocale,
+      api.dialogs.confirm,
     );
-    if (!confirmed) return;
+    if (!tickets) return;
+    const outcomes: ThreadHistoryOutcome[] = [];
     setBusyKey(entry.group.id);
     let deleted = 0;
     try {
       for (const threadId of entry.threadIds) {
-        await hardDeleteThread(scopeThreadRef(entry.environmentId, threadId), {
+        const ref = scopeThreadRef(entry.environmentId, threadId);
+        const historyTicket = tickets.get(scopedThreadKey(ref));
+        await hardDeleteThread(ref, {
+          ...(historyTicket
+            ? {
+                historyTicket,
+                collectHistory: (result: ThreadHistoryOutcome) => outcomes.push(result),
+              }
+            : {}),
           confirm: false,
           refresh: false,
         });
@@ -529,6 +573,7 @@ function DeletedThreadGroupsSection({
         }),
       );
     } finally {
+      reportHistoryDeletion(outcomes, uiLocale);
       setBusyKey(null);
       onChanged();
     }
@@ -710,20 +755,31 @@ export function RecentlyDeletedThreadsPanel() {
     const api = readWorkspaceApi();
     if (!api) return;
 
-    const confirmed = await api.dialogs.confirm(
+    const tickets = await reviewPermanentDeletion(
+      deletedThreadRefs,
       uiPresentation.buildEmptyRecycleBinConfirmationMessage(deletedThreadRefs.length),
+      uiLocale,
+      api.dialogs.confirm,
     );
-    if (!confirmed) {
-      return;
-    }
-
+    if (!tickets) return;
+    const outcomes: ThreadHistoryOutcome[] = [];
     setIsEmptyingTrash(true);
     let failedCount = 0;
     let deletedCount = 0;
     try {
       for (const threadRef of deletedThreadRefs) {
         try {
-          await hardDeleteThread(threadRef, { confirm: false, refresh: false });
+          const historyTicket = tickets.get(scopedThreadKey(threadRef));
+          await hardDeleteThread(threadRef, {
+            confirm: false,
+            refresh: false,
+            ...(historyTicket
+              ? {
+                  historyTicket,
+                  collectHistory: (result: ThreadHistoryOutcome) => outcomes.push(result),
+                }
+              : {}),
+          });
           deletedCount += 1;
         } catch {
           failedCount += 1;
@@ -759,6 +815,7 @@ export function RecentlyDeletedThreadsPanel() {
         }),
       );
     } finally {
+      reportHistoryDeletion(outcomes, uiLocale);
       setIsEmptyingTrash(false);
     }
   }, [
@@ -809,6 +866,7 @@ export function RecentlyDeletedThreadsPanel() {
         onTouchEnd={tabSwipeHandlers.onTouchEnd}
         onTouchCancel={tabSwipeHandlers.onTouchCancel}
       >
+        <ProviderHistorySetting />
         <DeletedThreadGroupsSection
           entries={deletedThreadGroupEntries}
           onChanged={refreshDeletedThreads}

@@ -1718,6 +1718,26 @@ export function createOpenCodeV2Client(options: OpenCodeV2ClientOptions): Openco
       },
     },
     session: {
+      // Include archived children. A fork can have another owner even if
+      // it is hidden in the ordinary active-session listing.
+      children: async (input: { sessionID: string }, options?: { signal?: AbortSignal }) => {
+        const res = await requestJson<{ data: OpenCodeV2SessionInfo[] }>({
+          method: "GET",
+          path: "/api/session",
+          query: { parentID: input.sessionID, limit: 1 },
+          signal: options?.signal,
+        });
+        return { data: res.data.map(mapV2SessionToV1) };
+      },
+      delete: async (input: { sessionID: string }, options?: { signal?: AbortSignal }) => {
+        await requestJson<void>({
+          method: "DELETE",
+          path: "/api/session/" + encodeURIComponent(input.sessionID),
+          empty: true,
+          signal: options?.signal,
+        });
+        return { data: true };
+      },
       create: async (
         input?: {
           readonly title?: string;

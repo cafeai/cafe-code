@@ -63,6 +63,7 @@ export const ORCHESTRATION_WS_METHODS = {
   getThreadActivityDiagnostic: "orchestration.getThreadActivityDiagnostic",
   getThreadTurnSubagentDetail: "orchestration.getThreadTurnSubagentDetail",
   controlTask: "orchestration.controlTask",
+  previewThreadDeletion: "orchestration.previewThreadDeletion",
   hardDeleteThread: "orchestration.hardDeleteThread",
   setFollowUpEditHold: "orchestration.setFollowUpEditHold",
   markThreadRead: "orchestration.markThreadRead",
@@ -2985,13 +2986,57 @@ export type OrchestrationReplayEventsInput = typeof OrchestrationReplayEventsInp
 const OrchestrationReplayEventsResult = Schema.Array(OrchestrationEvent);
 export type OrchestrationReplayEventsResult = typeof OrchestrationReplayEventsResult.Type;
 
+// Preview is a distinct, read-only method. An older server must never mistake
+// a request to preview history for permission to purge a chat.
+export const ThreadDeletionPreviewInput = Schema.Struct({
+  threadId: ThreadId,
+  trashCommandId: Schema.optionalKey(CommandId),
+});
+export type ThreadDeletionPreviewInput = typeof ThreadDeletionPreviewInput.Type;
+const HistoryTicket = Schema.String.check(Schema.isMaxLength(128));
+export const ThreadDeletionPreview = Schema.Struct({
+  ticket: HistoryTicket,
+  enabled: Schema.Boolean,
+  unverified: NonNegativeInt,
+  providers: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      count: NonNegativeInt,
+      remote: Schema.Boolean,
+      descendants: Schema.Boolean,
+    }),
+  ),
+});
+export type ThreadDeletionPreview = typeof ThreadDeletionPreview.Type;
+export const ThreadHistoryOutcome = Schema.Struct({
+  removed: NonNegativeInt,
+  retained: NonNegativeInt,
+  unconfirmed: NonNegativeInt,
+  details: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      reason: Schema.Literals([
+        "unverified",
+        "shared",
+        "unavailable",
+        "busy",
+        "changed",
+        "unconfirmed",
+      ]),
+    }),
+  ),
+});
+export type ThreadHistoryOutcome = typeof ThreadHistoryOutcome.Type;
 export const ThreadHardDeleteInput = Schema.Struct({
   threadId: ThreadId,
+  // Absence is always local-only, including legacy clients.
+  historyTicket: Schema.optionalKey(HistoryTicket),
 });
 export type ThreadHardDeleteInput = typeof ThreadHardDeleteInput.Type;
 
 export const ThreadHardDeleteResult = Schema.Struct({
   deleted: Schema.Boolean,
+  history: Schema.optionalKey(ThreadHistoryOutcome),
 });
 export type ThreadHardDeleteResult = typeof ThreadHardDeleteResult.Type;
 
@@ -3086,6 +3131,10 @@ export const OrchestrationRpcSchemas = {
   getDeletedShellSnapshot: {
     input: OrchestrationCatalogInput,
     output: OrchestrationShellSnapshot,
+  },
+  previewThreadDeletion: {
+    input: ThreadDeletionPreviewInput,
+    output: ThreadDeletionPreview,
   },
   hardDeleteThread: {
     input: ThreadHardDeleteInput,

@@ -10541,6 +10541,7 @@ describe("openCodexThread", () => {
   });
 
   it("falls back to thread/start when resume fails recoverably", async () => {
+    const receipts: Array<{ nativeId: string; created: boolean }> = [];
     const calls: Array<{ method: "thread/start" | "thread/resume"; payload: unknown }> = [];
     const started = makeThreadOpenResponse("fresh-thread");
     const client = {
@@ -10569,9 +10570,14 @@ describe("openCodexThread", () => {
         requestedModel: "gpt-5.3-codex",
         serviceTier: undefined,
         resumeThreadId: "stale-thread",
+        recordHistory: ({ nativeId, created }) =>
+          Effect.sync(() => {
+            receipts.push({ nativeId, created });
+          }),
       }),
     );
 
+    assert.deepEqual(receipts, [{ nativeId: "fresh-thread", created: true }]);
     assert.equal(opened.thread.id, "fresh-thread");
     assert.deepStrictEqual(
       calls.map((call) => call.method),

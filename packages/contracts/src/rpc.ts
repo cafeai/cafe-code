@@ -772,6 +772,15 @@ export const WsOrchestrationGetDeletedShellSnapshotRpc = Rpc.make(
   },
 );
 
+export const WsOrchestrationPreviewThreadDeletionRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.previewThreadDeletion,
+  {
+    payload: OrchestrationRpcSchemas.previewThreadDeletion.input,
+    success: OrchestrationRpcSchemas.previewThreadDeletion.output,
+    error: OrchestrationGetSnapshotError,
+  },
+);
+
 export const WsOrchestrationHardDeleteThreadRpc = Rpc.make(
   ORCHESTRATION_WS_METHODS.hardDeleteThread,
   {
@@ -1117,6 +1126,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationReplayEventsRpc,
   WsOrchestrationGetArchivedShellSnapshotRpc,
   WsOrchestrationGetDeletedShellSnapshotRpc,
+  WsOrchestrationPreviewThreadDeletionRpc,
   WsOrchestrationHardDeleteThreadRpc,
   WsOrchestrationSetFollowUpEditHoldRpc,
   WsOrchestrationMarkThreadReadRpc,

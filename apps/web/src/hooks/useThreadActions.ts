@@ -31,6 +31,7 @@ import {
   isThreadDuplicationPending,
 } from "../lib/threadDuplication";
 import { readWorkspaceEnvironmentId, useWorkspaceSelection } from "../environments/workspace";
+import { reportHistoryDeletion, reviewPermanentDeletion } from "../lib/providerHistoryDeletion";
 import { readLocalApi } from "../localApi";
 import {
   selectSidebarThreadSummaryByRef,
@@ -465,7 +466,14 @@ export function useThreadActions() {
   const hardDeleteThread = useCallback(
     async (
       target: ScopedThreadRef,
-      opts: { readonly confirm?: boolean; readonly refresh?: boolean } = {},
+      opts: {
+        readonly confirm?: boolean;
+        readonly refresh?: boolean;
+        readonly historyTicket?: string | undefined;
+        readonly collectHistory?: (
+          history: import("@cafecode/contracts").ThreadHistoryOutcome,
+        ) => void;
+      } = {},
     ) => {
       const api = readEnvironmentApi(target.environmentId);
       // An unavailable exact environment is a refused action, never a completed
@@ -482,10 +490,12 @@ export function useThreadActions() {
           ),
         );
       }
+      let historyTicket = opts.historyTicket;
       if (opts.confirm !== false) {
         const localApi = readLocalApi();
         if (!localApi) return;
-        const confirmed = await localApi.dialogs.confirm(
+        const tickets = await reviewPermanentDeletion(
+          [target],
           [
             uiText("Delete this chat forever?", undefined, undefined, uiLocale),
             uiText(
@@ -495,18 +505,26 @@ export function useThreadActions() {
               uiLocale,
             ),
           ].join("\n"),
+          uiLocale,
+          localApi.dialogs.confirm,
         );
-        if (!confirmed) {
-          return;
-        }
+        if (!tickets) return;
+        historyTicket = tickets.get(scopedThreadKey(target));
       }
 
       // Only confirmed permanent deletion invalidates an unsent composer.
-      const result = await api.orchestration.hardDeleteThread({ threadId: target.threadId });
+      const result = await api.orchestration.hardDeleteThread({
+        threadId: target.threadId,
+        ...(historyTicket ? { historyTicket } : {}),
+      });
       if (!result.deleted) {
         throw new Error(
           uiText("Permanent deletion was not confirmed.", undefined, undefined, uiLocale),
         );
+      }
+      if (result.history) {
+        if (opts.collectHistory) opts.collectHistory(result.history);
+        else reportHistoryDeletion([result.history], uiLocale);
       }
       retireComposerOutbox(target.environmentId, target.threadId);
       clearComposerDraftForThread(target);
@@ -525,7 +543,13 @@ export function useThreadActions() {
    * side effect of a chat action, including a later permanent purge.
    */
   const deleteThread = useCallback(
-    async (target: ScopedThreadRef, opts: { deletedThreadKeys?: ReadonlySet<string> } = {}) => {
+    async (
+      target: ScopedThreadRef,
+      opts: {
+        deletedThreadKeys?: ReadonlySet<string>;
+        trashCommandId?: ReturnType<typeof newCommandId>;
+      } = {},
+    ) => {
       const api = readEnvironmentApi(target.environmentId);
       if (!api) {
         throw new Error(
@@ -544,7 +568,7 @@ export function useThreadActions() {
         // Thread not in main store (e.g. archived thread) — dispatch delete directly.
         await api.orchestration.dispatchCommand({
           type: "thread.delete",
-          commandId: newCommandId(),
+          commandId: opts.trashCommandId ?? newCommandId(),
           threadId: target.threadId,
         });
         refreshArchivedThreadsForEnvironment(target.environmentId);
@@ -593,7 +617,7 @@ export function useThreadActions() {
       });
       await api.orchestration.dispatchCommand({
         type: "thread.delete",
-        commandId: newCommandId(),
+        commandId: opts.trashCommandId ?? newCommandId(),
         threadId: threadRef.threadId,
       });
       refreshArchivedThreadsForEnvironment(threadRef.environmentId);

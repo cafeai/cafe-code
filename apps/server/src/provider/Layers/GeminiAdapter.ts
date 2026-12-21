@@ -269,6 +269,7 @@ interface SessionOwner {
 }
 
 export interface GeminiAdapterOptions {
+  readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
   readonly nativeHome?: string | undefined;
@@ -1814,6 +1815,13 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             invalid("startSession", "Gemini returned an invalid session identity."),
           ),
         );
+        if (options?.nativeHistory)
+          yield* options.nativeHistory.record({
+            threadId: input.threadId,
+            cwd,
+            nativeId,
+            created: !resume,
+          });
         const openingSelection = readGeminiAcpSelection(yield* runtime.getConfigOptions);
         const applied = yield* native(
           input.threadId,

@@ -34,6 +34,8 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
+import { deleteCodexHistory } from "../Layers/CodexSessionRuntime.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -312,7 +314,29 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         authentication
           .reject(identity)
           .pipe(Effect.flatMap((changed) => (changed ? refreshAfterAuthChange : Effect.void)));
+      const nativeHistory = yield* makeNativeHistory({
+        driver: DRIVER_KIND,
+        instanceId,
+        scope: Effect.succeed(
+          historyDigest([
+            homeLayout.sharedHomePath,
+            effectiveConfig.homePath,
+            effectiveEnvironment.CODEX_SQLITE_HOME,
+          ]),
+        ),
+        remove: ({ nativeId }) =>
+          deleteCodexHistory({
+            threadId: nativeId,
+            binaryPath: effectiveConfig.binaryPath,
+            cwd: serverConfig.stateDir,
+            env: {
+              ...effectiveEnvironment,
+              ...(effectiveConfig.homePath ? { CODEX_HOME: effectiveConfig.homePath } : {}),
+            },
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+      });
       const adapter = yield* makeCodexAdapter(effectiveConfig, {
+        nativeHistory,
         captureAuthenticationObserver: authentication.capture.pipe(
           Effect.map(
             (observe) => (authenticated: boolean) =>
@@ -580,6 +604,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         accentColor,
         enabled,
         snapshot,
+        nativeHistory,
         adapter: { ...adapter, ...login },
         textGeneration,
         discoverSkills,

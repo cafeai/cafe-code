@@ -13,6 +13,9 @@ import { GrokSettings, ProviderDriverKind, type ServerProvider } from "@cafecode
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
+import { grokHistoryAccount } from "../grokAccountUsage.ts";
+import { historyCommand, removeGrokHistory } from "../nativeHistoryCommands.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -213,7 +216,33 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv> = {
       );
       const lastHealthySnapshot = yield* Ref.make<ServerProvider | undefined>(undefined);
 
+      const account = grokHistoryAccount(effectiveConfig, processEnvironment, fileSystem, path);
+      const nativeHistory = yield* makeNativeHistory({
+        driver: DRIVER_KIND,
+        instanceId,
+        remote: true,
+        descendants: false,
+        scope: account.pipe(
+          Effect.map((owner) => owner && historyDigest([owner.home, owner.userId])),
+        ),
+        remove: (target) =>
+          Effect.gen(function* () {
+            const owner = yield* account;
+            if (!owner || historyDigest([owner.home, owner.userId]) !== target.scope)
+              return "changed" as const;
+            return yield* removeGrokHistory(
+              target.nativeId,
+              historyCommand(
+                childProcessSpawner,
+                effectiveConfig.binaryPath || "grok",
+                serverConfig.stateDir,
+                { ...processEnvironment, GROK_HOME: owner.home },
+              ),
+            );
+          }),
+      });
       const adapter = yield* makeGrokAdapter(effectiveConfig, {
+        nativeHistory,
         instanceId,
         environment: processEnvironment,
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
@@ -365,6 +394,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv> = {
         accentColor,
         enabled,
         snapshot,
+        nativeHistory,
         adapter: { ...adapter, ...grokLogin },
         textGeneration,
       } satisfies ProviderInstance;

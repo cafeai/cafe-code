@@ -565,6 +565,7 @@ class CodexTransportPolicyFileError extends Data.TaggedError("CodexTransportPoli
 }
 
 export interface CodexAdapterLiveOptions {
+  readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   /** Exact owning instance's cached catalogue; never runs metadata or paid probes. */
   readonly getModels?: () => Effect.Effect<
     ReadonlyArray<import("@cafecode/contracts").ServerProviderModel>
@@ -5970,6 +5971,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               })
             : undefined;
         const runtimeInput: CodexSessionRuntimeOptions = {
+          ...(options?.nativeHistory ? { recordHistory: options.nativeHistory.record } : {}),
           ...(computerUse ? { computerUse } : {}),
           secretRunnerInstructions: secretRunner.instructions,
           customInstructions:
@@ -7591,6 +7593,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           mapCodexRuntimeError(input.sourceThreadId, "thread/fork", cause),
         ),
       );
+      if (
+        options?.nativeHistory &&
+        sourceSession.cwd &&
+        isCodexResumeCursorSchema(sourceSession.resumeCursor) &&
+        resumeCursor.threadId !== sourceSession.resumeCursor.threadId
+      )
+        yield* options.nativeHistory.record({
+          threadId: input.targetThreadId,
+          nativeId: resumeCursor.threadId,
+          cwd: sourceSession.cwd,
+          created: true,
+        });
       return {
         operationId: input.operationId,
         sourceThreadId: input.sourceThreadId,

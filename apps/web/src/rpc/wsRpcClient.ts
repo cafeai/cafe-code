@@ -203,6 +203,9 @@ export interface WsRpcClient {
     readonly getThreadTurnWorkLogPresence: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.getThreadTurnWorkLogPresence
     >;
+    readonly previewThreadDeletion: RpcUnaryMethod<
+      typeof ORCHESTRATION_WS_METHODS.previewThreadDeletion
+    >;
     readonly hardDeleteThread: RpcUnaryMethod<typeof ORCHESTRATION_WS_METHODS.hardDeleteThread>;
     readonly setFollowUpEditHold: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.setFollowUpEditHold
@@ -606,6 +609,10 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
       getThreadTurnWorkLogPresence: (input) =>
         transport.request((client) =>
           client[ORCHESTRATION_WS_METHODS.getThreadTurnWorkLogPresence](input),
+        ),
+      previewThreadDeletion: (input) =>
+        transport.request((client) =>
+          client[ORCHESTRATION_WS_METHODS.previewThreadDeletion](input),
         ),
       hardDeleteThread: (input) =>
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.hardDeleteThread](input)),

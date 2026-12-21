@@ -159,6 +159,8 @@ import * as GitHubCli from "./sourceControl/GitHubCli.ts";
 import * as GitLabCli from "./sourceControl/GitLabCli.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
+import { ProviderInstanceRegistry } from "./provider/Services/ProviderInstanceRegistry.ts";
+import { makeNativeHistoryDeletion } from "./provider/nativeHistoryDeletion.ts";
 import { hardDeleteThreadLocalData } from "./orchestration/threadHardDelete.ts";
 import {
   FollowUpQueueReactor,
@@ -576,6 +578,22 @@ const makeWsRpcLayer = (
       };
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const serverSettings = yield* ServerSettingsService;
+      const historyRegistry = yield* Effect.serviceOption(ProviderInstanceRegistry);
+      const reviewUnavailable = () =>
+        new OrchestrationGetSnapshotError({
+          message: "Could not verify provider history. Review the deletion again.",
+        });
+      const historyDeletion =
+        Option.isSome(secretSql) && Option.isSome(historyRegistry)
+          ? makeNativeHistoryDeletion({
+              sql: secretSql.value,
+              registry: historyRegistry.value,
+              enabled: serverSettings.getSettings.pipe(
+                Effect.map((settings) => settings.deleteProviderHistory),
+              ),
+              owner: requireActiveOwnerSession(reviewUnavailable),
+            })
+          : undefined;
       const clientSettings = yield* ServerClientSettingsService;
       const workspaceState = yield* Effect.serviceOption(WorkspaceStateService);
       const withWorkspaceState = <A, E>(
@@ -1425,12 +1443,28 @@ const makeWsRpcLayer = (
             ),
             { "rpc.aggregate": "orchestration" },
           ),
-        [ORCHESTRATION_WS_METHODS.hardDeleteThread]: (input) =>
+        [ORCHESTRATION_WS_METHODS.previewThreadDeletion]: (input) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.previewThreadDeletion,
+            historyDeletion
+              ? historyDeletion.preview(input).pipe(Effect.mapError(reviewUnavailable))
+              : Effect.fail(reviewUnavailable()),
+            { "rpc.aggregate": "orchestration" },
+          ),
+        [ORCHESTRATION_WS_METHODS.hardDeleteThread]: ({ threadId, historyTicket }) =>
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.hardDeleteThread,
-            providerService
-              .quiesceThreadForHardDelete(input)
-              .pipe(
+            Effect.gen(function* () {
+              // Never forward the owner's ticket through the retryable daemon
+              // command ledger. Only this RPC may consume it and only once.
+              const input = { threadId };
+              const cleanup =
+                historyTicket === undefined
+                  ? undefined
+                  : historyDeletion
+                    ? yield* historyDeletion.claim(threadId, historyTicket)
+                    : yield* reviewUnavailable();
+              const result = yield* providerService.quiesceThreadForHardDelete(input).pipe(
                 // ProviderService releases its per-thread lifecycle permit
                 // before this resolves. Only then do we fence the independent
                 // ingestion worker and drain items that raced with adapter
@@ -1444,27 +1478,29 @@ const makeWsRpcLayer = (
                     : Effect.void,
                 ),
                 Effect.tap(() => providerRuntimeIngestion.completeThreadHardDelete(input)),
-              )
-              .pipe(
-                Effect.tapError((cause) =>
-                  Effect.logWarning("thread hard delete failed", {
-                    threadId: input.threadId,
-                    failureTag:
-                      typeof cause === "object" && cause !== null && "_tag" in cause
-                        ? String(cause._tag)
-                        : "unknown",
-                  }),
-                ),
-                // Filesystem and SQL failures can carry local paths or raw
-                // statement details. Keep those diagnostics server-side and
-                // expose a fixed RPC error to every authenticated client.
-                Effect.mapError(
-                  () =>
-                    new OrchestrationGetSnapshotError({
-                      message: "Failed to permanently delete thread",
-                    }),
-                ),
+              );
+              if (!result.deleted || !cleanup) return result;
+              return { ...result, history: yield* cleanup };
+            }).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("thread hard delete failed", {
+                  threadId,
+                  failureTag:
+                    typeof cause === "object" && cause !== null && "_tag" in cause
+                      ? String(cause._tag)
+                      : "unknown",
+                }),
               ),
+              // Filesystem and SQL failures can carry local paths or raw
+              // statement details. Keep those diagnostics server-side and
+              // expose a fixed RPC error to every authenticated client.
+              Effect.mapError(
+                () =>
+                  new OrchestrationGetSnapshotError({
+                    message: "Failed to permanently delete thread",
+                  }),
+              ),
+            ),
             { "rpc.aggregate": "orchestration" },
           ),
         [ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal]: (input) =>

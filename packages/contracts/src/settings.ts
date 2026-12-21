@@ -1062,6 +1062,7 @@ const HttpsCertificateNames = Schema.Array(
 ).check(Schema.isMaxLength(MAX_HTTPS_CERTIFICATE_NAMES));
 
 export const ServerSettings = Schema.Struct({
+  deleteProviderHistory: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   // Null preserves already provisioned private-pilot profiles on upgrade.
   relayEnabled: Schema.NullOr(Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -1209,6 +1210,7 @@ const OpenCodeSettingsPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  deleteProviderHistory: Schema.optionalKey(Schema.Boolean),
   relayEnabled: Schema.optionalKey(Schema.Boolean),
   relayP2pEnabled: Schema.optionalKey(Schema.Boolean),
   relayNetworks: Schema.optionalKey(

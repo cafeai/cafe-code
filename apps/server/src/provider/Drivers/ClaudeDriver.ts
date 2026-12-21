@@ -16,6 +16,8 @@ import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@cafeco
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
+import { deleteClaudeHistory } from "../claudeNativeHistory.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -27,7 +29,11 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import { ServerConfig } from "../../config.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { makeClaudeAdapter } from "../Layers/ClaudeAdapter.ts";
+import {
+  makeClaudeAdapter,
+  resolveClaudeConfigDirectory,
+  claudeProjectDirectoryName,
+} from "../Layers/ClaudeAdapter.ts";
 import { claudeCommandsConfigurationKey } from "../claudeCommands.ts";
 import {
   checkClaudeProviderStatus,
@@ -229,7 +235,27 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       const nativeModelsRef = yield* Ref.make<ReadonlyArray<ClaudeNativeModel> | undefined>(
         undefined,
       );
+      const historyRoot = resolveEnvironment.pipe(
+        Effect.map((env) => resolveClaudeConfigDirectory(path, env)),
+      );
+      const nativeHistory = yield* makeNativeHistory({
+        driver: DRIVER_KIND,
+        instanceId,
+        scope: historyRoot.pipe(Effect.map((root) => historyDigest([root]))),
+        remove: (target) =>
+          Effect.gen(function* () {
+            const root = yield* historyRoot;
+            if (historyDigest([root]) !== target.scope) return "changed" as const;
+            return yield* deleteClaudeHistory({
+              root,
+              cwd: target.cwd,
+              id: target.nativeId,
+              project: claudeProjectDirectoryName(path, target.cwd),
+            });
+          }),
+      });
       const adapterOptions = {
+        nativeHistory,
         commandCatalogConfigurationKey: claudeCommandsConfigurationKey({
           config,
           environment,
@@ -369,6 +395,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         accentColor,
         enabled,
         snapshot,
+        nativeHistory,
         adapter: { ...adapter, ...claudeLogin },
         textGeneration,
         readAccountQuota: accountQuota.read,

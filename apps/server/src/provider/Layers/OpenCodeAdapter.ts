@@ -217,6 +217,7 @@ interface OpenCodeSessionContext {
 }
 
 export interface OpenCodeAdapterLiveOptions {
+  readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
   readonly nativeEventLogPath?: string;
@@ -1676,6 +1677,13 @@ export function makeOpenCodeAdapter(
                   }
                 }
               }
+              if (options?.nativeHistory)
+                yield* options.nativeHistory.record({
+                  threadId: input.threadId,
+                  cwd: directory,
+                  nativeId: openCodeSession.data.id,
+                  created: !resume,
+                });
               const resumeCursor = yield* decodeOpenCodeResume({
                 schemaVersion: 1,
                 sessionId: openCodeSession.data.id,

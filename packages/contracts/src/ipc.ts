@@ -115,6 +115,8 @@ import type {
   ProviderJournalMessageRepairResult,
   ProviderThreadAssistantMessagesRepairInput,
   ProviderThreadAssistantMessagesRepairResult,
+  ThreadDeletionPreview,
+  ThreadDeletionPreviewInput,
   ThreadHardDeleteInput,
   ThreadHardDeleteResult,
   OrchestrationSubscribeThreadInput,
@@ -831,6 +833,7 @@ export interface EnvironmentApi {
     getThreadTurnWorkLogPresence: (
       input: OrchestrationThreadTurnWorkLogPresenceInput,
     ) => Promise<OrchestrationThreadTurnWorkLogPresenceResult>;
+    previewThreadDeletion: (input: ThreadDeletionPreviewInput) => Promise<ThreadDeletionPreview>;
     hardDeleteThread: (input: ThreadHardDeleteInput) => Promise<ThreadHardDeleteResult>;
     setFollowUpEditHold?: (input: FollowUpEditHoldInput) => Promise<void>;
     markThreadRead?: (

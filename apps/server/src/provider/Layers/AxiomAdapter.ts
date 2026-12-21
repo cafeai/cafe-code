@@ -315,6 +315,7 @@ export function axiomQuestionOptions(
 }
 
 export interface AxiomAdapterOptions<BrowserError = never> {
+  readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
   readonly makeRuntime?: typeof makeAxiomRuntime;
@@ -1253,6 +1254,14 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             : undefined;
           if (!modelId || !selectedModel || !isAdmittedAxiomProvider(selectedModel.providerId))
             return yield* invalid("startSession", "Axiom did not select a supported model.");
+          if (options?.nativeHistory && input.cwd && identity.frontend === "desktop-chat")
+            yield* options.nativeHistory.record({
+              threadId: input.threadId,
+              cwd: input.cwd,
+              nativeId: started.sessionId,
+              created: !resume,
+              account: identity.accountKey,
+            });
           const timestamp = yield* now;
           const session: ProviderSession = {
             provider: PROVIDER,
