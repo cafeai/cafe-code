@@ -7,22 +7,43 @@ import {
   type ServerProviderDeviceLoginEvent,
 } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { afterEach, assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { ServerConfig } from "../../config.ts";
 import { prepareProviderHome, resolveProviderProfileAdmission } from "../debugProviderProfile.ts";
+import { clearLatestProviderVersionCacheForTests } from "../providerMaintenance.ts";
 import { GeminiDriver, geminiQuotaSourceFromStat } from "./GeminiDriver.ts";
+
+const makeManifestHttpClient = (latestVersion: string | null) =>
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          latestVersion === null
+            ? new Response("Unavailable", { status: 503 })
+            : Response.json({ version: latestVersion }),
+        ),
+      ),
+    ),
+  );
 
 const configLayer = ServerConfig.layerTest(process.cwd(), {
   prefix: "cafecode-gemini-driver-test-",
-}).pipe(Layer.provideMerge(NodeServices.layer));
+}).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, makeManifestHttpClient(null))));
+
+afterEach(() => {
+  clearLatestProviderVersionCacheForTests();
+});
 const fixture = fileURLToPath(new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url));
 
 it.live(
@@ -692,3 +713,86 @@ it("preserves exact 64-bit Windows NTFS File IDs when identifying the Gemini quo
     }),
   );
 });
+
+it.live(
+  "enriches Gemini snapshots with release-manifest version advisories and reports version on unauthenticated and private-home-unsupported failures",
+  () =>
+    Effect.gen(function* () {
+      const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
+      const tempRoot = yield* fs.makeTempDirectoryScoped({
+        prefix: "cafecode-gemini-advisory-",
+      });
+      const instanceId = ProviderInstanceId.make("gemini-advisory");
+      let version = "1.5.28";
+      let authRequired = false;
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+          return native.spawn(command);
+        }
+        return native.spawn(
+          ChildProcess.make(command.command, [fixture, ...command.args], {
+            ...command.options,
+            env: {
+              ...command.options.env,
+              CAFE_GEMINI_FIXTURE_NATIVE_VERSION: version,
+              ...(authRequired ? { CAFE_GEMINI_FIXTURE_CATALOG_ERROR_CODE: "-32000" } : {}),
+            },
+          }),
+        );
+      });
+
+      const instance = yield* GeminiDriver.create({
+        instanceId,
+        displayName: undefined,
+        nativeHome: tempRoot,
+        enabled: true,
+        environment: [],
+        config: { ...GeminiDriver.defaultConfig(), binaryPath: process.execPath },
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provide(makeManifestHttpClient("1.6.1")),
+      );
+
+      const enrichedOutdated = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.versionAdvisory?.status === "behind_latest"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      const ready = yield* instance.snapshot.refresh;
+      assert.equal(ready.version, "1.5.28");
+      const outdated = yield* Fiber.join(enrichedOutdated);
+      assert.equal(outdated._tag, "Some");
+      if (outdated._tag === "Some") {
+        assert.equal(outdated.value.versionAdvisory?.status, "behind_latest");
+        assert.equal(outdated.value.versionAdvisory?.latestVersion, "1.6.1");
+        assert.equal(outdated.value.versionAdvisory?.canUpdate, false);
+        assert.isNull(outdated.value.versionAdvisory?.updateCommand);
+      }
+
+      // Unauthenticated ACP failure still retains the qualified CLI version.
+      authRequired = true;
+      const unauth = yield* instance.snapshot.refresh;
+      assert.equal(unauth.auth.status, "unauthenticated");
+      assert.equal(unauth.version, "1.5.28");
+
+      // Private-home-unsupported failure retains the parsed CLI version so Settings can surface updates.
+      authRequired = false;
+      version = "1.5.15";
+      const tooOld = yield* instance.snapshot.refresh;
+      assert.equal(tooOld.installed, true);
+      assert.equal(tooOld.version, "1.5.15");
+
+      // Once updated to latest, advisory transitions to current.
+      version = "1.6.1";
+      const enrichedCurrent = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.versionAdvisory?.status === "current"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      const current = yield* instance.snapshot.refresh;
+      assert.equal(current.version, "1.6.1");
+      const settled = yield* Fiber.join(enrichedCurrent);
+      assert.equal(settled._tag, "Some");
+    }).pipe(Effect.provide(configLayer)),
+);

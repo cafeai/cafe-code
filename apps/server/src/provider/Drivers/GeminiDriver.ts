@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { HttpClient } from "effect/unstable/http";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import { APPLICATION_VERSION } from "../../applicationVersion.ts";
@@ -40,10 +41,11 @@ import {
   geminiVerificationUrlFromJsonRpcLine,
   makeGeminiLogin,
 } from "../geminiLogin.ts";
+import { resolveGeminiMaintenanceCapabilitiesEffect } from "../geminiMaintenance.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { defaultProviderContinuationIdentity, type ProviderDriver } from "../ProviderDriver.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
+import { enrichProviderSnapshotWithVersionAdvisory } from "../providerMaintenance.ts";
 import { buildServerProvider, type ProviderProbeResult } from "../providerSnapshot.ts";
 
 const DRIVER = ProviderDriverKind.make("gemini");
@@ -53,6 +55,7 @@ const decodeSettings = Schema.decodeSync(GeminiSettings);
 export type GeminiDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
+  | HttpClient.HttpClient
   | ServerConfig;
 
 function unsupportedTextGeneration(operation: keyof TextGenerationShape) {
@@ -217,10 +220,16 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
       const ownerScope = yield* Effect.scope;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fs = yield* FileSystem.FileSystem;
+      const httpClient = yield* HttpClient.HttpClient;
       const settings = { ...input.config, enabled: input.enabled };
       const environment =
         input.processEnvironment ?? mergeProviderInstanceEnvironment(input.environment);
       const probeOptions = { settings, nativeHome: input.nativeHome, environment, spawner, fs };
+      const resolveMaintenanceCapabilities = resolveGeminiMaintenanceCapabilitiesEffect({
+        binaryPath: settings.binaryPath,
+        env: environment,
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs));
+      let currentMaintenanceCapabilities = yield* resolveMaintenanceCapabilities;
       // Both probe paths run under this exact managed owner's snapshot
       // mutation permit. Keep only one observed report in memory. A rebuilt
       // owner cannot borrow it, even when it reuses the configured id.
@@ -352,6 +361,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         lastVerificationUrl = null;
         const checkedAt = DateTime.formatIso(yield* DateTime.now);
         if (!input.enabled) return snapshotFor(checkedAt, pending);
+        currentMaintenanceCapabilities = yield* resolveMaintenanceCapabilities;
         const { result, qualifiedCli, verificationUrl } = yield* discoverGeminiModels(probeOptions);
         if (result._tag === "Success") {
           const quotaOutcome = yield* readQuotaOutcome(result.success.cli);
@@ -412,9 +422,16 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         const historicalSource =
           !unauthenticated && qualifiedCli ? yield* geminiQuotaSource(qualifiedCli) : null;
         const accountRateLimits = historicalQuota(historicalSource);
+        const observedVersion =
+          unauthenticated && qualifiedCli
+            ? qualifiedCli.version
+            : error._tag === "GeminiCliQualificationError" &&
+                error.reason === "private-home-unsupported"
+              ? (error.version ?? null)
+              : null;
         return snapshotFor(checkedAt, {
           installed,
-          version: null,
+          version: observedVersion,
           status: unauthenticated ? "warning" : "error",
           auth: { status: unauthenticated ? "unauthenticated" : "unknown" },
           ...(canLogIn
@@ -467,17 +484,19 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         environment,
         nativeHome: input.nativeHome,
       });
-      const snapshot = yield* makeManagedServerProvider({
-        maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
-          provider: DRIVER,
-          packageName: null,
-        }),
+      const baseSnapshot = yield* makeManagedServerProvider({
+        maintenanceCapabilities: currentMaintenanceCapabilities,
         getSettings: Effect.succeed(settings),
         streamSettings: Stream.never,
         haveSettingsChanged: () => false,
         initialSnapshot: () =>
           DateTime.now.pipe(Effect.map((now) => snapshotFor(DateTime.formatIso(now), pending))),
         checkProvider,
+        enrichSnapshot: ({ snapshot, publishSnapshot }) =>
+          enrichProviderSnapshotWithVersionAdvisory(snapshot, currentMaintenanceCapabilities).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
+          ),
         refreshAccountUsage: ({ snapshot }) => {
           if (!settings.enabled || snapshot.auth.status === "unauthenticated") {
             return Effect.succeed(null);
@@ -504,6 +523,15 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
             }),
         ),
       );
+      const snapshot: typeof baseSnapshot = {
+        ...baseSnapshot,
+        get maintenanceCapabilities() {
+          return currentMaintenanceCapabilities;
+        },
+        get streamChanges() {
+          return baseSnapshot.streamChanges;
+        },
+      };
       scheduleVerificationStatusRefresh = () =>
         snapshot.refresh.pipe(Effect.ignore, Effect.forkIn(ownerScope), Effect.asVoid);
       const geminiLogin = yield* makeGeminiLogin({

@@ -32,14 +32,21 @@ import {
   type ProviderMaintenanceCapabilities,
 } from "./providerMaintenance.ts";
 import { CLAUDE_PROVIDER_MAINTENANCE } from "./claudeMaintenance.ts";
+import {
+  GEMINI_HOMEBREW_CASK_API_URL,
+  GEMINI_RELEASE_MANIFEST_BASE_URL,
+  resolveGeminiMaintenanceCapabilities,
+} from "./geminiMaintenance.ts";
 
 const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const GEMINI_DRIVER = ProviderDriverKind.make("gemini");
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
 const CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
+const GEMINI_INSTANCE_ID = ProviderInstanceId.make("gemini");
 const encoder = new TextEncoder();
 
 afterEach(() => {
@@ -154,6 +161,7 @@ function mockSpawnerLayer(
   handler: (
     command: string,
     args: ReadonlyArray<string>,
+    env?: NodeJS.ProcessEnv,
   ) => {
     readonly stdout?: string;
     readonly stderr?: string;
@@ -167,8 +175,11 @@ function mockSpawnerLayer(
       const childProcess = command as unknown as {
         readonly command: string;
         readonly args: ReadonlyArray<string>;
+        readonly options?: { readonly env?: NodeJS.ProcessEnv };
       };
-      return Effect.succeed(mockHandle(handler(childProcess.command, childProcess.args)));
+      return Effect.succeed(
+        mockHandle(handler(childProcess.command, childProcess.args, childProcess.options?.env)),
+      );
     }),
   );
 }
@@ -224,6 +235,7 @@ function makeRegistry(
 
     return {
       registry,
+      providersRef,
       updateStatesRef,
     };
   });
@@ -1500,4 +1512,243 @@ describe("providerMaintenanceRunner", () => {
       );
     },
   );
+
+  it.effect(
+    "runs native Gemini updates with AGY_CLI_DISABLE_AUTO_UPDATE stripped and verifies against the Antigravity release manifest",
+    () => {
+      const calls: Array<{
+        command: string;
+        args: ReadonlyArray<string>;
+        disableAutoUpdate: string | undefined;
+      }> = [];
+      const isWin32 = process.platform === "win32";
+      const nativePath = isWin32
+        ? "C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe"
+        : "/Users/alice/.local/bin/agy";
+      const capabilities = resolveGeminiMaintenanceCapabilities({
+        binaryPath: nativePath,
+        realCommandPath: nativePath,
+        platform: isWin32 ? "win32" : "darwin",
+        arch: isWin32 ? "x64" : "arm64",
+        env: {
+          HOME: "/Users/alice",
+          AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        },
+        ...(isWin32
+          ? {
+              probeFile: (candidate) => candidate.toLowerCase() === nativePath.toLowerCase(),
+              resolveRealPath: () => nativePath,
+            }
+          : {}),
+      });
+      const expectedManifestUrl = `${GEMINI_RELEASE_MANIFEST_BASE_URL}/${isWin32 ? "windows_amd64" : "darwin_arm64"}.json`;
+      const baseGeminiProvider: ServerProvider = {
+        ...baseProvider,
+        instanceId: GEMINI_INSTANCE_ID,
+        driver: GEMINI_DRIVER,
+        version: "1.5.28",
+      };
+
+      return Effect.gen(function* () {
+        assert.notStrictEqual(capabilities.update, null);
+        const { registry, providersRef } = yield* makeRegistry(baseGeminiProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+          refreshInstance: () =>
+            Ref.updateAndGet(providersRef, (providers) =>
+              providers.map((provider) =>
+                provider.instanceId === GEMINI_INSTANCE_ID
+                  ? { ...provider, version: "1.6.1" }
+                  : provider,
+              ),
+            ),
+        });
+
+        const result = yield* updater.updateProvider({
+          provider: GEMINI_DRIVER,
+          instanceId: GEMINI_INSTANCE_ID,
+        });
+
+        assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+        assert.strictEqual(result.providers[0]?.updateState?.message, "Provider updated.");
+        assert.deepStrictEqual(calls, [
+          {
+            command: nativePath,
+            args: ["update"],
+            disableAutoUpdate: undefined,
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    request.url === expectedManifestUrl
+                      ? Response.json({ version: "1.6.1" })
+                      : new Response("Not found", { status: 404 }),
+                  ),
+                ),
+              ),
+            ),
+            mockSpawnerLayer((command, args, env) => {
+              calls.push({
+                command,
+                args,
+                disableAutoUpdate: env?.AGY_CLI_DISABLE_AUTO_UPDATE,
+              });
+              return { stdout: "Updated Antigravity CLI to 1.6.1" };
+            }),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "marks Gemini updates as unchanged when the refreshed CLI version stays behind the release manifest",
+    () => {
+      const isWin32 = process.platform === "win32";
+      const nativePath = isWin32
+        ? "C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe"
+        : "/Users/alice/.local/bin/agy";
+      const capabilities = resolveGeminiMaintenanceCapabilities({
+        binaryPath: nativePath,
+        realCommandPath: nativePath,
+        platform: isWin32 ? "win32" : "darwin",
+        arch: isWin32 ? "x64" : "arm64",
+        ...(isWin32
+          ? {
+              probeFile: (candidate) => candidate.toLowerCase() === nativePath.toLowerCase(),
+              resolveRealPath: () => nativePath,
+            }
+          : {}),
+      });
+      const expectedManifestUrl = `${GEMINI_RELEASE_MANIFEST_BASE_URL}/${isWin32 ? "windows_amd64" : "darwin_arm64"}.json`;
+      const baseGeminiProvider: ServerProvider = {
+        ...baseProvider,
+        instanceId: GEMINI_INSTANCE_ID,
+        driver: GEMINI_DRIVER,
+        version: "1.5.28",
+      };
+
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseGeminiProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+        });
+
+        const result = yield* updater.updateProvider({
+          provider: GEMINI_DRIVER,
+          instanceId: GEMINI_INSTANCE_ID,
+        });
+
+        assert.strictEqual(result.providers[0]?.updateState?.status, "unchanged");
+        assert.strictEqual(
+          result.providers[0]?.updateState?.message,
+          "Update command completed, but Cafe Code still detects an outdated provider version.",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    request.url === expectedManifestUrl
+                      ? Response.json({ version: "1.6.1" })
+                      : new Response("Not found", { status: 404 }),
+                  ),
+                ),
+              ),
+            ),
+            mockSpawnerLayer(() => ({ stdout: "Already up to date" })),
+          ),
+        ),
+      );
+    },
+  );
+
+  if (process.platform !== "win32") {
+    it.effect(
+      "runs Homebrew cask upgrades for Gemini and verifies against the Homebrew cask API",
+      () => {
+        const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+        const capabilities = resolveGeminiMaintenanceCapabilities({
+          binaryPath: "/opt/homebrew/bin/agy",
+          realCommandPath:
+            "/opt/homebrew/Caskroom/antigravity-cli/1.5.28,123/.homebrew-command-wrappers/agy",
+          platform: "darwin",
+          arch: "arm64",
+        });
+        const baseGeminiProvider: ServerProvider = {
+          ...baseProvider,
+          instanceId: GEMINI_INSTANCE_ID,
+          driver: GEMINI_DRIVER,
+          version: "1.5.28",
+        };
+
+        return Effect.gen(function* () {
+          const { registry, providersRef } = yield* makeRegistry(baseGeminiProvider);
+          const updater = yield* makeTestRunner({
+            ...registry,
+            getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+            refreshInstance: () =>
+              Ref.updateAndGet(providersRef, (providers) =>
+                providers.map((provider) =>
+                  provider.instanceId === GEMINI_INSTANCE_ID
+                    ? { ...provider, version: "1.6.1" }
+                    : provider,
+                ),
+              ),
+          });
+
+          const result = yield* updater.updateProvider({
+            provider: GEMINI_DRIVER,
+            instanceId: GEMINI_INSTANCE_ID,
+          });
+
+          assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+          assert.deepStrictEqual(calls, [
+            {
+              command: "brew",
+              args: ["upgrade", "--cask", "antigravity-cli"],
+            },
+          ]);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((request) =>
+                  Effect.succeed(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      request.url === GEMINI_HOMEBREW_CASK_API_URL
+                        ? Response.json({
+                            token: "antigravity-cli",
+                            version: "1.6.1,5833254750781440",
+                          })
+                        : new Response("Not found", { status: 404 }),
+                    ),
+                  ),
+                ),
+              ),
+              mockSpawnerLayer((command, args) => {
+                calls.push({ command, args });
+                return { stdout: "antigravity-cli was successfully upgraded!" };
+              }),
+            ),
+          ),
+        );
+      },
+    );
+  }
 });

@@ -675,4 +675,54 @@ describe("provider update failure target identity", () => {
       getProviderUpdateProgressToastView({ providers: [malformed], providerCount: 1 }).title,
     ).toBe("Provider update failed");
   });
+
+  it("formats Gemini provider update toasts and failure titles with the canonical Gemini display name", () => {
+    const candidate = updateCandidate({
+      driver: driver("gemini"),
+      version: "1.5.28",
+      latestVersion: "1.6.1",
+      updateCommand: "agy update",
+      canUpdate: true,
+    });
+    const initial = getProviderUpdateInitialToastView({
+      updateProviders: [candidate],
+      oneClickProviders: [candidate],
+    });
+    expect(initial.title).toBe("Update available: Gemini v1.6.1");
+
+    const failed = getProviderUpdateProgressToastView({
+      providers: [
+        provider({
+          driver: driver("gemini"),
+          version: "1.5.28",
+          latestVersion: "1.6.1",
+          updateCommand: "agy update",
+          updateState: failure,
+        }),
+      ],
+      providerCount: 1,
+    });
+    expect(failed.title).toBe("Gemini update failed");
+
+    const succeededPill = getProviderUpdateSidebarPillView(
+      [
+        provider({
+          driver: driver("gemini"),
+          version: "1.6.1",
+          latestVersion: "1.6.1",
+          advisoryStatus: "current",
+          updateCommand: "agy update",
+          updateState: {
+            status: "succeeded",
+            startedAt: checkedAt,
+            finishedAt: laterCheckedAt,
+            message: "Provider updated.",
+            output: null,
+          },
+        }),
+      ],
+      { visibleAfterIso: sessionStartedAt },
+    );
+    expect(succeededPill?.title).toBe("Gemini updated: v1.6.1");
+  });
 });

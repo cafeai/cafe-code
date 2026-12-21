@@ -88,4 +88,10 @@ Cafe attaches its management MCP when it opens or resumes a Gemini session. The 
 
 Cafe Secrets is supported when the configured Antigravity CLI advertises `_meta.antigravity.systemPrompt.append` capability during ACP initialization. On open and resume/load, Cafe attaches a fresh chat-bound private runner invocation through `_meta.antigravity.systemPrompt.append`. Gemini calls the runner through its ordinary shell tool and permission policy without any blanket approval. Composer sends, steering, queued follow-ups, and structured ACP form elicitation free-text answers all participate; older or unconfirmed CLIs fail closed on secret-bearing messages while keeping reference-free chats available. [Cafe Secrets](cafe-secrets.md)
 
+### Antigravity CLI updates
+
+Cafe disables Antigravity CLI background auto-updates (`AGY_CLI_DISABLE_AUTO_UPDATE=true`) for live ACP sessions, login, quota, and version probes so the binary is never replaced underneath an active process. Instead, Cafe checks for newer Antigravity CLI releases against Google's official per-platform release manifest (or Homebrew's `antigravity-cli` cask metadata for canonical Homebrew Caskroom installs) and surfaces update advisories in the launch notification, sidebar, and **Settings → Agents**.
+
+When the configured executable resolves to a qualified standalone installation (`~/.local/bin/agy` on macOS/Linux or `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows), **Update now** runs that exact binary's `agy update` command (with `AGY_CLI_DISABLE_AUTO_UPDATE` cleared for the update process) and verifies the refreshed CLI version. When it resolves canonically into a known Homebrew `antigravity-cli` Caskroom installation on macOS or Linux, **Update now** runs `brew upgrade --cask antigravity-cli`. Custom or unrecognized paths remain manual-only while still showing version advisories. [Provider update diagnostics](provider-update-diagnostics.md)
+
 Gemini uses one workspace per session. Cafe sandbox overrides and thread goals are unavailable for this provider.

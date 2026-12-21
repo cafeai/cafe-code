@@ -29,6 +29,7 @@ const CLI_FILE_AUTH_ENV = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 export class GeminiCliQualificationError extends Data.TaggedError("GeminiCliQualificationError")<{
   readonly reason: "missing" | "unsupported" | "timeout" | "execution" | "private-home-unsupported";
   readonly message: string;
+  readonly version?: string | undefined;
 }> {}
 
 export function geminiPrivateHomeScope(nativeHome: string | undefined): string | undefined {
@@ -164,6 +165,7 @@ export const qualifyGeminiCli = Effect.fn("qualifyGeminiCli")(function* (
     return yield* new GeminiCliQualificationError({
       reason: "private-home-unsupported",
       message: `Private Antigravity homes require Antigravity CLI ${MINIMUM_PRIVATE_HOME_VERSION} or newer. Update the CLI, or add an instance that uses the existing native home.`,
+      version,
     });
   }
   return { binaryPath, version, nativeHome };

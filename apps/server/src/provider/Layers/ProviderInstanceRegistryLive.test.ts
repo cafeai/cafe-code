@@ -254,7 +254,7 @@ describe("Debug profile provider construction boundary", () => {
       }).pipe(
         Effect.provide(
           ServerConfig.layerTest(process.cwd(), { prefix: "gemini-home-test-" }).pipe(
-            Layer.provideMerge(NodeServices.layer),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, TestHttpClientLive)),
           ),
         ),
       ),

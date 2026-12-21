@@ -270,9 +270,12 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<
 
 // ── Provider display names ────────────────────────────────────────────
 
+const GEMINI_DRIVER_KIND = ProviderDriverKind.make("gemini");
+
 export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>> = {
   [CODEX_DRIVER_KIND]: "Codex",
   [CLAUDE_DRIVER_KIND]: "Claude",
+  [GEMINI_DRIVER_KIND]: "Gemini",
   [GROK_DRIVER_KIND]: "Grok Build",
   [OPENCODE_DRIVER_KIND]: "OpenCode",
 };
