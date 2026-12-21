@@ -241,6 +241,29 @@ describe("normalizeModelSlug", () => {
     // persisted value names its newer version explicitly.
     expect(normalizeModelSlug("fable", claude)).toBe("claude-fable-5");
     expect(normalizeModelSlug("fable[1m]", claude)).toBe("claude-fable-5");
+    for (const alias of [
+      "opus-5.6",
+      "claude-opus-5.6",
+      "opus-5-6",
+      "opus5.6",
+      "opus56",
+      "opus_5_6",
+      "claude-opus-5-6[1m]",
+      "opus-5-6[1m]",
+    ])
+      expect(normalizeModelSlug(alias, claude)).toBe("claude-opus-5-6");
+    for (const alias of [
+      "sonnet-5.6",
+      "claude-sonnet-5.6",
+      "sonnet-5-6",
+      "sonnet5.6",
+      "sonnet56",
+      "sonnet_5_6",
+      "claude-sonnet-5-6[1m]",
+      "sonnet-5-6[1m]",
+    ])
+      expect(normalizeModelSlug(alias, claude)).toBe("claude-sonnet-5-6");
+    // Bare aliases keep their saved meaning; only explicit 5.6 names advance.
     expect(normalizeModelSlug("default", claude)).toBe("claude-opus-5-5");
     expect(normalizeModelSlug("opus", claude)).toBe("claude-opus-5-5");
     expect(normalizeModelSlug("opus-5.5", claude)).toBe("claude-opus-5-5");

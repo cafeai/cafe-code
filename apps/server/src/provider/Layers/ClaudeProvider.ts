@@ -166,6 +166,18 @@ function decodeClaudeModelCatalog(raw: unknown) {
 // Boolean defaults Off so ordinary composer dispatch explicitly preserves
 // Standard instead of inheriting an unrelated native Fast setting. Explicit
 // user choices and live native capability narrowing remain authoritative.
+// Opus 5.6 and Sonnet 5.6 (verified 2026-12-21) require CLI 2.1.354 and
+// default to Medium with all five concrete efforts and native 1M context:
+// https://code.claude.com/docs/en/model-config
+// Opus 5.6's Fast Boolean defaults Off, as for Fable 5.2, so ordinary dispatch
+// sends an explicit Standard. On the Anthropic API, including subscriptions,
+// Fast is not generally available for Opus 5.6, and with Fast on Claude Code
+// runs Opus 5.5 instead (https://code.claude.com/docs/en/fast-mode); omitting
+// the setting would let a persisted native Fast choice swap the model. Native
+// supportsFastMode=false still removes the toggle where it is unavailable.
+// Sonnet 5.6 has no Fast mode and, like Sonnet 5.5, no context selector. Opus 5.6 is listed after
+// Opus 5.5 so it does not become the first built-in fallback: it requires
+// 30-day data retention, and Enterprise keeps Opus 5.5 as its default.
 const DECODED_CLAUDE_MODEL_CATALOG = decodeClaudeModelCatalog(claudeModelCatalog);
 const VERSIONED_BUILT_IN_MODELS = DECODED_CLAUDE_MODEL_CATALOG.models;
 const BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = VERSIONED_BUILT_IN_MODELS.map(

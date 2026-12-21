@@ -58,6 +58,10 @@ const BUNDLED_RATES: ReadonlyArray<readonly [prefix: string, rate: ModelRate]> =
   // These are 5-minute cache-write rates. Verified one-hour writes use the
   // documented 2x base input rate; unclassified writes use this fallback rate.
   // Fast mode and regional processing remain outside this estimate.
+  // Verified 2026-12-21: https://platform.claude.com/docs/en/models/opus-5-6/overview.
+  // Without its own row, the claude-opus-5 prefix would absorb Opus 5.6 at
+  // Opus 5's higher rates.
+  ["claude-opus-5-6", { input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20 }],
   ["claude-opus-5-5", { input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20 }],
   ["claude-opus-5", { input: 5, cachedInput: 0.5, cacheWrite: 6.25, output: 25 }],
   ["claude-opus-4-8", { input: 5, cachedInput: 0.5, cacheWrite: 6.25, output: 25 }],
@@ -70,6 +74,9 @@ const BUNDLED_RATES: ReadonlyArray<readonly [prefix: string, rate: ModelRate]> =
   // The October 7 cache-read reduction applies to Sonnet 5.5 only. Its longer
   // prefix must not change historical Sonnet 5's separate standard rate.
   ["claude-sonnet-5-5", { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 }],
+  // Verified 2026-12-21: https://platform.claude.com/docs/en/models/sonnet-5-6/overview.
+  // Sonnet 5.6 keeps Sonnet 5.5's reduced cache reads, not Sonnet 5's prefix rate.
+  ["claude-sonnet-5-6", { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 }],
   ["claude-sonnet-5", { input: 2, cachedInput: 0.2, cacheWrite: 2.5, output: 10 }],
   ["claude-sonnet", { input: 3, cachedInput: 0.3, cacheWrite: 3.75, output: 15 }],
   // Haiku 5.5's standard baseline covers prompts up to 100K tokens. Individual

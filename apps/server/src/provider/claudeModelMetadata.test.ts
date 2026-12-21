@@ -68,8 +68,8 @@ describe("Claude native model metadata", () => {
       // fallback used when a provider has no saved selection.
       expect(models[0]?.slug).toBe("claude-opus-5-5");
     }
-    expect(formatClaudeModelUpgradeMessage("2.1.320")).toContain("2.1.321");
-    expect(formatClaudeModelUpgradeMessage("2.1.321")).toBeUndefined();
+    // The upgrade notice names the first gated row in catalog order, which is
+    // now Opus 5.6; the 5.6 gate test below covers the message.
   });
 
   it("dispatches Fable 5.2's Medium, fixed 1M and explicit Fast-off defaults through the real option pipeline", () => {
@@ -130,6 +130,136 @@ describe("Claude native model metadata", () => {
       expect(resolved.effectiveEffort).toBe("max");
       expect(resolved.settings).toEqual({ fastMode });
     }
+  });
+
+  it("gates Opus 5.6 and Sonnet 5.6 on CLI 2.1.354 without changing the first fallback", () => {
+    const added = ["claude-opus-5-6", "claude-sonnet-5-6"];
+    for (const version of [
+      undefined,
+      null,
+      "unknown",
+      "2.1.353",
+      "2.1.354-beta.1",
+      "2.2.0-beta.1",
+    ]) {
+      const models = getBuiltInClaudeModelsForVersion(version);
+      expect(models.some((model) => added.includes(model.slug))).toBe(false);
+    }
+    for (const version of ["2.1.354", "2.1.355", "2.2.0"]) {
+      const models = getBuiltInClaudeModelsForVersion(version);
+      for (const slug of added)
+        expect(models.filter((model) => model.slug === slug)).toHaveLength(1);
+      expect(models.some((model) => model.slug === "claude-opus-5-5")).toBe(true);
+      expect(models.some((model) => model.slug === "claude-sonnet-5-5")).toBe(true);
+      // Opus 5.6 requires 30-day retention and is not every account's native
+      // default, so it must not become the no-selection fallback.
+      expect(models[0]?.slug).toBe("claude-opus-5-5");
+    }
+    expect(formatClaudeModelUpgradeMessage("2.1.320")).toContain("v2.1.354");
+    expect(formatClaudeModelUpgradeMessage("2.1.353")).toBe(
+      "Claude Code v2.1.353 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
+    );
+    expect(formatClaudeModelUpgradeMessage("2.1.354")).toBeUndefined();
+  });
+
+  it("dispatches Opus 5.6's Medium, fixed 1M and explicit Fast-off defaults", () => {
+    const caps = getClaudeModelCapabilities("claude-opus-5-6");
+    const descriptors = caps.optionDescriptors ?? [];
+    const effort = descriptors.find((option) => option.id === "effort");
+    expect(effort?.type === "select" ? effort.options.map((option) => option.id) : []).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(
+      effort?.type === "select" ? effort.options.filter((option) => option.isDefault) : [],
+    ).toEqual([{ id: "medium", label: "Medium", isDefault: true }]);
+    expect(descriptors.some((option) => option.id === "thinking")).toBe(false);
+
+    const instance = ProviderInstanceId.make("claudeAgent");
+    const defaults = buildProviderOptionSelectionsFromDescriptors(
+      getProviderOptionDescriptors({ caps }),
+    );
+    // An explicit Standard keeps a persisted native Fast setting from making
+    // Claude Code run Opus 5.5 in place of the selected model.
+    expect(
+      resolveClaudeModelSessionOptions(
+        createModelSelection(instance, "claude-opus-5-6", defaults),
+        caps,
+        "2.1.354",
+      ),
+    ).toEqual({
+      apiModelId: "claude-opus-5-6[1m]",
+      selectedContextWindowTokens: 1_000_000,
+      effectiveEffort: "medium",
+      agentProgressSummaries: true,
+      settings: { fastMode: false },
+    });
+  });
+
+  it("dispatches Sonnet 5.6's Medium default with no Fast or context selector", () => {
+    const caps = getClaudeModelCapabilities("claude-sonnet-5-6");
+    const ids = (caps.optionDescriptors ?? []).map((option) => option.id);
+    expect(ids).toContain("effort");
+    expect(ids).not.toContain("fastMode");
+    expect(ids).not.toContain("contextWindow");
+    expect(resolveClaudeEffort(caps, undefined)).toBe("medium");
+
+    const instance = ProviderInstanceId.make("claudeAgent");
+    const defaults = buildProviderOptionSelectionsFromDescriptors(
+      getProviderOptionDescriptors({ caps }),
+    );
+    const resolved = resolveClaudeModelSessionOptions(
+      createModelSelection(instance, "claude-sonnet-5-6", defaults),
+      caps,
+      "2.1.354",
+    );
+    expect(resolved.apiModelId).toBe("claude-sonnet-5-6");
+    expect(resolved.effectiveEffort).toBe("medium");
+    expect(resolved.settings.fastMode).toBeUndefined();
+  });
+
+  it("merges native 5.6 aliases into the catalog rows and keeps native Fast authoritative", () => {
+    const fallback = createModelCapabilities({ optionDescriptors: [] });
+    // Lookup takes the first native entry resolving to a row, so both Opus
+    // aliases carry the same capability report, as one native model does.
+    const native = normalizeClaudeNativeModels([
+      {
+        value: "default",
+        resolvedModel: "claude-opus-5-6[1m]",
+        displayName: "Default",
+        supportsFastMode: false,
+      },
+      {
+        value: "opus",
+        resolvedModel: "claude-opus-5-6",
+        displayName: "Opus 5.6",
+        supportsFastMode: false,
+      },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5-6", displayName: "Sonnet 5.6" },
+    ]);
+    const reconciled = reconcileClaudeModels(
+      getBuiltInClaudeModelsForVersion("2.1.354"),
+      native,
+      fallback,
+    );
+    // The native aliases resolve to explicit rows, so no generic alias rows.
+    for (const alias of ["default", "opus", "sonnet"])
+      expect(reconciled.some((model) => model.slug === alias)).toBe(false);
+    const opus = reconciled.find((model) => model.slug === "claude-opus-5-6");
+    expect(opus?.capabilities?.optionDescriptors?.some((option) => option.id === "fastMode")).toBe(
+      false,
+    );
+    expect(resolveClaudeEffort(opus!.capabilities!, undefined)).toBe("medium");
+
+    const fastCapable = reconcileClaudeModelCapabilities(
+      getClaudeModelCapabilities("claude-opus-5-6"),
+      { value: "opus", displayName: "Opus 5.6", supportsFastMode: true },
+    );
+    const fast = fastCapable.optionDescriptors?.find((option) => option.id === "fastMode");
+    expect(fast?.type === "boolean" ? fast.currentValue : undefined).toBe(false);
   });
 
   it("keeps live Haiku metadata authoritative over the new static fallback", () => {

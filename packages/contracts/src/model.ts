@@ -190,6 +190,18 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<
     default: "claude-opus-5-5",
     opus: "claude-opus-5-5",
     "opus[1m]": "claude-opus-5-5",
+    // Claude Code 2.1.354 moves its native Opus/Sonnet aliases to 5.6 on most
+    // backends but not all (Enterprise keeps Opus 5.5 by default). Explicit 5.6
+    // spellings never advance saved bare aliases; the version gate owns access.
+    // https://code.claude.com/docs/en/model-config
+    "opus-5.6": "claude-opus-5-6",
+    "claude-opus-5.6": "claude-opus-5-6",
+    "opus-5-6": "claude-opus-5-6",
+    "opus5.6": "claude-opus-5-6",
+    opus56: "claude-opus-5-6",
+    opus_5_6: "claude-opus-5-6",
+    "claude-opus-5-6[1m]": "claude-opus-5-6",
+    "opus-5-6[1m]": "claude-opus-5-6",
     "opus-5.5": "claude-opus-5-5",
     "claude-opus-5.5": "claude-opus-5-5",
     "opus-5-5": "claude-opus-5-5",
@@ -238,6 +250,14 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<
     // cannot qualify; Sonnet 5.5 therefore requires an explicit selection.
     // https://code.claude.com/docs/en/model-config#version-history
     sonnet: "claude-sonnet-5",
+    "sonnet-5.6": "claude-sonnet-5-6",
+    "claude-sonnet-5.6": "claude-sonnet-5-6",
+    "sonnet-5-6": "claude-sonnet-5-6",
+    "sonnet5.6": "claude-sonnet-5-6",
+    sonnet56: "claude-sonnet-5-6",
+    sonnet_5_6: "claude-sonnet-5-6",
+    "claude-sonnet-5-6[1m]": "claude-sonnet-5-6",
+    "sonnet-5-6[1m]": "claude-sonnet-5-6",
     "sonnet-5.5": "claude-sonnet-5-5",
     "claude-sonnet-5.5": "claude-sonnet-5-5",
     "sonnet-5-5": "claude-sonnet-5-5",
