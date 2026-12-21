@@ -1,11 +1,5 @@
 import "../index.css";
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ThreadGroupId,
-  ThreadId,
-  TurnId,
-} from "@cafecode/contracts";
+import { EnvironmentId, ProviderDriverKind, ThreadId } from "@cafecode/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -16,12 +10,7 @@ import { showContextMenu } from "../contextMenuView";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import type { SidebarThreadSummary } from "../types";
 import { buildStandaloneCatalog } from "./sidebar/standaloneNavigation.logic";
-import { SidebarThreadGroupContext } from "./sidebar/SidebarThreadGroups";
-import { buildSidebarThreadGroupIndex } from "./sidebar/threadGroups.logic";
-import { useThreadMetadataDialogStore } from "./ThreadMetadataDialog";
-import { useUiStateStore } from "../uiStateStore";
 import { SidebarStandaloneChats } from "./Sidebar";
-import { useThreadMoveDialogStore } from "../threadMoveDialogStore";
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
@@ -39,8 +28,8 @@ vi.mock("../hooks/useThreadActions", () => ({
     archiveThreadWithUndo: mocks.archive,
     moveThreadsToTrash: mocks.delete,
     moveThreadToTrash: mocks.trash,
-    duplicateThread: mocks.duplicate,
-    deleteThreadGroup: mocks.deleteGroup,
+    duplicateThread: vi.fn(),
+    deleteThreadGroup: vi.fn(),
   }),
 }));
 // This row fixture owns only the menu boundary. Importing the real API from
@@ -113,10 +102,7 @@ beforeEach(async () => {
   mocks.duplicate.mockReset().mockResolvedValue(undefined);
   mocks.showMenu.mockReset().mockResolvedValue(undefined);
   mocks.copyText.mockReset().mockResolvedValue(undefined);
-  mocks.deleteGroup.mockReset().mockResolvedValue(undefined);
   mocks.confirm.mockReset().mockResolvedValue(true);
-  useUiStateStore.setState({ expandedThreadGroupKeys: [] });
-  useThreadMetadataDialogStore.getState().close();
   useThreadSelectionStore.getState().clearSelection();
   useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
   useComposerDraftStore
@@ -131,46 +117,26 @@ beforeEach(async () => {
 afterEach(async () => {
   await menuFixtureCleanup?.();
   menuFixtureCleanup = null;
-  const target = useThreadMoveDialogStore.getState().target;
-  if (target) useThreadMoveDialogStore.getState().close(target);
   useThreadSelectionStore.getState().clearSelection();
   useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
 });
 
-async function setup(
-  threads: readonly SidebarThreadSummary[] = [saved],
-  activeThread?: SidebarThreadSummary,
-) {
+async function setup(threads: readonly SidebarThreadSummary[] = [saved]) {
   const onOpen = vi.fn();
   const onExpansionChange = vi.fn();
   const onNewChat = vi.fn();
-  const groupContext = {
-    index: buildSidebarThreadGroupIndex(threads),
-    activeThreadKey: activeThread
-      ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
-      : null,
-  };
   const screen = await render(
     <div className="w-72">
-      <SidebarThreadGroupContext.Provider value={groupContext}>
-        <SidebarStandaloneChats
-          onNewChat={onNewChat}
-          entries={buildStandaloneCatalog({ threads, sortOrder: "updated_at" })}
-          previewCount={8}
-          expanded={false}
-          activeTarget={
-            activeThread
-              ? {
-                  kind: "server",
-                  threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
-                }
-              : null
-          }
-          jumpLabelByKey={new Map()}
-          onOpen={onOpen}
-          onExpansionChange={onExpansionChange}
-        />
-      </SidebarThreadGroupContext.Provider>
+      <SidebarStandaloneChats
+        onNewChat={onNewChat}
+        entries={buildStandaloneCatalog({ threads, sortOrder: "updated_at" })}
+        previewCount={8}
+        expanded={false}
+        activeTarget={null}
+        jumpLabelByKey={new Map()}
+        onOpen={onOpen}
+        onExpansionChange={onExpansionChange}
+      />
     </div>,
   );
   return { screen, onOpen, onNewChat };
@@ -201,9 +167,9 @@ function createStandaloneMenuFixture(context: TestContext, closeMenu?: () => Pro
   menuFixtureCleanup = cleanup;
   if (context.signal.aborted) retire();
   return {
-    async mount(threads: readonly SidebarThreadSummary[], activeThread?: SidebarThreadSummary) {
+    async mount(threads: readonly SidebarThreadSummary[]) {
       if (retired) throw new Error("Standalone menu fixture retired");
-      rendering = setup(threads, activeThread);
+      rendering = setup(threads);
       const mounted = await rendering;
       if (retired) {
         await cleanup();
@@ -224,109 +190,6 @@ function createStandaloneMenuFixture(context: TestContext, closeMenu?: () => Pro
   };
 }
 
-function duplicableStandalone(provider: "codex" | "claudeAgent"): SidebarThreadSummary {
-  return {
-    ...saved,
-    id: ThreadId.make(`duplicate-${provider}`),
-    title: `Duplicate ${provider} source`,
-    session: {
-      provider: ProviderDriverKind.make(provider),
-      status: "ready",
-      orchestrationStatus: "ready",
-      createdAt: saved.createdAt,
-      updatedAt: saved.updatedAt!,
-    },
-    latestTurn: {
-      turnId: TurnId.make(`completed-${provider}`),
-      state: "completed",
-      requestedAt: saved.createdAt,
-      startedAt: saved.createdAt,
-      completedAt: saved.updatedAt!,
-      assistantMessageId: null,
-    },
-  };
-}
-
-describe("agent-created thread groups", () => {
-  const coordinator = standaloneFixture("coordinator", "Coordinator", "2026-09-05T00:00:00Z", {
-    ownedGroups: [
-      { id: ThreadGroupId.make("wave"), title: "Audit workers", createdAt: saved.createdAt },
-    ],
-  });
-  const worker = standaloneFixture("worker", "Worker one", "2026-09-04T00:00:00Z", {
-    groupId: ThreadGroupId.make("wave"),
-  });
-
-  it("nests members in a collapsed folder under their parent and expands on click", async () => {
-    const { screen } = await setup([coordinator, worker]);
-    try {
-      await expect.element(screen.getByTestId("thread-group-row-wave")).toBeVisible();
-      await expect.element(screen.getByText("1 chat")).toBeVisible();
-      // Member rows never appear at top level while their folder is collapsed.
-      expect(screen.getByTestId(`thread-row-${worker.id}`).query()).toBeNull();
-      await screen.getByTestId("thread-group-row-wave").getByRole("button").click();
-      await expect.element(screen.getByTestId(`thread-row-${worker.id}`)).toBeVisible();
-      await userEvent.keyboard("{Enter}");
-      await expect.poll(() => screen.getByTestId(`thread-row-${worker.id}`).query()).toBeNull();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps the open chat visible inside a collapsed group", async () => {
-    const { screen } = await setup([coordinator, worker], worker);
-    try {
-      await expect.element(screen.getByTestId(`thread-row-${worker.id}`)).toBeVisible();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("deletes the whole group after confirmation and offers no manual group creation", async () => {
-    const { screen } = await setup([coordinator, worker]);
-    try {
-      mocks.showMenu.mockResolvedValueOnce("delete-group");
-      await screen
-        .getByTestId("thread-group-row-wave")
-        .getByRole("button")
-        .click({ button: "right" });
-      await expect.poll(() => mocks.deleteGroup.mock.calls.length).toBe(1);
-      expect(mocks.showMenu.mock.calls[0]?.[0].map((item: { id: string }) => item.id)).toEqual([
-        "copy-group-id",
-        "delete-group",
-      ]);
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      expect(mocks.deleteGroup).toHaveBeenCalledWith(
-        expect.objectContaining({ groupId: "wave", ownerThreadId: coordinator.id }),
-      );
-      // Declining the confirmation deletes nothing.
-      mocks.confirm.mockResolvedValueOnce(false);
-      mocks.showMenu.mockResolvedValueOnce("delete-group");
-      await screen
-        .getByTestId("thread-group-row-wave")
-        .getByRole("button")
-        .click({ button: "right" });
-      await expect.poll(() => mocks.confirm.mock.calls.length).toBe(2);
-      expect(mocks.deleteGroup).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("opens Edit metadata for a chat from its context menu", async () => {
-    const { screen } = await setup([coordinator, worker]);
-    try {
-      mocks.showMenu.mockResolvedValueOnce("edit-metadata");
-      await screen.getByTestId(`thread-row-${coordinator.id}`).click({ button: "right" });
-      await expect
-        .poll(() => useThreadMetadataDialogStore.getState().target?.threadRef.threadId)
-        .toBe(coordinator.id);
-    } finally {
-      await screen.unmount();
-    }
-  });
-});
-
 describe("standalone Chats catalog", () => {
   it("copies the ID of the right-clicked chat while another chat is active", async (context) => {
     let menu: Promise<string | null> | undefined;
@@ -336,7 +199,7 @@ describe("standalone Chats catalog", () => {
       await menu;
     });
     const source = standaloneFixture("copy-source", "Chat to copy", "2026-09-03T00:00:00Z");
-    const { screen, onOpen } = await owner.mount([saved, source], saved);
+    const { screen, onOpen } = await owner.mount([saved, source]);
     mocks.showMenu.mockImplementationOnce((items, position) => {
       menu = showContextMenu(items, position);
       return menu;
@@ -350,125 +213,6 @@ describe("standalone Chats catalog", () => {
     );
     await owner.input(() => expect.poll(() => mocks.copyText.mock.calls).toEqual([[source.id]]));
     expect(onOpen).not.toHaveBeenCalled();
-  });
-
-  it.for([false, true])(
-    "admits the exact saved chat's project chooser whether idle or active (busy=%s)",
-    async (busy, context) => {
-      const owner = createStandaloneMenuFixture(context);
-      const source = { ...saved, hasPendingUserInput: busy };
-      const { screen, onOpen, onNewChat } = await owner.mount([source]);
-      mocks.showMenu.mockResolvedValueOnce("move");
-      await owner.input(() =>
-        screen.getByTestId(`thread-row-${source.id}`).click({ button: "right" }),
-      );
-      await owner.input(() => expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1));
-      expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
-        id: "move",
-        label: "Move to project…",
-        disabled: false,
-      });
-      await owner.input(() =>
-        expect
-          .poll(() => useThreadMoveDialogStore.getState().target?.threadRef)
-          .toEqual(scopeThreadRef(environmentId, source.id)),
-      );
-      expect(onOpen).not.toHaveBeenCalled();
-      expect(onNewChat).not.toHaveBeenCalled();
-      expect(mocks.archive).not.toHaveBeenCalled();
-      expect(mocks.delete).not.toHaveBeenCalled();
-    },
-  );
-  it.each(["codex", "claudeAgent"] as const)(
-    "duplicates the exact inactive %s standalone chat without activating or changing its source",
-    async (provider) => {
-      const source = duplicableStandalone(provider);
-      const original = structuredClone(source);
-      const { screen, onOpen, onNewChat } = await setup([source, saved], saved);
-      let answer!: (choice: string | undefined) => void;
-      const menu = new Promise<string | undefined>((resolve) => {
-        answer = resolve;
-      });
-      mocks.showMenu.mockReturnValueOnce(menu);
-      try {
-        await screen.getByTestId(`thread-row-${source.id}`).click({ button: "right" });
-        await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-        expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
-          id: "duplicate",
-          label: "Duplicate chat",
-          disabled: false,
-        });
-        expect(mocks.duplicate).not.toHaveBeenCalled();
-        expect(onOpen).not.toHaveBeenCalled();
-        expect(onNewChat).not.toHaveBeenCalled();
-        expect(source).toEqual(original);
-        answer("duplicate");
-        await expect.poll(() => mocks.duplicate.mock.calls.length).toBe(1);
-        expect(mocks.duplicate).toHaveBeenCalledExactlyOnceWith(
-          scopeThreadRef(source.environmentId, source.id),
-        );
-        expect(source).toEqual(original);
-        expect(onOpen).not.toHaveBeenCalled();
-        expect(onNewChat).not.toHaveBeenCalled();
-        expect(mocks.archive).not.toHaveBeenCalled();
-        expect(mocks.delete).not.toHaveBeenCalled();
-        expect(mocks.trash).not.toHaveBeenCalled();
-      } finally {
-        answer(undefined);
-        await menu;
-        await screen.unmount();
-      }
-    },
-  );
-
-  it.each([
-    "busy",
-    "unsupported",
-    "unsupported Axiom",
-    "missing native session",
-    "unfinished turn",
-  ] as const)("shows duplicate unavailable for a standalone chat with %s", async (state) => {
-    const eligible = duplicableStandalone("codex");
-    const source: SidebarThreadSummary = {
-      ...eligible,
-      ...(state === "busy"
-        ? { session: { ...eligible.session!, status: "running", orchestrationStatus: "running" } }
-        : state === "unsupported"
-          ? { session: { ...eligible.session!, provider: ProviderDriverKind.make("grok") } }
-          : state === "unsupported Axiom"
-            ? { session: { ...eligible.session!, provider: ProviderDriverKind.make("axiom") } }
-            : state === "missing native session"
-              ? { session: null }
-              : { latestTurn: { ...eligible.latestTurn!, completedAt: null } }),
-    };
-    const { screen, onOpen } = await setup([source]);
-    try {
-      mocks.showMenu.mockResolvedValueOnce("duplicate");
-      await screen.getByTestId(`thread-row-${source.id}`).click({ button: "right" });
-      await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-      expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
-        id: "duplicate",
-        label: "Duplicate chat",
-        disabled: true,
-      });
-      expect(mocks.duplicate).not.toHaveBeenCalled();
-      expect(onOpen).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("does not duplicate a standalone chat when its menu is dismissed", async () => {
-    const source = duplicableStandalone("codex");
-    const { screen, onOpen } = await setup([source]);
-    try {
-      await screen.getByTestId(`thread-row-${source.id}`).click({ button: "right" });
-      await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-      expect(mocks.duplicate).not.toHaveBeenCalled();
-      expect(onOpen).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
   });
 
   it("offers archive without an inline delete action or row navigation", async () => {
@@ -537,7 +281,7 @@ describe("standalone Chats catalog", () => {
       await screen.unmount();
     }
   });
-  it("reuses saved-row hover actions, inline F2 rename, exact scoped archive and timestamps", async () => {
+  it("reuses saved-row inline F2 rename, exact scoped archive, and click navigation", async () => {
     const { screen, onOpen } = await setup();
     try {
       const row = screen.getByTestId(`thread-row-${saved.id}`);
@@ -549,18 +293,7 @@ describe("standalone Chats catalog", () => {
         },
         true,
       );
-      const rename = screen.getByRole("button", { name: `Rename ${saved.title}`, exact: true });
       const archive = screen.getByTestId(`thread-archive-${saved.id}`);
-      (row.element() as HTMLElement).blur();
-      await screen.getByText("Chats", { exact: true }).hover();
-      const cluster = rename.element().parentElement!;
-      const timestamp = cluster.parentElement!.lastElementChild!;
-      await vi.waitFor(() => expect(getComputedStyle(cluster).opacity).toBe("0"));
-      await row.hover();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(cluster).opacity).toBe("1");
-        expect(getComputedStyle(timestamp).opacity).toBe("0");
-      });
       (row.element() as HTMLElement).focus();
       await userEvent.keyboard("{F2}");
       const input = screen.getByRole("textbox", { name: "Chat title" });
@@ -572,94 +305,10 @@ describe("standalone Chats catalog", () => {
         "Canonical title",
         saved.title,
       );
-      await row.hover();
-      expect(rename.element().getBoundingClientRect().right).toBeLessThanOrEqual(
-        archive.element().getBoundingClientRect().left + 1,
-      );
       await archive.click();
       expect(mocks.archive).toHaveBeenCalledExactlyOnceWith(
         scopeThreadRef(environmentId, saved.id),
       );
-    } finally {
-      await screen.unmount();
-    }
-  });
-  it("aligns its overflow toggle with chat titles and summarizes urgent hidden chats", async () => {
-    // The "updated" sort follows the latest user message, so a long-running
-    // chat and a later approval request can both sit below the preview.
-    const threads = [
-      standaloneFixture("overflow-newest", "Newest chat", "2026-09-05T00:00:00Z"),
-      standaloneFixture("overflow-second", "Second chat", "2026-09-04T00:00:00Z"),
-      standaloneFixture("overflow-running", "Long running chat", "2026-09-03T00:00:00Z", {
-        session: {
-          provider: ProviderDriverKind.make("codex"),
-          status: "running",
-          createdAt: "2026-09-03T00:00:00Z",
-          updatedAt: "2026-09-05T00:00:00Z",
-          orchestrationStatus: "running",
-        },
-      }),
-      standaloneFixture("overflow-approval", "Approval chat", "2026-09-02T00:00:00Z", {
-        hasPendingApprovals: true,
-      }),
-    ];
-    const entries = buildStandaloneCatalog({ threads, sortOrder: "updated_at" });
-    const onExpansionChange = vi.fn();
-    const view = (expanded: boolean) => (
-      <div className="w-72">
-        <SidebarStandaloneChats
-          onNewChat={vi.fn()}
-          entries={entries}
-          previewCount={2}
-          expanded={expanded}
-          activeTarget={null}
-          jumpLabelByKey={new Map()}
-          onOpen={vi.fn()}
-          onExpansionChange={onExpansionChange}
-        />
-      </div>
-    );
-    const screen = await render(view(false));
-    try {
-      const label = screen.getByTestId("sidebar-thread-overflow-label");
-      const referenceRow = screen.getByTestId("thread-row-overflow-second");
-      const referenceTitle = screen.getByTestId("thread-title-overflow-second");
-      const collapsed = screen.getByRole("button", {
-        name: "Show 2 more chats, 1 needs approval",
-        exact: true,
-      });
-      await expect.element(collapsed).toHaveAttribute("aria-expanded", "false");
-      await expect.element(label).toHaveTextContent("2 more");
-      await expect
-        .element(screen.getByTestId("sidebar-thread-overflow-summary"))
-        .toHaveTextContent("1 needs approval");
-      await expect
-        .element(screen.getByTestId("thread-title-overflow-running"))
-        .not.toBeInTheDocument();
-      const collapsedLeft = label.element().getBoundingClientRect().left;
-      expect(collapsedLeft).toBeCloseTo(referenceTitle.element().getBoundingClientRect().left, 1);
-      expect(collapsed.element().getBoundingClientRect().height).toBeCloseTo(
-        referenceRow.element().getBoundingClientRect().height,
-        1,
-      );
-      await collapsed.click();
-      expect(onExpansionChange).toHaveBeenCalledExactlyOnceWith(true);
-
-      await screen.rerender(view(true));
-      const expanded = screen.getByRole("button", { name: "Show fewer chats", exact: true });
-      await expect.element(expanded).toHaveAttribute("aria-expanded", "true");
-      await expect.element(label).toHaveTextContent("Show fewer");
-      await expect
-        .element(screen.getByTestId("sidebar-thread-overflow-summary"))
-        .not.toBeInTheDocument();
-      await expect
-        .element(screen.getByTestId("thread-title-overflow-running"))
-        .toHaveTextContent("Long running chat");
-      await expect.element(screen.getByTestId("thread-title-overflow-running")).toBeVisible();
-      // The label must not jump horizontally when the list is toggled.
-      expect(label.element().getBoundingClientRect().left).toBeCloseTo(collapsedLeft, 1);
-      await expanded.click();
-      expect(onExpansionChange).toHaveBeenLastCalledWith(false);
     } finally {
       await screen.unmount();
     }

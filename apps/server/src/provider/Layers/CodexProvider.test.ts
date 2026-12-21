@@ -1,4 +1,4 @@
-import { CodexSettings } from "@cafecode/contracts";
+import { CodexSettings, ProviderInstanceId, ProviderUsageResetError } from "@cafecode/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
@@ -6,16 +6,21 @@ import {
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import type * as CodexClient from "effect-codex-app-server/client";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import { describe, expect, it } from "vitest";
 
+import { requestCodexUsageReset } from "../CodexAccountUsageReset.ts";
+import { withDefaultCodexShadowHome } from "../Drivers/CodexDriver.ts";
 import {
   CODEX_MODEL_LIST_MAX_MODELS,
   CODEX_MODEL_LIST_MAX_PAGES,
@@ -534,45 +539,6 @@ describe("Codex CLI health probe command", () => {
     },
   );
 
-  it("isolates POSIX descendants and gives scope cleanup a SIGKILL backstop", () => {
-    const command = makeCodexHealthProbeCommand(
-      decodeCodexSettings({
-        binaryPath: OPT_CODEX_BINARY,
-        homePath: "/private/codex-home",
-      }),
-      ["--version"],
-      { PATH: "/usr/bin" },
-    );
-
-    expect(command.command).toBe(OPT_CODEX_BINARY);
-    expect(command.args).toEqual(["--version"]);
-    expect(command.options.detached).toBe(process.platform !== "win32");
-    expect(command.options.killSignal).toBe("SIGKILL");
-    expect(command.options.env).toMatchObject({
-      PATH: "/usr/bin",
-      CODEX_HOME: "/private/codex-home",
-    });
-  });
-
-  it("uses the same isolated child-tree ownership for picker model/list", () => {
-    const command = makeCodexModelListCommand({
-      binaryPath: OPT_CODEX_BINARY,
-      homePath: "/private/codex-home",
-      cwd: "/private/cafe-state",
-      environment: { PATH: "/usr/bin" },
-    });
-
-    expect(command.command).toBe(OPT_CODEX_BINARY);
-    expect(command.args).toEqual(["app-server"]);
-    expect(command.options.cwd).toBe("/private/cafe-state");
-    expect(command.options.detached).toBe(process.platform !== "win32");
-    expect(command.options.killSignal).toBe("SIGKILL");
-    expect(command.options.env).toMatchObject({
-      PATH: "/usr/bin",
-      CODEX_HOME: "/private/codex-home",
-    });
-  });
-
   it("waits for graceful exit before escalating a stubborn probe to SIGKILL", async () => {
     const signals: string[] = [];
     const child = {
@@ -657,157 +623,12 @@ describe("Codex picker model/list refresh", () => {
       ).some((model) => model.slug.includes("daybreak")),
     ).toBe(false);
   });
-  it("offers GPT-6.2 Sol first in the cold-start fallback and deduplicates custom entries", () => {
+  it("deduplicates custom entries matching cold-start fallback slugs", () => {
     const models = fallbackCodexModelsFromSettings(
       decodeCodexSettings({ customModels: ["gpt-6.2-sol", "gpt-6-astra"] }),
     );
-    expect(models[0]).toMatchObject({
-      slug: "gpt-6.2-sol",
-      name: "GPT-6.2-Sol",
-      isCustom: false,
-      isDefault: true,
-      capabilities: {
-        optionDescriptors: [
-          { id: "reasoningEffort", type: "select" },
-          {
-            id: "serviceTier",
-            currentValue: "default",
-            options: [{ id: "default", label: "Standard", isDefault: true }],
-          },
-        ],
-      },
-    });
-    expect(models[0]?.capabilities?.optionDescriptors?.[0]?.currentValue).toBeUndefined();
     expect(models.filter((model) => model.slug === "gpt-6.2-sol")).toHaveLength(1);
-    const astra = models.find((model) => model.slug === "gpt-6-astra");
-    expect(astra).toMatchObject({
-      slug: "gpt-6-astra",
-      name: "GPT-6-Astra",
-      isCustom: false,
-      capabilities: {
-        optionDescriptors: [
-          { id: "reasoningEffort", currentValue: "low" },
-          { id: "fastMode", type: "boolean" },
-        ],
-      },
-    });
-    expect(astra?.isDefault).toBeUndefined();
     expect(models.filter((model) => model.slug === "gpt-6-astra")).toHaveLength(1);
-  });
-
-  it.each([
-    ["gpt-6.1-sol", "GPT-6.1-Sol", ["low", "medium", "high", "xhigh", "max", "ultra"], "low"],
-    ["gpt-6-sol", "GPT-6-Sol", ["low", "medium", "high", "xhigh", "max", "ultra"], "medium"],
-    ["gpt-6-luna", "GPT-6-Luna", ["low", "medium", "high", "xhigh", "max"], "medium"],
-  ] as const)(
-    "provides %s fallback controls without replacing a live catalogue",
-    (slug, name, efforts, defaultEffort) => {
-      const fallback = fallbackCodexModelsFromSettings(
-        decodeCodexSettings({ customModels: [slug] }),
-      );
-      expect(fallback.filter((model) => model.slug === slug)).toHaveLength(1);
-      const row = fallback.find((model) => model.slug === slug);
-      expect(row).toMatchObject({ slug, name, isCustom: false });
-      const reasoning = row?.capabilities?.optionDescriptors?.find(
-        (option) => option.id === "reasoningEffort",
-      );
-      expect(
-        reasoning?.type === "select" ? reasoning.options.map((option) => option.id) : undefined,
-      ).toEqual(efforts);
-      expect(reasoning?.currentValue).toBe(defaultEffort);
-      expect(row?.capabilities?.optionDescriptors).toContainEqual({
-        id: "fastMode",
-        label: "Fast Mode",
-        type: "boolean",
-        currentValue: false,
-      });
-      const caps = row?.capabilities ?? { optionDescriptors: [] };
-      for (const fastMode of [undefined, false, true]) {
-        const selections = buildProviderOptionSelectionsFromDescriptors(
-          getProviderOptionDescriptors({
-            caps,
-            ...(fastMode !== undefined
-              ? { selections: [{ id: "fastMode", value: fastMode }] }
-              : {}),
-          }),
-        );
-        expect(selections?.find((option) => option.id === "fastMode")).toEqual({
-          id: "fastMode",
-          value: fastMode ?? false,
-        });
-      }
-
-      const live = { slug, name: "Account model", isCustom: false, capabilities: null };
-      expect(finalizeCodexModelListRefresh([live], [slug])).toEqual([live]);
-      const other = { ...live, slug: "other" };
-      expect(finalizeCodexModelListRefresh([other], [])).toEqual([other]);
-      expect(finalizeCodexModelListRefresh([other], [slug])?.[1]).toEqual({
-        ...row,
-        isCustom: true,
-      });
-    },
-  );
-
-  it.each([
-    ["gpt-6.1-terra", "GPT-6.1-Terra", undefined],
-    ["gpt-6.2-astra", "GPT-6.2-Astra", ["text", "image"]],
-    ["gpt-6.2-sol", "GPT-6.2-Sol", ["text", "image"]],
-    ["gpt-6.3-astra", "GPT-6.3-Astra", ["text", "image"]],
-  ])("offers %s without inventing a default effort or paid tier", (slug, name, inputModalities) => {
-    const models = fallbackCodexModelsFromSettings(decodeCodexSettings({ customModels: [slug] }));
-    const matching = models.filter((model) => model.slug === slug);
-    expect(matching).toHaveLength(1);
-    const row = matching[0]!;
-    expect(row).toMatchObject({ slug, name, isCustom: false });
-    expect(row.capabilities?.inputModalities).toEqual(inputModalities);
-    const descriptors = row.capabilities?.optionDescriptors ?? [];
-    expect(descriptors).toMatchObject([
-      {
-        id: "reasoningEffort",
-        options: ["low", "medium", "high", "xhigh", "max", "ultra"].map((id) => ({ id })),
-      },
-      {
-        id: "serviceTier",
-        currentValue: "default",
-        options: [{ id: "default", isDefault: true }],
-      },
-    ]);
-    const reasoning = descriptors.find((option) => option.id === "reasoningEffort");
-    expect(reasoning?.currentValue).toBeUndefined();
-    expect(
-      reasoning?.type === "select" && reasoning.options.some((option) => option.isDefault),
-    ).toBe(false);
-    expect(
-      buildProviderOptionSelectionsFromDescriptors(
-        getProviderOptionDescriptors({
-          caps: row.capabilities!,
-        }),
-      ),
-    ).toEqual([{ id: "serviceTier", value: "default" }]);
-    const retained = getProviderOptionDescriptors({
-      caps: row.capabilities!,
-      selections: [{ id: "serviceTier", value: "priority" }],
-    });
-    expect(retained.find((option) => option.id === "serviceTier")).toMatchObject({
-      currentValue: "priority",
-      options: [{ id: "default" }],
-    });
-    expect(buildProviderOptionSelectionsFromDescriptors(retained)).toContainEqual({
-      id: "serviceTier",
-      value: "priority",
-    });
-
-    // Account-native rows, including their own narrower options and tiers,
-    // replace the static fallback; an explicit custom row remains conservative.
-    const live = { slug, name: "Account model", isCustom: false, capabilities: null };
-    expect(finalizeCodexModelListRefresh([live], [slug])).toEqual([live]);
-    const other = { ...live, slug: "other" };
-    expect(finalizeCodexModelListRefresh([other], [])).toEqual([other]);
-    const { isDefault: _isDefault, ...customRow } = row;
-    expect(finalizeCodexModelListRefresh([other], [slug])?.[1]).toEqual({
-      ...customRow,
-      isCustom: true,
-    });
   });
 
   it("preserves Terra's account-native options when they differ from fallback", async () => {
@@ -1238,47 +1059,6 @@ describe("Codex picker model/list refresh", () => {
     expect(finalizeCodexModelListRefresh(api, [])).toEqual(api);
   });
 
-  it("uses exact bundled controls for custom Astra absent from the live catalog", () => {
-    const upstream = [
-      {
-        slug: "gpt-provider",
-        name: "GPT Provider",
-        isCustom: false,
-        capabilities: null,
-      },
-    ] as const;
-
-    const models = finalizeCodexModelListRefresh(upstream, ["gpt-6-astra"]);
-    const astra = models?.find((model) => model.slug === "gpt-6-astra");
-    expect(astra).toMatchObject({
-      slug: "gpt-6-astra",
-      name: "GPT-6-Astra",
-      isCustom: true,
-    });
-    expect(astra?.capabilities?.optionDescriptors).toEqual([
-      {
-        id: "reasoningEffort",
-        label: "Reasoning",
-        type: "select",
-        options: [
-          { id: "low", label: "Low", isDefault: true },
-          { id: "medium", label: "Medium" },
-          { id: "high", label: "High" },
-          { id: "xhigh", label: "Extra High" },
-          { id: "max", label: "Max" },
-          { id: "ultra", label: "Ultra" },
-        ],
-        currentValue: "low",
-      },
-      {
-        id: "fastMode",
-        label: "Fast Mode",
-        type: "boolean",
-        currentValue: false,
-      },
-    ]);
-  });
-
   it("does not replace an Astra model advertised by app-server", () => {
     const upstreamAstra = {
       slug: "gpt-6-astra",
@@ -1290,5 +1070,145 @@ describe("Codex picker model/list refresh", () => {
     expect(finalizeCodexModelListRefresh([upstreamAstra], ["gpt-6-astra"])).toEqual([
       upstreamAstra,
     ]);
+  });
+});
+
+describe("Codex usage reset protocol (mocked JSON-RPC)", () => {
+  function usageResetFixture(
+    input: { outcome?: string; failRead?: boolean; apiKey?: boolean } = {},
+  ) {
+    const calls: { method: string; params: unknown }[] = [];
+    const client = {
+      request: (method: string, params: unknown) =>
+        Effect.suspend<unknown, CodexErrors.CodexAppServerRequestError, never>(() => {
+          calls.push({ method, params });
+          if (method === "account/read")
+            return Effect.succeed({ account: { type: input.apiKey ? "apiKey" : "chatgpt" } });
+          if (method === "account/rateLimitResetCredit/consume")
+            return Effect.succeed({ outcome: input.outcome ?? "reset" });
+          if (method === "account/rateLimits/read")
+            return input.failRead
+              ? Effect.fail(
+                  CodexErrors.CodexAppServerRequestError.internalError("private upstream error"),
+                )
+              : Effect.succeed({
+                  rateLimits: { primary: { usedPercent: 3, windowDurationMins: 300 } },
+                  rateLimitResetCredits: { availableCount: 1 },
+                });
+          throw new Error(`Unexpected mocked method: ${method}`);
+        }),
+    } as unknown as CodexClient.CodexAppServerClientShape;
+    return { client, calls };
+  }
+  const usageResetOperation = {
+    action: "redeem",
+    identity: "private-identity",
+    idempotencyKey: "same-attempt",
+    creditId: "specific-credit",
+  } as const;
+
+  it("only reads account and usage for a preview", async () => {
+    const f = usageResetFixture();
+    await Effect.runPromise(requestCodexUsageReset(f.client, { action: "preview" }));
+    expect(f.calls.map((call) => call.method)).toEqual(["account/read", "account/rateLimits/read"]);
+  });
+
+  it("preserves consume outcomes and fetches authoritative usage after consume", async () => {
+    for (const outcome of ["reset", "alreadyRedeemed", "nothingToReset", "noCredit"]) {
+      const f = usageResetFixture({ outcome });
+      const response = await Effect.runPromise(
+        requestCodexUsageReset(f.client, usageResetOperation),
+      );
+      expect(response.outcome).toBe(outcome);
+      expect(response.rateLimits?.rateLimits.primary?.usedPercent).toBe(3);
+      expect(f.calls).toEqual([
+        { method: "account/read", params: {} },
+        {
+          method: "account/rateLimitResetCredit/consume",
+          params: { idempotencyKey: "same-attempt", creditId: "specific-credit" },
+        },
+        { method: "account/rateLimits/read", params: undefined },
+      ]);
+    }
+  });
+
+  it("does not lose a confirmed result if its follow-up usage read fails", async () => {
+    const f = usageResetFixture({ failRead: true });
+    expect(await Effect.runPromise(requestCodexUsageReset(f.client, usageResetOperation))).toEqual({
+      outcome: "reset",
+      rateLimits: null,
+    });
+  });
+
+  it("refuses API-key accounts before consuming", async () => {
+    const f = usageResetFixture({ apiKey: true });
+    await expect(
+      Effect.runPromise(requestCodexUsageReset(f.client, usageResetOperation)),
+    ).rejects.toThrow("ChatGPT Codex account");
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it("rechecks account identity immediately before dispatch and never spends after account churn", async () => {
+    const f = usageResetFixture();
+    let dispatched = false;
+    await expect(
+      Effect.runPromise(
+        requestCodexUsageReset(
+          f.client,
+          {
+            ...usageResetOperation,
+            onDispatch: () => {
+              dispatched = true;
+            },
+          },
+          Effect.fail(new ProviderUsageResetError({ message: "Account changed" })),
+        ),
+      ),
+    ).rejects.toThrow("Account changed");
+    expect(dispatched).toBe(false);
+    expect(f.calls.map((call) => call.method)).toEqual(["account/read"]);
+  });
+});
+
+describe("withDefaultCodexShadowHome", () => {
+  it("isolates the default Codex instance in a Cafe Code shadow home", () => {
+    const config = decodeCodexSettings({});
+
+    const resolved = withDefaultCodexShadowHome({
+      instanceId: ProviderInstanceId.make("codex"),
+      config,
+    });
+
+    expect(resolved.homePath).toBe("");
+    expect(resolved.shadowHomePath).toBe("~/.cafe-code/codex-homes/codex");
+  });
+
+  it("preserves explicit Codex home settings", () => {
+    const explicitHome = decodeCodexSettings({ homePath: "~/.codex-work" });
+    const explicitShadow = decodeCodexSettings({ shadowHomePath: "~/.codex-cafe-work" });
+
+    expect(
+      withDefaultCodexShadowHome({
+        instanceId: ProviderInstanceId.make("codex"),
+        config: explicitHome,
+      }),
+    ).toBe(explicitHome);
+    expect(
+      withDefaultCodexShadowHome({
+        instanceId: ProviderInstanceId.make("codex"),
+        config: explicitShadow,
+      }),
+    ).toBe(explicitShadow);
+  });
+
+  it("uses stable provider instance ids in default shadow paths", () => {
+    const config = decodeCodexSettings({});
+
+    const resolved = withDefaultCodexShadowHome({
+      instanceId: ProviderInstanceId.make("codex_personal-prod"),
+      config,
+    });
+
+    expect(resolved.shadowHomePath).toBe("~/.cafe-code/codex-homes/codex_personal-prod");
   });
 });

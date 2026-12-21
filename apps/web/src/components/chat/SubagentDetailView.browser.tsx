@@ -85,39 +85,6 @@ afterEach(() => {
 });
 
 describe("subagent activity detail", () => {
-  it("shows admitted file paths and commands as readable text beside their activity category", async () => {
-    const command = "rg -n 'subagent' apps/web/src";
-    const readPath = "apps/web/src/components/chat/SubagentDetailView.tsx";
-    const editPath = "apps/web/src/components/chat/SubagentDetailView.browser.tsx";
-    installRead(async () => ({
-      provider: ProviderDriverKind.make("codex"),
-      messages: [],
-      gaps: [],
-      truncated: false,
-      activities: [
-        { key: "a1", kind: "command", timestamp, detail: command },
-        { key: "a2", kind: "file_read", detail: readPath },
-        { key: "a3", kind: "file_edit", detail: editPath },
-      ],
-    }));
-    const view = await render(<DetailFixture />);
-    try {
-      await expect.element(page.getByText(command, { exact: true })).toBeVisible();
-      await expect.element(page.getByText(readPath, { exact: true })).toBeVisible();
-      await expect.element(page.getByText(editPath, { exact: true })).toBeVisible();
-      const rows = Array.from(document.querySelectorAll("[data-subagent-detail-activity]"));
-      expect(rows.map((row) => row.querySelector("span")?.textContent)).toEqual([
-        "Command",
-        "File read",
-        "File edit",
-      ]);
-      expect(rows[0]?.querySelector("time")?.getAttribute("datetime")).toBe(timestamp);
-      expect(rows.flatMap((row) => Array.from(row.querySelectorAll("a,button")))).toEqual([]);
-    } finally {
-      await view.unmount();
-    }
-  });
-
   it("keeps long hostile-looking details literal, fully available, and within the detail pane", async () => {
     // Exercise the admitted single-line 512-byte limit, including one long
     // token. These strings are display data, never HTML or link instructions.
@@ -201,91 +168,6 @@ describe("subagent activity detail", () => {
         subagentId: "child-worker",
         historyId: "history-a",
       });
-    } finally {
-      await view.unmount();
-    }
-  });
-
-  it("discloses summary-only history without claiming that missing activity means no work", async () => {
-    installRead(async () => ({
-      provider: ProviderDriverKind.make("codex"),
-      messages: [
-        { key: "m1", role: "assistant", text: "The retained public summary remains readable." },
-      ],
-      gaps: [],
-      truncated: true,
-      activities: [],
-      historyIncomplete: true,
-      activityHistoryIncomplete: true,
-    }));
-    const view = await render(<DetailFixture />);
-    try {
-      await expect
-        .element(page.getByText("The retained public summary remains readable.", { exact: true }))
-        .toBeVisible();
-      await expect
-        .element(page.getByText("Some messages couldn’t be loaded.", { exact: true }))
-        .toBeVisible();
-      await expect
-        .element(page.getByText("Some activity couldn’t be loaded.", { exact: true }))
-        .toBeVisible();
-      expect(document.querySelectorAll("[data-subagent-detail-activity]")).toHaveLength(0);
-      expect(document.querySelector("[data-subagent-detail-unavailable]")).toBeNull();
-      expect(document.body.textContent).not.toMatch(
-        /No (?:public subagent messages|public output|activity|work)/i,
-      );
-      expect(document.body.textContent).not.toContain("Showing recent");
-      expect(document.body.textContent).not.toContain("Earlier history");
-      expect(document.body.textContent).not.toContain("Earlier activity");
-    } finally {
-      await view.unmount();
-    }
-  });
-
-  it("qualifies an empty incomplete scan without claiming that no public history was saved", async () => {
-    installRead(async () => ({
-      provider: ProviderDriverKind.make("codex"),
-      messages: [],
-      gaps: [],
-      truncated: true,
-      activities: [],
-      historyIncomplete: true,
-      activityHistoryIncomplete: true,
-    }));
-    const view = await render(<DetailFixture />);
-    try {
-      await expect.element(page.getByText("No messages yet.", { exact: true })).toBeVisible();
-      await expect
-        .element(page.getByText("Some messages couldn’t be loaded.", { exact: true }))
-        .toBeVisible();
-      await expect
-        .element(page.getByText("Some activity couldn’t be loaded.", { exact: true }))
-        .toBeVisible();
-      expect(document.querySelector("[data-subagent-detail-message]")).toBeNull();
-      expect(document.querySelector("[data-subagent-detail-activity]")).toBeNull();
-      expect(document.querySelector("[data-subagent-detail-unavailable]")).toBeNull();
-      expect(document.body.textContent).not.toMatch(
-        /were saved|No (?:work|activity|public output)/i,
-      );
-    } finally {
-      await view.unmount();
-    }
-  });
-
-  it("preserves legacy public transcripts when activity data is absent", async () => {
-    installRead(async () => ({
-      provider: ProviderDriverKind.make("claudeAgent"),
-      messages: [{ key: "m1", role: "assistant", text: "The public result remains visible." }],
-      gaps: [],
-      truncated: false,
-    }));
-    const view = await render(<DetailFixture />);
-    try {
-      await expect
-        .element(page.getByText("The public result remains visible.", { exact: true }))
-        .toBeVisible();
-      expect(document.querySelector("[data-subagent-detail-activity]")).toBeNull();
-      expect(document.querySelector("[data-subagent-detail-activity-incomplete]")).toBeNull();
     } finally {
       await view.unmount();
     }

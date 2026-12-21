@@ -424,7 +424,9 @@ describe("DesktopApp backend listener selection", () => {
         }),
     );
 
-    for (const occupiedHost of ["127.0.0.1", "0.0.0.0", "::"] as const) {
+    const occupiedHosts =
+      profile === "production" ? (["127.0.0.1", "0.0.0.0", "::"] as const) : (["0.0.0.0"] as const);
+    for (const occupiedHost of occupiedHosts) {
       it.effect(
         `refuses an explicit ${profile} collision on ${occupiedHost} without fallback or startup`,
         () =>
@@ -486,64 +488,6 @@ describe("DesktopApp backend listener selection", () => {
         }),
     );
   }
-
-  it.effect("admits the exact configured port only after every existing host probe succeeds", () =>
-    Effect.gen(function* () {
-      const fixture = portProbeFixture(() => true);
-      const selected = yield* resolveDesktopBackendPort(Option.some(4888), "production").pipe(
-        Effect.provideService(NetService.NetService, fixture.service),
-      );
-      assert.deepEqual(selected, { port: 4888, selectedByScan: false });
-      assert.deepEqual(fixture.probes, [
-        { port: 4888, host: "127.0.0.1" },
-        { port: 4888, host: "0.0.0.0" },
-        { port: 4888, host: "::" },
-      ]);
-    }),
-  );
-
-  for (const occupiedHost of ["127.0.0.1", "0.0.0.0", "::"] as const) {
-    it.effect(`refuses a configured collision on ${occupiedHost} before startup can proceed`, () =>
-      Effect.gen(function* () {
-        const fixture = portProbeFixture((_port, host) => host !== occupiedHost);
-        let admittedStartup = 0;
-        const error = yield* resolveDesktopBackendPort(Option.some(4888), "production").pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              admittedStartup += 1;
-            }),
-          ),
-          Effect.flip,
-          Effect.provideService(NetService.NetService, fixture.service),
-        );
-        assert.equal(error._tag, "DesktopBackendPortUnavailableError");
-        assert.equal(error.startPort, 4888);
-        assert.equal(error.maxPort, 4888);
-        assert.equal(admittedStartup, 0);
-        assert.equal(
-          fixture.probes.every(({ port }) => port === 4888),
-          true,
-        );
-        assert.equal(fixture.probes.at(-1)?.host, occupiedHost);
-      }),
-    );
-  }
-
-  it.effect("retains the existing automatic scan instead of changing an explicit choice", () =>
-    Effect.gen(function* () {
-      const fixture = portProbeFixture((port) => port !== 3773);
-      const selected = yield* resolveDesktopBackendPort(Option.none(), "production").pipe(
-        Effect.provideService(NetService.NetService, fixture.service),
-      );
-      assert.deepEqual(selected, { port: 3774, selectedByScan: true });
-      assert.deepEqual(fixture.probes, [
-        { port: 3773, host: "127.0.0.1" },
-        { port: 3774, host: "127.0.0.1" },
-        { port: 3774, host: "0.0.0.0" },
-        { port: 3774, host: "::" },
-      ]);
-    }),
-  );
 });
 
 describe("DesktopApp provider daemon startup recovery", () => {

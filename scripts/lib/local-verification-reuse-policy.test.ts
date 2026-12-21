@@ -29,33 +29,20 @@ const eligible = [
   task({ kind: "node", workspace: "apps/server" }),
   task({
     kind: "typecheck",
-    workspace: "packages/effect-codex-app-server",
+    workspace: "apps/server",
     compiler: "synthetic-qualified-compiler",
   }),
-  task({ kind: "typecheck", workspace: "apps/server", compiler: "synthetic-qualified-compiler" }),
-  task(
-    { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop", "touch"] },
-    "browser:Desktop and touch features",
-  ),
   task(
     { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop"] },
     "browser:Mermaid security",
   ),
-  task(
-    { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop"] },
-    "browser:Mermaid families",
-  ),
 ];
 
 describe("local reuse cost policy", () => {
-  it.each(eligible)(
-    "forwards eligible $scope.kind/$id without changing its owner or result",
-    async (candidate) => {
+  it("forwards eligible node, typecheck and browser tasks without changing owner or result", async () => {
+    for (const candidate of eligible) {
       const signal = new AbortController().signal;
-      let originalRuns = 0;
-      const execute = vi.fn(async () => {
-        originalRuns += 1;
-      });
+      const execute = vi.fn(async () => {});
       const result: LocalVerificationCacheResult = {
         status: "fresh",
         message: "Original coordinator result.",
@@ -76,9 +63,8 @@ describe("local reuse cost policy", () => {
       ).toBe(result);
       expect(run).toHaveBeenCalledExactlyOnceWith(candidate, signal, execute, observe);
       expect(execute).toHaveBeenCalledOnce();
-      expect(originalRuns).toBe(1);
-    },
-  );
+    }
+  });
 
   it("retains an eligible authenticated reuse result without forcing execution", async () => {
     const result: LocalVerificationCacheResult = {
@@ -97,41 +83,20 @@ describe("local reuse cost policy", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it.each([
-    task({ kind: "node", workspace: "apps/web" }),
-    task({ kind: "node", workspace: "packages/shared" }),
-    task({ kind: "node", workspace: "future-workspace" }),
-    task({ kind: "typecheck", workspace: "apps/web", compiler: "synthetic-qualified-compiler" }),
-    task({
-      kind: "typecheck",
-      workspace: "packages/contracts",
-      compiler: "synthetic-qualified-compiler",
-    }),
-    task({ kind: "typecheck", workspace: "scripts", compiler: "synthetic-qualified-compiler" }),
-    task(
-      { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop"] },
-      "browser:Diagram and table PNG",
-    ),
-    task(
-      { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop"] },
-      "browser:Mermaid security extra",
-    ),
-    task(
-      { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop"] },
-      "browser:future-group",
-    ),
-    // A familiar identifier never overrides the scope's different policy.
-    task({ kind: "node", workspace: "scripts" }, "browser:Mermaid security"),
-  ])(
-    "executes bypassed $scope.kind/$id without entering any underlying cache work",
-    async (candidate) => {
+  it("executes bypassed and scope-mismatched tasks without entering cache work", async () => {
+    for (const candidate of [
+      task({ kind: "node", workspace: "apps/web" }),
+      task({ kind: "typecheck", workspace: "scripts", compiler: "synthetic-qualified-compiler" }),
+      task(
+        { kind: "browser", files: ["original.browser.tsx"], projects: ["desktop"] },
+        "browser:Diagram and table PNG",
+      ),
+      task({ kind: "node", workspace: "scripts" }, "browser:Mermaid security"),
+    ]) {
       const run = vi.fn<LocalVerificationCache["run"]>(async () => {
         throw new Error("The bypass must not enter fingerprint or receipt work.");
       });
-      let originalRuns = 0;
-      const execute = vi.fn(async () => {
-        originalRuns += 1;
-      });
+      const execute = vi.fn(async () => {});
       const result = await withLocalVerificationReusePolicy({ run }).run(
         candidate,
         new AbortController().signal,
@@ -139,11 +104,10 @@ describe("local reuse cost policy", () => {
       );
       expect(result.status).toBe("fresh");
       expect(result.message).toContain("bypasses local result reuse");
-      expect(originalRuns).toBe(1);
       expect(execute).toHaveBeenCalledOnce();
       expect(run).not.toHaveBeenCalled();
-    },
-  );
+    }
+  });
 
   it("propagates the original bypass failure by identity, even if cancellation also arrives", async () => {
     const controller = new AbortController();

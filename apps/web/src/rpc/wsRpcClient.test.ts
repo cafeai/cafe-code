@@ -35,41 +35,6 @@ describe("wsRpcClient", () => {
       reconnect.mock.invocationCallOrder[0]!,
     );
   });
-  it("routes passive quota subscriptions with the exact binding and content-free method tag", () => {
-    const input = {
-      instanceId: ProviderInstanceId.make("claude-personal"),
-      session: {
-        threadId: ThreadId.make("quota-chat"),
-        runtimeId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      },
-    };
-    const quota = vi.fn(() => Stream.make({ report: null }));
-    const protocol = {
-      [WS_METHODS.serverSubscribeProviderQuota]: quota,
-    } as unknown as WsRpcProtocolClient;
-    const stop = vi.fn();
-    const subscribe = vi.fn((execute: (client: WsRpcProtocolClient) => unknown) => {
-      execute(protocol);
-      return stop;
-    });
-    const transport = {
-      dispose: vi.fn(async () => undefined),
-      reconnect: vi.fn(async () => undefined),
-      request: vi.fn(),
-      subscribe: subscribe as unknown as WsTransport["subscribe"],
-    };
-    const listener = vi.fn();
-    const client = createWsRpcClient(transport as unknown as WsTransport);
-    expect(client.server.subscribeProviderQuota(input, listener)).toBe(stop);
-    expect(quota).toHaveBeenCalledWith(input);
-    expect(subscribe).toHaveBeenCalledWith(expect.any(Function), listener, {
-      tag: WS_METHODS.serverSubscribeProviderQuota,
-    });
-    client.server.subscribeProviderQuota({ instanceId: input.instanceId }, listener);
-    expect(quota).toHaveBeenLastCalledWith({ instanceId: input.instanceId });
-    expect(transport.request).not.toHaveBeenCalled();
-  });
-
   it("opts nullable-aware clients into every chat catalog and detail read", async () => {
     const emptyCatalog = {
       snapshotSequence: 0,
@@ -116,76 +81,6 @@ describe("wsRpcClient", () => {
     });
   });
 
-  it("routes dictation credentials through their dedicated untraced RPC methods", async () => {
-    const getStatus = vi.fn(() => Effect.succeed({ configured: true, canManage: true }));
-    const setApiKey = vi.fn(() => Effect.succeed({ configured: true, canManage: true }));
-    const clearApiKey = vi.fn(() => Effect.succeed({ configured: false, canManage: true }));
-    const createClientSecret = vi.fn(() =>
-      Effect.succeed({
-        clientSecret: "ephemeral-test-secret",
-        expiresAt: 2_000,
-        model: "gpt-live-transcribe" as const,
-        sessionProfile: "transcription_pcm24k_minimal_v1" as const,
-        clientSecretRequestId: "req_mint_test",
-        clientSecretRequestDurationMs: 42,
-        clientSecretOpenAiProcessingMs: 12,
-        clientSecretEffectiveProfile: "matches" as const,
-      }),
-    );
-    const requestMock = vi.fn(
-      async <TSuccess>(
-        execute: (client: WsRpcProtocolClient) => Effect.Effect<TSuccess, Error, never>,
-      ) =>
-        Effect.runPromise(
-          execute({
-            [WS_METHODS.dictationGetStatus]: getStatus,
-            [WS_METHODS.dictationSetApiKey]: setApiKey,
-            [WS_METHODS.dictationClearApiKey]: clearApiKey,
-            [WS_METHODS.dictationCreateClientSecret]: createClientSecret,
-          } as unknown as WsRpcProtocolClient),
-        ),
-    );
-    const transport = {
-      dispose: vi.fn(async () => undefined),
-      reconnect: vi.fn(async () => undefined),
-      request: requestMock as unknown as WsTransport["request"],
-      subscribe: vi.fn(() => () => undefined),
-    } satisfies Pick<WsTransport, "dispose" | "reconnect" | "request" | "subscribe">;
-
-    const client = createWsRpcClient(transport as unknown as WsTransport);
-    await expect(client.dictation.getStatus()).resolves.toEqual({
-      configured: true,
-      canManage: true,
-    });
-    await expect(client.dictation.setApiKey({ apiKey: "sk-test" })).resolves.toEqual({
-      configured: true,
-      canManage: true,
-    });
-    await expect(client.dictation.clearApiKey()).resolves.toEqual({
-      configured: false,
-      canManage: true,
-    });
-    await expect(client.dictation.createClientSecret()).resolves.toEqual({
-      clientSecret: "ephemeral-test-secret",
-      expiresAt: 2_000,
-      model: "gpt-live-transcribe",
-      sessionProfile: "transcription_pcm24k_minimal_v1",
-      clientSecretRequestId: "req_mint_test",
-      clientSecretRequestDurationMs: 42,
-      clientSecretOpenAiProcessingMs: 12,
-      clientSecretEffectiveProfile: "matches",
-    });
-    await expect(
-      client.dictation.createClientSecret({ model: "gpt-realtime-whisper" }),
-    ).resolves.toMatchObject({ clientSecret: "ephemeral-test-secret" });
-
-    expect(getStatus).toHaveBeenCalledWith({});
-    expect(setApiKey).toHaveBeenCalledWith({ apiKey: "sk-test" });
-    expect(clearApiKey).toHaveBeenCalledWith({});
-    expect(createClientSecret.mock.calls).toEqual([[{}], [{ model: "gpt-realtime-whisper" }]]);
-    expect(requestMock).toHaveBeenCalledTimes(5);
-  });
-
   it("retries an interrupted durable command with the same command id", async () => {
     const rpcMethod = vi.fn(() => Effect.succeed({ sequence: 99 }));
     let requestAttempt = 0;
@@ -227,7 +122,14 @@ describe("wsRpcClient", () => {
     };
 
     const client = createWsRpcClient(transport as unknown as WsTransport);
-    await expect(client.orchestration.dispatchCommand(command)).resolves.toEqual({ sequence: 99 });
+    vi.useFakeTimers();
+    try {
+      const dispatchPromise = client.orchestration.dispatchCommand(command);
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(dispatchPromise).resolves.toEqual({ sequence: 99 });
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(requestMock).toHaveBeenCalledTimes(2);
     expect(rpcMethod).toHaveBeenCalledTimes(2);

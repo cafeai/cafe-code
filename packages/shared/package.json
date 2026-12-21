@@ -310,7 +310,7 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsgo --noEmit",
     "test": "vitest run --config ../../vitest.config.ts"
   },
   "dependencies": {
@@ -323,6 +323,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
     "fflate": "^0.8.3",
     "typescript": "catalog:",
     "vite": "catalog:",

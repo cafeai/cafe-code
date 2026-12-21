@@ -1,28 +1,11 @@
 import { assert, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 
-import {
-  buildPairingUrl,
-  formatHeadlessServeOutput,
-  renderTerminalQrCode,
-  resolveHeadlessConnectionHost,
-  resolveHeadlessConnectionString,
-  resolveListeningPort,
-} from "./startupAccess.ts";
+import { formatPairingCredentialList } from "./cliAuthFormat.ts";
+import { renderTerminalQrCode, resolveHeadlessConnectionString } from "./startupAccess.ts";
 
-it("prefers localhost when no explicit host is configured", () => {
-  expect(resolveHeadlessConnectionHost(undefined)).toBe("localhost");
-  expect(resolveHeadlessConnectionString(undefined, 3773)).toBe("http://localhost:3773");
-});
-
-it("keeps explicit bind hosts in the connection string", () => {
-  expect(resolveHeadlessConnectionString("127.0.0.1", 3773)).toBe("http://127.0.0.1:3773");
+it("keeps explicit IPv6 bind hosts bracketed in the connection string", () => {
   expect(resolveHeadlessConnectionString("::1", 3773)).toBe("http://[::1]:3773");
-});
-
-it("can build HTTPS connection strings for the sibling TLS listener", () => {
-  expect(resolveHeadlessConnectionString("127.0.0.1", 3775, undefined, "https")).toBe(
-    "https://127.0.0.1:3775",
-  );
 });
 
 it("resolves wildcard hosts to a concrete external interface when one is available", () => {
@@ -52,18 +35,6 @@ it("resolves wildcard hosts to a concrete external interface when one is availab
   expect(connectionString).toBe("http://192.168.1.42:3773");
 });
 
-it("prefers the actual bound port when an http server address is available", () => {
-  expect(resolveListeningPort({ port: 4123 }, 3773)).toBe(4123);
-  expect(resolveListeningPort("pipe", 3773)).toBe(3773);
-  expect(resolveListeningPort(null, 3773)).toBe(3773);
-});
-
-it("builds a terminal-safe pairing URL that embeds the token in the query", () => {
-  expect(buildPairingUrl("http://192.168.1.42:3773", "PAIRCODE")).toBe(
-    "http://192.168.1.42:3773/pair?token=PAIRCODE",
-  );
-});
-
 it("renders terminal QR codes as a multi-line unicode block grid", () => {
   const qrCode = renderTerminalQrCode("http://192.168.1.42:3773/pair?token=PAIRCODE");
 
@@ -71,15 +42,22 @@ it("renders terminal QR codes as a multi-line unicode block grid", () => {
   assert.isTrue(qrCode.split("\n").length > 10);
 });
 
-it("formats headless serve output with the connection string, token, pairing url, and qr code", () => {
-  const output = formatHeadlessServeOutput({
-    connectionString: "http://192.168.1.42:3773",
-    token: "PAIRCODE",
-    pairingUrl: "http://192.168.1.42:3773/pair?token=PAIRCODE",
-  });
+it("formats pairing listings without exposing the secret token", () => {
+  const output = formatPairingCredentialList(
+    [
+      {
+        id: "pairing-1",
+        credential: "secret-pairing-token",
+        subject: "one-time-token",
+        label: "Phone",
+        role: "client",
+        createdAt: DateTime.makeUnsafe("2026-04-08T09:00:00.000Z"),
+        expiresAt: DateTime.makeUnsafe("2026-04-08T10:00:00.000Z"),
+      },
+    ],
+    { json: false },
+  );
 
-  expect(output).toContain("Connection string: http://192.168.1.42:3773");
-  expect(output).toContain("Token: PAIRCODE");
-  expect(output).toContain("Pairing URL: http://192.168.1.42:3773/pair?token=PAIRCODE");
-  assert.isTrue(output.includes("█") || output.includes("▀") || output.includes("▄"));
+  expect(output).toContain("pairing-1");
+  expect(output).not.toContain("secret-pairing-token");
 });

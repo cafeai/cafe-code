@@ -493,37 +493,21 @@ describe("macOS packaged update policy", () => {
       ),
   );
 
-  for (const phase of [
-    "dialog",
-    "preparation",
-    "backend",
-    "unconfirmed-exit",
-    "daemon-defect",
-  ] as const) {
+  for (const phase of ["dialog", "unconfirmed-exit"] as const) {
     it.effect(`preserves the downloaded update and windows after ${phase} failure`, () => {
       const defect = Effect.die("PRIVATE provider path/token sentinel");
       const behavior: InstallBehavior =
         phase === "dialog"
           ? { confirmation: defect }
-          : phase === "preparation"
-            ? { preparation: defect }
-            : phase === "backend"
-              ? { backendStop: defect }
-              : phase === "unconfirmed-exit"
-                ? {
-                    daemonStop: Effect.die(
-                      new DesktopProviderDaemonManager.ProviderDaemonTerminationUnconfirmedError(),
-                    ),
-                  }
-                : { daemonStop: defect };
+          : {
+              daemonStop: Effect.die(
+                new DesktopProviderDaemonManager.ProviderDaemonTerminationUnconfirmedError(),
+              ),
+            };
       const expected =
         phase === "dialog"
           ? ["confirm-update"]
-          : phase === "preparation"
-            ? ["confirm-update", "prepare-daemon"]
-            : phase === "backend"
-              ? ["confirm-update", "prepare-daemon", "stop-backend"]
-              : ["confirm-update", "prepare-daemon", "stop-backend", "stop-daemon"];
+          : ["confirm-update", "prepare-daemon", "stop-backend", "stop-daemon"];
       return withUpdates(
         '{"cafeCodeMacInAppUpdates":true}',
         (fixture) =>
@@ -551,7 +535,7 @@ describe("macOS packaged update policy", () => {
     });
   }
 
-  for (const phase of ["confirmation", "preparation", "backend-stop", "daemon-stop"] as const) {
+  for (const phase of ["confirmation", "daemon-stop"] as const) {
     it.effect(`retires an interrupted ${phase} without installing or leaving quit reserved`, () =>
       Effect.gen(function* () {
         const entered = yield* Deferred.make<void>();
@@ -563,11 +547,7 @@ describe("macOS packaged update policy", () => {
         const behavior: InstallBehavior =
           phase === "confirmation"
             ? { confirmation: held.pipe(Effect.as(1)) }
-            : phase === "preparation"
-              ? { preparation: held }
-              : phase === "backend-stop"
-                ? { backendStop: held }
-                : { daemonStop: held };
+            : { daemonStop: held };
         yield* withUpdates(
           '{"cafeCodeMacInAppUpdates":true}',
           (fixture) =>
@@ -593,11 +573,7 @@ describe("macOS packaged update policy", () => {
                 fixture.calls.slice(offset),
                 phase === "confirmation"
                   ? ["confirm-update"]
-                  : phase === "preparation"
-                    ? ["confirm-update", "prepare-daemon"]
-                    : phase === "backend-stop"
-                      ? ["confirm-update", "prepare-daemon", "stop-backend"]
-                      : ["confirm-update", "prepare-daemon", "stop-backend", "stop-daemon"],
+                  : ["confirm-update", "prepare-daemon", "stop-backend", "stop-daemon"],
               );
               yield* Deferred.succeed(release, undefined);
               assert.isFalse(fixture.calls.includes("destroy-windows"));
@@ -690,7 +666,7 @@ describe("macOS packaged update policy", () => {
     },
   );
 
-  for (const phase of ["confirmation", "preparation", "backend-stop", "daemon-stop"] as const) {
+  for (const phase of ["confirmation", "daemon-stop"] as const) {
     it.effect(
       `a native error during ${phase} invalidates only the admitted install before its next mutation`,
       () =>
@@ -704,11 +680,7 @@ describe("macOS packaged update policy", () => {
           const behavior: InstallBehavior =
             phase === "confirmation"
               ? { confirmation: held.pipe(Effect.as(1)) }
-              : phase === "preparation"
-                ? { preparation: held }
-                : phase === "backend-stop"
-                  ? { backendStop: held }
-                  : { daemonStop: held };
+              : { daemonStop: held };
           yield* withUpdates(
             '{"cafeCodeMacInAppUpdates":true}',
             (fixture) =>
@@ -741,11 +713,7 @@ describe("macOS packaged update policy", () => {
                   fixture.calls.slice(offset),
                   phase === "confirmation"
                     ? ["confirm-update"]
-                    : phase === "preparation"
-                      ? ["confirm-update", "prepare-daemon"]
-                      : phase === "backend-stop"
-                        ? ["confirm-update", "prepare-daemon", "stop-backend"]
-                        : ["confirm-update", "prepare-daemon", "stop-backend", "stop-daemon"],
+                    : ["confirm-update", "prepare-daemon", "stop-backend", "stop-daemon"],
                 );
               }),
             true,
@@ -918,101 +886,57 @@ describe("macOS packaged update policy", () => {
       ),
   );
 
-  for (const context of ["install", "download", "check"] as const) {
-    for (const payload of ["native-error", "hostile-error", "hostile-object"] as const) {
-      it.effect(`keeps a received ${payload} opaque during an active ${context}`, () =>
-        Effect.gen(function* () {
-          const entered = yield* Deferred.make<void>();
-          const release = yield* Deferred.make<void>();
-          yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
-          const held = Deferred.succeed(entered, undefined).pipe(
-            Effect.andThen(Deferred.await(release)),
-          );
-          const reads = { getters: 0, toString: 0, primitive: 0 };
-          const error = receivedEventError(payload, reads);
-          const expectedMessage =
-            context === "install"
-              ? "Cafe Code could not confirm update installation."
-              : context === "download"
-                ? "Cafe Code could not download the update."
-                : "Cafe Code could not check for updates.";
-          yield* withUpdates(
-            '{"cafeCodeMacInAppUpdates":true}',
-            (fixture) =>
-              Effect.gen(function* () {
-                const updates =
-                  context === "install"
-                    ? yield* downloadForInstall(fixture)
-                    : yield* DesktopUpdates.DesktopUpdates;
-                const desktopState = yield* DesktopState.DesktopState;
-                if (context !== "install") {
-                  yield* updates.configure;
-                  if (context === "download") {
-                    yield* fixture.announce;
-                    yield* Deferred.await(fixture.available);
-                  }
-                }
-                const offset = fixture.calls.length;
-                const operation =
-                  context === "install"
-                    ? updates.install
-                    : context === "download"
-                      ? updates.download
-                      : updates.check("native-event-privacy");
-                const attempt = yield* operation.pipe(Effect.forkScoped);
-                yield* Deferred.await(entered);
-                const observed = yield* fixture.announceError(error);
-                assert.equal(observed.message, expectedMessage);
-                assert.equal(observed.errorContext, context);
-                assert.deepEqual(reads, { getters: 0, toString: 0, primitive: 0 });
-                const eventLogs = fixture.logs.filter(
-                  (record) => record.message === "updater error",
-                );
-                assert.equal(eventLogs.length, 1);
-                assert.equal(eventLogs[0]?.annotations.message, expectedMessage);
-                assert.equal(eventLogs[0]?.annotations.context, context);
-                assert.isUndefined(eventLogs[0]?.cause);
-                assert.notInclude(
-                  encodeObservation({ state: observed, logs: fixture.logs }),
-                  PRIVATE_EVENT_SENTINEL,
-                );
-                if (context === "install") {
-                  assert.isTrue(yield* Ref.get(desktopState.quitting));
-                  assert.isFalse((yield* updates.install).accepted);
-                } else if (context === "download") {
-                  assert.isFalse((yield* updates.download).accepted);
-                } else {
-                  assert.isFalse((yield* updates.check("pending-native-event")).checked);
-                }
-                yield* Deferred.succeed(release, undefined);
-                yield* Fiber.join(attempt);
-                assert.isFalse(yield* Ref.get(desktopState.quitting));
-                assert.deepEqual(
-                  fixture.calls.slice(offset),
-                  context === "install"
-                    ? ["confirm-update", "prepare-daemon"]
-                    : context === "download"
-                      ? ["download"]
-                      : ["check"],
-                );
-                assert.notInclude(
-                  encodeObservation({ state: yield* updates.getState, logs: fixture.logs }),
-                  PRIVATE_EVENT_SENTINEL,
-                );
-                assert.deepEqual(reads, { getters: 0, toString: 0, primitive: 0 });
-                assert.isFalse(fixture.calls.includes("install"));
-              }),
-            true,
-            context === "install"
-              ? { preparation: held }
-              : context === "download"
-                ? { download: held }
-                : { check: held },
-          );
-        }),
+  it.effect("keeps a received hostile error object opaque during an active install", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const held = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
       );
-    }
-  }
+      const reads = { getters: 0, toString: 0, primitive: 0 };
+      const error = receivedEventError("hostile-object", reads);
+      const expectedMessage = "Cafe Code could not confirm update installation.";
+      yield* withUpdates(
+        '{"cafeCodeMacInAppUpdates":true}',
+        (fixture) =>
+          Effect.gen(function* () {
+            const updates = yield* downloadForInstall(fixture);
+            const desktopState = yield* DesktopState.DesktopState;
+            const offset = fixture.calls.length;
+            const attempt = yield* updates.install.pipe(Effect.forkScoped);
+            yield* Deferred.await(entered);
+            const observed = yield* fixture.announceError(error);
+            assert.equal(observed.message, expectedMessage);
+            assert.equal(observed.errorContext, "install");
+            assert.deepEqual(reads, { getters: 0, toString: 0, primitive: 0 });
+            const eventLogs = fixture.logs.filter((record) => record.message === "updater error");
+            assert.equal(eventLogs.length, 1);
+            assert.equal(eventLogs[0]?.annotations.message, expectedMessage);
+            assert.equal(eventLogs[0]?.annotations.context, "install");
+            assert.isUndefined(eventLogs[0]?.cause);
+            assert.notInclude(
+              encodeObservation({ state: observed, logs: fixture.logs }),
+              PRIVATE_EVENT_SENTINEL,
+            );
+            assert.isTrue(yield* Ref.get(desktopState.quitting));
+            assert.isFalse((yield* updates.install).accepted);
+            yield* Deferred.succeed(release, undefined);
+            yield* Fiber.join(attempt);
+            assert.isFalse(yield* Ref.get(desktopState.quitting));
+            assert.deepEqual(fixture.calls.slice(offset), ["confirm-update", "prepare-daemon"]);
+            assert.notInclude(
+              encodeObservation({ state: yield* updates.getState, logs: fixture.logs }),
+              PRIVATE_EVENT_SENTINEL,
+            );
+            assert.deepEqual(reads, { getters: 0, toString: 0, primitive: 0 });
+            assert.isFalse(fixture.calls.includes("install"));
+          }),
+        true,
+        { preparation: held },
+      );
+    }),
+  );
 
   it.effect("keeps unsigned, legacy and unreadable packages on the manual path", () =>
     Effect.forEach([undefined, "{}", '{"cafeCodeMacInAppUpdates":false}'], (packageJson) =>

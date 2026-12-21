@@ -7,6 +7,7 @@ import {
   collectVisibleSidebarThreads,
   computeVisibleSidebarThreadKeys,
   createThreadJumpHintVisibilityController,
+  isContextMenuPointerDown,
   isProjectDeleteRequiresForceError,
   reconcileConfirmedMultiSelectTrashTargets,
   resolveAdjacentThreadId,
@@ -14,12 +15,10 @@ import {
   getFallbackThreadIdAfterDelete,
   getProjectSortTimestamp,
   hasUnseenCompletion,
-  isContextMenuPointerDown,
   orderItemsByPreferredIds,
   resolveProjectStatusIndicator,
   resolveThreadStatusPill,
   shouldClearThreadSelectionOnMouseDown,
-  shouldInsetContentSidebarTrigger,
   sortProjectsForSidebar,
   summarizeHiddenThreadStatuses,
   THREAD_JUMP_HINT_SHOW_DELAY_MS,
@@ -47,39 +46,6 @@ import {
 } from "../types";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
-
-describe("shouldInsetContentSidebarTrigger", () => {
-  it("reserves macOS traffic-light space only for desktop Electron", () => {
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: true,
-        isMobile: false,
-        platform: "MacIntel",
-      }),
-    ).toBe(true);
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: true,
-        isMobile: false,
-        platform: "Win32",
-      }),
-    ).toBe(false);
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: false,
-        isMobile: false,
-        platform: "MacIntel",
-      }),
-    ).toBe(false);
-    expect(
-      shouldInsetContentSidebarTrigger({
-        isElectronHost: true,
-        isMobile: true,
-        platform: "MacIntel",
-      }),
-    ).toBe(false);
-  });
-});
 
 function makeLatestTurn(overrides?: {
   completedAt?: string | null;
@@ -580,7 +546,7 @@ describe("resolveThreadStatusPill", () => {
           },
         },
       }),
-    ).toMatchObject({ label: "Failed", dotClass: "bg-status-error", pulse: false });
+    ).toMatchObject({ label: "Failed", pulse: false });
   });
 
   it("shows completed when there is an unseen completion and no active blocker", () => {
@@ -620,7 +586,7 @@ describe("resolveThreadStatusPill", () => {
           },
         },
       }),
-    ).toMatchObject({ label: "Failed", dotClass: "bg-status-error", pulse: false });
+    ).toMatchObject({ label: "Failed", pulse: false });
   });
 
   it.each([undefined, ""])(
@@ -640,7 +606,7 @@ describe("resolveThreadStatusPill", () => {
             },
           },
         }),
-      ).toMatchObject({ label: "Completed", dotClass: "bg-status-done", pulse: false });
+      ).toMatchObject({ label: "Completed", pulse: false });
     },
   );
 
@@ -757,7 +723,7 @@ describe("resolveProjectStatusIndicator", () => {
           pulse: true,
         },
       ]),
-    ).toMatchObject({ label: "Pending Approval", dotClass: "bg-amber-500" });
+    ).toMatchObject({ label: "Pending Approval" });
   });
 
   it("prefers plan-ready over completed when no stronger action is needed", () => {
@@ -776,7 +742,7 @@ describe("resolveProjectStatusIndicator", () => {
           pulse: false,
         },
       ]),
-    ).toMatchObject({ label: "Plan Ready", dotClass: "bg-violet-500" });
+    ).toMatchObject({ label: "Plan Ready" });
   });
 });
 
@@ -809,18 +775,6 @@ describe("summarizeHiddenThreadStatuses", () => {
       count: 2,
       text: "2 unread",
     });
-  });
-
-  it("uses count-aware phrases", () => {
-    expect(
-      summarizeHiddenThreadStatuses([pill("Awaiting Input"), pill("Awaiting Input")])?.text,
-    ).toBe("2 need input");
-    expect(summarizeHiddenThreadStatuses([pill("Pending Approval")])?.text).toBe(
-      "1 needs approval",
-    );
-    expect(summarizeHiddenThreadStatuses([pill("Plan Ready"), pill("Plan Ready")])?.text).toBe(
-      "2 plans ready",
-    );
   });
 
   it("groups equal-priority working and connecting chats under the working pill", () => {

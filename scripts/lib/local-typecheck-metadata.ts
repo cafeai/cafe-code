@@ -7,9 +7,11 @@ import { lstat, mkdtemp, open, realpath, rename, rmdir, unlink } from "node:fs/p
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { isAbsolute, join, resolve } from "node:path";
 import * as Schema from "effect/Schema";
+import { qualifiedTsgoVersion } from "./local-typecheck.ts";
 
 const decode = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 const limit = 16_777_216n;
+const recognizedVersions = new Set([qualifiedTsgoVersion, "5.9.3"]);
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -39,7 +41,8 @@ function sameFile(left: BigIntStats, right: BigIntStats, includeChangeTime = tru
 function generatedBuildInfo(value: unknown) {
   return (
     record(value) &&
-    value.version === "5.9.3" &&
+    typeof value.version === "string" &&
+    recognizedVersions.has(value.version) &&
     Array.isArray(value.fileNames) &&
     value.fileNames.length > 0 &&
     value.fileNames.every((name) => typeof name === "string" && name.length > 0) &&

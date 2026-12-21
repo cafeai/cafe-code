@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_UNIFIED_SETTINGS,
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
-  DEFAULT_UNIFIED_SETTINGS,
+  ThreadId,
 } from "@cafecode/contracts";
+import { DraftId } from "./composerDraftStore";
+import { buildSubagentConcurrencyEditorKey } from "./components/chat/ChatComposer";
 import {
   configuredInstanceSubagentLimit,
   effectiveSubagentLimit,
@@ -19,12 +23,14 @@ import {
 const codex = ProviderDriverKind.make("codex");
 const claude = ProviderDriverKind.make("claudeAgent");
 describe("subagent concurrency policy", () => {
-  it.each([1, 12, 64])("accepts bounded integer %i", (value) =>
-    expect(validSubagentLimit(value)).toBe(true),
-  );
-  it.each([0, 65, 1.5, NaN, Infinity, "12", null])("rejects malformed limit %s", (value) =>
-    expect(validSubagentLimit(value)).toBe(false),
-  );
+  it("validates bounded integer limits", () => {
+    for (const valid of [1, 12, 64]) {
+      expect(validSubagentLimit(valid)).toBe(true);
+    }
+    for (const invalid of [0, 65, 1.5, NaN, Infinity, "12", null]) {
+      expect(validSubagentLimit(invalid)).toBe(false);
+    }
+  });
   it("preserves the other driver's policy and explicit resets", () => {
     expect(withSubagentLimit({ codex: 12, claude: 20 }, codex, undefined)).toEqual({ claude: 20 });
     expect(withSubagentLimit({ claude: 20 }, claude, undefined)).toEqual({});
@@ -210,57 +216,42 @@ describe("subagent concurrency policy", () => {
     );
   });
 
-  it("shows the saved chat limit while a provider-managed session is still pending", () => {
-    const presentation = deriveSubagentConcurrencyPresentation({
-      provider: codex,
-      limits: { codex: 5 },
-      inheritedLimit: undefined,
-      configuredLimit: null,
-    })!;
-    expect(formatSubagentConcurrencyLimit(presentation)).toBe(
-      "Subagent limit: Provider default → 5 when idle",
-    );
-    expect(formatSubagentConcurrencyLimit({ ...presentation, configured: 3 })).toBe(
-      "Subagent limit: 3 → 5 when idle",
-    );
-  });
-
-  it("shows a numeric inherited account setting after resetting a chat override", () => {
-    const presentation = deriveSubagentConcurrencyPresentation({
-      provider: claude,
-      limits: {},
-      inheritedLimit: 6,
-      configuredLimit: 6,
-    })!;
-    expect(formatSubagentConcurrencyLimit(presentation)).toBe("Subagent limit: 6");
-  });
-
-  it.each([undefined, null, 8])(
-    "hides an unknown inherited number with session policy %s",
-    (configuredLimit) => {
-      const presentation = deriveSubagentConcurrencyPresentation({
-        provider: codex,
-        limits: {},
-        inheritedLimit: undefined,
-        configuredLimit,
-      })!;
-      expect(formatSubagentConcurrencyLimit(presentation)).toBe(
-        configuredLimit === 8 ? "Subagent limit: 8 → Provider default when idle" : null,
-      );
-    },
-  );
-
-  it("shows a saved numeric choice before session configuration has been recorded", () => {
-    const presentation = deriveSubagentConcurrencyPresentation({
-      provider: claude,
-      limits: { claude: 12 },
-      inheritedLimit: undefined,
-      configuredLimit: undefined,
-    })!;
-    expect(formatSubagentConcurrencyLimit(presentation)).toBe("Subagent limit: 12 · saved");
-  });
-
-  it.each([null, undefined])("omits missing presentation %s", (presentation) => {
-    expect(formatSubagentConcurrencyLimit(presentation)).toBeNull();
+  it("builds collision-free subagent concurrency editor keys across drafts and delimiter ambiguity", () => {
+    const first = buildSubagentConcurrencyEditorKey({
+      environmentId: EnvironmentId.make("a|b"),
+      threadId: ThreadId.make("c"),
+      instanceId: ProviderInstanceId.make("codex"),
+      draftId: DraftId.make("draft-1"),
+      isServerThread: false,
+    });
+    const ambiguous = buildSubagentConcurrencyEditorKey({
+      environmentId: EnvironmentId.make("a"),
+      threadId: ThreadId.make("b|c"),
+      instanceId: ProviderInstanceId.make("codex"),
+      draftId: DraftId.make("draft-1"),
+      isServerThread: false,
+    });
+    const serverThread = buildSubagentConcurrencyEditorKey({
+      environmentId: EnvironmentId.make("a|b"),
+      threadId: ThreadId.make("c"),
+      instanceId: ProviderInstanceId.make("codex"),
+      draftId: DraftId.make("draft-1"),
+      isServerThread: true,
+    });
+    const nullDraft = buildSubagentConcurrencyEditorKey({
+      environmentId: EnvironmentId.make("a|b"),
+      threadId: ThreadId.make("c"),
+      instanceId: ProviderInstanceId.make("codex"),
+      draftId: null,
+      isServerThread: false,
+    });
+    const otherInstance = buildSubagentConcurrencyEditorKey({
+      environmentId: EnvironmentId.make("a|b"),
+      threadId: ThreadId.make("c"),
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      draftId: DraftId.make("draft-1"),
+      isServerThread: false,
+    });
+    expect(new Set([first, ambiguous, serverThread, nullDraft, otherInstance]).size).toBe(5);
   });
 });

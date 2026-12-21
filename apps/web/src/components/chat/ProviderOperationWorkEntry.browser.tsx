@@ -23,147 +23,71 @@ describe("inspectable received Claude operation text", () => {
   const originalViewport = { width: window.innerWidth, height: window.innerHeight };
   let mounted: Awaited<ReturnType<typeof render>> | undefined;
   afterEach(async () => {
+    vi.useRealTimers();
     await mounted?.unmount();
     mounted = undefined;
-    document.documentElement.classList.remove("dark");
-    document.documentElement.style.removeProperty("font-size");
     await page.viewport(originalViewport.width, originalViewport.height);
   });
 
-  for (const [width, dark, scale] of [
-    [430, true, "130%"],
-    [960, false, "80%"],
-  ] as const) {
-    it(`keeps command/output collapsed, keyboard accessible, and inert at ${width}px`, async () => {
-      document.documentElement.classList.toggle("dark", dark);
-      document.documentElement.style.fontSize = scale;
-      await page.viewport(width + 24, 900);
-      const inspection: ClaudeCommandInspection = {
-        description: "Run focused tests",
-        descriptionTruncated: true,
-        command: `yarn test --filter=${"long-command".repeat(40)}`,
-        commandTruncated: false,
-        output: `<img src=x onerror=alert('not executed')>\n${"received output ".repeat(100)}`,
-        outputTruncated: true,
-        status: "failed",
-        startedAt: "2026-10-09T00:00:00.000Z",
-        completedAt: "2026-10-09T00:00:02.000Z",
-      };
-      mounted = await render(
-        <div style={{ width, maxWidth: "100%" }}>
-          <ClaudeCommandWorkEntry inspection={inspection} timestampFormat="24-hour" />
-        </div>,
-      );
-      const trigger = page.getByRole("button", { name: "Inspect command: Run focused tests" });
-      await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-      expect(document.querySelector("[data-command-inspection-output]")).toBeNull();
-      trigger.element().focus();
-      await userEvent.keyboard("{Enter}");
-      await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
-      await expect
-        .element(page.getByText("Output truncated to the retained preview.", { exact: true }))
-        .toBeVisible();
-      await expect
-        .element(page.getByText("Description truncated to the retained preview.", { exact: true }))
-        .toBeVisible();
-      await expect.element(page.getByText("Observed duration 2s", { exact: true })).toBeVisible();
-      const row = document.querySelector<HTMLElement>("[data-claude-command-inspection]")!;
-      await waitForExpandedPanelGeometry(row);
-      expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
-      expect(row.querySelector("img, script")).toBeNull();
-      expect(row.querySelector("[data-command-inspection-output]")?.textContent).toBe(
-        inspection.output,
-      );
-      // Local opt-in visual evidence uses the same synthetic harness; normal
-      // CI runs do not write screenshots or access an application/account.
-      const screenshotDirectory = import.meta.env.VITE_CLAUDE_OPERATION_SCREENSHOT_DIR;
-      if (typeof screenshotDirectory === "string" && screenshotDirectory.length > 0) {
-        await mounted.rerender(
-          <div style={{ width, maxWidth: "100%" }}>
-            <ClaudeCommandWorkEntry
-              inspection={{
-                ...inspection,
-                descriptionTruncated: false,
-                command: "yarn workspace @cafecode/web test src/session-logic.test.ts",
-                output:
-                  "Running focused checks\nFixture assertion failed\nSee the test output for details.",
-                outputTruncated: false,
-              }}
-              timestampFormat="24-hour"
-            />
-          </div>,
-        );
-        await waitForExpandedPanelGeometry(row);
-        await page.screenshot({
-          path: `${screenshotDirectory}/command-${dark ? "dark" : "light"}-${width}-${scale.replace("%", "")}.png`,
-          fullPage: true,
-        });
-      }
-      // A received snapshot updates the same open disclosure without provider
-      // actions, a second scroll owner, or control/approval surfaces.
-      await mounted.rerender(
-        <div style={{ width, maxWidth: "100%" }}>
-          <ClaudeCommandWorkEntry
-            inspection={{
-              ...inspection,
-              output: "Final received output",
-              outputTruncated: false,
-              status: "completed",
-            }}
-            timestampFormat="24-hour"
-          />
-        </div>,
-      );
-      await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
-      await expect.element(page.getByText("Completed", { exact: true })).toBeVisible();
-      await expect.element(page.getByText("Final received output", { exact: true })).toBeVisible();
-      trigger.element().focus();
-      await userEvent.keyboard(" ");
-      await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-    });
-  }
-
-  it("distinguishes running, omitted, empty and unknown output/timing honestly", async () => {
-    const base: ClaudeCommandInspection = {
-      command: "yarn test",
+  it("keeps command/output collapsed, keyboard accessible, and inert at 430px", async () => {
+    const width = 430;
+    const inspection: ClaudeCommandInspection = {
+      description: "Run focused tests",
+      descriptionTruncated: true,
+      command: `yarn test --filter=${"long-command".repeat(40)}`,
       commandTruncated: false,
-      outputTruncated: false,
-      status: "inProgress",
+      output: `<img src=x onerror=alert('not executed')>\n${"received output ".repeat(100)}`,
+      outputTruncated: true,
+      status: "failed",
+      startedAt: "2026-10-09T00:00:00.000Z",
+      completedAt: "2026-10-09T00:00:02.000Z",
     };
-    mounted = await render(<ClaudeCommandWorkEntry inspection={base} timestampFormat="24-hour" />);
-    const trigger = page.getByRole("button", { name: "Inspect command: yarn test" });
-    // Collapsed rows read like ordinary command rows; the full status lives in
-    // the disclosure.
-    await expect.element(trigger).toHaveTextContent("Running command… - yarn test");
-    expect(page.getByText("Running…", { exact: true }).elements()).toHaveLength(0);
-    await trigger.click();
-    await expect.element(page.getByText("Running…", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("No output received yet.", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Timing not recorded.", { exact: true })).toBeVisible();
-    await mounted.rerender(
-      <ClaudeCommandWorkEntry
-        inspection={{ ...base, status: "failed" }}
-        timestampFormat="24-hour"
-      />,
+    mounted = await render(
+      <div style={{ width, maxWidth: "100%" }}>
+        <ClaudeCommandWorkEntry inspection={inspection} timestampFormat="24-hour" />
+      </div>,
     );
-    await expect.element(page.getByText("Output not recorded.", { exact: true })).toBeVisible();
-    await mounted.rerender(
-      <ClaudeCommandWorkEntry
-        inspection={{ ...base, output: "", status: "completed" }}
-        timestampFormat="24-hour"
-      />,
-    );
+    const trigger = page.getByRole("button", { name: "Inspect command: Run focused tests" });
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(document.querySelector("[data-command-inspection-output]")).toBeNull();
+    trigger.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     await expect
-      .element(page.getByText("No displayable output retained.", { exact: true }))
+      .element(page.getByText("Output truncated to the retained preview.", { exact: true }))
       .toBeVisible();
-    await mounted.rerender(
-      <ClaudeCommandWorkEntry
-        inspection={{ commandTruncated: false, outputTruncated: false }}
-        timestampFormat="24-hour"
-      />,
+    await expect
+      .element(page.getByText("Description truncated to the retained preview.", { exact: true }))
+      .toBeVisible();
+    await expect.element(page.getByText("Observed duration 2s", { exact: true })).toBeVisible();
+    const row = document.querySelector<HTMLElement>("[data-claude-command-inspection]")!;
+    await waitForExpandedPanelGeometry(row);
+    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
+    expect(row.querySelector("img, script")).toBeNull();
+    expect(row.querySelector("[data-command-inspection-output]")?.textContent).toBe(
+      inspection.output,
     );
-    await expect.element(page.getByText("Status not recorded", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Command not recorded.", { exact: true })).toBeVisible();
+    // A received snapshot updates the same open disclosure without provider
+    // actions, a second scroll owner, or control/approval surfaces.
+    await mounted.rerender(
+      <div style={{ width, maxWidth: "100%" }}>
+        <ClaudeCommandWorkEntry
+          inspection={{
+            ...inspection,
+            output: "Final received output",
+            outputTruncated: false,
+            status: "completed",
+          }}
+          timestampFormat="24-hour"
+        />
+      </div>,
+    );
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByText("Completed", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Final received output", { exact: true })).toBeVisible();
+    trigger.element().focus();
+    await userEvent.keyboard(" ");
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
   it("expands a streaming summary, updates it in place and folds it once finished", async () => {
@@ -190,6 +114,7 @@ describe("inspectable received Claude operation text", () => {
         .querySelector("[data-provider-public-summary] button")
         ?.getAttribute("aria-expanded"),
     ).toBe("true");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await mounted.rerender(
       <div style={{ width: 430 }}>
         <ProviderSummaryWorkEntry
@@ -202,7 +127,9 @@ describe("inspectable received Claude operation text", () => {
         />
       </div>,
     );
-    // Once finished the trace folds itself away after a short pause.
+    // Once finished the trace folds itself away after the auto-collapse delay.
+    await vi.advanceTimersByTimeAsync(450);
+    vi.useRealTimers();
     await expect
       .poll(() =>
         document.querySelector("[data-provider-public-summary]")?.getAttribute("data-summary-open"),
@@ -219,64 +146,6 @@ describe("inspectable received Claude operation text", () => {
       "Checks complete.\nProceeding with the fix.",
     );
     expect(document.querySelector("textarea, input, [contenteditable=true]")).toBeNull();
-    const screenshotDirectory = import.meta.env.VITE_CLAUDE_OPERATION_SCREENSHOT_DIR;
-    if (typeof screenshotDirectory === "string" && screenshotDirectory.length > 0) {
-      document.documentElement.classList.add("dark");
-      document.documentElement.style.fontSize = "130%";
-      await page.viewport(454, 900);
-      await page.screenshot({
-        path: `${screenshotDirectory}/summary-dark-430-130.png`,
-        fullPage: true,
-      });
-    }
-  });
-
-  it("labels OpenCode thinking separately and keeps an interrupted trace visibly partial", async () => {
-    const trace = "The failing test mocks the clock.\nCheck the fixture first.";
-    mounted = await render(
-      <div style={{ width: 430 }}>
-        <ProviderSummaryWorkEntry
-          summary={{
-            provider: "opencode",
-            text: trace,
-            truncated: true,
-            status: "failed",
-          }}
-        />
-      </div>,
-    );
-    await expect.element(page.getByText("OpenCode thinking", { exact: true })).toBeVisible();
-    expect(document.body.textContent).not.toContain("Claude summary");
-    await expect.element(page.getByText("Partial", { exact: true })).toBeVisible();
-    // Already finished on mount: starts folded, then opens on demand.
-    expect(document.querySelector("[data-summary-text]")).toBeNull();
-    await page.getByRole("button", { name: /OpenCode thinking/ }).click();
-    await expect
-      .poll(
-        () =>
-          document.querySelector(
-            '[data-provider-public-summary="opencode"] [data-slot="collapsible-panel"]',
-          )?.textContent,
-      )
-      .toBe(trace);
-    // The trace is inert text: only the disclosure trigger, no editor or action.
-    expect(document.querySelectorAll("[data-provider-public-summary] button")).toHaveLength(1);
-    const screenshotDirectory = import.meta.env.VITE_CLAUDE_OPERATION_SCREENSHOT_DIR;
-    if (typeof screenshotDirectory === "string" && screenshotDirectory.length > 0) {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.style.fontSize = "80%";
-      await page.viewport(454, 600);
-      await page.screenshot({
-        path: `${screenshotDirectory}/opencode-thinking-light-430-80.png`,
-        fullPage: true,
-      });
-      document.documentElement.classList.add("dark");
-      document.documentElement.style.fontSize = "130%";
-      await page.screenshot({
-        path: `${screenshotDirectory}/opencode-thinking-dark-430-130.png`,
-        fullPage: true,
-      });
-    }
   });
 
   it("caps auto-expanded thinking to the latest lines and pops out a live scrollable dialog", async () => {

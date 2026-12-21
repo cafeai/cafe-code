@@ -21,7 +21,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "@effect/vitest";
 import type { TestContext } from "vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Layer from "effect/Layer";
@@ -33,6 +35,7 @@ import {
 } from "./operations.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { McpToolError } from "./results.ts";
+import { MAX_STATUS_WAITERS, withStatusWait } from "./statusWait.ts";
 import { summarizeThread } from "./views.ts";
 import { decideOrchestrationCommand } from "../orchestration/decider.ts";
 import { projectEvent } from "../orchestration/projector.ts";
@@ -3530,4 +3533,31 @@ describe("Cafe MCP thread groups and origin", () => {
       { operations, operationOwner: owner },
     );
   });
+  it.effect(
+    "refuses excess status waits and joins cancellation before admitting replacements",
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.acquireUseRelease(
+          Effect.forEach(Array.from({ length: MAX_STATUS_WAITERS }), () =>
+            Effect.gen(function* () {
+              const entered = yield* Deferred.make<void>();
+              const fiber = yield* Effect.forkChild(
+                withStatusWait(
+                  Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+                ),
+              );
+              return { fiber, entered };
+            }),
+          ),
+          (held) =>
+            Effect.gen(function* () {
+              yield* Effect.forEach(held, ({ entered }) => Deferred.await(entered));
+              const refused = yield* withStatusWait(Effect.succeed("unexpected")).pipe(Effect.flip);
+              expect(refused.code).toBe("capacity");
+            }),
+          (held) => Fiber.interruptAll(held.map(({ fiber }) => fiber)),
+        );
+        expect(yield* withStatusWait(Effect.succeed("replacement"))).toBe("replacement");
+      }),
+  );
 });

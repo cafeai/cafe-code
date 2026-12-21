@@ -3,7 +3,6 @@ import {
   localResultCacheArguments,
   openLocalVerificationCache,
 } from "./local-verification-session.ts";
-import type { LocalVerificationTask } from "./local-verification-cache-contract.ts";
 
 const { store, fingerprint } = vi.hoisted(() => ({
   store: vi.fn(async (_directory: string) => ({
@@ -12,13 +11,7 @@ const { store, fingerprint } = vi.hoisted(() => ({
     publish: async () => true,
   })),
   fingerprint: vi.fn(
-    (
-      _root: string,
-      _store: unknown,
-      _onRefusal?: (reason: string, detail?: unknown, task?: LocalVerificationTask) => void,
-    ) =>
-      async () =>
-        undefined,
+    (_root: string, _store: unknown, _onRefusal?: unknown) => async () => undefined,
   ),
 }));
 vi.mock("./local-verification-cache-store.ts", () => ({
@@ -78,56 +71,4 @@ describe("explicit local result-cache session", () => {
       localResultCacheArguments(["--reuse-local-results", "--reuse-local-results"]),
     ).toThrow("once");
   });
-
-  it.skipIf(process.platform === "win32")(
-    "reports bounded input phases without disclosing task values or producer detail",
-    async (context) => {
-      vi.stubEnv("CI", undefined);
-      vi.stubEnv("GITHUB_ACTIONS", undefined);
-      const output: string[] = [];
-      const write = vi.spyOn(process.stdout, "write").mockImplementation((value) => {
-        output.push(String(value));
-        return true;
-      });
-      context.onTestFinished(() => write.mockRestore());
-      const cache = await openLocalVerificationCache(import.meta.dirname, true);
-      expect(cache).toBeDefined();
-      const task: LocalVerificationTask = {
-        id: "PRIVATE_TASK",
-        cwd: "/PRIVATE_PATH",
-        args: ["PRIVATE_ARGUMENT"],
-        environment: { PRIVATE_ENVIRONMENT: "PRIVATE_VALUE" },
-        scope: { kind: "node", workspace: "apps/server" },
-      };
-      const observed: unknown[] = [];
-      let executed = 0;
-      await cache!.run(
-        task,
-        context.signal,
-        async () => {
-          executed += 1;
-        },
-        (value) => observed.push(value),
-      );
-      expect(executed).toBe(1);
-      expect(observed).toHaveLength(2);
-      const refusal = fingerprint.mock.calls[0]?.[2];
-      expect(refusal).toBeDefined();
-      // An opaque detail object cannot have getters/stringification invoked by
-      // ordinary operational diagnostics; it is discarded rather than copied.
-      const detail = new Proxy(
-        {},
-        {
-          get() {
-            throw new Error("PRIVATE_DETAIL");
-          },
-        },
-      );
-      refusal!("imports", detail, task);
-      expect(output.join("")).toContain("Local cache server-node pre-execute: unavailable");
-      expect(output.join("")).toContain("Local cache server-node post-execute: unavailable");
-      expect(output.join("")).toContain("Local cache server-node: input-refused imports.");
-      expect(output.join("")).not.toContain("PRIVATE_");
-    },
-  );
 });

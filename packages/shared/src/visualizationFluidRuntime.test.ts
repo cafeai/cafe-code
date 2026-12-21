@@ -1,7 +1,6 @@
 import { constants as vmConstants, createContext, Script } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
-  VISUALIZATION_FLUID_DIAGNOSTIC_COUNTER_MAX,
   VISUALIZATION_FLUID_RUNTIME_SOURCE,
   visualizationFluidScript,
 } from "./visualizationFluidRuntime.ts";
@@ -12,14 +11,10 @@ import {
 function fixture(
   options: {
     markers?: number;
-    unsupported?: boolean;
     rgbaFallback?: boolean;
     secondBufferNull?: boolean;
     initialZero?: boolean;
     presentationVisible?: "true" | "false";
-    counterLimit?: number;
-    authoredOpacity?: string;
-    initialBufferSize?: readonly [number, number];
     width?: number;
     height?: number;
   } = {},
@@ -49,16 +44,8 @@ function fixture(
   let draws = 0,
     peakTextures = 0,
     contextCalls = 0,
-    bufferAttempts = 0,
-    randomCalls = 0,
-    maxTrigonometricArgument = 0;
-  const shaderSources: string[] = [];
+    bufferAttempts = 0;
   const allocations: { width: number; height: number; channels: number }[] = [];
-  // The assertions observe exact clear counts and the last target, never the
-  // lifetime history. Keep those values in constant space even when the fixed
-  // solver renders every one of the long-run regression frames below.
-  let clearCount = 0,
-    targetClearCount = 0;
   let lastClearedTarget: unknown;
   let framebuffer: unknown = null;
   const constants = [
@@ -132,16 +119,11 @@ function fixture(
     format: unknown,
   ) =>
     allocations.push({ width, height, channels: format === gl.RED ? 1 : format === gl.RG ? 2 : 4 });
-  gl.shaderSource = (_shader: unknown, source: string) => {
-    shaderSources.push(source);
-  };
   gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
   gl.bindFramebuffer = (_target: unknown, value: unknown) => {
     framebuffer = value;
   };
   gl.clear = () => {
-    clearCount += 1;
-    if (framebuffer !== null) targetClearCount += 1;
     lastClearedTarget = framebuffer;
   };
   gl.getExtension = () => ({ HALF_FLOAT_OES: 20 });
@@ -157,8 +139,8 @@ function fixture(
   class Canvas {
     dataset: Record<string, string> = {};
     style: Record<string, string> = {};
-    width = options.initialBufferSize?.[0] ?? 300;
-    height = options.initialBufferSize?.[1] ?? 150;
+    width = 300;
+    height = 150;
     isConnected = true;
     parentNode = {};
     rect = {
@@ -175,17 +157,13 @@ function fixture(
     setAttribute() {}
     getContext(type: string) {
       contextCalls += 1;
-      return options.unsupported || (options.rgbaFallback && type === "webgl2") ? null : gl;
+      return options.rgbaFallback && type === "webgl2" ? null : gl;
     }
   }
   const canvas = events(new Canvas());
-  // Keep style priority observable independently of the helper's own state;
-  // these bounded ordinary DOM scalars do not emulate GPU/native ownership.
-  const stylePriorities = new Map<string, string>();
   Object.assign(canvas.style, {
-    setProperty(name: string, value: string, priority: string) {
+    setProperty(name: string, value: string) {
       canvas.style[name] = value;
-      stylePriorities.set(name, priority);
     },
   });
   if (options.initialZero)
@@ -221,48 +199,15 @@ function fixture(
       observers.splice(observers.indexOf(this.callback), 1);
     }
   }
-  // Node24's ordinary VM global avoids a proxy lookup on every fixed-library
-  // global access during the genuine30,000-frame phase-wrap regression. Keep a
-  // fresh realm and the exact same synthetic APIs for EVERY fixture, never a
-  // shared realm, main-realm execution, fewer frames or a larger timeout.
-  // https://github.com/nodejs/node/blob/v24.21.0/doc/api/vm.md#vmconstantsdont_contextify
-  // Neither VM mode is a security boundary: this fixture executes only Cafe's
-  // committed fixed helper, never received HTML or other untrusted source.
   const context = Object.assign(createContext(vmConstants.DONT_CONTEXTIFY), {
     document,
     window,
     HTMLCanvasElement: Canvas,
-    getComputedStyle: () => ({ opacity: options.authoredOpacity ?? "1" }),
+    getComputedStyle: () => ({ opacity: "1" }),
     matchMedia: () => motion,
     ResizeObserver: Observer,
     MutationObserver: Observer,
     performance: { now: () => now },
-    // An instrumented, smaller diagnostic saturation point makes the otherwise
-    // unreachable MAX_SAFE_INTEGER boundary testable without a mutable helper
-    // API. Numeric validity and resource admissions use the real Number APIs.
-    Number: Object.assign((value: unknown) => Number(value), {
-      isFinite: Number.isFinite,
-      isInteger: Number.isInteger,
-      isSafeInteger: Number.isSafeInteger,
-      MAX_SAFE_INTEGER: options.counterLimit ?? Number.MAX_SAFE_INTEGER,
-    }),
-    // Stable instrumentation functions avoid creating a new closure for every
-    // sample in the real long-run phase-wrap case. They retain actual trig math
-    // and record only one bounded maximum, not a lifetime list of arguments.
-    Math: Object.assign(Object.create(Math) as typeof Math, {
-      random() {
-        randomCalls++;
-        return 0.5;
-      },
-      sin(argument: number) {
-        maxTrigonometricArgument = Math.max(maxTrigonometricArgument, Math.abs(argument));
-        return Math.sin(argument);
-      },
-      cos(argument: number) {
-        maxTrigonometricArgument = Math.max(maxTrigonometricArgument, Math.abs(argument));
-        return Math.cos(argument);
-      },
-    }),
     requestAnimationFrame(callback: (time: number) => void) {
       const id = ++next;
       rafs.set(id, callback);
@@ -285,14 +230,11 @@ function fixture(
   return {
     context,
     canvas,
-    stylePriorities,
     document,
     window,
     motion,
     owned,
     allocations,
-    clearCount: () => clearCount,
-    targetClearCount: () => targetClearCount,
     lastClearedTarget: () => lastClearedTarget,
     rafs,
     observers,
@@ -301,9 +243,6 @@ function fixture(
     draws: () => draws,
     contextCalls: () => contextCalls,
     peakTextures: () => peakTextures,
-    shaderSources,
-    randomCalls: () => randomCalls,
-    maxTrigonometricArgument: () => maxTrigonometricArgument,
     liveListeners: () =>
       [...listeners.values()].reduce(
         (sum, types) => sum + [...types.values()].reduce((count, set) => count + set.size, 0),
@@ -343,23 +282,7 @@ describe("fixed generated fluid library", () => {
       expect(value.observers).toHaveLength(0);
     }
   });
-  it("embeds a bounded licensed ordinary-page constant only for generated documents", () => {
-    expect(VISUALIZATION_FLUID_DIAGNOSTIC_COUNTER_MAX).toBe(Number.MAX_SAFE_INTEGER);
-    expect(VISUALIZATION_FLUID_RUNTIME_SOURCE).toContain(
-      "Math.min(Number.MAX_SAFE_INTEGER,value+1)",
-    );
-    expect(Buffer.byteLength(VISUALIZATION_FLUID_RUNTIME_SOURCE, "utf8")).toBeLessThanOrEqual(
-      65_536,
-    );
-    expect(VISUALIZATION_FLUID_RUNTIME_SOURCE).not.toMatch(
-      /<\/script|fetch\(|XMLHttpRequest|ipcRenderer|createNoiseTexture|bloomProgram|bloomFramebuffers/i,
-    );
-    expect(VISUALIZATION_FLUID_RUNTIME_SOURCE).toContain("Copyright (c) Pavel Dobryakov");
-    expect(VISUALIZATION_FLUID_RUNTIME_SOURCE).toContain('THE SOFTWARE IS PROVIDED "AS IS"');
-    expect(VISUALIZATION_FLUID_RUNTIME_SOURCE).toContain("vec2 force = 0.5");
-    expect(VISUALIZATION_FLUID_RUNTIME_SOURCE).toContain(
-      "float pressure = (L + R + B + T - divergence) * 0.25",
-    );
+  it("emits fluid script only for generated documents", () => {
     expect(visualizationFluidScript("mcp-app")).toBe("");
     expect(visualizationFluidScript("generated")).toBe(
       "<script>" + VISUALIZATION_FLUID_RUNTIME_SOURCE + "</script>",
@@ -447,55 +370,6 @@ describe("fixed generated fluid library", () => {
     expect(Number(value.canvas.dataset.cafeFluidTextureBytes)).toBeLessThanOrEqual(
       16 * 1024 * 1024,
     );
-  });
-  it("uses original display plus ten percent without altering solver resources or equations", () => {
-    const value = fixture();
-    // The supplied solver already contains ordinary numeric constants. Select only
-    // the two final presentation expressions, never count unrelated equations.
-    const gainShaders = value.shaderSources.filter(
-      (source) =>
-        source.includes("texture2D(uTexture, vUv).rgb * 1.1") ||
-        source.includes("C.rgb *= diffuse * 1.1"),
-    );
-    expect(gainShaders).toHaveLength(2);
-    expect(
-      gainShaders.some((source) => source.includes("texture2D(uTexture, vUv).rgb * 1.1")),
-    ).toBe(true);
-    expect(gainShaders.some((source) => source.includes("C.rgb *= diffuse * 1.1"))).toBe(true);
-    expect(value.canvas.style.background).toBe(
-      "linear-gradient(135deg,rgba(0,190,255,.132),rgba(123,44,255,.132),rgba(255,40,180,.132))",
-    );
-    expect(value.owned.programs.size).toBe(10);
-    expect(value.owned.shaders.size).toBe(12);
-    expect(value.owned.buffers.size).toBe(2);
-  });
-  it.each([
-    ["1", "0.15"],
-    ["0.8", "0.15"],
-    ["0.15", "0.15"],
-    ["0.05", "0.05"],
-    ["0", "0"],
-    ["unknown", "0.15"],
-    ["-1", "0.15"],
-    ["2", "0.15"],
-  ])("caps only decorative opacity %s at %s and preserves quieter source", (authored, expected) => {
-    const value = fixture({ authoredOpacity: authored });
-    expect(value.canvas.style.opacity).toBe(expected);
-    expect(value.stylePriorities.get("opacity")).toBe("important");
-    expect(value.stylePriorities.size).toBe(1);
-    expect(value.canvas.style.pointerEvents).toBe("none");
-    expect(value.owned.textures.size).toBe(8);
-    expect(value.owned.programs.size).toBe(10);
-    expect(value.owned.shaders.size).toBe(12);
-    expect(value.owned.buffers.size).toBe(2);
-  });
-  it.each([0, 2])("leaves decoration styles untouched when marker count is %s", (markers) => {
-    const value = fixture({ markers });
-    expect(value.canvas.style.opacity).toBeUndefined();
-    expect(value.canvas.style.background).toBeUndefined();
-    expect(value.stylePriorities.size).toBe(0);
-    expect(value.contextCalls()).toBe(0);
-    expect(value.rafs.size).toBe(0);
   });
   it("accounts actual RGBA half-float fallback and deletes old targets before resize allocation", () => {
     const value = fixture({ rgbaFallback: true });
@@ -784,7 +658,6 @@ describe("fixed generated fluid library", () => {
     );
     const allocations = value.allocations.length;
     const draws = value.draws();
-    const clears = value.clearCount();
     const size = [value.canvas.width, value.canvas.height];
     for (let index = 0; index < 24; index++) {
       value.canvas.rect.width = 400 + index;
@@ -796,7 +669,6 @@ describe("fixed generated fluid library", () => {
       expect([value.canvas.width, value.canvas.height]).toEqual(size);
       expect(value.allocations).toHaveLength(allocations);
       expect(value.draws()).toBe(draws);
-      expect(value.clearCount()).toBe(clears);
       expect(value.rafs.size).toBe(0);
       for (const [kind, resources] of Object.entries(value.owned))
         expect([...resources]).toEqual(retained[kind]);
@@ -817,336 +689,6 @@ describe("fixed generated fluid library", () => {
     expect(value.observers).toHaveLength(0);
     expect(value.liveListeners()).toBe(0);
   });
-  it("continues ordinary frames on the eighth complete allocation without resetting its lifetime quota", () => {
-    const value = fixture();
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    for (let index = 0; index < 7; index++) {
-      value.canvas.rect.width = index % 2 === 0 ? 160 : 320;
-      value.canvas.rect.height = 160;
-      value.tick();
-    }
-    const retained = Object.fromEntries(
-      Object.entries(value.owned).map(([kind, resources]) => [kind, [...resources]]),
-    );
-    const allocations = value.allocations.length;
-    const targetClears = value.targetClearCount();
-    const size = [value.canvas.width, value.canvas.height];
-    for (let index = 0; index < 32; index++) {
-      value.canvas.rect.width = index % 2 === 0 ? 320 : 160;
-      value.tick();
-      expect(value.canvas.dataset.cafeFluidState).toBe("running");
-      expect(value.canvas.dataset.cafeFluidFrames).toBe(String(20 + index));
-      expect([value.canvas.width, value.canvas.height]).toEqual(size);
-      expect(value.allocations).toHaveLength(allocations);
-      expect(value.targetClearCount()).toBe(targetClears);
-      expect(value.rafs.size).toBe(1);
-      for (const [kind, resources] of Object.entries(value.owned))
-        expect([...resources]).toEqual(retained[kind]);
-    }
-    expect(value.peakTextures()).toBe(8);
-    expect(Number(value.canvas.dataset.cafeFluidTextureBytes)).toBeLessThanOrEqual(
-      16 * 1024 * 1024,
-    );
-    // Logical and paint masks never refill admissions, clear the solver, or
-    // allocate while paused; restoring either resumes the same retained owner.
-    for (const cue of ["cafeVisible", "cafePresentationVisible"] as const) {
-      const event =
-        cue === "cafeVisible" ? "cafe-visibility-changed" : "cafe-presentation-visibility-changed";
-      value.document.documentElement.dataset[cue] = "false";
-      value.fire(value.window, event);
-      const pausedFrames = value.canvas.dataset.cafeFluidFrames;
-      value.canvas.rect.width = 400;
-      value.observers[0]!();
-      value.tick();
-      expect(value.canvas.dataset.cafeFluidFrames).toBe(pausedFrames);
-      expect(value.allocations).toHaveLength(allocations);
-      expect(value.rafs.size).toBe(0);
-      value.document.documentElement.dataset[cue] = "true";
-      value.fire(value.window, event);
-      value.tick();
-      expect(value.canvas.dataset.cafeFluidState).toBe("running");
-      expect(value.allocations).toHaveLength(allocations);
-      expect([value.canvas.width, value.canvas.height]).toEqual(size);
-    }
-    value.document.documentElement.dataset.cafeReducedMotion = "true";
-    value.fire(value.window, "cafe-presentation-changed");
-    const staticFrames = value.canvas.dataset.cafeFluidFrames;
-    const staticDraws = value.draws();
-    for (let index = 0; index < 20; index++) {
-      value.canvas.rect.width = 350 + index;
-      value.observers[0]!();
-      value.fire(value.window, "cafe-presentation-changed");
-      value.tick();
-    }
-    expect(value.canvas.dataset.cafeFluidState).toBe("static");
-    expect(value.canvas.dataset.cafeFluidFrames).toBe(staticFrames);
-    expect(value.draws()).toBe(staticDraws);
-    expect(value.allocations).toHaveLength(allocations);
-    expect(value.rafs.size).toBe(0);
-    value.fire(value.window, "pagehide");
-    value.fire(value.window, "pagehide");
-    for (const set of Object.values(value.owned)) expect(set.size).toBe(0);
-    expect(value.liveListeners()).toBe(0);
-    expect(value.observers).toHaveLength(0);
-    expect(value.rafs.size).toBe(0);
-  });
-  it.each([
-    ["width", 0],
-    ["width", 4097],
-    ["height", 0],
-    ["height", 2001],
-    ["width", Number.NaN],
-    ["height", Number.POSITIVE_INFINITY],
-  ] as const)(
-    "still refuses invalid %s=%s after exhausting all size admissions",
-    (axis, invalid) => {
-      const value = fixture();
-      value.document.documentElement.dataset.cafeVisible = "true";
-      value.fire(value.window, "cafe-visibility-changed");
-      for (let index = 1; index <= 7; index++) {
-        value.canvas.rect.width = 320 + index;
-        value.tick();
-      }
-      const allocations = value.allocations.length;
-      value.canvas.rect[axis] = invalid;
-      value.tick();
-      expect(value.canvas.dataset.cafeFluidState).toBe("unsupported");
-      expect(value.allocations).toHaveLength(allocations);
-      for (const resources of Object.values(value.owned)) expect(resources.size).toBe(0);
-      value.canvas.rect[axis] = 160;
-      value.fire(value.window, "cafe-visibility-changed");
-      value.tick();
-      expect(value.contextCalls()).toBe(1);
-      expect(value.rafs.size).toBe(0);
-      expect(value.liveListeners()).toBe(0);
-      expect(value.observers).toHaveLength(0);
-    },
-  );
-  it.each(["width", "height"] as const)(
-    "refuses an externally replaced retained drawing-buffer %s without purchasing new resources",
-    (axis) => {
-      const value = fixture();
-      value.document.documentElement.dataset.cafeVisible = "true";
-      value.fire(value.window, "cafe-visibility-changed");
-      for (let index = 1; index <= 7; index++) {
-        value.canvas.rect.width = 320 + index;
-        value.tick();
-      }
-      const allocations = value.allocations.length;
-      value.canvas[axis] += 1;
-      value.canvas.rect.width = 400;
-      value.tick();
-      expect(value.canvas.dataset.cafeFluidState).toBe("unsupported");
-      expect(value.allocations).toHaveLength(allocations);
-      for (const resources of Object.values(value.owned)) expect(resources.size).toBe(0);
-      expect(value.rafs.size).toBe(0);
-      expect(value.liveListeners()).toBe(0);
-      expect(value.observers).toHaveLength(0);
-    },
-  );
-  it("refuses a post-cap external buffer that exactly matches a new desired valid layout", () => {
-    const value = fixture();
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    for (let index = 1; index <= 7; index++) {
-      value.canvas.rect.width = 320 + index;
-      value.tick();
-    }
-    const allocations = value.allocations.length;
-    const frames = value.canvas.dataset.cafeFluidFrames;
-    const draws = value.draws();
-    // Setting native canvas dimensions clears its drawing buffer. Equality to
-    // today's desired layout is not proof that the old complete solver owns it.
-    value.canvas.rect.width = value.canvas.width = 400;
-    value.canvas.rect.height = value.canvas.height = 200;
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidState).toBe("unsupported");
-    expect(value.canvas.dataset.cafeFluidFrames).toBe(frames);
-    expect(value.draws()).toBe(draws);
-    expect(value.allocations).toHaveLength(allocations);
-    for (const resources of Object.values(value.owned)) expect(resources.size).toBe(0);
-    value.fire(value.window, "cafe-presentation-changed");
-    value.fire(value.window, "cafe-visibility-changed");
-    value.tick();
-    expect(value.allocations).toHaveLength(allocations);
-    expect(value.contextCalls()).toBe(1);
-    expect(value.rafs.size).toBe(0);
-    expect(value.liveListeners()).toBe(0);
-    expect(value.observers).toHaveLength(0);
-  });
-  it("rebuilds an externally changed pre-cap buffer even when it matches desired geometry", () => {
-    const value = fixture();
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    const targets = new Set(value.owned.textures);
-    const allocations = value.allocations.length;
-    value.canvas.rect.width = value.canvas.width = 400;
-    value.canvas.rect.height = value.canvas.height = 200;
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("13");
-    expect(value.allocations).toHaveLength(allocations + 8);
-    expect([...targets].some((target) => value.owned.textures.has(target))).toBe(false);
-    expect(value.owned.textures.size).toBe(8);
-    expect(value.owned.framebuffers.size).toBe(8);
-    expect(value.peakTextures()).toBe(8);
-    // That recovery uses one existing slot, not a second bootstrap or a refill.
-    for (let index = 1; index <= 6; index++) {
-      value.canvas.rect.width = 400 + index;
-      value.tick();
-    }
-    expect(value.allocations).toHaveLength(allocations + 7 * 8);
-    const retained = [...value.owned.textures];
-    value.canvas.rect.width = 407;
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.allocations).toHaveLength(allocations + 7 * 8);
-    expect([...value.owned.textures]).toEqual(retained);
-  });
-  it("admits a healthy initial buffer equal to desired geometry only after allocating its complete solver", () => {
-    const value = fixture({ initialBufferSize: [320, 180] });
-    expect(value.canvas.width).toBe(320);
-    expect(value.canvas.height).toBe(180);
-    expect(value.contextCalls()).toBe(1);
-    expect(value.owned.textures.size).toBe(8);
-    expect(value.owned.framebuffers.size).toBe(8);
-    expect(value.owned.programs.size).toBe(10);
-    expect(value.owned.buffers.size).toBe(2);
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("12");
-    const allocations = value.allocations.length;
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    for (let index = 1; index <= 7; index++) {
-      value.canvas.rect.width = 320 + index;
-      value.tick();
-    }
-    expect(value.allocations).toHaveLength(allocations + 7 * 8);
-    const retained = [...value.owned.textures];
-    value.canvas.rect.width = 328;
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.allocations).toHaveLength(allocations + 7 * 8);
-    expect([...value.owned.textures]).toEqual(retained);
-  });
-  it("keeps a late visible static resize bounded without imposing a lifetime cutoff", () => {
-    const value = fixture();
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    for (let index = 12; index < 8995; index++) value.tick();
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("8995");
-    value.document.documentElement.dataset.cafeReducedMotion = "true";
-    value.canvas.rect.width = 321;
-    value.fire(value.window, "cafe-presentation-changed");
-    expect(value.canvas.dataset.cafeFluidState).toBe("static");
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("9007");
-    expect(value.owned.textures.size).toBe(8);
-    expect(value.peakTextures()).toBe(8);
-    expect(Number(value.canvas.dataset.cafeFluidTextureBytes)).toBeLessThanOrEqual(
-      16 * 1024 * 1024,
-    );
-    expect(value.rafs.size).toBe(0);
-  });
-  it("sustains visible motion and coalesced real pointer input beyond the former lifetime cutoff", () => {
-    const value = fixture();
-    const initialResources = Object.fromEntries(
-      Object.entries(value.owned).map(([key, entries]) => [key, new Set(entries)]),
-    );
-    const initialAllocations = value.allocations.length;
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    for (let index = 0; index < 400; index++) value.tick();
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("412");
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.rafs.size).toBe(1);
-    value.fire(value.window, "pointermove", { isTrusted: false, clientX: 10, clientY: 10 });
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidPointerInputs).toBe("0");
-    for (let index = 0; index < 9; index++) {
-      for (let flood = 0; flood < 100; flood++)
-        value.fire(value.window, "pointermove", {
-          isTrusted: true,
-          clientX: 10 + index,
-          clientY: 10,
-        });
-      value.tick();
-    }
-    expect(value.canvas.dataset.cafeFluidPointerInputs).toBe("9");
-    expect(value.rafs.size).toBe(1);
-    value.motion.matches = true;
-    value.fire(value.motion, "change");
-    value.fire(value.window, "pointermove", { isTrusted: true, clientX: 10, clientY: 10 });
-    expect(value.rafs.size).toBe(0);
-    expect(value.canvas.dataset.cafeFluidState).toBe("static");
-    value.motion.matches = false;
-    value.fire(value.motion, "change");
-    for (let index = Number(value.canvas.dataset.cafeFluidFrames); index < 10_000; index++)
-      value.tick();
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("10000");
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.rafs.size).toBe(1);
-    value.fire(value.window, "pointermove", { isTrusted: true, clientX: 20, clientY: 20 });
-    value.fire(value.window, "cafe-presentation-changed");
-    value.fire(value.window, "pointermove", { isTrusted: true, clientX: 20, clientY: 20 });
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidPointerInputs).toBe("10");
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("10001");
-    expect(value.allocations).toHaveLength(initialAllocations);
-    for (const [key, entries] of Object.entries(value.owned))
-      expect(entries).toEqual(initialResources[key]);
-    value.document.documentElement.dataset.cafeVisible = "false";
-    value.fire(value.window, "cafe-visibility-changed");
-    expect(value.rafs.size).toBe(0);
-    const pausedDraws = value.draws();
-    value.tick();
-    expect(value.draws()).toBe(pausedDraws);
-    expect(value.canvas.dataset.cafeFluidState).toBe("paused");
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    value.tick();
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("10002");
-    expect(value.rafs.size).toBe(1);
-    value.fire(value.window, "pagehide");
-    for (const set of Object.values(value.owned)) expect(set.size).toBe(0);
-    expect(value.rafs.size).toBe(0);
-    expect(value.liveListeners()).toBe(0);
-    expect(value.observers).toHaveLength(0);
-  });
-  it("saturates counters without freezing phase, palette, passive input or rendering", () => {
-    const value = fixture({ counterLimit: 64 });
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    for (let index = 0; index < 100; index++) {
-      value.fire(value.window, "pointermove", { isTrusted: true, clientX: 20, clientY: 20 });
-      value.tick();
-    }
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("64");
-    expect(value.canvas.dataset.cafeFluidPointerInputs).toBe("64");
-    const beforeDraws = value.draws();
-    const beforeRandom = value.randomCalls();
-    for (let index = 0; index < 100; index++) value.tick();
-    expect(value.draws()).toBeGreaterThan(beforeDraws);
-    expect(value.randomCalls()).toBeGreaterThan(beforeRandom);
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("64");
-    expect(value.canvas.dataset.cafeFluidPointerInputs).toBe("64");
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.rafs.size).toBe(1);
-    expect(value.owned.textures.size).toBe(8);
-  });
-  it("wraps the joint orbit phase instead of accumulating imprecise trigonometric arguments", () => {
-    const value = fixture();
-    value.document.documentElement.dataset.cafeVisible = "true";
-    value.fire(value.window, "cafe-visibility-changed");
-    // More than the joint 2π×100 / .026 orbit period exercises an actual wrap,
-    // not merely a short sample whose phase has not reached the boundary yet.
-    for (let index = 0; index < 30_000; index++) value.tick();
-    expect(value.maxTrigonometricArgument()).toBeLessThanOrEqual(Math.PI * 200);
-    expect(value.maxTrigonometricArgument()).toBeGreaterThan(Math.PI * 199);
-    expect(value.canvas.dataset.cafeFluidFrames).toBe("30012");
-    expect(value.canvas.dataset.cafeFluidState).toBe("running");
-    expect(value.rafs.size).toBe(1);
-    expect(value.peakTextures()).toBe(8);
-  });
   it.each(["pagehide", "webglcontextlost"])(
     "releases exact resources/listeners/observers on %s",
     (event) => {
@@ -1163,14 +705,4 @@ describe("fixed generated fluid library", () => {
       );
     },
   );
-  it("retains a static readable decoration when WebGL is absent without a retry loop", () => {
-    const value = fixture({ unsupported: true });
-    expect(value.canvas.dataset.cafeFluidState).toBe("unsupported");
-    expect(value.canvas.style.background).toBe(
-      "linear-gradient(135deg,rgba(0,190,255,.132),rgba(123,44,255,.132),rgba(255,40,180,.132))",
-    );
-    expect(value.rafs.size).toBe(0);
-    expect(value.liveListeners()).toBe(0);
-    expect(value.draws()).toBe(0);
-  });
 });

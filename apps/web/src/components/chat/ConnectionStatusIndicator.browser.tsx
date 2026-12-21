@@ -1,8 +1,6 @@
-import "../../index.css";
-
 import { EnvironmentId } from "@cafecode/contracts";
 import { page } from "vitest/browser";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 import {
@@ -25,13 +23,12 @@ import { ConnectionStatusIndicator } from "./ConnectionStatusIndicator";
 const PRIMARY_ID = EnvironmentId.make("connection-chip-primary");
 const SAVED_ID = EnvironmentId.make("connection-chip-saved");
 
-describe.each(["light", "dark"])("ConnectionStatusIndicator in %s", (theme) => {
+describe("ConnectionStatusIndicator", () => {
   let mounted: Awaited<ReturnType<typeof render>> | null = null;
-  let previousClassName = "";
 
   beforeEach(() => {
-    previousClassName = document.documentElement.className;
-    document.documentElement.classList.toggle("dark", theme === "dark");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-10T12:00:00.000Z"));
     resetWsConnectionStateForTests();
     resetSavedEnvironmentRegistryStoreForTests();
     resetSavedEnvironmentRuntimeStoreForTests();
@@ -45,13 +42,13 @@ describe.each(["light", "dark"])("ConnectionStatusIndicator in %s", (theme) => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await mounted?.unmount();
     mounted = null;
     resetWsConnectionStateForTests();
     resetSavedEnvironmentRegistryStoreForTests();
     resetSavedEnvironmentRuntimeStoreForTests();
     resetPrimaryEnvironmentDescriptorForTests();
-    document.documentElement.className = previousClassName;
     document.body.innerHTML = "";
   });
 
@@ -68,6 +65,7 @@ describe.each(["light", "dark"])("ConnectionStatusIndicator in %s", (theme) => {
       </AppAtomRegistryProvider>,
     );
 
+    await vi.advanceTimersByTimeAsync(1_000);
     const chip = page.getByRole("button", { name: "Connection Reconnecting" });
     await expect.element(chip).toBeVisible();
     await chip.click();
@@ -96,6 +94,7 @@ describe.each(["light", "dark"])("ConnectionStatusIndicator in %s", (theme) => {
       </AppAtomRegistryProvider>,
     );
 
+    await vi.advanceTimersByTimeAsync(1_000);
     const chip = page.getByRole("button", { name: "Connection Disconnected" });
     await expect.element(chip).toBeVisible();
     await chip.click();

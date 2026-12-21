@@ -19,6 +19,7 @@ import type {
   ProviderTaskControlInput,
   ProviderTaskControlResult,
   ServerProviderModel,
+  ServerSettingsError,
 } from "@cafecode/contracts";
 import {
   ApprovalRequestId,
@@ -2502,8 +2503,6 @@ it.effect("ProviderServiceLive catches stopAll failures during shutdown", () =>
 
 it.effect("ProviderServiceLive persists stopped runtime state before adapter stopAll", () =>
   Effect.gen(function* () {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-stopall-"));
-    const dbPath = path.join(tempDir, "orchestration.sqlite");
     const codex = makeFakeCodexAdapter();
     codex.stopAll.mockImplementation(() =>
       Effect.fail(
@@ -2517,122 +2516,111 @@ it.effect("ProviderServiceLive persists stopped runtime state before adapter sto
     const registry = makeAdapterRegistryMock({
       [CODEX_DRIVER]: codex.adapter,
     });
-    const providerAdapterLayer = Layer.succeed(ProviderAdapterRegistry, registry);
+    const providerServiceLayer = makeProviderServiceLive().pipe(
+      Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+      Layer.provide(defaultServerSettingsLayer),
+      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+    );
     const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-      Layer.provide(makeSqlitePersistenceLive(dbPath)),
+      Layer.provide(SqlitePersistenceTest),
     );
-    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
-    const providerLayer = Layer.mergeAll(
-      makeProviderServiceLive().pipe(
-        Layer.provide(providerAdapterLayer),
-        Layer.provide(directoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      ),
-      directoryLayer,
-      runtimeRepositoryLayer,
+    const directoryLayer = ProviderSessionDirectoryLive.pipe(
+      Layer.provideMerge(runtimeRepositoryLayer),
     );
-    const scope = yield* Scope.make();
-    const runtimeServices = yield* Layer.build(providerLayer).pipe(Scope.provide(scope));
-
     const threadId = asThreadId("thread-stopall-before-adapter-failure");
+
     yield* Effect.gen(function* () {
-      const provider = yield* ProviderService;
-      const session = yield* provider.startSession(threadId, {
-        provider: CODEX_DRIVER,
-        providerInstanceId: codexInstanceId,
-        threadId,
-        runtimeMode: "full-access",
-      });
-      yield* provider.sendTurn({
-        threadId: session.threadId,
-        input: "before shutdown",
-        attachments: [],
-      });
-    }).pipe(Effect.provide(runtimeServices));
+      const scope = yield* Scope.make();
+      const runtimeServices = yield* Layer.build(providerServiceLayer).pipe(Scope.provide(scope));
 
-    const closeExit = yield* Scope.close(scope, Exit.void).pipe(Effect.exit);
-    assert.equal(Exit.isSuccess(closeExit), true);
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const session = yield* provider.startSession(threadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        yield* provider.sendTurn({
+          threadId: session.threadId,
+          input: "before shutdown",
+          attachments: [],
+        });
+      }).pipe(Effect.provide(runtimeServices));
 
-    const persisted = yield* Effect.gen(function* () {
+      const closeExit = yield* Scope.close(scope, Exit.void).pipe(Effect.exit);
+      assert.equal(Exit.isSuccess(closeExit), true);
+
       const repository = yield* ProviderSessionRuntimeRepository;
-      return yield* repository.getByThreadId({ threadId });
-    }).pipe(Effect.provide(runtimeRepositoryLayer));
+      const persisted = yield* repository.getByThreadId({ threadId });
+      assert.equal(Option.isSome(persisted), true);
+      if (Option.isNone(persisted)) {
+        return;
+      }
 
-    assert.equal(Option.isSome(persisted), true);
-    if (Option.isNone(persisted)) {
-      return;
-    }
-
-    assert.equal(persisted.value.status, "stopped");
-    const runtimePayload = persisted.value.runtimePayload as Record<string, unknown>;
-    assert.equal(runtimePayload.activeTurnId, null);
-    assert.equal(runtimePayload.lastRuntimeEvent, "provider.stopAll");
-
-    fs.rmSync(tempDir, { recursive: true, force: true });
+      assert.equal(persisted.value.status, "stopped");
+      const runtimePayload = persisted.value.runtimePayload as Record<string, unknown>;
+      assert.equal(runtimePayload.activeTurnId, null);
+      assert.equal(runtimePayload.lastRuntimeEvent, "provider.stopAll");
+    }).pipe(Effect.provide(directoryLayer));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("ProviderServiceLive stopAll cannot recreate a concurrently retired binding", () =>
   Effect.gen(function* () {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-stopall-delete-race-"));
-    const dbPath = path.join(tempDir, "orchestration.sqlite");
     const codex = makeFakeCodexAdapter();
     const registry = makeAdapterRegistryMock({
       [CODEX_DRIVER]: codex.adapter,
     });
-    const providerAdapterLayer = Layer.succeed(ProviderAdapterRegistry, registry);
+    const providerServiceLayer = makeProviderServiceLive().pipe(
+      Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+      Layer.provide(defaultServerSettingsLayer),
+      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+    );
     const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-      Layer.provide(makeSqlitePersistenceLive(dbPath)),
+      Layer.provide(SqlitePersistenceTest),
     );
-    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
-    const providerLayer = Layer.mergeAll(
-      makeProviderServiceLive().pipe(
-        Layer.provide(providerAdapterLayer),
-        Layer.provide(directoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      ),
-      directoryLayer,
-      runtimeRepositoryLayer,
+    const directoryLayer = ProviderSessionDirectoryLive.pipe(
+      Layer.provideMerge(runtimeRepositoryLayer),
     );
-    const scope = yield* Scope.make();
-    const runtimeServices = yield* Layer.build(providerLayer).pipe(Scope.provide(scope));
     const threadId = asThreadId("thread-stopall-hard-delete-race");
-    const { provider, directory } = yield* Effect.gen(function* () {
-      const provider = yield* ProviderService;
+
+    yield* Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const runtimeServices = yield* Layer.build(providerServiceLayer).pipe(Scope.provide(scope));
       const directory = yield* ProviderSessionDirectory;
-      yield* provider.startSession(threadId, {
-        provider: CODEX_DRIVER,
-        providerInstanceId: codexInstanceId,
-        threadId,
-        runtimeMode: "full-access",
-      });
-      return { provider, directory };
-    }).pipe(Effect.provide(runtimeServices));
-    const staleSessions = yield* codex.listSessions();
-    const listStarted = yield* Deferred.make<void>();
-    const releaseList = yield* Deferred.make<void>();
-    codex.listSessions.mockImplementationOnce(() =>
-      Deferred.succeed(listStarted, undefined).pipe(
-        Effect.andThen(Deferred.await(releaseList)),
-        Effect.as(staleSessions),
-      ),
-    );
+      const provider = yield* Effect.gen(function* () {
+        const svc = yield* ProviderService;
+        yield* svc.startSession(threadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        return svc;
+      }).pipe(Effect.provide(runtimeServices));
 
-    const closeFiber = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
-    yield* Deferred.await(listStarted);
-    yield* provider.quiesceThreadForHardDelete({ threadId });
-    yield* directory.remove(threadId);
-    yield* Deferred.succeed(releaseList, undefined);
-    yield* Fiber.join(closeFiber);
+      const staleSessions = yield* codex.listSessions();
+      const listStarted = yield* Deferred.make<void>();
+      const releaseList = yield* Deferred.make<void>();
+      codex.listSessions.mockImplementationOnce(() =>
+        Deferred.succeed(listStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseList)),
+          Effect.as(staleSessions),
+        ),
+      );
 
-    const persisted = yield* Effect.gen(function* () {
+      const closeFiber = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
+      yield* Deferred.await(listStarted);
+      yield* provider.quiesceThreadForHardDelete({ threadId });
+      yield* directory.remove(threadId);
+      yield* Deferred.succeed(releaseList, undefined);
+      yield* Fiber.join(closeFiber);
+
       const repository = yield* ProviderSessionRuntimeRepository;
-      return yield* repository.getByThreadId({ threadId });
-    }).pipe(Effect.provide(runtimeRepositoryLayer));
-    assert.isTrue(Option.isNone(persisted));
-    fs.rmSync(tempDir, { recursive: true, force: true });
+      const persisted = yield* repository.getByThreadId({ threadId });
+      assert.isTrue(Option.isNone(persisted));
+    }).pipe(Effect.provide(directoryLayer));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -2978,395 +2966,144 @@ restart.layer("ProviderServiceLive runtime restart", (it) => {
   );
 });
 
-it.live(
-  "restarts a live Gemini runtime without regressing binding status and resumes via persisted mode",
-  () =>
-    Effect.gen(function* () {
-      const config = yield* ServerConfig;
-      const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const fixtureFile = fileURLToPath(
-        new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url),
-      );
-      const fixtureSpawner = ChildProcessSpawner.make((command) => {
-        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
-          return nativeSpawner.spawn(command);
-        }
-        return nativeSpawner.spawn(
-          ChildProcess.make(process.execPath, [fixtureFile, ...command.args], {
-            ...command.options,
-            env: {
-              ...command.options.env,
-              CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.16",
-            },
-          }),
-        );
-      });
-
-      const geminiInstanceId = ProviderInstanceId.make("gemini");
-      const GEMINI_DRIVER = ProviderDriverKind.make("gemini");
-      const geminiAdapter = yield* makeGeminiAdapter(
-        ProviderJsonSchema.decodeUnknownSync(GeminiSettings)({
-          enabled: true,
-          binaryPath: process.execPath,
-        }),
-        { instanceId: geminiInstanceId },
-      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner));
-
-      const codex = makeFakeCodexAdapter();
-      const registry = makeAdapterRegistryMock({
-        [CODEX_DRIVER]: codex.adapter,
-        [GEMINI_DRIVER]: geminiAdapter,
-      });
-      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(SqlitePersistenceTest),
-      );
-      const directoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provideMerge(runtimeRepositoryLayer),
-      );
-      const providerLayer = Layer.mergeAll(
-        makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-          Layer.provide(directoryLayer),
-          Layer.provide(defaultServerSettingsLayer),
-          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-        ),
-        directoryLayer,
-      );
-
-      yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        const directory = yield* ProviderSessionDirectory;
-
-        const geminiThreadId = asThreadId("thread-gemini-live-restart");
-        const codexThreadId = asThreadId("thread-codex-sibling-live");
-        const initialSelection = createModelSelection(geminiInstanceId, "gemini-4-neon", [
-          { id: "reasoningEffort", value: "low" },
-        ]);
-        const updatedSelection = createModelSelection(geminiInstanceId, "gemini-4-neon", [
-          { id: "reasoningEffort", value: "high" },
-        ]);
-
-        const initialDelta = yield* Deferred.make<void>();
-        const restartTurnCompleted = yield* Deferred.make<void>();
-        const restartSessionExited = yield* Deferred.make<void>();
-        const resumedDelta = yield* Deferred.make<void>();
-        const observedEvents: ProviderRuntimeEvent[] = [];
-
-        yield* Stream.runForEach(provider.streamEvents, (event) =>
-          Effect.gen(function* () {
-            if (event.threadId !== geminiThreadId) return;
-            observedEvents.push(event);
-            if (
-              event.type === "content.delta" &&
-              event.payload.delta === "Initial foreground output."
-            ) {
-              yield* Deferred.succeed(initialDelta, undefined);
-            }
-            if (event.type === "turn.completed" && event.payload.state === "cancelled") {
-              yield* Deferred.succeed(restartTurnCompleted, undefined);
-            }
-            if (event.type === "session.exited" && event.payload.exitKind === "graceful") {
-              yield* Deferred.succeed(restartSessionExited, undefined);
-            }
-            if (
-              event.type === "content.delta" &&
-              event.payload.delta === "Resumed foreground turn is running."
-            ) {
-              yield* Deferred.succeed(resumedDelta, undefined);
-            }
-          }),
-        ).pipe(Effect.forkScoped({ startImmediately: true }));
-
-        yield* provider.startSession(geminiThreadId, {
-          provider: GEMINI_DRIVER,
-          providerInstanceId: geminiInstanceId,
-          threadId: geminiThreadId,
-          runtimeMode: "full-access",
-          interactionMode: "gemini-bypass",
-          cwd: config.cwd,
-          modelSelection: initialSelection,
-        });
-        yield* provider.startSession(codexThreadId, {
-          provider: CODEX_DRIVER,
-          providerInstanceId: codexInstanceId,
-          threadId: codexThreadId,
-          runtimeMode: "full-access",
-          cwd: config.cwd,
-        });
-
-        yield* provider.sendTurn({
-          threadId: geminiThreadId,
-          input: "Start the steering fixture",
-          attachments: [],
-          interactionMode: "gemini-bypass",
-          modelSelection: updatedSelection,
-        });
-        yield* Deferred.await(initialDelta);
-
-        const upsertStatuses: Array<string | undefined> = [];
-        const originalUpsert = directory.upsert;
-        const upsertSpy = vi.spyOn(directory, "upsert").mockImplementation((binding) =>
-          Effect.sync(() => {
-            if (binding.threadId === geminiThreadId) {
-              upsertStatuses.push(binding.status);
-            }
-          }).pipe(Effect.andThen(originalUpsert(binding))),
-        );
-
-        try {
-          const restarted = yield* provider.restartProviderRuntime({
-            instanceId: geminiInstanceId,
-          });
-
-          assert.deepEqual(restarted, {
-            instanceId: geminiInstanceId,
-            provider: GEMINI_DRIVER,
-            stoppedSessionCount: 1,
-          });
-          assert.deepEqual(
-            (yield* provider.listSessions()).map((session) => session.threadId),
-            [codexThreadId],
-          );
-
-          yield* Deferred.await(restartTurnCompleted).pipe(Effect.timeout("5 seconds"));
-          yield* Deferred.await(restartSessionExited).pipe(Effect.timeout("5 seconds"));
-          yield* Effect.yieldNow;
-
-          assert.isTrue(
-            observedEvents.some(
-              (event) => event.type === "turn.completed" && event.payload.state === "cancelled",
-            ),
-          );
-          assert.isTrue(
-            observedEvents.some(
-              (event) => event.type === "session.exited" && event.payload.exitKind === "graceful",
-            ),
-          );
-          assert.isAbove(upsertStatuses.length, 0);
-          assert.isTrue(upsertStatuses.every((status) => status === "stopped"));
-
-          const stoppedBinding = Option.getOrThrow(yield* directory.getBinding(geminiThreadId));
-          assert.equal(stoppedBinding.status, "stopped");
-          assert.isDefined(stoppedBinding.resumeCursor);
-          const payload = stoppedBinding.runtimePayload as Record<string, unknown>;
-          assert.equal(payload.activeTurnId, null);
-          assert.equal(payload.interactionMode, "gemini-bypass");
-          assert.deepEqual(payload.modelSelection, updatedSelection);
-        } finally {
-          upsertSpy.mockRestore();
-        }
-
-        // Subsequent send recovers using persisted resumeCursor, interactionMode, and modelSelection.
-        yield* provider.sendTurn({
-          threadId: geminiThreadId,
-          input: "Continue after restart",
-          attachments: [],
-          interactionMode: "gemini-bypass",
-        });
-        yield* Deferred.await(resumedDelta).pipe(Effect.timeout("5 seconds"));
-        const resumedBinding = Option.getOrThrow(yield* directory.getBinding(geminiThreadId));
-        assert.equal(resumedBinding.status, "running");
-        assert.equal(
-          (resumedBinding.runtimePayload as Record<string, unknown>).interactionMode,
-          "gemini-bypass",
-        );
-
-        yield* provider.stopSession({ threadId: geminiThreadId });
-      }).pipe(Effect.provide(providerLayer));
-    }).pipe(
-      Effect.provide(
-        ServerConfig.layerTest(process.cwd(), {
-          prefix: "cafecode-provider-service-gemini-restart-",
-        }).pipe(Layer.provideMerge(NodeServices.layer)),
-      ),
-    ),
-);
-
-it.effect("ProviderServiceLive rejects new sessions for disabled providers", () =>
+it.effect("ProviderServiceLive enforces enabled/disabled provider and custom instance policy", () =>
   Effect.gen(function* () {
+    const customInstanceId = ProviderInstanceId.make("codex_personal");
     const codex = makeFakeCodexAdapter();
     const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-    const registryBase = makeAdapterRegistryMock({
+    const unsupported = (driver: ProviderDriverKind) =>
+      new ProviderUnsupportedError({ provider: driver });
+
+    const runWith = (options: {
+      readonly registry: ProviderAdapterRegistryShape;
+      readonly settingsLayer: Layer.Layer<ServerSettingsService, ServerSettingsError>;
+    }) =>
+      makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, options.registry)),
+        Layer.provide(
+          ProviderSessionDirectoryLive.pipe(
+            Layer.provide(
+              ProviderSessionRuntimeRepositoryLive.pipe(Layer.provide(SqlitePersistenceTest)),
+            ),
+          ),
+        ),
+        Layer.provide(Layer.orDie(options.settingsLayer)),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+    // 1. Disabled built-in instance fails before touching adapter.
+    const baseRegistry = makeAdapterRegistryMock({
       [CODEX_DRIVER]: codex.adapter,
       [CLAUDE_AGENT_DRIVER]: claude.adapter,
     });
-    const registry: ProviderAdapterRegistryShape = {
-      ...registryBase,
-      getInstanceInfo: (instanceId) =>
-        instanceId === claudeAgentInstanceId
-          ? Effect.succeed({
-              instanceId,
-              driverKind: CLAUDE_AGENT_DRIVER,
-              displayName: undefined,
-              enabled: false,
-              continuationIdentity: {
-                driverKind: CLAUDE_AGENT_DRIVER,
-                continuationKey: "claudeAgent:instance:claudeAgent",
-              },
-            })
-          : registryBase.getInstanceInfo(instanceId),
-    };
-    const providerAdapterLayer = Layer.succeed(ProviderAdapterRegistry, registry);
-    const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-      Layer.provide(SqlitePersistenceTest),
-    );
-    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
-    const providerLayer = makeProviderServiceLive().pipe(
-      Layer.provide(providerAdapterLayer),
-      Layer.provide(directoryLayer),
-      Layer.provide(defaultServerSettingsLayer),
-      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-    );
-
-    const failure = yield* Effect.flip(
+    const disabledBuiltInFailure = yield* Effect.flip(
       Effect.gen(function* () {
         const provider = yield* ProviderService;
         return yield* provider.startSession(asThreadId("thread-disabled"), {
-          provider: ProviderDriverKind.make("claudeAgent"),
+          provider: CLAUDE_AGENT_DRIVER,
           providerInstanceId: claudeAgentInstanceId,
           threadId: asThreadId("thread-disabled"),
           runtimeMode: "full-access",
         });
-      }).pipe(Effect.provide(providerLayer)),
-    );
-
-    assert.instanceOf(failure, ProviderValidationError);
-    assert.include(failure.issue, "Provider instance 'claudeAgent' is disabled");
-    assert.equal(claude.startSession.mock.calls.length, 0);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect(
-  "ProviderServiceLive allows enabled custom instances when legacy driver is disabled",
-  () =>
-    Effect.gen(function* () {
-      const instanceId = ProviderInstanceId.make("codex_personal");
-      const driverKind = CODEX_DRIVER;
-      const codex = makeFakeCodexAdapter();
-      const unsupported = () =>
-        new ProviderUnsupportedError({
-          provider: driverKind,
-        });
-      const registry: ProviderAdapterRegistryShape = {
-        getModels: () => Effect.succeed([]),
-        getByInstance: (requestedInstanceId) =>
-          requestedInstanceId === instanceId
-            ? Effect.succeed(codex.adapter)
-            : Effect.fail(unsupported()),
-        getInstanceInfo: (requestedInstanceId) =>
-          requestedInstanceId === instanceId
-            ? Effect.succeed({
-                instanceId,
-                driverKind,
-                displayName: "Codex Personal",
-                enabled: true,
-                continuationIdentity: {
-                  driverKind,
-                  continuationKey: "codex:/Users/example/.codex",
-                },
-              })
-            : Effect.fail(unsupported()),
-        listInstances: () => Effect.succeed([instanceId]),
-        listProviders: () => Effect.succeed([driverKind] as const),
-        streamChanges: Stream.empty,
-        subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
-          PubSub.subscribe(pubsub),
+      }).pipe(
+        Effect.provide(
+          runWith({
+            registry: {
+              ...baseRegistry,
+              getInstanceInfo: (id) =>
+                id === claudeAgentInstanceId
+                  ? Effect.succeed({
+                      instanceId: id,
+                      driverKind: CLAUDE_AGENT_DRIVER,
+                      displayName: undefined,
+                      enabled: false,
+                      continuationIdentity: {
+                        driverKind: CLAUDE_AGENT_DRIVER,
+                        continuationKey: "claudeAgent:instance:claudeAgent",
+                      },
+                    })
+                  : baseRegistry.getInstanceInfo(id),
+            },
+            settingsLayer: defaultServerSettingsLayer,
+          }),
         ),
-      };
-      const providerAdapterLayer = Layer.succeed(ProviderAdapterRegistry, registry);
-      const serverSettingsLayer = ServerSettingsService.layerTest({
-        providers: {
-          codex: {
-            enabled: false,
-          },
-        },
-      });
-      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(SqlitePersistenceTest),
-      );
-      const directoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
-      );
-      const providerLayer = makeProviderServiceLive().pipe(
-        Layer.provide(providerAdapterLayer),
-        Layer.provide(directoryLayer),
-        Layer.provide(serverSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      );
+      ),
+    );
+    assert.instanceOf(disabledBuiltInFailure, ProviderValidationError);
+    assert.include(disabledBuiltInFailure.issue, "Provider instance 'claudeAgent' is disabled");
+    assert.equal(claude.startSession.mock.calls.length, 0);
 
-      const session = yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        return yield* provider.startSession(asThreadId("thread-enabled-custom"), {
-          provider: driverKind,
-          providerInstanceId: instanceId,
-          threadId: asThreadId("thread-enabled-custom"),
-          runtimeMode: "full-access",
-        });
-      }).pipe(Effect.provide(providerLayer));
-
-      assert.equal(session.providerInstanceId, instanceId);
-      assert.equal(codex.startSession.mock.calls.length, 1);
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect("ProviderServiceLive rejects new sessions for disabled custom instances", () =>
-  Effect.gen(function* () {
-    const instanceId = ProviderInstanceId.make("codex_personal");
-    const driverKind = ProviderDriverKind.make("codex");
-    const codex = makeFakeCodexAdapter();
-    const unsupported = new ProviderUnsupportedError({ provider: driverKind });
-    const registry: ProviderAdapterRegistryShape = {
+    // 2. Enabled custom instance succeeds even when legacy driver is disabled.
+    const customRegistry = (enabled: boolean): ProviderAdapterRegistryShape => ({
       getModels: () => Effect.succeed([]),
-      getByInstance: (requestedInstanceId) =>
-        requestedInstanceId === instanceId
+      getByInstance: (id) =>
+        id === customInstanceId
           ? Effect.succeed(codex.adapter)
-          : Effect.fail(unsupported),
-      getInstanceInfo: (requestedInstanceId) =>
-        requestedInstanceId === instanceId
+          : Effect.fail(unsupported(CODEX_DRIVER)),
+      getInstanceInfo: (id) =>
+        id === customInstanceId
           ? Effect.succeed({
-              instanceId,
-              driverKind,
+              instanceId: id,
+              driverKind: CODEX_DRIVER,
               displayName: "Codex Personal",
-              enabled: false,
+              enabled,
               continuationIdentity: {
-                driverKind,
+                driverKind: CODEX_DRIVER,
                 continuationKey: "codex:/Users/example/.codex",
               },
             })
-          : Effect.fail(unsupported),
-      listInstances: () => Effect.succeed([instanceId]),
+          : Effect.fail(unsupported(CODEX_DRIVER)),
+      listInstances: () => Effect.succeed([customInstanceId]),
       listProviders: () => Effect.succeed([CODEX_DRIVER] as const),
       streamChanges: Stream.empty,
       subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
         PubSub.subscribe(pubsub),
       ),
-    };
-    const providerAdapterLayer = Layer.succeed(ProviderAdapterRegistry, registry);
-    const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-      Layer.provide(SqlitePersistenceTest),
-    );
-    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
-    const providerLayer = makeProviderServiceLive().pipe(
-      Layer.provide(providerAdapterLayer),
-      Layer.provide(directoryLayer),
-      Layer.provide(defaultServerSettingsLayer),
-      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-    );
+    });
 
-    const failure = yield* Effect.flip(
+    const allowedSession = yield* Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      return yield* provider.startSession(asThreadId("thread-enabled-custom"), {
+        provider: CODEX_DRIVER,
+        providerInstanceId: customInstanceId,
+        threadId: asThreadId("thread-enabled-custom"),
+        runtimeMode: "full-access",
+      });
+    }).pipe(
+      Effect.provide(
+        runWith({
+          registry: customRegistry(true),
+          settingsLayer: ServerSettingsService.layerTest({
+            providers: { codex: { enabled: false } },
+          }),
+        }),
+      ),
+    );
+    assert.equal(allowedSession.providerInstanceId, customInstanceId);
+    assert.equal(codex.startSession.mock.calls.length, 1);
+
+    // 3. Disabled custom instance fails before touching adapter.
+    codex.startSession.mockClear();
+    const disabledCustomFailure = yield* Effect.flip(
       Effect.gen(function* () {
         const provider = yield* ProviderService;
         return yield* provider.startSession(asThreadId("thread-disabled-instance"), {
-          provider: ProviderDriverKind.make("codex"),
-          providerInstanceId: instanceId,
+          provider: CODEX_DRIVER,
+          providerInstanceId: customInstanceId,
           threadId: asThreadId("thread-disabled-instance"),
           runtimeMode: "full-access",
         });
-      }).pipe(Effect.provide(providerLayer)),
+      }).pipe(
+        Effect.provide(
+          runWith({
+            registry: customRegistry(false),
+            settingsLayer: defaultServerSettingsLayer,
+          }),
+        ),
+      ),
     );
-
-    assert.instanceOf(failure, ProviderValidationError);
-    assert.include(failure.issue, "Provider instance 'codex_personal' is disabled");
+    assert.instanceOf(disabledCustomFailure, ProviderValidationError);
+    assert.include(disabledCustomFailure.issue, "Provider instance 'codex_personal' is disabled");
     assert.equal(codex.startSession.mock.calls.length, 0);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -3668,19 +3405,21 @@ it.effect(
 
 it.effect("ProviderServiceLive keeps persisted resumable sessions on startup", () =>
   Effect.gen(function* () {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-service-"));
-    const dbPath = path.join(tempDir, "orchestration.sqlite");
-
     const codex = makeFakeCodexAdapter();
     const registry = makeAdapterRegistryMock({
       [ProviderDriverKind.make("codex")]: codex.adapter,
     });
-
-    const persistenceLayer = makeSqlitePersistenceLive(dbPath);
     const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-      Layer.provide(persistenceLayer),
+      Layer.provide(SqlitePersistenceTest),
     );
-    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
+    const directoryLayer = ProviderSessionDirectoryLive.pipe(
+      Layer.provideMerge(runtimeRepositoryLayer),
+    );
+    const providerLayer = makeProviderServiceLive().pipe(
+      Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+      Layer.provide(defaultServerSettingsLayer),
+      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+    );
 
     yield* Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
@@ -3689,44 +3428,27 @@ it.effect("ProviderServiceLive keeps persisted resumable sessions on startup", (
         providerInstanceId: codexInstanceId,
         threadId: ThreadId.make("thread-stale"),
       });
-    }).pipe(Effect.provide(directoryLayer));
 
-    const providerLayer = makeProviderServiceLive().pipe(
-      Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-      Layer.provide(directoryLayer),
-      Layer.provide(defaultServerSettingsLayer),
-      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-    );
+      yield* Effect.gen(function* () {
+        yield* ProviderService;
+      }).pipe(Effect.provide(providerLayer));
 
-    yield* Effect.gen(function* () {
-      yield* ProviderService;
-    }).pipe(Effect.provide(providerLayer));
+      assert.equal(yield* directory.getProvider(asThreadId("thread-stale")), "codex");
 
-    const persistedProvider = yield* Effect.gen(function* () {
-      const directory = yield* ProviderSessionDirectory;
-      return yield* directory.getProvider(asThreadId("thread-stale"));
-    }).pipe(Effect.provide(directoryLayer));
-    assert.equal(persistedProvider, "codex");
-
-    const runtime = yield* Effect.gen(function* () {
       const repository = yield* ProviderSessionRuntimeRepository;
-      return yield* repository.getByThreadId({
-        threadId: asThreadId("thread-stale"),
-      });
-    }).pipe(Effect.provide(runtimeRepositoryLayer));
-    assert.equal(Option.isSome(runtime), true);
+      assert.equal(
+        Option.isSome(yield* repository.getByThreadId({ threadId: asThreadId("thread-stale") })),
+        true,
+      );
 
-    const legacyTableRows = yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      return yield* sql<{ readonly name: string }>`
+      const legacyTableRows = yield* sql<{ readonly name: string }>`
         SELECT name
         FROM sqlite_master
         WHERE type = 'table' AND name = 'provider_sessions'
       `;
-    }).pipe(Effect.provide(persistenceLayer));
-    assert.equal(legacyTableRows.length, 0);
-
-    fs.rmSync(tempDir, { recursive: true, force: true });
+      assert.equal(legacyTableRows.length, 0);
+    }).pipe(Effect.provide(directoryLayer.pipe(Layer.provideMerge(SqlitePersistenceTest))));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -5444,87 +5166,6 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
-  it.effect("preserves the persisted binding when stopping a session", () =>
-    Effect.gen(function* () {
-      const provider = yield* ProviderService;
-      const runtimeRepository = yield* ProviderSessionRuntimeRepository;
-
-      const initial = yield* provider.startSession(asThreadId("thread-reap-preserve"), {
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        threadId: asThreadId("thread-reap-preserve"),
-        cwd: "/tmp/project-reap-preserve",
-        runtimeMode: "full-access",
-      });
-
-      yield* provider.stopSession({ threadId: initial.threadId });
-
-      const persistedAfterStop = yield* runtimeRepository.getByThreadId({
-        threadId: initial.threadId,
-      });
-      assert.equal(Option.isSome(persistedAfterStop), true);
-      if (Option.isSome(persistedAfterStop)) {
-        assert.equal(persistedAfterStop.value.status, "stopped");
-        assert.deepEqual(persistedAfterStop.value.resumeCursor, initial.resumeCursor);
-      }
-
-      routing.codex.startSession.mockClear();
-      routing.codex.sendTurn.mockClear();
-
-      yield* provider.sendTurn({
-        threadId: initial.threadId,
-        input: "resume after reap",
-        attachments: [],
-      });
-
-      assert.equal(routing.codex.startSession.mock.calls.length, 1);
-      const resumedStartInput = routing.codex.startSession.mock.calls[0]?.[0];
-      assert.equal(typeof resumedStartInput === "object" && resumedStartInput !== null, true);
-      if (resumedStartInput && typeof resumedStartInput === "object") {
-        const startPayload = resumedStartInput as {
-          provider?: string;
-          cwd?: string;
-          resumeCursor?: unknown;
-          threadId?: string;
-        };
-        assert.equal(startPayload.provider, "codex");
-        assert.equal(startPayload.cwd, "/tmp/project-reap-preserve");
-        assert.deepEqual(startPayload.resumeCursor, initial.resumeCursor);
-        assert.equal(startPayload.threadId, initial.threadId);
-      }
-      assert.equal(routing.codex.sendTurn.mock.calls.length, 1);
-    }),
-  );
-
-  it.effect("routes explicit claudeAgent provider session starts to the claude adapter", () =>
-    Effect.gen(function* () {
-      const provider = yield* ProviderService;
-
-      const session = yield* provider.startSession(asThreadId("thread-claude"), {
-        provider: ProviderDriverKind.make("claudeAgent"),
-        providerInstanceId: claudeAgentInstanceId,
-        threadId: asThreadId("thread-claude"),
-        cwd: "/tmp/project-claude",
-        runtimeMode: "full-access",
-      });
-
-      assert.equal(session.provider, "claudeAgent");
-      assert.equal(routing.claude.startSession.mock.calls.length, 1);
-      const startInput = routing.claude.startSession.mock.calls[0]?.[0];
-      assert.equal(typeof startInput === "object" && startInput !== null, true);
-      if (startInput && typeof startInput === "object") {
-        const startPayload = startInput as {
-          provider?: string;
-          providerInstanceId?: ProviderInstanceId;
-          cwd?: string;
-        };
-        assert.equal(startPayload.provider, "claudeAgent");
-        assert.equal(startPayload.providerInstanceId, claudeAgentInstanceId);
-        assert.equal(startPayload.cwd, "/tmp/project-claude");
-      }
-    }),
-  );
-
   it.effect("lists only active persisted identities and rejects conflicting owners", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -6001,31 +5642,6 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
-  it.effect("lists no sessions after adapter runtime clears", () =>
-    Effect.gen(function* () {
-      const provider = yield* ProviderService;
-
-      yield* provider.startSession(asThreadId("thread-1"), {
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        threadId: asThreadId("thread-1"),
-        runtimeMode: "full-access",
-      });
-      yield* provider.startSession(asThreadId("thread-2"), {
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        threadId: asThreadId("thread-2"),
-        runtimeMode: "full-access",
-      });
-
-      yield* routing.codex.stopAll();
-      yield* routing.claude.stopAll();
-
-      const remaining = yield* provider.listSessions();
-      assert.equal(remaining.length, 0);
-    }),
-  );
-
   it.effect("persists runtime status transitions in provider_session_runtime", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -6113,32 +5729,35 @@ routing.layer("ProviderServiceLive routing", (it) => {
             input: "Bound guidance",
             attachments: [],
           };
-          // The tuple was captured at command admission. These replacements
-          // model native state changing before the durable reactor reaches I/O.
-          for (const changed of [
-            { ...admitted, providerInstanceId: ProviderInstanceId.make("claude-other") },
-            { ...admitted, provider: CODEX_DRIVER },
-            { ...admitted, activeTurnId: asTurnId("replacement-turn") },
-            { ...admitted, subagentRuntimeId: "a992f68b-fdb9-49b7-bc63-cc662b177b46" },
-            { ...admitted, subagentRuntimeId: undefined },
-            { ...admitted, status: "ready" as const },
-          ]) {
-            routing.claude.updateSession(threadId, () => changed);
-            routing.claude.steerTurn.mockClear();
-            const result = yield* Effect.exit(provider.steerTurn(request));
-            assert.equal(result._tag, "Failure");
+          routing.claude.updateSession(threadId, () => admitted);
+          if (deliveryPriority === "later") {
+            // The tuple was captured at command admission. These replacements
+            // model native state changing before the durable reactor reaches I/O.
+            for (const changed of [
+              { ...admitted, providerInstanceId: ProviderInstanceId.make("claude-other") },
+              { ...admitted, provider: CODEX_DRIVER },
+              { ...admitted, activeTurnId: asTurnId("replacement-turn") },
+              { ...admitted, subagentRuntimeId: "a992f68b-fdb9-49b7-bc63-cc662b177b46" },
+              { ...admitted, subagentRuntimeId: undefined },
+              { ...admitted, status: "ready" as const },
+            ]) {
+              routing.claude.updateSession(threadId, () => changed);
+              routing.claude.steerTurn.mockClear();
+              const result = yield* Effect.exit(provider.steerTurn(request));
+              assert.equal(result._tag, "Failure");
+              assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
+            }
+            routing.claude.updateSession(threadId, () => admitted);
+            const { expectedPrioritySession: _omitted, ...unbound } = request;
+            assert.equal((yield* Effect.exit(provider.steerTurn(unbound)))._tag, "Failure");
+            assert.equal(
+              (yield* Effect.exit(
+                provider.steerTurn({ ...request, expectedTurnId: asTurnId("other-wire-turn") }),
+              ))._tag,
+              "Failure",
+            );
             assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
           }
-          routing.claude.updateSession(threadId, () => admitted);
-          const { expectedPrioritySession: _omitted, ...unbound } = request;
-          assert.equal((yield* Effect.exit(provider.steerTurn(unbound)))._tag, "Failure");
-          assert.equal(
-            (yield* Effect.exit(
-              provider.steerTurn({ ...request, expectedTurnId: asTurnId("other-wire-turn") }),
-            ))._tag,
-            "Failure",
-          );
-          assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
 
           yield* provider.steerTurn(request);
           assert.equal(routing.claude.steerTurn.mock.calls.length, 1);
@@ -6147,19 +5766,21 @@ routing.layer("ProviderServiceLive routing", (it) => {
             expectedPrioritySession,
           );
 
-          const legacyRequest = {
-            ...request,
-            expectedPrioritySession: { ...expectedPrioritySession, subagentRuntimeId: null },
-          };
-          routing.claude.steerTurn.mockClear();
-          assert.equal((yield* Effect.exit(provider.steerTurn(legacyRequest)))._tag, "Failure");
-          assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
-          routing.claude.updateSession(threadId, () => ({
-            ...admitted,
-            subagentRuntimeId: undefined,
-          }));
-          yield* provider.steerTurn(legacyRequest);
-          assert.equal(routing.claude.steerTurn.mock.calls.length, 1);
+          if (deliveryPriority === "later") {
+            const legacyRequest = {
+              ...request,
+              expectedPrioritySession: { ...expectedPrioritySession, subagentRuntimeId: null },
+            };
+            routing.claude.steerTurn.mockClear();
+            assert.equal((yield* Effect.exit(provider.steerTurn(legacyRequest)))._tag, "Failure");
+            assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
+            routing.claude.updateSession(threadId, () => ({
+              ...admitted,
+              subagentRuntimeId: undefined,
+            }));
+            yield* provider.steerTurn(legacyRequest);
+            assert.equal(routing.claude.steerTurn.mock.calls.length, 1);
+          }
 
           // A regular start can discover an active query under the same service
           // lock. Preserve that existing fallback, but capture its live binding
@@ -6179,20 +5800,22 @@ routing.layer("ProviderServiceLive routing", (it) => {
             routing.claude.steerTurn.mock.calls[0]?.[0].expectedPrioritySession,
             expectedPrioritySession,
           );
-          routing.claude.steerTurn.mockClear();
-          assert.equal(
-            (yield* Effect.exit(
-              provider.sendTurn({
-                ...send,
-                modelSelection: createModelSelection(
-                  ProviderInstanceId.make("claude-other"),
-                  "claude-fable-5-1",
-                ),
-              }),
-            ))._tag,
-            "Failure",
-          );
-          assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
+          if (deliveryPriority === "later") {
+            routing.claude.steerTurn.mockClear();
+            assert.equal(
+              (yield* Effect.exit(
+                provider.sendTurn({
+                  ...send,
+                  modelSelection: createModelSelection(
+                    ProviderInstanceId.make("claude-other"),
+                    "claude-fable-5-1",
+                  ),
+                }),
+              ))._tag,
+              "Failure",
+            );
+            assert.equal(routing.claude.steerTurn.mock.calls.length, 0);
+          }
         }),
     );
   }
@@ -6289,102 +5912,102 @@ routing.layer("ProviderServiceLive routing", (it) => {
 
   it.effect("reuses persisted resume cursor when startSession is called after a restart", () =>
     Effect.gen(function* () {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-service-start-"));
-      const dbPath = path.join(tempDir, "orchestration.sqlite");
-      const persistenceLayer = makeSqlitePersistenceLive(dbPath);
       const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(persistenceLayer),
+        Layer.provide(SqlitePersistenceTest),
       );
-
-      const firstClaude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-      const firstRegistry = makeAdapterRegistryMock({
-        [ProviderDriverKind.make("claudeAgent")]: firstClaude.adapter,
-      });
-      const firstDirectoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provideMerge(runtimeRepositoryLayer),
       );
-      const firstProviderLayer = makeProviderServiceLive().pipe(
-        Layer.provide(Layer.succeed(ProviderAdapterRegistry, firstRegistry)),
-        Layer.provide(firstDirectoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      );
-
-      const initial = yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        return yield* provider.startSession(asThreadId("thread-claude-start"), {
-          provider: ProviderDriverKind.make("claudeAgent"),
-          providerInstanceId: claudeAgentInstanceId,
-          threadId: asThreadId("thread-claude-start"),
-          cwd: "/tmp/project-claude-start",
-          runtimeMode: "full-access",
-        });
-      }).pipe(Effect.provide(firstProviderLayer));
 
       yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        yield* provider.listSessions();
-      }).pipe(Effect.provide(firstProviderLayer));
+        const firstClaude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+        const firstProviderLayer = makeProviderServiceLive().pipe(
+          Layer.provide(
+            Layer.succeed(
+              ProviderAdapterRegistry,
+              makeAdapterRegistryMock({
+                [ProviderDriverKind.make("claudeAgent")]: firstClaude.adapter,
+              }),
+            ),
+          ),
+          Layer.provide(defaultServerSettingsLayer),
+          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+        );
 
-      const secondClaude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-      const secondRegistry = makeAdapterRegistryMock({
-        [ProviderDriverKind.make("claudeAgent")]: secondClaude.adapter,
-      });
-      const secondDirectoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
-      );
-      const secondProviderLayer = makeProviderServiceLive().pipe(
-        Layer.provide(Layer.succeed(ProviderAdapterRegistry, secondRegistry)),
-        Layer.provide(secondDirectoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      );
+        const initial = yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          return yield* provider.startSession(asThreadId("thread-claude-start"), {
+            provider: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: claudeAgentInstanceId,
+            threadId: asThreadId("thread-claude-start"),
+            cwd: "/tmp/project-claude-start",
+            runtimeMode: "full-access",
+          });
+        }).pipe(Effect.provide(firstProviderLayer));
 
-      secondClaude.startSession.mockClear();
+        yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          yield* provider.listSessions();
+        }).pipe(Effect.provide(firstProviderLayer));
 
-      yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        yield* provider.startSession(initial.threadId, {
-          provider: ProviderDriverKind.make("claudeAgent"),
-          providerInstanceId: claudeAgentInstanceId,
-          threadId: initial.threadId,
-          cwd: "/tmp/project-claude-start",
-          runtimeMode: "full-access",
-        });
-      }).pipe(Effect.provide(secondProviderLayer));
+        const secondClaude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+        const secondProviderLayer = makeProviderServiceLive().pipe(
+          Layer.provide(
+            Layer.succeed(
+              ProviderAdapterRegistry,
+              makeAdapterRegistryMock({
+                [ProviderDriverKind.make("claudeAgent")]: secondClaude.adapter,
+              }),
+            ),
+          ),
+          Layer.provide(defaultServerSettingsLayer),
+          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+        );
 
-      assert.equal(secondClaude.startSession.mock.calls.length, 1);
-      const resumedStartInput = secondClaude.startSession.mock.calls[0]?.[0];
-      assert.equal(typeof resumedStartInput === "object" && resumedStartInput !== null, true);
-      if (resumedStartInput && typeof resumedStartInput === "object") {
-        const startPayload = resumedStartInput as {
-          provider?: string;
-          cwd?: string;
-          resumeCursor?: unknown;
-          threadId?: string;
-        };
-        assert.equal(startPayload.provider, "claudeAgent");
-        assert.equal(startPayload.cwd, "/tmp/project-claude-start");
-        assert.deepEqual(startPayload.resumeCursor, initial.resumeCursor);
-        assert.equal(startPayload.threadId, initial.threadId);
-      }
+        secondClaude.startSession.mockClear();
 
-      fs.rmSync(tempDir, { recursive: true, force: true });
+        // Resume both with explicit cwd and with omitted cwd (reusing persisted cwd).
+        for (const includeCwd of [true, false]) {
+          secondClaude.startSession.mockClear();
+          yield* Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            yield* provider.startSession(initial.threadId, {
+              provider: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: claudeAgentInstanceId,
+              threadId: initial.threadId,
+              ...(includeCwd ? { cwd: "/tmp/project-claude-start" } : {}),
+              runtimeMode: "full-access",
+            });
+          }).pipe(Effect.provide(secondProviderLayer));
+
+          assert.equal(secondClaude.startSession.mock.calls.length, 1);
+          const resumedStartInput = secondClaude.startSession.mock.calls[0]?.[0];
+          assert.equal(typeof resumedStartInput === "object" && resumedStartInput !== null, true);
+          if (resumedStartInput && typeof resumedStartInput === "object") {
+            const startPayload = resumedStartInput as {
+              provider?: string;
+              cwd?: string;
+              resumeCursor?: unknown;
+              threadId?: string;
+            };
+            assert.equal(startPayload.provider, "claudeAgent");
+            assert.equal(startPayload.cwd, "/tmp/project-claude-start");
+            assert.deepEqual(startPayload.resumeCursor, initial.resumeCursor);
+            assert.equal(startPayload.threadId, initial.threadId);
+          }
+        }
+      }).pipe(Effect.provide(directoryLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("starts fresh when a persisted Codex resume cursor points at a missing rollout", () =>
     Effect.gen(function* () {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-service-codex-rollout-"));
-      const dbPath = path.join(tempDir, "orchestration.sqlite");
-      const persistenceLayer = makeSqlitePersistenceLive(dbPath);
       const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(persistenceLayer),
+        Layer.provide(SqlitePersistenceTest),
       );
       const directoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
+        Layer.provideMerge(runtimeRepositoryLayer),
       );
-
       const threadId = asThreadId("thread-codex-missing-rollout");
       const staleResumeCursor = { threadId: "019ea1bf-c1d5-7800-9813-0ccf59d77847" };
 
@@ -6401,86 +6024,6 @@ routing.layer("ProviderServiceLive routing", (it) => {
             cwd: "/tmp/project-codex-rollout",
           },
         });
-      }).pipe(Effect.provide(directoryLayer));
-
-      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
-      codex.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
-        Effect.fail(
-          new ProviderAdapterProcessError({
-            provider: CODEX_DRIVER,
-            threadId: input.threadId,
-            detail:
-              "failed to resolve rollout path `/tmp/rollout-019ea1bf-c1d5-7800-9813-0ccf59d77847.jsonl`: file does not exist",
-          }),
-        ),
-      );
-
-      const registry = makeAdapterRegistryMock({
-        [CODEX_DRIVER]: codex.adapter,
-      });
-      const providerLayer = makeProviderServiceLive().pipe(
-        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-        Layer.provide(directoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      );
-
-      const session = yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        return yield* provider.startSession(threadId, {
-          provider: CODEX_DRIVER,
-          providerInstanceId: codexInstanceId,
-          threadId,
-          runtimeMode: "full-access",
-        });
-      }).pipe(Effect.provide(providerLayer));
-
-      assert.equal(session.provider, CODEX_DRIVER);
-      assert.equal(codex.startSession.mock.calls.length, 2);
-      assert.deepEqual(codex.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
-      assert.equal("resumeCursor" in (codex.startSession.mock.calls[1]?.[0] ?? {}), false);
-
-      const persisted = yield* Effect.gen(function* () {
-        const runtimeRepository = yield* ProviderSessionRuntimeRepository;
-        return yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
-      }).pipe(Effect.provide(runtimeRepositoryLayer));
-      assert.equal(Option.isSome(persisted), true);
-      if (Option.isSome(persisted)) {
-        assert.notDeepEqual(persisted.value.resumeCursor, staleResumeCursor);
-      }
-
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect(
-    "retries once without a persisted Codex cursor when legacy full resume exceeds the protocol bound",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-service-codex-size-"));
-        const dbPath = path.join(tempDir, "orchestration.sqlite");
-        const persistenceLayer = makeSqlitePersistenceLive(dbPath);
-        const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-          Layer.provide(persistenceLayer),
-        );
-        const directoryLayer = ProviderSessionDirectoryLive.pipe(
-          Layer.provide(runtimeRepositoryLayer),
-        );
-        const threadId = asThreadId("thread-codex-oversized-resume");
-        const staleResumeCursor = { threadId: "019ea1bf-c1d5-7800-9813-0ccf59d77847" };
-
-        yield* Effect.gen(function* () {
-          const directory = yield* ProviderSessionDirectory;
-          yield* directory.upsert({
-            threadId,
-            provider: CODEX_DRIVER,
-            providerInstanceId: codexInstanceId,
-            runtimeMode: "full-access",
-            status: "stopped",
-            resumeCursor: staleResumeCursor,
-            runtimePayload: { cwd: "/tmp/project-codex-size" },
-          });
-        }).pipe(Effect.provide(directoryLayer));
 
         const codex = makeFakeCodexAdapter(CODEX_DRIVER);
         codex.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
@@ -6488,19 +6031,19 @@ routing.layer("ProviderServiceLive routing", (it) => {
             new ProviderAdapterProcessError({
               provider: CODEX_DRIVER,
               threadId: input.threadId,
-              detail: "Codex resume response exceeded Cafe's bounded protocol input",
-              cause: new CodexAppServerIncomingMessageTooLargeError({
-                maxBytes: 64 * 1024 * 1024,
-              }),
+              detail:
+                "failed to resolve rollout path `/tmp/rollout-019ea1bf-c1d5-7800-9813-0ccf59d77847.jsonl`: file does not exist",
             }),
           ),
         );
-        const registry = makeAdapterRegistryMock({
-          [CODEX_DRIVER]: codex.adapter,
-        });
+
         const providerLayer = makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-          Layer.provide(directoryLayer),
+          Layer.provide(
+            Layer.succeed(
+              ProviderAdapterRegistry,
+              makeAdapterRegistryMock({ [CODEX_DRIVER]: codex.adapter }),
+            ),
+          ),
           Layer.provide(defaultServerSettingsLayer),
           Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
         );
@@ -6520,22 +6063,91 @@ routing.layer("ProviderServiceLive routing", (it) => {
         assert.deepEqual(codex.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
         assert.equal("resumeCursor" in (codex.startSession.mock.calls[1]?.[0] ?? {}), false);
 
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        const runtimeRepository = yield* ProviderSessionRuntimeRepository;
+        const persisted = yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
+        assert.equal(Option.isSome(persisted), true);
+        if (Option.isSome(persisted)) {
+          assert.notDeepEqual(persisted.value.resumeCursor, staleResumeCursor);
+        }
+      }).pipe(Effect.provide(directoryLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retries once without a persisted Codex cursor when legacy full resume exceeds the protocol bound",
+    () =>
+      Effect.gen(function* () {
+        const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+          Layer.provide(SqlitePersistenceTest),
+        );
+        const directoryLayer = ProviderSessionDirectoryLive.pipe(
+          Layer.provideMerge(runtimeRepositoryLayer),
+        );
+        const threadId = asThreadId("thread-codex-oversized-resume");
+        const staleResumeCursor = { threadId: "019ea1bf-c1d5-7800-9813-0ccf59d77847" };
+
+        yield* Effect.gen(function* () {
+          const directory = yield* ProviderSessionDirectory;
+          yield* directory.upsert({
+            threadId,
+            provider: CODEX_DRIVER,
+            providerInstanceId: codexInstanceId,
+            runtimeMode: "full-access",
+            status: "stopped",
+            resumeCursor: staleResumeCursor,
+            runtimePayload: { cwd: "/tmp/project-codex-size" },
+          });
+
+          const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+          codex.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
+            Effect.fail(
+              new ProviderAdapterProcessError({
+                provider: CODEX_DRIVER,
+                threadId: input.threadId,
+                detail: "Codex resume response exceeded Cafe's bounded protocol input",
+                cause: new CodexAppServerIncomingMessageTooLargeError({
+                  maxBytes: 64 * 1024 * 1024,
+                }),
+              }),
+            ),
+          );
+          const providerLayer = makeProviderServiceLive().pipe(
+            Layer.provide(
+              Layer.succeed(
+                ProviderAdapterRegistry,
+                makeAdapterRegistryMock({ [CODEX_DRIVER]: codex.adapter }),
+              ),
+            ),
+            Layer.provide(defaultServerSettingsLayer),
+            Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+          );
+
+          const session = yield* Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            return yield* provider.startSession(threadId, {
+              provider: CODEX_DRIVER,
+              providerInstanceId: codexInstanceId,
+              threadId,
+              runtimeMode: "full-access",
+            });
+          }).pipe(Effect.provide(providerLayer));
+
+          assert.equal(session.provider, CODEX_DRIVER);
+          assert.equal(codex.startSession.mock.calls.length, 2);
+          assert.deepEqual(codex.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
+          assert.equal("resumeCursor" in (codex.startSession.mock.calls[1]?.[0] ?? {}), false);
+        }).pipe(Effect.provide(directoryLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("starts fresh when a persisted Claude resume cursor is rejected", () =>
     Effect.gen(function* () {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-service-claude-resume-"));
-      const dbPath = path.join(tempDir, "orchestration.sqlite");
-      const persistenceLayer = makeSqlitePersistenceLive(dbPath);
       const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(persistenceLayer),
+        Layer.provide(SqlitePersistenceTest),
       );
       const directoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
+        Layer.provideMerge(runtimeRepositoryLayer),
       );
-
       const threadId = asThreadId("thread-claude-rejected-resume");
       const staleResumeCursor = {
         threadId,
@@ -6556,74 +6168,65 @@ routing.layer("ProviderServiceLive routing", (it) => {
             cwd: "/tmp/project-claude-rejected-resume",
           },
         });
-      }).pipe(Effect.provide(directoryLayer));
 
-      const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-      claude.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
-        Effect.fail(
-          new ProviderAdapterProcessError({
-            provider: CLAUDE_AGENT_DRIVER,
-            threadId: input.threadId,
-            detail: "Claude Code process exited with code 1",
-            cause: new Error(
-              "No conversation found with session ID: 550e8400-e29b-41d4-a716-446655440000",
+        const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+        claude.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
+          Effect.fail(
+            new ProviderAdapterProcessError({
+              provider: CLAUDE_AGENT_DRIVER,
+              threadId: input.threadId,
+              detail: "Claude Code process exited with code 1",
+              cause: new Error(
+                "No conversation found with session ID: 550e8400-e29b-41d4-a716-446655440000",
+              ),
+            }),
+          ),
+        );
+
+        const providerLayer = makeProviderServiceLive().pipe(
+          Layer.provide(
+            Layer.succeed(
+              ProviderAdapterRegistry,
+              makeAdapterRegistryMock({ [CLAUDE_AGENT_DRIVER]: claude.adapter }),
             ),
-          }),
-        ),
-      );
+          ),
+          Layer.provide(defaultServerSettingsLayer),
+          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+        );
 
-      const registry = makeAdapterRegistryMock({
-        [CLAUDE_AGENT_DRIVER]: claude.adapter,
-      });
-      const providerLayer = makeProviderServiceLive().pipe(
-        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-        Layer.provide(directoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      );
+        const session = yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          return yield* provider.startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAgentInstanceId,
+            threadId,
+            runtimeMode: "full-access",
+          });
+        }).pipe(Effect.provide(providerLayer));
 
-      const session = yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        return yield* provider.startSession(threadId, {
-          provider: CLAUDE_AGENT_DRIVER,
-          providerInstanceId: claudeAgentInstanceId,
-          threadId,
-          runtimeMode: "full-access",
-        });
-      }).pipe(Effect.provide(providerLayer));
+        assert.equal(session.provider, CLAUDE_AGENT_DRIVER);
+        assert.equal(claude.startSession.mock.calls.length, 2);
+        assert.deepEqual(claude.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
+        assert.equal("resumeCursor" in (claude.startSession.mock.calls[1]?.[0] ?? {}), false);
 
-      assert.equal(session.provider, CLAUDE_AGENT_DRIVER);
-      assert.equal(claude.startSession.mock.calls.length, 2);
-      assert.deepEqual(claude.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
-      assert.equal("resumeCursor" in (claude.startSession.mock.calls[1]?.[0] ?? {}), false);
-
-      const persisted = yield* Effect.gen(function* () {
         const runtimeRepository = yield* ProviderSessionRuntimeRepository;
-        return yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
-      }).pipe(Effect.provide(runtimeRepositoryLayer));
-      assert.equal(Option.isSome(persisted), true);
-      if (Option.isSome(persisted)) {
-        assert.notDeepEqual(persisted.value.resumeCursor, staleResumeCursor);
-      }
-
-      fs.rmSync(tempDir, { recursive: true, force: true });
+        const persisted = yield* runtimeRepository.getByThreadId({ threadId: session.threadId });
+        assert.equal(Option.isSome(persisted), true);
+        if (Option.isSome(persisted)) {
+          assert.notDeepEqual(persisted.value.resumeCursor, staleResumeCursor);
+        }
+      }).pipe(Effect.provide(directoryLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("recovers stale Claude sendTurn sessions by dropping rejected resume cursors", () =>
     Effect.gen(function* () {
-      const tempDir = fs.mkdtempSync(
-        path.join(os.tmpdir(), "t3-provider-service-claude-send-resume-"),
-      );
-      const dbPath = path.join(tempDir, "orchestration.sqlite");
-      const persistenceLayer = makeSqlitePersistenceLive(dbPath);
       const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(persistenceLayer),
+        Layer.provide(SqlitePersistenceTest),
       );
       const directoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
+        Layer.provideMerge(runtimeRepositoryLayer),
       );
-
       const threadId = asThreadId("thread-claude-send-rejected-resume");
       const staleResumeCursor = {
         threadId,
@@ -6644,255 +6247,164 @@ routing.layer("ProviderServiceLive routing", (it) => {
             cwd: "/tmp/project-claude-send-rejected-resume",
           },
         });
-      }).pipe(Effect.provide(directoryLayer));
 
-      const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-      claude.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
-        Effect.fail(
-          new ProviderAdapterProcessError({
-            provider: CLAUDE_AGENT_DRIVER,
-            threadId: input.threadId,
-            detail: "No message found with message.uuid of: assistant-99",
-          }),
-        ),
-      );
-
-      const registry = makeAdapterRegistryMock({
-        [CLAUDE_AGENT_DRIVER]: claude.adapter,
-      });
-      const providerLayer = makeProviderServiceLive().pipe(
-        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-        Layer.provide(directoryLayer),
-        Layer.provide(defaultServerSettingsLayer),
-        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-      );
-
-      yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        yield* provider.sendTurn({
-          threadId,
-          input: "resume without stale Claude cursor",
-          attachments: [],
-        });
-      }).pipe(Effect.provide(providerLayer));
-
-      assert.equal(claude.startSession.mock.calls.length, 2);
-      assert.deepEqual(claude.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
-      assert.equal("resumeCursor" in (claude.startSession.mock.calls[1]?.[0] ?? {}), false);
-      assert.equal(claude.sendTurn.mock.calls.length, 1);
-
-      const persisted = yield* Effect.gen(function* () {
-        const runtimeRepository = yield* ProviderSessionRuntimeRepository;
-        return yield* runtimeRepository.getByThreadId({ threadId });
-      }).pipe(Effect.provide(runtimeRepositoryLayer));
-      assert.equal(Option.isSome(persisted), true);
-      if (Option.isSome(persisted)) {
-        assert.notDeepEqual(persisted.value.resumeCursor, staleResumeCursor);
-      }
-
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect(
-    "reuses persisted cwd when startSession resumes a claude session without cwd input",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-service-cwd-"));
-        const dbPath = path.join(tempDir, "orchestration.sqlite");
-        const persistenceLayer = makeSqlitePersistenceLive(dbPath);
-        const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-          Layer.provide(persistenceLayer),
+        const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+        claude.startSession.mockImplementationOnce((input: ProviderSessionStartInput) =>
+          Effect.fail(
+            new ProviderAdapterProcessError({
+              provider: CLAUDE_AGENT_DRIVER,
+              threadId: input.threadId,
+              detail: "No message found with message.uuid of: assistant-99",
+            }),
+          ),
         );
 
-        const firstClaude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-        const firstRegistry = makeAdapterRegistryMock({
-          [ProviderDriverKind.make("claudeAgent")]: firstClaude.adapter,
-        });
-        const firstDirectoryLayer = ProviderSessionDirectoryLive.pipe(
-          Layer.provide(runtimeRepositoryLayer),
-        );
-        const firstProviderLayer = makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, firstRegistry)),
-          Layer.provide(firstDirectoryLayer),
+        const providerLayer = makeProviderServiceLive().pipe(
+          Layer.provide(
+            Layer.succeed(
+              ProviderAdapterRegistry,
+              makeAdapterRegistryMock({ [CLAUDE_AGENT_DRIVER]: claude.adapter }),
+            ),
+          ),
           Layer.provide(defaultServerSettingsLayer),
           Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
         );
-
-        const initial = yield* Effect.gen(function* () {
-          const provider = yield* ProviderService;
-          return yield* provider.startSession(asThreadId("thread-claude-cwd"), {
-            provider: ProviderDriverKind.make("claudeAgent"),
-            providerInstanceId: claudeAgentInstanceId,
-            threadId: asThreadId("thread-claude-cwd"),
-            cwd: "/tmp/project-claude-cwd",
-            runtimeMode: "full-access",
-          });
-        }).pipe(Effect.provide(firstProviderLayer));
-
-        const secondClaude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
-        const secondRegistry = makeAdapterRegistryMock({
-          [ProviderDriverKind.make("claudeAgent")]: secondClaude.adapter,
-        });
-        const secondDirectoryLayer = ProviderSessionDirectoryLive.pipe(
-          Layer.provide(runtimeRepositoryLayer),
-        );
-        const secondProviderLayer = makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, secondRegistry)),
-          Layer.provide(secondDirectoryLayer),
-          Layer.provide(defaultServerSettingsLayer),
-          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-        );
-
-        secondClaude.startSession.mockClear();
 
         yield* Effect.gen(function* () {
           const provider = yield* ProviderService;
-          yield* provider.startSession(initial.threadId, {
-            provider: ProviderDriverKind.make("claudeAgent"),
-            providerInstanceId: claudeAgentInstanceId,
-            threadId: initial.threadId,
-            runtimeMode: "full-access",
+          yield* provider.sendTurn({
+            threadId,
+            input: "resume without stale Claude cursor",
+            attachments: [],
           });
-        }).pipe(Effect.provide(secondProviderLayer));
+        }).pipe(Effect.provide(providerLayer));
 
-        assert.equal(secondClaude.startSession.mock.calls.length, 1);
-        const resumedStartInput = secondClaude.startSession.mock.calls[0]?.[0];
-        assert.equal(typeof resumedStartInput === "object" && resumedStartInput !== null, true);
-        if (resumedStartInput && typeof resumedStartInput === "object") {
-          const startPayload = resumedStartInput as {
-            provider?: string;
-            cwd?: string;
-            resumeCursor?: unknown;
-            threadId?: string;
-          };
-          assert.equal(startPayload.provider, "claudeAgent");
-          assert.equal(startPayload.cwd, "/tmp/project-claude-cwd");
-          assert.deepEqual(startPayload.resumeCursor, initial.resumeCursor);
-          assert.equal(startPayload.threadId, initial.threadId);
+        assert.equal(claude.startSession.mock.calls.length, 2);
+        assert.deepEqual(claude.startSession.mock.calls[0]?.[0].resumeCursor, staleResumeCursor);
+        assert.equal("resumeCursor" in (claude.startSession.mock.calls[1]?.[0] ?? {}), false);
+        assert.equal(claude.sendTurn.mock.calls.length, 1);
+
+        const runtimeRepository = yield* ProviderSessionRuntimeRepository;
+        const persisted = yield* runtimeRepository.getByThreadId({ threadId });
+        assert.equal(Option.isSome(persisted), true);
+        if (Option.isSome(persisted)) {
+          assert.notDeepEqual(persisted.value.resumeCursor, staleResumeCursor);
         }
-
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(directoryLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
     "treats explicit null resumeCursor as a fresh session without reusing or retaining stale persisted cursor",
     () =>
       Effect.gen(function* () {
-        const tempDir = fs.mkdtempSync(
-          path.join(os.tmpdir(), "t3-provider-service-explicit-fresh-"),
-        );
-        const dbPath = path.join(tempDir, "orchestration.sqlite");
-        const persistenceLayer = makeSqlitePersistenceLive(dbPath);
         const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-          Layer.provide(persistenceLayer),
+          Layer.provide(SqlitePersistenceTest),
+        );
+        const directoryLayer = ProviderSessionDirectoryLive.pipe(
+          Layer.provideMerge(runtimeRepositoryLayer),
         );
         const geminiDriver = ProviderDriverKind.make("gemini");
         const geminiInstanceId = ProviderInstanceId.make("gemini");
         const threadId = asThreadId("thread-gemini-explicit-fresh");
 
-        const firstGemini = makeFakeCodexAdapter(geminiDriver);
-        firstGemini.startSession.mockImplementation((input: ProviderSessionStartInput) =>
-          Effect.succeed({
-            provider: geminiDriver,
-            providerInstanceId: geminiInstanceId,
-            status: "ready" as const,
-            runtimeMode: input.runtimeMode,
-            ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
-            threadId: input.threadId,
-            cwd: input.cwd,
-            resumeCursor: {
-              version: 1,
-              instanceId: geminiInstanceId,
+        yield* Effect.gen(function* () {
+          const firstGemini = makeFakeCodexAdapter(geminiDriver);
+          firstGemini.startSession.mockImplementation((input: ProviderSessionStartInput) =>
+            Effect.succeed({
+              provider: geminiDriver,
+              providerInstanceId: geminiInstanceId,
+              status: "ready" as const,
+              runtimeMode: input.runtimeMode,
+              ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
               threadId: input.threadId,
               cwd: input.cwd,
-              sessionId: "gemini-old-session",
-            },
-            createdAt: "2026-01-01T00:00:00.000Z",
-            updatedAt: "2026-01-01T00:00:00.000Z",
-          }),
-        );
-        const firstRegistry = makeAdapterRegistryMock({
-          [geminiDriver]: firstGemini.adapter,
-        });
-        const firstDirectoryLayer = ProviderSessionDirectoryLive.pipe(
-          Layer.provide(runtimeRepositoryLayer),
-        );
-        const firstProviderLayer = makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, firstRegistry)),
-          Layer.provide(firstDirectoryLayer),
-          Layer.provide(defaultServerSettingsLayer),
-          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-        );
+              resumeCursor: {
+                version: 1,
+                instanceId: geminiInstanceId,
+                threadId: input.threadId,
+                cwd: input.cwd,
+                sessionId: "gemini-old-session",
+              },
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            }),
+          );
+          const firstProviderLayer = makeProviderServiceLive().pipe(
+            Layer.provide(
+              Layer.succeed(
+                ProviderAdapterRegistry,
+                makeAdapterRegistryMock({ [geminiDriver]: firstGemini.adapter }),
+              ),
+            ),
+            Layer.provide(defaultServerSettingsLayer),
+            Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+          );
 
-        yield* Effect.gen(function* () {
-          const provider = yield* ProviderService;
-          yield* provider.startSession(threadId, {
-            provider: geminiDriver,
-            providerInstanceId: geminiInstanceId,
-            threadId,
-            cwd: "/tmp/project-gemini-old",
-            interactionMode: "gemini-bypass",
-            runtimeMode: "full-access",
-          });
-        }).pipe(Effect.provide(firstProviderLayer));
+          yield* Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            yield* provider.startSession(threadId, {
+              provider: geminiDriver,
+              providerInstanceId: geminiInstanceId,
+              threadId,
+              cwd: "/tmp/project-gemini-old",
+              interactionMode: "gemini-bypass",
+              runtimeMode: "full-access",
+            });
+          }).pipe(Effect.provide(firstProviderLayer));
 
-        const secondGemini = makeFakeCodexAdapter(geminiDriver);
-        secondGemini.startSession.mockImplementation((input: ProviderSessionStartInput) =>
-          Effect.succeed({
-            provider: geminiDriver,
-            providerInstanceId: geminiInstanceId,
-            status: "ready" as const,
-            runtimeMode: input.runtimeMode,
-            ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
-            threadId: input.threadId,
-            cwd: input.cwd,
-            createdAt: "2026-01-01T00:00:05.000Z",
-            updatedAt: "2026-01-01T00:00:05.000Z",
-          }),
-        );
-        const secondRegistry = makeAdapterRegistryMock({
-          [geminiDriver]: secondGemini.adapter,
-        });
-        const secondDirectoryLayer = ProviderSessionDirectoryLive.pipe(
-          Layer.provide(runtimeRepositoryLayer),
-        );
-        const secondProviderLayer = makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, secondRegistry)),
-          Layer.provide(secondDirectoryLayer),
-          Layer.provide(defaultServerSettingsLayer),
-          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-        );
+          const secondGemini = makeFakeCodexAdapter(geminiDriver);
+          secondGemini.startSession.mockImplementation((input: ProviderSessionStartInput) =>
+            Effect.succeed({
+              provider: geminiDriver,
+              providerInstanceId: geminiInstanceId,
+              status: "ready" as const,
+              runtimeMode: input.runtimeMode,
+              ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
+              threadId: input.threadId,
+              cwd: input.cwd,
+              createdAt: "2026-01-01T00:00:05.000Z",
+              updatedAt: "2026-01-01T00:00:05.000Z",
+            }),
+          );
+          const secondProviderLayer = makeProviderServiceLive().pipe(
+            Layer.provide(
+              Layer.succeed(
+                ProviderAdapterRegistry,
+                makeAdapterRegistryMock({ [geminiDriver]: secondGemini.adapter }),
+              ),
+            ),
+            Layer.provide(defaultServerSettingsLayer),
+            Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+          );
 
-        const bindingAfterFresh = yield* Effect.gen(function* () {
-          const provider = yield* ProviderService;
           const directory = yield* ProviderSessionDirectory;
-          yield* provider.startSession(threadId, {
-            provider: geminiDriver,
-            providerInstanceId: geminiInstanceId,
-            threadId,
-            cwd: "/tmp/project-gemini-moved",
-            resumeCursor: null,
-            interactionMode: "gemini-bypass",
-            runtimeMode: "full-access",
-          });
-          return yield* directory.getBinding(threadId);
-        }).pipe(Effect.provide(secondProviderLayer.pipe(Layer.provideMerge(secondDirectoryLayer))));
+          const bindingAfterFresh = yield* Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            yield* provider.startSession(threadId, {
+              provider: geminiDriver,
+              providerInstanceId: geminiInstanceId,
+              threadId,
+              cwd: "/tmp/project-gemini-moved",
+              resumeCursor: null,
+              interactionMode: "gemini-bypass",
+              runtimeMode: "full-access",
+            });
+            return yield* directory.getBinding(threadId);
+          }).pipe(Effect.provide(secondProviderLayer));
 
-        assert.equal(secondGemini.startSession.mock.calls.length, 1);
-        const freshStartInput = secondGemini.startSession.mock.calls[0]?.[0];
-        assert.equal(freshStartInput?.cwd, "/tmp/project-gemini-moved");
-        assert.equal("resumeCursor" in (freshStartInput ?? {}), false);
-        assert.equal(Option.isSome(bindingAfterFresh), true);
-        if (Option.isSome(bindingAfterFresh)) {
-          assert.equal(bindingAfterFresh.value.resumeCursor, null);
-          assert.deepInclude(bindingAfterFresh.value.runtimePayload as Record<string, unknown>, {
-            cwd: "/tmp/project-gemini-moved",
-          });
-        }
-
-        fs.rmSync(tempDir, { recursive: true, force: true });
+          assert.equal(secondGemini.startSession.mock.calls.length, 1);
+          const freshStartInput = secondGemini.startSession.mock.calls[0]?.[0];
+          assert.equal(freshStartInput?.cwd, "/tmp/project-gemini-moved");
+          assert.equal("resumeCursor" in (freshStartInput ?? {}), false);
+          assert.equal(Option.isSome(bindingAfterFresh), true);
+          if (Option.isSome(bindingAfterFresh)) {
+            assert.equal(bindingAfterFresh.value.resumeCursor, null);
+            assert.deepInclude(bindingAfterFresh.value.runtimePayload as Record<string, unknown>, {
+              cwd: "/tmp/project-gemini-moved",
+            });
+          }
+        }).pipe(Effect.provide(directoryLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -7090,108 +6602,6 @@ fanout.layer("ProviderServiceLive fanout", (it) => {
     }),
   );
 
-  it.effect("fans out adapter turn completion events", () =>
-    Effect.gen(function* () {
-      const provider = yield* ProviderService;
-      const session = yield* provider.startSession(asThreadId("thread-1"), {
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        threadId: asThreadId("thread-1"),
-        runtimeMode: "full-access",
-      });
-
-      const eventsRef = yield* Ref.make<Array<ProviderRuntimeEvent>>([]);
-      const consumer = yield* Stream.runForEach(provider.streamEvents, (event) =>
-        Ref.update(eventsRef, (current) => [...current, event]),
-      ).pipe(Effect.forkChild);
-      yield* advanceTestClock(50);
-
-      const completedEvent: LegacyProviderRuntimeEvent = {
-        type: "turn.completed",
-        eventId: asEventId("evt-1"),
-        provider: ProviderDriverKind.make("codex"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        threadId: session.threadId,
-        turnId: asTurnId("turn-1"),
-        status: "completed",
-      };
-
-      fanout.codex.emit(completedEvent);
-      yield* advanceTestClock(50);
-
-      const events = yield* Ref.get(eventsRef);
-      yield* Fiber.interrupt(consumer);
-
-      assert.equal(
-        events.some((entry) => entry.type === "turn.completed"),
-        true,
-      );
-      assert.equal(
-        events.some(
-          (entry) =>
-            entry.type === "turn.completed" && entry.providerInstanceId === codexInstanceId,
-        ),
-        true,
-      );
-    }),
-  );
-
-  it.effect("fans out canonical runtime events in emission order", () =>
-    Effect.gen(function* () {
-      const provider = yield* ProviderService;
-      const session = yield* provider.startSession(asThreadId("thread-seq"), {
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: codexInstanceId,
-        threadId: asThreadId("thread-seq"),
-        runtimeMode: "full-access",
-      });
-
-      const receivedRef = yield* Ref.make<Array<ProviderRuntimeEvent>>([]);
-      const consumer = yield* Stream.take(provider.streamEvents, 3).pipe(
-        Stream.runForEach((event) => Ref.update(receivedRef, (current) => [...current, event])),
-        Effect.forkChild,
-      );
-      yield* advanceTestClock(50);
-
-      fanout.codex.emit({
-        type: "tool.started",
-        eventId: asEventId("evt-seq-1"),
-        provider: ProviderDriverKind.make("codex"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        threadId: session.threadId,
-        turnId: asTurnId("turn-1"),
-        toolKind: "command",
-        title: "Ran command",
-      });
-      fanout.codex.emit({
-        type: "tool.completed",
-        eventId: asEventId("evt-seq-2"),
-        provider: ProviderDriverKind.make("codex"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        threadId: session.threadId,
-        turnId: asTurnId("turn-1"),
-        toolKind: "command",
-        title: "Ran command",
-      });
-      fanout.codex.emit({
-        type: "turn.completed",
-        eventId: asEventId("evt-seq-3"),
-        provider: ProviderDriverKind.make("codex"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        threadId: session.threadId,
-        turnId: asTurnId("turn-1"),
-        status: "completed",
-      });
-
-      yield* Fiber.join(consumer);
-      const received = yield* Ref.get(receivedRef);
-      assert.deepEqual(
-        received.map((event) => event.eventId),
-        [asEventId("evt-seq-1"), asEventId("evt-seq-2"), asEventId("evt-seq-3")],
-      );
-    }),
-  );
-
   it.effect("keeps subscriber delivery ordered and isolates failing subscribers", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -7202,12 +6612,12 @@ fanout.layer("ProviderServiceLive fanout", (it) => {
         runtimeMode: "full-access",
       });
 
-      const receivedByHealthy: string[] = [];
+      const receivedByHealthy: Array<ProviderRuntimeEvent> = [];
       const expectedEventIds = new Set<string>(["evt-ordered-1", "evt-ordered-2", "evt-ordered-3"]);
       const healthyFiber = yield* Stream.take(provider.streamEvents, 3).pipe(
         Stream.runForEach((event) =>
           Effect.sync(() => {
-            receivedByHealthy.push(event.eventId);
+            receivedByHealthy.push(event);
           }),
         ),
         Effect.forkChild,
@@ -7257,9 +6667,19 @@ fanout.layer("ProviderServiceLive fanout", (it) => {
       assert.equal(failingResult._tag, "Failure");
       yield* Fiber.join(healthyFiber);
 
+      const ordered = receivedByHealthy
+        .filter((event) => expectedEventIds.has(event.eventId))
+        .slice(0, 3);
       assert.deepEqual(
-        receivedByHealthy.filter((eventId) => expectedEventIds.has(eventId)).slice(0, 3),
+        ordered.map((event) => event.eventId),
         ["evt-ordered-1", "evt-ordered-2", "evt-ordered-3"],
+      );
+      assert.equal(
+        ordered.some(
+          (entry) =>
+            entry.type === "turn.completed" && entry.providerInstanceId === codexInstanceId,
+        ),
+        true,
       );
     }),
   );

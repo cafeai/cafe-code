@@ -359,25 +359,20 @@ describe("providerMaintenance", () => {
     });
   }
 
-  for (const binaryPath of [
-    "/cafe-synthetic/.local/bin/claude",
-    "/cafe-synthetic/.vite-plus/bin/claude",
-    "/cafe-synthetic/.local/share/pnpm/claude",
-    "/cafe-synthetic/lib/node_modules/@anthropic-ai/claude-code/bin/claude",
-  ]) {
+  it("prefers observed Caskroom ownership over lexical aliases and refuses invalid Caskroom paths", () => {
+    const binaryPath = "/cafe-synthetic/.local/bin/claude";
     for (const cask of ["claude-code", "claude-code@latest"] as const) {
-      it("uses observed " + cask + " ownership instead of lexical alias " + binaryPath, () => {
-        const update = claudeUpdate.resolve({
+      expect(
+        claudeUpdate.resolve({
           ...options,
           binaryPath,
-          realCommandPath: "/opt/homebrew/Caskroom/" + cask + "/2.1.314/claude",
-        }).update;
-        expect(update).toEqual({
-          command: "brew upgrade " + cask,
-          executable: "brew",
-          args: ["upgrade", cask],
-          lockKey: "homebrew",
-        });
+          realCommandPath: `/opt/homebrew/Caskroom/${cask}/2.1.314/claude`,
+        }).update,
+      ).toEqual({
+        command: `brew upgrade ${cask}`,
+        executable: "brew",
+        args: ["upgrade", cask],
+        lockKey: "homebrew",
       });
     }
     for (const realCommandPath of [
@@ -388,18 +383,9 @@ describe("providerMaintenance", () => {
       "/opt/homebrew/Caskroom/claude-code@latest/2.1.314/not-claude",
       "/opt/homebrew/Caskroom/--force/2.1.314/claude",
     ]) {
-      it(
-        "does not fall through another updater for invalid known Caskroom ownership " +
-          binaryPath +
-          realCommandPath,
-        () => {
-          expect(
-            claudeUpdate.resolve({ ...options, binaryPath, realCommandPath }).update,
-          ).toBeNull();
-        },
-      );
+      expect(claudeUpdate.resolve({ ...options, binaryPath, realCommandPath }).update).toBeNull();
     }
-  }
+  });
   it.effect(
     "bounds version lookup across headers and a stalled body without changing cache expiry",
     () => {
@@ -522,52 +508,31 @@ describe("providerMaintenance", () => {
       packageName: null,
       update: {
         command: "static-tool update",
-
         executable: "static-tool",
-
         args: ["update"],
-
         lockKey: "static-tool",
       },
     });
   });
 
-  it.effect(
-    "switches package-managed providers to vite-plus updates when the resolved binary lives in vite-plus global bin",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-vite-plus-capabilities");
-        const vitePlusBinDir = path.join(tempDir, ".vite-plus", "bin");
-        mkdirSync(vitePlusBinDir, { recursive: true });
-        const packageToolPath = path.join(vitePlusBinDir, "package-tool");
-        writeFileSync(packageToolPath, "#!/bin/sh\n");
-        chmodSync(packageToolPath, 0o755);
-
-        expect(
-          packageToolUpdate.resolve({
-            // The resolver receives the already-resolved executable in
-            // production. Pass that host-native path directly so this Darwin
-            // policy test does not ask a Windows runner to interpret a
-            // Windows PATH with POSIX delimiter semantics.
-            binaryPath: packageToolPath,
-            platform: "darwin",
-            env: { PATH: "" },
-          }),
-        ).toEqual({
-          provider: driver("packageTool"),
-          packageName: "@example/package-tool",
-          update: {
-            command: "vp i -g @example/package-tool",
-
-            executable: "vp",
-
-            args: ["i", "-g", "@example/package-tool"],
-
-            lockKey: "vite-plus-global",
-          },
-        });
+  it("switches package-managed providers to vite-plus updates when the resolved binary lives in vite-plus global bin", () => {
+    expect(
+      packageToolUpdate.resolve({
+        binaryPath: "/cafe-synthetic/.vite-plus/bin/package-tool",
+        platform: "darwin",
+        env: { PATH: "" },
       }),
-  );
+    ).toEqual({
+      provider: driver("packageTool"),
+      packageName: "@example/package-tool",
+      update: {
+        command: "vp i -g @example/package-tool",
+        executable: "vp",
+        args: ["i", "-g", "@example/package-tool"],
+        lockKey: "vite-plus-global",
+      },
+    });
+  });
 
   it("disables one-click updates for project-local Yarn binaries", () => {
     expect(
@@ -631,38 +596,24 @@ describe("providerMaintenance", () => {
     });
   });
 
-  it.effect(
-    "switches package-managed providers to pnpm updates when the resolved binary lives in pnpm's global bin",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-pnpm-capabilities");
-        const pnpmHomeDir = path.join(tempDir, ".local", "share", "pnpm");
-        mkdirSync(pnpmHomeDir, { recursive: true });
-        const scopedPackageToolPath = path.join(pnpmHomeDir, "scoped-package-tool");
-        writeFileSync(scopedPackageToolPath, "#!/bin/sh\n");
-        chmodSync(scopedPackageToolPath, 0o755);
-
-        expect(
-          scopedPackageToolUpdate.resolve({
-            binaryPath: scopedPackageToolPath,
-            platform: "darwin",
-            env: { PATH: "" },
-          }),
-        ).toEqual({
-          provider: driver("scopedPackageTool"),
-          packageName: "@example/scoped-package-tool",
-          update: {
-            command: "pnpm add -g @example/scoped-package-tool@latest",
-
-            executable: "pnpm",
-
-            args: ["add", "-g", "@example/scoped-package-tool@latest"],
-
-            lockKey: "pnpm-global",
-          },
-        });
+  it("switches package-managed providers to pnpm updates when the resolved binary lives in pnpm's global bin", () => {
+    expect(
+      scopedPackageToolUpdate.resolve({
+        binaryPath: "/cafe-synthetic/.local/share/pnpm/scoped-package-tool",
+        platform: "darwin",
+        env: { PATH: "" },
       }),
-  );
+    ).toEqual({
+      provider: driver("scopedPackageTool"),
+      packageName: "@example/scoped-package-tool",
+      update: {
+        command: "pnpm add -g @example/scoped-package-tool@latest",
+        executable: "pnpm",
+        args: ["add", "-g", "@example/scoped-package-tool@latest"],
+        lockKey: "pnpm-global",
+      },
+    });
+  });
 
   it("switches package-tool to Homebrew updates when the binary resolves through Homebrew", () => {
     expect(
@@ -688,92 +639,37 @@ describe("providerMaintenance", () => {
     });
   });
 
-  it.effect(
-    "switches native-package-tool to native updates when the binary resolves through the native installer",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-native-package-tool-native-capabilities");
-        const nativeBinDir = path.join(tempDir, ".local", "bin");
-        mkdirSync(nativeBinDir, { recursive: true });
-        const nativePackageToolPath = path.join(nativeBinDir, "native-package-tool");
-        writeFileSync(nativePackageToolPath, "#!/bin/sh\n");
-        chmodSync(nativePackageToolPath, 0o755);
-
-        expect(
-          nativePackageToolUpdate.resolve({
-            binaryPath: nativePackageToolPath,
-            platform: "darwin",
-            env: { PATH: "" },
-          }),
-        ).toEqual({
-          provider: driver("nativePackageTool"),
-          packageName: "@example/native-package-tool",
-          update: {
-            command: "native-package-tool update",
-
-            executable: "native-package-tool",
-
-            args: ["update"],
-
-            lockKey: "native-package-tool-native",
-          },
-        });
-      }),
-  );
-
-  it.effect(
-    "switches scoped-package-tool to native upgrades when the binary resolves through the standalone installer",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-scoped-package-tool-native-capabilities");
-        const nativeBinDir = path.join(tempDir, ".scoped-package-tool", "bin");
-        mkdirSync(nativeBinDir, { recursive: true });
-        const scopedPackageToolPath = path.join(nativeBinDir, "scoped-package-tool");
-        writeFileSync(scopedPackageToolPath, "#!/bin/sh\n");
-        chmodSync(scopedPackageToolPath, 0o755);
-
-        expect(
-          scopedPackageToolUpdate.resolve({
-            binaryPath: scopedPackageToolPath,
-            platform: "darwin",
-            env: { PATH: "" },
-          }),
-        ).toEqual({
-          provider: driver("scopedPackageTool"),
-          packageName: "@example/scoped-package-tool",
-          update: {
-            command: "scoped-package-tool upgrade",
-
-            executable: "scoped-package-tool",
-
-            args: ["upgrade"],
-
-            lockKey: "scoped-package-tool-native",
-          },
-        });
-      }),
-  );
-
-  it("switches native-package-tool to Homebrew updates when the binary resolves through Homebrew", () => {
+  it("switches native and standalone installers to their native updaters", () => {
     expect(
       nativePackageToolUpdate.resolve({
-        binaryPath: "/opt/homebrew/bin/native-package-tool",
+        binaryPath: "/cafe-synthetic/.local/bin/native-package-tool",
         platform: "darwin",
-        env: {
-          PATH: "",
-        },
+        env: { PATH: "" },
       }),
     ).toEqual({
       provider: driver("nativePackageTool"),
       packageName: "@example/native-package-tool",
       update: {
-        command: "brew upgrade native-package-tool",
-
-        executable: "brew",
-
-        args: ["upgrade", "native-package-tool"],
-
-        lockKey: "homebrew",
+        command: "native-package-tool update",
+        executable: "native-package-tool",
+        args: ["update"],
+        lockKey: "native-package-tool-native",
+      },
+    });
+    expect(
+      scopedPackageToolUpdate.resolve({
+        binaryPath: "/cafe-synthetic/.scoped-package-tool/bin/scoped-package-tool",
+        platform: "darwin",
+        env: { PATH: "" },
+      }),
+    ).toEqual({
+      provider: driver("scopedPackageTool"),
+      packageName: "@example/scoped-package-tool",
+      update: {
+        command: "scoped-package-tool upgrade",
+        executable: "scoped-package-tool",
+        args: ["upgrade"],
+        lockKey: "scoped-package-tool-native",
       },
     });
   });

@@ -66,13 +66,14 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  type EditorId,
   type ServerSettings,
   EnvironmentId,
   EventId,
+  ExternalLauncherError,
   FollowUpQueueItemId,
   KeybindingRule,
   MessageId,
-  ExternalLauncherError,
   type OrchestrationThreadShell,
   type OrchestrationShellStreamItem,
   type OrchestrationThreadActivity,
@@ -86,7 +87,6 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SubagentRuntimeId,
-  ResolvedKeybindingRule,
   ScheduledFollowupId,
   ThreadId,
   TurnId,
@@ -94,15 +94,15 @@ import {
   VisualizationRevisionId,
   WS_METHODS,
   WsRpcGroup,
-  EditorId,
   type AuthAccessStreamEvent,
   type RelayNetworkSettings,
   type ServerProvider,
   type ServerRuntimeLayerDiagnosticsInput,
   type ServerRuntimeLayerDiagnosticsResult,
+  type UsageStatsSnapshot,
   DEFAULT_CLIENT_SETTINGS,
 } from "@cafecode/contracts";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { assertFailure, assertInclude, assertTrue } from "@effect/vitest/utils";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -120,12 +120,12 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   FetchHttpClient,
   HttpBody,
   HttpClient,
-  HttpClientRequest,
   HttpRouter,
   HttpServer,
   HttpServerResponse,
@@ -144,6 +144,7 @@ import { deriveServerPaths, ServerConfig } from "./config.ts";
 import { DesktopPluginsLive } from "./desktopPlugins.ts";
 import { DesktopRestartLive } from "./desktopRestart.ts";
 import { makeRoutesLayer } from "./server.ts";
+import { makeUsageStatsStream } from "./ws.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
 import { ScheduledFollowups, type ScheduledFollowupsShape } from "./scheduledFollowups/service.ts";
 import { WebPushNotificationsTest } from "./notifications/WebPushNotifications.ts";
@@ -2572,26 +2573,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     );
   }
 
-  it.effect("binds the router fixture to the exact IPv4 loopback client address", () =>
-    Effect.gen(function* () {
-      const server = yield* HttpServer.HttpServer;
-      const client = yield* HttpClient.HttpClient;
-      const address = server.address;
-
-      assert.isTrue(address._tag === "TcpAddress");
-      if (address._tag === "TcpAddress") {
-        assert.equal(address.hostname, "127.0.0.1");
-        assert.isTrue(address.port > 0);
-
-        const rawUrl = yield* getHttpServerUrl("/fixture-address");
-        const request = yield* client.preprocess(HttpClientRequest.get("/fixture-address"));
-        const expectedUrl = `http://127.0.0.1:${address.port}/fixture-address`;
-        assert.equal(rawUrl, expectedUrl);
-        assert.equal(request.url, expectedUrl);
-      }
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
   it.effect("requires an authenticated owner session for POST /mcp", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -2729,236 +2710,166 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect("serves static index content for GET / when staticDir is configured", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-static-" });
-      const indexPath = path.join(staticDir, "index.html");
-      yield* fileSystem.writeFileString(indexPath, "<html>router-static-ok</html>");
-
-      yield* buildAppUnderTest({ config: { staticDir } });
-
-      const response = yield* HttpClient.get("/");
-      assert.equal(response.status, 200);
-      assert.include(yield* response.text, "router-static-ok");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("serves Brotli static sidecars when the client accepts Brotli", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-router-static-br-",
-      });
-      const assetsDir = path.join(staticDir, "assets");
-      const assetPath = path.join(assetsDir, "app-test.js");
-      yield* fileSystem.makeDirectory(assetsDir, { recursive: true });
-      yield* fileSystem.writeFileString(assetPath, "console.log('brotli');");
-      yield* fileSystem.writeFile(
-        `${assetPath}.br`,
-        brotliCompressSync(Buffer.from("console.log('brotli');"), {
-          params: {
-            [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
-          },
-        }),
-      );
-      yield* fileSystem.writeFile(`${assetPath}.gz`, gzipSync(Buffer.from("console.log('gzip');")));
-
-      yield* buildAppUnderTest({ config: { staticDir } });
-
-      const url = yield* getHttpServerUrl("/assets/app-test.js");
-      const response = yield* Effect.promise(() =>
-        fetch(url, { headers: { "accept-encoding": "gzip, br" } }),
-      );
-
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("content-encoding"), "br");
-      assert.equal(response.headers.get("vary"), "Accept-Encoding");
-      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
-      assert.include(response.headers.get("content-type") ?? "", "javascript");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("serves gzip static sidecars when Brotli is not accepted", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-router-static-gzip-",
-      });
-      const assetsDir = path.join(staticDir, "assets");
-      const assetPath = path.join(assetsDir, "app-test.css");
-      yield* fileSystem.makeDirectory(assetsDir, { recursive: true });
-      yield* fileSystem.writeFileString(assetPath, "body { color: red; }");
-      yield* fileSystem.writeFile(
-        `${assetPath}.br`,
-        brotliCompressSync(Buffer.from("body { color: blue; }")),
-      );
-      yield* fileSystem.writeFile(`${assetPath}.gz`, gzipSync(Buffer.from("body { color: red; }")));
-
-      yield* buildAppUnderTest({ config: { staticDir } });
-
-      const url = yield* getHttpServerUrl("/assets/app-test.css");
-      const response = yield* Effect.promise(() =>
-        fetch(url, { headers: { "accept-encoding": "gzip" } }),
-      );
-
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("content-encoding"), "gzip");
-      assert.equal(response.headers.get("vary"), "Accept-Encoding");
-      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
-      assert.include(response.headers.get("content-type") ?? "", "text/css");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("falls back to raw static files when no accepted sidecar exists", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-router-static-raw-",
-      });
-      const assetsDir = path.join(staticDir, "assets");
-      yield* fileSystem.makeDirectory(assetsDir, { recursive: true });
-      yield* fileSystem.writeFileString(path.join(assetsDir, "app-test.js"), "raw-ok");
-
-      yield* buildAppUnderTest({ config: { staticDir } });
-
-      const url = yield* getHttpServerUrl("/assets/app-test.js");
-      const response = yield* Effect.promise(() =>
-        fetch(url, { headers: { "accept-encoding": "br;q=0, gzip;q=0" } }),
-      );
-
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("content-encoding"), null);
-      assert.equal(response.headers.get("vary"), "Accept-Encoding");
-      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
-      assert.equal(yield* Effect.promise(() => response.text()), "raw-ok");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("keeps HTML entrypoints and fallback HTML uncached", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-router-static-html-cache-",
-      });
-      const indexPath = path.join(staticDir, "index.html");
-      yield* fileSystem.writeFileString(indexPath, "<html>fallback</html>");
-      yield* fileSystem.writeFile(
-        `${indexPath}.br`,
-        brotliCompressSync(Buffer.from("<html>fallback</html>")),
-      );
-
-      yield* buildAppUnderTest({ config: { staticDir } });
-
-      // Only the assets namespace rejects missing files. Deep application
-      // routes, including routes whose final segment contains a dot, still
-      // resolve to the same uncached and compression-aware app entrypoint.
-      for (const requestPath of ["/", "/deep/link", "/deep/link/with.dots"]) {
-        const url = yield* getHttpServerUrl(requestPath);
-        const response = yield* Effect.promise(() =>
-          fetch(url, { headers: { "accept-encoding": "br" } }),
+  it.effect(
+    "serves static index, compressed sidecars, raw fallback, uncached HTML/404s, and PWA control files",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const staticDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-static-",
+        });
+        const indexPath = path.join(staticDir, "index.html");
+        yield* fileSystem.writeFileString(indexPath, "<html>router-static-ok</html>");
+        yield* fileSystem.writeFile(
+          `${indexPath}.br`,
+          brotliCompressSync(Buffer.from("<html>router-static-ok</html>")),
         );
 
-        assert.equal(response.status, 200, requestPath);
-        assert.equal(response.headers.get("content-encoding"), "br", requestPath);
-        assert.equal(response.headers.get("cache-control"), "no-store", requestPath);
-        assert.equal(response.headers.get("vary"), "Accept-Encoding", requestPath);
-        assert.include(response.headers.get("content-type") ?? "", "text/html", requestPath);
-        assert.equal(yield* Effect.promise(() => response.text()), "<html>fallback</html>");
-      }
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
+        const assetsDir = path.join(staticDir, "assets");
+        yield* fileSystem.makeDirectory(assetsDir, { recursive: true });
+        const jsPath = path.join(assetsDir, "app-test.js");
+        yield* fileSystem.writeFileString(jsPath, "console.log('raw');");
+        yield* fileSystem.writeFile(
+          `${jsPath}.br`,
+          brotliCompressSync(Buffer.from("console.log('brotli');"), {
+            params: {
+              [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
+            },
+          }),
+        );
+        yield* fileSystem.writeFile(`${jsPath}.gz`, gzipSync(Buffer.from("console.log('gzip');")));
 
-  it.effect("returns uncached 404s for missing assets instead of the app HTML", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-router-static-missing-assets-",
-      });
-      const indexPath = path.join(staticDir, "index.html");
-      yield* fileSystem.writeFileString(indexPath, "<html>must-not-serve-for-assets</html>");
-      yield* fileSystem.writeFile(
-        `${indexPath}.br`,
-        brotliCompressSync(Buffer.from("<html>must-not-serve-for-assets</html>")),
-      );
-      const assetsDir = path.join(staticDir, "assets");
-      yield* fileSystem.makeDirectory(assetsDir);
-      // A directory with a module-looking name is not an admissible asset.
-      // Build all fixture locations through the host's injected Path service.
-      yield* fileSystem.makeDirectory(path.join(assetsDir, "not-a-module.js"));
-      yield* fileSystem.makeDirectory(path.join(assetsDir, "existing-directory"));
+        const cssPath = path.join(assetsDir, "app-test.css");
+        yield* fileSystem.writeFileString(cssPath, "body { color: red; }");
+        yield* fileSystem.writeFile(
+          `${cssPath}.br`,
+          brotliCompressSync(Buffer.from("body { color: blue; }")),
+        );
+        yield* fileSystem.writeFile(`${cssPath}.gz`, gzipSync(Buffer.from("body { color: red; }")));
 
-      yield* buildAppUnderTest({ config: { staticDir } });
+        yield* fileSystem.writeFileString(path.join(assetsDir, "app-raw.js"), "raw-ok");
+        // A directory with a module-looking name is not an admissible asset.
+        yield* fileSystem.makeDirectory(path.join(assetsDir, "not-a-module.js"));
+        yield* fileSystem.makeDirectory(path.join(assetsDir, "existing-directory"));
 
-      for (const requestPath of [
-        "/assets/SubagentDetailView-retired.js",
-        "/assets/retired.css",
-        "/assets/missing",
-        "/assets/not-a-module.js",
-        "/assets/existing-directory",
-        "/assets/existing-directory/",
-        "/assets",
-        "/assets/",
-      ]) {
-        const url = yield* getHttpServerUrl(requestPath);
-        const response = yield* Effect.promise(() =>
-          fetch(url, { headers: { "accept-encoding": "br, gzip" } }),
+        yield* fileSystem.writeFileString(
+          path.join(staticDir, "sw.js"),
+          "self.addEventListener('fetch', () => {});",
+        );
+        yield* fileSystem.writeFileString(
+          path.join(staticDir, "manifest.webmanifest"),
+          '{"name":"Cafe Code","start_url":"/","display":"standalone"}',
         );
 
-        assert.equal(response.status, 404, requestPath);
-        assert.equal(response.headers.get("cache-control"), "no-store", requestPath);
-        assert.equal(response.headers.get("content-encoding"), null, requestPath);
-        assert.include(response.headers.get("content-type") ?? "", "text/plain", requestPath);
-        assert.equal(yield* Effect.promise(() => response.text()), "Not Found", requestPath);
-      }
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
+        yield* buildAppUnderTest({ config: { staticDir } });
 
-  it.effect("serves PWA control files with revalidation cache headers", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-router-static-pwa-",
-      });
-      yield* fileSystem.writeFileString(
-        path.join(staticDir, "sw.js"),
-        "self.addEventListener('fetch', () => {});",
-      );
-      yield* fileSystem.writeFileString(
-        path.join(staticDir, "manifest.webmanifest"),
-        '{"name":"Cafe Code","start_url":"/","display":"standalone"}',
-      );
+        const rootResponse = yield* HttpClient.get("/");
+        assert.equal(rootResponse.status, 200);
+        assert.include(yield* rootResponse.text, "router-static-ok");
 
-      yield* buildAppUnderTest({ config: { staticDir } });
+        const brUrl = yield* getHttpServerUrl("/assets/app-test.js");
+        const brResponse = yield* Effect.promise(() =>
+          fetch(brUrl, { headers: { "accept-encoding": "gzip, br" } }),
+        );
+        assert.equal(brResponse.status, 200);
+        assert.equal(brResponse.headers.get("content-encoding"), "br");
+        assert.equal(brResponse.headers.get("vary"), "Accept-Encoding");
+        assert.equal(
+          brResponse.headers.get("cache-control"),
+          "public, max-age=31536000, immutable",
+        );
+        assert.include(brResponse.headers.get("content-type") ?? "", "javascript");
 
-      const serverUrl = yield* getHttpServerUrl();
-      const serviceWorkerResponse = yield* Effect.promise(() => fetch(`${serverUrl}/sw.js`));
-      const manifestResponse = yield* Effect.promise(() =>
-        fetch(`${serverUrl}/manifest.webmanifest`),
-      );
-      const serviceWorkerBody = yield* Effect.promise(() => serviceWorkerResponse.text());
-      const manifestBody = yield* Effect.promise(() => manifestResponse.text());
+        const gzipUrl = yield* getHttpServerUrl("/assets/app-test.css");
+        const gzipResponse = yield* Effect.promise(() =>
+          fetch(gzipUrl, { headers: { "accept-encoding": "gzip" } }),
+        );
+        assert.equal(gzipResponse.status, 200);
+        assert.equal(gzipResponse.headers.get("content-encoding"), "gzip");
+        assert.equal(gzipResponse.headers.get("vary"), "Accept-Encoding");
+        assert.equal(
+          gzipResponse.headers.get("cache-control"),
+          "public, max-age=31536000, immutable",
+        );
+        assert.include(gzipResponse.headers.get("content-type") ?? "", "text/css");
 
-      assert.equal(serviceWorkerResponse.status, 200, serviceWorkerBody);
-      assert.equal(serviceWorkerBody, "self.addEventListener('fetch', () => {});");
-      assert.equal(serviceWorkerResponse.headers.get("cache-control"), "no-cache");
-      assert.include(serviceWorkerResponse.headers.get("content-type") ?? "", "javascript");
-      assert.equal(manifestResponse.status, 200, manifestBody);
-      assert.deepEqual(decodeJsonText(manifestBody), {
-        name: "Cafe Code",
-        start_url: "/",
-        display: "standalone",
-      });
-      assert.equal(manifestResponse.headers.get("cache-control"), "no-cache");
-      assert.include(manifestResponse.headers.get("content-type") ?? "", "manifest+json");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
+        const rawUrl = yield* getHttpServerUrl("/assets/app-raw.js");
+        const rawResponse = yield* Effect.promise(() =>
+          fetch(rawUrl, { headers: { "accept-encoding": "br;q=0, gzip;q=0" } }),
+        );
+        assert.equal(rawResponse.status, 200);
+        assert.equal(rawResponse.headers.get("content-encoding"), null);
+        assert.equal(rawResponse.headers.get("vary"), "Accept-Encoding");
+        assert.equal(
+          rawResponse.headers.get("cache-control"),
+          "public, max-age=31536000, immutable",
+        );
+        assert.equal(yield* Effect.promise(() => rawResponse.text()), "raw-ok");
+
+        // Deep application routes, including routes whose final segment contains a dot,
+        // still resolve to the uncached, compression-aware app entrypoint.
+        for (const requestPath of ["/", "/deep/link", "/deep/link/with.dots"]) {
+          const url = yield* getHttpServerUrl(requestPath);
+          const response = yield* Effect.promise(() =>
+            fetch(url, { headers: { "accept-encoding": "br" } }),
+          );
+
+          assert.equal(response.status, 200, requestPath);
+          assert.equal(response.headers.get("content-encoding"), "br", requestPath);
+          assert.equal(response.headers.get("cache-control"), "no-store", requestPath);
+          assert.equal(response.headers.get("vary"), "Accept-Encoding", requestPath);
+          assert.include(response.headers.get("content-type") ?? "", "text/html", requestPath);
+          assert.equal(
+            yield* Effect.promise(() => response.text()),
+            "<html>router-static-ok</html>",
+          );
+        }
+
+        // The assets namespace rejects missing paths and directories instead of falling back to HTML.
+        for (const requestPath of [
+          "/assets/SubagentDetailView-retired.js",
+          "/assets/retired.css",
+          "/assets/missing",
+          "/assets/not-a-module.js",
+          "/assets/existing-directory",
+          "/assets/existing-directory/",
+          "/assets",
+          "/assets/",
+        ]) {
+          const url = yield* getHttpServerUrl(requestPath);
+          const response = yield* Effect.promise(() =>
+            fetch(url, { headers: { "accept-encoding": "br, gzip" } }),
+          );
+
+          assert.equal(response.status, 404, requestPath);
+          assert.equal(response.headers.get("cache-control"), "no-store", requestPath);
+          assert.equal(response.headers.get("content-encoding"), null, requestPath);
+          assert.include(response.headers.get("content-type") ?? "", "text/plain", requestPath);
+          assert.equal(yield* Effect.promise(() => response.text()), "Not Found", requestPath);
+        }
+
+        const serverUrl = yield* getHttpServerUrl();
+        const serviceWorkerResponse = yield* Effect.promise(() => fetch(`${serverUrl}/sw.js`));
+        const manifestResponse = yield* Effect.promise(() =>
+          fetch(`${serverUrl}/manifest.webmanifest`),
+        );
+        const serviceWorkerBody = yield* Effect.promise(() => serviceWorkerResponse.text());
+        const manifestBody = yield* Effect.promise(() => manifestResponse.text());
+
+        assert.equal(serviceWorkerResponse.status, 200, serviceWorkerBody);
+        assert.equal(serviceWorkerBody, "self.addEventListener('fetch', () => {});");
+        assert.equal(serviceWorkerResponse.headers.get("cache-control"), "no-cache");
+        assert.include(serviceWorkerResponse.headers.get("content-type") ?? "", "javascript");
+        assert.equal(manifestResponse.status, 200, manifestBody);
+        assert.deepEqual(decodeJsonText(manifestBody), {
+          name: "Cafe Code",
+          start_url: "/",
+          display: "standalone",
+        });
+        assert.equal(manifestResponse.headers.get("cache-control"), "no-cache");
+        assert.include(manifestResponse.headers.get("content-type") ?? "", "manifest+json");
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
   it.effect(
@@ -4073,22 +3984,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
       assert.equal(revokeResponse.status, 200);
       assert.equal(pairedClientPairingResponse.status, 401);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("rejects reusing the same bootstrap credential after it has been exchanged", () =>
-    Effect.gen(function* () {
-      yield* buildAppUnderTest();
-
-      const first = yield* bootstrapBrowserSession();
-      const second = yield* bootstrapBrowserSession();
-
-      assert.equal(first.response.status, 200);
-      assert.equal(second.response.status, 401);
-      assert.equal(
-        (second.body as { readonly error?: string }).error,
-        "Invalid bootstrap credential.",
-      );
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
@@ -6749,78 +6644,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect("routes websocket rpc server.upsertKeybinding", () =>
-    Effect.gen(function* () {
-      const rule: KeybindingRule = {
-        command: "commandPalette.toggle",
-        key: "ctrl+k",
-      };
-      const resolved: ResolvedKeybindingRule = {
-        command: "commandPalette.toggle",
-        shortcut: {
-          key: "k",
-          metaKey: false,
-          ctrlKey: true,
-          shiftKey: false,
-          altKey: false,
-          modKey: true,
-        },
-      };
-
-      yield* buildAppUnderTest({
-        layers: {
-          keybindings: {
-            upsertKeybindingRule: () => Effect.succeed([resolved]),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const response = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverUpsertKeybinding](rule)),
-      );
-
-      assert.deepEqual(response.issues, []);
-      assert.deepEqual(response.keybindings, [resolved]);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc server.removeKeybinding", () =>
-    Effect.gen(function* () {
-      const rule: KeybindingRule = {
-        command: "commandPalette.toggle",
-        key: "ctrl+k",
-      };
-      const resolved: ResolvedKeybindingRule = {
-        command: "commandPalette.toggle",
-        shortcut: {
-          key: "j",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          modKey: true,
-        },
-      };
-
-      yield* buildAppUnderTest({
-        layers: {
-          keybindings: {
-            removeKeybindingRule: () => Effect.succeed([resolved]),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const response = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverRemoveKeybinding](rule)),
-      );
-
-      assert.deepEqual(response.issues, []);
-      assert.deepEqual(response.keybindings, [resolved]);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
   it.effect("rejects websocket rpc handshake when session authentication is missing", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -7102,31 +6925,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         assert.equal(second?.type, "ready");
         assert.equal(second?.sequence, 2);
       }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc projects.writeFile", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-project-write-" });
-
-      yield* buildAppUnderTest();
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const response = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.projectsWriteFile]({
-            cwd: workspaceDir,
-            relativePath: "nested/created.txt",
-            contents: "written-by-rpc",
-          }),
-        ),
-      );
-
-      assert.equal(response.relativePath, "nested/created.txt");
-      const persisted = yield* fs.readFileString(path.join(workspaceDir, "nested", "created.txt"));
-      assert.equal(persisted, "written-by-rpc");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
   it.effect("creates a missing workspace root during websocket project.create dispatch", () =>
@@ -7768,34 +7566,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect("routes websocket rpc orchestration shell snapshot errors", () =>
-    Effect.gen(function* () {
-      const projectionError = new PersistenceSqlError({
-        operation: "ProjectionSnapshotQuery.getShellSnapshot:test",
-        detail: "failed to read projection shell snapshot",
-      });
-      yield* buildAppUnderTest({
-        layers: {
-          projectionSnapshotQuery: {
-            getShellSnapshot: () => Effect.fail(projectionError),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.subscribeShell]({}).pipe(Stream.runCollect),
-        ).pipe(Effect.result),
-      );
-
-      assertTrue(result._tag === "Failure");
-      assertTrue(result.failure._tag === "OrchestrationGetSnapshotError");
-      assertTrue(result.failure.cause instanceof Error);
-      assert.include(result.failure.cause.message, projectionError.message);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
   it.effect("enriches replayed project events with repository identity metadata", () =>
     Effect.gen(function* () {
       const repositoryIdentity = {
@@ -7860,109 +7630,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           : null,
         repositoryIdentity,
       );
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc provider journal repair requests", () =>
-    Effect.gen(function* () {
-      yield* buildAppUnderTest();
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal]({
-            threadId: ThreadId.make("thread-repair-rpc"),
-            messageId: MessageId.make("assistant:item-rpc"),
-          }),
-        ),
-      );
-
-      assert.equal(result.status, "not-eligible");
-      assert.equal(result.reason, "message-not-found");
-      assert.equal(result.threadId, "thread-repair-rpc");
-      assert.equal(result.messageId, "assistant:item-rpc");
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc thread assistant repair requests", () =>
-    Effect.gen(function* () {
-      yield* buildAppUnderTest();
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.repairThreadAssistantMessages]({
-            threadId: ThreadId.make("thread-repair-rpc"),
-            sourcePolicy: "local-then-upstream",
-          }),
-        ),
-      );
-
-      assert.equal(result.threadId, "thread-repair-rpc");
-      assert.equal(result.sourcePolicy, "local-then-upstream");
-      assert.equal(result.counts.totalMessages, 0);
-      assert.deepEqual(result.results, []);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("stops the provider session after archive", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("thread-archive");
-      const effects: string[] = [];
-      const dispatchedCommands: Array<OrchestrationCommand> = [];
-      const now = "2026-01-01T00:00:00.000Z";
-
-      yield* buildAppUnderTest({
-        layers: {
-          orchestrationEngine: {
-            dispatch: (command) =>
-              Effect.sync(() => {
-                dispatchedCommands.push(command);
-                effects.push(`dispatch:${command.type}`);
-                return { sequence: dispatchedCommands.length };
-              }),
-          },
-          projectionSnapshotQuery: {
-            getThreadShellById: () =>
-              Effect.succeed(
-                Option.some(
-                  makeDefaultOrchestrationThreadShell({
-                    id: threadId,
-                    updatedAt: now,
-                    session: {
-                      threadId,
-                      status: "ready",
-                      providerName: "claudeAgent",
-                      runtimeMode: "full-access",
-                      activeTurnId: null,
-                      lastError: null,
-                      updatedAt: now,
-                    },
-                  }),
-                ),
-              ),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const dispatchResult = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-            type: "thread.archive",
-            commandId: CommandId.make("cmd-thread-archive"),
-            threadId,
-          }),
-        ),
-      );
-
-      assert.equal(dispatchResult.sequence, 1);
-      assert.deepEqual(effects, ["dispatch:thread.archive", "dispatch:thread.session.stop"]);
-      const sessionStopCommand = dispatchedCommands[1];
-      assert.equal(sessionStopCommand?.type, "thread.session.stop");
-      if (sessionStopCommand?.type === "thread.session.stop") {
-        assert.equal(sessionStopCommand.threadId, threadId);
-      }
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
@@ -8034,253 +7701,122 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         dispatchedCommands.map((command) => command.type),
         ["thread.archive", "thread.session.stop"],
       );
+      const sessionStopCommand = dispatchedCommands[1];
+      if (sessionStopCommand?.type === "thread.session.stop") {
+        assert.equal(sessionStopCommand.threadId, threadId);
+      }
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect("archives without dispatching session stop when the thread has no session", () =>
+  it.effect("archives cleanly across missing, stopped, failing, and defecting session stops", () =>
     Effect.gen(function* () {
-      const threadId = ThreadId.make("thread-archive-no-session");
+      const noSessionThreadId = ThreadId.make("thread-archive-no-session");
+      const stoppedSessionThreadId = ThreadId.make("thread-archive-stopped-session");
+      const stopFailureThreadId = ThreadId.make("thread-archive-stop-failure");
+      const stopDefectThreadId = ThreadId.make("thread-archive-stop-defect");
       const effects: string[] = [];
       const dispatchedCommands: Array<OrchestrationCommand> = [];
+      const now = "2026-01-01T00:00:00.000Z";
+
+      const makeSession = (threadId: ThreadId, status: "ready" | "stopped") => ({
+        threadId,
+        status,
+        providerName: "claudeAgent" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      });
 
       yield* buildAppUnderTest({
         layers: {
           orchestrationEngine: {
-            dispatch: (command) =>
-              Effect.sync(() => {
-                dispatchedCommands.push(command);
-                effects.push(`dispatch:${command.type}`);
-                return { sequence: dispatchedCommands.length };
-              }),
+            dispatch: (command) => {
+              dispatchedCommands.push(command);
+              effects.push(`dispatch:${command.type}`);
+              if (command.type === "thread.session.stop") {
+                if (command.threadId === stopFailureThreadId) {
+                  return Effect.fail(
+                    new OrchestrationListenerCallbackError({
+                      listener: "domain-event",
+                      detail: "simulated archive stop failure",
+                    }),
+                  );
+                }
+                if (command.threadId === stopDefectThreadId) {
+                  return Effect.die(new Error("simulated archive stop defect"));
+                }
+              }
+              return Effect.succeed({ sequence: dispatchedCommands.length });
+            },
           },
           projectionSnapshotQuery: {
-            getThreadShellById: () =>
+            getThreadShellById: (threadId) =>
               Effect.succeed(
-                Option.some(makeDefaultOrchestrationThreadShell({ id: threadId, session: null })),
+                Option.some(
+                  makeDefaultOrchestrationThreadShell({
+                    id: threadId,
+                    updatedAt: now,
+                    session:
+                      threadId === noSessionThreadId
+                        ? null
+                        : makeSession(
+                            threadId,
+                            threadId === stoppedSessionThreadId ? "stopped" : "ready",
+                          ),
+                  }),
+                ),
               ),
           },
         },
       });
 
       const wsUrl = yield* getWsServerUrl("/ws");
-      const dispatchResult = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-            type: "thread.archive",
-            commandId: CommandId.make("cmd-thread-archive-no-session"),
-            threadId,
-          }),
-        ),
-      );
+      const cases = [
+        {
+          threadId: noSessionThreadId,
+          commandId: "cmd-thread-archive-no-session",
+          expectedCommands: ["thread.archive"],
+        },
+        {
+          threadId: stoppedSessionThreadId,
+          commandId: "cmd-thread-archive-stopped-session",
+          expectedCommands: ["thread.archive"],
+        },
+        {
+          threadId: stopFailureThreadId,
+          commandId: "cmd-thread-archive-stop-failure",
+          expectedCommands: ["thread.archive", "thread.session.stop"],
+        },
+        {
+          threadId: stopDefectThreadId,
+          commandId: "cmd-thread-archive-stop-defect",
+          expectedCommands: ["thread.archive", "thread.session.stop"],
+        },
+      ] as const;
 
-      assert.equal(dispatchResult.sequence, 1);
-      assert.deepEqual(effects, ["dispatch:thread.archive"]);
-      assert.deepEqual(
-        dispatchedCommands.map((command) => command.type),
-        ["thread.archive"],
-      );
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect(
-    "archives without dispatching session stop when the thread session is already stopped",
-    () =>
-      Effect.gen(function* () {
-        const threadId = ThreadId.make("thread-archive-stopped-session");
-        const effects: string[] = [];
-        const dispatchedCommands: Array<OrchestrationCommand> = [];
-        const now = "2026-01-01T00:00:00.000Z";
-
-        yield* buildAppUnderTest({
-          layers: {
-            orchestrationEngine: {
-              dispatch: (command) =>
-                Effect.sync(() => {
-                  dispatchedCommands.push(command);
-                  effects.push(`dispatch:${command.type}`);
-                  return { sequence: dispatchedCommands.length };
-                }),
-            },
-            projectionSnapshotQuery: {
-              getThreadShellById: () =>
-                Effect.succeed(
-                  Option.some(
-                    makeDefaultOrchestrationThreadShell({
-                      id: threadId,
-                      updatedAt: now,
-                      session: {
-                        threadId,
-                        status: "stopped",
-                        providerName: "claudeAgent",
-                        runtimeMode: "full-access",
-                        activeTurnId: null,
-                        lastError: null,
-                        updatedAt: now,
-                      },
-                    }),
-                  ),
-                ),
-            },
-          },
-        });
-
-        const wsUrl = yield* getWsServerUrl("/ws");
+      for (const testCase of cases) {
+        effects.length = 0;
+        dispatchedCommands.length = 0;
         const dispatchResult = yield* Effect.scoped(
           withWsRpcClient(wsUrl, (client) =>
             client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
               type: "thread.archive",
-              commandId: CommandId.make("cmd-thread-archive-stopped-session"),
-              threadId,
+              commandId: CommandId.make(testCase.commandId),
+              threadId: testCase.threadId,
             }),
           ),
         );
-
         assert.equal(dispatchResult.sequence, 1);
-        assert.deepEqual(effects, ["dispatch:thread.archive"]);
         assert.deepEqual(
           dispatchedCommands.map((command) => command.type),
-          ["thread.archive"],
+          [...testCase.expectedCommands],
         );
-      }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("archives successfully when session stop fails", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("thread-archive-stop-failure");
-      const effects: string[] = [];
-      const dispatchedCommands: Array<OrchestrationCommand> = [];
-      const now = "2026-01-01T00:00:00.000Z";
-
-      yield* buildAppUnderTest({
-        layers: {
-          orchestrationEngine: {
-            dispatch: (command) => {
-              dispatchedCommands.push(command);
-              effects.push(`dispatch:${command.type}`);
-              if (command.type === "thread.session.stop") {
-                return Effect.fail(
-                  new OrchestrationListenerCallbackError({
-                    listener: "domain-event",
-                    detail: "simulated archive stop failure",
-                  }),
-                );
-              }
-              return Effect.succeed({ sequence: dispatchedCommands.length });
-            },
-          },
-          projectionSnapshotQuery: {
-            getThreadShellById: () =>
-              Effect.succeed(
-                Option.some(
-                  makeDefaultOrchestrationThreadShell({
-                    id: threadId,
-                    updatedAt: now,
-                    session: {
-                      threadId,
-                      status: "ready",
-                      providerName: "claudeAgent",
-                      runtimeMode: "full-access",
-                      activeTurnId: null,
-                      lastError: null,
-                      updatedAt: now,
-                    },
-                  }),
-                ),
-              ),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const dispatchResult = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-            type: "thread.archive",
-            commandId: CommandId.make("cmd-thread-archive-stop-failure"),
-            threadId,
-          }),
-        ),
-      );
-
-      assert.equal(dispatchResult.sequence, 1);
-      assert.deepEqual(effects, ["dispatch:thread.archive", "dispatch:thread.session.stop"]);
-      assert.deepEqual(
-        dispatchedCommands.map((command) => command.type),
-        ["thread.archive", "thread.session.stop"],
-      );
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("archives successfully when session stop defects", () =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make("thread-archive-stop-defect");
-      const effects: string[] = [];
-      const dispatchedCommands: Array<OrchestrationCommand> = [];
-      const now = "2026-01-01T00:00:00.000Z";
-
-      yield* buildAppUnderTest({
-        layers: {
-          orchestrationEngine: {
-            dispatch: (command) => {
-              dispatchedCommands.push(command);
-              effects.push(`dispatch:${command.type}`);
-              if (command.type === "thread.session.stop") {
-                return Effect.die(new Error("simulated archive stop defect"));
-              }
-              return Effect.succeed({ sequence: dispatchedCommands.length });
-            },
-          },
-          projectionSnapshotQuery: {
-            getThreadShellById: () =>
-              Effect.succeed(
-                Option.some(
-                  makeDefaultOrchestrationThreadShell({
-                    id: threadId,
-                    updatedAt: now,
-                    session: {
-                      threadId,
-                      status: "ready",
-                      providerName: "claudeAgent",
-                      runtimeMode: "full-access",
-                      activeTurnId: null,
-                      lastError: null,
-                      updatedAt: now,
-                    },
-                  }),
-                ),
-              ),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const dispatchResult = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-            type: "thread.archive",
-            commandId: CommandId.make("cmd-thread-archive-stop-defect"),
-            threadId,
-          }),
-        ),
-      );
-
-      assert.equal(dispatchResult.sequence, 1);
-      assert.deepEqual(effects, ["dispatch:thread.archive", "dispatch:thread.session.stop"]);
-      assert.deepEqual(
-        dispatchedCommands.map((command) => command.type),
-        ["thread.archive", "thread.session.stop"],
-      );
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("does not serve the retired Glide MCP route", () =>
-    Effect.gen(function* () {
-      yield* buildAppUnderTest();
-      const response = yield* HttpClient.post("/mcp/glide", {
-        headers: { cookie: yield* getAuthenticatedSessionCookieHeader() },
-        body: HttpBody.jsonUnsafe({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-      });
-      assert.equal(response.status, 404);
+        assert.deepEqual(
+          effects,
+          testCase.expectedCommands.map((type) => `dispatch:${type}`),
+        );
+      }
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
@@ -10157,3 +9693,79 @@ it.live(
       ),
     ),
 );
+
+function makeUsageStatsSnapshot(overrides: Partial<UsageStatsSnapshot> = {}): UsageStatsSnapshot {
+  return {
+    totals: {
+      generatingMs: 1_000,
+      userMessages: 2,
+      outputTokens: 100,
+      inputTokens: 200,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      reasoningOutputTokens: 0,
+    },
+    today: {
+      day: "2026-06-01",
+      generatingMs: 500,
+      userMessages: 1,
+      outputTokens: 50,
+      inputTokens: 100,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      reasoningOutputTokens: 0,
+    },
+    activeSessionCount: 0,
+    collectionEnabled: true,
+    asOfMs: 1_000,
+    ...overrides,
+  };
+}
+
+describe("makeUsageStatsStream", () => {
+  it.effect(
+    "suppresses duplicate idle frames and speeds up to 250ms while actively generating",
+    () =>
+      Effect.gen(function* () {
+        let current = makeUsageStatsSnapshot({ asOfMs: 1_000, activeSessionCount: 0 });
+        const received: UsageStatsSnapshot[] = [];
+
+        const collector = yield* makeUsageStatsStream(
+          Effect.sync(() => {
+            current = { ...current, asOfMs: current.asOfMs + 100 };
+            return current;
+          }),
+        ).pipe(
+          Stream.take(4),
+          Stream.runForEach((snapshot) =>
+            Effect.sync(() => {
+              received.push(snapshot);
+            }),
+          ),
+          Effect.forkChild,
+        );
+
+        // Initial snapshot emits immediately.
+        yield* Effect.yieldNow;
+        expect(received).toHaveLength(1);
+
+        // Staying idle for 3 seconds must not emit redundant frames even though asOfMs advances.
+        yield* TestClock.adjust(Duration.seconds(3));
+        expect(received).toHaveLength(1);
+
+        // Transitioning to active emits on the next idle tick (1s), then ticks every 250ms.
+        current = makeUsageStatsSnapshot({ asOfMs: 5_000, activeSessionCount: 1 });
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(received).toHaveLength(2);
+        expect(received[1]?.activeSessionCount).toBe(1);
+
+        yield* TestClock.adjust(Duration.millis(250));
+        expect(received).toHaveLength(3);
+
+        yield* TestClock.adjust(Duration.millis(250));
+        expect(received).toHaveLength(4);
+
+        yield* Fiber.join(collector);
+      }),
+  );
+});

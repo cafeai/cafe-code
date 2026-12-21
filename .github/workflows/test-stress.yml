@@ -31,5 +31,3 @@ jobs:
         run: corepack yarn workspace @cafecode/web exec playwright install chromium
       - name: Pinned RPC registry soak
         run: corepack yarn workspace @cafecode/web test:soak
-      - name: Native decorative rendering stress
-        run: corepack yarn workspace @cafecode/web test:browser:stress

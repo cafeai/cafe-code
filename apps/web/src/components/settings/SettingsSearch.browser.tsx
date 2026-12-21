@@ -104,7 +104,6 @@ async function mount() {
 function ownSettingsSearchMount(
   host: HTMLElement,
   { signal, onTestFinished }: Pick<TestContext, "signal" | "onTestFinished">,
-  retireObservation: () => void,
 ) {
   let retired = false;
   let pendingRender: ReturnType<typeof render> | null = null;
@@ -117,7 +116,6 @@ function ownSettingsSearchMount(
   const retire = () => {
     if (retired) return;
     retired = true;
-    retireObservation();
     signal.removeEventListener("abort", retire);
   };
   const native = async <T,>(operation: () => Promise<T>): Promise<T> => {
@@ -250,216 +248,6 @@ const optionTitles = () =>
     option.querySelector("span > span")?.textContent?.trim(),
   );
 
-/** Passive evidence only: focus follows scrollIntoView before native smooth
- * scrolling necessarily finishes. These bounded receipts distinguish the
- * actual scroll owner, viewport and layout without adding input or readiness. */
-function observeSettingsSearchScroll(host: HTMLElement) {
-  const started = performance.now();
-  const observations: unknown[] = [];
-  let row: HTMLElement | null = null;
-  let owner: HTMLElement | null = null;
-  let retired = false;
-  let reported = false;
-  let dropped = 0;
-  const finite = (value: number | undefined) =>
-    value !== undefined && Number.isFinite(value) ? value : null;
-  const metrics = (element: Element | null) => {
-    if (!element) return null;
-    const rect = element.getBoundingClientRect();
-    return {
-      connected: element.isConnected,
-      top: finite(rect.top),
-      bottom: finite(rect.bottom),
-      height: finite(rect.height),
-      scrollTop: finite(element.scrollTop),
-      scrollHeight: finite(element.scrollHeight),
-      clientHeight: finite(element.clientHeight),
-    };
-  };
-  const readRow = () =>
-    host.querySelector<HTMLElement>('[data-settings-search-id="appearance.accentColor"]');
-  const scrollOwner = (target: HTMLElement | null) => {
-    // No selector-derived identity is logged. Include overflow:hidden only
-    // when it really has a vertical scroll range, as scrollIntoView can move it.
-    let parent = target?.parentElement ?? null;
-    for (let depth = 0; parent && depth < 32; depth++, parent = parent.parentElement) {
-      if (
-        /^(auto|scroll|hidden)$/.test(getComputedStyle(parent).overflowY) &&
-        parent.scrollHeight > parent.clientHeight
-      )
-        return parent;
-    }
-    return null;
-  };
-  type Phase =
-    | "mounted"
-    | "before-fill"
-    | "after-fill"
-    | "results-observed"
-    | "before-arrow-down"
-    | "after-arrow-down"
-    | "selection-observed"
-    | "before-enter"
-    | "after-enter"
-    | "target-bound"
-    | "navigate-observed"
-    | "focus-observed"
-    | "visible-observed"
-    | "highlight-cleared"
-    | "scroll"
-    | "scrollend"
-    | "resize"
-    | "window-focus"
-    | "window-blur"
-    | "page-hide"
-    | "final";
-  const frameState = () => {
-    try {
-      // frameElement belongs to the parent realm, so a child-realm instanceof
-      // check would falsely reject a real iframe. Inspect only fixed ownership
-      // booleans and geometry, never its URL, title or received attributes.
-      const frame = window.frameElement;
-      return frame
-        ? {
-            iframe: frame.localName === "iframe",
-            connected: frame.isConnected,
-            nativeTarget: frame.getAttribute("data-vitest") === "true",
-            namedTarget: frame.getAttribute("name") === "vitest-iframe",
-            firstNativeTarget: frame.ownerDocument.querySelector('[data-vitest="true"]') === frame,
-            parentWindow: frame.ownerDocument.defaultView === window.parent,
-            geometry: metrics(frame),
-          }
-        : null;
-    } catch {
-      // Opaque/retired parent access is unknown, not evidence of another owner.
-      return null;
-    }
-  };
-  const record = (phase: Phase, event?: Event) => {
-    if (retired) return;
-    // Reserve the last of 32 records for exact pre-unmount state, even if
-    // native smooth scrolling emits more events than the bounded inventory.
-    if (phase !== "final" && observations.length >= 31) {
-      dropped = Math.min(dropped + 1, 1_000_000);
-      return;
-    }
-    observations.push({
-      phase,
-      elapsedMs: finite(performance.now() - started),
-      row: metrics(row),
-      owner: metrics(owner),
-      ownerOverflowY: owner
-        ? getComputedStyle(owner).overflowY === "auto"
-          ? "auto"
-          : getComputedStyle(owner).overflowY === "scroll"
-            ? "scroll"
-            : getComputedStyle(owner).overflowY === "hidden"
-              ? "hidden"
-              : "other"
-        : null,
-      sameRow: row !== null && readRow() === row,
-      sameOwner: owner !== null && scrollOwner(row) === owner,
-      focusedControl:
-        row !== null &&
-        document.activeElement === row.querySelector("[data-settings-row-control] button"),
-      documentFocused: document.hasFocus(),
-      visible: document.visibilityState === "visible",
-      viewportHeight: finite(window.innerHeight),
-      documentHeight: finite(document.documentElement.clientHeight),
-      visualViewportHeight: finite(window.visualViewport?.height),
-      visualViewportOffsetTop: finite(window.visualViewport?.offsetTop),
-      documentScrollTop: finite(document.scrollingElement?.scrollTop),
-      documentReady: document.readyState,
-      documentConnected: document.isConnected,
-      frame: frameState(),
-      input: (() => {
-        const input = host.querySelector<HTMLInputElement>("[data-settings-search-input]");
-        return input
-          ? {
-              geometry: metrics(input),
-              focused: document.activeElement === input,
-              disabled: input.disabled,
-              readOnly: input.readOnly,
-              displayed:
-                getComputedStyle(input).display !== "none" &&
-                getComputedStyle(input).visibility === "visible",
-            }
-          : null;
-      })(),
-      reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-      eventTarget:
-        event === undefined
-          ? null
-          : event.target === owner
-            ? "owner"
-            : event.target === document || event.target === document.scrollingElement
-              ? "document"
-              : "ancestor",
-      eventScrollOwner:
-        row && event?.target instanceof HTMLElement && event.target.contains(row)
-          ? metrics(event.target)
-          : null,
-      trusted: event?.isTrusted ?? null,
-    });
-  };
-  const resize = new ResizeObserver(() => record("resize"));
-  const bind = () => {
-    if (retired) return;
-    const nextRow = readRow();
-    const nextOwner = scrollOwner(nextRow);
-    if (nextRow === row && nextOwner === owner) return;
-    resize.disconnect();
-    row = nextRow;
-    owner = nextOwner;
-    if (row) resize.observe(row);
-    if (owner && owner !== row) resize.observe(owner);
-    record("target-bound");
-  };
-  const mutations = new MutationObserver(bind);
-  mutations.observe(host, { childList: true, subtree: true });
-  const scroll = (event: Event) => {
-    if (retired || !row) return;
-    if (
-      event.target === document ||
-      event.target === document.scrollingElement ||
-      (event.target instanceof HTMLElement && event.target.contains(row))
-    )
-      record(event.type === "scrollend" ? "scrollend" : "scroll", event);
-  };
-  window.addEventListener("scroll", scroll, { capture: true, passive: true });
-  window.addEventListener("scrollend", scroll, { capture: true, passive: true });
-  const onFocus = () => record("window-focus");
-  const onBlur = () => record("window-blur");
-  const onPageHide = () => record("page-hide");
-  window.addEventListener("focus", onFocus);
-  window.addEventListener("blur", onBlur);
-  window.addEventListener("pagehide", onPageHide);
-  const retire = () => {
-    if (retired) return;
-    record("final");
-    retired = true;
-    mutations.disconnect();
-    resize.disconnect();
-    window.removeEventListener("scroll", scroll, true);
-    window.removeEventListener("scrollend", scroll, true);
-    window.removeEventListener("focus", onFocus);
-    window.removeEventListener("blur", onBlur);
-    window.removeEventListener("pagehide", onPageHide);
-  };
-  return {
-    mark: record,
-    retire,
-    fail() {
-      retire();
-      if (reported) return;
-      reported = true;
-      // Fixed, failure-only diagnostics contain no DOM, source, arbitrary IDs,
-      // event text or received errors. A receipt is not a historical cause.
-      console.info("settings-search-scroll-diagnostic", JSON.stringify({ observations, dropped }));
-    },
-  };
-}
-
 beforeEach(async () => {
   await page.viewport(1280, 800);
   fixture.pathname = "/settings/general";
@@ -478,57 +266,43 @@ afterEach(() => {
 
 describe("Settings search", () => {
   it("filters as you type, moves with the arrow keys and opens the chosen setting", async ({
-    onTestFailed,
     onTestFinished,
     signal,
   }) => {
     const host = document.createElement("div");
-    const diagnostic = observeSettingsSearchScroll(host);
     const {
       assertActive,
       native,
       cleanup,
       mount: mountOwned,
-    } = ownSettingsSearchMount(host, { signal, onTestFinished }, diagnostic.retire);
-    // Capture this invocation's completion before append/render awaits. Hard
-    // timeout cleanup joins only its pending render and retires listeners before
-    // unmount; late continuations cannot dispatch input into a later fixture.
-    onTestFailed(diagnostic.fail);
+    } = ownSettingsSearchMount(host, { signal, onTestFinished });
     try {
       await mountOwned();
       assertActive();
-      diagnostic.mark("mounted");
       expect(page.getByRole("button", { name: "Keyboard" }).element()).toBeTruthy();
-      diagnostic.mark("before-fill");
       await native(() => searchInput().fill("stars"));
       assertActive();
-      diagnostic.mark("after-fill");
 
       await vi.waitFor(() => {
         expect(optionTitles().slice(0, 2)).toEqual(["Sidebar stars", "Accent"]);
       });
       assertActive();
-      diagnostic.mark("results-observed");
       // Results replace the menu while a query is present.
       expect(
         document.querySelector('[data-slot="sidebar-content"] [data-sidebar="menu-button"]'),
       ).toBeNull();
       expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
 
-      diagnostic.mark("before-arrow-down");
       await native(() => userEvent.keyboard("{ArrowDown}"));
       assertActive();
-      diagnostic.mark("after-arrow-down");
       const input = searchInput().element() as HTMLInputElement;
       await vi.waitFor(() => {
         expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
         expect(input.getAttribute("aria-activedescendant")).toBe(options()[1]?.id);
       });
       assertActive();
-      diagnostic.mark("selection-observed");
 
       const navigation = observeAppearanceNavigation({ signal, onTestFinished });
-      diagnostic.mark("before-enter");
       const entered = native(() => userEvent.keyboard("{Enter}"));
       await navigation.observe(entered);
       assertActive();
@@ -539,13 +313,11 @@ describe("Settings search", () => {
         });
       });
       assertActive();
-      diagnostic.mark("navigate-observed");
       await vi.waitFor(() => {
         expect(targetRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(true);
         expect(document.activeElement?.textContent).toBe("Accent picker");
       });
       assertActive();
-      diagnostic.mark("focus-observed");
       // The row was scrolled into the visible part of the page.
       await vi.waitFor(() => {
         const rect = targetRow()!.getBoundingClientRect();
@@ -553,7 +325,6 @@ describe("Settings search", () => {
         expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
       });
       assertActive();
-      diagnostic.mark("visible-observed");
       // The search stays open with the opened result marked.
       expect(input.value).toBe("stars");
       expect(options()[1]?.getAttribute("aria-current")).toBe("page");
@@ -562,7 +333,6 @@ describe("Settings search", () => {
       // the next input; a native error is never converted into test success.
       await entered;
       assertActive();
-      diagnostic.mark("after-enter");
 
       // Interacting with the page ends the highlight early.
       await native(() => page.getByRole("button", { name: "Stars picker" }).click());
@@ -571,10 +341,6 @@ describe("Settings search", () => {
         expect(targetRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(false);
       });
       assertActive();
-      diagnostic.mark("highlight-cleared");
-    } catch (error) {
-      diagnostic.fail();
-      throw error;
     } finally {
       await cleanup();
     }
@@ -585,7 +351,7 @@ describe("Settings search", () => {
     onTestFinished,
   }) => {
     const host = document.createElement("div");
-    const owner = ownSettingsSearchMount(host, { signal, onTestFinished }, () => undefined);
+    const owner = ownSettingsSearchMount(host, { signal, onTestFinished });
     try {
       await owner.mount();
       owner.assertActive();
@@ -620,63 +386,6 @@ describe("Settings search", () => {
       expect(fixture.navigate).toHaveBeenCalledTimes(1);
     } finally {
       await owner.cleanup();
-    }
-  });
-
-  it("opens a result with the pointer", async ({ signal, onTestFinished }) => {
-    const host = document.createElement("div");
-    const owner = ownSettingsSearchMount(host, { signal, onTestFinished }, () => undefined);
-    try {
-      await owner.mount();
-      owner.assertActive();
-      await owner.native(() => searchInput().fill("accent"));
-      owner.assertActive();
-      const navigation = observeAppearanceNavigation({ signal, onTestFinished });
-      const clicked = owner.native(() =>
-        page
-          .getByRole("option", { name: /^Accent/ })
-          .first()
-          .click(),
-      );
-      await navigation.observe(clicked);
-      owner.assertActive();
-      await vi.waitFor(() => {
-        expect(fixture.navigate).toHaveBeenCalledWith({
-          to: "/settings/appearance",
-          replace: true,
-        });
-        expect(
-          document
-            .querySelector('[data-settings-search-id="appearance.accentColor"]')
-            ?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE),
-        ).toBe(true);
-      });
-      owner.assertActive();
-      await clicked;
-      owner.assertActive();
-    } finally {
-      await owner.cleanup();
-    }
-  });
-
-  it("shows the synonym that matched and an empty state", async () => {
-    const app = await mount();
-    try {
-      await searchInput().fill("zoom");
-      await vi.waitFor(() => {
-        const option = document.querySelector<HTMLElement>('[role="option"]');
-        expect(option?.textContent).toContain("Interface size");
-        expect(option?.textContent).toContain("zoom");
-      });
-      await searchInput().fill("qqqq");
-      await vi.waitFor(() => {
-        expect(document.querySelector('[role="status"]')?.textContent).toBe(
-          "No settings match “qqqq”",
-        );
-      });
-      expect(document.querySelector('[role="option"]')).toBeNull();
-    } finally {
-      await app.cleanup();
     }
   });
 

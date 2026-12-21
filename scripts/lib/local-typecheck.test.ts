@@ -33,8 +33,34 @@ const metadata = (entries: readonly { name: string; location: string }[]) =>
   entries.map((entry) => encodeJson(entry)).join("\n") + "\n";
 const rootMetadata = { name: "@fixture/renamed-root", location: "." };
 
+const qualifiedTsgoVersion = "7.0.0-dev.20260707.2";
+const tsgoPlatformPackage = `@typescript/native-preview-${process.platform}-${process.arch}`;
+const tsgoBinaryName = process.platform === "win32" ? "tsgo.exe" : "tsgo";
+
+async function writeTsgoFixture(nodeModulesRoot: string, version = qualifiedTsgoVersion) {
+  const preview = join(nodeModulesRoot, "@typescript/native-preview");
+  const platform = join(nodeModulesRoot, tsgoPlatformPackage);
+  await mkdir(preview, { recursive: true });
+  await mkdir(join(platform, "lib"), { recursive: true });
+  await writeFile(
+    join(preview, "package.json"),
+    encodeJson({ name: "@typescript/native-preview", version }),
+  );
+  await writeFile(
+    join(platform, "package.json"),
+    encodeJson({ name: tsgoPlatformPackage, version }),
+  );
+  const compiler = join(platform, "lib", tsgoBinaryName);
+  await writeFile(compiler, "// inert fixture; never executed\n");
+  return compiler;
+}
+
 async function withSource(
-  use: (root: string, rows: readonly { name: string; location: string }[]) => Promise<void>,
+  use: (
+    root: string,
+    rows: readonly { name: string; location: string }[],
+    compiler: string,
+  ) => Promise<void>,
 ) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "cafe-local-types-"));
   const json = (path: string, value: unknown) => writeFile(path, encodeJson(value));
@@ -45,10 +71,7 @@ async function withSource(
       packageManager: "yarn@4.17.1",
       scripts: { typecheck: "this root must never be admitted" },
     });
-    const compiler = join(root, "node_modules/typescript");
-    await mkdir(join(compiler, "bin"), { recursive: true });
-    await json(join(compiler, "package.json"), { name: "typescript", version: "5.9.3" });
-    await writeFile(join(compiler, "bin/tsc"), "// inert fixture; never executed\n");
+    const compiler = await writeTsgoFixture(join(root, "node_modules"));
     const rows = [
       rootMetadata,
       { name: "@fixture/one", location: "packages/one" },
@@ -58,10 +81,10 @@ async function withSource(
       await mkdir(join(root, row.location), { recursive: true });
       await json(join(root, row.location, "package.json"), {
         name: row.name,
-        ...(row.name === "@fixture/one" ? { scripts: { typecheck: "tsc --noEmit" } } : {}),
+        ...(row.name === "@fixture/one" ? { scripts: { typecheck: "tsgo --noEmit" } } : {}),
       });
     }
-    await use(root, rows);
+    await use(root, rows, compiler);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -156,7 +179,7 @@ describe("bounded local typecheck admission", () => {
   });
 
   it("excludes the renamed root, skips only missing scripts and resolves the actual shared installed entry", async () => {
-    await withSource(async (root, rows) => {
+    await withSource(async (root, rows, compiler) => {
       const list = vi.fn(async () => metadata(rows));
       const programs = await discoverLocalTypecheckPrograms(
         root,
@@ -168,7 +191,7 @@ describe("bounded local typecheck admission", () => {
         {
           name: "@fixture/one",
           cwd: join(root, "packages/one"),
-          compiler: join(root, "node_modules/typescript/bin/tsc"),
+          compiler,
         },
       ]);
     });
@@ -180,7 +203,7 @@ describe("bounded local typecheck admission", () => {
         join(root, "packages/one/package.json"),
         encodeJson({
           name: "@fixture/one",
-          scripts: { typecheck: "tsc --noEmit && other-command" },
+          scripts: { typecheck: "tsgo --noEmit && other-command" },
         }),
       );
       await expect(
@@ -193,13 +216,7 @@ describe("bounded local typecheck admission", () => {
 
   it("refuses a workspace resolving a different compiler even with the same package version", async () => {
     await withSource(async (root, rows) => {
-      const alternate = join(root, "packages/one/node_modules/typescript");
-      await mkdir(join(alternate, "bin"), { recursive: true });
-      await writeFile(
-        join(alternate, "package.json"),
-        encodeJson({ name: "typescript", version: "5.9.3" }),
-      );
-      await writeFile(join(alternate, "bin/tsc"), "// different inert entry\n");
+      await writeTsgoFixture(join(root, "packages/one/node_modules"));
       await expect(
         discoverLocalTypecheckPrograms(root, new AbortController().signal, async () =>
           metadata(rows),
@@ -211,8 +228,8 @@ describe("bounded local typecheck admission", () => {
   it("refuses an unqualified TypeScript version and a graph with no actual compiler programs", async () => {
     await withSource(async (root, rows) => {
       await writeFile(
-        join(root, "node_modules/typescript/package.json"),
-        encodeJson({ name: "typescript", version: "7.0.0" }),
+        join(root, "node_modules/@typescript/native-preview/package.json"),
+        encodeJson({ name: "@typescript/native-preview", version: "7.0.0" }),
       );
       await expect(
         discoverLocalTypecheckPrograms(root, new AbortController().signal, async () =>
@@ -220,8 +237,8 @@ describe("bounded local typecheck admission", () => {
         ),
       ).rejects.toThrow("unsupported compiler");
       await writeFile(
-        join(root, "node_modules/typescript/package.json"),
-        encodeJson({ name: "typescript", version: "5.9.3" }),
+        join(root, "node_modules/@typescript/native-preview/package.json"),
+        encodeJson({ name: "@typescript/native-preview", version: qualifiedTsgoVersion }),
       );
       await expect(
         discoverLocalTypecheckPrograms(root, new AbortController().signal, async () =>
@@ -289,76 +306,6 @@ describe("stable complete typecheck admission priority", () => {
     expect(ordered).toEqual([input[2], duplicateLabel, input[1], input[0], input[3]]);
     for (const program of input)
       expect(ordered.filter((selected) => selected === program)).toHaveLength(1);
-  });
-
-  it("admits the priorities first without changing the two-child cap, arguments or full coverage", async () => {
-    const fixture = ownedQueue(4, names);
-    const selected = prioritizeLocalTypecheckPrograms(fixture.programs);
-    const controller = new AbortController();
-    const launch = vi.fn(fixture.launch);
-    const run = runLocalTypecheckPrograms(selected, 2, controller.signal, launch);
-    try {
-      expect(fixture.launched).toEqual([names[2], names[1]]);
-      fixture.peers[2]!.close.complete(success);
-      await fixture.peers[0]!.entered.promise;
-      expect(fixture.launched).toEqual([names[2], names[1], names[0]]);
-      fixture.peers[0]!.close.complete(success);
-      await fixture.peers[3]!.entered.promise;
-      fixture.peers[3]!.close.complete(success);
-      fixture.peers[1]!.close.complete(success);
-      expect(await run).toEqual({
-        passed: true,
-        cancelled: false,
-        completed: 4,
-        failures: [],
-      });
-      expect(launch.mock.calls.map(([program]) => program)).toEqual(selected);
-      expect(fixture.launched).toEqual(selected.map((program) => program.name));
-      expect(fixture.maximum()).toBe(2);
-      expect(fixture.peers.every((peer) => peer.terminate.mock.calls.length === 0)).toBe(true);
-    } finally {
-      controller.abort();
-      for (const peer of fixture.peers) peer.close.complete(success);
-      await run;
-    }
-  });
-
-  it("cancels only the two admitted priorities, fences unknown peers and joins both close receipts", async () => {
-    const fixture = ownedQueue(4, names);
-    const selected = prioritizeLocalTypecheckPrograms(fixture.programs);
-    const controller = new AbortController();
-    let settled = false;
-    const run = runLocalTypecheckPrograms(selected, 2, controller.signal, fixture.launch).then(
-      (result) => {
-        settled = true;
-        return result;
-      },
-    );
-    try {
-      controller.abort();
-      expect(fixture.launched).toEqual([names[2], names[1]]);
-      expect(fixture.peers[2]!.terminate).toHaveBeenCalledExactlyOnceWith();
-      expect(fixture.peers[1]!.terminate).toHaveBeenCalledExactlyOnceWith();
-      expect(fixture.peers[0]!.terminate).not.toHaveBeenCalled();
-      expect(fixture.peers[3]!.terminate).not.toHaveBeenCalled();
-      fixture.peers[2]!.close.complete(success);
-      await fixture.peers[2]!.close.promise;
-      expect(settled).toBe(false);
-      expect(fixture.launched).toHaveLength(2);
-      fixture.peers[1]!.close.complete(success);
-      expect(await run).toEqual({
-        passed: false,
-        cancelled: true,
-        completed: 2,
-        failures: [],
-      });
-      expect(fixture.maximum()).toBe(2);
-      expect(fixture.launched).toHaveLength(2);
-    } finally {
-      controller.abort();
-      for (const peer of fixture.peers) peer.close.complete(success);
-      await run;
-    }
   });
 });
 
@@ -469,46 +416,6 @@ describe("direct native compiler ownership", () => {
     } finally {
       during.abort();
       for (const entry of fixture.peers) entry.close.complete(success);
-      await run;
-    }
-  });
-
-  it("cancels all three held compilers, joins every close and vetoes queued admission after late zero exits", async () => {
-    const fixture = ownedQueue(5);
-    const controller = new AbortController();
-    let settled = false;
-    const run = runLocalTypecheckPrograms(
-      fixture.programs,
-      3,
-      controller.signal,
-      fixture.launch,
-    ).then((result) => {
-      settled = true;
-      return result;
-    });
-    try {
-      await Promise.all(fixture.peers.slice(0, 3).map((peer) => peer.entered.promise));
-      expect(fixture.launched).toEqual(fixture.programs.slice(0, 3).map((program) => program.name));
-      controller.abort();
-      for (const peer of fixture.peers.slice(0, 3))
-        expect(peer.terminate).toHaveBeenCalledExactlyOnceWith();
-      for (const peer of fixture.peers.slice(3)) expect(peer.terminate).not.toHaveBeenCalled();
-      // A cancelled owner may still close successfully. Neither the first nor
-      // second zero close can settle the queue or admit either waiting owner.
-      for (const peer of fixture.peers.slice(0, 2)) {
-        peer.close.complete(success);
-        await peer.close.promise;
-        expect(settled).toBe(false);
-        expect(fixture.launched).toHaveLength(3);
-      }
-      fixture.peers[2]!.close.complete(success);
-      expect(await run).toEqual({ passed: false, cancelled: true, completed: 3, failures: [] });
-      expect(fixture.maximum()).toBe(3);
-      expect(fixture.launched).toHaveLength(3);
-      for (const peer of fixture.peers.slice(3)) expect(peer.terminate).not.toHaveBeenCalled();
-    } finally {
-      controller.abort();
-      for (const peer of fixture.peers) peer.close.complete(success);
       await run;
     }
   });

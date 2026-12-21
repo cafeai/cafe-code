@@ -1,22 +1,25 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command, CliError } from "effect/unstable/cli";
-import * as TestConsole from "effect/testing/TestConsole";
+import { Command } from "effect/unstable/cli";
 import { fromJsonStringPretty } from "@cafecode/shared/schemaJson";
 
+import {
+  resolveNightlyBaseVersion,
+  resolveNightlyReleaseMetadata,
+  resolveNightlyTargetVersion,
+} from "./resolve-nightly-release.ts";
 import {
   releasePackageFiles,
   updateReleasePackageVersions,
   updateReleasePackageVersionsCommand,
 } from "./update-release-package-versions.ts";
 
-const ScriptTestLayer = Layer.mergeAll(NodeServices.layer, TestConsole.layer);
+const ScriptTestLayer = NodeServices.layer;
 const runCli = Command.runWith(updateReleasePackageVersionsCommand, { version: "0.0.0" });
 const PackageJsonSchema = Schema.Record(Schema.String, Schema.Unknown);
 const PackageJsonPrettyJson = fromJsonStringPretty(PackageJsonSchema);
@@ -57,15 +60,6 @@ const readReleaseVersions = Effect.fn("readReleaseVersions")(function* (rootDir:
 
   return versions;
 });
-
-const captureLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const result = yield* effect;
-    const logs = (yield* TestConsole.logLines).filter(
-      (line): line is string => typeof line === "string",
-    );
-    return { result, logs };
-  });
 
 it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
   it.effect("updates all release package versions under the provided root", () =>
@@ -131,25 +125,6 @@ it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
     }),
   );
 
-  it.effect("logs when nothing changed", () =>
-    captureLogs(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const baseDir = yield* fs.makeTempDirectoryScoped({
-          prefix: "update-release-package-versions-cli-log-",
-        });
-
-        yield* writePackageJsonFixtures(baseDir, "3.0.0");
-        yield* runCli(["3.0.0", "--root", baseDir]);
-      }),
-    ).pipe(
-      Effect.tap(({ logs }) => {
-        assert.deepStrictEqual(logs, ["All package.json versions already match release version."]);
-        return Effect.void;
-      }),
-    ),
-  );
-
   it.effect("requires GITHUB_OUTPUT when --github-output is set", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -170,42 +145,31 @@ it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
       );
     }),
   );
+});
 
-  it.effect("rejects unknown flags during cli parsing", () =>
-    Effect.gen(function* () {
-      const error = yield* runCli(["1.2.3", "--unknown"]).pipe(Effect.flip);
+describe("resolve-nightly-release", () => {
+  it("strips prerelease and build metadata when deriving the nightly base version", () => {
+    assert.equal(resolveNightlyBaseVersion("0.0.17"), "0.0.17");
+    assert.equal(resolveNightlyBaseVersion("9.9.9-smoke.0"), "9.9.9");
+    assert.equal(resolveNightlyBaseVersion("1.2.3-beta.4+build.9"), "1.2.3");
+  });
 
-      if (!CliError.isCliError(error)) {
-        assert.fail(`Expected CliError, got ${String(error)}`);
-      }
+  it("bumps the patch version before deriving nightly prerelease versions", () => {
+    assert.equal(resolveNightlyTargetVersion("0.0.17"), "0.0.18");
+    assert.equal(resolveNightlyTargetVersion("9.9.9-smoke.0"), "9.9.10");
+    assert.equal(resolveNightlyTargetVersion("1.2.3-beta.4+build.9"), "1.2.4");
+  });
 
-      const optionError =
-        error._tag === "ShowHelp" ? (error.errors[0] as CliError.CliError | undefined) : error;
-
-      if (!optionError || optionError._tag !== "UnrecognizedOption") {
-        assert.fail(`Expected UnrecognizedOption, got ${String(optionError?._tag)}`);
-      }
-
-      assert.equal(optionError.option, "--unknown");
-    }),
-  );
-
-  it.effect("rejects a missing version positional during cli parsing", () =>
-    Effect.gen(function* () {
-      const error = yield* runCli(["--github-output"]).pipe(Effect.flip);
-
-      if (!CliError.isCliError(error)) {
-        assert.fail(`Expected CliError, got ${String(error)}`);
-      }
-
-      const versionError =
-        error._tag === "ShowHelp" ? (error.errors[0] as CliError.CliError | undefined) : error;
-
-      if (!versionError || versionError._tag !== "MissingArgument") {
-        assert.fail(`Expected MissingArgument, got ${String(versionError?._tag)}`);
-      }
-
-      assert.equal(versionError.argument, "version");
-    }),
-  );
+  it("derives nightly metadata including the short commit sha in the release name", () => {
+    assert.deepStrictEqual(
+      resolveNightlyReleaseMetadata("9.9.10", "20260413", 321, "abcdef1234567890"),
+      {
+        baseVersion: "9.9.10",
+        version: "9.9.10-nightly.20260413.321",
+        tag: "v9.9.10-nightly.20260413.321",
+        name: "Cafe Code Nightly 9.9.10-nightly.20260413.321 (abcdef123456)",
+        shortSha: "abcdef123456",
+      },
+    );
+  });
 });

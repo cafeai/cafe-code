@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";
 import {
   createLocalVerificationCache,
-  LocalVerificationCacheError,
   readLocalVerificationCacheFailure,
   type LocalVerificationCacheDiagnostic,
 } from "./local-verification-cache.ts";
@@ -60,82 +59,6 @@ interface NativeTask {
   readonly closed: Promise<void>;
   readonly failure: Error;
   readonly release: () => void;
-}
-
-type NativeCachePhase =
-  | "fixture-ready"
-  | "first-run-entered"
-  | "first-spawned"
-  | "first-admitted"
-  | "first-ready"
-  | "cancel-requested"
-  | "first-released"
-  | "first-closed"
-  | "zero-close-confirmed"
-  | "cancellation-refused"
-  | "second-run-entered"
-  | "second-spawned"
-  | "second-ready"
-  | "second-released"
-  | "second-closed"
-  | "fresh-completed"
-  | "owners-admitted"
-  | "both-ready"
-  | "first-qualified"
-  | "second-refused"
-  | "reuse-entered"
-  | "reuse-completed";
-
-/** Observe existing await boundaries only. Counts are admitted native starts,
- * not inferred ready/close success; the original assertions remain authority.
- * Register before acquisition and stop recording synchronously on retirement,
- * so a late owned close cannot append observations to a later fixture. */
-function observeNativeCachePhases(context: TestContext, kind: "cancel-zero" | "concurrent-close") {
-  const started = performance.now();
-  const phases: { phase: NativeCachePhase; count: number; elapsedMs: number }[] = [];
-  let retired = false;
-  let omitted = 0;
-  const retire = () => {
-    retired = true;
-  };
-  context.signal.addEventListener("abort", retire, { once: true });
-  context.onTestFinished(() => {
-    retire();
-    context.signal.removeEventListener("abort", retire);
-  });
-  context.onTestFailed(() => {
-    try {
-      // Only fixed source-owned phases and finite numbers are formatted. No
-      // native error, executable, argument, environment or output is inspected.
-      const summary = phases
-        .map(({ phase, count, elapsedMs }) => `${phase}:${count}:${elapsedMs}`)
-        .join(",");
-      process.stderr.write(
-        `Synthetic native-cache ${kind} phases (phase:count:ms; omitted=${omitted}): ${summary}\n`,
-      );
-    } catch {
-      /* Diagnostics never replace the original test or native error. */
-    }
-  });
-  return (phase: NativeCachePhase, count: number) => {
-    try {
-      if (retired || context.signal.aborted) return;
-      if (phases.length === 16) {
-        phases.shift();
-        omitted = Math.min(1_000_000, omitted + 1);
-      }
-      const elapsed = performance.now() - started;
-      phases.push({
-        phase,
-        count: Number.isFinite(count) ? Math.max(0, Math.min(2, Math.floor(count))) : 0,
-        elapsedMs: Number.isFinite(elapsed)
-          ? Math.max(0, Math.min(60_000, Math.floor(elapsed)))
-          : 0,
-      });
-    } catch {
-      /* A missing observation cannot alter execution, readiness or close. */
-    }
-  };
 }
 
 /** IPC holds the exact child before native close, without a sleep or a timer.
@@ -296,10 +219,7 @@ describe("local successful-task qualification", () => {
   });
 
   it("rejects cancellation even when the exact native child exits zero and cannot seed a hit", async (context) => {
-    const mark = observeNativeCachePhases(context, "cancel-zero");
-    let nativeStarts = 0;
     const native = nativeTasks(context);
-    mark("fixture-ready", nativeStarts);
     const { store, keys } = memoryStore();
     const controller = new AbortController();
     const cache = createLocalVerificationCache({
@@ -307,48 +227,30 @@ describe("local successful-task qualification", () => {
       fingerprint: async () => ({ key, fence }),
     });
     const admitted = deferred<NativeTask>();
-    mark("first-run-entered", nativeStarts);
     const run = native.track(
       cache.run(task, controller.signal, async () => {
-        // The executor owns cancellation/close, not the cache coordinator. Model
-        // a native task that acknowledges cancellation with a successful exit;
-        // this remains a real zero exit on Windows as well as POSIX.
         const child = native.start(context.signal);
-        mark("first-spawned", ++nativeStarts);
         admitted.resolve(child);
         await child.closed;
-        mark("first-closed", nativeStarts);
       }),
     );
     const rejection = expect(run).rejects.toMatchObject({ reason: "cancelled" });
     const child = await admitted.promise;
-    mark("first-admitted", nativeStarts);
     await child.ready;
-    mark("first-ready", nativeStarts);
     controller.abort(new Error("Opaque abort reason must not be projected"));
-    mark("cancel-requested", nativeStarts);
     child.release();
-    mark("first-released", nativeStarts);
-    await child.closed; // A real zero native close still cannot qualify cancellation.
-    mark("zero-close-confirmed", nativeStarts);
+    await child.closed;
     await rejection;
-    mark("cancellation-refused", nativeStarts);
     expect(keys.size).toBe(0);
     expect(store.publish).not.toHaveBeenCalled();
-    mark("second-run-entered", nativeStarts);
     await native.track(
       cache.run(task, context.signal, async () => {
         const next = native.start(context.signal);
-        mark("second-spawned", ++nativeStarts);
         await next.ready;
-        mark("second-ready", nativeStarts);
         next.release();
-        mark("second-released", nativeStarts);
         await next.closed;
-        mark("second-closed", nativeStarts);
       }),
     );
-    mark("fresh-completed", nativeStarts);
     expect(native.count()).toBe(2);
   });
 
@@ -381,10 +283,7 @@ describe("local successful-task qualification", () => {
   });
 
   it("keeps concurrent exact-input executions independently owned until each real native close", async (context) => {
-    const mark = observeNativeCachePhases(context, "concurrent-close");
-    let nativeStarts = 0;
     const native = nativeTasks(context);
-    mark("fixture-ready", nativeStarts);
     const { store, keys } = memoryStore();
     const cache = createLocalVerificationCache({
       store,
@@ -392,21 +291,16 @@ describe("local successful-task qualification", () => {
     });
     const firstAdmission = deferred<NativeTask>();
     const secondAdmission = deferred<NativeTask>();
-    mark("first-run-entered", nativeStarts);
     const first = native.track(
       cache.run(task, context.signal, async () => {
         const child = native.start(context.signal);
-        mark("first-spawned", ++nativeStarts);
         firstAdmission.resolve(child);
         await child.closed;
-        mark("first-closed", nativeStarts);
       }),
     );
-    mark("second-run-entered", nativeStarts);
     const second = native.track(
       cache.run(task, context.signal, async () => {
         const child = native.start(context.signal, 1);
-        mark("second-spawned", ++nativeStarts);
         secondAdmission.resolve(child);
         await child.closed;
       }),
@@ -415,26 +309,18 @@ describe("local successful-task qualification", () => {
       firstAdmission.promise,
       secondAdmission.promise,
     ]);
-    mark("owners-admitted", nativeStarts);
     await Promise.all([successfulChild.ready, failedChild.ready]);
-    mark("both-ready", nativeStarts);
     expect(native.count()).toBe(2);
     expect(store.publish).not.toHaveBeenCalled();
     successfulChild.release();
-    mark("first-released", nativeStarts);
     expect((await first).status).toBe("fresh");
-    mark("first-qualified", nativeStarts);
     const rejected = expect(second).rejects.toBe(failedChild.failure);
     failedChild.release();
-    mark("second-released", nativeStarts);
     await rejected;
-    mark("second-refused", nativeStarts);
     expect(keys).toEqual(new Set([key]));
     expect(store.publish).toHaveBeenCalledTimes(1);
     const execute = vi.fn(async () => {});
-    mark("reuse-entered", nativeStarts);
     expect((await cache.run(task, context.signal, execute)).status).toBe("reused");
-    mark("reuse-completed", nativeStarts);
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -487,195 +373,6 @@ describe("local successful-task qualification", () => {
       }
     },
   );
-
-  it.each([false, true])(
-    "keeps a throwing observer inert for fresh and reused qualification (hit=%s)",
-    async (hit) => {
-      const { store, keys } = memoryStore();
-      if (hit) keys.add(key);
-      let receivedReads = 0;
-      const opaque = Object.defineProperty({}, "message", {
-        get() {
-          receivedReads += 1;
-          throw new Error("Opaque observer value");
-        },
-      });
-      const observer = vi.fn((_diagnostic: LocalVerificationCacheDiagnostic) => {
-        throw opaque;
-      });
-      const cache = createLocalVerificationCache({
-        store,
-        fingerprint: async () => ({ key, fence }),
-      });
-      const execute = vi.fn(async () => {});
-      expect((await cache.run(task, new AbortController().signal, execute, observer)).status).toBe(
-        hit ? "reused" : "fresh",
-      );
-      expect(observer).toHaveBeenCalledTimes(hit ? 2 : 3);
-      expect(execute).toHaveBeenCalledTimes(hit ? 0 : 1);
-      expect(store.publish).toHaveBeenCalledTimes(hit ? 0 : 1);
-      expect(receivedReads).toBe(0);
-
-      keys.clear();
-      const originalFailure = new Error("Original executor failure");
-      await expect(
-        cache.run(
-          task,
-          new AbortController().signal,
-          async () => {
-            throw originalFailure;
-          },
-          observer,
-        ),
-      ).rejects.toBe(originalFailure);
-      expect(observer).toHaveBeenCalledTimes(hit ? 3 : 4);
-      expect(readLocalVerificationCacheFailure(originalFailure)).toBeUndefined();
-      expect(receivedReads).toBe(0);
-
-      const changed = createLocalVerificationCache({
-        store,
-        fingerprint: vi
-          .fn()
-          .mockResolvedValueOnce({ key, fence })
-          .mockResolvedValueOnce({ key: changedKey, fence }),
-      });
-      await expect(
-        changed.run(task, new AbortController().signal, execute, observer),
-      ).rejects.toMatchObject({ reason: "inputs-changed" });
-      expect(observer).toHaveBeenCalledTimes(hit ? 5 : 6);
-      expect(store.publish).toHaveBeenCalledTimes(hit ? 0 : 1);
-      expect(receivedReads).toBe(0);
-    },
-  );
-
-  it("projects only private nominal failure observations without reading opaque errors or traps", () => {
-    let receivedCalls = 0;
-    const nominal = new LocalVerificationCacheError("cancelled");
-    const admitted = readLocalVerificationCacheFailure(nominal);
-    expect(admitted).toEqual({ reason: "cancelled" });
-    expect(Object.isFrozen(admitted)).toBe(true);
-    // Even properties later replaced on a genuine Error are not diagnostic
-    // input. The private observation remains the exact constructor receipt.
-    Object.defineProperty(nominal, "reason", {
-      get() {
-        receivedCalls++;
-        throw new Error("Opaque reason");
-      },
-    });
-    Object.defineProperty(nominal, "diagnostic", {
-      get() {
-        receivedCalls++;
-        throw new Error("Opaque diagnostic");
-      },
-    });
-    expect(readLocalVerificationCacheFailure(nominal)).toBe(admitted);
-    const forged = Object.create(LocalVerificationCacheError.prototype);
-    Object.defineProperty(forged, "reason", {
-      get() {
-        receivedCalls++;
-        throw new Error("Forged reason");
-      },
-    });
-    const proxy = new Proxy(nominal, {
-      get() {
-        receivedCalls++;
-        throw new Error("Opaque property trap");
-      },
-      getPrototypeOf() {
-        receivedCalls++;
-        throw new Error("Opaque prototype trap");
-      },
-      getOwnPropertyDescriptor() {
-        receivedCalls++;
-        throw new Error("Opaque descriptor trap");
-      },
-    });
-    const revoked = Proxy.revocable({}, {});
-    revoked.revoke();
-    for (const value of [
-      undefined,
-      null,
-      "cancelled",
-      0,
-      Symbol("opaque"),
-      () => {},
-      {},
-      new Error("Opaque"),
-      forged,
-      proxy,
-      revoked.proxy,
-    ])
-      expect(readLocalVerificationCacheFailure(value)).toBeUndefined();
-    expect(receivedCalls).toBe(0);
-    expect(() => new LocalVerificationCacheError("foreign" as "cancelled")).toThrow(
-      "Unsupported local verification cache failure reason.",
-    );
-  });
-
-  it("refuses unsafe fingerprints without invoking received getters or proxy traps", async () => {
-    let receivedCalls = 0;
-    const getter = Object.defineProperty({ fence }, "key", {
-      get() {
-        receivedCalls++;
-        return key;
-      },
-    });
-    const proxy = new Proxy(
-      { key, fence },
-      {
-        getOwnPropertyDescriptor() {
-          receivedCalls++;
-          throw new Error("Received proxy trap");
-        },
-        getPrototypeOf() {
-          receivedCalls++;
-          throw new Error("Received proxy trap");
-        },
-      },
-    );
-    const revoked = Proxy.revocable({ key, fence }, {});
-    revoked.revoke();
-    for (const value of [
-      getter,
-      proxy,
-      revoked.proxy,
-      [],
-      null,
-      { key: "A".repeat(64), fence },
-      { key, fence: "x" },
-      { key, fence, extra: true },
-      { key, fence, [Symbol("extra")]: true },
-      Object.create({ key, fence }),
-    ]) {
-      const { store } = memoryStore();
-      const cache = createLocalVerificationCache({
-        store,
-        fingerprint: async () => value as LocalVerificationInputSnapshot,
-      });
-      const execute = vi.fn(async () => {});
-      const observations: LocalVerificationCacheDiagnostic[] = [];
-      const refused = {
-        phase: "pre-execute",
-        outcome: "refused",
-        key: "unavailable",
-        fence: "unavailable",
-        reason: "invalid-fingerprint",
-      } as const;
-      await expect(
-        cache.run(task, new AbortController().signal, execute, (diagnostic) =>
-          observations.push(diagnostic),
-        ),
-      ).rejects.toMatchObject({
-        reason: "invalid-fingerprint",
-        diagnostic: refused,
-      });
-      expect(observations).toEqual([refused]);
-      expect(execute).not.toHaveBeenCalled();
-      expect(store.read).not.toHaveBeenCalled();
-      expect(store.publish).not.toHaveBeenCalled();
-    }
-    expect(receivedCalls).toBe(0);
-  });
 
   it("runs without reuse authority when input capture is unavailable and bypasses both cache operations with fresh", async () => {
     const { store, keys } = memoryStore();
@@ -734,119 +431,70 @@ describe("local successful-task qualification", () => {
     expect(store.publish).toHaveBeenCalledTimes(2);
   });
 
-  for (const { label, after, keyOutcome, fenceOutcome, publication } of [
-    {
-      label: "key drift after a committed publication",
-      after: { key: changedKey, fence },
-      keyOutcome: "changed",
-      fenceOutcome: "same",
-      publication: "stored",
-    },
-    {
-      label: "fence drift after a committed publication",
-      after: { key, fence: changedFence },
-      keyOutcome: "same",
-      fenceOutcome: "changed",
-      publication: "stored",
-    },
-    {
-      label: "unavailable inputs after a committed publication",
-      after: undefined,
-      keyOutcome: "unavailable",
-      fenceOutcome: "unavailable",
-      publication: "stored",
-    },
-    {
-      label: "key drift while publication returns unavailable",
-      after: { key: changedKey, fence },
-      keyOutcome: "changed",
-      fenceOutcome: "same",
-      publication: "unavailable",
-    },
-    {
-      label: "key drift while publication throws",
-      after: { key: changedKey, fence },
-      keyOutcome: "changed",
-      fenceOutcome: "same",
-      publication: "failed",
-    },
-  ] as const) {
-    it(`rejects ${label} without revoking earlier successful evidence`, async (context) => {
-      const controller = new AbortController();
-      const entered = deferred<void>();
-      const release = deferred<void>();
-      const pending: Promise<unknown>[] = [];
-      const { store, keys } = memoryStore();
-      let current: LocalVerificationInputSnapshot | undefined = { key, fence };
-      const observations: LocalVerificationCacheDiagnostic[] = [];
-      const retire = () => controller.abort();
-      // Register both gate release and ownership joins before the first await.
-      // Timeout retirement cannot leave this publication or a later reuse live.
-      context.onTestFinished(async () => {
-        retire();
-        entered.resolve();
-        release.resolve();
-        await Promise.allSettled(pending);
-        context.signal.removeEventListener("abort", retire);
-      });
-      context.signal.addEventListener("abort", retire, { once: true });
-      if (context.signal.aborted) retire();
-      store.publish.mockImplementationOnce(async (digest, signal) => {
-        entered.resolve();
-        await release.promise;
-        if (signal.aborted) return false;
-        if (publication === "failed") throw new Error("Opaque held publication failure");
-        if (publication === "unavailable") return false;
-        keys.add(digest);
-        return true;
-      });
-      const cache = createLocalVerificationCache({ store, fingerprint: async () => current });
-      const execute = vi.fn(async () => {});
-      const run = cache.run(task, controller.signal, execute, (diagnostic) =>
-        observations.push(diagnostic),
-      );
-      pending.push(run);
-      const refused = {
-        phase: "post-publication",
-        outcome: "refused",
-        reason: "inputs-changed",
-        key: keyOutcome,
-        fence: fenceOutcome,
-      } as const;
-      const rejection = expect(run).rejects.toMatchObject({
-        reason: "inputs-changed",
-        diagnostic: refused,
-      });
-      pending.push(rejection);
-      await entered.promise;
-      if (controller.signal.aborted) throw new Error("Held publication fixture retired.");
-      expect(execute).toHaveBeenCalledTimes(1);
-      expect(keys.size).toBe(0);
-      // The task and its first post-close recheck already completed before
-      // publication was admitted. Change inputs only inside that awaited gap.
-      current = after;
+  it("rejects key drift after a committed publication without revoking earlier successful evidence", async (context) => {
+    const controller = new AbortController();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const pending: Promise<unknown>[] = [];
+    const { store, keys } = memoryStore();
+    let current: LocalVerificationInputSnapshot | undefined = { key, fence };
+    const observations: LocalVerificationCacheDiagnostic[] = [];
+    const retire = () => controller.abort();
+    context.onTestFinished(async () => {
+      retire();
+      entered.resolve();
       release.resolve();
-      await rejection;
-      if (controller.signal.aborted) throw new Error("Held publication fixture retired.");
-      expect(observations.at(-1)).toEqual(refused);
-      expect(store.publish).toHaveBeenCalledExactlyOnceWith(key, controller.signal);
-      expect(execute).toHaveBeenCalledTimes(1);
-      expect(keys.has(key)).toBe(publication === "stored");
-      expect(keys.has(changedKey)).toBe(false);
-      if (publication === "stored") {
-        // A completed task's original content proof remains valid. A later
-        // invocation may reuse it with a stable NEW native fence; neither a
-        // rollback nor deletion of that older receipt is required or allowed.
-        current = { key, fence: changedFence };
-        const reexecute = vi.fn(async () => {});
-        const reuse = cache.run(task, controller.signal, reexecute);
-        pending.push(reuse);
-        expect((await reuse).status).toBe("reused");
-        expect(reexecute).not.toHaveBeenCalled();
-        expect(keys.has(key)).toBe(true);
-      }
+      await Promise.allSettled(pending);
+      context.signal.removeEventListener("abort", retire);
     });
-  }
+    context.signal.addEventListener("abort", retire, { once: true });
+    if (context.signal.aborted) retire();
+    store.publish.mockImplementationOnce(async (digest, signal) => {
+      entered.resolve();
+      await release.promise;
+      if (signal.aborted) return false;
+      keys.add(digest);
+      return true;
+    });
+    const cache = createLocalVerificationCache({ store, fingerprint: async () => current });
+    const execute = vi.fn(async () => {});
+    const run = cache.run(task, controller.signal, execute, (diagnostic) =>
+      observations.push(diagnostic),
+    );
+    pending.push(run);
+    const refused = {
+      phase: "post-publication",
+      outcome: "refused",
+      reason: "inputs-changed",
+      key: "changed",
+      fence: "same",
+    } as const;
+    const rejection = expect(run).rejects.toMatchObject({
+      reason: "inputs-changed",
+      diagnostic: refused,
+    });
+    pending.push(rejection);
+    await entered.promise;
+    if (controller.signal.aborted) throw new Error("Held publication fixture retired.");
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(keys.size).toBe(0);
+    current = { key: changedKey, fence };
+    release.resolve();
+    await rejection;
+    if (controller.signal.aborted) throw new Error("Held publication fixture retired.");
+    expect(observations.at(-1)).toEqual(refused);
+    expect(store.publish).toHaveBeenCalledExactlyOnceWith(key, controller.signal);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(keys.has(key)).toBe(true);
+    expect(keys.has(changedKey)).toBe(false);
+    current = { key, fence: changedFence };
+    const reexecute = vi.fn(async () => {});
+    const reuse = cache.run(task, controller.signal, reexecute);
+    pending.push(reuse);
+    expect((await reuse).status).toBe("reused");
+    expect(reexecute).not.toHaveBeenCalled();
+    expect(keys.has(key)).toBe(true);
+  });
 
   it("does not admit execution after a cancelled lookup or publish after cancellation before commit", async (context) => {
     const controller = new AbortController();

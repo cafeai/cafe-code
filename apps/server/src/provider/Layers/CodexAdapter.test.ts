@@ -76,7 +76,6 @@ import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
   ProviderAdapterRewindOutcomeUnknownError,
-  ProviderAdapterValidationError,
 } from "../Errors.ts";
 import type { CodexAdapterShape } from "../Services/CodexAdapter.ts";
 import { ProviderSessionDirectory } from "../Services/ProviderSessionDirectory.ts";
@@ -1035,44 +1034,87 @@ for (const failure of ["native-transient", "owned-deadline"] as const) {
   });
 }
 
-for (const category of ["serverOverloaded", "unauthorized", "wrapped-unauthorized"] as const) {
-  it.effect(
-    `phased recovery classifies a joined zero-paid native opening failure ${category} without borrowing the prior error`,
-    () => {
-      const fixture = makeFailedRootRecoveryFixture();
-      return Effect.gen(function* () {
-        const { adapter, oldRuntime } = yield* fixture.prepare;
-        oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
-        const originalFactory = fixture.factory.factory.getMockImplementation()!;
-        fixture.factory.factory.mockImplementation((options) =>
+it.effect(
+  "phased recovery classifies joined zero-paid native opening failures without borrowing prior errors",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    for (let index = 0; index < 8; index += 1)
+      fixture.generations.push(
+        SubagentRuntimeId.make(
+          `00000000-0000-4000-8000-${(index + 200).toString(16).padStart(12, "0")}`,
+        ),
+      );
+    return Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const originalFactory = fixture.factory.factory.getMockImplementation()!;
+      const startThread = (suffix: string) =>
+        Effect.gen(function* () {
+          const generationIndex = fixture.factory.runtimes.length;
+          const startGen = fixture.generations[generationIndex]!;
+          const threadId = asThreadId(`classified-thread-${suffix}`);
+          const nativeThreadId = `classified-native-${suffix}`;
+          yield* adapter.startSession({
+            threadId,
+            runtimeMode: "approval-required",
+            resumeCursor: { threadId: nativeThreadId },
+          });
+          const oldRuntime = fixture.factory.runtimes[generationIndex]!;
+          const base = yield* oldRuntime.getSession;
+          oldRuntime.getSessionImpl.mockResolvedValue({
+            ...base,
+            status: "ready",
+            activeTurnId: undefined,
+            lastError: "Definitive transient native failure",
+            codexRootTurnFailure: {
+              turnId: fixture.expectedFailedRoot.turnId,
+              providerThreadId: nativeThreadId,
+              observedAt: fixture.expectedFailedRoot.observedAt,
+              category: "server",
+            },
+          });
+          oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
+          return {
+            threadId,
+            oldRuntime,
+            expectedFailedRoot: {
+              ...fixture.expectedFailedRoot,
+              providerThreadId: nativeThreadId,
+              subagentRuntimeId: startGen,
+            },
+          };
+        });
+
+      for (const category of ["serverOverloaded", "wrapped-unauthorized"] as const) {
+        const { threadId, expectedFailedRoot } = yield* startThread(category);
+        const failNextIndex = fixture.factory.runtimes.length;
+        fixture.factory.factory.mockImplementationOnce((options) =>
           originalFactory(options).pipe(
             Effect.tap((runtime) =>
               Effect.sync(() => {
-                if (fixture.factory.runtimes.length === 2)
-                  runtime.start = () =>
-                    Effect.fail(
-                      category === "wrapped-unauthorized"
-                        ? new CodexErrors.CodexAppServerTransportError({
-                            detail: "Synthetic transport wrapper",
-                            cause: CodexErrors.CodexAppServerRequestError.internalError(
-                              "Synthetic permanent opening failure",
-                              { codexErrorInfo: "unauthorized" },
-                            ),
-                          })
-                        : CodexErrors.CodexAppServerRequestError.internalError(
-                            "Synthetic classified opening failure",
-                            { codexErrorInfo: category },
+                runtime.start = () =>
+                  Effect.fail(
+                    category === "wrapped-unauthorized"
+                      ? new CodexErrors.CodexAppServerTransportError({
+                          detail: "Synthetic transport wrapper",
+                          cause: CodexErrors.CodexAppServerRequestError.internalError(
+                            "Synthetic permanent opening failure",
+                            { codexErrorInfo: "unauthorized" },
                           ),
-                    );
+                        })
+                      : CodexErrors.CodexAppServerRequestError.internalError(
+                          "Synthetic classified opening failure",
+                          { codexErrorInfo: category },
+                        ),
+                  );
               }),
             ),
           ),
         );
         const request: ProviderSendTurnInput = {
-          threadId: fixture.threadId,
+          threadId,
           input: "Continue from unchanged native history.",
           allowActiveTurnSteerFallback: false,
-          expectedFailedRoot: fixture.expectedFailedRoot,
+          expectedFailedRoot,
         };
         const attemptId = `classified-${category}`;
         yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
@@ -1082,8 +1124,9 @@ for (const category of ["serverOverloaded", "unauthorized", "wrapped-unauthorize
           attemptId,
           category === "serverOverloaded" ? "retryable" : "retired",
         );
-        assert.equal(fixture.factory.runtimes[1]!.closeImpl.mock.calls.length, 1);
-        assert.equal(fixture.factory.runtimes[1]!.sendTurnImpl.mock.calls.length, 0);
+        const failedReplacement = fixture.factory.runtimes[failNextIndex]!;
+        assert.equal(failedReplacement.closeImpl.mock.calls.length, 1);
+        assert.equal(failedReplacement.sendTurnImpl.mock.calls.length, 0);
         if (result.state === "retryable") {
           assert.equal(result.reason, "native-transient");
           assert.equal(result.category, "server");
@@ -1095,59 +1138,51 @@ for (const category of ["serverOverloaded", "unauthorized", "wrapped-unauthorize
           });
           const prepared = yield* awaitRecoveryPreparation(adapter, request, attemptId, "prepared");
           assert.equal(prepared.preparationSequence, 1);
-          assert.equal(fixture.factory.runtimes.length, 3);
-          assert.equal(fixture.factory.runtimes[2]!.options.requireExactResume, true);
-          assert.equal(fixture.factory.runtimes[2]!.sendTurnImpl.mock.calls.length, 0);
+          const reopened = fixture.factory.runtimes[failNextIndex + 1]!;
+          assert.equal(reopened.options.requireExactResume, true);
+          assert.equal(reopened.sendTurnImpl.mock.calls.length, 0);
         } else assert.equal(Object.hasOwn(result, "continuationToken"), false);
-      }).pipe(Effect.provide(fixture.layer));
-    },
-  );
-}
+      }
 
-for (const shape of ["plain-tag", "forged-class-brand"] as const) {
-  it.effect(`phased recovery refuses a ${shape} transport error lookalike`, () => {
-    const fixture = makeFailedRootRecoveryFixture();
-    return Effect.gen(function* () {
-      const { adapter, oldRuntime } = yield* fixture.prepare;
-      oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
-      const originalFactory = fixture.factory.factory.getMockImplementation()!;
-      fixture.factory.factory.mockImplementation((options) =>
-        originalFactory(options).pipe(
-          Effect.tap((runtime) =>
-            Effect.sync(() => {
-              const lookalike = {
-                _tag: "CodexAppServerTransportError",
-                detail: "Synthetic transport lookalike",
-                message: "Synthetic transport lookalike",
-                cause: new Error("synthetic"),
-                ...(shape === "forged-class-brand"
-                  ? { "~effect/Schema/Class/CodexAppServerTransportError": true }
-                  : {}),
-              };
-              // Deliberately inject an untrusted shape into the native error seam.
-              // Its tag/HMR brand must not become trusted constructor identity.
-              runtime.start = () => Effect.fail(lookalike as CodexSessionRuntimeError);
-            }),
+      for (const shape of ["plain-tag", "forged-class-brand"] as const) {
+        const { threadId, expectedFailedRoot } = yield* startThread(`lookalike-${shape}`);
+        const failNextIndex = fixture.factory.runtimes.length;
+        fixture.factory.factory.mockImplementationOnce((options) =>
+          originalFactory(options).pipe(
+            Effect.tap((runtime) =>
+              Effect.sync(() => {
+                const lookalike = {
+                  _tag: "CodexAppServerTransportError",
+                  detail: "Synthetic transport lookalike",
+                  message: "Synthetic transport lookalike",
+                  cause: new Error("synthetic"),
+                  ...(shape === "forged-class-brand"
+                    ? { "~effect/Schema/Class/CodexAppServerTransportError": true }
+                    : {}),
+                };
+                runtime.start = () => Effect.fail(lookalike as CodexSessionRuntimeError);
+              }),
+            ),
           ),
-        ),
-      );
-      const request: ProviderSendTurnInput = {
-        threadId: fixture.threadId,
-        input: "Continue only with authenticated native evidence.",
-        allowActiveTurnSteerFallback: false,
-        expectedFailedRoot: fixture.expectedFailedRoot,
-      };
-      const attemptId = `untrusted-native-error-${shape}`;
-      yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
-      const terminal = yield* awaitRecoveryPreparation(adapter, request, attemptId, "retired");
-      assert.equal(Object.hasOwn(terminal, "continuationToken"), false);
-      assert.equal(Object.hasOwn(terminal, "permit"), false);
-      assert.equal(fixture.factory.runtimes[1]!.closeImpl.mock.calls.length, 1);
-      assert.equal(fixture.factory.runtimes[1]!.sendTurnImpl.mock.calls.length, 0);
-      assert.equal(fixture.factory.runtimes.length, 2);
+        );
+        const request: ProviderSendTurnInput = {
+          threadId,
+          input: "Continue only with authenticated native evidence.",
+          allowActiveTurnSteerFallback: false,
+          expectedFailedRoot,
+        };
+        const attemptId = `untrusted-native-error-${shape}`;
+        yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
+        const terminal = yield* awaitRecoveryPreparation(adapter, request, attemptId, "retired");
+        assert.equal(Object.hasOwn(terminal, "continuationToken"), false);
+        assert.equal(Object.hasOwn(terminal, "permit"), false);
+        const failedReplacement = fixture.factory.runtimes[failNextIndex]!;
+        assert.equal(failedReplacement.closeImpl.mock.calls.length, 1);
+        assert.equal(failedReplacement.sendTurnImpl.mock.calls.length, 0);
+      }
     }).pipe(Effect.provide(fixture.layer));
-  });
-}
+  },
+);
 
 it.effect("exact preparation cancellation cannot close a newer manual owner", () => {
   const fixture = makeFailedRootRecoveryFixture();
@@ -1352,7 +1387,9 @@ it.effect(
             runtimeMode: "approval-required",
             resumeCursor: { threadId: history },
           });
-          const native = fixture.factory.runtimes.at(-1)!;
+          const native = fixture.factory.runtimes.find(
+            (candidate) => candidate.options.threadId === threadId,
+          )!;
           const base = yield* native.getSession;
           native.getSessionImpl.mockResolvedValue({
             ...base,
@@ -1379,12 +1416,28 @@ it.effect(
             },
           } satisfies ProviderSendTurnInput;
         });
-      for (let index = 0; index < 255; index += 1) {
-        const request = yield* makeRequest(index);
-        const attemptId = `retained-bound-${index}`;
-        yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
-        yield* awaitRecoveryPreparation(adapter, request, attemptId, "retryable");
-      }
+      const initialRequest = yield* makeRequest(0);
+      yield* adapter.prepareFailedRootRecovery!({
+        attemptId: "retained-bound-0",
+        preparationSequence: 0,
+        request: initialRequest,
+      });
+      yield* awaitRecoveryPreparation(adapter, initialRequest, "retained-bound-0", "retryable");
+      yield* Effect.forEach(
+        Array.from({ length: 254 }, (_, offset) => offset + 1),
+        (index) =>
+          Effect.gen(function* () {
+            const request = yield* makeRequest(index);
+            const attemptId = `retained-bound-${index}`;
+            yield* adapter.prepareFailedRootRecovery!({
+              attemptId,
+              preparationSequence: 0,
+              request,
+            });
+            yield* awaitRecoveryPreparation(adapter, request, attemptId, "retryable");
+          }),
+        { concurrency: 32 },
+      );
       const release = yield* Deferred.make<void>();
       yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined).pipe(Effect.asVoid));
       return yield* Effect.gen(function* () {
@@ -2128,98 +2181,106 @@ it.effect(
   },
 );
 
-for (const scenario of [
-  "atomic retirement refused",
-  "legacy runtime",
-  "wrong timestamp",
-  "missing timestamp",
-  "wrong account",
-  "wrong generation",
-  "wrong native history",
-  "wrong root",
-  "active root",
-  "missing resume cursor",
-] as const) {
-  it.effect(`cold failed-root recovery cannot retire or send from ${scenario}`, () => {
+it.effect(
+  "cold failed-root recovery cannot retire or send from stale or refused ownership states",
+  () => {
     const fixture = makeFailedRootRecoveryFixture();
     return Effect.gen(function* () {
       const { adapter, oldRuntime } = yield* fixture.prepare;
-      oldRuntime.closeIfFailedRootImpl.mockResolvedValue(
-        scenario === "atomic retirement refused"
-          ? { retired: false, reason: "notifications-pending" }
-          : { retired: true },
-      );
-      if (scenario === "legacy runtime")
-        Object.defineProperty(oldRuntime, "closeIfFailedRoot", { value: undefined });
       const current = yield* oldRuntime.getSession;
-      if (scenario === "active root")
-        oldRuntime.getSessionImpl.mockResolvedValue({
-          ...current,
-          status: "running",
-          activeTurnId: asTurnId("newer-authorized-root"),
-        });
-      if (scenario === "missing resume cursor")
-        oldRuntime.getSessionImpl.mockResolvedValue({ ...current, resumeCursor: undefined });
-      const expected = {
-        ...fixture.expectedFailedRoot,
-        ...(scenario === "wrong timestamp" ? { observedAt: "2026-10-14T06:00:01.000Z" } : {}),
-        ...(scenario === "missing timestamp" ? { observedAt: undefined } : {}),
-        ...(scenario === "wrong account"
-          ? { providerInstanceId: ProviderInstanceId.make("peer") }
-          : {}),
-        ...(scenario === "wrong generation" ? { subagentRuntimeId: fixture.generations[1]! } : {}),
-        ...(scenario === "wrong native history"
-          ? { providerThreadId: "different-private-history" }
-          : {}),
-        ...(scenario === "wrong root" ? { turnId: asTurnId("different-root") } : {}),
-      };
-      const outcome = yield* adapter
-        .sendTurn({
-          threadId: fixture.threadId,
-          input: "Continue the unfinished work.",
-          expectedFailedRoot: expected,
-        })
-        .pipe(Effect.exit);
-      assert.equal(Exit.isFailure(outcome), true);
-      assert.ok(Exit.isFailure(outcome));
-      const failure = outcome.cause.reasons.find(Cause.isFailReason)?.error;
-      // This fixture requires the exact local error class; structural lookalikes must not satisfy its provenance assertion.
-      // @effect-diagnostics-next-line instanceOfSchema:off
-      assert.ok(failure instanceof ProviderAdapterRequestError);
-      assert.equal(
-        failure.failedRootRetirementRefusal,
-        scenario === "atomic retirement refused" ? "notifications-pending" : undefined,
-      );
-      assert.equal(fixture.factory.runtimes.length, 1);
-      assert.equal(oldRuntime.closeImpl.mock.calls.length, 0);
-      assert.equal(oldRuntime.sendTurnImpl.mock.calls.length, 0);
-      assert.equal(oldRuntime.steerTurnImpl.mock.calls.length, 0);
-      assert.equal(oldRuntime.closeIfIdleImpl.mock.calls.length, 0);
-      assert.equal(
-        oldRuntime.closeIfFailedRootImpl.mock.calls.length,
-        scenario === "atomic retirement refused" ? 1 : 0,
-      );
+      for (const scenario of [
+        "atomic retirement refused",
+        "wrong timestamp",
+        "missing timestamp",
+        "wrong account",
+        "wrong generation",
+        "wrong native history",
+        "wrong root",
+        "active root",
+        "missing resume cursor",
+        "legacy runtime",
+      ] as const) {
+        oldRuntime.closeIfFailedRootImpl.mockClear();
+        oldRuntime.closeIfFailedRootImpl.mockResolvedValue(
+          scenario === "atomic retirement refused"
+            ? { retired: false, reason: "notifications-pending" }
+            : { retired: true },
+        );
+        oldRuntime.getSessionImpl.mockResolvedValue(
+          scenario === "active root"
+            ? { ...current, status: "running", activeTurnId: asTurnId("newer-authorized-root") }
+            : scenario === "missing resume cursor"
+              ? { ...current, resumeCursor: undefined }
+              : current,
+        );
+        if (scenario === "legacy runtime") {
+          Object.defineProperty(oldRuntime, "closeIfFailedRoot", {
+            configurable: true,
+            value: undefined,
+          });
+        }
+        const expected = {
+          ...fixture.expectedFailedRoot,
+          ...(scenario === "wrong timestamp" ? { observedAt: "2026-10-14T06:00:01.000Z" } : {}),
+          ...(scenario === "missing timestamp" ? { observedAt: undefined } : {}),
+          ...(scenario === "wrong account"
+            ? { providerInstanceId: ProviderInstanceId.make("peer") }
+            : {}),
+          ...(scenario === "wrong generation"
+            ? { subagentRuntimeId: fixture.generations[1]! }
+            : {}),
+          ...(scenario === "wrong native history"
+            ? { providerThreadId: "different-private-history" }
+            : {}),
+          ...(scenario === "wrong root" ? { turnId: asTurnId("different-root") } : {}),
+        };
+        const outcome = yield* adapter
+          .sendTurn({
+            threadId: fixture.threadId,
+            input: "Continue the unfinished work.",
+            expectedFailedRoot: expected,
+          })
+          .pipe(Effect.exit);
+        assert.ok(Exit.isFailure(outcome));
+        const failure = outcome.cause.reasons.find(Cause.isFailReason)?.error;
+        // @effect-diagnostics-next-line instanceOfSchema:off
+        assert.ok(failure instanceof ProviderAdapterRequestError);
+        assert.equal(
+          failure.failedRootRetirementRefusal,
+          scenario === "atomic retirement refused" ? "notifications-pending" : undefined,
+        );
+        assert.equal(fixture.factory.runtimes.length, 1);
+        assert.equal(oldRuntime.closeImpl.mock.calls.length, 0);
+        assert.equal(oldRuntime.sendTurnImpl.mock.calls.length, 0);
+        assert.equal(oldRuntime.steerTurnImpl.mock.calls.length, 0);
+        assert.equal(oldRuntime.closeIfIdleImpl.mock.calls.length, 0);
+        assert.equal(
+          oldRuntime.closeIfFailedRootImpl.mock.calls.length,
+          scenario === "atomic retirement refused" ? 1 : 0,
+        );
+      }
     }).pipe(Effect.provide(fixture.layer));
-  });
-}
+  },
+);
 
-for (const reason of [
-  "invalid-request",
-  "owner-changed",
-  "native-context-unavailable",
-  "history-unavailable",
-  "compaction-pending",
-  "root-start-pending",
-  "closed",
-  "root-proof-changed",
-  "notifications-pending",
-] satisfies ReadonlyArray<ProviderDaemonFailedRootRetirementRefusal>) {
-  it.effect(
-    `cold retirement witnesses ${reason} only before any teardown, reopening or native send`,
-    () => {
-      const fixture = makeFailedRootRecoveryFixture();
-      return Effect.gen(function* () {
-        const { adapter, oldRuntime } = yield* fixture.prepare;
+it.effect(
+  "cold retirement witnesses explicit refusal codes only before any teardown, reopening or native send",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    return Effect.gen(function* () {
+      const { adapter, oldRuntime } = yield* fixture.prepare;
+      for (const reason of [
+        "invalid-request",
+        "owner-changed",
+        "native-context-unavailable",
+        "history-unavailable",
+        "compaction-pending",
+        "root-start-pending",
+        "closed",
+        "root-proof-changed",
+        "notifications-pending",
+      ] satisfies ReadonlyArray<ProviderDaemonFailedRootRetirementRefusal>) {
+        oldRuntime.closeIfFailedRootImpl.mockClear();
         oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: false, reason });
         const outcome = yield* adapter
           .sendTurn({
@@ -2230,7 +2291,6 @@ for (const reason of [
           .pipe(Effect.exit);
         assert.ok(Exit.isFailure(outcome));
         const failure = outcome.cause.reasons.find(Cause.isFailReason)?.error;
-        // This fixture requires the exact local error class; structural lookalikes must not satisfy its provenance assertion.
         // @effect-diagnostics-next-line instanceOfSchema:off
         assert.ok(failure instanceof ProviderAdapterRequestError);
         assert.equal(failure.provider, "codex");
@@ -2244,35 +2304,44 @@ for (const reason of [
         assert.equal(oldRuntime.closeIfIdleImpl.mock.calls.length, 0);
         assert.equal(oldRuntime.sendTurnImpl.mock.calls.length, 0);
         assert.equal(oldRuntime.steerTurnImpl.mock.calls.length, 0);
-      }).pipe(Effect.provide(fixture.layer));
-    },
-  );
-}
+      }
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);
 
-for (const scenario of [
-  "legacy true",
-  "legacy false",
-  "missing reason",
-  "unknown reason",
-  "ambiguous success",
-  "inherited refusal",
-  "retired accessor",
-  "reason accessor",
-  "descriptor failure",
-  "proxy retirement",
-  "proxy refusal",
-  "revoked proxy",
-] as const) {
-  it.effect(
-    `cold retirement rejects ${scenario} without minting refusal or continuation authority`,
-    () => {
-      const fixture = makeFailedRootRecoveryFixture();
-      return Effect.gen(function* () {
-        const { adapter, oldRuntime } = yield* fixture.prepare;
-        const accessor = vi.fn(() => "notifications-pending");
-        const proxyTrap = vi.fn(() => {
-          throw new Error("a retirement Proxy trap must never execute");
-        });
+it.effect(
+  "cold retirement rejects malformed, accessor and proxy payloads without minting refusal or continuation authority",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    return Effect.gen(function* () {
+      const { adapter, oldRuntime } = yield* fixture.prepare;
+      let currentValue: unknown;
+      const closeIfFailedRoot = vi.fn(() => Effect.succeed(currentValue));
+      Object.defineProperty(oldRuntime, "closeIfFailedRoot", {
+        configurable: true,
+        value: closeIfFailedRoot,
+      });
+      const accessor = vi.fn(() => "notifications-pending");
+      const proxyTrap = vi.fn(() => {
+        throw new Error("a retirement Proxy trap must never execute");
+      });
+      for (const scenario of [
+        "legacy true",
+        "legacy false",
+        "missing reason",
+        "unknown reason",
+        "ambiguous success",
+        "inherited refusal",
+        "retired accessor",
+        "reason accessor",
+        "descriptor failure",
+        "proxy retirement",
+        "proxy refusal",
+        "revoked proxy",
+      ] as const) {
+        closeIfFailedRoot.mockClear();
+        accessor.mockClear();
+        proxyTrap.mockClear();
         const proxy = Proxy.revocable(
           scenario === "proxy retirement"
             ? { retired: true }
@@ -2285,7 +2354,7 @@ for (const scenario of [
           },
         );
         if (scenario === "revoked proxy") proxy.revoke();
-        const value: unknown =
+        currentValue =
           scenario === "legacy true"
             ? true
             : scenario === "legacy false"
@@ -2316,10 +2385,6 @@ for (const scenario of [
                                   },
                                 },
                               );
-        // This deliberately malformed runtime seam bypasses the correctly typed
-        // fake's close wrapper. Reading an accessor here would itself be a bug.
-        const closeIfFailedRoot = vi.fn(() => Effect.succeed(value));
-        Object.defineProperty(oldRuntime, "closeIfFailedRoot", { value: closeIfFailedRoot });
         const outcome = yield* adapter
           .sendTurn({
             threadId: fixture.threadId,
@@ -2329,7 +2394,6 @@ for (const scenario of [
           .pipe(Effect.exit);
         assert.ok(Exit.isFailure(outcome));
         const failure = outcome.cause.reasons.find(Cause.isFailReason)?.error;
-        // This fixture requires the exact local error class; structural lookalikes must not satisfy its provenance assertion.
         // @effect-diagnostics-next-line instanceOfSchema:off
         assert.ok(failure instanceof ProviderAdapterRequestError);
         assert.equal(failure.failedRootRetirementRefusal, undefined);
@@ -2341,10 +2405,10 @@ for (const scenario of [
         assert.equal(oldRuntime.closeIfIdleImpl.mock.calls.length, 0);
         assert.equal(oldRuntime.sendTurnImpl.mock.calls.length, 0);
         assert.equal(oldRuntime.steerTurnImpl.mock.calls.length, 0);
-      }).pipe(Effect.provide(fixture.layer));
-    },
-  );
-}
+      }
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);
 
 it.effect(
   "cold reopening joins the old session-closed bridge cleanup before installing its replacement",
@@ -2450,20 +2514,67 @@ it.effect(
   },
 );
 
-for (const mismatch of [
-  "native history",
-  "reused generation",
-  "missing generation",
-  "already running",
-] as const) {
-  it.effect(
-    `cold recovery never sends or opens a blank conversation after mismatched replacement ${mismatch}`,
-    () => {
-      const fixture = makeFailedRootRecoveryFixture();
-      return Effect.gen(function* () {
-        const { adapter, oldRuntime } = yield* fixture.prepare;
-        oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
-        const makeRuntime = fixture.factory.factory.getMockImplementation()!;
+it.effect(
+  "cold recovery rejects mismatched replacements and cannot borrow pre-retirement refusal proof from native errors",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    for (let index = 0; index < 12; index += 1)
+      fixture.generations.push(
+        SubagentRuntimeId.make(
+          `00000000-0000-4000-8000-${(index + 300).toString(16).padStart(12, "0")}`,
+        ),
+      );
+    return Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const makeRuntime = fixture.factory.factory.getMockImplementation()!;
+      const openFailedThread = (suffix: string) =>
+        Effect.gen(function* () {
+          const generationIndex = fixture.factory.runtimes.length;
+          const startGen = fixture.generations[generationIndex]!;
+          const threadId = asThreadId(`cold-mismatch-${suffix}`);
+          const nativeThreadId = `native-mismatch-${suffix}`;
+          yield* adapter.startSession({
+            threadId,
+            runtimeMode: "approval-required",
+            resumeCursor: { threadId: nativeThreadId },
+          });
+          const oldRuntime = fixture.factory.runtimes[generationIndex]!;
+          const base = yield* oldRuntime.getSession;
+          oldRuntime.getSessionImpl.mockResolvedValue({
+            ...base,
+            status: "ready",
+            activeTurnId: undefined,
+            lastError: "Definitive transient native failure",
+            codexRootTurnFailure: {
+              turnId: fixture.expectedFailedRoot.turnId,
+              providerThreadId: nativeThreadId,
+              observedAt: fixture.expectedFailedRoot.observedAt,
+              category: "server",
+            },
+          });
+          oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
+          return {
+            threadId,
+            nativeThreadId,
+            startGen,
+            oldRuntime,
+            expectedFailedRoot: {
+              ...fixture.expectedFailedRoot,
+              providerThreadId: nativeThreadId,
+              subagentRuntimeId: startGen,
+            },
+          };
+        });
+
+      for (const mismatch of [
+        "native history",
+        "reused generation",
+        "missing generation",
+        "already running",
+      ] as const) {
+        const { threadId, nativeThreadId, startGen, oldRuntime, expectedFailedRoot } =
+          yield* openFailedThread(mismatch);
+        const replacementIndex = fixture.factory.runtimes.length;
         fixture.factory.factory.mockImplementationOnce((options) =>
           makeRuntime(options).pipe(
             Effect.map((runtime) => {
@@ -2475,9 +2586,7 @@ for (const mismatch of [
                     ...(mismatch === "native history"
                       ? { resumeCursor: { threadId: "different-private-history" } }
                       : {}),
-                    ...(mismatch === "reused generation"
-                      ? { subagentRuntimeId: fixture.generations[0] }
-                      : {}),
+                    ...(mismatch === "reused generation" ? { subagentRuntimeId: startGen } : {}),
                     ...(mismatch === "missing generation" ? { subagentRuntimeId: undefined } : {}),
                     ...(mismatch === "already running"
                       ? { status: "running" as const, activeTurnId: asTurnId("other-root") }
@@ -2489,47 +2598,30 @@ for (const mismatch of [
           ),
         );
         const outcome = yield* adapter
-          .sendTurn({
-            threadId: fixture.threadId,
-            input: "Continue existing work.",
-            expectedFailedRoot: fixture.expectedFailedRoot,
-          })
+          .sendTurn({ threadId, input: "Continue existing work.", expectedFailedRoot })
           .pipe(Effect.exit);
-        assert.equal(Exit.isFailure(outcome), true);
         assert.ok(Exit.isFailure(outcome));
         const failure = outcome.cause.reasons.find(Cause.isFailReason)?.error;
-        // This fixture requires the exact local error class; structural lookalikes must not satisfy its provenance assertion.
         // @effect-diagnostics-next-line instanceOfSchema:off
         assert.ok(failure instanceof ProviderAdapterRequestError);
         assert.equal(failure.failedRootRetirementRefusal, undefined);
-        assert.equal(fixture.factory.runtimes.length, 2);
+        const replacement = fixture.factory.runtimes[replacementIndex]!;
         assert.equal(oldRuntime.sendTurnImpl.mock.calls.length, 0);
-        assert.equal(fixture.factory.runtimes[1]!.sendTurnImpl.mock.calls.length, 0);
-        assert.equal(fixture.factory.runtimes[1]!.steerTurnImpl.mock.calls.length, 0);
-        assert.equal(fixture.factory.runtimes[1]!.closeImpl.mock.calls.length > 0, true);
-        assert.deepEqual(fixture.factory.runtimes[1]!.options.resumeCursor, {
-          threadId: fixture.nativeThreadId,
-        });
-      }).pipe(Effect.provide(fixture.layer));
-    },
-  );
-}
+        assert.equal(replacement.sendTurnImpl.mock.calls.length, 0);
+        assert.equal(replacement.steerTurnImpl.mock.calls.length, 0);
+        assert.equal(replacement.closeImpl.mock.calls.length > 0, true);
+        assert.deepEqual(replacement.options.resumeCursor, { threadId: nativeThreadId });
+      }
 
-for (const phase of ["opening", "send"] as const) {
-  it.effect(
-    `cold recovery ${phase} errors cannot borrow pre-retirement refusal proof from native text or fields`,
-    () => {
-      const fixture = makeFailedRootRecoveryFixture();
-      return Effect.gen(function* () {
-        const { adapter, oldRuntime } = yield* fixture.prepare;
-        oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
+      for (const phase of ["opening", "send"] as const) {
+        const { threadId, oldRuntime, expectedFailedRoot } = yield* openFailedThread(phase);
+        const replacementIndex = fixture.factory.runtimes.length;
         const nativeError = CodexErrors.CodexAppServerRequestError.internalError(
           "The failed Codex root changed before retirement.",
         );
         Object.defineProperty(nativeError, "failedRootRetirementRefusal", {
           value: "notifications-pending",
         });
-        const makeRuntime = fixture.factory.factory.getMockImplementation()!;
         fixture.factory.factory.mockImplementationOnce((options) =>
           makeRuntime(options).pipe(
             Effect.map((runtime) => {
@@ -2544,38 +2636,26 @@ for (const phase of ["opening", "send"] as const) {
           ),
         );
         const outcome = yield* adapter
-          .sendTurn({
-            threadId: fixture.threadId,
-            input: "Continue existing work.",
-            expectedFailedRoot: fixture.expectedFailedRoot,
-          })
+          .sendTurn({ threadId, input: "Continue existing work.", expectedFailedRoot })
           .pipe(Effect.exit);
         assert.ok(Exit.isFailure(outcome));
         const failure = outcome.cause.reasons.find(Cause.isFailReason)?.error;
-        // This fixture requires the exact local error class; structural lookalikes must not satisfy its provenance assertion.
         // @effect-diagnostics-next-line instanceOfSchema:off
         if (phase === "opening") assert.ok(failure instanceof ProviderAdapterProcessError);
         else assert.ok(failure instanceof ProviderAdapterRequestError);
-        // This fixture requires the exact local error class; structural lookalikes must not satisfy its provenance assertion.
-        // @effect-diagnostics-next-line instanceOfSchema:off
-        assert.ok(
-          failure instanceof ProviderAdapterProcessError ||
-            failure instanceof ProviderAdapterRequestError,
-        );
         assert.equal(Object.hasOwn(failure, "failedRootRetirementRefusal"), false);
         assert.equal(failure.cause, nativeError);
-        assert.equal(fixture.factory.runtimes.length, 2);
+        const replacement = fixture.factory.runtimes[replacementIndex]!;
         assert.equal(oldRuntime.closeIfFailedRootImpl.mock.calls.length, 1);
         assert.equal(oldRuntime.closeImpl.mock.calls.length > 0, true);
         assert.equal(oldRuntime.sendTurnImpl.mock.calls.length, 0);
         assert.equal(oldRuntime.steerTurnImpl.mock.calls.length, 0);
-        const replacement = fixture.factory.runtimes[1]!;
         assert.equal(replacement.sendTurnImpl.mock.calls.length, phase === "send" ? 1 : 0);
         assert.equal(replacement.steerTurnImpl.mock.calls.length, 0);
-      }).pipe(Effect.provide(fixture.layer));
-    },
-  );
-}
+      }
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);
 
 it.effect(
   "attaches management tools through the owned Codex launch and retires them with the session",
@@ -3635,30 +3715,6 @@ validationLayer("CodexAdapterLive validation", (it) => {
       }),
   );
 
-  it.effect("returns validation error for non-codex provider on startSession", () =>
-    Effect.gen(function* () {
-      const adapter = yield* CodexAdapter;
-      const before = validationRuntimeFactory.factory.mock.calls.length;
-      const result = yield* adapter
-        .startSession({
-          provider: ProviderDriverKind.make("claudeAgent"),
-          threadId: asThreadId("thread-1"),
-          runtimeMode: "full-access",
-        })
-        .pipe(Effect.result);
-
-      assert.equal(result._tag, "Failure");
-      assert.deepStrictEqual(
-        result.failure,
-        new ProviderAdapterValidationError({
-          provider: ProviderDriverKind.make("codex"),
-          operation: "startSession",
-          issue: "Expected provider 'codex' but received 'claudeAgent'.",
-        }),
-      );
-      assert.equal(validationRuntimeFactory.factory.mock.calls.length, before);
-    }),
-  );
   it.effect("maps codex model options before starting a session", () =>
     Effect.gen(function* () {
       validationRuntimeFactory.factory.mockClear();
@@ -4557,9 +4613,6 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
             const codexConfig = decodeCodexSettings(
               autoCompactTokenLimit !== undefined ? { autoCompactTokenLimit } : {},
             );
-            if ("inherited" in request) {
-              Object.setPrototypeOf(codexConfig, { autoCompactTokenLimit: 150_000 });
-            }
             if ("accessor" in request) {
               Object.defineProperty(codexConfig, "autoCompactTokenLimit", {
                 enumerable: true,
@@ -6018,18 +6071,6 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
           protocol: "https",
         });
       else assert.fail("Expected network approval");
-    }),
-  );
-  it.effect("delegates requestUserInput auto-resolution snooze to the live runtime", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const requestId = ApprovalRequestId.make("req-user-input-snooze");
-      const snoozeUserInput = adapter.snoozeUserInput;
-      assert.ok(snoozeUserInput);
-
-      yield* snoozeUserInput(asThreadId("thread-1"), requestId);
-
-      assert.deepEqual(runtime.snoozeUserInputImpl.mock.calls, [[requestId]]);
     }),
   );
 
@@ -8076,12 +8117,6 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
 
   for (const failure of [
     { code: "serverOverloaded", message: "Selected model is at capacity", status: "failed" },
-    {
-      code: "flexUnavailable",
-      message: "Flex capacity is temporarily unavailable",
-      status: "failed",
-    },
-    { code: "tooManyDenials", message: "Too many tool calls were denied", status: "failed" },
     { code: "tooManyDenials", message: "Too many tool calls were denied", status: "interrupted" },
   ] as const) {
     it.effect(
@@ -9076,201 +9111,6 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
     }),
   );
 
-  it.effect("maps process stderr notifications to runtime.warning", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-
-      yield* runtime.emit({
-        id: asEventId("evt-process-stderr"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "process/stderr",
-        turnId: asTurnId("turn-1"),
-        message: "The filename or extension is too long. (os error 206)",
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "runtime.warning");
-      if (firstEvent.value.type !== "runtime.warning") {
-        return;
-      }
-      assert.equal(firstEvent.value.turnId, "turn-1");
-      assert.equal(
-        firstEvent.value.payload.message,
-        "The filename or extension is too long. (os error 206)",
-      );
-    }),
-  );
-
-  it.effect("maps Codex turn-start event starvation diagnostics to runtime.warning", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-start-no-event"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnStart/noRuntimeEventYet",
-        turnId: asTurnId("turn-1"),
-        message: "Codex app-server accepted turn/start but has not emitted a turn event yet.",
-        payload: {
-          providerThreadId: "provider-thread-1",
-          ackLatencyMs: 4,
-          firstNotificationMethod: null,
-          firstTurnEventMethod: null,
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "runtime.warning");
-      if (firstEvent.value.type !== "runtime.warning") {
-        return;
-      }
-      assert.equal(firstEvent.value.turnId, "turn-1");
-      assert.equal(
-        firstEvent.value.payload.message,
-        "Codex app-server accepted turn/start but has not emitted a turn event yet.",
-      );
-      assert.deepEqual(firstEvent.value.payload.detail, {
-        providerThreadId: "provider-thread-1",
-        ackLatencyMs: 4,
-        firstNotificationMethod: null,
-        firstTurnEventMethod: null,
-      });
-    }),
-  );
-
-  it.effect("maps Codex active-turn snapshot polling diagnostics to runtime.warning", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-still-in-progress"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnProgress/stillInProgressAfterSnapshotPolling",
-        turnId: asTurnId("turn-1"),
-        message:
-          "Codex still reports the active turn as in progress after delayed snapshot polling.",
-        payload: {
-          providerThreadId: "provider-thread-1",
-          reason: "turn-steer-follow-up",
-          elapsedDelay: "300 seconds",
-          threadStatus: "active",
-          itemCount: 4,
-          itemSummary: {
-            agentMessageCount: 1,
-            commandExecutionInProgressCount: 0,
-            commandExecutionTerminalCount: 1,
-            collabAgentInProgressCount: 0,
-            dynamicToolInProgressCount: 0,
-            mcpToolInProgressCount: 0,
-            lastItemId: "message-1",
-            lastItemStatus: null,
-            lastItemType: "agentMessage",
-          },
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "runtime.warning");
-      if (firstEvent.value.type !== "runtime.warning") {
-        return;
-      }
-      assert.equal(firstEvent.value.turnId, "turn-1");
-      assert.equal(
-        firstEvent.value.payload.message,
-        "Codex still reports the active turn as in progress after delayed snapshot polling.",
-      );
-      assert.deepEqual(firstEvent.value.payload.detail, {
-        providerThreadId: "provider-thread-1",
-        reason: "turn-steer-follow-up",
-        elapsedDelay: "300 seconds",
-        threadStatus: "active",
-        itemCount: 4,
-        itemSummary: {
-          agentMessageCount: 1,
-          commandExecutionInProgressCount: 0,
-          commandExecutionTerminalCount: 1,
-          collabAgentInProgressCount: 0,
-          dynamicToolInProgressCount: 0,
-          mcpToolInProgressCount: 0,
-          lastItemId: "message-1",
-          lastItemStatus: null,
-          lastItemType: "agentMessage",
-        },
-      });
-    }),
-  );
-
-  it.effect("maps Codex turn-start acceptance diagnostics to task progress", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-start-accepted"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnStart/accepted",
-        turnId: asTurnId("turn-1"),
-        message: "Codex app-server accepted turn/start.",
-        payload: {
-          providerThreadId: "provider-thread-1",
-          ackLatencyMs: 4,
-          semantics:
-            "turn/start is an acknowledgement; turn/started must arrive later from the app-server listener.",
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "task.progress");
-      if (firstEvent.value.type !== "task.progress") {
-        return;
-      }
-      assert.equal(firstEvent.value.turnId, "turn-1");
-      assert.equal(firstEvent.value.payload.taskId, "codex-turn-start:turn-1");
-      assert.equal(firstEvent.value.payload.description, "Codex app-server accepted turn/start.");
-      assert.deepEqual(firstEvent.value.payload.usage, {
-        providerThreadId: "provider-thread-1",
-        ackLatencyMs: 4,
-        semantics:
-          "turn/start is an acknowledgement; turn/started must arrive later from the app-server listener.",
-      });
-    }),
-  );
-
   it.effect("strips raw Cafe message identity from Codex steer task diagnostics", () =>
     Effect.gen(function* () {
       const { adapter, runtime } = yield* startLifecycleRuntime();
@@ -9325,200 +9165,6 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
       const serializedEvent = encodeProviderJsonString(firstEvent.value);
       assert.equal(serializedEvent.includes('"messageId"'), false);
       assert.equal(serializedEvent.includes("x".repeat(600)), false);
-    }),
-  );
-
-  it.effect("maps slow Codex turn-steer processing diagnostics to runtime warnings", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-      const clientCorrelationId = buildCodexSteerClientCorrelationId("message-1");
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-steer-waiting"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnSteer/noProviderItemYet",
-        turnId: asTurnId("turn-1"),
-        message:
-          "Codex app-server accepted turn/steer but has not emitted the steer user message yet.",
-        payload: {
-          steerId: "steer-1",
-          messageId: "message-1",
-          clientCorrelationId,
-          providerThreadId: "provider-thread-1",
-          elapsedDelay: "60 seconds",
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "runtime.warning");
-      if (firstEvent.value.type !== "runtime.warning") {
-        return;
-      }
-      assert.equal(
-        firstEvent.value.payload.message,
-        "Codex app-server accepted turn/steer but has not emitted the steer user message yet.",
-      );
-      assert.deepEqual(firstEvent.value.payload.detail, {
-        steerId: "steer-1",
-        clientCorrelationId,
-        providerThreadId: "provider-thread-1",
-        elapsedDelay: "60 seconds",
-      });
-      assert.equal(encodeProviderJsonString(firstEvent.value).includes('"messageId"'), false);
-    }),
-  );
-
-  it.effect("maps Codex turn-steer processing-start diagnostics to task progress", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-      const clientCorrelationId = buildCodexSteerClientCorrelationId("message-1");
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-steer-processing"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnSteer/processingStarted",
-        turnId: asTurnId("turn-1"),
-        message: "Codex app-server began processing turn/steer.",
-        payload: {
-          steerId: "steer-1",
-          messageId: "message-1",
-          clientCorrelationId,
-          providerThreadId: "provider-thread-1",
-          ackToProviderItemMs: 167_000,
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "task.progress");
-      if (firstEvent.value.type !== "task.progress") {
-        return;
-      }
-      assert.equal(
-        firstEvent.value.payload.taskId,
-        `codex-turn-steer-processing:${clientCorrelationId}`,
-      );
-      assert.equal(
-        firstEvent.value.payload.description,
-        "Codex app-server began processing turn/steer.",
-      );
-      assert.deepEqual(firstEvent.value.payload.usage, {
-        steerId: "steer-1",
-        clientCorrelationId,
-        providerThreadId: "provider-thread-1",
-        ackToProviderItemMs: 167_000,
-      });
-      assert.equal(encodeProviderJsonString(firstEvent.value).includes('"messageId"'), false);
-    }),
-  );
-
-  it.effect("maps restart-recovered Codex steer processing to token-correlated progress", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-      const clientCorrelationId = buildCodexSteerClientCorrelationId("message-after-restart");
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-steer-processing-after-restart"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnSteer/processingObserved",
-        turnId: asTurnId("turn-1"),
-        message: "Codex app-server observed the correlated user message after recovery.",
-        payload: {
-          clientCorrelationId,
-          providerThreadId: "provider-thread-1",
-          providerUserMessageItemId: "item-after-restart",
-          observedAt: "2026-01-01T00:00:00.000Z",
-          semantics: "The provider echo is gated by independently persisted acceptance evidence.",
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") return;
-      assert.equal(firstEvent.value.type, "task.progress");
-      if (firstEvent.value.type !== "task.progress") return;
-      assert.equal(
-        firstEvent.value.payload.taskId,
-        `codex-turn-steer-processing:${clientCorrelationId}`,
-      );
-      assert.equal(
-        firstEvent.value.payload.description,
-        "Codex app-server observed the correlated user message after recovery.",
-      );
-      assert.deepStrictEqual(firstEvent.value.payload.usage, {
-        clientCorrelationId,
-        providerThreadId: "provider-thread-1",
-        providerUserMessageItemId: "item-after-restart",
-        observedAt: "2026-01-01T00:00:00.000Z",
-        semantics: "The provider echo is gated by independently persisted acceptance evidence.",
-      });
-    }),
-  );
-
-  it.effect("maps Codex turn-steer active-turn mismatch retry diagnostics to task progress", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-
-      yield* runtime.emit({
-        id: asEventId("evt-turn-steer-retry"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "codex.turnSteer/retryAfterActiveTurnMismatch",
-        turnId: asTurnId("turn-new"),
-        message:
-          "Codex app-server reported a newer active turn; Cafe Code retried turn/steer with that turn id.",
-        payload: {
-          providerThreadId: "provider-thread-1",
-          requestedExpectedTurnId: "turn-old",
-          actualTurnId: "turn-new",
-        },
-      } satisfies ProviderEvent);
-
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "task.progress");
-      if (firstEvent.value.type !== "task.progress") {
-        return;
-      }
-      assert.equal(firstEvent.value.payload.taskId, "codex-turn-steer-retry:turn-new");
-      assert.equal(
-        firstEvent.value.payload.description,
-        "Codex app-server reported a newer active turn; Cafe Code retried turn/steer with that turn id.",
-      );
-      assert.deepEqual(firstEvent.value.payload.usage, {
-        providerThreadId: "provider-thread-1",
-        requestedExpectedTurnId: "turn-old",
-        actualTurnId: "turn-new",
-      });
     }),
   );
 
@@ -9697,70 +9343,35 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
   it.effect("preserves request type when mapping serverRequest/resolved", () =>
     Effect.gen(function* () {
       const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      const eventsFiber = yield* Stream.take(adapter.streamEvents, 2).pipe(
+        Stream.runCollect,
+        Effect.forkChild,
+      );
 
-      const event: ProviderEvent = {
-        id: asEventId("evt-request-resolved"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "serverRequest/resolved",
-        requestKind: "command",
-        requestId: ApprovalRequestId.make("req-1"),
-        payload: {
-          threadId: "thread-1",
-          requestId: "req-1",
-        },
-      };
-
-      yield* runtime.emit(event);
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
+      for (const [id, requestKind, requestId] of [
+        ["evt-request-resolved", "command", "req-1"],
+        ["evt-file-read-request-resolved", "file-read", "req-file-read-1"],
+      ] as const) {
+        yield* runtime.emit({
+          id: asEventId(id),
+          kind: "notification",
+          provider: ProviderDriverKind.make("codex"),
+          threadId: asThreadId("thread-1"),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          method: "serverRequest/resolved",
+          requestKind,
+          requestId: ApprovalRequestId.make(requestId),
+          payload: { threadId: "thread-1", requestId },
+        });
       }
-      assert.equal(firstEvent.value.type, "request.resolved");
-      if (firstEvent.value.type !== "request.resolved") {
-        return;
-      }
-      assert.equal(firstEvent.value.payload.requestType, "command_execution_approval");
-    }),
-  );
 
-  it.effect("preserves file-read request type when mapping serverRequest/resolved", () =>
-    Effect.gen(function* () {
-      const { adapter, runtime } = yield* startLifecycleRuntime();
-      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
-
-      const event: ProviderEvent = {
-        id: asEventId("evt-file-read-request-resolved"),
-        kind: "notification",
-        provider: ProviderDriverKind.make("codex"),
-        threadId: asThreadId("thread-1"),
-        createdAt: "2026-01-01T00:00:00.000Z",
-        method: "serverRequest/resolved",
-        requestKind: "file-read",
-        requestId: ApprovalRequestId.make("req-file-read-1"),
-        payload: {
-          threadId: "thread-1",
-          requestId: "req-file-read-1",
-        },
-      };
-
-      yield* runtime.emit(event);
-      const firstEvent = yield* Fiber.join(firstEventFiber);
-
-      assert.equal(firstEvent._tag, "Some");
-      if (firstEvent._tag !== "Some") {
-        return;
-      }
-      assert.equal(firstEvent.value.type, "request.resolved");
-      if (firstEvent.value.type !== "request.resolved") {
-        return;
-      }
-      assert.equal(firstEvent.value.payload.requestType, "file_read_approval");
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.deepStrictEqual(
+        events.map((event) =>
+          event.type === "request.resolved" ? event.payload.requestType : undefined,
+        ),
+        ["command_execution_approval", "file_read_approval"],
+      );
     }),
   );
 

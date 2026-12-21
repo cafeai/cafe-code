@@ -67,13 +67,13 @@ interface WorkLogRangeReaderInput {
   readonly owner: string;
 }
 
-interface RangeRead {
+export interface RangeRead {
   readonly input: WorkLogRangeRequest;
   readonly expectedEnd: number | null;
   readonly summaryCount: number | undefined;
 }
 
-interface ReaderState {
+export interface ReaderState {
   readonly scope: string;
   readonly history: WorkLogRangeHistory | null;
   /** Anchor earlier requests to their ordinal from the start of the range.

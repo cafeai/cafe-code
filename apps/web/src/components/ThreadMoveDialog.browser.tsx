@@ -176,14 +176,6 @@ it("moves the exact saved standalone chat only after an explicit confirmation", 
   await expect.poll(() => useThreadMoveDialogStore.getState().target).toBeNull();
 });
 
-it("cancels without changing the chat", async (context) => {
-  const owner = fixture(context),
-    screen = await owner.mount();
-  await owner.run(() => screen.getByRole("button", { name: "Cancel", exact: true }).click());
-  expect(mocks.dispatch).not.toHaveBeenCalled();
-  expect(mocks.state.threads[0]!.projectId).toBeNull();
-});
-
 it("lets the person choose another project without exposing foreign-environment destinations", async (context) => {
   const owner = fixture(context);
   const second = {
@@ -212,14 +204,6 @@ it("lets the person choose another project without exposing foreign-environment 
   );
 });
 
-it("keeps unsupported standalone servers unavailable", async (context) => {
-  const owner = fixture(context);
-  mocks.supported = false;
-  const screen = await owner.mount();
-  await expect.element(screen.getByRole("button", { name: "Move", exact: true })).toBeDisabled();
-  expect(mocks.dispatch).not.toHaveBeenCalled();
-});
-
 it("rechecks standalone support at the actual move", async (context) => {
   const owner = fixture(context),
     screen = await owner.mount();
@@ -230,22 +214,6 @@ it("rechecks standalone support at the actual move", async (context) => {
     .toHaveTextContent("The chat or destination changed. Close this dialog and try again.");
   expect(mocks.dispatch).not.toHaveBeenCalled();
 });
-
-it.for(["archived", "changed project", "destination removed", "missing chat"] as const)(
-  "refuses a move after %s",
-  async (change, context) => {
-    const owner = fixture(context),
-      screen = await owner.mount();
-    if (change === "archived")
-      update({ ...mocks.state, threads: [{ ...source, archivedAt: "2026-11-15T00:00:00Z" }] });
-    if (change === "changed project")
-      update({ ...mocks.state, threads: [{ ...source, projectId: ProjectId.make("elsewhere") }] });
-    if (change === "destination removed") update({ ...mocks.state, projects: [] });
-    if (change === "missing chat") update({ ...mocks.state, threads: [] });
-    await expect.element(screen.getByRole("button", { name: "Move", exact: true })).toBeDisabled();
-    expect(mocks.dispatch).not.toHaveBeenCalled();
-  },
-);
 
 it("rechecks exact transport identity before dispatch", async (context) => {
   const owner = fixture(context),

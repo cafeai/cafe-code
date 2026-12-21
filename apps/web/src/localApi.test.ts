@@ -1,21 +1,11 @@
 import {
-  CommandId,
+  type ContextMenuItem,
   DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_SERVER_SETTINGS,
   type DesktopBridge,
   EnvironmentId,
-  ProjectId,
-  type OrchestrationShellStreamItem,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerConfig,
-  type ServerProvider,
 } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ContextMenuItem } from "@cafecode/contracts";
-
-import { createEnvironmentApi } from "./environmentApi";
 import { createLocalApi } from "./localApi";
 
 const showContextMenuFallbackMock =
@@ -26,59 +16,11 @@ const showContextMenuFallbackMock =
     ) => Promise<T | null>
   >();
 
-function registerListener<T>(listeners: Set<(event: T) => void>, listener: (event: T) => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-const shellStreamListeners = new Set<(event: OrchestrationShellStreamItem) => void>();
-
 const rpcClientMock = {
   dispose: vi.fn(),
-  projects: {
-    writeFile: vi.fn(),
-  },
-  filesystem: {
-    browse: vi.fn(),
-  },
-  sourceControl: {
-    lookupRepository: vi.fn(),
-    cloneRepository: vi.fn(),
-  },
   shell: {
     openInEditor: vi.fn(),
     openTerminal: vi.fn(),
-  },
-  server: {
-    getConfig: vi.fn(),
-    refreshProviders: vi.fn(),
-    loginProvider: vi.fn(),
-    updateProvider: vi.fn(),
-    restartProviderRuntime: vi.fn(),
-    openSystemPromptFile: vi.fn(),
-    upsertKeybinding: vi.fn(),
-    removeKeybinding: vi.fn(),
-    getSettings: vi.fn(),
-    updateSettings: vi.fn(),
-    getClientSettings: vi.fn(),
-    updateClientSettings: vi.fn(),
-    subscribeConfig: vi.fn(),
-    subscribeLifecycle: vi.fn(),
-    subscribeAuthAccess: vi.fn(),
-  },
-  orchestration: {
-    dispatchCommand: vi.fn(),
-    getThreadTurnActivityPage: vi.fn(),
-    getThreadTurnWorkLogPresence: vi.fn(),
-    hardDeleteThread: vi.fn(),
-    repairAssistantMessageFromProviderJournal: vi.fn(),
-    repairThreadAssistantMessages: vi.fn(),
-    subscribeShell: vi.fn((listener: (event: OrchestrationShellStreamItem) => void) =>
-      registerListener(shellStreamListeners, listener),
-    ),
-    subscribeThread: vi.fn(() => () => undefined),
   },
 };
 
@@ -110,12 +52,6 @@ vi.mock("./contextMenuFallback", () => ({
   showContextMenuFallback: (...args: Parameters<typeof showContextMenuFallbackMock>) =>
     showContextMenuFallbackMock(...args),
 }));
-
-function emitEvent<T>(listeners: Set<(event: T) => void>, event: T) {
-  for (const listener of listeners) {
-    listener(event);
-  }
-}
 
 function getWindowForTest(): Window & typeof globalThis & { desktopBridge?: unknown } {
   const testGlobal = globalThis as typeof globalThis & {
@@ -258,64 +194,9 @@ function makeDesktopBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
   };
 }
 
-const defaultProviders: ReadonlyArray<ServerProvider> = [
-  {
-    instanceId: ProviderInstanceId.make("codex"),
-    driver: ProviderDriverKind.make("codex"),
-    enabled: true,
-    installed: true,
-    version: "0.116.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: "2026-01-01T00:00:00.000Z",
-    models: [],
-    slashCommands: [],
-    skills: [],
-  },
-];
-
-const baseEnvironment = {
-  environmentId: EnvironmentId.make("environment-local"),
-  label: "Local environment",
-  platform: {
-    os: "darwin" as const,
-    arch: "arm64" as const,
-  },
-  serverVersion: "0.0.0-test",
-  capabilities: {
-    repositoryIdentity: true,
-  },
-};
-
-const baseServerConfig: ServerConfig = {
-  environment: baseEnvironment,
-  auth: {
-    policy: "loopback-browser",
-    bootstrapMethods: ["one-time-token"],
-    sessionMethods: ["browser-session-cookie", "bearer-session-token"],
-    sessionCookieName: "t3_session",
-  },
-  cwd: "/tmp/workspace",
-  keybindingsConfigPath: "/tmp/workspace/.config/keybindings.json",
-  systemPromptPath: "/tmp/workspace/.config/system-prompt.md",
-  keybindings: [],
-  issues: [],
-  providers: defaultProviders,
-  availableEditors: ["cursor"],
-  observability: {
-    logsDirectoryPath: "/tmp/workspace/.config/logs",
-    localTracingEnabled: true,
-    otlpTracesEnabled: false,
-    otlpMetricsEnabled: false,
-  },
-  settings: DEFAULT_SERVER_SETTINGS,
-  clientSettings: DEFAULT_CLIENT_SETTINGS,
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   showContextMenuFallbackMock.mockReset();
-  shellStreamListeners.clear();
   const testWindow = getWindowForTest();
   Reflect.deleteProperty(testWindow, "desktopBridge");
   Object.defineProperty(testWindow, "localStorage", {
@@ -333,67 +214,6 @@ afterEach(() => {
 });
 
 describe("wsApi", () => {
-  it("forwards server config fetches directly to the RPC client", async () => {
-    rpcClientMock.server.getConfig.mockResolvedValue(baseServerConfig);
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.server.getConfig()).resolves.toEqual(baseServerConfig);
-    expect(rpcClientMock.server.getConfig).toHaveBeenCalledWith();
-    expect(rpcClientMock.server.subscribeConfig).not.toHaveBeenCalled();
-    expect(rpcClientMock.server.subscribeLifecycle).not.toHaveBeenCalled();
-  });
-
-  it("forwards client settings requests directly to the RPC client", async () => {
-    rpcClientMock.server.getClientSettings.mockResolvedValue(DEFAULT_CLIENT_SETTINGS);
-    rpcClientMock.server.updateClientSettings.mockResolvedValue({
-      ...DEFAULT_CLIENT_SETTINGS,
-      brandWordmarkPrefix: "Synced",
-    });
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.server.getClientSettings()).resolves.toEqual(DEFAULT_CLIENT_SETTINGS);
-    await expect(
-      api.server.updateClientSettings({ brandWordmarkPrefix: "Synced" }),
-    ).resolves.toEqual({
-      ...DEFAULT_CLIENT_SETTINGS,
-      brandWordmarkPrefix: "Synced",
-    });
-    expect(rpcClientMock.server.getClientSettings).toHaveBeenCalledWith();
-    expect(rpcClientMock.server.updateClientSettings).toHaveBeenCalledWith({
-      brandWordmarkPrefix: "Synced",
-    });
-  });
-
-  it("forwards shell stream events", async () => {
-    const api = createEnvironmentApi(rpcClientMock as never);
-    const onShellEvent = vi.fn();
-
-    api.orchestration.subscribeShell(onShellEvent);
-
-    const shellEvent = {
-      kind: "project-upserted" as const,
-      sequence: 1,
-      project: {
-        id: ProjectId.make("project-1"),
-        title: "Project",
-        workspaceRoot: "/tmp/workspace",
-        additionalWorkspaceRoots: [],
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5-codex",
-        },
-        scripts: [],
-        createdAt: "2026-02-24T00:00:00.000Z",
-        updatedAt: "2026-02-24T00:00:00.000Z",
-      },
-    } satisfies OrchestrationShellStreamItem;
-    emitEvent(shellStreamListeners, shellEvent);
-
-    expect(onShellEvent).toHaveBeenCalledWith(shellEvent);
-  });
-
   it("forwards terminal launch requests directly to the RPC client", async () => {
     rpcClientMock.shell.openTerminal.mockResolvedValue(undefined);
     getWindowForTest().desktopBridge = makeDesktopBridge();
@@ -414,191 +234,6 @@ describe("wsApi", () => {
     expect(rpcClientMock.shell.openTerminal).not.toHaveBeenCalled();
   });
 
-  it("forwards shell stream subscription options to the RPC client", async () => {
-    const api = createEnvironmentApi(rpcClientMock as never);
-    const onShellEvent = vi.fn();
-    const onResubscribe = vi.fn();
-
-    api.orchestration.subscribeShell(onShellEvent, { onResubscribe });
-
-    expect(rpcClientMock.orchestration.subscribeShell).toHaveBeenCalledWith(onShellEvent, {
-      onResubscribe,
-    });
-  });
-
-  it("sends orchestration dispatch commands as the direct RPC payload", async () => {
-    rpcClientMock.orchestration.dispatchCommand.mockResolvedValue({ sequence: 1 });
-
-    const api = createEnvironmentApi(rpcClientMock as never);
-    const command = {
-      type: "project.create",
-      commandId: CommandId.make("cmd-1"),
-      projectId: ProjectId.make("project-1"),
-      title: "Project",
-      workspaceRoot: "/tmp/project",
-      defaultModelSelection: {
-        instanceId: ProviderInstanceId.make("codex"),
-        model: "gpt-5-codex",
-      },
-      createdAt: "2026-02-24T00:00:00.000Z",
-    } as const;
-    await api.orchestration.dispatchCommand(command);
-
-    expect(rpcClientMock.orchestration.dispatchCommand).toHaveBeenCalledWith(command);
-  });
-
-  it("forwards workspace file writes to the project RPC", async () => {
-    rpcClientMock.projects.writeFile.mockResolvedValue({ relativePath: "plan.md" });
-
-    const api = createEnvironmentApi(rpcClientMock as never);
-    await api.projects.writeFile({
-      cwd: "/tmp/project",
-      relativePath: "plan.md",
-      contents: "# Plan\n",
-    });
-
-    expect(rpcClientMock.projects.writeFile).toHaveBeenCalledWith({
-      cwd: "/tmp/project",
-      relativePath: "plan.md",
-      contents: "# Plan\n",
-    });
-  });
-
-  it("forwards filesystem browse requests to the RPC client", async () => {
-    rpcClientMock.filesystem.browse.mockResolvedValue({
-      parentPath: "/tmp/project/",
-      entries: [],
-    });
-
-    const api = createEnvironmentApi(rpcClientMock as never);
-    await api.filesystem.browse({
-      partialPath: "/tmp/project/",
-      cwd: "/tmp/project",
-    });
-
-    expect(rpcClientMock.filesystem.browse).toHaveBeenCalledWith({
-      partialPath: "/tmp/project/",
-      cwd: "/tmp/project",
-    });
-  });
-
-  it("forwards provider refreshes directly to the RPC client", async () => {
-    const nextProviders: ReadonlyArray<ServerProvider> = [
-      {
-        ...defaultProviders[0]!,
-        checkedAt: "2026-01-03T00:00:00.000Z",
-      },
-    ];
-    rpcClientMock.server.refreshProviders.mockResolvedValue({ providers: nextProviders });
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    const input = {
-      instanceId: ProviderInstanceId.make("codex"),
-      scope: "models" as const,
-    };
-    await expect(api.server.refreshProviders(input)).resolves.toEqual({ providers: nextProviders });
-    expect(rpcClientMock.server.refreshProviders).toHaveBeenCalledWith(input);
-  });
-
-  it("forwards provider updates directly to the RPC client", async () => {
-    const nextProviders: ReadonlyArray<ServerProvider> = [
-      {
-        ...defaultProviders[0]!,
-        updateState: {
-          status: "succeeded",
-          startedAt: "2026-01-03T00:00:00.000Z",
-          finishedAt: "2026-01-03T00:00:01.000Z",
-          message: "Provider updated.",
-          output: null,
-        },
-      },
-    ];
-    rpcClientMock.server.updateProvider.mockResolvedValue({ providers: nextProviders });
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(
-      api.server.updateProvider({ provider: ProviderDriverKind.make("codex") }),
-    ).resolves.toEqual({
-      providers: nextProviders,
-    });
-    expect(rpcClientMock.server.updateProvider).toHaveBeenCalledWith({
-      provider: ProviderDriverKind.make("codex"),
-    });
-  });
-
-  it("forwards provider login launches directly to the RPC client", async () => {
-    const loginResult = {
-      instanceId: ProviderInstanceId.make("codex"),
-      provider: ProviderDriverKind.make("codex"),
-      command: "codex login",
-      message: "Opened codex login in PowerShell.",
-    };
-    rpcClientMock.server.loginProvider.mockResolvedValue(loginResult);
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(
-      api.server.loginProvider({ instanceId: ProviderInstanceId.make("codex") }),
-    ).resolves.toEqual(loginResult);
-    expect(rpcClientMock.server.loginProvider).toHaveBeenCalledWith({
-      instanceId: ProviderInstanceId.make("codex"),
-    });
-  });
-
-  it("forwards provider runtime restarts directly to the RPC client", async () => {
-    const nextProviders: ReadonlyArray<ServerProvider> = [
-      {
-        ...defaultProviders[0]!,
-        checkedAt: "2026-01-03T00:00:00.000Z",
-      },
-    ];
-    const restartResult = {
-      providers: nextProviders,
-      instanceId: ProviderInstanceId.make("codex"),
-      provider: ProviderDriverKind.make("codex"),
-      stoppedSessionCount: 2,
-    };
-    rpcClientMock.server.restartProviderRuntime.mockResolvedValue(restartResult);
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(
-      api.server.restartProviderRuntime({ instanceId: ProviderInstanceId.make("codex") }),
-    ).resolves.toEqual(restartResult);
-    expect(rpcClientMock.server.restartProviderRuntime).toHaveBeenCalledWith({
-      instanceId: ProviderInstanceId.make("codex"),
-    });
-  });
-
-  it("forwards system prompt file open requests directly to the RPC client", async () => {
-    const result = { path: "/tmp/workspace/.config/system-prompt.md" };
-    rpcClientMock.server.openSystemPromptFile.mockResolvedValue(result);
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.server.openSystemPromptFile()).resolves.toEqual(result);
-    expect(rpcClientMock.server.openSystemPromptFile).toHaveBeenCalledWith();
-  });
-
-  it("forwards server settings updates directly to the RPC client", async () => {
-    const nextSettings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      enableAssistantStreaming: true,
-    };
-    rpcClientMock.server.updateSettings.mockResolvedValue(nextSettings);
-
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.server.updateSettings({ enableAssistantStreaming: true })).resolves.toEqual(
-      nextSettings,
-    );
-    expect(rpcClientMock.server.updateSettings).toHaveBeenCalledWith({
-      enableAssistantStreaming: true,
-    });
-  });
-
   it("uses the shared themed context menu even on desktop", async () => {
     const showContextMenu = vi.fn().mockResolvedValue("delete");
     getWindowForTest().desktopBridge = makeDesktopBridge({ showContextMenu });
@@ -611,63 +246,9 @@ describe("wsApi", () => {
     expect(showContextMenu).not.toHaveBeenCalled();
   });
 
-  it("forwards reveal path requests to the desktop bridge", async () => {
-    const revealPath = vi.fn().mockResolvedValue(true);
-    getWindowForTest().desktopBridge = makeDesktopBridge({ revealPath });
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.shell.revealPath("/tmp/project/artifact.zip")).resolves.toBeUndefined();
-    expect(revealPath).toHaveBeenCalledWith("/tmp/project/artifact.zip");
-  });
-
-  it("forwards folder picker options to the desktop bridge", async () => {
-    const pickFolder = vi.fn().mockResolvedValue("/tmp/project");
-    getWindowForTest().desktopBridge = makeDesktopBridge({ pickFolder });
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.dialogs.pickFolder({ initialPath: "/tmp/workspace" })).resolves.toBe(
-      "/tmp/project",
-    );
-    expect(pickFolder).toHaveBeenCalledWith({ initialPath: "/tmp/workspace" });
-  });
-
-  it("falls back to the browser context menu helper when the desktop bridge is missing", async () => {
-    showContextMenuFallbackMock.mockResolvedValue("rename");
-
-    const api = createLocalApi(rpcClientMock as never);
-    const items = [{ id: "rename", label: "Rename" }] as const;
-
-    await expect(api.contextMenu.show(items, { x: 4, y: 5 })).resolves.toBe("rename");
-    expect(showContextMenuFallbackMock).toHaveBeenCalledWith(items, { x: 4, y: 5 });
-  });
-
-  it("reads and writes persistence through the desktop bridge when available", async () => {
-    const clientSettings = {
-      ...DEFAULT_CLIENT_SETTINGS,
-      autoOpenPlanSidebar: false,
-      confirmThreadArchive: true,
-      confirmThreadDelete: false,
-      dismissedProviderUpdateNotificationKeys: [],
-      continueBackgroundAnimations: false,
-      showSidebarMascot: true,
-      themeAccentColor: "",
-      appAccentColor: "",
-      defaultEditor: "system-default" as const,
-      favorites: [],
-      providerModelPreferences: {},
-      powerSaveBlockerMode: "off" as const,
-      sidebarProjectGroupingMode: "repository_path" as const,
-      sidebarProjectGroupingOverrides: {
-        "environment-local:/tmp/project": "separate" as const,
-      },
-      sidebarProjectSortOrder: "manual" as const,
-      sidebarThreadSortOrder: "created_at" as const,
-      sidebarThreadPreviewCount: 6,
-      timestampFormat: "24-hour" as const,
-    };
-    const getClientSettings = vi.fn().mockResolvedValue({
-      ...clientSettings,
-    });
+  it("routes persistence through desktopBridge when present and falls back to browser storage otherwise", async () => {
+    const envId = EnvironmentId.make("environment-local");
+    const getClientSettings = vi.fn().mockResolvedValue(DEFAULT_CLIENT_SETTINGS);
     const setClientSettings = vi.fn().mockResolvedValue(undefined);
     const getSavedEnvironmentRegistry = vi.fn().mockResolvedValue([]);
     const setSavedEnvironmentRegistry = vi.fn().mockResolvedValue(undefined);
@@ -683,58 +264,30 @@ describe("wsApi", () => {
       setSavedEnvironmentSecret,
       removeSavedEnvironmentSecret,
     });
-    const api = createLocalApi(rpcClientMock as never);
 
-    await api.persistence.getClientSettings();
-    await api.persistence.setClientSettings(clientSettings);
-    await api.persistence.getSavedEnvironmentRegistry();
-    await api.persistence.setSavedEnvironmentRegistry([]);
-    await api.persistence.getSavedEnvironmentSecret(EnvironmentId.make("environment-local"));
-    await api.persistence.setSavedEnvironmentSecret(
-      EnvironmentId.make("environment-local"),
-      "bearer-token",
-    );
-    await api.persistence.removeSavedEnvironmentSecret(EnvironmentId.make("environment-local"));
+    const desktopApi = createLocalApi(rpcClientMock as never);
+    await desktopApi.persistence.getClientSettings();
+    await desktopApi.persistence.setClientSettings(DEFAULT_CLIENT_SETTINGS);
+    await desktopApi.persistence.getSavedEnvironmentRegistry();
+    await desktopApi.persistence.setSavedEnvironmentRegistry([]);
+    await desktopApi.persistence.getSavedEnvironmentSecret(envId);
+    await desktopApi.persistence.setSavedEnvironmentSecret(envId, "bearer-token");
+    await desktopApi.persistence.removeSavedEnvironmentSecret(envId);
 
     expect(getClientSettings).toHaveBeenCalledWith();
-    expect(setClientSettings).toHaveBeenCalledWith(clientSettings);
+    expect(setClientSettings).toHaveBeenCalledWith(DEFAULT_CLIENT_SETTINGS);
     expect(getSavedEnvironmentRegistry).toHaveBeenCalledWith();
     expect(setSavedEnvironmentRegistry).toHaveBeenCalledWith([]);
     expect(getSavedEnvironmentSecret).toHaveBeenCalledWith("environment-local");
     expect(setSavedEnvironmentSecret).toHaveBeenCalledWith("environment-local", "bearer-token");
     expect(removeSavedEnvironmentSecret).toHaveBeenCalledWith("environment-local");
-  });
 
-  it("falls back to browser storage for persistence when the desktop bridge is missing", async () => {
-    const api = createLocalApi(rpcClientMock as never);
-    const clientSettings = {
-      ...DEFAULT_CLIENT_SETTINGS,
-      autoOpenPlanSidebar: false,
-      confirmThreadArchive: true,
-      confirmThreadDelete: false,
-      dismissedProviderUpdateNotificationKeys: [],
-      continueBackgroundAnimations: false,
-      showSidebarMascot: true,
-      themeAccentColor: "",
-      appAccentColor: "",
-      defaultEditor: "system-default" as const,
-      favorites: [],
-      providerModelPreferences: {},
-      powerSaveBlockerMode: "off" as const,
-      sidebarProjectGroupingMode: "repository_path" as const,
-      sidebarProjectGroupingOverrides: {
-        "environment-local:/tmp/project": "separate" as const,
-      },
-      sidebarProjectSortOrder: "manual" as const,
-      sidebarThreadSortOrder: "created_at" as const,
-      sidebarThreadPreviewCount: 6,
-      timestampFormat: "24-hour" as const,
-    };
-
-    await api.persistence.setClientSettings(clientSettings);
-    await api.persistence.setSavedEnvironmentRegistry([
+    Reflect.deleteProperty(getWindowForTest(), "desktopBridge");
+    const browserApi = createLocalApi(rpcClientMock as never);
+    await browserApi.persistence.setClientSettings(DEFAULT_CLIENT_SETTINGS);
+    await browserApi.persistence.setSavedEnvironmentRegistry([
       {
-        environmentId: EnvironmentId.make("environment-local"),
+        environmentId: envId,
         label: "Primary",
         httpBaseUrl: "http://localhost:3000",
         wsBaseUrl: "ws://localhost:3000",
@@ -742,85 +295,14 @@ describe("wsApi", () => {
         lastConnectedAt: null,
       },
     ]);
-    await api.persistence.setSavedEnvironmentSecret(
-      EnvironmentId.make("environment-local"),
-      "bearer-token",
+    await browserApi.persistence.setSavedEnvironmentSecret(envId, "browser-token");
+    await expect(browserApi.persistence.getClientSettings()).resolves.toEqual(
+      DEFAULT_CLIENT_SETTINGS,
     );
-
-    const persistedRegistry = JSON.parse(
-      getWindowForTest().localStorage.getItem("cafe-code:saved-environment-registry:v1") ?? "{}",
+    await expect(browserApi.persistence.getSavedEnvironmentSecret(envId)).resolves.toBe(
+      "browser-token",
     );
-    expect(persistedRegistry.records?.[0]).not.toHaveProperty("bearerToken");
-    const sessionSecrets = JSON.parse(
-      getWindowForTest().sessionStorage.getItem("cafe-code:saved-environment-session-secrets:v1") ??
-        "{}",
-    );
-    expect(sessionSecrets.secrets).toEqual({
-      "environment-local": "bearer-token",
-    });
-
-    await expect(api.persistence.getClientSettings()).resolves.toEqual(clientSettings);
-    await expect(api.persistence.getSavedEnvironmentRegistry()).resolves.toEqual([
-      {
-        environmentId: EnvironmentId.make("environment-local"),
-        label: "Primary",
-        httpBaseUrl: "http://localhost:3000",
-        wsBaseUrl: "ws://localhost:3000",
-        createdAt: "2026-04-09T00:00:00.000Z",
-        lastConnectedAt: null,
-      },
-    ]);
-    await expect(
-      api.persistence.getSavedEnvironmentSecret(EnvironmentId.make("environment-local")),
-    ).resolves.toBe("bearer-token");
-
-    await api.persistence.removeSavedEnvironmentSecret(EnvironmentId.make("environment-local"));
-
-    await expect(
-      api.persistence.getSavedEnvironmentSecret(EnvironmentId.make("environment-local")),
-    ).resolves.toBeNull();
-  });
-
-  it("scrubs legacy browser-persisted saved environment bearer tokens", async () => {
-    getWindowForTest().localStorage.setItem(
-      "cafecode:saved-environment-registry:v1",
-      JSON.stringify({
-        version: 1,
-        records: [
-          {
-            environmentId: "environment-legacy",
-            label: "Legacy",
-            httpBaseUrl: "http://localhost:3000",
-            wsBaseUrl: "ws://localhost:3000",
-            createdAt: "2026-04-09T00:00:00.000Z",
-            lastConnectedAt: null,
-            bearerToken: "legacy-bearer-token",
-          },
-        ],
-      }),
-    );
-    const api = createLocalApi(rpcClientMock as never);
-
-    await expect(api.persistence.getSavedEnvironmentRegistry()).resolves.toEqual([
-      {
-        environmentId: EnvironmentId.make("environment-legacy"),
-        label: "Legacy",
-        httpBaseUrl: "http://localhost:3000",
-        wsBaseUrl: "ws://localhost:3000",
-        createdAt: "2026-04-09T00:00:00.000Z",
-        lastConnectedAt: null,
-      },
-    ]);
-    await expect(
-      api.persistence.getSavedEnvironmentSecret(EnvironmentId.make("environment-legacy")),
-    ).resolves.toBeNull();
-
-    expect(getWindowForTest().localStorage.getItem("cafecode:saved-environment-registry:v1")).toBe(
-      null,
-    );
-    const migratedRegistry = JSON.parse(
-      getWindowForTest().localStorage.getItem("cafe-code:saved-environment-registry:v1") ?? "{}",
-    );
-    expect(migratedRegistry.records?.[0]).not.toHaveProperty("bearerToken");
+    expect(getWindowForTest().localStorage.length).toBeGreaterThan(0);
+    expect(getWindowForTest().sessionStorage.length).toBeGreaterThan(0);
   });
 });

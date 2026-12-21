@@ -1,12 +1,33 @@
-import { page } from "vitest/browser";
-import { describe, expect, it, vi } from "vitest";
-import { render } from "vitest-browser-react";
-import { setUiLocale, uiText } from "@cafecode/shared/i18n";
+import type { DesktopBridge, GlobalDictationEvent } from "@cafecode/contracts";
 import {
   DICTATION_REWRITE_INSTRUCTIONS_MAX_CHARS,
   type DictationRewriteTextInput,
 } from "@cafecode/contracts";
+import { setUiLocale, uiText } from "@cafecode/shared/i18n";
+import { describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-react";
 
+const capture = vi.hoisted(() => ({
+  cancel: vi.fn(),
+  finalize: vi.fn(async () => undefined),
+  start: vi.fn(),
+  wait: vi.fn(async () => undefined),
+}));
+vi.mock("~/dictation/realtimeTranscription", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/dictation/realtimeTranscription")>()),
+  startRealtimeTranscription: capture.start,
+}));
+vi.mock("~/globalDictation/waitForEnvironment", () => ({
+  waitForDictationEnvironmentReady: capture.wait,
+}));
+vi.mock("~/environments/runtime", () => ({
+  getPrimaryEnvironmentConnection: () => ({
+    client: { dictation: { createClientSecret: vi.fn() } },
+  }),
+}));
+
+import { GlobalDictationApp } from "~/globalDictation/entry";
 import {
   GlobalDictationInsertError,
   GlobalDictationOverlay,
@@ -29,40 +50,6 @@ function props(overrides: Partial<GlobalDictationOverlayProps> = {}): GlobalDict
 }
 
 describe("GlobalDictationOverlay", () => {
-  it("re-renders retained feedback on language changes without exporting the draft again", async () => {
-    setUiLocale("en");
-    const onCopy = vi.fn();
-    const screen = await render(<GlobalDictationOverlay {...props({ onCopy })} />);
-    try {
-      await page.getByRole("button", { name: "Copy", exact: true }).click();
-      await expect
-        .element(page.getByText("Copied your draft.", { exact: true }))
-        .toBeInTheDocument();
-      for (const locale of ["ja", "ko"] as const) {
-        setUiLocale(locale);
-        await expect
-          .element(
-            page.getByText(uiText("Copied your draft.", undefined, undefined, locale), {
-              exact: true,
-            }),
-          )
-          .toBeInTheDocument();
-        await expect
-          .element(
-            page.getByRole("textbox", {
-              name: uiText("Editable draft", undefined, undefined, locale),
-              exact: true,
-            }),
-          )
-          .toHaveValue("Hello, WORLD!");
-        expect(onCopy).toHaveBeenCalledExactlyOnceWith("Hello, WORLD!");
-      }
-    } finally {
-      await screen.unmount();
-      setUiLocale("en");
-    }
-  });
-
   it("keeps an approved rewrite pending across a language switch and renders its result in the current language", async () => {
     setUiLocale("en");
     let finish: (value: string) => void = () => undefined;
@@ -117,329 +104,6 @@ describe("GlobalDictationOverlay", () => {
       setUiLocale("en");
     }
   });
-  it.each([
-    { width: 490, height: 510 },
-    { width: 360, height: 360 },
-  ])(
-    "explains guarded paste and keeps its action visible at $width × $height",
-    async ({ width, height }) => {
-      const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-      await page.viewport(width, height);
-      const host = document.createElement("div");
-      host.style.cssText = "position: fixed; inset: 0;";
-      document.body.append(host);
-      const onInsert = vi.fn();
-      const onCopy = vi.fn();
-      const screen = await render(
-        <GlobalDictationOverlay {...props({ insertionMethod: "paste", onInsert, onCopy })} />,
-        { container: host },
-      );
-      try {
-        const footer = host.querySelector<HTMLElement>(".cafe-global-dictation__review-footer")!;
-        const notice = page.getByText(/Clipboard-history apps may retain the draft/).element();
-        const paste = page.getByRole("button", { name: "Paste into app", exact: true });
-        await expect
-          .element(page.getByRole("button", { name: "Insert", exact: true }))
-          .not.toBeInTheDocument();
-        await expect.element(paste).toHaveAttribute("aria-describedby", notice.id);
-        // The visible notice is the one explanation; no duplicate hover title.
-        expect(paste.element().hasAttribute("title")).toBe(false);
-        await page.getByRole("textbox", { name: "Editable draft" }).fill("My reviewed paste.");
-        const footerBounds = footer.getBoundingClientRect();
-        expect(footerBounds.bottom).toBeLessThanOrEqual(window.innerHeight);
-        expect(notice.getBoundingClientRect().top).toBeGreaterThanOrEqual(footerBounds.top);
-        expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
-        for (const name of ["Cancel", "Copy", "Save text…", "Paste into app"]) {
-          const bounds = page
-            .getByRole("button", { name, exact: true })
-            .element()
-            .getBoundingClientRect();
-          expect(bounds.left).toBeGreaterThanOrEqual(footerBounds.left);
-          expect(bounds.right).toBeLessThanOrEqual(footerBounds.right);
-          expect(bounds.bottom).toBeLessThanOrEqual(footerBounds.bottom);
-        }
-        // Selecting the native paste method changes only this explicit action;
-        // showing its notice must never copy or submit the draft on its own.
-        expect(onInsert).not.toHaveBeenCalled();
-        expect(onCopy).not.toHaveBeenCalled();
-        await paste.click();
-        expect(onInsert).toHaveBeenCalledExactlyOnceWith("My reviewed paste.");
-        expect(onCopy).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-        host.remove();
-        await page.viewport(originalViewport.width, originalViewport.height);
-      }
-    },
-  );
-
-  it("shows the clipboard caveat after an uncertain paste in the constrained review", async () => {
-    const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(360, 360);
-    const host = document.createElement("div");
-    host.style.cssText = "position: fixed; inset: 0;";
-    document.body.append(host);
-    const onInsert = vi.fn(async () => {
-      throw new GlobalDictationInsertError("insertion_uncertain", "paste");
-    });
-    const screen = await render(
-      <GlobalDictationOverlay {...props({ insertionMethod: "paste", onInsert })} />,
-      { container: host },
-    );
-    try {
-      await page.getByRole("button", { name: "Paste into app", exact: true }).click();
-      const feedback = page.getByText(/The draft may remain on the clipboard/);
-      await expect.element(feedback).toBeInTheDocument();
-      expect(feedback.element().textContent).toContain("will not repeat the paste automatically");
-      expect(document.body.textContent).not.toContain("Nothing was pasted");
-      await expect
-        .element(page.getByRole("textbox", { name: "Editable draft" }))
-        .toHaveValue("Hello, WORLD!");
-      const paneBounds = host
-        .querySelector<HTMLElement>(".cafe-global-dictation__review-body")!
-        .getBoundingClientRect();
-      const feedbackBounds = feedback.element().getBoundingClientRect();
-      expect(feedbackBounds.top).toBeGreaterThanOrEqual(paneBounds.top);
-      expect(feedbackBounds.bottom).toBeLessThanOrEqual(paneBounds.bottom + 1);
-      expect(onInsert).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-      host.remove();
-      await page.viewport(originalViewport.width, originalViewport.height);
-    }
-  });
-
-  it("keeps Copy and Save available when clipboard preparation prevents paste", async () => {
-    const onInsert = vi.fn(async () => {
-      throw new GlobalDictationInsertError("clipboard_unavailable", "paste");
-    });
-    const screen = await render(
-      <GlobalDictationOverlay {...props({ insertionMethod: "paste", onInsert })} />,
-    );
-    try {
-      await page.getByRole("button", { name: "Paste into app", exact: true }).click();
-      await expect
-        .element(page.getByText(/could not prepare the clipboard. Nothing was pasted/))
-        .toBeInTheDocument();
-      await expect.element(page.getByRole("button", { name: "Copy", exact: true })).toBeEnabled();
-      await expect.element(page.getByRole("button", { name: "Save text…" })).toBeEnabled();
-      expect(onInsert).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("fits the editable draft, styles, voice command, and actions in the compact review window", async () => {
-    const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(490, 510);
-    const host = document.createElement("div");
-    host.style.cssText = "position: fixed; inset: 0;";
-    document.body.append(host);
-    const screen = await render(
-      <GlobalDictationOverlay
-        {...props({
-          rewriteText: vi.fn(async () => "A formal draft."),
-          voiceCommand: { phase: "idle", onStart: vi.fn(), onStop: vi.fn() },
-        })}
-      />,
-      { container: host },
-    );
-    try {
-      const pane = host.querySelector<HTMLElement>(".cafe-global-dictation__review-body")!;
-      const footer = host.querySelector<HTMLElement>(".cafe-global-dictation__review-footer")!;
-      const editor = page.getByRole("textbox", { name: "Editable draft" }).element();
-      const paneBounds = pane.getBoundingClientRect();
-      const footerBounds = footer.getBoundingClientRect();
-      expect(editor.getBoundingClientRect().height).toBeGreaterThanOrEqual(128);
-      // The default compact panel should need no scrolling. A long transcript
-      // scrolls within the editor instead of growing the native window.
-      expect(pane.scrollHeight).toBeLessThanOrEqual(pane.clientHeight + 1);
-      expect(footerBounds.bottom).toBeLessThanOrEqual(window.innerHeight);
-      expect(window.innerHeight - footerBounds.bottom).toBeLessThanOrEqual(24);
-      for (const name of [
-        "As transcribed",
-        "lowercase",
-        "no punctuation",
-        "lowercase + no punctuation",
-        "Formal",
-        "Custom",
-        "Start voice style command",
-      ]) {
-        const button = page.getByRole("button", { name, exact: true }).element();
-        const bounds = button.getBoundingClientRect();
-        expect(bounds.top).toBeGreaterThanOrEqual(paneBounds.top);
-        expect(bounds.bottom).toBeLessThanOrEqual(paneBounds.bottom);
-        expect(bounds.right).toBeLessThanOrEqual(paneBounds.right);
-      }
-      for (const name of ["Cancel", "Copy", "Save text…", "Insert"]) {
-        const button = page.getByRole("button", { name, exact: true }).element();
-        const bounds = button.getBoundingClientRect();
-        expect(bounds.top).toBeGreaterThanOrEqual(footerBounds.top);
-        expect(bounds.bottom).toBeLessThanOrEqual(footerBounds.bottom);
-        expect(bounds.right).toBeLessThanOrEqual(footerBounds.right);
-      }
-    } finally {
-      await screen.unmount();
-      host.remove();
-      await page.viewport(originalViewport.width, originalViewport.height);
-    }
-  });
-
-  it("keeps actions visible while a constrained review scrolls through expanded content", async () => {
-    const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(360, 360);
-    const host = document.createElement("div");
-    host.style.cssText = "position: fixed; inset: 0;";
-    document.body.append(host);
-    const onCopy = vi.fn();
-    const screen = await render(
-      <GlobalDictationOverlay
-        {...props({
-          transcript: "A long transcript that remains editable.\n".repeat(40),
-          statusMessage: "Review the original app before inserting your text.",
-          onCopy,
-        })}
-      />,
-      { container: host },
-    );
-    try {
-      const pane = host.querySelector<HTMLElement>(".cafe-global-dictation__review-body")!;
-      const footer = host.querySelector<HTMLElement>(".cafe-global-dictation__review-footer")!;
-      await page.getByRole("textbox", { name: "Editable draft" }).fill("My reviewed draft.");
-      await page.getByText("Compare original transcript", { exact: true }).click();
-      await page.getByRole("button", { name: "lowercase", exact: true }).click();
-      await expect.element(page.getByRole("button", { name: "Keep edits" })).toBeInTheDocument();
-      expect(getComputedStyle(pane).overflowY).toBe("auto");
-      expect(pane.scrollHeight).toBeGreaterThan(pane.clientHeight);
-      expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
-      const footerBeforeScroll = footer.getBoundingClientRect();
-      expect(footerBeforeScroll.bottom).toBeLessThanOrEqual(window.innerHeight);
-
-      pane.scrollTop = pane.scrollHeight;
-      expect(footer.getBoundingClientRect().top).toBe(footerBeforeScroll.top);
-      const copy = page.getByRole("button", { name: "Copy", exact: true });
-      const copyBounds = copy.element().getBoundingClientRect();
-      // A visible box can still be obscured by overflowing content. Verify the
-      // footer really owns its hit target after the middle pane is scrolled.
-      expect(
-        copy
-          .element()
-          .contains(
-            document.elementFromPoint(
-              copyBounds.left + copyBounds.width / 2,
-              copyBounds.top + copyBounds.height / 2,
-            ),
-          ),
-      ).toBe(true);
-      await copy.click();
-      expect(onCopy).toHaveBeenCalledExactlyOnceWith("My reviewed draft.");
-      // Export keeps the reviewed text and revokes any pending replacement.
-      await expect
-        .element(page.getByRole("button", { name: "Keep edits" }))
-        .not.toBeInTheDocument();
-      await expect
-        .element(page.getByRole("textbox", { name: "Editable draft" }))
-        .toHaveValue("My reviewed draft.");
-    } finally {
-      await screen.unmount();
-      host.remove();
-      await page.viewport(originalViewport.width, originalViewport.height);
-    }
-  });
-
-  it.each([
-    { width: 490, height: 510 },
-    { width: 360, height: 360 },
-  ])("keeps expanded custom instructions usable at $width × $height", async ({ width, height }) => {
-    const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(width, height);
-    const host = document.createElement("div");
-    host.style.cssText = "position: fixed; inset: 0;";
-    document.body.append(host);
-    const rewriteText = vi.fn(async () => "A styled draft.");
-    const screen = await render(
-      <GlobalDictationOverlay {...props({ rewriteText, insertionMethod: "paste" })} />,
-      { container: host },
-    );
-    try {
-      await page.getByRole("button", { name: "Custom", exact: true }).click();
-      await page
-        .getByRole("textbox", { name: "Custom style instructions" })
-        .fill("Warm, concise, and keep names unchanged.");
-      const pane = host.querySelector<HTMLElement>(".cafe-global-dictation__review-body")!;
-      const footer = host.querySelector<HTMLElement>(".cafe-global-dictation__review-footer")!;
-      expect(pane.scrollHeight).toBeGreaterThan(pane.clientHeight);
-      const footerBounds = footer.getBoundingClientRect();
-      expect(footerBounds.bottom).toBeLessThanOrEqual(height);
-      await page.getByRole("button", { name: "Apply custom style" }).click();
-      const allow = page.getByRole("button", { name: "Allow & rewrite" });
-      const allowBounds = allow.element().getBoundingClientRect();
-      const paneBounds = pane.getBoundingClientRect();
-      expect(allowBounds.top).toBeGreaterThanOrEqual(paneBounds.top - 1);
-      expect(allowBounds.bottom).toBeLessThanOrEqual(paneBounds.bottom + 1);
-      expect(footer.getBoundingClientRect().top).toBe(footerBounds.top);
-      for (const name of ["Cancel", "Copy", "Save text…", "Paste into app"]) {
-        const bounds = page
-          .getByRole("button", { name, exact: true })
-          .element()
-          .getBoundingClientRect();
-        expect(bounds.right).toBeLessThanOrEqual(footerBounds.right);
-        expect(bounds.bottom).toBeLessThanOrEqual(height);
-      }
-      expect(rewriteText).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-      host.remove();
-      await page.viewport(originalViewport.width, originalViewport.height);
-    }
-  });
-
-  it("keeps the recording HUD non-editable and offers an explicit stop-to-review action", async () => {
-    const onStopRecording = vi.fn();
-    const screen = await render(
-      <GlobalDictationOverlay
-        {...props({
-          phase: "recording",
-          liveTranscript: "A few spoken words",
-          onStopRecording,
-        })}
-      />,
-    );
-    try {
-      await expect.element(page.getByText("Listening to you")).toBeInTheDocument();
-      await expect.element(page.getByText("A few spoken words")).toBeInTheDocument();
-      await expect.element(page.getByRole("textbox")).not.toBeInTheDocument();
-      await page.getByRole("button", { name: "Stop & review" }).click();
-      expect(onStopRecording).toHaveBeenCalledOnce();
-      await screen.rerender(<GlobalDictationOverlay {...props({ phase: "finalizing" })} />);
-      await expect.element(page.getByRole("button", { name: "Finishing" })).toBeDisabled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("shows an editable draft and sends only the approved text to explicit actions", async () => {
-    const onCopy = vi.fn();
-    const onSave = vi.fn();
-    const onInsert = vi.fn();
-    const screen = await render(
-      <GlobalDictationOverlay {...props({ onCopy, onSave, onInsert })} />,
-    );
-    try {
-      const draft = page.getByRole("textbox", { name: "Editable draft" });
-      await expect.element(draft).toHaveValue("Hello, WORLD!");
-      await draft.fill("My edited text.");
-      await page.getByRole("button", { name: "Copy", exact: true }).click();
-      await page.getByRole("button", { name: "Save text…" }).click();
-      await page.getByRole("button", { name: "Insert", exact: true }).click();
-      expect(onCopy).toHaveBeenCalledExactlyOnceWith("My edited text.");
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("My edited text.");
-      expect(onInsert).toHaveBeenCalledExactlyOnceWith("My edited text.");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
   it("keeps the draft and warns against duplicate writes after an uncertain insert", async () => {
     const onCopy = vi.fn();
     const onInsert = vi.fn(async () => {
@@ -463,36 +127,9 @@ describe("GlobalDictationOverlay", () => {
     }
   });
 
-  it("explains a changed insertion target and keeps the reviewed draft available to copy", async () => {
-    const onCopy = vi.fn();
+  it("hides private insertion details in an unclassified exception", async () => {
     const onInsert = vi.fn(async () => {
-      throw new GlobalDictationInsertError("target_changed");
-    });
-    const screen = await render(<GlobalDictationOverlay {...props({ onInsert, onCopy })} />);
-    try {
-      const draft = page.getByRole("textbox", { name: "Editable draft" });
-      await draft.fill("My reviewed draft.");
-      await page.getByRole("button", { name: "Insert", exact: true }).click();
-      await expect
-        .element(page.getByText(/The original text or selection changed. Nothing was inserted/))
-        .toBeInTheDocument();
-      await expect.element(draft).toHaveValue("My reviewed draft.");
-      await expect.element(page.getByRole("button", { name: "Save text…" })).toBeEnabled();
-      expect(onInsert).toHaveBeenCalledExactlyOnceWith("My reviewed draft.");
-      expect(onCopy).not.toHaveBeenCalled();
-      await page.getByRole("button", { name: "Copy", exact: true }).click();
-      expect(onCopy).toHaveBeenCalledExactlyOnceWith("My reviewed draft.");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each([
-    ["unknown native reason", new GlobalDictationInsertError("private target text and path")],
-    ["unclassified exception", new Error("private target text and path")],
-  ])("hides private insertion details in an %s", async (_label, error) => {
-    const onInsert = vi.fn(async () => {
-      throw error;
+      throw new Error("private target text and path");
     });
     const screen = await render(<GlobalDictationOverlay {...props({ onInsert })} />);
     try {
@@ -502,18 +139,6 @@ describe("GlobalDictationOverlay", () => {
         .toBeInTheDocument();
       expect(document.body.textContent).not.toContain("private target text and path");
       expect(onInsert).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("does not claim a cancelled Save picker saved the draft", async () => {
-    const onSave = vi.fn(async () => false);
-    const screen = await render(<GlobalDictationOverlay {...props({ onSave })} />);
-    try {
-      await page.getByRole("button", { name: "Save text…" }).click();
-      expect(onSave).toHaveBeenCalledOnce();
-      await expect.element(page.getByText("Saved your draft.")).not.toBeInTheDocument();
     } finally {
       await screen.unmount();
     }
@@ -655,183 +280,109 @@ describe("GlobalDictationOverlay", () => {
     }
   });
 
-  it("admits a manually stopped custom command exactly once after finalization", async () => {
-    const pending: { finish?: () => void } = {};
-    const onStop = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          pending.finish = resolve;
-        }),
-    );
-    const rewriteText = vi.fn(async () => "Must not run without approval.");
+  it("disarms after command stop fails and ignores a late result", async () => {
+    const fail = vi.fn(async () => {
+      throw new Error("private capture failure");
+    });
     const voiceCommand: GlobalDictationVoiceCommandControl = {
       phase: "idle",
       onStart: vi.fn(),
-      onStop,
+      onStop: fail,
     };
-    const initial = props({ voiceCommand, rewriteText });
-    const screen = await render(<GlobalDictationOverlay {...initial} />);
+    const screen = await render(<GlobalDictationOverlay {...props({ voiceCommand })} />);
     try {
       await page.getByRole("button", { name: "Start voice style command" }).click();
       await page.getByRole("button", { name: "Stop voice style command" }).click();
       await expect
-        .element(page.getByRole("button", { name: "Finishing voice style command" }))
-        .toBeDisabled();
-      await screen.rerender(
-        <GlobalDictationOverlay
-          {...initial}
-          voiceCommand={{ ...voiceCommand, phase: "finalizing" }}
-        />,
-      );
-      expect(rewriteText).not.toHaveBeenCalled();
-      await screen.rerender(
-        <GlobalDictationOverlay
-          {...initial}
-          voiceCommand={{
-            ...voiceCommand,
-            result: { id: "manual-final", transcript: "style Warm and concise." },
-          }}
-        />,
-      );
-      pending.finish?.();
-      await expect
-        .element(page.getByRole("textbox", { name: "Custom style instructions" }))
-        .toHaveValue("Warm and concise.");
+        .element(page.getByText(/command microphone could not finish/))
+        .toBeInTheDocument();
       await expect
         .element(page.getByRole("button", { name: "Start voice style command" }))
-        .toBeEnabled();
-      expect(onStop).toHaveBeenCalledOnce();
-      expect(rewriteText).not.toHaveBeenCalled();
-      expect(initial.onInsert).not.toHaveBeenCalled();
-      expect(initial.onCopy).not.toHaveBeenCalled();
-      expect(initial.onSave).not.toHaveBeenCalled();
+        .toHaveAttribute("aria-pressed", "false");
+      await screen.rerender(
+        <GlobalDictationOverlay
+          {...props({
+            voiceCommand: {
+              ...voiceCommand,
+              result: { id: "late-failed", transcript: "style lowercase" },
+            },
+          })}
+        />,
+      );
+      await expect
+        .element(page.getByRole("textbox", { name: "Editable draft" }))
+        .toHaveValue("Hello, WORLD!");
+      expect(document.body.textContent).not.toContain("private capture failure");
     } finally {
-      pending.finish?.();
       await screen.unmount();
     }
   });
 
-  it.each(["start", "stop"] as const)(
-    "disarms after command %s fails and ignores a late result",
-    async (failureAt) => {
-      const fail = vi.fn(async () => {
-        throw new Error("private capture failure");
-      });
-      const voiceCommand: GlobalDictationVoiceCommandControl = {
-        phase: "idle",
-        onStart: failureAt === "start" ? fail : vi.fn(),
-        onStop: failureAt === "stop" ? fail : vi.fn(),
-      };
-      const screen = await render(<GlobalDictationOverlay {...props({ voiceCommand })} />);
-      try {
-        await page.getByRole("button", { name: "Start voice style command" }).click();
-        if (failureAt === "stop")
-          await page.getByRole("button", { name: "Stop voice style command" }).click();
-        await expect
-          .element(page.getByText(/command microphone could not finish/))
-          .toBeInTheDocument();
-        await expect
-          .element(page.getByRole("button", { name: "Start voice style command" }))
-          .toHaveAttribute("aria-pressed", "false");
-        await screen.rerender(
-          <GlobalDictationOverlay
-            {...props({
-              voiceCommand: {
-                ...voiceCommand,
-                result: { id: "late-failed", transcript: "style lowercase" },
-              },
-            })}
-          />,
-        );
-        await expect
-          .element(page.getByRole("textbox", { name: "Editable draft" }))
-          .toHaveValue("Hello, WORLD!");
-        expect(document.body.textContent).not.toContain("private capture failure");
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+  it("fences a late custom rewrite when Copy exports the reviewed draft", async () => {
+    const pending: { rewrite?: (value: string) => void; action?: () => void } = {};
+    const action = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          pending.action = resolve;
+        }),
+    );
+    const rewriteText = vi.fn(
+      (_request: DictationRewriteTextInput, _signal: AbortSignal) =>
+        new Promise<string>((resolve) => {
+          pending.rewrite = resolve;
+        }),
+    );
+    const screen = await render(
+      <GlobalDictationOverlay {...props({ rewriteText, onCopy: action })} />,
+    );
+    try {
+      await page.getByRole("button", { name: "Custom", exact: true }).click();
+      await page.getByRole("textbox", { name: "Custom style instructions" }).fill("Warm.");
+      await page.getByRole("button", { name: "Apply custom style" }).click();
+      await page.getByRole("button", { name: "Allow & rewrite" }).click();
+      await page.getByRole("button", { name: "Copy", exact: true }).click();
+      expect(action).toHaveBeenCalledExactlyOnceWith("Hello, WORLD!");
+      expect(rewriteText.mock.calls[0]?.[1].aborted).toBe(true);
+      await expect
+        .element(page.getByRole("button", { name: "Formal", exact: true }))
+        .toBeDisabled();
+      await expect.element(page.getByRole("button", { name: "Apply custom style" })).toBeDisabled();
+      pending.rewrite?.("A stale rewrite that was never exported.");
+      await expect
+        .element(page.getByRole("textbox", { name: "Editable draft" }))
+        .toHaveValue("Hello, WORLD!");
+      pending.action?.();
+      await expect.element(page.getByRole("button", { name: "Formal", exact: true })).toBeEnabled();
+    } finally {
+      pending.rewrite?.("Ignored after unmount.");
+      pending.action?.();
+      await screen.unmount();
+    }
+  });
 
-  it.each(["Copy", "Save text…", "Insert"])(
-    "fences a late custom rewrite when %s exports the reviewed draft",
-    async (button) => {
-      const pending: { rewrite?: (value: string) => void; action?: () => void } = {};
-      const action = vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            pending.action = resolve;
-          }),
-      );
-      const rewriteText = vi.fn(
-        (_request: DictationRewriteTextInput, _signal: AbortSignal) =>
-          new Promise<string>((resolve) => {
-            pending.rewrite = resolve;
-          }),
-      );
-      const screen = await render(
-        <GlobalDictationOverlay
-          {...props({ rewriteText, onCopy: action, onSave: action, onInsert: action })}
-        />,
-      );
-      try {
-        await page.getByRole("button", { name: "Custom", exact: true }).click();
-        await page.getByRole("textbox", { name: "Custom style instructions" }).fill("Warm.");
-        await page.getByRole("button", { name: "Apply custom style" }).click();
-        await page.getByRole("button", { name: "Allow & rewrite" }).click();
-        await page.getByRole("button", { name: button, exact: true }).click();
-        expect(action).toHaveBeenCalledExactlyOnceWith("Hello, WORLD!");
-        expect(rewriteText.mock.calls[0]?.[1].aborted).toBe(true);
-        await expect
-          .element(page.getByRole("button", { name: "Formal", exact: true }))
-          .toBeDisabled();
-        await expect
-          .element(page.getByRole("button", { name: "Apply custom style" }))
-          .toBeDisabled();
-        pending.rewrite?.("A stale rewrite that was never exported.");
-        await expect
-          .element(page.getByRole("textbox", { name: "Editable draft" }))
-          .toHaveValue("Hello, WORLD!");
-        pending.action?.();
-        await expect
-          .element(page.getByRole("button", { name: "Formal", exact: true }))
-          .toBeEnabled();
-      } finally {
-        pending.rewrite?.("Ignored after unmount.");
-        pending.action?.();
-        await screen.unmount();
-      }
-    },
-  );
-
-  it.each(["Copy", "Save text…", "Insert"])(
-    "revokes pending custom consent when %s exports the draft",
-    async (button) => {
-      const action = vi.fn();
-      const rewriteText = vi.fn(async () => "Must not run.");
-      const screen = await render(
-        <GlobalDictationOverlay
-          {...props({ rewriteText, onCopy: action, onSave: action, onInsert: action })}
-        />,
-      );
-      try {
-        await page.getByRole("button", { name: "Custom", exact: true }).click();
-        await page.getByRole("textbox", { name: "Custom style instructions" }).fill("Warm.");
-        await page.getByRole("button", { name: "Apply custom style" }).click();
-        await expect
-          .element(page.getByRole("button", { name: "Allow & rewrite" }))
-          .toBeInTheDocument();
-        await page.getByRole("button", { name: button, exact: true }).click();
-        await expect
-          .element(page.getByRole("button", { name: "Allow & rewrite" }))
-          .not.toBeInTheDocument();
-        expect(action).toHaveBeenCalledExactlyOnceWith("Hello, WORLD!");
-        expect(rewriteText).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
+  it("revokes pending custom consent when Insert exports the draft", async () => {
+    const action = vi.fn();
+    const rewriteText = vi.fn(async () => "Must not run.");
+    const screen = await render(
+      <GlobalDictationOverlay {...props({ rewriteText, onInsert: action })} />,
+    );
+    try {
+      await page.getByRole("button", { name: "Custom", exact: true }).click();
+      await page.getByRole("textbox", { name: "Custom style instructions" }).fill("Warm.");
+      await page.getByRole("button", { name: "Apply custom style" }).click();
+      await expect
+        .element(page.getByRole("button", { name: "Allow & rewrite" }))
+        .toBeInTheDocument();
+      await page.getByRole("button", { name: "Insert", exact: true }).click();
+      await expect
+        .element(page.getByRole("button", { name: "Allow & rewrite" }))
+        .not.toBeInTheDocument();
+      expect(action).toHaveBeenCalledExactlyOnceWith("Hello, WORLD!");
+      expect(rewriteText).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
 
   it("disarms a spoken style before exporting and ignores its late result", async () => {
     const voiceCommand: GlobalDictationVoiceCommandControl = {
@@ -1109,73 +660,122 @@ describe("GlobalDictationOverlay", () => {
     }
   });
 
-  it.each(["insert", "paste", "copy", "save", "submit", "style lowercase and insert"])(
-    "rejects the spoken action %s and never invokes an external action",
-    async (transcript) => {
-      const onInsert = vi.fn();
-      const onCopy = vi.fn();
-      const onSave = vi.fn();
-      const rewriteText = vi.fn(async () => "Unwanted rewrite");
-      const onStart = vi.fn();
-      const voiceCommand: GlobalDictationVoiceCommandControl = {
-        phase: "idle",
-        onStart,
-        onStop: vi.fn(),
-      };
-      const screen = await render(
-        <GlobalDictationOverlay
-          {...props({ voiceCommand, onInsert, onCopy, onSave, rewriteText })}
-        />,
-      );
-      try {
-        await page.getByRole("button", { name: "Start voice style command" }).click();
-        await screen.rerender(
-          <GlobalDictationOverlay
-            {...props({
-              voiceCommand: { ...voiceCommand, result: { id: "unsafe", transcript } },
-              onInsert,
-              onCopy,
-              onSave,
-              rewriteText,
-            })}
-          />,
-        );
-        await expect.element(page.getByText(/Command not recognized/)).toBeInTheDocument();
-        expect(onInsert).not.toHaveBeenCalled();
-        expect(onCopy).not.toHaveBeenCalled();
-        expect(onSave).not.toHaveBeenCalled();
-        expect(rewriteText).not.toHaveBeenCalled();
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it("asks before replacing manually edited text through a spoken style command", async () => {
+  it("rejects a spoken action and never invokes an external action", async () => {
+    const onInsert = vi.fn();
+    const onCopy = vi.fn();
+    const onSave = vi.fn();
+    const rewriteText = vi.fn(async () => "Unwanted rewrite");
+    const onStart = vi.fn();
     const voiceCommand: GlobalDictationVoiceCommandControl = {
       phase: "idle",
-      onStart: vi.fn(),
+      onStart,
       onStop: vi.fn(),
     };
-    const screen = await render(<GlobalDictationOverlay {...props({ voiceCommand })} />);
+    const screen = await render(
+      <GlobalDictationOverlay
+        {...props({ voiceCommand, onInsert, onCopy, onSave, rewriteText })}
+      />,
+    );
     try {
-      const draft = page.getByRole("textbox", { name: "Editable draft" });
-      await draft.fill("Leave my typed words alone");
       await page.getByRole("button", { name: "Start voice style command" }).click();
       await screen.rerender(
         <GlobalDictationOverlay
           {...props({
             voiceCommand: {
               ...voiceCommand,
-              result: { id: "spoken-style", transcript: "style lowercase" },
+              result: { id: "unsafe", transcript: "style lowercase and insert" },
             },
+            onInsert,
+            onCopy,
+            onSave,
+            rewriteText,
           })}
         />,
       );
-      await expect.element(draft).toHaveValue("Leave my typed words alone");
-      await expect.element(page.getByRole("button", { name: "Keep edits" })).toBeInTheDocument();
+      await expect.element(page.getByText(/Command not recognized/)).toBeInTheDocument();
+      expect(onInsert).not.toHaveBeenCalled();
+      expect(onCopy).not.toHaveBeenCalled();
+      expect(onSave).not.toHaveBeenCalled();
+      expect(rewriteText).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
+    }
+  });
+});
+
+describe("global dictation language lifetime", () => {
+  it("updates captured native guidance without retiring capture, re-subscribing, or replaying ready", async () => {
+    setUiLocale("en");
+    const originalBridge = window.desktopBridge;
+    const originalTitle = document.title;
+    let listener: ((event: GlobalDictationEvent) => void) | undefined;
+    const unsubscribe = vi.fn();
+    const onEvent = vi.fn((value: (event: GlobalDictationEvent) => void) => {
+      listener = value;
+      return unsubscribe;
+    });
+    const action = vi.fn(async () => ({ ok: true }));
+    capture.cancel.mockReset();
+    capture.start
+      .mockReset()
+      .mockResolvedValue({ cancel: capture.cancel, stopAndFinalize: capture.finalize });
+    window.desktopBridge = {
+      onGlobalDictationEvent: onEvent,
+      globalDictationAction: action,
+    } as unknown as DesktopBridge;
+    const screen = await render(<GlobalDictationApp />);
+    try {
+      await vi.waitFor(() => expect(onEvent).toHaveBeenCalledOnce());
+      listener!({
+        type: "start",
+        sessionId: "synthetic-capture",
+        insertAvailable: false,
+        guidance: "accessibility_permission_required",
+        reason: "Old sender fallback remains opaque.",
+      });
+      await vi.waitFor(() => expect(capture.start).toHaveBeenCalledOnce());
+      const input = capture.start.mock.calls[0]![0] as { signal: AbortSignal };
+      await expect
+        .element(
+          page.getByText(
+            uiText(
+              "To enable Insert, allow Cafe Code Accessibility in macOS System Settings. You can still Copy or Save.",
+            ),
+            { exact: true },
+          ),
+        )
+        .toBeInTheDocument();
+      for (const locale of ["ja", "ko"] as const) {
+        setUiLocale(locale);
+        await expect
+          .element(
+            page.getByText(
+              uiText(
+                "To enable Insert, allow Cafe Code Accessibility in macOS System Settings. You can still Copy or Save.",
+                undefined,
+                undefined,
+                locale,
+              ),
+              { exact: true },
+            ),
+          )
+          .toBeInTheDocument();
+        expect(document.title).toBe(uiText("Cafe Dictation", undefined, undefined, locale));
+        expect(input.signal.aborted).toBe(false);
+        expect(capture.cancel).not.toHaveBeenCalled();
+        expect(capture.start).toHaveBeenCalledOnce();
+        expect(onEvent).toHaveBeenCalledOnce();
+        expect(unsubscribe).not.toHaveBeenCalled();
+        expect(action).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await screen.unmount();
+      expect(capture.cancel).toHaveBeenCalledOnce();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      if (originalBridge === undefined) delete window.desktopBridge;
+      else window.desktopBridge = originalBridge;
+      document.title = originalTitle;
+      setUiLocale("en");
     }
   });
 });

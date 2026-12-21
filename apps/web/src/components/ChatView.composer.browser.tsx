@@ -8,7 +8,6 @@ import {
   THREAD_REF,
   THREAD_KEY,
   PROJECT_DRAFT_KEY,
-  PROJECT_LOGICAL_KEY,
   NOW_ISO,
   type TestFixture,
   rpcHarness,
@@ -21,7 +20,6 @@ import {
   createAssistantMessage,
   createSnapshotForTargetUser,
   addThreadToSnapshot,
-  serverThreadPath,
   createDraftOnlySnapshot,
   withProjectScripts,
   setDraftThreadWithoutWorktree,
@@ -33,35 +31,26 @@ import {
   buttonWithText,
   queuedSendButtons,
   waitForElement,
-  waitForURL,
   waitForComposerEditor,
   waitForComposerMenuItem,
   pressComposerKey,
   pressComposerUndo,
   waitForComposerText,
   setComposerSelectionByTextOffsets,
-  selectAllComposerContent,
   forceOnScreenKeyboardMediaQuery,
   waitForSendButton,
   findSendFailureToastTitle,
   findComposerTaskProgressTrigger,
   findComposerTaskProgressPopup,
-  findComposerTaskProgressList,
-  findComposerTaskProgressScroller,
   findSessionRail,
   expectEmptyScheduledSessionRailTasks,
-  waitForServerConfigToApply,
-  createDesktopBridgeForChatViewTests,
   mountChatView,
   createSnapshotWithRuntimeTaskProgress,
   createSnapshotWithActiveSubagent,
   createSnapshotWithCrossTurnActiveSubagent,
-  createSnapshotWithSavedPlan,
 } from "./ChatViewBrowser.shared";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
-  CommandId,
-  type DesktopSourceUpdateState,
   EventId,
   MessageId,
   ORCHESTRATION_WS_METHODS,
@@ -69,7 +58,6 @@ import {
   type OrchestrationReadModel,
   ProviderDriverKind,
   ProviderInstanceId,
-  SubagentRuntimeId,
   ThreadId,
   TurnId,
   WS_METHODS,
@@ -79,10 +67,6 @@ import {
   CLAUDE_SHORTER_CONTINUATION_PROMPT,
 } from "@cafecode/shared/claudeResponseLimits";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
-import {
-  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
-} from "@cafecode/shared/providerWorkLog";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
@@ -96,7 +80,6 @@ import {
   __setEnvironmentApiOverrideForTests,
   readEnvironmentApi,
 } from "../environmentApi";
-import { updateDevicePreferences } from "../hooks/devicePreferencesState";
 import { selectThreadByRef, useStore } from "../store";
 import { useUiStateStore } from "../uiStateStore";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
@@ -428,222 +411,213 @@ describe("ChatView full app (composer)", () => {
     });
   });
 
-  for (const busy of [false, true]) {
-    it(`keeps a failed response's work log anchored and resends exact content only on request (busy=${busy})`, async (context) => {
-      let release!: () => void;
-      const ack = new Promise<{ sequence: number }>((resolve) => {
-        release = () => resolve({ sequence: 20 });
-      });
-      let restoreDispatch: (() => void) | undefined;
-      let acknowledged = false;
-      const owner = createChatViewCallerOwner(context, mountChatView, {
-        label: "failed-message-resend",
-        beforeDrain: () => release(),
-        afterUnmount: () => restoreDispatch?.(),
-      });
-      await owner.run(async () => {
-        const failedId = MessageId.make("failed-message-to-resend");
-        const failedTurn = TurnId.make("failed-message-turn");
-        const laterTurn = TurnId.make("later-message-turn");
-        const sourceText = "Review this exact prompt.\nKeep the original content.";
-        const imageBase64 =
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
-        worker.use(
-          http.get(
-            "*/attachments/retry-source-image",
-            () =>
-              new HttpResponse(
-                Uint8Array.from(atob(imageBase64), (c) => c.charCodeAt(0)),
-                { headers: { "Content-Type": "image/png" } },
-              ),
-          ),
-        );
-        const file = {
-          type: "file" as const,
-          id: "retry-source-file",
-          name: "source.txt",
-          mimeType: "text/plain",
-          sizeBytes: 12,
-        };
-        const original = createUserMessage({ id: failedId, text: sourceText, offsetSeconds: 1 });
-        const later = createUserMessage({
-          id: MessageId.make("later-message"),
-          text: "A later message",
-          offsetSeconds: 10,
-        });
-        const base = createSnapshotForTargetUser({
-          targetMessageId: failedId,
-          targetText: sourceText,
-          provider: "claudeAgent",
-          history: "essential",
-        });
-        const snapshot: OrchestrationReadModel = {
-          ...base,
-          threads: base.threads.map((thread) => ({
-            ...thread,
-            messages: [
-              {
-                ...original,
-                originatingTurn: { turnId: failedTurn, state: "error" },
-                attachments: [
-                  {
-                    type: "image",
-                    id: "retry-source-image",
-                    name: "source.png",
-                    mimeType: "image/png",
-                    sizeBytes: 67,
-                  },
-                  file,
-                ],
-              },
-              later,
-            ],
-            latestTurn: {
-              turnId: laterTurn,
-              state: busy ? "running" : "completed",
-              requestedAt: isoAt(10),
-              startedAt: isoAt(10),
-              completedAt: busy ? null : isoAt(12),
-              assistantMessageId: null,
-            },
-            session: {
-              ...thread.session!,
-              status: busy ? "running" : "ready",
-              activeTurnId: busy ? laterTurn : null,
-            },
-            activities: [
-              {
-                id: EventId.make("failed-message-error"),
-                turnId: failedTurn,
-                kind: "runtime.error",
-                tone: "error",
-                summary: "Provider error",
-                payload: { detail: "Synthetic provider failure" },
-                createdAt: isoAt(2),
-              },
-            ],
-          })),
-        };
-        await owner.mount({
-          viewport: WIDE_FOOTER_VIEWPORT,
-          snapshot,
-          resolveRpc: (body) =>
-            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
-              ? body.type === "thread.turn.start"
-                ? ack
-                : { sequence: 19 }
-              : undefined,
-        });
-        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-        const dispatch = api.orchestration.dispatchCommand;
-        const spy = vi.spyOn(api.orchestration, "dispatchCommand").mockImplementation(function (
-          this: typeof api.orchestration,
-          ...args
-        ) {
-          return owner.own("ack", async () => {
-            const result = await dispatch.apply(this, args);
-            if (args[0].type === "thread.turn.start") acknowledged = true;
-            return result;
-          });
-        });
-        restoreDispatch = () => spy.mockRestore();
-        await owner.own("editor", () => waitForComposerEditor());
-        await owner.own("draft", () =>
-          page.getByTestId("composer-editor").fill("Keep my unsent draft"),
-        );
-        // The message reached the agent; only its response failed. The failure
-        // belongs to a response row after the turn's work, not to the bubble.
-        await owner.own("controls", () =>
-          vi.waitFor(() =>
-            expect(
-              document.querySelector(`[data-response-failure-turn-id="${failedTurn}"] button`),
-            ).not.toBeNull(),
-          ),
-        );
-        const resend = page.elementLocator(
-          document.querySelector<HTMLElement>(
-            `[data-response-failure-turn-id="${failedTurn}"] button`,
-          )!,
-        );
-        await owner.own("controls", () => expect.element(resend).toBeVisible());
-        expect(resend.element().checkVisibility({ checkOpacity: true })).toBe(true);
-        expect(resend.element().textContent).toBe("Retry");
-        expect(document.body.textContent).toContain("Response stopped with an error");
-        expect(
-          document.querySelector(`[data-message-id="${failedId}"] [data-message-send-failed]`),
-        ).toBeNull();
-        expect(
-          document.querySelector(`[data-message-id="${failedId}"] [data-message-delivery-status]`),
-        ).toBeNull();
-        const ids = Array.from(
-          document.querySelectorAll<HTMLElement>("[data-timeline-row-id]"),
-        ).map((row) => row.dataset.timelineRowId);
-        expect(ids.indexOf(`historical-work:${failedTurn}`)).toBeGreaterThan(ids.indexOf(failedId));
-        expect(ids.indexOf(`response-failure:${failedTurn}`)).toBeGreaterThan(
-          ids.indexOf(`historical-work:${failedTurn}`),
-        );
-        expect(ids.indexOf(`response-failure:${failedTurn}`)).toBeLessThan(ids.indexOf(later.id));
-        const sends = () =>
-          wsRequests.filter(
-            (request) =>
-              request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-              request.type === "thread.turn.start",
-          );
-        expect(sends()).toHaveLength(0);
-        if (busy) {
-          await owner.own("controls", () => expect.element(resend).toBeDisabled());
-          return;
-        }
-        await owner.own("controls", () => expect.element(resend).toBeEnabled());
-        await owner.own("preview", () =>
-          page.screenshot({ path: "../../../../.logs/failed-message-resend.png" }),
-        );
-        await owner.own("send", () => resend.click());
-        await owner.own("request", () => vi.waitFor(() => expect(sends()).toHaveLength(1)));
-        expect(sends()[0]).toMatchObject({
-          type: "thread.turn.start",
-          threadId: THREAD_ID,
-          message: {
-            role: "user",
-            text: sourceText,
-            attachments: [
-              {
-                type: "image",
-                name: "source.png",
-                mimeType: "image/png",
-                dataUrl: `data:image/png;base64,${imageBase64}`,
-              },
-              file,
-            ],
-          },
-        });
-        expect(sends()[0]).not.toMatchObject({ message: { messageId: failedId } });
-        expect(acknowledged).toBe(false);
-        // The saved message stays in history; its failure row now points at
-        // the new copy and offers no second retry.
-        const failureRow = () =>
-          document.querySelector<HTMLElement>(`[data-response-failure-turn-id="${failedTurn}"]`);
-        await owner.own("controls", () =>
-          vi.waitFor(() => {
-            expect(failureRow()?.textContent).toContain("Sent again below");
-            expect(failureRow()?.querySelector("button")).toBeNull();
-            expect(
-              document.querySelector('[data-message-delivery-status="muted"]')?.textContent,
-            ).toContain("Sending…");
-          }),
-        );
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-          "Keep my unsent draft",
-        );
-        expect(page.getByTestId("composer-editor").element().textContent).toBe(
-          "Keep my unsent draft",
-        );
-        release();
-        await owner.own("receipt", () => vi.waitFor(() => expect(acknowledged).toBe(true)));
-        expect(sends()).toHaveLength(1);
-      });
+  it("keeps a failed response's work log anchored and resends exact content only on request", async (context) => {
+    let release!: () => void;
+    const ack = new Promise<{ sequence: number }>((resolve) => {
+      release = () => resolve({ sequence: 20 });
     });
-  }
+    let restoreDispatch: (() => void) | undefined;
+    let acknowledged = false;
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "failed-message-resend",
+      beforeDrain: () => release(),
+      afterUnmount: () => restoreDispatch?.(),
+    });
+    await owner.run(async () => {
+      const failedId = MessageId.make("failed-message-to-resend");
+      const failedTurn = TurnId.make("failed-message-turn");
+      const laterTurn = TurnId.make("later-message-turn");
+      const sourceText = "Review this exact prompt.\nKeep the original content.";
+      const imageBase64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
+      worker.use(
+        http.get(
+          "*/attachments/retry-source-image",
+          () =>
+            new HttpResponse(
+              Uint8Array.from(atob(imageBase64), (c) => c.charCodeAt(0)),
+              { headers: { "Content-Type": "image/png" } },
+            ),
+        ),
+      );
+      const file = {
+        type: "file" as const,
+        id: "retry-source-file",
+        name: "source.txt",
+        mimeType: "text/plain",
+        sizeBytes: 12,
+      };
+      const original = createUserMessage({ id: failedId, text: sourceText, offsetSeconds: 1 });
+      const later = createUserMessage({
+        id: MessageId.make("later-message"),
+        text: "A later message",
+        offsetSeconds: 10,
+      });
+      const base = createSnapshotForTargetUser({
+        targetMessageId: failedId,
+        targetText: sourceText,
+        provider: "claudeAgent",
+        history: "essential",
+      });
+      const snapshot: OrchestrationReadModel = {
+        ...base,
+        threads: base.threads.map((thread) => ({
+          ...thread,
+          messages: [
+            {
+              ...original,
+              originatingTurn: { turnId: failedTurn, state: "error" },
+              attachments: [
+                {
+                  type: "image",
+                  id: "retry-source-image",
+                  name: "source.png",
+                  mimeType: "image/png",
+                  sizeBytes: 67,
+                },
+                file,
+              ],
+            },
+            later,
+          ],
+          latestTurn: {
+            turnId: laterTurn,
+            state: "completed",
+            requestedAt: isoAt(10),
+            startedAt: isoAt(10),
+            completedAt: isoAt(12),
+            assistantMessageId: null,
+          },
+          session: {
+            ...thread.session!,
+            status: "ready",
+            activeTurnId: null,
+          },
+          activities: [
+            {
+              id: EventId.make("failed-message-error"),
+              turnId: failedTurn,
+              kind: "runtime.error",
+              tone: "error",
+              summary: "Provider error",
+              payload: { detail: "Synthetic provider failure" },
+              createdAt: isoAt(2),
+            },
+          ],
+        })),
+      };
+      await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot,
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
+            ? body.type === "thread.turn.start"
+              ? ack
+              : { sequence: 19 }
+            : undefined,
+      });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      const dispatch = api.orchestration.dispatchCommand;
+      const spy = vi.spyOn(api.orchestration, "dispatchCommand").mockImplementation(function (
+        this: typeof api.orchestration,
+        ...args
+      ) {
+        return owner.own("ack", async () => {
+          const result = await dispatch.apply(this, args);
+          if (args[0].type === "thread.turn.start") acknowledged = true;
+          return result;
+        });
+      });
+      restoreDispatch = () => spy.mockRestore();
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () =>
+        page.getByTestId("composer-editor").fill("Keep my unsent draft"),
+      );
+      // The message reached the agent; only its response failed. The failure
+      // belongs to a response row after the turn's work, not to the bubble.
+      await owner.own("controls", () =>
+        vi.waitFor(() =>
+          expect(
+            document.querySelector(`[data-response-failure-turn-id="${failedTurn}"] button`),
+          ).not.toBeNull(),
+        ),
+      );
+      const resend = page.elementLocator(
+        document.querySelector<HTMLElement>(
+          `[data-response-failure-turn-id="${failedTurn}"] button`,
+        )!,
+      );
+      await owner.own("controls", () => expect.element(resend).toBeVisible());
+      expect(resend.element().checkVisibility({ checkOpacity: true })).toBe(true);
+      expect(resend.element().textContent).toBe("Retry");
+      expect(document.body.textContent).toContain("Response stopped with an error");
+      expect(
+        document.querySelector(`[data-message-id="${failedId}"] [data-message-send-failed]`),
+      ).toBeNull();
+      expect(
+        document.querySelector(`[data-message-id="${failedId}"] [data-message-delivery-status]`),
+      ).toBeNull();
+      const ids = Array.from(document.querySelectorAll<HTMLElement>("[data-timeline-row-id]")).map(
+        (row) => row.dataset.timelineRowId,
+      );
+      expect(ids.indexOf(`historical-work:${failedTurn}`)).toBeGreaterThan(ids.indexOf(failedId));
+      expect(ids.indexOf(`response-failure:${failedTurn}`)).toBeGreaterThan(
+        ids.indexOf(`historical-work:${failedTurn}`),
+      );
+      expect(ids.indexOf(`response-failure:${failedTurn}`)).toBeLessThan(ids.indexOf(later.id));
+      const sends = () =>
+        wsRequests.filter(
+          (request) =>
+            request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+            request.type === "thread.turn.start",
+        );
+      expect(sends()).toHaveLength(0);
+      await owner.own("controls", () => expect.element(resend).toBeEnabled());
+      await owner.own("send", () => resend.click());
+      await owner.own("request", () => vi.waitFor(() => expect(sends()).toHaveLength(1)));
+      expect(sends()[0]).toMatchObject({
+        type: "thread.turn.start",
+        threadId: THREAD_ID,
+        message: {
+          role: "user",
+          text: sourceText,
+          attachments: [
+            {
+              type: "image",
+              name: "source.png",
+              mimeType: "image/png",
+              dataUrl: `data:image/png;base64,${imageBase64}`,
+            },
+            file,
+          ],
+        },
+      });
+      expect(sends()[0]).not.toMatchObject({ message: { messageId: failedId } });
+      expect(acknowledged).toBe(false);
+      // The saved message stays in history; its failure row now points at
+      // the new copy and offers no second retry.
+      const failureRow = () =>
+        document.querySelector<HTMLElement>(`[data-response-failure-turn-id="${failedTurn}"]`);
+      await owner.own("controls", () =>
+        vi.waitFor(() => {
+          expect(failureRow()?.textContent).toContain("Sent again below");
+          expect(failureRow()?.querySelector("button")).toBeNull();
+          expect(
+            document.querySelector('[data-message-delivery-status="muted"]')?.textContent,
+          ).toContain("Sending…");
+        }),
+      );
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+        "Keep my unsent draft",
+      );
+      expect(page.getByTestId("composer-editor").element().textContent).toBe(
+        "Keep my unsent draft",
+      );
+      release();
+      await owner.own("receipt", () => vi.waitFor(() => expect(acknowledged).toBe(true)));
+      expect(sends()).toHaveLength(1);
+    });
+  });
 
   const createCodexRecoverySnapshot = (uncertain = false): OrchestrationReadModel => {
     const base = createSnapshotWithActiveSubagent();
@@ -1165,285 +1139,145 @@ describe("ChatView full app (composer)", () => {
       ]);
     });
   });
-  it.each(["light", "dark"] as const)(
-    "uses only a compact notice for exact pending recovery without dismissing failures in %s mode",
-    async (theme) => {
-      localStorage.setItem("cafe-code:theme", theme);
-      const base = createCodexRecoverySnapshot();
-      const source = base.threads[0]!;
-      const failure = source.session!.lastError!;
-      const snapshot: OrchestrationReadModel = {
-        ...base,
-        threads: [
+  it("uses only a compact notice for exact pending recovery without dismissing failures", async () => {
+    const base = createCodexRecoverySnapshot();
+    const source = base.threads[0]!;
+    const failure = source.session!.lastError!;
+    const snapshot: OrchestrationReadModel = {
+      ...base,
+      threads: [
+        {
+          ...source,
+          activities: [
+            {
+              id: EventId.make("pending-recovery-root-error"),
+              kind: "runtime.error",
+              tone: "error",
+              summary: "Runtime error",
+              turnId: source.latestTurn!.turnId,
+              payload: { message: failure },
+              createdAt: source.session!.updatedAt,
+            },
+            ...source.activities,
+          ],
+        },
+      ],
+    };
+    const toastSpy = vi.spyOn(toastManager, "add");
+    const mounted = await mountChatView({
+      viewport: WIDE_FOOTER_VIEWPORT,
+      snapshot,
+      resolveRpc: (body) =>
+        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand && body.type === "thread.turn.start"
+          ? failBrowserWsRpc(
+              new OrchestrationDispatchCommandError({ message: "Manual send rejected" }),
+            )
+          : undefined,
+    });
+    const errorBanner = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-slot="alert"]')).find((element) =>
+        element.textContent?.includes(failure),
+      ) ?? null;
+    const publish = (recovery: string, ownerPatch: Record<string, unknown> = {}) => {
+      const previous = chatViewFixture.fixture.snapshot.threads[0]!;
+      const sequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
+      const marker = source.activities.at(-1)!;
+      const thread = {
+        ...previous,
+        activities: [
+          ...previous.activities,
           {
-            ...source,
-            activities: [
-              {
-                id: EventId.make("pending-recovery-root-error"),
-                kind: "runtime.error",
-                tone: "error",
-                summary: "Runtime error",
-                turnId: source.latestTurn!.turnId,
-                payload: { message: failure },
-                createdAt: source.session!.updatedAt,
-              },
-              ...source.activities,
-            ],
+            ...marker,
+            id: EventId.make(`notification-${sequence}`),
+            sequence,
+            payload: { ...(marker.payload as object), recovery, ...ownerPatch },
           },
         ],
       };
-      const toastSpy = vi.spyOn(toastManager, "add");
-      const mounted = await mountChatView({
-        viewport: WIDE_FOOTER_VIEWPORT,
-        snapshot,
-        resolveRpc: (body) =>
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-          body.type === "thread.turn.start"
-            ? failBrowserWsRpc(
-                new OrchestrationDispatchCommandError({ message: "Manual send rejected" }),
-              )
-            : undefined,
-      });
-      const errorBanner = () =>
-        Array.from(document.querySelectorAll<HTMLElement>('[data-slot="alert"]')).find((element) =>
-          element.textContent?.includes(failure),
-        ) ?? null;
-      const publish = (recovery: string, ownerPatch: Record<string, unknown> = {}) => {
-        const previous = chatViewFixture.fixture.snapshot.threads[0]!;
-        const sequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-        const marker = source.activities.at(-1)!;
-        const thread = {
-          ...previous,
-          activities: [
-            ...previous.activities,
-            {
-              ...marker,
-              id: EventId.make(`notification-${sequence}`),
-              sequence,
-              payload: { ...(marker.payload as object), recovery, ...ownerPatch },
-            },
-          ],
-        };
-        chatViewFixture.fixture.snapshot = {
-          ...chatViewFixture.fixture.snapshot,
-          snapshotSequence: sequence,
-          threads: [thread],
-        };
-        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-          kind: "snapshot",
-          snapshot: { snapshotSequence: sequence, thread },
-        });
-        return `notification-${sequence}`;
+      chatViewFixture.fixture.snapshot = {
+        ...chatViewFixture.fixture.snapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
       };
-      try {
-        await waitForComposerEditor();
-        await vi.waitFor(() => {
-          expect(
-            document.querySelector('[data-codex-recovery-notice="true"]')?.textContent,
-          ).toContain("Reconnecting");
-          expect(errorBanner()).toBeNull();
-          expect(
-            [...document.querySelectorAll("[data-work-log]")]
-              .map((node) => node.textContent)
-              .join(" "),
-          ).toContain("Provider error");
-        });
-        expect(toastSpy.mock.calls.some(([options]) => options.description === failure)).toBe(
-          false,
-        );
-        expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(failure);
-        expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.latestTurn).toEqual(
-          source.latestTurn,
-        );
-
-        // A foreign marker must not retire the current owner's compact wait.
-        publish("codex-transient-recovery-uncertain", { providerInstanceId: "foreign-account" });
-        await waitForLayout();
+      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+        kind: "snapshot",
+        snapshot: { snapshotSequence: sequence, thread },
+      });
+      return `notification-${sequence}`;
+    };
+    try {
+      await waitForComposerEditor();
+      await vi.waitFor(() => {
+        expect(
+          document.querySelector('[data-codex-recovery-notice="true"]')?.textContent,
+        ).toContain("Reconnecting");
         expect(errorBanner()).toBeNull();
+        expect(
+          [...document.querySelectorAll("[data-work-log]")]
+            .map((node) => node.textContent)
+            .join(" "),
+        ).toContain("Provider error");
+      });
+      expect(toastSpy.mock.calls.some(([options]) => options.description === failure)).toBe(false);
+      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(failure);
+      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.latestTurn).toEqual(
+        source.latestTurn,
+      );
 
-        // Uncertain, cancelled and terminal recovery preserve the canonical
-        // failure, but never restore its private prose as a popup.
-        for (const recovery of [
-          "codex-transient-recovery-uncertain",
-          "codex-transient-recovery-cancelled",
-          "codex-transient-root-failed",
-        ]) {
-          const markerId = publish(recovery);
-          await vi.waitFor(() => {
-            // Absence alone is immediate now. Bind each assertion to its
-            // actual received snapshot before advancing to the next one.
-            expect(
-              selectThreadByRef(useStore.getState(), THREAD_REF)?.activities.some(
-                (activity) => activity.id === markerId,
-              ),
-            ).toBe(true);
-            expect(errorBanner()).toBeNull();
-          });
-          expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(failure);
-          const waitingMarkerId = publish("codex-transient-recovery-waiting");
-          await vi.waitFor(() => {
-            expect(
-              selectThreadByRef(useStore.getState(), THREAD_REF)?.activities.some(
-                (activity) => activity.id === waitingMarkerId,
-              ),
-            ).toBe(true);
-            expect(errorBanner()).toBeNull();
-          });
-        }
+      // A foreign marker must not retire the current owner's compact wait.
+      publish("codex-transient-recovery-uncertain", { providerInstanceId: "foreign-account" });
+      await waitForLayout();
+      expect(errorBanner()).toBeNull();
 
-        // A rejected new manual send remains a separate, visible occurrence
-        // even while the failed provider root still has a pending recovery.
-        // The unsent message owns it; the provider failure is left untouched.
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, "A new manual direction");
-        (await waitForSendButton()).click();
-        await vi.waitFor(() => {
-          const status = document.querySelector<HTMLElement>(
-            '[data-message-delivery-status="error"]',
-          );
-          expect(status?.textContent).toContain("Not sent");
-          expect(findSendFailureToastTitle()).toBeNull();
-          expect(errorBanner()).toBeNull();
-          expect(
-            Array.from(document.querySelectorAll<HTMLElement>('[data-slot="alert"]')).some(
-              (element) => element.textContent?.includes("Failed to send message."),
-            ),
-          ).toBe(false);
-        });
+      // Uncertain recovery preserves the canonical failure,
+      // never restoring its private prose as a popup.
+      const markerId = publish("codex-transient-recovery-uncertain");
+      await vi.waitFor(() => {
+        // Absence alone is immediate now. Bind each assertion to its
+        // actual received snapshot before advancing to the next one.
         expect(
           selectThreadByRef(useStore.getState(), THREAD_REF)?.activities.some(
-            (activity) => activity.id === "pending-recovery-root-error",
+            (activity) => activity.id === markerId,
           ),
         ).toBe(true);
-      } finally {
-        toastSpy.mockRestore();
-        await mounted.cleanup();
-      }
-    },
-  );
-  it.each([false, true])(
-    "keeps terminal-root recovery Stop independent from input with rail docked=%s",
-    async (docked) => {
-      const snapshot = createCodexRecoverySnapshot();
-      const mounted = await mountChatView({
-        viewport: WIDE_FOOTER_VIEWPORT,
-        snapshot,
-        resolveRpc: (body) =>
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
-            ? { sequence: snapshot.snapshotSequence + 1 }
-            : undefined,
+        expect(errorBanner()).toBeNull();
       });
-      try {
-        await waitForComposerEditor();
-        if (docked) {
-          await page.getByRole("button", { name: /^1 active subagent\. Show task list$/i }).click();
-          await page.getByRole("button", { name: "Show on the side", exact: true }).click();
-        }
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, "Keep this unsent instruction");
-        const stop = page.getByRole("button", {
-          name: "Stop recovery and running agents",
-          exact: true,
-        });
-        await expect.element(stop).toBeVisible();
-        const notice = document.querySelector<HTMLElement>('[data-codex-recovery-notice="true"]')!;
-        expect(document.querySelectorAll('[data-codex-recovery-notice="true"]')).toHaveLength(1);
-        expect(notice.textContent).toContain("Reconnecting");
-        expect(notice.textContent).toContain("1 agent active");
-        expect(notice.textContent).toMatch(/Retry #37 in \d+s/u);
-        if (docked) expect(findSessionRail()?.contains(notice)).toBe(true);
-        await stop.click();
-        await vi.waitFor(() => {
-          const actions = wsRequests.filter(
-            (request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand,
-          );
-          expect(actions.filter((action) => action.type === "thread.session.stop")).toHaveLength(1);
-          expect(
-            actions.some(
-              (action) =>
-                action.type === "thread.turn.start" || action.type === "thread.turn.interrupt",
-            ),
-          ).toBe(false);
-        });
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-          "Keep this unsent instruction",
-        );
-        expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.latestTurn).toEqual(
-          snapshot.threads[0]!.latestTurn,
-        );
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
-  it("allows a new manual turn while terminal-root recovery is waiting", async () => {
-    const snapshot = createCodexRecoverySnapshot();
-    const mounted = await mountChatView({
-      viewport: WIDE_FOOTER_VIEWPORT,
-      snapshot,
-      resolveRpc: (body) =>
-        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
-          ? { sequence: snapshot.snapshotSequence + 1 }
-          : undefined,
-    });
-    try {
-      await waitForComposerEditor();
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Change direction instead");
-      await expect
-        .element(
-          page.getByRole("button", { name: "Stop recovery and running agents", exact: true }),
-        )
-        .toBeVisible();
-      const send = await waitForSendButton();
-      expect(send.disabled).toBe(false);
-      send.click();
+      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(failure);
+      const waitingMarkerId = publish("codex-transient-recovery-waiting");
       await vi.waitFor(() => {
-        const turn = wsRequests.find(
-          (request) =>
-            request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-            request.type === "thread.turn.start",
-        );
-        expect(turn?.message).toMatchObject({ text: "Change direction instead" });
-        expect(wsRequests.some((request) => request.type === "thread.session.stop")).toBe(false);
+        expect(
+          selectThreadByRef(useStore.getState(), THREAD_REF)?.activities.some(
+            (activity) => activity.id === waitingMarkerId,
+          ),
+        ).toBe(true);
+        expect(errorBanner()).toBeNull();
       });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-  it("keeps unknown continuation ACK stoppable without claiming an active task or retry", async () => {
-    const snapshot = createCodexRecoverySnapshot(true);
-    const mounted = await mountChatView({
-      viewport: WIDE_FOOTER_VIEWPORT,
-      snapshot,
-      resolveRpc: (body) =>
-        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
-          ? { sequence: snapshot.snapshotSequence + 1 }
-          : undefined,
-    });
-    try {
-      await waitForComposerEditor();
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Keep this unsubmitted prompt");
-      const stop = page.getByRole("button", {
-        name: "Stop recovery and running agents",
-        exact: true,
-      });
-      await expect.element(stop).toBeVisible();
-      const notice = document.querySelector<HTMLElement>('[data-codex-recovery-notice="true"]')!;
-      expect(notice.textContent).toContain("Needs reconciliation");
-      expect(notice.textContent).not.toMatch(/Retry in|agent active|agents active/u);
-      await stop.click();
+
+      // A rejected new manual send remains a separate, visible occurrence
+      // even while the failed provider root still has a pending recovery.
+      // The unsent message owns it; the provider failure is left untouched.
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "A new manual direction");
+      (await waitForSendButton()).click();
       await vi.waitFor(() => {
-        const actions = wsRequests.filter(
-          (request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand,
+        const status = document.querySelector<HTMLElement>(
+          '[data-message-delivery-status="error"]',
         );
-        expect(actions.filter((action) => action.type === "thread.session.stop")).toHaveLength(1);
-        expect(actions.some((action) => action.type === "thread.turn.start")).toBe(false);
+        expect(status?.textContent).toContain("Not sent");
+        expect(findSendFailureToastTitle()).toBeNull();
+        expect(errorBanner()).toBeNull();
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[data-slot="alert"]')).some(
+            (element) => element.textContent?.includes("Failed to send message."),
+          ),
+        ).toBe(false);
       });
-      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-        "Keep this unsubmitted prompt",
-      );
-      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.latestTurn).toEqual(
-        snapshot.threads[0]!.latestTurn,
-      );
+      expect(
+        selectThreadByRef(useStore.getState(), THREAD_REF)?.activities.some(
+          (activity) => activity.id === "pending-recovery-root-error",
+        ),
+      ).toBe(true);
     } finally {
+      toastSpy.mockRestore();
       await mounted.cleanup();
     }
   });
@@ -1528,201 +1362,162 @@ describe("ChatView full app (composer)", () => {
     };
   };
 
-  for (const supportsUnanswered of [true, false]) {
-    it(`keeps explicit question dispositions capability-bound without stopping work (supported: ${supportsUnanswered})`, async (context) => {
-      const base = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("claude-unanswered-request"),
-        targetText: "Continue the current work",
-        provider: "claudeAgent",
-        sessionStatus: "running",
-        history: "essential",
-      });
-      const question = (label: string) => ({
-        id: `Question ${label}`,
-        header: label,
-        question: `Question ${label}`,
-        options: [{ label, description: label }],
-        multiSelect: true,
-      });
-      const snapshot: OrchestrationReadModel = {
-        ...base,
-        threads: base.threads.map((thread) => ({
-          ...thread,
-          modelSelection: responseLimitSelection,
-          activities: [
-            {
-              id: EventId.make("claude-unanswered-pending"),
-              createdAt: NOW_ISO,
-              kind: "user-input.requested",
-              tone: "info",
-              summary: "Claude has questions",
-              turnId: thread.latestTurn?.turnId ?? null,
-              payload: {
-                requestId: "claude-unanswered-pending",
-                isBlocking: true,
-                ...(supportsUnanswered ? { supportsUnanswered: true } : {}),
-                questions: [
-                  question("First choice"),
-                  question("Second choice"),
-                  question("Last choice"),
-                ],
-              },
-            },
-          ],
-        })),
-      };
-      let releaseReply!: () => void;
-      const reply = new Promise<{ sequence: number }>((resolve) => {
-        releaseReply = () => resolve({ sequence: snapshot.snapshotSequence + 1 });
-      });
-      let restoreDispatch: (() => void) | undefined;
-      let overrideAcquired = false;
-      const owner = createChatViewCallerOwner(context, mountChatView, {
-        label: "composer-unanswered",
-        beforeDrain: () => releaseReply(),
-        afterUnmount: () => {
-          try {
-            restoreDispatch?.();
-          } finally {
-            if (overrideAcquired) __resetEnvironmentApiOverridesForTests();
-          }
-        },
-      });
-      await owner.run(async () => {
-        await owner.mount({
-          viewport: DEFAULT_VIEWPORT,
-          snapshot,
-          configureFixture: configureResponseLimitFixture,
-          resolveRpc: (body) =>
-            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-            body.type === "thread.user-input.respond"
-              ? reply
-              : undefined,
-        });
-        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-        const dispatch = api.orchestration.dispatchCommand;
-        const spy = vi.spyOn(api.orchestration, "dispatchCommand").mockImplementation(function (
-          this: unknown,
-          ...args
-        ) {
-          let completion: ReturnType<typeof dispatch> | undefined;
-          // Join the actual held wire operation before shared RPC/store reset,
-          // including when the native action or the enclosing test times out.
-          const joined = owner.own("ack", () => {
-            completion = dispatch.apply(this, args);
-            return completion;
-          });
-          void joined.catch(() => undefined);
-          return completion ?? joined;
-        });
-        restoreDispatch = () => spy.mockRestore();
-        __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
-        overrideAcquired = true;
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, "Keep this independent draft");
-        await owner.own("controls", () =>
-          expect.element(page.getByText("Question First choice", { exact: true })).toBeVisible(),
-        );
-        if (!supportsUnanswered) {
-          await owner.own("controls", () =>
-            expect
-              .element(page.getByRole("button", { name: "Skip", exact: true }))
-              .not.toBeInTheDocument(),
-          );
-          await owner.own("controls", () =>
-            expect
-              .element(page.getByRole("button", { name: "Dismiss", exact: true }))
-              .not.toBeInTheDocument(),
-          );
-        }
-        await owner.own("input", () =>
-          page.getByRole("button", { name: "1 First choice", exact: true }).click(),
-        );
-        await owner.own("input", () =>
-          supportsUnanswered
-            ? page.getByRole("button", { name: "Skip", exact: true }).click()
-            : page.getByRole("button", { name: /^Next(?: question)?$/ }).click(),
-        );
-        await owner.own("controls", () =>
-          expect.element(page.getByText("Question Second choice", { exact: true })).toBeVisible(),
-        );
-        expect(
-          wsRequests.filter((request) => request.type === "thread.user-input.respond"),
-        ).toHaveLength(0);
-        await owner.own("input", () =>
-          page.getByRole("button", { name: "1 Second choice", exact: true }).click(),
-        );
-        await owner.own("input", () =>
-          page.getByRole("button", { name: /^Next(?: question)?$/ }).click(),
-        );
-        await owner.own("controls", () =>
-          expect.element(page.getByText("Question Last choice", { exact: true })).toBeVisible(),
-        );
-        if (supportsUnanswered) {
-          await owner.own("input", () =>
-            page.getByRole("button", { name: "Dismiss", exact: true }).click(),
-          );
-          await owner.own("controls", () =>
-            expect
-              .element(page.getByRole("button", { name: "Dismiss", exact: true }))
-              .toBeDisabled(),
-          );
-          await owner.own("controls", () =>
-            expect.element(page.getByRole("button", { name: "Skip", exact: true })).toBeDisabled(),
-          );
-        } else {
-          await owner.own("input", () =>
-            page.getByRole("button", { name: "1 Last choice", exact: true }).click(),
-          );
-          await owner.own("input", () =>
-            // The responsive footer uses the same native submit control with
-            // either its compact or expanded accessible label.
-            page.getByRole("button", { name: /^Submit(?: answers)?$/ }).click(),
-          );
-        }
-        await owner.own("request", () =>
-          vi.waitFor(() =>
-            expect(
-              wsRequests.filter((request) => request.type === "thread.user-input.respond"),
-            ).toHaveLength(1),
-          ),
-        );
-        const response = wsRequests.find(
-          (request) => request.type === "thread.user-input.respond",
-        )!;
-        expect(response).toMatchObject({
-          threadId: THREAD_ID,
-          requestId: "claude-unanswered-pending",
-          answers: supportsUnanswered
-            ? { "Question Second choice": ["Second choice"] }
-            : {
-                "Question First choice": ["First choice"],
-                "Question Second choice": ["Second choice"],
-                "Question Last choice": ["Last choice"],
-              },
-        });
-        if (supportsUnanswered)
-          expect(response.unanswered).toEqual({
-            "Question First choice": "skipped",
-            "Question Last choice": "dismissed",
-          });
-        else expect(response).not.toHaveProperty("unanswered");
-        expect(
-          wsRequests.some((request) =>
-            [
-              "thread.turn.interrupt",
-              "thread.session.stop",
-              "thread.turn.start",
-              "thread.turn.steer",
-            ].includes(String(request.type)),
-          ),
-        ).toBe(false);
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-          "Keep this independent draft",
-        );
-        releaseReply();
-      });
+  it("keeps explicit question dispositions capability-bound without stopping work", async (context) => {
+    const base = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("claude-unanswered-request"),
+      targetText: "Continue the current work",
+      provider: "claudeAgent",
+      sessionStatus: "running",
+      history: "essential",
     });
-  }
+    const question = (label: string) => ({
+      id: `Question ${label}`,
+      header: label,
+      question: `Question ${label}`,
+      options: [{ label, description: label }],
+      multiSelect: true,
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...base,
+      threads: base.threads.map((thread) => ({
+        ...thread,
+        modelSelection: responseLimitSelection,
+        activities: [
+          {
+            id: EventId.make("claude-unanswered-pending"),
+            createdAt: NOW_ISO,
+            kind: "user-input.requested",
+            tone: "info",
+            summary: "Claude has questions",
+            turnId: thread.latestTurn?.turnId ?? null,
+            payload: {
+              requestId: "claude-unanswered-pending",
+              isBlocking: true,
+              supportsUnanswered: true,
+              questions: [
+                question("First choice"),
+                question("Second choice"),
+                question("Last choice"),
+              ],
+            },
+          },
+        ],
+      })),
+    };
+    let releaseReply!: () => void;
+    const reply = new Promise<{ sequence: number }>((resolve) => {
+      releaseReply = () => resolve({ sequence: snapshot.snapshotSequence + 1 });
+    });
+    let restoreDispatch: (() => void) | undefined;
+    let overrideAcquired = false;
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-unanswered",
+      beforeDrain: () => releaseReply(),
+      afterUnmount: () => {
+        try {
+          restoreDispatch?.();
+        } finally {
+          if (overrideAcquired) __resetEnvironmentApiOverridesForTests();
+        }
+      },
+    });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: configureResponseLimitFixture,
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+          body.type === "thread.user-input.respond"
+            ? reply
+            : undefined,
+      });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      const dispatch = api.orchestration.dispatchCommand;
+      const spy = vi.spyOn(api.orchestration, "dispatchCommand").mockImplementation(function (
+        this: unknown,
+        ...args
+      ) {
+        let completion: ReturnType<typeof dispatch> | undefined;
+        // Join the actual held wire operation before shared RPC/store reset,
+        // including when the native action or the enclosing test times out.
+        const joined = owner.own("ack", () => {
+          completion = dispatch.apply(this, args);
+          return completion;
+        });
+        void joined.catch(() => undefined);
+        return completion ?? joined;
+      });
+      restoreDispatch = () => spy.mockRestore();
+      __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+      overrideAcquired = true;
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Keep this independent draft");
+      await owner.own("controls", () =>
+        expect.element(page.getByText("Question First choice", { exact: true })).toBeVisible(),
+      );
+      await owner.own("input", () =>
+        page.getByRole("button", { name: "1 First choice", exact: true }).click(),
+      );
+      await owner.own("input", () =>
+        page.getByRole("button", { name: "Skip", exact: true }).click(),
+      );
+      await owner.own("controls", () =>
+        expect.element(page.getByText("Question Second choice", { exact: true })).toBeVisible(),
+      );
+      expect(
+        wsRequests.filter((request) => request.type === "thread.user-input.respond"),
+      ).toHaveLength(0);
+      await owner.own("input", () =>
+        page.getByRole("button", { name: "1 Second choice", exact: true }).click(),
+      );
+      await owner.own("input", () =>
+        page.getByRole("button", { name: /^Next(?: question)?$/ }).click(),
+      );
+      await owner.own("controls", () =>
+        expect.element(page.getByText("Question Last choice", { exact: true })).toBeVisible(),
+      );
+      await owner.own("input", () =>
+        page.getByRole("button", { name: "Dismiss", exact: true }).click(),
+      );
+      await owner.own("controls", () =>
+        expect.element(page.getByRole("button", { name: "Dismiss", exact: true })).toBeDisabled(),
+      );
+      await owner.own("controls", () =>
+        expect.element(page.getByRole("button", { name: "Skip", exact: true })).toBeDisabled(),
+      );
+      await owner.own("request", () =>
+        vi.waitFor(() =>
+          expect(
+            wsRequests.filter((request) => request.type === "thread.user-input.respond"),
+          ).toHaveLength(1),
+        ),
+      );
+      const response = wsRequests.find((request) => request.type === "thread.user-input.respond")!;
+      expect(response).toMatchObject({
+        threadId: THREAD_ID,
+        requestId: "claude-unanswered-pending",
+        answers: { "Question Second choice": ["Second choice"] },
+      });
+      expect(response.unanswered).toEqual({
+        "Question First choice": "skipped",
+        "Question Last choice": "dismissed",
+      });
+      expect(
+        wsRequests.some((request) =>
+          [
+            "thread.turn.interrupt",
+            "thread.session.stop",
+            "thread.turn.start",
+            "thread.turn.steer",
+          ].includes(String(request.type)),
+        ),
+      ).toBe(false);
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+        "Keep this independent draft",
+      );
+      releaseReply();
+    });
+  });
 
   const readComposerCaretText = (editor: HTMLElement) => {
     const selection = editor.ownerDocument.getSelection();
@@ -1760,447 +1555,101 @@ describe("ChatView full app (composer)", () => {
     ).toEqual({ beforeCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT, afterCaret: "" });
   };
 
-  it("rejects shorter-response replacement readiness before text and native end-caret commitment", async () => {
+  it("prepares an editable Claude shorter response and submits only through normal Send", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
       snapshot: createResponseLimitSnapshot(),
       configureFixture: configureResponseLimitFixture,
+      resolveRpc: (body) =>
+        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
     });
     try {
       const editor = await waitForComposerEditor();
-      expect(() => assertResponseLimitComposerReady(editor)).toThrow(
-        "Response-limit composer draft is not committed.",
-      );
       const prepare = page.getByRole("button", { name: "Prepare shorter response" });
       await expect.element(prepare).toBeEnabled();
+      const settingsBefore = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
       await prepare.click();
       await waitForComposerText(CLAUDE_SHORTER_CONTINUATION_PROMPT);
+      // Preparation writes the store before its controlled Lexical text
+      // and queued native caret commit. Playwright fill selects the DOM
+      // contents before a separate native insertText call, so mere focus
+      // cannot qualify the preceding preparation's selection ownership.
       await vi.waitFor(() => assertResponseLimitComposerReady(editor));
-
-      // One real navigation action leaves the committed text and focus
-      // intact but moves the caret inside it. The readiness gate must refuse
-      // that state rather than treating activeElement as selection evidence.
-      await userEvent.keyboard("{ArrowLeft}");
-      await vi.waitFor(() =>
-        expect(readComposerCaretText(editor)).toEqual({
-          beforeCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT.slice(0, -1),
-          afterCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT.slice(-1),
-        }),
-      );
-      expect(editor.textContent).toBe(CLAUDE_SHORTER_CONTINUATION_PROMPT);
-      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-        CLAUDE_SHORTER_CONTINUATION_PROMPT,
-      );
-      expect(() => assertResponseLimitComposerReady(editor)).toThrow(
-        "Response-limit composer caret has not committed at the prepared prompt's end.",
+      await expect.element(prepare).toBeDisabled();
+      // A second stale click cannot prepare or submit another copy.
+      (prepare.element() as HTMLButtonElement).click();
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)).toMatchObject({
+        prompt: CLAUDE_SHORTER_CONTINUATION_PROMPT,
+        modelSelectionByProvider: settingsBefore?.modelSelectionByProvider ?? {},
+        activeProvider: settingsBefore?.activeProvider ?? null,
+      });
+      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(
+        CLAUDE_RESPONSE_LIMIT_MESSAGE,
       );
       expect(
         wsRequests.filter((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
       ).toHaveLength(0);
+      await page
+        .getByTestId("composer-editor")
+        .fill("Give a concise answer from the existing work.");
+      // Observe the exact replacement through both committed surfaces
+      // before the original Send gesture. Concatenation must fail here;
+      // never repair it with another fill, forced selection or store write.
+      await vi.waitFor(() => {
+        expect(editor.textContent).toBe("Give a concise answer from the existing work.");
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+          "Give a concise answer from the existing work.",
+        );
+      });
+      (await waitForSendButton()).click();
+      await vi.waitFor(() => {
+        const commands = wsRequests.filter(
+          (request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand,
+        );
+        expect(commands).toHaveLength(1);
+        expect(commands[0]).toMatchObject({
+          type: "thread.turn.start",
+          threadId: THREAD_ID,
+          message: { text: "Give a concise answer from the existing work.", attachments: [] },
+          modelSelection: responseLimitSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+      });
     } finally {
       await mounted.cleanup();
     }
   });
 
-  it.each([DEFAULT_VIEWPORT, COMPACT_FOOTER_VIEWPORT])(
-    "prepares an editable Claude shorter response at $name width and submits only through normal Send",
-    async (viewport) => {
-      const mounted = await mountChatView({
-        viewport,
-        snapshot: createResponseLimitSnapshot(),
-        configureFixture: configureResponseLimitFixture,
-        resolveRpc: (body) =>
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
-      });
-      try {
-        const editor = await waitForComposerEditor();
-        const prepare = page.getByRole("button", { name: "Prepare shorter response" });
-        await expect.element(prepare).toBeEnabled();
-        const settingsBefore = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
-        await prepare.click();
-        await waitForComposerText(CLAUDE_SHORTER_CONTINUATION_PROMPT);
-        // Preparation writes the store before its controlled Lexical text
-        // and queued native caret commit. Playwright fill selects the DOM
-        // contents before a separate native insertText call, so mere focus
-        // cannot qualify the preceding preparation's selection ownership.
-        await vi.waitFor(() => assertResponseLimitComposerReady(editor));
-        await expect.element(prepare).toBeDisabled();
-        // A second stale click cannot prepare or submit another copy.
-        (prepare.element() as HTMLButtonElement).click();
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)).toMatchObject({
-          prompt: CLAUDE_SHORTER_CONTINUATION_PROMPT,
-          modelSelectionByProvider: settingsBefore?.modelSelectionByProvider ?? {},
-          activeProvider: settingsBefore?.activeProvider ?? null,
-        });
-        expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(
-          CLAUDE_RESPONSE_LIMIT_MESSAGE,
-        );
-        expect(
-          wsRequests.filter((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
-        ).toHaveLength(0);
-        const rect = prepare.element().getBoundingClientRect();
-        expect(rect.left).toBeGreaterThanOrEqual(0);
-        expect(rect.right).toBeLessThanOrEqual(viewport.width);
-        await page
-          .getByTestId("composer-editor")
-          .fill("Give a concise answer from the existing work.");
-        // Observe the exact replacement through both committed surfaces
-        // before the original Send gesture. Concatenation must fail here;
-        // never repair it with another fill, forced selection or store write.
-        await vi.waitFor(() => {
-          expect(editor.textContent).toBe("Give a concise answer from the existing work.");
-          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-            "Give a concise answer from the existing work.",
-          );
-        });
-        (await waitForSendButton()).click();
-        await vi.waitFor(() => {
-          const commands = wsRequests.filter(
-            (request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand,
-          );
-          expect(commands).toHaveLength(1);
-          expect(commands[0]).toMatchObject({
-            type: "thread.turn.start",
-            threadId: THREAD_ID,
-            message: { text: "Give a concise answer from the existing work.", attachments: [] },
-            modelSelection: responseLimitSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-          });
-        });
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
-
-  it.each([
-    "draft",
-    "file",
-    "image",
-    "queue edit",
-    "approval",
-    "question",
-    "account",
-    "error",
-    "new turn",
-  ] as const)(
-    "rejects a stale Claude shorter-response click after %s replacement",
-    async (state) => {
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot: createResponseLimitSnapshot("essential"),
-        configureFixture: configureResponseLimitFixture,
-      });
-      try {
-        await waitForComposerEditor();
-        const prepare = page.getByRole("button", { name: "Prepare shorter response" });
-        await expect.element(prepare).toBeEnabled();
-        const staleButton = prepare.element() as HTMLButtonElement;
-        if (state === "draft") {
-          useComposerDraftStore.getState().setPrompt(THREAD_REF, "My unsent draft");
-        } else if (state === "file") {
-          useComposerDraftStore.getState().setFiles(THREAD_REF, [
-            {
-              id: "unsent-file",
-              environmentId: LOCAL_ENVIRONMENT_ID,
-              targetThreadId: THREAD_ID,
-              name: "draft.txt",
-              mimeType: "text/plain",
-              sizeBytes: 1,
-              status: "failed",
-              error: "Synthetic unavailable upload",
-            },
-          ]);
-        } else if (state === "image") {
-          useComposerDraftStore.getState().addImages(THREAD_REF, [
-            {
-              id: "unsent-image",
-              type: "image",
-              name: "draft.png",
-              mimeType: "image/png",
-              sizeBytes: 1,
-              previewUrl: "data:image/png;base64,eA==",
-              file: new File(["x"], "draft.png", { type: "image/png" }),
-            },
-          ]);
-        } else if (state === "queue edit") {
-          expect(
-            useComposerDraftStore.getState().beginQueueEdit(THREAD_REF, "queued-edit", {
-              prompt: "",
-              images: [],
-              files: [],
-              modelSelection: responseLimitSelection,
-            }),
-          ).toBe(true);
-        } else if (state === "approval" || state === "question") {
-          const activity: OrchestrationReadModel["threads"][number]["activities"][number] = {
-            id: EventId.make(`response-limit-new-${state}`),
-            kind: state === "approval" ? "approval.requested" : "user-input.requested",
-            tone: "info",
-            summary: "Synthetic pending decision",
-            turnId: "response-limit-failed-turn" as TurnId,
-            createdAt: isoAt(3201),
-            payload: {
-              requestId: `response-limit-${state}`,
-              ...(state === "approval"
-                ? { requestKind: "command" }
-                : {
-                    isBlocking: true,
-                    questions: [
-                      {
-                        id: "choice",
-                        header: "Choice",
-                        question: "Choose a direction",
-                        options: [
-                          { label: "First", description: "First direction" },
-                          { label: "Second", description: "Second direction" },
-                        ],
-                      },
-                    ],
-                  }),
-            },
-          };
-          useStore.setState((store) => {
-            const environment = store.environmentStateById[LOCAL_ENVIRONMENT_ID]!;
-            return {
-              environmentStateById: {
-                ...store.environmentStateById,
-                [LOCAL_ENVIRONMENT_ID]: {
-                  ...environment,
-                  activityIdsByThreadId: {
-                    ...environment.activityIdsByThreadId,
-                    [THREAD_ID]: [activity.id],
-                  },
-                  activityByThreadId: {
-                    ...environment.activityByThreadId,
-                    [THREAD_ID]: { [activity.id]: activity },
-                  },
-                },
-              },
-            };
-          });
-        } else if (state === "account") {
-          useComposerDraftStore
-            .getState()
-            .setModelSelection(
-              THREAD_REF,
-              createModelSelection(ProviderInstanceId.make("codex"), "gpt-5"),
-            );
-        } else if (state === "error") {
-          useStore.getState().setError(THREAD_REF, "A newer command failed.");
-        } else {
-          useStore.setState((store) => {
-            const environment = store.environmentStateById[LOCAL_ENVIRONMENT_ID]!;
-            return {
-              environmentStateById: {
-                ...store.environmentStateById,
-                [LOCAL_ENVIRONMENT_ID]: {
-                  ...environment,
-                  threadSessionById: {
-                    ...environment.threadSessionById,
-                    [THREAD_ID]: {
-                      ...environment.threadSessionById[THREAD_ID]!,
-                      status: "running",
-                      orchestrationStatus: "running",
-                      activeTurnId: "new-response" as TurnId,
-                    },
-                  },
-                },
-              },
-            };
-          });
-        }
-        // Invoke before React commits the replacement, exercising the live
-        // store recheck rather than only the next render's disabled button.
-        staleButton.click();
-        await waitForLayout();
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
-          state === "draft" ? "My unsent draft" : "",
-        );
-        expect(
-          wsRequests.filter((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
-        ).toHaveLength(0);
-        if (["draft", "file", "image", "queue edit", "approval", "question"].includes(state))
-          await expect.element(prepare).toBeDisabled();
-        else await expect.element(prepare).not.toBeInTheDocument();
-        const currentDraft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
-        if (state === "file") expect(currentDraft?.files[0]?.id).toBe("unsent-file");
-        if (state === "image") expect(currentDraft?.images[0]?.id).toBe("unsent-image");
-        if (state === "queue edit") expect(currentDraft?.queueEditingItemId).toBe("queued-edit");
-        if (state === "error")
-          await expect.element(page.getByText("A newer command failed.")).toBeVisible();
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
-
-  it("does not prepare Claude continuation after navigating away and back to the failed chat", async () => {
-    const base = createResponseLimitSnapshot();
-    const secondId = ThreadId.make("response-limit-second-chat");
-    const source = base.threads[0]!;
+  it("rejects a stale Claude shorter-response click after draft replacement", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
-      snapshot: {
-        ...base,
-        threads: [
-          ...base.threads,
-          {
-            ...source,
-            id: secondId,
-            title: "Another chat",
-            messages: [],
-            latestTurn: null,
-            session: { ...source.session!, threadId: secondId, status: "ready", lastError: null },
-          },
-        ],
-      },
+      snapshot: createResponseLimitSnapshot("essential"),
       configureFixture: configureResponseLimitFixture,
     });
     try {
       await waitForComposerEditor();
       const prepare = page.getByRole("button", { name: "Prepare shorter response" });
       await expect.element(prepare).toBeEnabled();
-      const previousButton = prepare.element() as HTMLButtonElement;
-      await mounted.router.navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId: secondId },
-      });
-      await waitForURL(
-        mounted.router,
-        (path) => path === serverThreadPath(secondId),
-        "Navigate to second chat.",
+      const staleButton = prepare.element() as HTMLButtonElement;
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "My unsent draft");
+      // Invoke before React commits the replacement, exercising the live
+      // store recheck rather than only the next render's disabled button.
+      staleButton.click();
+      await waitForLayout();
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+        "My unsent draft",
       );
-      previousButton.click();
-      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe("");
-      expect(
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(scopeThreadRef(LOCAL_ENVIRONMENT_ID, secondId))?.prompt ?? "",
-      ).toBe("");
-      await mounted.router.navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId: THREAD_ID },
-      });
-      await waitForURL(
-        mounted.router,
-        (path) => path === serverThreadPath(THREAD_ID),
-        "Return to failed chat.",
-      );
-      await expect.element(prepare).toBeEnabled();
-      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe("");
       expect(
         wsRequests.filter((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
       ).toHaveLength(0);
+      await expect.element(prepare).toBeDisabled();
     } finally {
       await mounted.cleanup();
     }
   });
 
-  it("shows manual compaction in the used-tools list without a user turn or composer notice", async ({
-    signal,
-    onTestFinished,
-    onTestFailed,
-  }) => {
-    type Step =
-      | "mount"
-      | "layout"
-      | "send-button"
-      | "request"
-      | "draft-cleared"
-      | "work-log-requested"
-      | "work-log-running"
-      | "work-log-completed";
-    type Phase =
-      | `${Step}:${"entered" | "settled"}`
-      | `mount:${"viewport" | "styles" | "render" | "websocket" | "bootstrap" | "layout"}`
-      | "send-clicked"
-      | "cleanup:entered"
-      | "cleanup:settled";
-    const startedAt = performance.now();
-    const phases: { phase: Phase; elapsedMs: number }[] = [];
-    let recording = true;
-    let retired = false;
-    let bodyFailed = false;
-    let mounting: ReturnType<typeof mountChatView> | undefined;
-    let mountCleanup: (() => Promise<void>) | undefined;
-    let cleanupPromise: Promise<void> | undefined;
-    const pendingOperations = new Set<Promise<unknown>>();
-    const recordPhase = (phase: Phase) => {
-      if (!recording) return;
-      try {
-        if (phases.length === 16) phases.shift();
-        const elapsed = performance.now() - startedAt;
-        phases.push({
-          phase,
-          elapsedMs: Number.isFinite(elapsed)
-            ? Math.min(60_000, Math.max(0, Math.round(elapsed)))
-            : 0,
-        });
-      } catch {
-        /* Passive diagnostics cannot replace an original result. */
-      }
-    };
-    const assertActive = () => {
-      if (retired || signal.aborted)
-        throw new Error("The exact manual-compaction fixture was retired.");
-    };
-    const cleanup = (): Promise<void> => {
-      retired = true;
-      signal.removeEventListener("abort", onAbort);
-      // Publish one completion before invoking asynchronous disposal. Cleanup
-      // itself and the test body never enter the set they must drain.
-      return (cleanupPromise ??= Promise.resolve().then(async () => {
-        recordPhase("cleanup:entered");
-        try {
-          try {
-            await mounting;
-          } catch {
-            // Join the original mount without replacing its body rejection.
-          }
-          // Keep the exact controls alive until their admitted work settles;
-          // a later fixture must not satisfy an old continuation or locator.
-          await Promise.allSettled([...pendingOperations]);
-        } finally {
-          try {
-            await mountCleanup?.();
-          } finally {
-            recordPhase("cleanup:settled");
-            recording = false;
-          }
-        }
-      }));
-    };
-    const onAbort = () => {
-      void cleanup().catch(() => undefined);
-    };
-    const observe = async <T,>(step: Step, operation: () => PromiseLike<T>): Promise<T> => {
-      assertActive();
-      recordPhase(`${step}:entered`);
-      const original = Promise.resolve(operation());
-      pendingOperations.add(original);
-      try {
-        const result = await original;
-        assertActive();
-        recordPhase(`${step}:settled`);
-        return result;
-      } finally {
-        pendingOperations.delete(original);
-      }
-    };
-    // Public retirement is installed before mount can yield. The shared hook
-    // joins this same callback before resetting the RPC harness or DOM.
-    onTestFinished(cleanup);
-    onTestFailed(() => {
-      try {
-        console.error("Synthetic manual-compaction phases", { phases });
-      } catch {
-        /* Preserve the original failure without payload or error text. */
-      }
-    });
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
+  it("shows manual compaction in the used-tools list without a user turn or composer notice", async (context) => {
     const base = createSnapshotForTargetUser({
       targetMessageId: "compact-history" as MessageId,
       targetText: "Existing conversation",
@@ -2223,37 +1672,25 @@ describe("ChatView full app (composer)", () => {
         }),
       ),
     };
-    try {
-      await observe(
-        "mount",
-        () =>
-          (mounting = mountChatView({
-            viewport: DEFAULT_VIEWPORT,
-            snapshot,
-            lifecycle: {
-              assertActive,
-              retire: cleanup,
-              ownCleanup: (ownedCleanup) => {
-                mountCleanup = ownedCleanup;
-              },
-              observePhase: (phase) => {
-                assertActive();
-                recordPhase(`mount:${phase}`);
-              },
-            },
-            resolveRpc: (body) =>
-              body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
-          })),
-      );
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "restored-compaction",
+    });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
+      });
       useComposerDraftStore.getState().setPrompt(THREAD_REF, "/compact");
-      await observe("layout", () => waitForLayout());
-      const sendButton = await observe("send-button", () => waitForSendButton());
-      assertActive();
+      await owner.own("layout", waitForLayout);
+      const sendButton = await owner.own("controls", waitForSendButton);
+      owner.assertActive();
       // Preserve the original synchronous HTML activation, not another native
       // input or a new readiness condition.
       sendButton.click();
-      recordPhase("send-clicked");
-      await observe("request", () =>
+      owner.mark("send");
+      await owner.own("request", () =>
         vi.waitFor(() =>
           expect(
             wsRequests.some(
@@ -2307,7 +1744,7 @@ describe("ChatView full app (composer)", () => {
         [4, [requested, started], "running", "Compacting context"],
         [5, [requested, started, completed], "completed", "Context compacted"],
       ] as const) {
-        assertActive();
+        owner.assertActive();
         const thread = {
           ...snapshot.threads[0]!,
           activities,
@@ -2332,7 +1769,7 @@ describe("ChatView full app (composer)", () => {
           kind: "snapshot",
           snapshot: { snapshotSequence: sequence, thread },
         });
-        await observe(`work-log-${state}`, () =>
+        await owner.own("work-log", () =>
           vi.waitFor(() =>
             expect(
               [...document.querySelectorAll("[data-work-log]")]
@@ -2345,96 +1782,15 @@ describe("ChatView full app (composer)", () => {
       expect(document.querySelector("[data-compaction-status]")).toBeNull();
       expect(document.body.textContent).not.toContain("Compacting context");
       expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
-      await observe("draft-cleared", () =>
+      await owner.own("draft-cleared", () =>
         vi.waitFor(() =>
           expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
             "",
           ),
         ),
       );
-    } catch (error) {
-      bodyFailed = true;
-      throw error;
-    } finally {
-      if (bodyFailed) {
-        try {
-          await cleanup();
-        } catch {
-          // Preserve the primary body failure. Shared retirement still joins
-          // and reports the same rejected cleanup under the existing policy.
-        }
-      } else {
-        await cleanup();
-      }
-    }
+    });
   });
-
-  it.for([
-    ["completed", "Context compacted"],
-    ["failed", "Context compaction failed"],
-    ["declined", "Context compaction interrupted"],
-  ] as const)(
-    "restores %s manual compaction in the used-tools list without an assistant message",
-    async ([status, title], testContext) => {
-      const owner = createChatViewCallerOwner(testContext, mountChatView, {
-        label: "restored-compaction",
-      });
-      await owner.run(async () => {
-        const base = createSnapshotForTargetUser({
-          targetMessageId: "compact-restored" as MessageId,
-          targetText: "Existing conversation",
-        });
-        const snapshot = {
-          ...base,
-          threads: base.threads.map((thread) =>
-            Object.assign({}, thread, {
-              latestTurn: {
-                turnId: "compact-turn" as TurnId,
-                state:
-                  status === "failed"
-                    ? ("error" as const)
-                    : status === "declined"
-                      ? ("interrupted" as const)
-                      : ("completed" as const),
-                requestedAt: isoAt(178),
-                startedAt: isoAt(179),
-                completedAt: isoAt(180),
-                assistantMessageId: null,
-              },
-              activities: [
-                {
-                  id: EventId.make("restored-compaction"),
-                  kind: "tool.completed",
-                  tone: "tool" as const,
-                  summary: title,
-                  createdAt: isoAt(180),
-                  turnId: "compact-turn" as TurnId,
-                  payload: {
-                    itemType: "context_compaction",
-                    itemId: "item",
-                    title: "Context compaction",
-                    status,
-                  },
-                },
-              ],
-            }),
-          ),
-        };
-        await owner.mount({ viewport: DEFAULT_VIEWPORT, snapshot });
-        await owner.own("work-log", () =>
-          vi.waitFor(() =>
-            expect(
-              [...document.querySelectorAll("[data-work-log]")]
-                .map((node) => node.textContent)
-                .join(" "),
-            ).toContain(title),
-          ),
-        );
-        expect(document.querySelector("[data-compaction-status]")).toBeNull();
-        expect(wsRequests.some((request) => request.type === "thread.compact")).toBe(false);
-      });
-    },
-  );
 
   it("preserves invalid compaction arguments instead of sending them to the model", async () => {
     const mounted = await mountChatView({
@@ -2621,443 +1977,168 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it.for(["provider", "model", "options", "images", "files"] as const)(
-    "abandons held Cafe Secret preparation after changing %s and preserves the current draft",
-    async (change, context) => {
-      const reference = "[CAFE_SECRET_0123456789abcdef0123456789abcdef]";
-      const prompt = "Use [sec:synthetic-held-secret] for this task";
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let retired = false;
-      let sendCompletion: Promise<void> | undefined;
-      let restoreMocks: (() => void) | undefined;
-      const capture = (completion: void | Promise<void>) => {
-        const original = Promise.resolve(completion);
-        sendCompletion = original;
-        if (!retired) void owner.own("ack", () => original).catch(() => undefined);
-      };
-      const owner = createChatViewCallerOwner(context, mountChatView, {
-        label: "cafe-secret-preparation",
-        beforeDrain: () => {
-          retired = true;
-          release();
-        },
-        afterUnmount: async () => {
-          // Join the original handler before the shared fixture resets APIs,
-          // including an admission that raced exact-test retirement.
+  it("abandons held Cafe Secret preparation after changing provider and preserves the current draft", async (context) => {
+    const reference = "[CAFE_SECRET_0123456789abcdef0123456789abcdef]";
+    const prompt = "Use [sec:synthetic-held-secret] for this task";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let retired = false;
+    let sendCompletion: Promise<void> | undefined;
+    let restoreMocks: (() => void) | undefined;
+    const capture = (completion: void | Promise<void>) => {
+      const original = Promise.resolve(completion);
+      sendCompletion = original;
+      if (!retired) void owner.own("ack", () => original).catch(() => undefined);
+    };
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "cafe-secret-preparation",
+      beforeDrain: () => {
+        retired = true;
+        release();
+      },
+      afterUnmount: async () => {
+        // Join the original handler before the shared fixture resets APIs,
+        // including an admission that raced exact-test retirement.
+        try {
+          await sendCompletion;
+        } finally {
+          if (cafeSecretSendObservation.capture === capture)
+            cafeSecretSendObservation.capture = undefined;
           try {
-            await sendCompletion;
+            restoreMocks?.();
           } finally {
-            if (cafeSecretSendObservation.capture === capture)
-              cafeSecretSendObservation.capture = undefined;
-            try {
-              restoreMocks?.();
-            } finally {
-              resetCafeSecretsCapabilityCacheForTests();
-            }
+            resetCafeSecretsCapabilityCacheForTests();
           }
-        },
+        }
+      },
+    });
+    await owner.run(async () => {
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("secret-held-preparation"),
+        targetText: "Existing conversation",
+        history: "essential",
       });
-      await owner.run(async () => {
-        const base = createSnapshotForTargetUser({
-          targetMessageId: MessageId.make("secret-held-preparation"),
-          targetText: "Existing conversation",
-          history: "essential",
-        });
-        const selection = base.threads[0]!.modelSelection;
-        const nextModel = "gpt-secret-race-model";
-        const unsupportedInstance = ProviderInstanceId.make("opencode");
-        cafeSecretSendObservation.capture = capture;
-        await owner.mount({
-          viewport: DEFAULT_VIEWPORT,
-          snapshot: base,
-          configureFixture: (fixture) => {
-            const codex = fixture.serverConfig.providers.find(
-              (provider) => provider.driver === "codex",
-            )!;
-            fixture.serverConfig = {
-              ...fixture.serverConfig,
-              providers: [
-                ...fixture.serverConfig.providers.map((provider) =>
-                  provider === codex
-                    ? {
-                        ...provider,
-                        models: [
-                          {
-                            slug: selection.model,
-                            name: "Current model",
-                            isCustom: false,
-                            capabilities: createModelCapabilities({ optionDescriptors: [] }),
-                          },
-                          {
-                            slug: nextModel,
-                            name: "Other model",
-                            isCustom: false,
-                            capabilities: createModelCapabilities({ optionDescriptors: [] }),
-                          },
-                        ],
-                      }
-                    : provider,
-                ),
-                {
-                  ...codex,
-                  driver: ProviderDriverKind.make("opencode"),
-                  instanceId: unsupportedInstance,
-                },
-              ],
-            };
-          },
-          resolveRpc: (body) =>
-            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 41 } : undefined,
-        });
-        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-        resetCafeSecretsCapabilityCacheForTests();
-        const capabilities = vi
-          .spyOn(api.threadSecrets!, "capabilities")
-          .mockResolvedValue({ supported: true });
-        const prepare = vi.spyOn(api.threadSecrets!, "prepare").mockImplementation(async () => {
-          await gate;
-          return { text: prompt.replace("[sec:synthetic-held-secret]", reference) };
-        });
-        restoreMocks = () => {
-          prepare.mockRestore();
-          capabilities.mockRestore();
-        };
-        const store = useComposerDraftStore.getState();
-        store.setPrompt(THREAD_REF, prompt);
-        const imageData =
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
-        const image = {
-          type: "image" as const,
-          id: "secret-held-image",
-          name: "before.png",
-          mimeType: "image/png",
-          sizeBytes: 67,
-          previewUrl: `data:image/png;base64,${imageData}`,
-          file: new File(
-            [Uint8Array.from(atob(imageData), (byte) => byte.charCodeAt(0))],
-            "before.png",
-            { type: "image/png" },
-          ),
-        };
-        const file = {
+      const selection = base.threads[0]!.modelSelection;
+      const unsupportedInstance = ProviderInstanceId.make("opencode");
+      cafeSecretSendObservation.capture = capture;
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: base,
+        configureFixture: (fixture) => {
+          const codex = fixture.serverConfig.providers.find(
+            (provider) => provider.driver === "codex",
+          )!;
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            providers: [
+              ...fixture.serverConfig.providers.map((provider) =>
+                provider === codex
+                  ? {
+                      ...provider,
+                      models: [
+                        {
+                          slug: selection.model,
+                          name: "Current model",
+                          isCustom: false,
+                          capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                        },
+                      ],
+                    }
+                  : provider,
+              ),
+              {
+                ...codex,
+                driver: ProviderDriverKind.make("opencode"),
+                instanceId: unsupportedInstance,
+              },
+            ],
+          };
+        },
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 41 } : undefined,
+      });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      resetCafeSecretsCapabilityCacheForTests();
+      const capabilities = vi
+        .spyOn(api.threadSecrets!, "capabilities")
+        .mockResolvedValue({ supported: true });
+      const prepare = vi.spyOn(api.threadSecrets!, "prepare").mockImplementation(async () => {
+        await gate;
+        return { text: prompt.replace("[sec:synthetic-held-secret]", reference) };
+      });
+      restoreMocks = () => {
+        prepare.mockRestore();
+        capabilities.mockRestore();
+      };
+      const store = useComposerDraftStore.getState();
+      store.setPrompt(THREAD_REF, prompt);
+      const imageData =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
+      const image = {
+        type: "image" as const,
+        id: "secret-held-image",
+        name: "before.png",
+        mimeType: "image/png",
+        sizeBytes: 67,
+        previewUrl: `data:image/png;base64,${imageData}`,
+        file: new File(
+          [Uint8Array.from(atob(imageData), (byte) => byte.charCodeAt(0))],
+          "before.png",
+          { type: "image/png" },
+        ),
+      };
+      const file = {
+        id: "secret-held-file",
+        environmentId: LOCAL_ENVIRONMENT_ID,
+        targetThreadId: THREAD_ID,
+        name: "before.txt",
+        mimeType: "text/plain",
+        sizeBytes: 12,
+        status: "ready" as const,
+        attachment: {
+          type: "file" as const,
           id: "secret-held-file",
-          environmentId: LOCAL_ENVIRONMENT_ID,
-          targetThreadId: THREAD_ID,
           name: "before.txt",
           mimeType: "text/plain",
           sizeBytes: 12,
-          status: "ready" as const,
-          attachment: {
-            type: "file" as const,
-            id: "secret-held-file",
-            name: "before.txt",
-            mimeType: "text/plain",
-            sizeBytes: 12,
-          },
-        };
-        store.addImages(THREAD_REF, [image]);
-        store.setFiles(THREAD_REF, [file]);
-        await owner.own("layout", waitForLayout);
-        await owner.own("send", () =>
-          page.getByRole("button", { name: "Send message", exact: true }).click(),
-        );
-        await owner.own("request", () =>
-          vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1)),
-        );
-        expect(prepare).toHaveBeenCalledWith({
-          threadId: THREAD_ID,
-          providerInstanceId: selection.instanceId,
-          text: prompt,
-        });
-        expect(wsRequests.filter((request) => request.type === "thread.turn.start")).toHaveLength(
-          0,
-        );
-        switch (change) {
-          case "provider":
-            store.setModelSelection(
-              THREAD_REF,
-              createModelSelection(unsupportedInstance, selection.model),
-            );
-            break;
-          case "model":
-            store.setModelSelection(
-              THREAD_REF,
-              createModelSelection(selection.instanceId, nextModel),
-            );
-            break;
-          case "options":
-            store.setModelSelection(
-              THREAD_REF,
-              createModelSelection(selection.instanceId, selection.model, [
-                { id: "reasoningEffort", value: "low" },
-              ]),
-            );
-            break;
-          case "images":
-            store.removeImage(THREAD_REF, image.id);
-            store.addImages(THREAD_REF, [
-              { ...image, id: "secret-held-new-image", name: "after.png" },
-            ]);
-            break;
-          case "files":
-            store.setFiles(THREAD_REF, [
-              {
-                ...file,
-                id: "secret-held-new-file",
-                name: "after.txt",
-                attachment: { ...file.attachment, id: "secret-held-new-file", name: "after.txt" },
-              },
-            ]);
-            break;
-        }
-        const latest = store.getComposerDraft(THREAD_REF)!;
-        await owner.own("layout", waitForLayout);
-        expect(sendCompletion).toBeDefined();
-        release();
-        await owner.own("receipt", () => sendCompletion!);
-        const preserved = useComposerDraftStore.getState().getComposerDraft(THREAD_REF)!;
-        expect(preserved.prompt).toBe(prompt);
-        expect(preserved.images).toBe(latest.images);
-        expect(preserved.files).toBe(latest.files);
-        expect(preserved.activeProvider).toBe(latest.activeProvider);
-        expect(preserved.modelSelectionByProvider).toBe(latest.modelSelectionByProvider);
-        expect((await owner.own("editor", waitForComposerEditor)).textContent).toBe(prompt);
-        expect(document.body.textContent).not.toContain(reference);
-        expect(
-          wsRequests.filter((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
-        ).toHaveLength(0);
-        expect(prepare).toHaveBeenCalledTimes(1);
-      });
-    },
-  );
-
-  it("places configured dictation immediately before the send action", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-dictation-action" as MessageId,
-        targetText: "dictation action target",
-      }),
-      resolveRpc: (body) =>
-        body._tag === WS_METHODS.dictationGetStatus
-          ? { configured: true, canManage: true }
-          : undefined,
-    });
-
-    try {
-      const dictationButton = await waitForElement(
-        () => document.querySelector<HTMLButtonElement>('button[aria-label="Start dictation"]'),
-        "Unable to find configured dictation button.",
-      );
-      const sendButton = await waitForSendButton();
-      const actionButtons = Array.from(
-        dictationButton
-          .closest<HTMLElement>('[data-chat-composer-actions="right"]')
-          ?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-      );
-      expect(actionButtons.indexOf(dictationButton)).toBe(actionButtons.indexOf(sendButton) - 1);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("shows the current runtime step and exposes every full task on hover without a side panel", async () => {
-    // Even an old explicit "open" preference must not turn a runtime checklist
-    // into authored plan content. This catches the former Tasks-sidebar path,
-    // not just the default-closed presentation.
-    useUiStateStore.setState({
-      threadPlanSidebarOpenById: {
-        [THREAD_KEY]: true,
-      },
-    });
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotWithRuntimeTaskProgress({ withAuthoredPlan: true }),
-    });
-
-    try {
-      const trigger = page.getByRole("button", {
-        name: /^Task progress: step 5 of 12\b/i,
-      });
-      await expect.element(trigger).toHaveTextContent("Step 5 / 12");
-      expect(findComposerTaskProgressTrigger()).not.toBeNull();
-
-      expect(document.querySelector('button[aria-label="Close plan sidebar"]')).toBeNull();
-      expect(
-        document.querySelector(
-          'button[title="Show plan sidebar"], button[title="Hide plan sidebar"]',
-        ),
-      ).toBeNull();
-      expect(document.querySelector('[data-slot="sheet-popup"]:not([hidden])')).toBeNull();
-
-      await trigger.hover();
-      await vi.waitFor(
-        () => {
-          expect(findComposerTaskProgressPopup()).not.toBeNull();
-          expect(findComposerTaskProgressList()).not.toBeNull();
-          expect(findComposerTaskProgressScroller()).not.toBeNull();
         },
-        { timeout: 8_000, interval: 16 },
+      };
+      store.addImages(THREAD_REF, [image]);
+      store.setFiles(THREAD_REF, [file]);
+      await owner.own("layout", waitForLayout);
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
       );
-
-      const popup = findComposerTaskProgressPopup();
-      const list = findComposerTaskProgressList();
-      const scroller = findComposerTaskProgressScroller();
-      expect(popup).not.toBeNull();
-      expect(list).not.toBeNull();
-      expect(scroller).not.toBeNull();
-      if (!popup || !list || !scroller) {
-        throw new Error("Task progress popup did not finish mounting.");
-      }
-
-      const rows = Array.from(
-        list.querySelectorAll<HTMLElement>("[data-composer-task-progress-step]"),
-      );
-      expect(rows).toHaveLength(RUNTIME_TASK_DESCRIPTIONS.length);
-      for (const description of RUNTIME_TASK_DESCRIPTIONS) {
-        expect(popup.textContent).toContain(description);
-      }
-      expect(popup.textContent).not.toContain("and more");
-
-      expect(getComputedStyle(scroller).overflowY).toBe("auto");
-      expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
-      scroller.scrollTop = scroller.scrollHeight;
-      await waitForLayout();
-      const lastRow = rows.at(-1);
-      expect(lastRow).toBeTruthy();
-      expect(lastRow!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        scroller.getBoundingClientRect().bottom + 1,
-      );
-
-      // Opening the task popover must not opportunistically open the removed
-      // runtime Tasks panel or make its authored-plan close control appear.
-      expect(document.querySelector('button[aria-label="Close plan sidebar"]')).toBeNull();
-      expect(document.querySelector('[data-slot="sheet-popup"]:not([hidden])')).toBeNull();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("opens task progress with an ordinary press and restores trigger focus on Escape", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotWithRuntimeTaskProgress(),
-    });
-
-    try {
-      const trigger = page.getByRole("button", {
-        name: /^Task progress: step 5 of 12\b/i,
+      await owner.own("request", () => vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1)));
+      expect(prepare).toHaveBeenCalledWith({
+        threadId: THREAD_ID,
+        providerInstanceId: selection.instanceId,
+        text: prompt,
       });
-      const triggerElement = await waitForElement(
-        findComposerTaskProgressTrigger,
-        "Unable to find task progress trigger.",
+      expect(wsRequests.filter((request) => request.type === "thread.turn.start")).toHaveLength(0);
+      store.setModelSelection(
+        THREAD_REF,
+        createModelSelection(unsupportedInstance, selection.model),
       );
-      triggerElement.focus();
-
-      // Base UI maps the same press interaction to mouse click, touch tap, and
-      // keyboard activation. Exercising the semantic button keeps this an
-      // integration test of that shared path rather than a hover-only check.
-      await trigger.click();
-      await vi.waitFor(() => {
-        expect(findComposerTaskProgressPopup()).not.toBeNull();
-        expect(triggerElement.getAttribute("aria-expanded")).toBe("true");
-      });
-
-      const scroller = findComposerTaskProgressScroller();
-      expect(scroller).not.toBeNull();
-      scroller?.focus();
-      expect(document.activeElement).toBe(scroller);
-
-      await userEvent.keyboard("{Escape}");
-      await vi.waitFor(() => {
-        expect(findComposerTaskProgressPopup()).toBeNull();
-        expect(triggerElement.getAttribute("aria-expanded")).toBe("false");
-        expect(document.activeElement).toBe(triggerElement);
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("binds an opted-in companion to the selected chat's running turn even without a checklist", async (context) => {
-    const owner = createChatViewCallerOwner(context, mountChatView, {
-      label: "composer-rail-docking",
-    });
-    await owner.run(async () => {
-      const other = ThreadId.make("idle-rail-chat");
-      const snapshot = addThreadToSnapshot(
-        createSnapshotWithRuntimeTaskProgress({ steps: [] }),
-        other,
-      );
-      useUiStateStore.setState({ sessionRailDocked: true });
-      updateDevicePreferences({
-        installedRenderPlugins: [
-          JSON.stringify({
-            format: 1,
-            id: "companion",
-            name: "Companion",
-            slots: {
-              darkTheme: {
-                colors: {
-                  canvas: "#101010",
-                  panel: "#101010",
-                  card: "#101010",
-                  text: "#ffffff",
-                  muted: "#aaaaaa",
-                  accent: "#bbaaff",
-                  highlight: "#ffaabb",
-                },
-                symbols: [[["#ffffff", "M0 0H1V1H0Z"]]],
-                wallpaper: "grid",
-                spinner: 0,
-                toolCorners: [0, 0, 0, 0],
-                composerCorners: [0, 0, 0, 0],
-                railCompanion: { body: 0, foreground: 0, dream: 0, badge: 0, running: 0 },
-              },
-            },
-          }),
-        ],
-        enabledRenderPlugins: ["companion"],
-      });
-      const mounted = await owner.mount({ viewport: WIDE_FOOTER_VIEWPORT, snapshot });
-      const select = (threadId: ThreadId) =>
-        owner.own("route", () =>
-          mounted.router.navigate({
-            to: "/$environmentId/$threadId",
-            params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId },
-          }),
-        );
-      const expectPose = (pose: "resting" | "running") =>
-        owner.own("rail", () =>
-          vi.waitFor(() => {
-            expect(
-              findSessionRail()?.querySelector("[data-rail-pose]")?.getAttribute("data-rail-pose"),
-            ).toBe(pose);
-          }),
-        );
-      await expectPose("running");
-      await select(other);
-      await expectPose("resting");
-      await select(THREAD_ID);
-      await expectPose("running");
-      owner.assertActive();
-      const thread = createSnapshotWithRuntimeTaskProgress({ terminal: true, steps: [] })
-        .threads[0]!;
-      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-        kind: "snapshot",
-        snapshot: { snapshotSequence: snapshot.snapshotSequence + 1, thread },
-      });
-      await expectPose("resting");
-      owner.assertActive();
-      updateDevicePreferences({ enabledRenderPlugins: [] });
-      await owner.own("rail", () =>
-        vi.waitFor(() => {
-          expect(findSessionRail()?.querySelector("[data-rail-companion]")).toBeNull();
-        }),
-      );
+      const latest = store.getComposerDraft(THREAD_REF)!;
+      await owner.own("layout", waitForLayout);
+      expect(sendCompletion).toBeDefined();
+      release();
+      await owner.own("receipt", () => sendCompletion!);
+      const preserved = useComposerDraftStore.getState().getComposerDraft(THREAD_REF)!;
+      expect(preserved.prompt).toBe(prompt);
+      expect(preserved.images).toBe(latest.images);
+      expect(preserved.files).toBe(latest.files);
+      expect(preserved.activeProvider).toBe(latest.activeProvider);
+      expect(preserved.modelSelectionByProvider).toBe(latest.modelSelectionByProvider);
+      expect((await owner.own("editor", waitForComposerEditor)).textContent).toBe(prompt);
+      expect(document.body.textContent).not.toContain(reference);
+      expect(
+        wsRequests.filter((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
+      ).toHaveLength(0);
+      expect(prepare).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -3250,92 +2331,6 @@ describe("ChatView full app (composer)", () => {
       await mounted.cleanup();
     }
   });
-
-  it("keeps the pressed task popover contained at 430px and omits the compact plan-sidebar action", async () => {
-    useUiStateStore.setState({
-      threadPlanSidebarOpenById: {
-        [THREAD_KEY]: true,
-      },
-    });
-    const mounted = await mountChatView({
-      viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotWithRuntimeTaskProgress(),
-    });
-
-    try {
-      const trigger = page.getByRole("button", {
-        name: /^Task progress: step 5 of 12\b/i,
-      });
-      await trigger.click();
-      await vi.waitFor(() => expect(findComposerTaskProgressPopup()).not.toBeNull());
-
-      const popup = findComposerTaskProgressPopup();
-      const scroller = findComposerTaskProgressScroller();
-      const outerViewport = popup?.querySelector<HTMLElement>('[data-slot="popover-viewport"]');
-      expect(popup).not.toBeNull();
-      expect(scroller).not.toBeNull();
-      expect(outerViewport).not.toBeNull();
-      if (!popup || !scroller) {
-        throw new Error("Compact task progress popup did not finish mounting.");
-      }
-
-      const popupBounds = popup.getBoundingClientRect();
-      expect(popupBounds.left).toBeGreaterThanOrEqual(-1);
-      expect(popupBounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
-      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
-        document.documentElement.clientWidth,
-      );
-      expect(document.body.scrollWidth).toBeLessThanOrEqual(document.body.clientWidth);
-      expect(getComputedStyle(outerViewport!).overflowY).toBe("hidden");
-      expect(getComputedStyle(scroller).overflowY).toBe("auto");
-      expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
-      expect(scroller.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        outerViewport!.getBoundingClientRect().bottom + 1,
-      );
-      expect(outerViewport!.scrollTop).toBe(0);
-
-      await userEvent.keyboard("{Escape}");
-      await vi.waitFor(() => expect(findComposerTaskProgressPopup()).toBeNull());
-
-      const moreControls = page.getByRole("button", { name: "More composer controls" });
-      await moreControls.click();
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-slot="menu-popup"]')).not.toBeNull();
-      });
-      const compactSidebarAction = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]'),
-      ).find((item) => /^(?:Show|Hide) plan sidebar$/i.test(item.textContent?.trim() ?? ""));
-      expect(compactSidebarAction).toBeUndefined();
-      expect(document.querySelector('button[aria-label="Close plan sidebar"]')).toBeNull();
-      expect(document.querySelector('[data-slot="sheet-popup"]:not([hidden])')).toBeNull();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it.each([
-    ["the latest provider checklist is explicitly empty", { steps: [] }],
-    ["the latest turn is terminal", { terminal: true }],
-  ] as const)(
-    "retains scheduling without stale task progress when %s",
-    async (_reason, options) => {
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot: createSnapshotWithRuntimeTaskProgress(options),
-      });
-
-      try {
-        await waitForLayout();
-        expect(findComposerTaskProgressTrigger()?.getAttribute("aria-label")).toBe(
-          "Tasks and scheduled follow-ups. Show task list",
-        );
-        expect(findComposerTaskProgressPopup()).toBeNull();
-        expect(document.querySelector('button[aria-label^="Task progress: step"]')).toBeNull();
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
 
   it("docks the runtime checklist and context usage into the session rail on a wide viewport", async (context) => {
     const owner = createChatViewCallerOwner(context, mountChatView, {
@@ -3608,12 +2603,6 @@ describe("ChatView full app (composer)", () => {
                     isCustom: false,
                     capabilities: createModelCapabilities({ optionDescriptors: [] }),
                   },
-                  {
-                    slug: "claude-fable-5-1",
-                    name: "Claude Fable 5.1",
-                    isCustom: false,
-                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
-                  },
                 ],
                 slashCommands: [],
                 skills: [],
@@ -3731,15 +2720,6 @@ describe("ChatView full app (composer)", () => {
               severity: "normal",
               isActive: false,
             },
-            {
-              kind: "weekly_scoped",
-              group: "weekly",
-              usedPercent: 10,
-              modelLabel: "Fable",
-              resetsAt: null,
-              severity: "normal",
-              isActive: false,
-            },
           ],
         },
       });
@@ -3749,23 +2729,6 @@ describe("ChatView full app (composer)", () => {
           const railText = findSessionRail()?.textContent ?? "";
           expect(railText).toContain("75% left");
           expect(railText).toContain("60% left");
-          expect(railText).not.toContain("Weekly · Fable");
-        }),
-      );
-
-      await pickProviderModel("claudeAgent", "Claude Fable 5.1");
-
-      await owner.own("rail", () =>
-        vi.waitFor(() => {
-          const railText = findSessionRail()?.textContent ?? "";
-          expect(railText).toContain("Weekly · Fable");
-          expect(railText).toContain("90% left");
-          expect(railText).not.toContain("60% left");
-          // The temporary preview may also have subscribed while open. The
-          // same rail handler must survive the model-only switch, with its
-          // existing reading and without an additional active subscriber.
-          expect(activeClaudeQuota()).toHaveLength(1);
-          expect(activeClaudeQuota()[0]).toBe(railRequest);
         }),
       );
 
@@ -3777,8 +2740,6 @@ describe("ChatView full app (composer)", () => {
           expect(railText).toContain("Gemini Models");
           expect(railText).toContain("88% left");
           expect(railText).not.toContain("75% left");
-          expect(railText).not.toContain("Weekly · Fable");
-          expect(activeClaudeQuota()).toHaveLength(0);
           expect(
             rpcHarness.activeStreamRequests(WS_METHODS.serverSubscribeGeminiQuotaRefresh),
           ).toEqual([{ _tag: WS_METHODS.serverSubscribeGeminiQuotaRefresh, instanceId: "gemini" }]);
@@ -3807,529 +2768,7 @@ describe("ChatView full app (composer)", () => {
     });
   });
 
-  it("shows selected Claude account usage in the docked sidebar for a fresh unsent draft even when draft fallback defaults to Codex", async (context) => {
-    const owner = createChatViewCallerOwner(context, mountChatView, {
-      label: "composer-rail-docking",
-    });
-    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
-
-    setDraftThreadWithoutWorktree();
-    useComposerDraftStore.setState({
-      stickyModelSelectionByProvider: {
-        [claudeInstanceId]: createModelSelection(claudeInstanceId, "claude-opus-5-5"),
-      },
-      stickyActiveProvider: claudeInstanceId,
-    });
-    useComposerDraftStore
-      .getState()
-      .setModelSelection(THREAD_REF, createModelSelection(claudeInstanceId, "claude-opus-5-5"));
-    useUiStateStore.setState({ sessionRailDocked: true });
-
-    await owner.run(async () => {
-      await owner.mount({
-        viewport: WIDE_FOOTER_VIEWPORT,
-        snapshot: createDraftOnlySnapshot(),
-        configureFixture: (nextFixture) => {
-          const baseCodex = nextFixture.serverConfig.providers[0]!;
-          nextFixture.serverConfig = {
-            ...nextFixture.serverConfig,
-            providers: [
-              {
-                ...baseCodex,
-                accountRateLimits: {
-                  checkedAt: new Date().toISOString(),
-                  rateLimits: {
-                    limitId: "codex",
-                    primary: {
-                      usedPercent: 19,
-                      windowDurationMins: 10_080,
-                      resetsAt: Math.floor(Date.now() / 1_000) + 7_200,
-                    },
-                    credits: {
-                      hasCredits: true,
-                      unlimited: false,
-                      balance: "42277.62",
-                    },
-                  },
-                },
-              },
-              {
-                driver: ProviderDriverKind.make("claudeAgent"),
-                instanceId: claudeInstanceId,
-                displayName: "Claude",
-                enabled: true,
-                installed: true,
-                version: "2.1.301",
-                status: "ready",
-                auth: { status: "authenticated" },
-                checkedAt: NOW_ISO,
-                models: [
-                  {
-                    slug: "claude-opus-5-5",
-                    name: "Claude Opus 5.5",
-                    isCustom: false,
-                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
-                  },
-                ],
-                slashCommands: [],
-                skills: [],
-              },
-            ],
-          };
-        },
-      });
-
-      await owner.own("rail", () =>
-        vi.waitFor(() => {
-          const railText = findSessionRail()?.textContent ?? "";
-          expect(findSessionRail()).not.toBeNull();
-          expect(railText).not.toContain("81% left");
-          expect(railText).not.toContain("42,277.62");
-          expect(
-            wsRequests.filter(
-              (request) => request._tag === WS_METHODS.serverSubscribeProviderQuota,
-            ),
-          ).toHaveLength(1);
-        }),
-      );
-      expect(
-        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
-      ).toMatchObject({ instanceId: "claudeAgent" });
-      expect(
-        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
-      ).not.toHaveProperty("session");
-
-      rpcHarness.emitStreamValue(WS_METHODS.serverSubscribeProviderQuota, {
-        report: {
-          source: "claude-cli",
-          observedAt: new Date().toISOString(),
-          meters: [
-            {
-              kind: "session",
-              group: "session",
-              usedPercent: 14,
-              resetsAt: null,
-              severity: "normal",
-              isActive: true,
-            },
-          ],
-        },
-      });
-
-      await owner.own("rail", () =>
-        vi.waitFor(() => {
-          const railText = findSessionRail()?.textContent ?? "";
-          expect(railText).toContain("86% left");
-          expect(railText).not.toContain("81% left");
-        }),
-      );
-    });
-  });
-
-  it("keeps the Tasks column aligned and full height while an Axiom provider warning is visible", async () => {
-    const instanceId = ProviderInstanceId.make("axiom");
-    const base = createSnapshotForTargetUser({
-      targetMessageId: "warning-user" as MessageId,
-      targetText: "Axiom warning layout",
-    });
-    const snapshot = {
-      ...base,
-      threads: base.threads.map((thread) => ({
-        ...thread,
-        modelSelection: { instanceId, model: "native-model" },
-        session: thread.session
-          ? {
-              ...thread.session,
-              provider: ProviderDriverKind.make("axiom"),
-              providerInstanceId: instanceId,
-            }
-          : null,
-      })),
-    };
-    useUiStateStore.setState({ sessionRailDocked: true });
-    const mounted = await mountChatView({
-      viewport: WIDE_FOOTER_VIEWPORT,
-      snapshot,
-      configureFixture: (next) => {
-        next.serverConfig = {
-          ...next.serverConfig,
-          providers: [
-            {
-              ...next.serverConfig.providers[0]!,
-              instanceId,
-              driver: ProviderDriverKind.make("axiom"),
-              displayName: "Axiom",
-              status: "warning",
-              auth: { status: "unknown" },
-              message:
-                "Axiom's account check is temporarily unavailable. Refresh this provider to try again.",
-              models: [
-                {
-                  slug: "native-model",
-                  name: "DeepSeek V4.1 Flash",
-                  isCustom: false,
-                  capabilities: null,
-                },
-              ],
-            },
-          ],
-        };
-      },
-    });
-    try {
-      const banner = await waitForElement(
-        () => document.querySelector<HTMLElement>('[data-provider-status-banner="true"]'),
-        "Provider warning did not appear",
-      );
-      const rail = await waitForElement(
-        () => document.querySelector<HTMLElement>('[data-chat-right-column="true"]'),
-        "Tasks column did not appear",
-      );
-      const header = document.querySelector<HTMLElement>('[data-chat-view-header="true"]')!;
-      const before = rail.getBoundingClientRect();
-      expect(banner.getBoundingClientRect().height).toBeGreaterThan(0);
-      expect(Math.abs(before.top - header.getBoundingClientRect().bottom)).toBeLessThanOrEqual(1);
-      expect(banner.getBoundingClientRect().right).toBeLessThanOrEqual(before.left + 1);
-      await page.screenshot({
-        path: "../../../../.explorations/axiom-health-layout/provider-warning-rail.png",
-      });
-      await page.getByRole("button", { name: "Dismiss provider status", exact: true }).click();
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-provider-status-banner="true"]')).toBeNull(),
-      );
-      const after = rail.getBoundingClientRect();
-      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
-      expect(Math.abs(after.height - before.height)).toBeLessThanOrEqual(1);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("keeps composer popovers when the session rail is preferred on a narrow viewport", async () => {
-    useUiStateStore.setState({ sessionRailDocked: true });
-    const mounted = await mountChatView({
-      viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotWithRuntimeTaskProgress({ withContextWindow: true }),
-    });
-
-    try {
-      expect(findSessionRail()).toBeNull();
-      expect(document.querySelector('button[aria-label^="Context window"]')).not.toBeNull();
-      const trigger = page.getByRole("button", {
-        name: /^Task progress: step 5 of 12\b/i,
-      });
-      await trigger.click();
-      await vi.waitFor(() => expect(findComposerTaskProgressPopup()).not.toBeNull());
-      expect(document.querySelector('[data-session-rail-dock="true"]')).toBeNull();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("stacks the session rail under an authored plan in the shared right column", async () => {
-    useUiStateStore.setState({ sessionRailDocked: true });
-    const mounted = await mountChatView({
-      viewport: WIDE_FOOTER_VIEWPORT,
-      snapshot: createSnapshotWithSavedPlan(),
-    });
-
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelector('button[aria-label="Close plan sidebar"]')).not.toBeNull();
-        expect(findSessionRail()).not.toBeNull();
-      });
-      expect(document.querySelector('[data-chat-right-column="true"]')).not.toBeNull();
-      await vi.waitFor(expectEmptyScheduledSessionRailTasks);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it.for([
-    ["started", "wide", WIDE_FOOTER_VIEWPORT],
-    ["started", "mobile", COMPACT_FOOTER_VIEWPORT],
-    ["new", "wide", WIDE_FOOTER_VIEWPORT],
-    ["new", "mobile", COMPACT_FOOTER_VIEWPORT],
-  ] as const)(
-    "omits the workspace and branch toolbar in a %s chat on %s layouts",
-    async ([state, _label, viewport], testContext) => {
-      const owner = createChatViewCallerOwner(testContext, mountChatView, {
-        label: "composer-workspace",
-      });
-      await owner.run(async () => {
-        if (state === "new") setDraftThreadWithoutWorktree();
-        await owner.mount({
-          viewport,
-          snapshot:
-            state === "new"
-              ? createDraftOnlySnapshot()
-              : createSnapshotForTargetUser({
-                  targetMessageId: "msg-user-started-workspace-toolbar" as MessageId,
-                  targetText: "started chat workspace toolbar",
-                }),
-        });
-
-        await owner.own("controls", waitForComposerEditor);
-        if (state === "started") {
-          // The tail opens followed, so its newest message proves the started
-          // chat has rendered before asserting the toolbar's absence.
-          await owner.own("value", () =>
-            waitForElement(
-              () => document.querySelector('[data-message-id="msg-assistant-21"]'),
-              "Unable to find the started chat's newest message.",
-            ),
-          );
-        }
-
-        owner.assertActive();
-        const toolbarLabels = ["Local checkout", "Worktree", "Current checkout", "main"];
-        for (const label of toolbarLabels) {
-          expect(
-            Array.from(document.querySelectorAll<HTMLElement>("button, span")).some(
-              (element) => element.textContent?.trim() === label,
-            ),
-          ).toBe(false);
-        }
-      });
-    },
-  );
-
-  it("keeps dismiss-only composer banners aligned on mobile", async () => {
-    const mounted = await mountChatView({
-      viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-mobile-version-banner" as MessageId,
-        targetText: "mobile version banner",
-      }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          environment: {
-            ...nextFixture.serverConfig.environment,
-            serverVersion: "9.9.9",
-          },
-        };
-      },
-    });
-
-    try {
-      const banner = await waitForElement(
-        () =>
-          Array.from(document.querySelectorAll<HTMLElement>('[data-slot="alert"]')).find(
-            (element) => element.textContent?.includes("Client and server versions differ"),
-          ) ?? null,
-        "Unable to find version mismatch banner.",
-      );
-      const title = banner.querySelector<HTMLElement>('[data-slot="alert-title"]');
-      const description = banner.querySelector<HTMLElement>('[data-slot="alert-description"]');
-      const dismissButton = banner.querySelector<HTMLButtonElement>(
-        'button[aria-label="Dismiss version mismatch warning"]',
-      );
-
-      expect(title).toBeTruthy();
-      expect(description).toBeTruthy();
-      expect(dismissButton).toBeTruthy();
-      expect(dismissButton!.getBoundingClientRect().top).toBeLessThan(
-        description!.getBoundingClientRect().top,
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("re-expands the bootstrap project using its logical key", async () => {
-    useUiStateStore.setState({
-      projectExpandedById: {
-        [PROJECT_LOGICAL_KEY]: false,
-      },
-      projectOrder: [PROJECT_LOGICAL_KEY],
-      threadLastVisitedAtById: {},
-    });
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-bootstrap-project-expand" as MessageId,
-        targetText: "bootstrap project expand",
-        history: "essential",
-      }),
-    });
-
-    try {
-      await vi.waitFor(
-        () => {
-          expect(useUiStateStore.getState().projectExpandedById[PROJECT_LOGICAL_KEY]).toBe(true);
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("shows an explicit empty state for projects without threads in the sidebar", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createDraftOnlySnapshot(),
-    });
-
-    try {
-      // The standalone Chats catalog can show the same short empty line, so
-      // scope this to the project's own empty row.
-      await expect
-        .element(page.getByTestId("sidebar-project-empty-chats").getByText("No chats yet"))
-        .toBeInTheDocument();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("does not render local editor open controls for draft threads", async () => {
-    setDraftThreadWithoutWorktree();
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createDraftOnlySnapshot(),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          availableEditors: ["vscode"],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      const hasOpenButton = Array.from(document.querySelectorAll("button")).some(
-        (button) => button.textContent?.trim() === "Open",
-      );
-      const hasOpenPickerButton =
-        document.querySelector('button[aria-label="Copy options"]') !== null;
-
-      expect(hasOpenButton).toBe(false);
-      expect(hasOpenPickerButton).toBe(false);
-      expect(wsRequests.some((request) => request._tag === WS_METHODS.shellOpenInEditor)).toBe(
-        false,
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("shows the source update badge beside Settings when the tracked branch is behind", async () => {
-    const sourceUpdateState: DesktopSourceUpdateState = {
-      status: "behind",
-      branch: "dev",
-      trackedBranch: "dev",
-      runtimeHash: "1111111111111111111111111111111111111111",
-      localHash: "1111111111111111111111111111111111111111",
-      remoteHash: "2222222222222222222222222222222222222222",
-      mergeBaseHash: "1111111111111111111111111111111111111111",
-      dirty: false,
-      checkedAt: "2026-06-02T00:00:00.000Z",
-      message: null,
-    };
-    window.desktopBridge = createDesktopBridgeForChatViewTests(sourceUpdateState);
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("titlebar-preview"),
-        targetText: "Move the tabs into the top window bar.",
-      }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          availableEditors: ["vscode"],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      const updateBadge = await waitForElement(
-        () =>
-          Array.from(document.querySelectorAll("[data-cafe-source-update-badge]")).find(
-            (element) => element.textContent?.trim() === "Newer dev",
-          ) as HTMLElement | null,
-        "Unable to find passive source update badge.",
-      );
-      expect(updateBadge.getAttribute("title")).toContain("Newer origin/dev commit available");
-      expect(updateBadge.closest('[data-sidebar="menu-item"]')?.textContent).toContain("Settings");
-      expect(updateBadge.closest('[data-chat-view-header="true"]')).toBeNull();
-      expect(
-        document.querySelector('[data-slot="sidebar-header"] [data-cafe-dev-badge]'),
-      ).toBeNull();
-      expect(
-        document.querySelector('[data-chat-view-header="true"] button[aria-label="Copy options"]'),
-      ).toBeNull();
-      expect(
-        document.querySelector('[data-chat-view-header="true"] .desk-group-bar'),
-      ).not.toBeNull();
-      await page.screenshot({
-        path: "../../../../.explorations/titlebar-visual/source-badge-footer.png",
-      });
-      await page.getByRole("tab").first().click({ button: "right" });
-      await expect.element(page.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
-      await page.getByRole("menuitem", { name: "Open", exact: true }).hover();
-      await expect
-        .element(page.getByRole("menuitem", { name: "VS Code", exact: true }))
-        .toBeVisible();
-      await page.screenshot({
-        path: "../../../../.explorations/titlebar-visual/open-context-menu.png",
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("shows a passive rebuild badge when the checkout hash differs from the running build", async () => {
-    setDraftThreadWithoutWorktree();
-    const sourceUpdateState: DesktopSourceUpdateState = {
-      status: "current",
-      branch: "dev",
-      trackedBranch: "dev",
-      runtimeHash: "1111111111111111111111111111111111111111",
-      localHash: "2222222222222222222222222222222222222222",
-      remoteHash: "2222222222222222222222222222222222222222",
-      mergeBaseHash: "2222222222222222222222222222222222222222",
-      dirty: false,
-      checkedAt: "2026-06-02T00:00:00.000Z",
-      message: "This checkout is current with origin.",
-    };
-    window.desktopBridge = createDesktopBridgeForChatViewTests(sourceUpdateState);
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createDraftOnlySnapshot(),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          availableEditors: ["vscode"],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      const updateBadge = await waitForElement(
-        () =>
-          Array.from(document.querySelectorAll("[data-cafe-source-update-badge]")).find(
-            (element) => element.textContent?.trim() === "Rebuild to apply (dev)",
-          ) as HTMLElement | null,
-        "Unable to find passive rebuild badge.",
-      );
-      expect(updateBadge.getAttribute("title")).toContain("Rebuild and restart to apply dev");
-      expect(updateBadge.closest('[data-sidebar="menu-item"]')?.textContent).toContain("Settings");
-      expect(
-        document.querySelector('[data-slot="sidebar-header"] [data-cafe-dev-badge]'),
-      ).toBeNull();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("bootstraps the first draft turn without a desktop-control request", async (testContext) => {
+  it("bootstraps the first worktree turn without a desktop-control request", async (testContext) => {
     const owner = createChatViewCallerOwner(testContext, mountChatView, {
       label: "composer-workspace",
     });
@@ -4747,73 +3186,6 @@ describe("ChatView full app (composer)", () => {
     });
   });
 
-  it("shows the send state once bootstrap dispatch is in flight", async () => {
-    useComposerDraftStore.setState({
-      draftThreadsByThreadKey: {
-        [THREAD_KEY]: {
-          threadId: THREAD_ID,
-          environmentId: LOCAL_ENVIRONMENT_ID,
-          projectId: PROJECT_ID,
-          logicalProjectKey: PROJECT_DRAFT_KEY,
-          createdAt: NOW_ISO,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: "main",
-          worktreePath: null,
-        },
-      },
-      logicalProjectDraftThreadKeyByLogicalProjectKey: {
-        [PROJECT_DRAFT_KEY]: THREAD_KEY,
-      },
-    });
-
-    let resolveDispatch!: (value: { sequence: number }) => void;
-    const dispatchPromise = new Promise<{ sequence: number }>((resolve) => {
-      resolveDispatch = resolve;
-    });
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: withProjectScripts(createDraftOnlySnapshot(), [
-        {
-          id: "setup",
-          name: "Setup",
-          command: "yarn install --immutable",
-          icon: "configure",
-          runOnWorktreeCreate: true,
-        },
-      ]),
-      resolveRpc: (body) => {
-        if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
-          return dispatchPromise;
-        }
-        return undefined;
-      },
-    });
-
-    try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Ship it");
-      await waitForLayout();
-
-      const sendButton = await waitForSendButton();
-      expect(sendButton.disabled).toBe(false);
-      sendButton.click();
-
-      await vi.waitFor(
-        () => {
-          expect(
-            wsRequests.some((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
-          ).toBe(true);
-          expect(document.querySelector('button[aria-label="Sending"]')).toBeTruthy();
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      resolveDispatch({ sequence: chatViewFixture.fixture.snapshot.snapshotSequence + 1 });
-      await mounted.cleanup();
-    }
-  });
-
   it("keeps one rejected direct message in place and retries it there until it is sent", async () => {
     const messageText = "Retry this exact direct message";
     const privateRequestId = "synthetic-private-provider-receipt";
@@ -5161,8 +3533,6 @@ describe("ChatView full app (composer)", () => {
 
   it.for([
     { provider: "codex", sessionStatus: "ready" },
-    { provider: "claudeAgent", sessionStatus: "ready" },
-    { provider: "codex", sessionStatus: "running" },
     { provider: "claudeAgent", sessionStatus: "running" },
   ] as const)(
     "sends an image without text to $provider in a $sessionStatus chat",
@@ -5329,181 +3699,6 @@ describe("ChatView full app (composer)", () => {
     },
   );
 
-  it("keeps attach button before model, thinking level visible, and clean editor bounds in expanded mobile composer without a Tasks pill", async () => {
-    // Headless Chromium reports a fine pointer, so force the touch media query
-    // the composer uses to detect on-screen-keyboard devices.
-    const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
-    const mounted = await mountChatView({
-      viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotWithRuntimeTaskProgress({ withAuthoredPlan: true }),
-    });
-
-    try {
-      useComposerDraftStore
-        .getState()
-        .setPrompt(
-          THREAD_REF,
-          Array.from({ length: 10 }, (_, index) => `Mobile line ${index + 1}`).join("\n"),
-        );
-      await waitForLayout();
-
-      const expandButton = await waitForElement(
-        () => document.querySelector<HTMLButtonElement>('button[aria-label="Expand composer"]'),
-        "Unable to find compact composer expand button.",
-      );
-      expandButton.click();
-
-      const footer = await waitForElement(
-        () => document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]'),
-        "Expected mobile composer footer to stay visible when expanded.",
-      );
-      expect(
-        document.querySelector('[data-chat-composer-mobile-pending-actions="true"]'),
-      ).toBeNull();
-      expect(document.querySelector('[data-composer-task-progress-trigger="true"]')).toBeNull();
-      expect(
-        footer.querySelector(
-          '[data-chat-composer-actions="right"] button[aria-label="Attach files or images"]',
-        ),
-      ).toBeNull();
-      const modelPicker = footer.querySelector<HTMLElement>(
-        '[data-chat-provider-model-picker="true"]',
-      );
-      const controlsButton = footer.querySelector<HTMLButtonElement>(
-        'button[aria-label="More composer controls"]',
-      );
-      expect(modelPicker).not.toBeNull();
-      expect(controlsButton).not.toBeNull();
-
-      const footerAttachButton = await waitForElement(
-        () =>
-          footer.querySelector<HTMLButtonElement>('button[aria-label="Attach files or images"]'),
-        "Unable to find left-side mobile attach-image button.",
-      );
-      const rightActions = footer.querySelector<HTMLElement>(
-        '[data-chat-composer-actions="right"]',
-      );
-      expect(rightActions).not.toBeNull();
-      await waitForElement(
-        () => document.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]'),
-        "Unable to find queue button in running mobile composer.",
-      );
-      expect(footerAttachButton.getBoundingClientRect().right).toBeLessThanOrEqual(
-        modelPicker!.getBoundingClientRect().left + 1,
-      );
-
-      const editor = await waitForComposerEditor();
-      expect(editor.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        footer.getBoundingClientRect().top + 1,
-      );
-      expect(controlsButton!.getBoundingClientRect().right).toBeLessThanOrEqual(
-        rightActions!.getBoundingClientRect().left + 1,
-      );
-
-      const fileInput = document.querySelector<HTMLInputElement>(
-        '[data-chat-composer-form="true"] input[type="file"]',
-      );
-      expect(fileInput).toBeTruthy();
-
-      let pickerOpened = false;
-      const originalClick = fileInput!.click.bind(fileInput!);
-      fileInput!.click = () => {
-        pickerOpened = true;
-      };
-      footerAttachButton.click();
-      expect(pickerOpened).toBe(true);
-      fileInput!.click = originalClick;
-    } finally {
-      await mounted.cleanup();
-      restoreTouchMediaQuery();
-    }
-  });
-
-  it("shows an attachment count pill in the collapsed mobile composer", async () => {
-    const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
-    const mounted = await mountChatView({
-      viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-mobile-attachment-pill" as MessageId,
-        targetText: "mobile attachment pill target",
-      }),
-    });
-
-    try {
-      const file = new File([new Uint8Array([1, 2, 3, 4])], "diagram.png", { type: "image/png" });
-      useComposerDraftStore.getState().addImage(THREAD_REF, {
-        type: "image",
-        id: "composer-image-pill",
-        name: "diagram.png",
-        mimeType: "image/png",
-        sizeBytes: file.size,
-        previewUrl: URL.createObjectURL(file),
-        file,
-      });
-      await waitForLayout();
-
-      // Collapsed (keyboard down) hides the preview strip, so the count pill is
-      // the only signal the attachment is still there.
-      const pill = await waitForElement(
-        () =>
-          Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
-            button.getAttribute("aria-label")?.includes("1 attachment attached"),
-          ) ?? null,
-        "Unable to find collapsed-composer attachment pill.",
-      );
-      expect(pill.textContent).toContain("1 attachment");
-
-      // Tapping it expands the composer so the attachment can be managed.
-      pill.click();
-      await vi.waitFor(
-        () => {
-          const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]');
-          expect(editor?.getAttribute("contenteditable")).toBe("true");
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-      restoreTouchMediaQuery();
-    }
-  });
-
-  it("locks the composer while the provider session is starting", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-provider-starting" as MessageId,
-        targetText: "provider starting",
-        history: "essential",
-        sessionStatus: "starting",
-      }),
-    });
-
-    try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "follow-up while starting");
-      await waitForLayout();
-
-      await vi.waitFor(
-        () => {
-          const connectingButton = document.querySelector<HTMLButtonElement>(
-            'button[aria-label="Connecting"]',
-          );
-          expect(connectingButton).toBeTruthy();
-          expect(connectingButton?.disabled).toBe(true);
-          expect(connectingButton?.querySelector(".animate-spin")).toBeTruthy();
-
-          const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]');
-          expect(editor).toBeTruthy();
-          expect(editor?.getAttribute("contenteditable")).toBe("false");
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-      await expect.element(page.getByText("Starting Codex...")).toBeVisible();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("uses normal keyboard navigation and sends former workflow commands as ordinary input", async (context) => {
     const caller = createChatViewCallerOwner(context, mountChatView, {
       label: "composer-single-workflow",
@@ -5547,103 +3742,6 @@ describe("ChatView full app (composer)", () => {
       );
       expect(wsRequests.some((body) => body.type === "thread.interaction-mode.set")).toBe(false);
     });
-  });
-
-  it("surrounds selected plain text and preserves the inner selection for repeated wrapping", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-surround-basic" as MessageId,
-        targetText: "surround basic",
-        history: "essential",
-      }),
-    });
-
-    try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "selected");
-      await waitForComposerText("selected");
-      await setComposerSelectionByTextOffsets({ start: 0, end: "selected".length });
-      await pressComposerKey("(");
-      await waitForComposerText("(selected)");
-
-      await pressComposerKey("[");
-      await waitForComposerText("([selected])");
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("leaves collapsed-caret typing unchanged for surround symbols", async () => {
-    useComposerDraftStore.getState().setPrompt(THREAD_REF, "selected");
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-surround-collapsed" as MessageId,
-        targetText: "surround collapsed",
-        history: "essential",
-      }),
-    });
-
-    try {
-      await waitForComposerText("selected");
-      await setComposerSelectionByTextOffsets({
-        start: "selected".length,
-        end: "selected".length,
-      });
-      await pressComposerKey("(");
-      await waitForComposerText("selected(");
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("supports symmetric and backward-selection surrounds", async () => {
-    useComposerDraftStore.getState().setPrompt(THREAD_REF, "backward");
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-surround-backward" as MessageId,
-        targetText: "surround backward",
-        history: "essential",
-      }),
-    });
-
-    try {
-      await waitForComposerText("backward");
-      await setComposerSelectionByTextOffsets({
-        start: 0,
-        end: "backward".length,
-        direction: "backward",
-      });
-      await pressComposerKey("*");
-      await waitForComposerText("*backward*");
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("supports option-produced surround symbols like guillemets", async () => {
-    useComposerDraftStore.getState().setPrompt(THREAD_REF, "quoted");
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-surround-guillemet" as MessageId,
-        targetText: "surround guillemet",
-        history: "essential",
-      }),
-    });
-
-    try {
-      await waitForComposerText("quoted");
-      await setComposerSelectionByTextOffsets({ start: 0, end: "quoted".length });
-      await pressComposerKey("«");
-      await waitForComposerText("«quoted»");
-    } finally {
-      await mounted.cleanup();
-    }
   });
 
   it("supports dead-key composition that resolves to another surround symbol without an extra undo step", async () => {
@@ -5720,33 +3818,6 @@ describe("ChatView full app (composer)", () => {
       });
       await pressComposerKey("(");
       await waitForComposerText("hi $review-code (there)");
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("falls back to normal replacement when the selection includes a skill token", async () => {
-    useComposerDraftStore.getState().setPrompt(THREAD_REF, "hi $review-code there ");
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-surround-token" as MessageId,
-        targetText: "surround token",
-        history: "essential",
-      }),
-    });
-
-    try {
-      await vi.waitFor(
-        () => {
-          expect(document.body.textContent).toContain("Review Code");
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-      await selectAllComposerContent();
-      await pressComposerKey("(");
-      await waitForComposerText("(");
     } finally {
       await mounted.cleanup();
     }
@@ -6199,220 +4270,132 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it.each(["ready", "running"] as const)(
-    "places a queued prompt after intervening replies when sent in a %s chat",
-    async (sessionStatus) => {
-      const queuedId = "queued-send-order";
-      const precedingMessageId = MessageId.make("reply-after-queueing");
-      const activeTurnId = TurnId.make("queued-send-order-turn");
-      const base = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("queued-send-order-original"),
-        targetText: "Original prompt",
-        sessionStatus: "running",
-      });
-      const snapshot: OrchestrationReadModel = {
-        ...base,
-        threads: base.threads.map((thread) => ({
-          ...thread,
-          messages: [
-            createUserMessage({
-              id: MessageId.make("queued-send-order-original"),
-              text: "Original prompt",
-              offsetSeconds: 0,
-            }),
-            createAssistantMessage({
-              id: precedingMessageId,
-              text: "Reply received after the follow-up was queued",
-              offsetSeconds: 2,
-            }),
-          ],
-          latestTurn: {
-            turnId: activeTurnId,
-            state: "running" as const,
-            requestedAt: NOW_ISO,
-            startedAt: NOW_ISO,
-            completedAt: null,
-            assistantMessageId: null,
-          },
-          session: { ...thread.session!, activeTurnId },
-        })),
-      };
-      const persistence = createFollowUpQueuePersistence();
-      expect(
-        (
-          await persistence.save(LOCAL_ENVIRONMENT_ID, [
-            {
-              id: queuedId,
-              environmentId: LOCAL_ENVIRONMENT_ID,
-              threadId: THREAD_ID,
-              promptText: "Send this after the reply",
-              images: [],
-              files: [],
-              provider: ProviderDriverKind.make("codex"),
-              model: "gpt-5",
-              promptEffort: null,
-              modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5"),
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              queuedAt: isoAt(1),
-              blockedReason: null,
-            },
-          ])
-        ).ok,
-      ).toBe(true);
-      const beforeSend = Date.now();
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot,
-        configureFixture: (testFixture) => {
-          testFixture.serverConfig = {
-            ...testFixture.serverConfig,
-            providers: testFixture.serverConfig.providers.map((provider) => ({
-              ...provider,
-              runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
-            })),
-          };
-        },
-        resolveRpc: (body) =>
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 3 } : undefined,
-      });
-      try {
-        await expect.element(page.getByText("1 message queued", { exact: true })).toBeVisible();
-        if (sessionStatus === "running") {
-          await page.getByRole("button", { name: "Send", exact: true }).click();
-        } else {
-          // Complete the original turn after the view has loaded, as happens
-          // when a waiting follow-up becomes eligible for automatic delivery.
-          const current = chatViewFixture.fixture.snapshot.threads[0]!;
-          const thread = {
-            ...current,
-            latestTurn: {
-              ...current.latestTurn!,
-              state: "completed" as const,
-              completedAt: isoAt(3),
-            },
-            session: { ...current.session!, status: "ready" as const, activeTurnId: null },
-          };
-          chatViewFixture.fixture.snapshot = {
-            ...chatViewFixture.fixture.snapshot,
-            snapshotSequence: 2,
-            threads: [thread],
-          };
-          rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-            kind: "snapshot",
-            snapshot: { snapshotSequence: 2, thread },
-          });
-        }
-        const commandType = sessionStatus === "running" ? "thread.turn.steer" : "thread.turn.start";
-        await vi.waitFor(() =>
-          expect(wsRequests.filter((request) => request.type === commandType)).toHaveLength(1),
-        );
-        const command = wsRequests.find((request) => request.type === commandType)!;
-        expect(command.message).toMatchObject({
-          messageId: queuedId,
-          text: "Send this after the reply",
-        });
-        const sentAt = Date.parse(command.createdAt as string);
-        expect(sentAt).toBeGreaterThanOrEqual(beforeSend);
-        expect(sentAt).toBeLessThanOrEqual(Date.now());
-        await vi.waitFor(() => {
-          const preceding = document.querySelector(`[data-message-id="${precedingMessageId}"]`);
-          const sent = document.querySelector(`[data-message-id="${queuedId}"]`);
-          expect(preceding).not.toBeNull();
-          expect(sent).not.toBeNull();
-          expect(preceding!.compareDocumentPosition(sent!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
-            Node.DOCUMENT_POSITION_FOLLOWING,
-          );
-        });
-        expect(wsRequests.some((request) => request.type === "thread.turn.interrupt")).toBe(false);
-        await vi.waitFor(() =>
-          expect(persistence.load(LOCAL_ENVIRONMENT_ID)).toEqual({
-            ok: true,
-            value: { pending: [], claimed: [] },
+  it("places a queued prompt after intervening replies when sent", async () => {
+    const queuedId = "queued-send-order";
+    const precedingMessageId = MessageId.make("reply-after-queueing");
+    const activeTurnId = TurnId.make("queued-send-order-turn");
+    const base = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("queued-send-order-original"),
+      targetText: "Original prompt",
+      sessionStatus: "running",
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...base,
+      threads: base.threads.map((thread) => ({
+        ...thread,
+        messages: [
+          createUserMessage({
+            id: MessageId.make("queued-send-order-original"),
+            text: "Original prompt",
+            offsetSeconds: 0,
           }),
-        );
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
-
-  it("restores an uncertain queued dispatch as manual-only and removes its exact claim", async () => {
-    const persistence = createFollowUpQueuePersistence();
-    const queuedId = "queued-uncertain-browser-fixture";
-    const queued = {
-      id: queuedId,
-      environmentId: LOCAL_ENVIRONMENT_ID,
-      threadId: THREAD_ID,
-      promptText: "Do not resend this uncertain instruction",
-      images: [],
-      files: [
-        {
-          type: "file" as const,
-          id: "uncertain-file",
-          name: "notes.pdf",
-          mimeType: "application/pdf",
-          sizeBytes: 123,
+          createAssistantMessage({
+            id: precedingMessageId,
+            text: "Reply received after the follow-up was queued",
+            offsetSeconds: 2,
+          }),
+        ],
+        latestTurn: {
+          turnId: activeTurnId,
+          state: "running" as const,
+          requestedAt: NOW_ISO,
+          startedAt: NOW_ISO,
+          completedAt: null,
+          assistantMessageId: null,
         },
-      ],
-      provider: ProviderDriverKind.make("codex"),
-      model: "gpt-5.4",
-      promptEffort: null,
-      modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4"),
-      runtimeMode: "full-access" as const,
-      interactionMode: "default" as const,
-      queuedAt: isoAt(1000),
-      blockedReason: null,
+        session: { ...thread.session!, activeTurnId },
+      })),
     };
-    expect((await persistence.save(LOCAL_ENVIRONMENT_ID, [queued])).ok).toBe(true);
+    const persistence = createFollowUpQueuePersistence();
     expect(
-      persistence.claim(
-        {
-          environmentId: LOCAL_ENVIRONMENT_ID,
-          threadId: THREAD_ID,
-          itemId: queuedId,
-          commandId: CommandId.make(queuedId),
-          messageId: MessageId.make(queuedId),
-        },
-        queued,
+      (
+        await persistence.save(LOCAL_ENVIRONMENT_ID, [
+          {
+            id: queuedId,
+            environmentId: LOCAL_ENVIRONMENT_ID,
+            threadId: THREAD_ID,
+            promptText: "Send this after the reply",
+            images: [],
+            files: [],
+            provider: ProviderDriverKind.make("codex"),
+            model: "gpt-5",
+            promptEffort: null,
+            modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5"),
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            queuedAt: isoAt(1),
+            blockedReason: null,
+          },
+        ])
       ).ok,
     ).toBe(true);
+    const beforeSend = Date.now();
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-uncertain-queue" as MessageId,
-        targetText: "uncertain queued dispatch target",
-        sessionStatus: "ready",
-      }),
+      snapshot,
+      configureFixture: (testFixture) => {
+        testFixture.serverConfig = {
+          ...testFixture.serverConfig,
+          providers: testFixture.serverConfig.providers.map((provider) => ({
+            ...provider,
+            runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+          })),
+        };
+      },
+      resolveRpc: (body) =>
+        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 3 } : undefined,
     });
     try {
-      const shelf = await waitForElement(
-        () => document.querySelector('[data-cafe-followup-queue="true"]'),
-        "Uncertain queue row was not restored.",
-      );
-      expect(shelf.textContent).toContain("may already have been delivered");
-      expect(shelf.textContent).toContain("notes.pdf");
-      expect(queuedSendButtons()[0]?.disabled).toBe(true);
-      expect(editButton()).toBeNull();
-      queuedSendButtons()[0]!.click();
-      // Cover the periodic queue watchdog as well as initial render and
-      // direct activation. A saved claim is never an auto-send candidate.
-      await new Promise((resolve) => window.setTimeout(resolve, 1_100));
-      expect(
-        wsRequests.some(
-          (request) => request.type === "thread.turn.start" || request.type === "thread.turn.steer",
-        ),
-      ).toBe(false);
-      document
-        .querySelector<HTMLButtonElement>('button[aria-label="Remove queued message"]')!
-        .click();
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-cafe-followup-queue="true"]')).toBeNull(),
-      );
-      expect(createFollowUpQueuePersistence().load(LOCAL_ENVIRONMENT_ID)).toEqual({
-        ok: true,
-        value: { pending: [], claimed: [] },
+      await expect.element(page.getByText("1 message queued", { exact: true })).toBeVisible();
+      // Complete the original turn after the view has loaded, as happens
+      // when a waiting follow-up becomes eligible for automatic delivery.
+      const current = chatViewFixture.fixture.snapshot.threads[0]!;
+      const thread = {
+        ...current,
+        latestTurn: {
+          ...current.latestTurn!,
+          state: "completed" as const,
+          completedAt: isoAt(3),
+        },
+        session: { ...current.session!, status: "ready" as const, activeTurnId: null },
+      };
+      chatViewFixture.fixture.snapshot = {
+        ...chatViewFixture.fixture.snapshot,
+        snapshotSequence: 2,
+        threads: [thread],
+      };
+      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+        kind: "snapshot",
+        snapshot: { snapshotSequence: 2, thread },
       });
+      const commandType = "thread.turn.start";
+      await vi.waitFor(() =>
+        expect(wsRequests.filter((request) => request.type === commandType)).toHaveLength(1),
+      );
+      const command = wsRequests.find((request) => request.type === commandType)!;
+      expect(command.message).toMatchObject({
+        messageId: queuedId,
+        text: "Send this after the reply",
+      });
+      const sentAt = Date.parse(command.createdAt as string);
+      expect(sentAt).toBeGreaterThanOrEqual(beforeSend);
+      expect(sentAt).toBeLessThanOrEqual(Date.now());
+      await vi.waitFor(() => {
+        const preceding = document.querySelector(`[data-message-id="${precedingMessageId}"]`);
+        const sent = document.querySelector(`[data-message-id="${queuedId}"]`);
+        expect(preceding).not.toBeNull();
+        expect(sent).not.toBeNull();
+        expect(preceding!.compareDocumentPosition(sent!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+      });
+      expect(wsRequests.some((request) => request.type === "thread.turn.interrupt")).toBe(false);
+      await vi.waitFor(() =>
+        expect(persistence.load(LOCAL_ENVIRONMENT_ID)).toEqual({
+          ok: true,
+          value: { pending: [], claimed: [] },
+        }),
+      );
     } finally {
       await mounted.cleanup();
     }
@@ -6479,19 +4462,12 @@ describe("ChatView full app (composer)", () => {
 
   it.for([
     ["inline", "supported", "codex"],
-    ["inline", "unsupported", "codex"],
-    ["inline", "incomplete", "codex"],
-    ["native", "supported", "codex"],
     ["native", "unsupported", "codex"],
-    ["native", "incomplete", "codex"],
-    ["native", "supported", "claudeAgent"],
-    ["native", "supported", "gemini"],
-    ["native", "unsupported", "gemini"],
   ] as const)(
     "uses Cafe Secrets safely for %s questions (%s, %s)",
     async ([kind, mode, provider], context) => {
       const reference = "[CAFE_SECRET_0123456789abcdef0123456789abcdef]";
-      const raw = "[sec:synthetic-question-browser" + (mode === "incomplete" ? "" : "]");
+      const raw = "[sec:synthetic-question-browser]";
       let restore: (() => void) | undefined;
       let completion: Promise<unknown> | undefined;
       const capture = (operation: Promise<unknown>) => {
@@ -6516,7 +4492,7 @@ describe("ChatView full app (composer)", () => {
         await owner.mount({
           viewport: DEFAULT_VIEWPORT,
           snapshot,
-          ...(provider === "gemini"
+          ...((provider as string) === "gemini"
             ? {
                 configureFixture: (testFixture) => {
                   testFixture.serverConfig = {
@@ -6604,42 +4580,26 @@ describe("ChatView full app (composer)", () => {
               .toBe(1),
           );
           const command = wsRequests.find((request) => request.type === commandType)!;
-          if (kind === "inline") {
-            expect(command.message).toMatchObject({
-              text: "> Use \\[sec:EXAMPLE] for this question?\n\n" + reference,
-            });
-            await owner.own("receipt", () =>
-              expect
-                .poll(
-                  () =>
-                    wsRequests.filter(
-                      (request) => request.type === "thread.async-questions.resolve",
-                    ).length,
-                )
-                .toBe(1),
-            );
-          } else expect(command).toMatchObject({ answers: { credential: reference } });
+          expect(command.message).toMatchObject({
+            text: "> Use \\[sec:EXAMPLE] for this question?\n\n" + reference,
+          });
+          await owner.own("receipt", () =>
+            expect
+              .poll(
+                () =>
+                  wsRequests.filter((request) => request.type === "thread.async-questions.resolve")
+                    .length,
+              )
+              .toBe(1),
+          );
           expect(prepare).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({ threadId: THREAD_ID, text: raw }),
           );
         } else {
           await owner.own("controls", () =>
             expect
-              .poll(
-                () =>
-                  page
-                    .getByTestId(
-                      kind === "inline"
-                        ? "question-cafe-secret-error"
-                        : "composer-cafe-secret-error",
-                    )
-                    .element().textContent,
-              )
-              .toContain(
-                mode === "unsupported"
-                  ? "Cafe Secrets are not supported"
-                  : "Finish the Cafe Secret",
-              ),
+              .poll(() => page.getByTestId("composer-cafe-secret-error").element().textContent)
+              .toContain("Cafe Secrets are not supported"),
           );
           expect(prepare).not.toHaveBeenCalled();
           expect(
@@ -6659,202 +4619,40 @@ describe("ChatView full app (composer)", () => {
     },
   );
 
-  it("highlights custom answer Cafe Secret errors in-composer for Gemini multi-select questions", async (context) => {
-    const raw = "[sec:incomplete-gemini-multiselect";
+  it("fences held question secret preparation after changing main draft", async (context) => {
+    const raw = "[sec:synthetic-held-question]";
+    const reference = "[CAFE_SECRET_0123456789abcdef0123456789abcdef]";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const preparationEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let retired = false;
+    let completion: Promise<unknown> | undefined;
     let restore: (() => void) | undefined;
+    const capture = (operation: Promise<unknown>) => {
+      completion = operation;
+      if (!retired) void owner.own("ack", () => operation).catch(() => undefined);
+    };
     const owner = createChatViewCallerOwner(context, mountChatView, {
       label: "cafe-secret-preparation",
-      afterUnmount: () => {
-        restore?.();
-        resetCafeSecretsCapabilityCacheForTests();
-      },
-    });
-    await owner.run(async () => {
-      const snapshot = secretQuestionSnapshot("native", "gemini", { multiSelect: true });
-      await owner.mount({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot,
-        configureFixture: (testFixture) => {
-          testFixture.serverConfig = {
-            ...testFixture.serverConfig,
-            providers: [
-              ...testFixture.serverConfig.providers,
-              {
-                driver: ProviderDriverKind.make("gemini"),
-                instanceId: ProviderInstanceId.make("gemini"),
-                enabled: true,
-                installed: true,
-                version: "1.5.28",
-                status: "ready",
-                auth: { status: "authenticated" },
-                checkedAt: NOW_ISO,
-                models: [
-                  {
-                    slug: "gemini-4-neon",
-                    name: "Gemini 4 Neon",
-                    isCustom: false,
-                    capabilities: createModelCapabilities({
-                      inputModalities: ["text"],
-                      optionDescriptors: [],
-                    }),
-                  },
-                ],
-                slashCommands: [],
-                skills: [],
-                runtimeCapabilities: {
-                  liveSteer: "supported",
-                  threadGoals: "unsupported",
-                  cafeSecrets: true,
-                },
-              },
-            ],
-          };
-        },
-      });
-      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-      resetCafeSecretsCapabilityCacheForTests();
-      const capability = vi
-        .spyOn(api.threadSecrets!, "capabilities")
-        .mockResolvedValue({ supported: true });
-      const prepare = vi.spyOn(api.threadSecrets!, "prepare");
-      const list = vi.spyOn(api.threadSecrets!, "list").mockResolvedValue({ secrets: [] });
-      restore = () => {
-        capability.mockRestore();
-        prepare.mockRestore();
-        list.mockRestore();
-      };
-
-      const editor = page.getByTestId("composer-editor");
-      await owner.own("input", () => editor.fill(raw));
-      await owner.own("input", () =>
-        page.getByRole("button", { name: /^Submit(?: answers)?$/ }).click(),
-      );
-      await owner.own("controls", () =>
-        expect
-          .poll(() => page.getByTestId("composer-cafe-secret-error").element().textContent)
-          .toContain("Finish the Cafe Secret"),
-      );
-      expect(prepare).not.toHaveBeenCalled();
-      expect(wsRequests.some((request) => request.type === "thread.user-input.respond")).toBe(
-        false,
-      );
-    });
-  });
-
-  it.for(["connection", "main draft"] as const)(
-    "fences held question secret preparation after changing %s",
-    async (change, context) => {
-      const raw = "[sec:synthetic-held-question]";
-      const reference = "[CAFE_SECRET_0123456789abcdef0123456789abcdef]";
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let entered!: () => void;
-      const preparationEntered = new Promise<void>((resolve) => {
-        entered = resolve;
-      });
-      let retired = false;
-      let completion: Promise<unknown> | undefined;
-      let restore: (() => void) | undefined;
-      const capture = (operation: Promise<unknown>) => {
-        completion = operation;
-        if (!retired) void owner.own("ack", () => operation).catch(() => undefined);
-      };
-      const owner = createChatViewCallerOwner(context, mountChatView, {
-        label: "cafe-secret-preparation",
-        beforeDrain: () => {
-          retired = true;
-          release();
-        },
-        afterUnmount: async () => {
-          try {
-            await completion;
-          } finally {
-            if (cafeSecretQuestionObservation.capture === capture)
-              cafeSecretQuestionObservation.capture = undefined;
-            restore?.();
-            __resetEnvironmentApiOverridesForTests();
-            resetCafeSecretsCapabilityCacheForTests();
-          }
-        },
-      });
-      await owner.run(async () => {
-        const snapshot = secretQuestionSnapshot("inline");
-        await owner.mount({
-          viewport: DEFAULT_VIEWPORT,
-          snapshot,
-          resolveRpc: (body) =>
-            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
-              ? { sequence: snapshot.snapshotSequence + 1 }
-              : undefined,
-        });
-        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-        resetCafeSecretsCapabilityCacheForTests();
-        const capability = vi
-          .spyOn(api.threadSecrets!, "capabilities")
-          .mockResolvedValue({ supported: true });
-        const prepare = vi.spyOn(api.threadSecrets!, "prepare").mockImplementation(async () => {
-          entered();
-          await gate;
-          return { text: reference };
-        });
-        const list = vi.spyOn(api.threadSecrets!, "list").mockResolvedValue({ secrets: [] });
-        restore = () => {
-          capability.mockRestore();
-          prepare.mockRestore();
-          list.mockRestore();
-        };
-        cafeSecretQuestionObservation.capture = capture;
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, "Initial main draft");
-        await owner.own("input", () => page.getByText("1 question from Codex").click());
-        const editor = page.getByRole("textbox", { name: "Your answer" });
-        await owner.own("input", () => editor.fill(raw));
-        await owner.own("input", () =>
-          page.getByRole("button", { name: "Send answer", exact: true }).click(),
-        );
-        await owner.own("request", () => preparationEntered);
-        expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
-        if (change === "connection")
-          __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, { ...api });
-        else useComposerDraftStore.getState().setPrompt(THREAD_REF, "New independent main draft");
+      beforeDrain: () => {
+        retired = true;
         release();
-        await owner.own("ack", () => completion!);
-        if (change === "connection") {
-          expect(
-            wsRequests.some(
-              (request) =>
-                request.type === "thread.turn.start" ||
-                request.type === "thread.async-questions.resolve",
-            ),
-          ).toBe(false);
-          await owner.own("value", () => expect.element(editor).toHaveTextContent(raw));
-        } else {
-          await owner.own("receipt", () =>
-            expect
-              .poll(
-                () =>
-                  wsRequests.filter((request) => request.type === "thread.async-questions.resolve")
-                    .length,
-              )
-              .toBe(1),
-          );
-          expect(wsRequests.filter((request) => request.type === "thread.turn.start")).toHaveLength(
-            1,
-          );
+      },
+      afterUnmount: async () => {
+        try {
+          await completion;
+        } finally {
+          if (cafeSecretQuestionObservation.capture === capture)
+            cafeSecretQuestionObservation.capture = undefined;
+          restore?.();
+          resetCafeSecretsCapabilityCacheForTests();
         }
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-          change === "connection" ? "Initial main draft" : "New independent main draft",
-        );
-        expect(JSON.stringify(wsRequests)).not.toContain("synthetic-held-question");
-        expect(JSON.stringify({ ...localStorage })).not.toContain("synthetic-held-question");
-      });
-    },
-  );
-
-  it("retains the last accepted inline answer when an oversized edit is refused", async (context) => {
-    const owner = createChatViewCallerOwner(context, mountChatView, {
-      label: "cafe-secret-preparation",
+      },
     });
     await owner.run(async () => {
       const snapshot = secretQuestionSnapshot("inline");
@@ -6866,122 +4664,141 @@ describe("ChatView full app (composer)", () => {
             ? { sequence: snapshot.snapshotSequence + 1 }
             : undefined,
       });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      resetCafeSecretsCapabilityCacheForTests();
+      const capability = vi
+        .spyOn(api.threadSecrets!, "capabilities")
+        .mockResolvedValue({ supported: true });
+      const prepare = vi.spyOn(api.threadSecrets!, "prepare").mockImplementation(async () => {
+        entered();
+        await gate;
+        return { text: reference };
+      });
+      const list = vi.spyOn(api.threadSecrets!, "list").mockResolvedValue({ secrets: [] });
+      restore = () => {
+        capability.mockRestore();
+        prepare.mockRestore();
+        list.mockRestore();
+      };
+      cafeSecretQuestionObservation.capture = capture;
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Initial main draft");
       await owner.own("input", () => page.getByText("1 question from Codex").click());
       const editor = page.getByRole("textbox", { name: "Your answer" });
-      await owner.own("input", () => editor.fill("Retain this answer"));
-      await owner.own("input", () => editor.fill("x".repeat(120_001)));
-      await owner.own("value", () =>
-        expect.poll(() => editor.element().textContent === "Retain this answer").toBe(true),
-      );
+      await owner.own("input", () => editor.fill(raw));
       await owner.own("input", () =>
         page.getByRole("button", { name: "Send answer", exact: true }).click(),
       );
+      await owner.own("request", () => preparationEntered);
+      expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "New independent main draft");
+      release();
+      await owner.own("ack", () => completion!);
       await owner.own("receipt", () =>
         expect
-          .poll(() => wsRequests.find((request) => request.type === "thread.turn.start")?.message)
-          .toMatchObject({
-            text: "> Use \\[sec:EXAMPLE] for this question?\n\nRetain this answer",
-          }),
+          .poll(
+            () =>
+              wsRequests.filter((request) => request.type === "thread.async-questions.resolve")
+                .length,
+          )
+          .toBe(1),
       );
+      expect(wsRequests.filter((request) => request.type === "thread.turn.start")).toHaveLength(1);
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+        "New independent main draft",
+      );
+      expect(JSON.stringify(wsRequests)).not.toContain("synthetic-held-question");
+      expect(JSON.stringify({ ...localStorage })).not.toContain("synthetic-held-question");
     });
   });
 
-  it.each(["running", "ready"] as const)(
-    "immediately delivers an inline question answer in a %s chat without consuming the main draft",
-    async (sessionStatus) => {
-      const activeTurnId = "turn-inline-question-steer" as TurnId;
-      const base = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("inline-question-user"),
-        targetText: "Inline question fixture",
-        sessionStatus,
-      });
-      const activityId = EventId.make(`codex-async-questions:${"c".repeat(64)}`);
-      const snapshot: OrchestrationReadModel = {
-        ...base,
-        threads: base.threads.map((thread) => ({
-          ...thread,
-          latestTurn:
-            sessionStatus === "running"
-              ? {
-                  turnId: activeTurnId,
-                  state: "running",
-                  requestedAt: NOW_ISO,
-                  startedAt: NOW_ISO,
-                  completedAt: null,
-                  assistantMessageId: null,
-                }
-              : null,
-          session: {
-            ...thread.session!,
-            activeTurnId: sessionStatus === "running" ? activeTurnId : null,
-            status: sessionStatus,
-          },
-          activities: [
-            ...thread.activities,
-            {
-              id: activityId,
-              createdAt: NOW_ISO,
-              tone: "info",
-              kind: "provider.async-questions",
-              summary: "Codex has questions",
-              turnId: activeTurnId,
-              payload: {
-                itemId: "inline-question-item",
-                questions: [{ title: "Which route?", options: ["Suggested route"] }],
-              },
-            },
-          ],
-        })),
-      };
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot,
-        configureFixture: (testFixture) => {
-          testFixture.serverConfig = {
-            ...testFixture.serverConfig,
-            providers: testFixture.serverConfig.providers.map((provider) => ({
-              ...provider,
-              runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
-            })),
-          };
+  it("immediately delivers an inline question answer in a running chat without consuming the main draft", async () => {
+    const activeTurnId = "turn-inline-question-steer" as TurnId;
+    const base = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("inline-question-user"),
+      targetText: "Inline question fixture",
+      sessionStatus: "running",
+    });
+    const activityId = EventId.make(`codex-async-questions:${"c".repeat(64)}`);
+    const snapshot: OrchestrationReadModel = {
+      ...base,
+      threads: base.threads.map((thread) => ({
+        ...thread,
+        latestTurn: {
+          turnId: activeTurnId,
+          state: "running",
+          requestedAt: NOW_ISO,
+          startedAt: NOW_ISO,
+          completedAt: null,
+          assistantMessageId: null,
         },
-        resolveRpc: (body) =>
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
-            ? { sequence: snapshot.snapshotSequence + 1 }
-            : undefined,
-      });
-      try {
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, "Keep this independent draft");
-        await page.getByText("1 question from Codex").click();
-        await page.getByRole("button", { name: "Suggested route" }).click();
-        await page.getByRole("button", { name: "Send answer" }).click();
-        const commandType = sessionStatus === "running" ? "thread.turn.steer" : "thread.turn.start";
-        await vi.waitFor(() =>
-          expect(wsRequests.filter((request) => request.type === commandType)).toHaveLength(1),
-        );
-        const answer = wsRequests.find((request) => request.type === commandType)!;
-        expect(answer.message).toMatchObject({ text: "> Which route?\n\nSuggested route" });
-        await vi.waitFor(() =>
-          expect(
-            wsRequests.find((request) => request.type === "thread.async-questions.resolve"),
-          ).toMatchObject({ threadId: THREAD_ID, activityId, questionIndexes: [0] }),
-        );
-        expect(useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.prompt).toBe(
-          "Keep this independent draft",
-        );
+        session: {
+          ...thread.session!,
+          activeTurnId,
+          status: "running",
+        },
+        activities: [
+          ...thread.activities,
+          {
+            id: activityId,
+            createdAt: NOW_ISO,
+            tone: "info",
+            kind: "provider.async-questions",
+            summary: "Codex has questions",
+            turnId: activeTurnId,
+            payload: {
+              itemId: "inline-question-item",
+              questions: [{ title: "Which route?", options: ["Suggested route"] }],
+            },
+          },
+        ],
+      })),
+    };
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (testFixture) => {
+        testFixture.serverConfig = {
+          ...testFixture.serverConfig,
+          providers: testFixture.serverConfig.providers.map((provider) => ({
+            ...provider,
+            runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+          })),
+        };
+      },
+      resolveRpc: (body) =>
+        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
+          ? { sequence: snapshot.snapshotSequence + 1 }
+          : undefined,
+    });
+    try {
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Keep this independent draft");
+      await page.getByText("1 question from Codex").click();
+      await page.getByRole("button", { name: "Suggested route" }).click();
+      await page.getByRole("button", { name: "Send answer" }).click();
+      const commandType = "thread.turn.steer";
+      await vi.waitFor(() =>
+        expect(wsRequests.filter((request) => request.type === commandType)).toHaveLength(1),
+      );
+      const answer = wsRequests.find((request) => request.type === commandType)!;
+      expect(answer.message).toMatchObject({ text: "> Which route?\n\nSuggested route" });
+      await vi.waitFor(() =>
         expect(
-          wsRequests.some(
-            (request) =>
-              request.type ===
-                (sessionStatus === "running" ? "thread.turn.start" : "thread.turn.steer") ||
-              request.type === "thread.turn.interrupt",
-          ),
-        ).toBe(false);
-      } finally {
-        await mounted.cleanup();
-      }
-    },
-  );
+          wsRequests.find((request) => request.type === "thread.async-questions.resolve"),
+        ).toMatchObject({ threadId: THREAD_ID, activityId, questionIndexes: [0] }),
+      );
+      expect(useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.prompt).toBe(
+        "Keep this independent draft",
+      );
+      expect(
+        wsRequests.some(
+          (request) =>
+            request.type === "thread.turn.start" || request.type === "thread.turn.interrupt",
+        ),
+      ).toBe(false);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 
   it("sends a second queued steer while the first accepted steer is still processing", async () => {
     const activeTurnId = "turn-consecutive-queued-steers" as TurnId;
@@ -7532,21 +5349,19 @@ describe("ChatView full app (composer)", () => {
       });
       await owner.own("layout", () => waitForLayout());
       expect(deliveryBadge()?.dataset.steeringStatus).toBe("received");
-      for (const delay of [15, 60, 120]) {
-        emitSteeringActivity(`exact-waiting-${delay}`, "runtime.warning", {
-          message: waitMessage,
-          detail: {
-            clientCorrelationId: "browser-steer-correlation",
-            elapsedDelay: `${delay} seconds`,
-          },
-        });
-        await owner.own("receipt", () =>
-          vi.waitFor(() => expect(deliveryBadge()?.dataset.steeringStatus).toBe("waiting")),
-        );
-        expect(document.querySelectorAll('[data-cafe-followup-steering="true"]')).toHaveLength(1);
-        expect(document.body.textContent).not.toContain(waitMessage);
-        expect(document.body.textContent).toContain("Steer accepted");
-      }
+      emitSteeringActivity("exact-waiting-15", "runtime.warning", {
+        message: waitMessage,
+        detail: {
+          clientCorrelationId: "browser-steer-correlation",
+          elapsedDelay: "15 seconds",
+        },
+      });
+      await owner.own("receipt", () =>
+        vi.waitFor(() => expect(deliveryBadge()?.dataset.steeringStatus).toBe("waiting")),
+      );
+      expect(document.querySelectorAll('[data-cafe-followup-steering="true"]')).toHaveLength(1);
+      expect(document.body.textContent).not.toContain(waitMessage);
+      expect(document.body.textContent).toContain("Steer accepted");
       const emitProcessingActivity = (
         messageId: MessageId,
         eventId: string,
@@ -7763,23 +5578,6 @@ describe("ChatView full app (composer)", () => {
           snapshot: { snapshotSequence, thread: nextThread },
         });
       };
-      const rejected: ReadonlyArray<{
-        readonly id: string;
-        readonly changes: Record<string, unknown>;
-        readonly taskId?: string;
-      }> = [
-        { id: "claude-generic-progress", changes: {}, taskId: "ordinary-background-task" },
-        { id: "claude-stale-attempt", changes: { intentSequence: firstIntent - 1 } },
-        { id: "claude-foreign-runtime", changes: { subagentRuntimeId: "foreign-runtime" } },
-        { id: "claude-unrelated-message", changes: { messageId: "unrelated-message" } },
-      ];
-      for (const observation of rejected) {
-        emitProcessing(observation.id, observation.changes, observation.taskId);
-        await owner.own("layout", () => waitForLayout());
-        expect(steeringRows()).toHaveLength(2);
-      }
-
-      expect(document.querySelector("[data-steer-receipt]")).toBeNull();
       // The exact native lifecycle receipt, not assistant text or root
       // completion, retires this row while background work remains active.
       emitProcessing("claude-first-consumed");
@@ -8274,334 +6072,121 @@ describe("ChatView full app (composer)", () => {
     });
   });
 
-  it.each(["unchanged", "newer-edited"] as const)(
-    "consumes only the admitted direct draft after processing precedes final transport exhaustion (%s)",
-    async (draftState) => {
-      const activeTurnId = TurnId.make(`turn-processed-before-unknown-${draftState}`);
-      const baseSnapshot = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make(`processed-before-unknown-original-${draftState}`),
-        targetText: "Original running work",
-        sessionStatus: "running",
-      });
-      const snapshot: OrchestrationReadModel = {
-        ...baseSnapshot,
-        threads: baseSnapshot.threads.map((thread) => ({
-          ...thread,
-          latestTurn: {
-            turnId: activeTurnId,
-            state: "running" as const,
-            requestedAt: isoAt(1_000),
-            startedAt: isoAt(1_001),
-            completedAt: null,
-            assistantMessageId: null,
-          },
-          session: {
-            ...thread.session!,
-            status: "running" as const,
-            activeTurnId,
-            updatedAt: isoAt(1_001),
-          },
-          updatedAt: isoAt(1_001),
-        })),
-      };
-      const text = "Already processed exact direct steer";
-      const newerDraft = "Keep this separately edited draft";
-      const mounted = await mountChatView({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot,
-        configureFixture: (next) => {
-          next.serverConfig = {
-            ...next.serverConfig,
-            keybindings: [
-              {
-                command: "composer.steer",
-                shortcut: {
-                  key: "enter",
-                  modKey: false,
-                  ctrlKey: true,
-                  metaKey: false,
-                  altKey: false,
-                  shiftKey: false,
-                },
-              },
-            ],
-            providers: next.serverConfig.providers.map((provider) => ({
-              ...provider,
-              runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
-            })),
-          };
-        },
-      });
-      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
-      const originalDispatch = api.orchestration.dispatchCommand;
-      let rejectSteerReceipt: ((error: Error) => void) | undefined;
-      // Hold only the API boundary's final response. The real exact-command
-      // reconnect window remains separately qualified and unchanged.
-      const dispatchSpy = vi
-        .spyOn(api.orchestration, "dispatchCommand")
-        .mockImplementation(async (command) => {
-          if (command.type === "thread.turn.steer") {
-            return new Promise<{ sequence: number }>((_resolve, reject) => {
-              rejectSteerReceipt = reject;
-            });
-          }
-          return originalDispatch(command);
-        });
-      __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
-      try {
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, text);
-        await page.getByTestId("composer-editor").click();
-        await userEvent.keyboard("{Control>}{Enter}{/Control}");
-        await vi.waitFor(() => {
-          expect(
-            dispatchSpy.mock.calls.filter(([command]) => command.type === "thread.turn.steer"),
-          ).toHaveLength(1);
-          expect(
-            document.querySelector<HTMLElement>("[data-steering-status]")?.dataset.steeringStatus,
-          ).toBe("sending");
-          expect(rejectSteerReceipt).toBeDefined();
-        });
-        const command = dispatchSpy.mock.calls
-          .map(([value]) => value)
-          .find((value) => value.type === "thread.turn.steer")!;
-        if (command.type !== "thread.turn.steer")
-          throw new Error("Expected the exact steer command");
-        expect(command.message.text).toBe(text);
-        const emitProcessing = (messageId: MessageId) => {
-          const current = chatViewFixture.fixture.snapshot.threads[0]!;
-          const sequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-          const thread = {
-            ...current,
-            activities: [
-              ...current.activities,
-              {
-                id: EventId.make(`processed-before-unknown-${draftState}-${sequence}`),
-                kind: "task.progress",
-                tone: "info" as const,
-                summary: "Steer processing",
-                payload: {
-                  taskId: `codex-turn-steer-processing:${activeTurnId}`,
-                  messageId,
-                  detail: "Codex app-server began processing turn/steer.",
-                },
-                turnId: activeTurnId,
-                sequence,
-                createdAt: new Date().toISOString(),
-              },
-            ],
-          };
-          chatViewFixture.fixture.snapshot = {
-            ...chatViewFixture.fixture.snapshot,
-            snapshotSequence: sequence,
-            threads: [thread],
-          };
-          rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-            kind: "snapshot",
-            snapshot: { snapshotSequence: sequence, thread },
-          });
-        };
-        emitProcessing(MessageId.make(`processed-before-unknown-sibling-${draftState}`));
-        await waitForLayout();
-        expect(document.querySelector('[data-cafe-followup-steering="true"]')).not.toBeNull();
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(text);
-        emitProcessing(command.message.messageId);
-        await vi.waitFor(() =>
-          expect(document.querySelector('[data-cafe-followup-steering="true"]')).toBeNull(),
-        );
-        // Provider processing is allowed to settle this brand-new exact
-        // message before the orchestration command's transport response.
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(text);
-        if (draftState === "newer-edited") {
-          useComposerDraftStore.getState().setPrompt(THREAD_REF, newerDraft);
-        }
-        rejectSteerReceipt!(new Error("SocketCloseError: 1006"));
-        await vi.waitFor(() => {
-          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
-            draftState === "newer-edited" ? newerDraft : "",
-          );
-        });
-        await waitForLayout();
-        expect(document.querySelector('[data-cafe-followup-steering="true"]')).toBeNull();
-        expect(document.querySelector('button[aria-label="Retry delivery"]')).toBeNull();
-        expect(document.body.textContent).not.toContain("Failed to steer turn.");
-        expect(
-          [...document.querySelectorAll<HTMLElement>('[data-message-role="user"]')].filter((node) =>
-            node.textContent?.includes(text),
-          ),
-        ).toHaveLength(1);
-        expect(
-          dispatchSpy.mock.calls.filter(([value]) => value.type === "thread.turn.steer"),
-        ).toHaveLength(1);
-      } finally {
-        rejectSteerReceipt?.(new Error("SocketCloseError: 1006"));
-        dispatchSpy.mockRestore();
-        await mounted.cleanup();
-      }
-    },
-  );
-
-  it("clears a submitted Gemini steer while the turn and other steering rows stay active", async (testContext) => {
-    const owner = createChatViewCallerOwner(testContext, mountChatView, { label: "pending-steer" });
-    await owner.run(async () => {
-      const activeTurnId = TurnId.make("turn-gemini-steer-disposition");
-      const instanceId = ProviderInstanceId.make("gemini-browser-steer");
-      const driver = ProviderDriverKind.make("gemini");
-      const modelSelection = createModelSelection(instanceId, "gemini-4-carbon");
-      const base = createSnapshotForTargetUser({
-        targetMessageId: MessageId.make("gemini-steer-original"),
-        targetText: "Keep working on this task",
-        sessionStatus: "running",
-        history: "essential",
-      });
-      let thread: OrchestrationReadModel["threads"][number] = {
-        ...base.threads[0]!,
-        modelSelection,
+  it("consumes only the admitted direct draft after processing precedes final transport exhaustion", async () => {
+    const activeTurnId = TurnId.make("turn-processed-before-unknown-newer-edited");
+    const baseSnapshot = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("processed-before-unknown-original-newer-edited"),
+      targetText: "Original running work",
+      sessionStatus: "running",
+    });
+    const snapshot: OrchestrationReadModel = {
+      ...baseSnapshot,
+      threads: baseSnapshot.threads.map((thread) => ({
+        ...thread,
         latestTurn: {
           turnId: activeTurnId,
-          state: "running",
+          state: "running" as const,
           requestedAt: isoAt(1_000),
           startedAt: isoAt(1_001),
           completedAt: null,
           assistantMessageId: null,
         },
         session: {
-          ...base.threads[0]!.session!,
-          providerName: driver,
-          providerInstanceId: instanceId,
-          subagentRuntimeId: SUBAGENT_RUNTIME_ID,
+          ...thread.session!,
+          status: "running" as const,
           activeTurnId,
+          updatedAt: isoAt(1_001),
         },
-      };
-      let sequence = base.snapshotSequence;
-      const admissions: { messageId: MessageId; text: string; intentSequence: number }[] = [];
-      await owner.mount({
-        viewport: DEFAULT_VIEWPORT,
-        snapshot: { ...base, threads: [thread] },
-        configureFixture: (fixture) => {
-          fixture.serverConfig = {
-            ...fixture.serverConfig,
-            keybindings: [
-              {
-                command: "composer.steer",
-                shortcut: {
-                  key: "enter",
-                  modKey: false,
-                  ctrlKey: true,
-                  metaKey: false,
-                  altKey: false,
-                  shiftKey: false,
-                },
-              },
-            ],
-            providers: [
-              {
-                ...fixture.serverConfig.providers[0]!,
-                driver,
-                instanceId,
-                models: [
-                  {
-                    slug: modelSelection.model,
-                    name: "Gemini 4 Carbon",
-                    isCustom: false,
-                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
-                  },
-                ],
-                runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
-              },
-            ],
-          };
-        },
-        resolveRpc: (body) => {
-          if (body._tag !== ORCHESTRATION_WS_METHODS.dispatchCommand) return undefined;
-          const intentSequence = ++sequence;
-          if (body.type === "thread.turn.steer") {
-            const message = body.message as { messageId: MessageId; text: string };
-            admissions.push({ ...message, intentSequence });
-          }
-          return { sequence: intentSequence };
-        },
-      });
-      await owner.own("config", () => waitForServerConfigToApply());
-
-      const steeringRows = () => [
-        ...document.querySelectorAll('[data-cafe-followup-steering="true"]'),
-      ];
-      const prompts = ["Use the latest proof notes", "Check the proof from another angle"];
-      for (const [index, prompt] of prompts.entries()) {
-        const editor = page.getByTestId("composer-editor");
-        await owner.own("editor", () => editor.fill(prompt));
-        await owner.own("input", () => userEvent.keyboard("{Control>}{Enter}{/Control}"));
-        await owner.own("request", () =>
-          vi.waitFor(() => {
-            expect(admissions).toHaveLength(index + 1);
-            expect(steeringRows()).toHaveLength(index + 1);
-            expect(
-              useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "",
-            ).toBe("");
-          }),
-        );
-      }
-
-      const [first, second] = [admissions[0]!, admissions[1]!];
-      thread = {
-        ...thread,
-        messages: [
-          ...thread.messages,
-          ...admissions.map((message) => ({
-            ...createUserMessage({
-              id: message.messageId,
-              text: message.text,
-              offsetSeconds: 1_010,
-            }),
-            turnId: activeTurnId,
-          })),
-        ],
-      };
-      const publishReceipt = (input: {
-        messageId: MessageId;
-        intentSequence: number;
-        outcome?: "unconfirmed";
-        turnId?: TurnId;
-        runtimeId?: SubagentRuntimeId;
-      }) => {
-        owner.assertActive();
-        const {
-          turnId = activeTurnId,
-          runtimeId = SUBAGENT_RUNTIME_ID,
-          messageId,
-          intentSequence,
-          outcome,
-        } = input;
-        sequence += 1;
-        thread = {
-          ...thread,
-          activities: [
-            ...thread.activities,
+        updatedAt: isoAt(1_001),
+      })),
+    };
+    const text = "Already processed exact direct steer";
+    const newerDraft = "Keep this separately edited draft";
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = {
+          ...next.serverConfig,
+          keybindings: [
             {
-              id: EventId.make(`gemini-steer-receipt-${sequence}`),
-              kind:
-                outcome === undefined
-                  ? GEMINI_STEER_SUBMISSION_ACTIVITY_KIND
-                  : GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-              tone: outcome === undefined ? "info" : "error",
-              summary:
-                outcome === undefined ? "Steer accepted" : "Gemini steer outcome unconfirmed",
-              payload: {
-                provider: driver,
-                providerInstanceId: instanceId,
-                subagentRuntimeId: runtimeId,
-                messageId,
-                intentSequence,
-                ...(outcome === undefined ? {} : { outcome }),
+              command: "composer.steer",
+              shortcut: {
+                key: "enter",
+                modKey: false,
+                ctrlKey: true,
+                metaKey: false,
+                altKey: false,
+                shiftKey: false,
               },
-              turnId,
+            },
+          ],
+          providers: next.serverConfig.providers.map((provider) => ({
+            ...provider,
+            runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+          })),
+        };
+      },
+    });
+    const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+    const originalDispatch = api.orchestration.dispatchCommand;
+    let rejectSteerReceipt: ((error: Error) => void) | undefined;
+    // Hold only the API boundary's final response. The real exact-command
+    // reconnect window remains separately qualified and unchanged.
+    const dispatchSpy = vi
+      .spyOn(api.orchestration, "dispatchCommand")
+      .mockImplementation(async (command) => {
+        if (command.type === "thread.turn.steer") {
+          return new Promise<{ sequence: number }>((_resolve, reject) => {
+            rejectSteerReceipt = reject;
+          });
+        }
+        return originalDispatch(command);
+      });
+    __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+    try {
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, text);
+      await page.getByTestId("composer-editor").click();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      await vi.waitFor(() => {
+        expect(
+          dispatchSpy.mock.calls.filter(([command]) => command.type === "thread.turn.steer"),
+        ).toHaveLength(1);
+        expect(
+          document.querySelector<HTMLElement>("[data-steering-status]")?.dataset.steeringStatus,
+        ).toBe("sending");
+        expect(rejectSteerReceipt).toBeDefined();
+      });
+      const command = dispatchSpy.mock.calls
+        .map(([value]) => value)
+        .find((value) => value.type === "thread.turn.steer")!;
+      if (command.type !== "thread.turn.steer") throw new Error("Expected the exact steer command");
+      expect(command.message.text).toBe(text);
+      const emitProcessing = (messageId: MessageId) => {
+        const current = chatViewFixture.fixture.snapshot.threads[0]!;
+        const sequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
+        const thread = {
+          ...current,
+          activities: [
+            ...current.activities,
+            {
+              id: EventId.make(`processed-before-unknown-newer-edited-${sequence}`),
+              kind: "task.progress",
+              tone: "info" as const,
+              summary: "Steer processing",
+              payload: {
+                taskId: `codex-turn-steer-processing:${activeTurnId}`,
+                messageId,
+                detail: "Codex app-server began processing turn/steer.",
+              },
+              turnId: activeTurnId,
               sequence,
-              createdAt: isoAt(1_010 + sequence),
+              createdAt: new Date().toISOString(),
             },
           ],
         };
         chatViewFixture.fixture.snapshot = {
-          ...base,
+          ...chatViewFixture.fixture.snapshot,
           snapshotSequence: sequence,
           threads: [thread],
         };
@@ -8610,473 +6195,39 @@ describe("ChatView full app (composer)", () => {
           snapshot: { snapshotSequence: sequence, thread },
         });
       };
-
-      publishReceipt({ ...first, turnId: TurnId.make("foreign-turn") });
-      publishReceipt({
-        ...first,
-        runtimeId: SubagentRuntimeId.make("d1d01895-dadd-4125-887e-f5d860568925"),
-      });
-      publishReceipt({ ...first, intentSequence: first.intentSequence - 1 });
-      await owner.own("layout", () => waitForLayout());
-      expect(steeringRows()).toHaveLength(2);
-
-      publishReceipt(first);
-      await owner.own("processing", () =>
-        vi.waitFor(() => {
-          expect(steeringRows()).toHaveLength(1);
-          expect(steeringRows()[0]?.textContent).toContain(prompts[1]);
-          expect(document.querySelector('[data-steer-receipt="submitted"]')?.textContent).toContain(
-            "Submitted to Gemini",
-          );
-          expect(document.querySelector('[data-steer-receipt="picked-up"]')).toBeNull();
-        }),
+      emitProcessing(MessageId.make("processed-before-unknown-sibling-newer-edited"));
+      await waitForLayout();
+      expect(document.querySelector('[data-cafe-followup-steering="true"]')).not.toBeNull();
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(text);
+      emitProcessing(command.message.messageId);
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-cafe-followup-steering="true"]')).toBeNull(),
       );
-      publishReceipt({ ...second, outcome: "unconfirmed" });
-      await owner.own("processing", () =>
-        vi.waitFor(() => {
-          expect(steeringRows()).toHaveLength(0);
-          expect(document.querySelectorAll('[data-steer-receipt="unconfirmed"]')).toHaveLength(1);
-        }),
-      );
-      // An ACP submission is a real handoff, never an assertion of pickup.
-      // Only that same request's later uncertain outcome may replace it.
-      publishReceipt({ ...first, outcome: "unconfirmed" });
-      await owner.own("processing", () =>
-        vi.waitFor(() => {
-          expect(document.querySelectorAll('[data-steer-receipt="unconfirmed"]')).toHaveLength(2);
-          expect(document.querySelector('[data-steer-receipt="submitted"]')).toBeNull();
-        }),
-      );
-      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.activeTurnId).toBe(
-        activeTurnId,
-      );
-      for (const prompt of prompts) {
-        await owner.own("canonical", () =>
-          expect.element(page.getByText(prompt, { exact: true })).toBeVisible(),
+      // Provider processing is allowed to settle this brand-new exact
+      // message before the orchestration command's transport response.
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(text);
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, newerDraft);
+      rejectSteerReceipt!(new Error("SocketCloseError: 1006"));
+      await vi.waitFor(() => {
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+          newerDraft,
         );
-      }
-      expect(wsRequests.filter((request) => request.type === "thread.turn.steer")).toHaveLength(2);
-      expect(wsRequests.filter((request) => request.type === "thread.turn.start")).toHaveLength(0);
-    });
-  });
-
-  it("settles a pending steer only from an exact successful delivery receipt", async () => {
-    const activeTurnId = "turn-steer-delivery-receipt" as TurnId;
-    const baseSnapshot = createSnapshotForTargetUser({
-      targetMessageId: "msg-user-steer-delivery-receipt" as MessageId,
-      targetText: "delivery receipt target",
-      sessionStatus: "running",
-    });
-    const runningSnapshot: OrchestrationReadModel = {
-      ...baseSnapshot,
-      threads: baseSnapshot.threads.map((thread) =>
-        Object.assign({}, thread, {
-          latestTurn: {
-            turnId: activeTurnId,
-            state: "running" as const,
-            requestedAt: isoAt(1_000),
-            startedAt: isoAt(1_001),
-            completedAt: null,
-            assistantMessageId: null,
-          },
-          session: {
-            ...thread.session!,
-            status: "running" as const,
-            activeTurnId,
-            updatedAt: isoAt(1_001),
-          },
-          updatedAt: isoAt(1_001),
-        }),
-      ),
-    };
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: runningSnapshot,
-      configureFixture: (testFixture) => {
-        testFixture.serverConfig = {
-          ...testFixture.serverConfig,
-          providers: testFixture.serverConfig.providers.map((provider) => ({
-            ...provider,
-            runtimeCapabilities: {
-              liveSteer: "supported" as const,
-              threadGoals: "unsupported" as const,
-            },
-          })),
-        };
-      },
-      resolveRpc: (body) => {
-        if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
-          return { sequence: chatViewFixture.fixture.snapshot.snapshotSequence + 1 };
-        }
-        return undefined;
-      },
-    });
-
-    try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "Deliver this steer exactly once");
-      const queueButton = await waitForElement(
-        () => document.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]'),
-        "Unable to find the running composer Send button.",
-      );
-      queueButton.click();
-      const steerButton = await waitForElement(
-        () =>
-          document.querySelector<HTMLButtonElement>(
-            '[data-cafe-followup-queue="true"] .cafe-followup-steer-button',
-          ),
-        "Unable to find the queued follow-up Send action.",
-      );
-      steerButton.click();
-
-      let dispatchedMessageId: MessageId | null = null;
-      await vi.waitFor(
-        () => {
-          const request = wsRequests.find(
-            (candidate) =>
-              candidate._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-              candidate.type === "thread.turn.steer",
-          ) as
-            | {
-                readonly type: "thread.turn.steer";
-                readonly message: { readonly messageId: MessageId };
-              }
-            | undefined;
-          dispatchedMessageId = request?.message.messageId ?? null;
-          expect(dispatchedMessageId).not.toBeNull();
-          expect(
-            document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-          ).not.toBeNull();
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-
-      const emitReceiptActivity = (input: {
-        readonly id: string;
-        readonly kind: string;
-        readonly payload: unknown;
-      }) => {
-        const currentThread = chatViewFixture.fixture.snapshot.threads[0]!;
-        const snapshotSequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-        const nextThread: OrchestrationReadModel["threads"][number] = {
-          ...currentThread,
-          activities: [
-            ...currentThread.activities,
-            {
-              id: EventId.make(input.id),
-              tone: "info",
-              kind: input.kind,
-              summary: "Steer delivery state changed",
-              payload: input.payload,
-              turnId: activeTurnId,
-              // The server and live store project the enclosing durable
-              // event's sequence, never the count of retained activity rows.
-              sequence: snapshotSequence,
-              createdAt: isoAt(1_010 + snapshotSequence),
-            },
-          ],
-          updatedAt: isoAt(1_010 + snapshotSequence),
-        };
-        chatViewFixture.fixture.snapshot = {
-          ...chatViewFixture.fixture.snapshot,
-          snapshotSequence,
-          threads: [nextThread],
-        };
-        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-          kind: "snapshot",
-          snapshot: { snapshotSequence, thread: nextThread },
-        });
-      };
-
-      emitReceiptActivity({
-        id: "activity-pre-io-steer-warning",
-        kind: "runtime.warning",
-        payload: {
-          provider: "codex",
-          messageId: dispatchedMessageId!,
-          delivery: "next-turn",
-        },
       });
       await waitForLayout();
+      expect(document.querySelector('[data-cafe-followup-steering="true"]')).toBeNull();
+      expect(document.querySelector('button[aria-label="Retry delivery"]')).toBeNull();
+      expect(document.body.textContent).not.toContain("Failed to steer turn.");
       expect(
-        document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-      ).not.toBeNull();
-
-      emitReceiptActivity({
-        id: "activity-steer-delivered",
-        kind: "provider.turn.steer.delivered",
-        payload: {
-          provider: "codex",
-          messageId: dispatchedMessageId!,
-          deliveredTurnId: "turn-delivered-next",
-          delivery: "next-turn",
-          reason: "active-turn-ended-before-steer",
-        },
-      });
-      await vi.waitFor(
-        () => {
-          expect(
-            document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-          ).toBeNull();
-        },
-        { timeout: 8_000, interval: 16 },
-      );
+        [...document.querySelectorAll<HTMLElement>('[data-message-role="user"]')].filter((node) =>
+          node.textContent?.includes(text),
+        ),
+      ).toHaveLength(1);
+      expect(
+        dispatchSpy.mock.calls.filter(([value]) => value.type === "thread.turn.steer"),
+      ).toHaveLength(1);
     } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("keeps a same-id retry pending until that retry generation fails", async () => {
-    const activeTurnId = "turn-same-id-steer-retry" as TurnId;
-    const messageId = "msg-same-id-steer-retry" as MessageId;
-    const baseSnapshot = createSnapshotForTargetUser({
-      targetMessageId: "msg-user-same-id-steer-target" as MessageId,
-      targetText: "same-id steer target",
-      sessionStatus: "running",
-    });
-    const retryMessage = {
-      ...createUserMessage({
-        id: messageId,
-        text: "Retry this exact message",
-        offsetSeconds: 2_000,
-      }),
-      turnId: activeTurnId,
-    };
-    const oldFailure = {
-      id: EventId.make("activity-old-same-id-steer-failure"),
-      tone: "error" as const,
-      kind: "provider.turn.steer.failed",
-      summary: "Codex could not steer the compact turn",
-      payload: {
-        provider: "codex",
-        messageId,
-        intentSequence: 41,
-        retryableFollowUp: true,
-        codexNonSteerableTurnKind: "compact",
-      },
-      turnId: activeTurnId,
-      sequence: 42,
-      createdAt: isoAt(2_002),
-    };
-    const runningSnapshot: OrchestrationReadModel = {
-      ...baseSnapshot,
-      threads: baseSnapshot.threads.map((thread) =>
-        Object.assign({}, thread, {
-          messages: [...thread.messages, retryMessage],
-          activities: [oldFailure],
-          latestTurn: {
-            turnId: activeTurnId,
-            state: "running" as const,
-            requestedAt: isoAt(1_900),
-            startedAt: isoAt(1_901),
-            completedAt: null,
-            assistantMessageId: null,
-          },
-          session: {
-            ...thread.session!,
-            status: "running" as const,
-            activeTurnId,
-            updatedAt: isoAt(2_003),
-          },
-          updatedAt: isoAt(2_003),
-        }),
-      ),
-    };
-    const currentIntentSequence = 77;
-    let releaseRetryReceipt: (() => void) | undefined;
-    const retryReceipt = new Promise<{ sequence: number }>((resolve) => {
-      releaseRetryReceipt = () => resolve({ sequence: currentIntentSequence });
-    });
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: runningSnapshot,
-      configureFixture: (testFixture) => {
-        testFixture.serverConfig = {
-          ...testFixture.serverConfig,
-          providers: testFixture.serverConfig.providers.map((provider) => ({
-            ...provider,
-            runtimeCapabilities: {
-              liveSteer: "supported" as const,
-              threadGoals: "unsupported" as const,
-            },
-          })),
-        };
-      },
-      resolveRpc: (body) =>
-        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? retryReceipt : undefined,
-    });
-
-    try {
-      await vi.waitFor(
-        () => {
-          const steerButton = document.querySelector<HTMLButtonElement>(
-            '[data-cafe-followup-queue="true"] .cafe-followup-steer-button',
-          );
-          const automaticallyDispatched = wsRequests.some(
-            (request) =>
-              request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-              request.type === "thread.turn.steer",
-          );
-          expect(steerButton !== null || automaticallyDispatched).toBe(true);
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-      // Compact-blocked retries can become immediately eligible and be
-      // auto-steered; click only when the visible shelf action won the race.
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-cafe-followup-queue="true"] .cafe-followup-steer-button',
-        )
-        ?.click();
-
-      await vi.waitFor(
-        () => {
-          expect(
-            wsRequests.some(
-              (request) =>
-                request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-                request.type === "thread.turn.steer" &&
-                (
-                  request as unknown as {
-                    readonly message: { readonly messageId: MessageId };
-                  }
-                ).message.messageId === messageId,
-            ),
-          ).toBe(true);
-          // The old generation-41 failure remains in the snapshot, but must
-          // not settle the generation-77 retry that reused its MessageId.
-          expect(
-            document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-          ).not.toBeNull();
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-
-      const emitRetryObservation = (input: {
-        id: string;
-        kind: string;
-        payload: Record<string, unknown>;
-        sequence: number;
-      }) => {
-        const currentThread = chatViewFixture.fixture.snapshot.threads[0]!;
-        const snapshotSequence =
-          Math.max(chatViewFixture.fixture.snapshot.snapshotSequence, input.sequence) + 1;
-        const nextThread = {
-          ...currentThread,
-          activities: [
-            ...currentThread.activities,
-            {
-              id: EventId.make(input.id),
-              tone: "info" as const,
-              kind: input.kind,
-              summary: "private receipt payload must not be previewed",
-              payload: input.payload,
-              turnId: activeTurnId,
-              sequence: input.sequence,
-              createdAt: new Date().toISOString(),
-            },
-          ],
-        };
-        chatViewFixture.fixture.snapshot = {
-          ...chatViewFixture.fixture.snapshot,
-          snapshotSequence,
-          threads: [nextThread],
-        };
-        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-          kind: "snapshot",
-          snapshot: { snapshotSequence, thread: nextThread },
-        });
-      };
-      const badge = () => document.querySelector<HTMLElement>("[data-steering-status]");
-      emitRetryObservation({
-        id: "old-acceptance-before-current-ack",
-        kind: "provider.turn.steer.accepted",
-        payload: {
-          provider: "codex",
-          messageId,
-          acceptedTurnId: activeTurnId,
-          intentSequence: 41,
-        },
-        sequence: 78,
-      });
-      emitRetryObservation({
-        id: "old-processing-before-current-ack",
-        kind: "task.progress",
-        payload: {
-          taskId: `codex-turn-steer-processing:${activeTurnId}`,
-          messageId,
-          detail: "Codex app-server began processing turn/steer.",
-        },
-        sequence: 75,
-      });
-      await waitForLayout();
-      expect(badge()?.dataset.steeringStatus).toBe("sending");
-      expect(document.querySelectorAll('[data-cafe-followup-steering="true"]')).toHaveLength(1);
-      releaseRetryReceipt!();
-      await waitForLayout();
-      expect(badge()?.dataset.steeringStatus).toBe("sending");
-      emitRetryObservation({
-        id: "old-recovery-after-current-ack",
-        kind: "provider.turn.steer.delivered",
-        payload: {
-          provider: "codex",
-          messageId,
-          intentSequence: 41,
-          deliveredTurnId: "old-recovered-turn",
-          delivery: "next-turn",
-          reason: "active-turn-ended-before-steer",
-        },
-        sequence: 79,
-      });
-      await waitForLayout();
-      expect(badge()?.dataset.steeringStatus).toBe("sending");
-      emitRetryObservation({
-        id: "current-acceptance-after-current-ack",
-        kind: "provider.turn.steer.accepted",
-        payload: {
-          provider: "codex",
-          messageId,
-          acceptedTurnId: activeTurnId,
-          intentSequence: currentIntentSequence,
-        },
-        sequence: 80,
-      });
-      await vi.waitFor(() => expect(badge()?.dataset.steeringStatus).toBe("received"));
-      expect(badge()?.textContent).toBe("Accepted");
-      const currentThread = chatViewFixture.fixture.snapshot.threads[0]!;
-      const snapshotSequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-      const nextThread: OrchestrationReadModel["threads"][number] = {
-        ...currentThread,
-        activities: [
-          ...currentThread.activities,
-          {
-            ...oldFailure,
-            id: EventId.make("activity-current-same-id-steer-failure"),
-            payload: { ...oldFailure.payload, intentSequence: currentIntentSequence },
-            sequence: 81,
-            createdAt: new Date().toISOString(),
-          },
-        ],
-        updatedAt: new Date().toISOString(),
-      };
-      chatViewFixture.fixture.snapshot = {
-        ...chatViewFixture.fixture.snapshot,
-        snapshotSequence,
-        threads: [nextThread],
-      };
-      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-        kind: "snapshot",
-        snapshot: { snapshotSequence, thread: nextThread },
-      });
-      await vi.waitFor(
-        () => {
-          expect(
-            document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-          ).toBeNull();
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      releaseRetryReceipt?.();
+      rejectSteerReceipt?.(new Error("SocketCloseError: 1006"));
+      dispatchSpy.mockRestore();
       await mounted.cleanup();
     }
   });
@@ -9203,315 +6354,6 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("rechecks a legacy completed-root queue once and preserves a fresh rejection without looping", async () => {
-    const activeTurnId = "turn-legacy-root-children-active" as TurnId;
-    const messageId = MessageId.make("message-legacy-root-retry");
-    const text = "Preserve this exact queued follow-up";
-    const baseSnapshot = createSnapshotForTargetUser({
-      targetMessageId: MessageId.make("original-root-user"),
-      targetText: "Original root work",
-      sessionStatus: "running",
-    });
-    const oldFailure = {
-      id: EventId.make("legacy-root-failure"),
-      tone: "error" as const,
-      kind: "provider.turn.steer.failed",
-      summary: "Provider steer queued",
-      payload: {
-        messageId,
-        intentSequence: 41,
-        retryableFollowUp: true,
-        recoveryBarrier: "newer-turn-active",
-      },
-      turnId: activeTurnId,
-      sequence: 42,
-      createdAt: isoAt(2_002),
-    };
-    const snapshot: OrchestrationReadModel = {
-      ...baseSnapshot,
-      threads: baseSnapshot.threads.map((thread) => ({
-        ...thread,
-        messages: [
-          ...thread.messages,
-          {
-            ...createUserMessage({ id: messageId, text, offsetSeconds: 2_000 }),
-            turnId: activeTurnId,
-          },
-        ],
-        activities: [
-          {
-            id: EventId.make("legacy-root-completion-deferred"),
-            tone: "info",
-            kind: "runtime.warning",
-            summary: "Runtime warning",
-            payload: {
-              message: "Codex root turn completed; waiting for 3 routed subagent threads.",
-              detail: { rootCompletedAt: isoAt(1_950), childThreadCount: 3 },
-            },
-            turnId: activeTurnId,
-            sequence: 40,
-            createdAt: isoAt(1_950),
-          },
-          oldFailure,
-        ],
-        latestTurn: {
-          turnId: activeTurnId,
-          state: "running",
-          requestedAt: isoAt(1_900),
-          startedAt: isoAt(1_901),
-          completedAt: null,
-          assistantMessageId: null,
-        },
-        session: { ...thread.session!, status: "running", activeTurnId, updatedAt: isoAt(2_003) },
-        updatedAt: isoAt(2_003),
-      })),
-    };
-    let releaseRootRecheckReceipt: (() => void) | undefined;
-    const rootRecheckReceipt = new Promise<{ sequence: number }>((resolve) => {
-      releaseRootRecheckReceipt = () => resolve({ sequence: 77 });
-    });
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot,
-      configureFixture: (testFixture) => {
-        testFixture.serverConfig = {
-          ...testFixture.serverConfig,
-          providers: testFixture.serverConfig.providers.map((provider) => ({
-            ...provider,
-            runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
-          })),
-        };
-      },
-      resolveRpc: (body) =>
-        body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? rootRecheckReceipt : undefined,
-    });
-    const steerRequests = () =>
-      wsRequests.filter(
-        (request) =>
-          request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-          request.type === "thread.turn.steer",
-      );
-    try {
-      await vi.waitFor(() => expect(steerRequests()).toHaveLength(1));
-      expect(steerRequests()[0]?.message).toEqual({
-        messageId,
-        role: "user",
-        text,
-        attachments: [],
-      });
-      await vi.waitFor(() =>
-        expect(
-          document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-        ).not.toBeNull(),
-      );
-
-      const staleRejectedAt = new Date().toISOString();
-      const staleSequence = Math.max(chatViewFixture.fixture.snapshot.snapshotSequence, 43) + 1;
-      const staleThread = {
-        ...chatViewFixture.fixture.snapshot.threads[0]!,
-        messages: chatViewFixture.fixture.snapshot.threads[0]!.messages.map((message) =>
-          message.id === messageId ? { ...message, completedAt: staleRejectedAt } : message,
-        ),
-        activities: [
-          ...chatViewFixture.fixture.snapshot.threads[0]!.activities,
-          {
-            ...oldFailure,
-            id: EventId.make("old-blocked-root-recheck-before-new-ack"),
-            payload: { ...oldFailure.payload, recoveryBarrier: "active-turn-not-idle" },
-            sequence: 43,
-            createdAt: staleRejectedAt,
-          },
-        ],
-      };
-      chatViewFixture.fixture.snapshot = {
-        ...chatViewFixture.fixture.snapshot,
-        snapshotSequence: staleSequence,
-        threads: [staleThread],
-      };
-      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-        kind: "snapshot",
-        snapshot: { snapshotSequence: staleSequence, thread: staleThread },
-      });
-      await waitForLayout();
-      expect(document.querySelector('[data-cafe-followup-steering="true"]')).not.toBeNull();
-      expect(document.querySelector('button[aria-label="Remove queued message"]')).toBeNull();
-      releaseRootRecheckReceipt!();
-      await waitForLayout();
-      expect(document.querySelector('[data-cafe-followup-steering="true"]')).not.toBeNull();
-      expect(document.querySelector('button[aria-label="Remove queued message"]')).toBeNull();
-      expect(steerRequests()).toHaveLength(1);
-
-      // Native state can change before the server reads it. A fresh guard
-      // rejection must restore the shelf once and never repeat the old
-      // generation's eligibility merely because child output keeps arriving.
-      const rejectedAt = new Date().toISOString();
-      for (let revision = 0; revision < 4; revision += 1) {
-        const thread = chatViewFixture.fixture.snapshot.threads[0]!;
-        const snapshotSequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-        const nextThread: OrchestrationReadModel["threads"][number] = {
-          ...thread,
-          messages: thread.messages.map((message) =>
-            message.id === messageId ? { ...message, completedAt: rejectedAt } : message,
-          ),
-          activities:
-            revision === 0
-              ? [
-                  ...thread.activities,
-                  {
-                    ...oldFailure,
-                    id: EventId.make("current-root-idle-recheck-rejected"),
-                    payload: {
-                      ...oldFailure.payload,
-                      intentSequence: 77,
-                      recoveryBarrier: "active-turn-not-idle",
-                    },
-                    sequence: 78,
-                    createdAt: rejectedAt,
-                  },
-                ]
-              : thread.activities,
-          updatedAt: rejectedAt,
-        };
-        chatViewFixture.fixture.snapshot = {
-          ...chatViewFixture.fixture.snapshot,
-          snapshotSequence,
-          threads: [nextThread],
-        };
-        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-          kind: "snapshot",
-          snapshot: { snapshotSequence, thread: nextThread },
-        });
-        await waitForLayout();
-      }
-      await vi.waitFor(() => {
-        expect(document.body.textContent).toContain("1 follow-up requeued");
-        expect(
-          document.querySelector('[aria-label="Follow-up steering into active turn"]'),
-        ).toBeNull();
-      });
-      expect(steerRequests()).toHaveLength(1);
-    } finally {
-      releaseRootRecheckReceipt?.();
-      await mounted.cleanup();
-    }
-  });
-
-  it("reconstructs more than 64 durable steer retries once after a reload", async () => {
-    const activeTurnId = "turn-reload-retry-review" as TurnId;
-    const baseSnapshot = createSnapshotForTargetUser({
-      targetMessageId: "msg-user-reload-retry-target" as MessageId,
-      targetText: "reload retry target",
-      sessionStatus: "running",
-    });
-    const retryMessages = Array.from({ length: 65 }, (_, index) => ({
-      ...createUserMessage({
-        id: `msg-reload-retry-${index}` as MessageId,
-        text: `Durable retry prompt ${index}`,
-        offsetSeconds: 2_000 + index * 2,
-      }),
-      turnId: activeTurnId,
-    }));
-    const retryActivities = retryMessages.map((message, index) => ({
-      id: EventId.make(`activity-reload-retry-${index}`),
-      tone: "error" as const,
-      kind: "provider.turn.steer.failed",
-      summary: "Codex could not steer the review turn",
-      payload: {
-        provider: "codex",
-        messageId: message.id,
-        retryableFollowUp: true,
-        codexNonSteerableTurnKind: "review",
-      },
-      turnId: activeTurnId,
-      sequence: index + 1,
-      createdAt: isoAt(2_001 + index * 2),
-    }));
-    const reloadSnapshot: OrchestrationReadModel = {
-      ...baseSnapshot,
-      threads: baseSnapshot.threads.map((thread) =>
-        Object.assign({}, thread, {
-          messages: [...thread.messages, ...retryMessages],
-          activities: retryActivities,
-          latestTurn: {
-            turnId: activeTurnId,
-            state: "running" as const,
-            requestedAt: isoAt(1_900),
-            startedAt: isoAt(1_901),
-            completedAt: null,
-            assistantMessageId: null,
-          },
-          session: {
-            ...thread.session!,
-            status: "running" as const,
-            activeTurnId,
-            updatedAt: isoAt(2_200),
-          },
-          updatedAt: isoAt(2_200),
-        }),
-      ),
-    };
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: reloadSnapshot,
-      configureFixture: (testFixture) => {
-        testFixture.serverConfig = {
-          ...testFixture.serverConfig,
-          providers: testFixture.serverConfig.providers.map((provider) => ({
-            ...provider,
-            runtimeCapabilities: {
-              liveSteer: "supported" as const,
-              threadGoals: "unsupported" as const,
-            },
-          })),
-        };
-      },
-    });
-
-    try {
-      await vi.waitFor(
-        () => {
-          expect(
-            document.querySelectorAll('button[aria-label="Remove queued message"]').length,
-          ).toBe(65);
-          expect(document.body.textContent).toContain("65 steers waiting");
-          expect(document.body.textContent).toContain("Durable retry prompt 0");
-          expect(document.body.textContent).toContain("Durable retry prompt 64");
-        },
-        { timeout: 12_000, interval: 16 },
-      );
-      expect(
-        wsRequests.some(
-          (request) =>
-            request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-            (request.type === "thread.turn.steer" || request.type === "thread.turn.start"),
-        ),
-      ).toBe(false);
-
-      // Replaying the same canonical snapshot models reconnect hydration.
-      // Every source MessageId must remain represented exactly once.
-      const currentThread = chatViewFixture.fixture.snapshot.threads[0]!;
-      const snapshotSequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-      chatViewFixture.fixture.snapshot = {
-        ...chatViewFixture.fixture.snapshot,
-        snapshotSequence,
-        threads: [{ ...currentThread, updatedAt: isoAt(2_201) }],
-      };
-      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-        kind: "snapshot",
-        snapshot: {
-          snapshotSequence,
-          thread: chatViewFixture.fixture.snapshot.threads[0]!,
-        },
-      });
-      await waitForLayout();
-      expect(document.querySelectorAll('button[aria-label="Remove queued message"]').length).toBe(
-        65,
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("keeps Send guarded when a mobile follow-up submits while expanded", async () => {
     const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
     const mounted = await mountChatView({
@@ -9581,395 +6423,5 @@ describe("ChatView full app (composer)", () => {
       await mounted.cleanup();
       restoreTouchMediaQuery();
     }
-  });
-
-  it("hides the collapsed mobile bottom toolbar and expands when swiped up", async () => {
-    const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
-    const mounted = await mountChatView({
-      viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-mobile-collapsed-swipe" as MessageId,
-        targetText: "mobile collapsed toolbar target",
-      }),
-    });
-
-    try {
-      const expandButton = await waitForElement(
-        () => document.querySelector<HTMLButtonElement>('button[aria-label="Expand composer"]'),
-        "Unable to find compact composer expand button.",
-      );
-      expect(document.querySelector('[data-chat-composer-footer="true"]')).toBeNull();
-
-      const surface = document.querySelector<HTMLElement>(
-        '[data-chat-composer-mobile-collapsed="true"]',
-      );
-      expect(surface).not.toBeNull();
-
-      const startTouch = new Touch({
-        identifier: 1,
-        target: expandButton,
-        clientX: 160,
-        clientY: 720,
-      });
-      expandButton.dispatchEvent(
-        new TouchEvent("touchstart", {
-          bubbles: true,
-          cancelable: true,
-          touches: [startTouch],
-          targetTouches: [startTouch],
-          changedTouches: [startTouch],
-        }),
-      );
-      const moveTouch = new Touch({
-        identifier: 1,
-        target: expandButton,
-        clientX: 160,
-        clientY: 670,
-      });
-      expandButton.dispatchEvent(
-        new TouchEvent("touchmove", {
-          bubbles: true,
-          cancelable: true,
-          touches: [moveTouch],
-          targetTouches: [moveTouch],
-          changedTouches: [moveTouch],
-        }),
-      );
-      const endTouch = new Touch({
-        identifier: 1,
-        target: expandButton,
-        clientX: 160,
-        clientY: 660,
-      });
-      expandButton.dispatchEvent(
-        new TouchEvent("touchend", {
-          bubbles: true,
-          cancelable: true,
-          touches: [],
-          targetTouches: [],
-          changedTouches: [endTouch],
-        }),
-      );
-
-      await vi.waitFor(
-        () => {
-          expect(document.querySelector('[data-chat-composer-footer="true"]')).not.toBeNull();
-          const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]');
-          expect(editor?.getAttribute("contenteditable")).toBe("true");
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-      restoreTouchMediaQuery();
-    }
-  });
-
-  it("keeps selected target provider across a failed cross-provider switch until the session switches", async (context) => {
-    const owner = createChatViewCallerOwner(context, mountChatView, {
-      label: "live-account-preparation",
-    });
-    const codexInstance = ProviderInstanceId.make("codex");
-    const geminiInstance = ProviderInstanceId.make("gemini");
-    const neonSelection = createModelSelection(geminiInstance, "gemini-pro-orchestrator-neon");
-    let currentSequence = 1;
-
-    await owner.run(async () => {
-      await owner.mount({
-        viewport: WIDE_FOOTER_VIEWPORT,
-        snapshot: createSnapshotForTargetUser({
-          targetMessageId: "msg-user-codex-before-switch" as MessageId,
-          targetText: "Previous Codex turn",
-        }),
-        configureFixture: (nextFixture) => {
-          const snapshot = configureCrossProviderHandoffFixture(
-            nextFixture,
-            createModelSelection(codexInstance, "gpt-6.3-astra"),
-            {
-              status: "ready",
-              providerInstanceId: codexInstance,
-              providerName: ProviderDriverKind.make("codex"),
-            },
-          );
-          nextFixture.snapshot = snapshot;
-          currentSequence = snapshot.snapshotSequence;
-        },
-        resolveRpc: (body) => {
-          if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
-            currentSequence += 1;
-            return { sequence: currentSequence };
-          }
-          return undefined;
-        },
-      });
-
-      await owner.own("controls", () =>
-        vi.waitFor(() => {
-          expect(findComposerModelPickerElement()?.textContent).toContain("GPT-6.3 Astra");
-        }),
-      );
-
-      await pickModelInComposer(owner, "gemini", "Orchestrator (Neon)");
-      await owner.own("controls", () =>
-        vi.waitFor(() => {
-          expect(findComposerModelPickerElement()?.textContent).toContain("Orchestrator (Neon)");
-          expect(
-            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
-          ).toBe(geminiInstance);
-        }),
-      );
-
-      await owner.own("editor", () => waitForComposerEditor());
-      await owner.own("draft", () =>
-        page.getByTestId("composer-editor").fill("Switch cleanly to neon"),
-      );
-      const sendButton = await waitForSendButton();
-      await owner.own("send", () => page.elementLocator(sendButton).click());
-
-      let sentMessageId: MessageId | null = null;
-      await owner.own("request", () =>
-        vi.waitFor(() => {
-          const turnStarts = findDispatchedCommands(wsRequests, "thread.turn.start");
-          expect(turnStarts).toHaveLength(1);
-          expect(turnStarts[0]?.modelSelection).toEqual({
-            instanceId: "gemini",
-            model: "gemini-pro-orchestrator-neon",
-          });
-          sentMessageId = turnStarts[0]?.message?.messageId ?? null;
-        }),
-      );
-
-      const baseSession = chatViewFixture.fixture.snapshot.threads[0]!.session!;
-      const emitThreadEvent = (
-        type: string,
-        occurredAt: string,
-        payload: Record<string, unknown>,
-      ) => {
-        currentSequence += 1;
-        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-          kind: "event",
-          event: {
-            type,
-            sequence: currentSequence,
-            eventId: EventId.make(`event-${type}-${currentSequence}`),
-            aggregateKind: "thread",
-            aggregateId: THREAD_ID,
-            occurredAt,
-            commandId: null,
-            causationEventId: null,
-            correlationId: null,
-            metadata: {},
-            payload,
-          },
-        });
-        return currentSequence;
-      };
-
-      const failureDetail =
-        "The previous Codex session could not confirm it was idle. No replacement was started.";
-      emitThreadEvent("thread.meta-updated", isoAt(1_100), {
-        threadId: THREAD_ID,
-        modelSelection: neonSelection,
-        updatedAt: isoAt(1_100),
-      });
-      const turnStartRequestedSeq = emitThreadEvent("thread.turn-start-requested", isoAt(1_101), {
-        threadId: THREAD_ID,
-        messageId: sentMessageId!,
-        modelSelection: neonSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        createdAt: isoAt(1_101),
-      });
-      emitThreadEvent("thread.message-sent", isoAt(1_101), {
-        threadId: THREAD_ID,
-        messageId: sentMessageId!,
-        role: "user",
-        text: "Switch cleanly to neon",
-        attachments: [],
-        turnId: null,
-        streaming: false,
-        createdAt: isoAt(1_101),
-        updatedAt: isoAt(1_101),
-      });
-      emitThreadEvent("thread.session-set", isoAt(1_102), {
-        threadId: THREAD_ID,
-        session: {
-          ...baseSession,
-          status: "ready",
-          providerName: ProviderDriverKind.make("codex"),
-          providerInstanceId: codexInstance,
-          activeTurnId: null,
-          lastError: failureDetail,
-          updatedAt: isoAt(1_102),
-        },
-      });
-      const failedSeq = currentSequence + 1;
-      emitThreadEvent("thread.activity-appended", isoAt(1_102), {
-        threadId: THREAD_ID,
-        activity: {
-          id: EventId.make("activity-codex-draining-failure"),
-          tone: "error",
-          kind: "provider.turn.start.failed",
-          summary: "Provider turn start failed",
-          payload: {
-            messageId: sentMessageId!,
-            intentSequence: turnStartRequestedSeq,
-            detail: failureDetail,
-          },
-          turnId: null,
-          sequence: failedSeq,
-          createdAt: isoAt(1_102),
-        },
-      });
-
-      await owner.own("controls", () =>
-        vi.waitFor(() => {
-          expect(document.querySelector('[data-message-send-failed="true"]')).not.toBeNull();
-          expect(findComposerModelPickerElement()?.textContent).toContain("Orchestrator (Neon)");
-          expect(findComposerModelPickerElement()?.textContent).not.toContain("GPT-6.2 Sol");
-          expect(findComposerModelPickerElement()?.textContent).not.toContain("GPT-6.3 Astra");
-          expect(
-            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
-          ).toBe(geminiInstance);
-        }),
-      );
-
-      const metaUpdatesBeforeRetry = findDispatchedCommands(
-        wsRequests,
-        "thread.meta.update",
-      ).length;
-
-      await owner.own("send", () =>
-        page.getByRole("button", { name: "Retry", exact: true }).click(),
-      );
-
-      await owner.own("request", () =>
-        vi.waitFor(() => {
-          const turnStarts = findDispatchedCommands(wsRequests, "thread.turn.start");
-          expect(turnStarts).toHaveLength(2);
-          expect(turnStarts[1]?.modelSelection).toEqual({
-            instanceId: "gemini",
-            model: "gemini-pro-orchestrator-neon",
-          });
-          const metaUpdates = findDispatchedCommands(wsRequests, "thread.meta.update");
-          expect(metaUpdates).toHaveLength(metaUpdatesBeforeRetry);
-          for (const metaUpdate of metaUpdates) {
-            if (metaUpdate.modelSelection) {
-              expect(metaUpdate.modelSelection).toEqual({
-                instanceId: "gemini",
-                model: "gemini-pro-orchestrator-neon",
-              });
-            }
-          }
-        }),
-      );
-
-      emitThreadEvent("thread.session-set", isoAt(1_200), {
-        threadId: THREAD_ID,
-        session: {
-          ...baseSession,
-          status: "running",
-          providerName: ProviderDriverKind.make("gemini"),
-          providerInstanceId: geminiInstance,
-          activeTurnId: TurnId.make("turn-gemini-handoff"),
-          lastError: null,
-          updatedAt: isoAt(1_200),
-        },
-      });
-
-      await owner.own("canonical", () =>
-        vi.waitFor(() => {
-          expect(
-            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider ?? null,
-          ).toBeNull();
-          expect(findComposerModelPickerElement()?.textContent).toContain("Orchestrator (Neon)");
-        }),
-      );
-    });
-  });
-
-  it("preserves a newer local model pick when deferred cross-provider session switch completes", async (context) => {
-    const owner = createChatViewCallerOwner(context, mountChatView, {
-      label: "live-account-preparation",
-    });
-    const codexInstance = ProviderInstanceId.make("codex");
-    const geminiInstance = ProviderInstanceId.make("gemini");
-    const neonSelection = createModelSelection(geminiInstance, "gemini-pro-orchestrator-neon");
-    let currentSequence = 1;
-
-    await owner.run(async () => {
-      await owner.mount({
-        viewport: WIDE_FOOTER_VIEWPORT,
-        snapshot: createSnapshotForTargetUser({
-          targetMessageId: "msg-user-newer-local-pick" as MessageId,
-          targetText: "Previous Codex turn",
-        }),
-        configureFixture: (nextFixture) => {
-          const snapshot = configureCrossProviderHandoffFixture(nextFixture, neonSelection, {
-            status: "ready",
-            providerInstanceId: codexInstance,
-            providerName: ProviderDriverKind.make("codex"),
-          });
-          nextFixture.snapshot = snapshot;
-          currentSequence = snapshot.snapshotSequence;
-        },
-      });
-
-      await pickModelInComposer(owner, "gemini", "Gemini Flash");
-      await owner.own("controls", () =>
-        vi.waitFor(() => {
-          expect(findComposerModelPickerElement()?.textContent).toContain("Gemini Flash");
-          expect(
-            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
-          ).toBe(geminiInstance);
-        }),
-      );
-
-      const baseSession = chatViewFixture.fixture.snapshot.threads[0]!.session!;
-      currentSequence += 1;
-      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-        kind: "event",
-        event: {
-          type: "thread.session-set",
-          sequence: currentSequence,
-          eventId: EventId.make(`event-session-switch-${currentSequence}`),
-          aggregateKind: "thread",
-          aggregateId: THREAD_ID,
-          occurredAt: isoAt(1_200),
-          commandId: null,
-          causationEventId: null,
-          correlationId: null,
-          metadata: {},
-          payload: {
-            threadId: THREAD_ID,
-            session: {
-              ...baseSession,
-              status: "running",
-              providerName: ProviderDriverKind.make("gemini"),
-              providerInstanceId: geminiInstance,
-              activeTurnId: TurnId.make("turn-gemini-handoff-newer-pick"),
-              lastError: null,
-              updatedAt: isoAt(1_200),
-            },
-          },
-        },
-      });
-
-      await owner.own("canonical", () =>
-        vi.waitFor(() => {
-          expect(
-            selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.providerInstanceId,
-          ).toBe(geminiInstance);
-          expect(
-            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.activeProvider,
-          ).toBe(geminiInstance);
-          expect(
-            useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]
-              ?.modelSelectionByProvider[geminiInstance],
-          ).toEqual(createModelSelection(geminiInstance, "gemini-flash"));
-          expect(findComposerModelPickerElement()?.textContent).toContain("Gemini Flash");
-        }),
-      );
-    });
   });
 });

@@ -233,3 +233,61 @@ describe("automatic scheduling MCP HTTP integration", () => {
     expect(JSON.stringify(rejected)).not.toContain(newPersonal.token);
   });
 });
+
+describe("session scheduling HTTP boundary", () => {
+  const buildBoundaryRequest = (peer: string | undefined, authorization?: string) =>
+    HttpServerRequest.fromWeb(
+      new Request("http://localhost/mcp/scheduling", {
+        method: "POST",
+        headers: { ...(authorization ? { authorization } : {}), "x-forwarded-for": "127.0.0.1" },
+      }),
+    ).modify({ remoteAddress: Option.fromUndefinedOr(peer) });
+
+  const handleBoundary = (value: ReturnType<typeof buildBoundaryRequest>) =>
+    Effect.runPromise(
+      handleSchedulingMcpRequest.pipe(
+        Effect.provideService(HttpServerRequest.HttpServerRequest, value),
+        Effect.provideService(ServerConfig, {} as never),
+        Effect.provideService(ScheduledFollowups, {} as never),
+      ),
+    );
+
+  it("rejects LAN HTTPS sibling requests even though their direct socket is loopback", async () => {
+    const value = HttpServerRequest.fromWeb(
+      new Request("http://localhost/mcp/scheduling", {
+        method: "POST",
+        headers: { authorization: `Bearer ${"a".repeat(64)}`, "x-cafe-code-https-proxy": "1" },
+      }),
+    ).modify({ remoteAddress: Option.some("127.0.0.1") });
+    expect((await handleBoundary(value)).status).toBe(403);
+  });
+
+  it.each([undefined, "203.0.113.9", "192.168.1.4", "::ffff:192.168.1.4"])(
+    "rejects nonlocal %s despite forwarded headers",
+    async (peer) => {
+      expect(
+        (await handleBoundary(buildBoundaryRequest(peer, `Bearer ${"a".repeat(64)}`))).status,
+      ).toBe(403);
+    },
+  );
+
+  it.each([
+    undefined,
+    "Bearer owner-session",
+    `Bearer ${"A".repeat(64)}`,
+    `Basic ${"a".repeat(64)}`,
+  ])("rejects absent or wrong-audience credentials %s", async (authorization) => {
+    expect((await handleBoundary(buildBoundaryRequest("127.0.0.1", authorization))).status).toBe(
+      401,
+    );
+  });
+
+  it.each(["127.0.0.1", "::1", "::ffff:127.0.0.1"])(
+    "never admits an unknown token from local peer %s",
+    async (peer) => {
+      expect(
+        (await handleBoundary(buildBoundaryRequest(peer, `Bearer ${"a".repeat(64)}`))).status,
+      ).toBe(403);
+    },
+  );
+});

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { makeOpenCodeStartupOutput, OPENCODE_STARTUP_OUTPUT_MAX_CHARS } from "./opencodeRuntime.ts";
+import {
+  makeOpenCodeStartupOutput,
+  OPENCODE_STARTUP_OUTPUT_MAX_CHARS,
+  resolveOpenCodeSessionConfig,
+} from "./opencodeRuntime.ts";
 
 describe("OpenCode startup output", () => {
   it("accepts a split readiness marker only for the launched listener", () => {
@@ -10,20 +14,20 @@ describe("OpenCode startup output", () => {
     expect(output.bufferedChars).toBe(0);
   });
 
-  for (const address of [
-    "http://other-server.invalid:4321",
-    "http://127.0.0.1:4322",
-    "https://127.0.0.1:4321",
-    "http://user:password@127.0.0.1:4321",
-    "http://127.0.0.1:4321/private",
-    "http://127.0.0.1:4321?token=private",
-    "http://127.0.0.1:4321#private",
-  ]) {
-    it(`refuses a readiness marker for ${address}`, () => {
+  it("refuses mismatched or non-origin readiness markers", () => {
+    for (const address of [
+      "http://other-server.invalid:4321",
+      "http://127.0.0.1:4322",
+      "https://127.0.0.1:4321",
+      "http://user:password@127.0.0.1:4321",
+      "http://127.0.0.1:4321/private",
+      "http://127.0.0.1:4321?token=private",
+      "http://127.0.0.1:4321#private",
+    ]) {
       const output = makeOpenCodeStartupOutput({ hostname: "127.0.0.1", port: 4321 });
       expect(output.write(`opencode server listening on ${address}\n`)).toBeNull();
-    });
-  }
+    }
+  });
 
   it("bounds pre-readiness noise and retains no output after readiness or retirement", () => {
     const output = makeOpenCodeStartupOutput({ hostname: "127.0.0.1", port: 4321 });
@@ -59,5 +63,31 @@ describe("OpenCode startup output", () => {
     expect(output.write("ening on http://127.0.0.1:4321\r\n")).toBe("http://127.0.0.1:4321");
     expect(output.protocol).toBe("v2");
     expect(output.bufferedChars).toBe(0);
+  });
+});
+
+describe("OpenCode launch-only management configuration", () => {
+  it("keeps inventory/default launches empty and carries only the admitted local bridge", () => {
+    expect(resolveOpenCodeSessionConfig().content).toBe("{}");
+    const binding = {
+      name: "cafe-code-fixture",
+      launch: {
+        command: "C:\\Cafe App\\Cafe.exe",
+        args: ["C:\\Private Files\\bridge.mjs", "C:\\Private Files\\connection.json"],
+        env: { ELECTRON_RUN_AS_NODE: "1" },
+      },
+    };
+    const content = resolveOpenCodeSessionConfig(binding).content;
+    expect(JSON.parse(content)).toEqual({
+      mcp: {
+        [binding.name]: {
+          type: "local",
+          command: [binding.launch.command, ...binding.launch.args],
+          environment: { ELECTRON_RUN_AS_NODE: "1" },
+          enabled: true,
+        },
+      },
+    });
+    expect(content).not.toMatch(/permission|authorization|Bearer/);
   });
 });

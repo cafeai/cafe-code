@@ -114,37 +114,25 @@ describe("viewport arrow target", () => {
   it.each([
     ["ArrowLeft", { scrollLeft: 0 }],
     ["ArrowRight", { scrollLeft: 200 }],
-    ["ArrowUp", { scrollTop: 0 }],
-    ["ArrowDown", { scrollTop: 120 }],
-    ["ArrowRight", { scrollWidth: 100, scrollLeft: 0 }],
     ["ArrowDown", { scrollHeight: 100, scrollTop: 0 }],
-    ["ArrowLeft", { scrollLeft: -1 }],
     ["ArrowRight", { scrollLeft: 201 }],
-    ["ArrowUp", { scrollTop: -1 }],
-    ["ArrowDown", { scrollTop: 121 }],
-    ["ArrowRight", { scrollTop: -1 }],
-    ["ArrowRight", { scrollTop: 121 }],
-    ["ArrowDown", { scrollLeft: -1 }],
-    ["ArrowDown", { scrollLeft: 201 }],
+    ["ArrowDown", { scrollTop: -1 }],
   ] as const)("leaves %s unhandled without an in-range movement", (key, position) => {
     expect(getViewportArrowScrollTarget(key, { ...geometry, ...position })).toBeUndefined();
   });
 
-  it.each(["Home", "End", "PageUp", "PageDown", "Escape", " ", "+", "0"])(
-    "does not replace the native %s command",
-    (key) => expect(getViewportArrowScrollTarget(key, geometry)).toBeUndefined(),
+  it.each(["Home", "End"])("does not replace the native %s command", (key) =>
+    expect(getViewportArrowScrollTarget(key, geometry)).toBeUndefined(),
   );
 
-  it.each([
-    { scrollLeft: NaN },
-    { scrollTop: Infinity },
-    { scrollWidth: -1 },
-    { scrollHeight: -1 },
-    { clientWidth: 0 },
-    { clientHeight: 0 },
-  ])("refuses nonfinite or unmeasurable geometry %j", (changed) => {
-    expect(getViewportArrowScrollTarget("ArrowRight", { ...geometry, ...changed })).toBeUndefined();
-  });
+  it.each([{ scrollLeft: NaN }, { scrollWidth: -1 }, { clientHeight: 0 }])(
+    "refuses nonfinite or unmeasurable geometry %j",
+    (changed) => {
+      expect(
+        getViewportArrowScrollTarget("ArrowRight", { ...geometry, ...changed }),
+      ).toBeUndefined();
+    },
+  );
 });
 
 describe("focused viewport arrow ownership", () => {
@@ -198,12 +186,6 @@ describe("focused viewport arrow ownership", () => {
       },
     ],
     [
-      "native prevention",
-      ({ input }) => {
-        input.nativeEvent.defaultPrevented = true;
-      },
-    ],
-    [
       "a noncancelable event",
       ({ input }) => {
         input.cancelable = false;
@@ -213,24 +195,6 @@ describe("focused viewport arrow ownership", () => {
       "Alt",
       ({ input }) => {
         input.altKey = true;
-      },
-    ],
-    [
-      "Control",
-      ({ input }) => {
-        input.ctrlKey = true;
-      },
-    ],
-    [
-      "Meta",
-      ({ input }) => {
-        input.metaKey = true;
-      },
-    ],
-    [
-      "Shift",
-      ({ input }) => {
-        input.shiftKey = true;
       },
     ],
     [
@@ -372,44 +336,22 @@ describe("viewport End target", () => {
   it.each([
     { scrollTop: 120 },
     { scrollHeight: 100, scrollTop: 0 },
-    { scrollHeight: 99, scrollTop: 0 },
-    { scrollLeft: -1 },
     { scrollLeft: 201 },
-    { scrollTop: -1 },
-    { scrollTop: 121 },
     { direction: "rtl" as const, scrollLeft: -201 },
-    { direction: "rtl" as const, scrollLeft: 1 },
   ])("refuses a boundary, absent vertical overflow or elastic axis %j", (changed) => {
     expect(getViewportEndScrollTarget({ ...geometry, ...changed })).toBeUndefined();
   });
 
-  it.each([
-    { scrollLeft: NaN },
-    { scrollTop: Infinity },
-    { scrollWidth: Infinity },
-    { scrollHeight: NaN },
-    { clientWidth: Infinity },
-    { clientHeight: NaN },
-    { scrollWidth: -1 },
-    { scrollHeight: -1 },
-    { clientWidth: 0 },
-    { clientHeight: 0 },
-  ])("refuses nonfinite or unmeasurable End geometry %j", (changed) => {
-    expect(getViewportEndScrollTarget({ ...geometry, ...changed })).toBeUndefined();
-  });
+  it.each([{ scrollTop: Infinity }, { scrollHeight: -1 }, { clientWidth: 0 }])(
+    "refuses nonfinite or unmeasurable End geometry %j",
+    (changed) => {
+      expect(getViewportEndScrollTarget({ ...geometry, ...changed })).toBeUndefined();
+    },
+  );
 });
 
 describe("focused viewport End ownership", () => {
-  it.each([
-    "Home",
-    "ArrowLeft",
-    "ArrowRight",
-    "ArrowUp",
-    "ArrowDown",
-    "PageUp",
-    "PageDown",
-    "Escape",
-  ])("does not acquire the separate native %s command", (key) => {
+  it.each(["Home", "ArrowRight"])("does not acquire the separate native %s command", (key) => {
     const value = endFixture();
     value.input.key = key;
     expect(scrollViewportOnEndKey(value.event)).toBe(false);

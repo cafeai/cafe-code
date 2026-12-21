@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { StringDecoder } from "node:string_decoder";
 // Yarn portable paths must be checked against both actual native path grammars.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import * as Schema from "effect/Schema";
 import { corepackTestCommand } from "./run-test-plan.ts";
 
@@ -19,7 +19,9 @@ const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 const metadataLimit = 1_048_576;
 const workspaceLimit = 256;
 const metadataDeadlineMs = 30_000;
-const qualifiedTypeScriptVersion = "5.9.3";
+export const qualifiedTsgoVersion = "7.0.0-dev.20260707.2";
+const tsgoPlatformPackage = `@typescript/native-preview-${process.platform}-${process.arch}`;
+const tsgoBinaryName = process.platform === "win32" ? "tsgo.exe" : "tsgo";
 const packageName = /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/u;
 
 type Refusal = "arguments" | "metadata" | "workspace" | "script" | "compiler" | "cancelled";
@@ -221,6 +223,34 @@ export async function readLocalTypecheckMetadata(
 
 /** Admission checks the actual installed entry, not a package label or PATH
  * shim. No two workspace declarations may alias one physical output owner. */
+async function resolveTsgoCompiler(resolveFrom: ReturnType<typeof createRequire>): Promise<string> {
+  try {
+    const manifest = await readBoundedJson(
+      resolveFrom.resolve("@typescript/native-preview/package.json"),
+    );
+    if (
+      !isRecord(manifest) ||
+      manifest.name !== "@typescript/native-preview" ||
+      manifest.version !== qualifiedTsgoVersion
+    )
+      throw new LocalTypecheckError("compiler");
+    const platformPackagePath = await realpath(
+      resolveFrom.resolve(`${tsgoPlatformPackage}/package.json`),
+    );
+    const platformManifest = await readBoundedJson(platformPackagePath);
+    if (
+      !isRecord(platformManifest) ||
+      platformManifest.name !== tsgoPlatformPackage ||
+      platformManifest.version !== qualifiedTsgoVersion
+    )
+      throw new LocalTypecheckError("compiler");
+    return await realpath(join(dirname(platformPackagePath), "lib", tsgoBinaryName));
+  } catch (error) {
+    if (error instanceof LocalTypecheckError) throw error;
+    throw new LocalTypecheckError("compiler");
+  }
+}
+
 export async function discoverLocalTypecheckPrograms(
   sourceRoot: string,
   signal: AbortSignal,
@@ -237,10 +267,7 @@ export async function discoverLocalTypecheckPrograms(
     if (metadata.find((workspace) => workspace.location === ".")?.name !== manifest.name)
       throw new LocalTypecheckError("metadata");
     const rootRequire = createRequire(resolve(root, "package.json"));
-    const compiler = await realpath(rootRequire.resolve("typescript/bin/tsc"));
-    const version = await readBoundedJson(rootRequire.resolve("typescript/package.json"));
-    if (!isRecord(version) || version.version !== qualifiedTypeScriptVersion)
-      throw new LocalTypecheckError("compiler");
+    const compiler = await resolveTsgoCompiler(rootRequire);
     const programs: LocalTypecheckProgram[] = [];
     const owners = new Set<string>();
     for (const workspace of metadata) {
@@ -266,9 +293,9 @@ export async function discoverLocalTypecheckPrograms(
       if (pkg.scripts === undefined) continue;
       if (!isRecord(pkg.scripts)) throw new LocalTypecheckError("script");
       if (!Object.hasOwn(pkg.scripts, "typecheck")) continue;
-      if (pkg.scripts.typecheck !== "tsc --noEmit") throw new LocalTypecheckError("script");
+      if (pkg.scripts.typecheck !== "tsgo --noEmit") throw new LocalTypecheckError("script");
       const workspaceRequire = createRequire(resolve(cwd, "package.json"));
-      if ((await realpath(workspaceRequire.resolve("typescript/bin/tsc"))) !== compiler)
+      if ((await resolveTsgoCompiler(workspaceRequire)) !== compiler)
         throw new LocalTypecheckError("compiler");
       programs.push({ name: workspace.name, cwd, compiler });
     }
@@ -341,9 +368,9 @@ export function localTypecheckOutput(name: string, emit: (text: string) => void)
 export const launchLocalTypecheckCompiler: LocalCompilerLaunch = (program, environment) => {
   process.stdout.write(`Typechecking ${program.name}\n`);
   const started = performance.now();
-  const child = spawn(process.execPath, [program.compiler, "--noEmit"], {
+  const child = spawn(program.compiler, ["--noEmit"], {
     cwd: program.cwd,
-    env: { ...(environment ?? process.env), NODE_OPTIONS: "--max-old-space-size=4096" },
+    env: environment ? { ...environment } : process.env,
     stdio: ["inherit", "pipe", "pipe"],
     shell: false,
   });

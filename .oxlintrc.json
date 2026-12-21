@@ -21,5 +21,39 @@
     "eslint/no-await-in-loop": "off",
     "eslint/no-underscore-dangle": "off",
     "cafecode/no-inline-schema-compile": "warn"
-  }
+  },
+  "overrides": [
+    {
+      "files": [
+        "apps/**/*.ts",
+        "apps/**/*.tsx",
+        "packages/**/*.ts",
+        "packages/**/*.tsx",
+        "scripts/**/*.ts",
+        "oxlint-plugin-cafecode/**/*.ts"
+      ],
+      "rules": {
+        "cafecode/no-effect-barrel-import": "error",
+        "cafecode/prefer-schema-over-json": "error",
+        "cafecode/no-node-builtin-import": "error",
+        "cafecode/no-effect-globals": "error"
+      }
+    },
+    {
+      "files": ["apps/web/**/*.ts", "apps/web/**/*.tsx"],
+      "rules": {
+        "cafecode/no-node-builtin-import": "off",
+        "cafecode/no-effect-globals": "off"
+      }
+    },
+    {
+      "files": ["packages/effect-acp/**/*.ts"],
+      "rules": {
+        "cafecode/no-effect-barrel-import": "off",
+        "cafecode/prefer-schema-over-json": "off",
+        "cafecode/no-node-builtin-import": "off",
+        "cafecode/no-effect-globals": "off"
+      }
+    }
+  ]
 }

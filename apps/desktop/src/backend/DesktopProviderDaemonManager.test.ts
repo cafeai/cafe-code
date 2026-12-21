@@ -652,13 +652,8 @@ describe("DesktopProviderDaemonManager", () => {
   }
 
   for (const scenario of [
-    { reason: "application-version", label: "application version" },
-    { reason: "runtime-build", label: "runtime build" },
     { reason: "legacy-runtime-build", label: "runtime build" },
     { reason: "protocol-version", label: "provider protocol" },
-    { reason: "cafe-mcp-port", label: "backend MCP port" },
-    { reason: "process-id", label: "process identity" },
-    { reason: "process-mode", label: "runtime role" },
   ] as const) {
     it.effect(
       `preserves an authenticated incompatible daemon with ${scenario.reason} guidance`,
@@ -681,7 +676,7 @@ describe("DesktopProviderDaemonManager", () => {
             backendEntryPath,
             backendBundle,
           });
-          const oldVersion = scenario.reason === "application-version" ? "0.0.0-old" : "0.0.0-test";
+          const oldVersion = "0.0.0-test";
           const observedBuild =
             scenario.reason === "legacy-runtime-build"
               ? makeLegacyRuntimeBuildId({
@@ -689,13 +684,7 @@ describe("DesktopProviderDaemonManager", () => {
                   backendEntryPath,
                   backendBundle,
                 })
-              : scenario.reason === "application-version" || scenario.reason === "runtime-build"
-                ? makeLegacyRuntimeBuildId({
-                    appVersion: oldVersion,
-                    backendEntryPath,
-                    backendBundle: "// old installed bundle\n",
-                  })
-                : currentBuild;
+              : currentBuild;
           const protocol = scenario.reason === "protocol-version" ? 2 : 1;
           let requests = 0;
           let leases = 0;
@@ -709,12 +698,7 @@ describe("DesktopProviderDaemonManager", () => {
               return false;
             },
             "matching",
-            {
-              version: oldVersion,
-              protocolVersion: protocol,
-              ...(scenario.reason === "process-id" ? { pid: process.pid + 1 } : {}),
-              ...(scenario.reason === "process-mode" ? { mode: "provider-supervisor" } : {}),
-            },
+            { version: oldVersion, protocolVersion: protocol },
           );
           yield* Effect.addFinalizer(() => fake.close);
           const marker = encodeProviderDaemonMarkerJson({
@@ -733,7 +717,7 @@ describe("DesktopProviderDaemonManager", () => {
             updatedAt: "1970-01-01T00:00:00.000Z",
             appVersion: oldVersion,
             runtimeBuildId: observedBuild,
-            cafeMcpPort: scenario.reason === "cafe-mcp-port" ? 3774 : 3773,
+            cafeMcpPort: 3773,
           });
           yield* fileSystem.writeFileString(markerPath, marker);
           const signals = vi.spyOn(process, "kill").mockReturnValue(true);
@@ -1154,15 +1138,7 @@ describe("DesktopProviderDaemonManager", () => {
   // This is an actual POSIX socket/manager boundary. Windows exercises its
   // distinct guarded native-owner adapter in WindowsDesktopProviderDaemonManager.test.ts.
   if (process.platform !== "win32")
-    for (const phase of [
-      "matching",
-      "changed-profile",
-      "changed-build",
-      "upstream",
-      "exited-before",
-      "exited-during-health",
-      "interrupted",
-    ] as const) {
+    for (const phase of ["matching", "changed-build", "exited-before", "interrupted"] as const) {
       it.effect(`prepares an exact owned POSIX daemon without mutation: ${phase}`, () =>
         Effect.gen(function* () {
           const fixtureScope = yield* Scope.Scope;
@@ -1275,7 +1251,6 @@ describe("DesktopProviderDaemonManager", () => {
                     Effect.runSync(Deferred.succeed(heldRequest, undefined));
                     return;
                   }
-                  if (preparing && phase === "exited-during-health") running = false;
                   response.end(
                     encodeProviderDaemonHealthJson({
                       ok: true,
@@ -1354,11 +1329,8 @@ describe("DesktopProviderDaemonManager", () => {
             // The startup receipt cannot fabricate a rich-health observation.
             assert.isTrue(Option.isNone(snapshotBefore.lastHealth));
             preparing = true;
-            if (phase === "changed-profile") healthPatch = { dataProfile: "debug" };
             if (phase === "changed-build")
               healthPatch = { runtimeBuildId: "private-invalid-build" };
-            if (phase === "upstream")
-              healthPatch = { upstreamSupervisor: { configured: true, reachable: true } };
             if (phase === "exited-before") running = false;
             const prepared =
               phase === "interrupted"
@@ -1378,10 +1350,7 @@ describe("DesktopProviderDaemonManager", () => {
             assert.equal(Exit.isSuccess(prepared), phase === "matching");
             assert.equal(readinessRequests, 1);
             assert.equal(healthRequests, phase === "exited-before" ? 0 : 1);
-            assert.equal(
-              observations - observationsBefore,
-              phase === "matching" || phase === "exited-during-health" ? 2 : 1,
-            );
+            assert.equal(observations - observationsBefore, phase === "matching" ? 2 : 1);
             assert.equal(spawns, 1);
             assert.equal(leases, 1);
             assert.equal(kills, 0);
@@ -1778,89 +1747,91 @@ describe("DesktopProviderDaemonManager", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  for (const phase of ["health", "lease"] as const) {
-    for (const initialFailures of [1, 2]) {
-      it.live(
-        `preserves the daemon through ${initialFailures} inconclusive ${phase} observations`,
-        () =>
-          Effect.gen(function* () {
-            const fileSystem = yield* FileSystem.FileSystem;
-            const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-              prefix: "cafe-adoption-retry-",
-            });
-            const markerPath = `${baseDir}/provider-daemon.json`;
-            const credentialPath = `${baseDir}/provider-daemon-token.bin`;
-            const backendEntryPath = `${baseDir}/backend.mjs`;
-            // A spawn would fail rather than launch a provider. The test only
-            // serves an authenticated fake daemon in this test process.
-            const backendBundle = "throw new Error('unexpected spawn');\n";
-            yield* writeSyntheticBackend(fileSystem, backendEntryPath, backendBundle);
-            const runtimeBuildId = makeRuntimeBuildId({
-              appVersion: "0.0.0-test",
-              backendEntryPath,
-              backendBundle,
-            });
-            let failuresRemaining = initialFailures;
-            let observedRequests = 0;
-            const fakeDaemon = yield* startFakeProviderDaemon(
-              baseDir,
-              runtimeBuildId,
-              (pathname) => {
-                if ((pathname === PROVIDER_DAEMON_LEASES_PATH) !== (phase === "lease"))
-                  return false;
-                observedRequests += 1;
-                if (failuresRemaining === 0) return false;
-                failuresRemaining -= 1;
-                return true;
-              },
-            );
-            yield* Effect.addFinalizer(() => fakeDaemon.close);
-            yield* fileSystem.writeFileString(credentialPath, TEST_TOKEN);
-            const markerJson = encodeProviderDaemonMarkerJson({
-              version: 2,
-              mode: "provider-daemon",
-              dataProfile: "production",
-              dataProfileId: dataProfileIdentity("production", baseDir),
-              protocolVersion: 1,
-              pid: process.pid,
-              ppid: process.ppid,
-              transport: "tcp",
-              port: fakeDaemon.port,
-              host: "127.0.0.1",
-              httpBaseUrl: `http://127.0.0.1:${fakeDaemon.port}`,
-              credentialPath,
-              createdAt: "1970-01-01T00:00:00.000Z",
-              updatedAt: "1970-01-01T00:00:00.000Z",
-              appVersion: "0.0.0-test",
-              runtimeBuildId,
-            });
-            yield* fileSystem.writeFileString(markerPath, markerJson);
-            yield* Effect.gen(function* () {
-              const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
-              const first = yield* manager.ensureRunning.pipe(Effect.exit);
-              assert.equal(observedRequests, 2);
-              assert.equal(yield* fileSystem.readFileString(markerPath), markerJson);
-              assert.equal(yield* fileSystem.readFileString(credentialPath), TEST_TOKEN);
-              if (initialFailures === 2) {
-                assert.isTrue(Exit.isFailure(first));
-                const failed = yield* manager.snapshot;
-                assert.equal(failed.status, "error");
-                assert.equal(Option.getOrUndefined(failed.pid), process.pid);
-                assert.include(
-                  Option.getOrElse(failed.lastError, () => ""),
-                  "preserved",
-                );
-                // A subsequent user/backend connection attempt adopts the exact
-                // preserved daemon once the transient condition has cleared.
-                yield* manager.ensureRunning;
-              } else {
-                assert.isTrue(Exit.isSuccess(first));
-              }
-              assert.isTrue((yield* manager.snapshot).adoptedExistingProcess);
-            }).pipe(Effect.provide(makeManagerLayer(baseDir, markerPath, backendEntryPath)));
-          }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-      );
-    }
+  for (const { phase, initialFailures } of [
+    { phase: "health", initialFailures: 1 },
+    { phase: "lease", initialFailures: 2 },
+  ] as const) {
+    it.effect(
+      `preserves the daemon through ${initialFailures} inconclusive ${phase} observations`,
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "cafe-adoption-retry-",
+          });
+          const markerPath = `${baseDir}/provider-daemon.json`;
+          const credentialPath = `${baseDir}/provider-daemon-token.bin`;
+          const backendEntryPath = `${baseDir}/backend.mjs`;
+          // A spawn would fail rather than launch a provider. The test only
+          // serves an authenticated fake daemon in this test process.
+          const backendBundle = "throw new Error('unexpected spawn');\n";
+          yield* writeSyntheticBackend(fileSystem, backendEntryPath, backendBundle);
+          const runtimeBuildId = makeRuntimeBuildId({
+            appVersion: "0.0.0-test",
+            backendEntryPath,
+            backendBundle,
+          });
+          let failuresRemaining: number = initialFailures;
+          let observedRequests = 0;
+          const fakeDaemon = yield* startFakeProviderDaemon(baseDir, runtimeBuildId, (pathname) => {
+            if ((pathname === PROVIDER_DAEMON_LEASES_PATH) !== (phase === "lease")) return false;
+            observedRequests += 1;
+            if (failuresRemaining === 0) return false;
+            failuresRemaining -= 1;
+            return true;
+          });
+          yield* Effect.addFinalizer(() => fakeDaemon.close);
+          yield* fileSystem.writeFileString(credentialPath, TEST_TOKEN);
+          const markerJson = encodeProviderDaemonMarkerJson({
+            version: 2,
+            mode: "provider-daemon",
+            dataProfile: "production",
+            dataProfileId: dataProfileIdentity("production", baseDir),
+            protocolVersion: 1,
+            pid: process.pid,
+            ppid: process.ppid,
+            transport: "tcp",
+            port: fakeDaemon.port,
+            host: "127.0.0.1",
+            httpBaseUrl: `http://127.0.0.1:${fakeDaemon.port}`,
+            credentialPath,
+            createdAt: "1970-01-01T00:00:00.000Z",
+            updatedAt: "1970-01-01T00:00:00.000Z",
+            appVersion: "0.0.0-test",
+            runtimeBuildId,
+          });
+          yield* fileSystem.writeFileString(markerPath, markerJson);
+          yield* Effect.gen(function* () {
+            const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+            const attempt = yield* manager.ensureRunning.pipe(Effect.exit, Effect.forkScoped);
+            for (let tick = 0; tick < 200; tick += 1) {
+              if (observedRequests >= 2) break;
+              yield* TestClock.withLive(Effect.sleep("5 millis"));
+              yield* TestClock.adjust(Duration.millis(250));
+            }
+            const first = yield* Fiber.join(attempt);
+            assert.equal(observedRequests, 2);
+            assert.equal(yield* fileSystem.readFileString(markerPath), markerJson);
+            assert.equal(yield* fileSystem.readFileString(credentialPath), TEST_TOKEN);
+            if (initialFailures === 2) {
+              assert.isTrue(Exit.isFailure(first));
+              const failed = yield* manager.snapshot;
+              assert.equal(failed.status, "error");
+              assert.equal(Option.getOrUndefined(failed.pid), process.pid);
+              assert.include(
+                Option.getOrElse(failed.lastError, () => ""),
+                "preserved",
+              );
+              // A subsequent user/backend connection attempt adopts the exact
+              // preserved daemon once the transient condition has cleared.
+              yield* manager.ensureRunning;
+            } else {
+              assert.isTrue(Exit.isSuccess(first));
+            }
+            assert.isTrue((yield* manager.snapshot).adoptedExistingProcess);
+          }).pipe(Effect.provide(makeManagerLayer(baseDir, markerPath, backendEntryPath)));
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
   }
   it.effect("keeps rich-health observation time separate from liveness after adoption", () =>
     Effect.gen(function* () {

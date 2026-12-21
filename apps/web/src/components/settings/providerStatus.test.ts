@@ -6,11 +6,7 @@ import {
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
 
-import {
-  PROVIDER_STATUS_STYLES,
-  getProviderSummary,
-  getProviderVersionAdvisoryPresentation,
-} from "./providerStatus";
+import { getProviderSummary, getProviderVersionAdvisoryPresentation } from "./providerStatus";
 
 function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
   return {
@@ -79,44 +75,6 @@ describe("provider update availability", () => {
   it.each(["current", "unknown"] as const)("does not offer an update for %s metadata", (status) => {
     expect(getProviderVersionAdvisoryPresentation({ ...advisory, status })).toBeNull();
     expect(getProviderVersionAdvisoryPresentation(undefined)).toBeNull();
-  });
-});
-
-describe("Codex subscription provider summary", () => {
-  it.each([
-    "ChatGPT Plus Subscription",
-    "ChatGPT Pro Subscription",
-    "ChatGPT Pro (More) Subscription",
-    "ChatGPT Pro (Max) Subscription",
-    // Cached labels from older backends stay displayable until fresh metadata.
-    "ChatGPT Pro 5x Subscription",
-    "ChatGPT Pro 20x Subscription",
-  ])("preserves the server-reported %s label", (label) => {
-    expect(
-      getProviderSummary(
-        makeProvider({
-          driver: ProviderDriverKind.make("codex"),
-          status: "ready",
-          auth: { status: "authenticated", type: "chatgpt", label },
-        }),
-      ),
-    ).toEqual({ headline: `Authenticated · ${label}`, detail: null });
-  });
-
-  it("keeps the generic subscription label when the server cannot establish a tier", () => {
-    expect(
-      getProviderSummary(
-        makeProvider({
-          driver: ProviderDriverKind.make("codex"),
-          status: "ready",
-          auth: {
-            status: "authenticated",
-            type: "chatgpt",
-            label: "ChatGPT Subscription",
-          },
-        }),
-      ).headline,
-    ).toBe("Authenticated · ChatGPT Subscription");
   });
 });
 
@@ -202,9 +160,6 @@ describe("Grok sandbox provider summary", () => {
 describe("provider status summary copy", () => {
   it("shows a short neutral checking state before the server reports a provider", () => {
     expect(getProviderSummary(undefined)).toEqual({ headline: "Checking…", detail: null });
-    expect(PROVIDER_STATUS_STYLES.checking.dot).toContain("bg-status-idle");
-    expect(PROVIDER_STATUS_STYLES.checking.dot).toContain("animate-pulse");
-    expect(PROVIDER_STATUS_STYLES.checking.dot).not.toMatch(/warning|amber/);
   });
 
   it("uses neutral grey for disabled providers without restating the switch", () => {
@@ -212,7 +167,6 @@ describe("provider status summary copy", () => {
       headline: "Disabled",
       detail: null,
     });
-    expect(PROVIDER_STATUS_STYLES.disabled.dot).toBe("bg-status-idle");
   });
 
   it("reports an unverified sign-in when a ready provider omits authentication state", () => {

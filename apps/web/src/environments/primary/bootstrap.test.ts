@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId } from "@cafecode/contracts";
 
 import {
+  BootstrapHttpError,
+  getServerSecondFactorChallengeReason,
+  isServerSecondFactorChallenge,
+} from "./auth";
+import {
   getPrimaryKnownEnvironment,
   resolveInitialPrimaryEnvironmentDescriptor,
   resolvePrimaryEnvironmentHttpUrl,
@@ -9,6 +14,7 @@ import {
   writePrimaryEnvironmentDescriptor,
 } from ".";
 import { readPrimaryEnvironmentTarget } from "./target";
+import { waitForDictationEnvironmentReady } from "../../globalDictation/waitForEnvironment";
 
 function jsonResponse(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), {
@@ -244,5 +250,68 @@ describe("environmentBootstrap", () => {
     expect(resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces")).toBe(
       "https://127.0.0.1:3775/api/observability/v1/traces",
     );
+  });
+});
+
+describe("server second-factor challenge classification", () => {
+  it.each([
+    [401, "two-factor-required", true],
+    [401, "two-factor-invalid", true],
+    [429, "two-factor-locked", true],
+    [403, "two-factor-required", false],
+    [500, "two-factor-required", false],
+    [401, undefined, false],
+  ] as const)(
+    "qualifies only an explicit second-factor response (%s, %s)",
+    (status, reason, expected) => {
+      const error = new BootstrapHttpError({ status, reason, message: "synthetic" });
+      expect(isServerSecondFactorChallenge(error)).toBe(expected);
+      expect(getServerSecondFactorChallengeReason(error)).toBe(expected ? reason : null);
+    },
+  );
+
+  it("does not infer a challenge from error prose or an unowned object", () => {
+    const proseError = new Error("Enter an authenticator code or recovery code.");
+    expect(isServerSecondFactorChallenge(proseError)).toBe(false);
+    expect(getServerSecondFactorChallengeReason(proseError)).toBeNull();
+    const plainObject = {
+      _tag: "BootstrapHttpError",
+      status: 401,
+      reason: "two-factor-required",
+    };
+    expect(isServerSecondFactorChallenge(plainObject)).toBe(false);
+    expect(getServerSecondFactorChallengeReason(plainObject)).toBeNull();
+  });
+});
+
+describe("waitForDictationEnvironmentReady", () => {
+  it("lets a ready environment proceed", async () => {
+    await expect(
+      waitForDictationEnvironmentReady(new AbortController().signal, 10, async () => undefined),
+    ).resolves.toBeUndefined();
+  });
+
+  it("bounds a hung bootstrap before microphone startup", async () => {
+    vi.useFakeTimers();
+    const pending = waitForDictationEnvironmentReady(
+      new AbortController().signal,
+      100,
+      () => new Promise(() => undefined),
+    );
+    const rejection = expect(pending).rejects.toThrow("dictation_startup_timeout");
+    await vi.advanceTimersByTimeAsync(100);
+    await rejection;
+  });
+
+  it("releases the wait immediately on cancellation", async () => {
+    const controller = new AbortController();
+    const pending = waitForDictationEnvironmentReady(
+      controller.signal,
+      10_000,
+      () => new Promise(() => undefined),
+    );
+    const rejection = expect(pending).rejects.toThrow("dictation_startup_cancelled");
+    controller.abort();
+    await rejection;
   });
 });

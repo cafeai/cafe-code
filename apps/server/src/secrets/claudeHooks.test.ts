@@ -8,6 +8,7 @@ import {
 } from "./claudeHooks.ts";
 import type { ThreadSecretsStore } from "./store.ts";
 import { secretRunnerInstructions } from "./instructions.ts";
+import { parseSecretRequest } from "./runnerEntry.ts";
 
 const id = "0123456789abcdef0123456789abcdef";
 const invocation = "node /owned/bin.mjs --cafe-secret-exec /private/connection.json";
@@ -194,4 +195,41 @@ it("never invokes received getters or prototype setters while transforming tool 
   expect(getter).not.toHaveBeenCalled();
   const inert = JSON.parse('{"__proto__":{"value":"secret"}}');
   expect(Object.getPrototypeOf(mapSecretStrings(inert, (text) => text))).toBe(Object.prototype);
+});
+
+it("admits structured env/stdin and file content requests without putting references in argv", () => {
+  const reference = `[CAFE_SECRET_${id}]`;
+  expect(
+    parseSecretRequest(
+      JSON.stringify({
+        operation: "run",
+        argv: ["node", "script.mjs"],
+        env: { KEY: reference },
+        stdin: reference,
+      }),
+    ),
+  ).toMatchObject({ operation: "run", env: { KEY: reference } });
+  expect(
+    parseSecretRequest(
+      JSON.stringify({
+        operation: "write_file",
+        path: "/workspace/.env",
+        content: `KEY=${reference}`,
+      }),
+    ),
+  ).toMatchObject({ operation: "write_file" });
+});
+
+it("rejects malformed requests and unqualified argument expansion before native acquisition", () => {
+  const reference = `[CAFE_SECRET_${id}]`;
+  for (const input of [
+    { operation: "run", argv: [] },
+    { operation: "run", argv: ["curl", reference] },
+    { operation: "run", argv: ["node"], cwd: "relative" },
+    { operation: "run", argv: ["node"], env: { "BAD=NAME": "value" } },
+    { operation: "run", argv: ["node"], detached: true },
+    { operation: "write_file", path: "relative", content: "data" },
+    { operation: "read_file", path: "/workspace/file", secretThreadId: "other" },
+  ])
+    expect(() => parseSecretRequest(JSON.stringify(input))).toThrow();
 });

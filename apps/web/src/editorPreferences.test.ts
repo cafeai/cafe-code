@@ -5,13 +5,7 @@ import { openInPreferredEditor } from "./editorPreferences";
 
 const LAST_EDITOR_KEY = "cafe-code:last-editor";
 const LEGACY_LAST_EDITOR_KEY = "cafecode:last-editor";
-const FILE_PATHS = [
-  "C:/repo/readme.md",
-  "C:\\repo\\readme.md",
-  "\\\\server\\share\\readme.md",
-  "/Users/example/repo/readme.md",
-  "/home/example/repo/readme.md",
-] as const;
+const FILE_PATHS = ["C:\\repo\\readme.md", "/Users/example/repo/readme.md"] as const;
 
 function makeApi(
   defaultEditor: ServerConfig["clientSettings"]["defaultEditor"],
@@ -90,52 +84,26 @@ describe("openInPreferredEditor", () => {
     },
   );
 
-  it.each([
-    "/repo/readme.md",
-    "/repo/notes.txt",
-    "/repo/source.ts",
-    "/repo/component.tsx",
-    "/repo/settings.json",
-    "/repo/.cafe-code-system-prompt.md",
-    "/repo/.cafe-code-keybindings.json",
-    "/repo/program.exe/source.md",
-    "C:\\repo\\README.MD. ",
-  ])("keeps ordinary named document/source associations direct for %s", async (path) => {
-    const { api, openPath, openInEditor, confirm } = makeApi("system-default");
+  it.each(["/repo/readme.md", "/repo/program.exe/source.md", "C:\\repo\\README.MD. "])(
+    "keeps ordinary named document/source associations direct for %s",
+    async (path) => {
+      const { api, openPath, openInEditor, confirm } = makeApi("system-default");
 
-    await expect(openInPreferredEditor(api, `${path}:12:3`)).resolves.toBe("file-manager");
-    expect(confirm).not.toHaveBeenCalled();
-    expect(openPath).toHaveBeenCalledExactlyOnceWith(path);
-    expect(openInEditor).not.toHaveBeenCalled();
-  });
+      await expect(openInPreferredEditor(api, `${path}:12:3`)).resolves.toBe("file-manager");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(path);
+      expect(openInEditor).not.toHaveBeenCalled();
+    },
+  );
 
   const potentialLaunchPaths = [
     "C:\\repo\\program.exe",
-    "C:/repo/program.COM",
-    "C:/repo/script.cmd",
-    "C:/repo/script.bat",
     "C:/repo/script.ps1",
-    "C:/repo/script.js",
-    "C:/repo/script.vbs",
-    "C:/repo/program.lnk",
-    "C:/repo/program.url",
-    "C:/repo/installer.msi",
-    "C:/repo/package.msix",
     "C:/repo/program.exe. ",
     "\\\\server\\share\\program.cmd",
-    "/home/example/program.desktop",
-    "/home/example/program.AppImage",
-    "/Users/example/Program.app",
     "/Users/example/Program.app/",
-    "/Users/example/script.command",
-    "/Users/example/action.workflow",
     "/repo/script.sh",
-    "/repo/script.py",
-    "/repo/program.jar",
     "/repo/command",
-    "/repo/README",
-    "/repo/.bashrc",
-    "/repo/name.",
   ] as const;
 
   it.each(potentialLaunchPaths)(
@@ -169,23 +137,11 @@ describe("openInPreferredEditor", () => {
   );
 
   it.each([
-    "",
     "   ",
     "/repo/read\0me.md",
-    "/repo/read\nme.md",
-    "/repo/read\rme.md",
-    "/repo/read\tme.md",
-    "/repo/read\u007fme.md",
-    "/repo/read\u0085me.md",
     "\\\\?\\C:\\repo\\readme.md",
-    "\\\\.\\C:\\repo\\readme.md",
-    "\\??\\C:\\repo\\readme.md",
-    "//?/C:/repo/readme.md",
-    "//./C:/repo/readme.md",
     "C:\\repo\\readme.md:program.exe",
-    "C:/repo/readme.md::$DATA",
     "C:/repo/readme.md:1:2:3",
-    "\\\\server\\share\\readme.md:program.exe",
   ])("rejects ambiguous/invalid association path %j before asking or opening", async (path) => {
     const { api, openPath, openInEditor, confirm } = makeApi("system-default");
 

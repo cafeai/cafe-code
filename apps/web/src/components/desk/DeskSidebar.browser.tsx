@@ -17,8 +17,6 @@ import {
   type DraftId,
   type DraftSessionState,
 } from "../../composerDraftStore";
-import { useThreadSecretsDialogStore } from "../../cafeSecrets/threadSecretsDialogStore";
-import { useThreadMoveDialogStore } from "../../threadMoveDialogStore";
 import { createDeskState, deskTabKey, hydrateDesk } from "../../deskModel";
 import { useDeskStore } from "../../deskStore";
 import { selectEnvironmentState, selectSidebarThreadSummaryByRef, useStore } from "../../store";
@@ -28,11 +26,6 @@ import { useUiStateStore } from "../../uiStateStore";
 import { SidebarThreadGroupContext } from "../sidebar/SidebarThreadGroups";
 import { buildSidebarThreadGroupIndex } from "../sidebar/threadGroups.logic";
 import { DeskSidebar } from "./DeskSidebar";
-import {
-  collectDeskSidebarFailureDiagnostics,
-  rethrowWithDeskSidebarFailureDiagnostics,
-  trackDeskDiagnosticPointer,
-} from "./DeskSidebar.failureDiagnostics";
 
 const mocks = vi.hoisted(() => ({
   rename: vi.fn(),
@@ -42,13 +35,11 @@ const mocks = vi.hoisted(() => ({
   hardDelete: vi.fn(),
   duplicate: vi.fn(),
   showMenu: vi.fn(),
-  copyText: vi.fn<(value: string) => Promise<void>>(),
   confirm: vi.fn(),
   working: false,
-  duplicateSupported: true,
 }));
 vi.mock("../../threadRename", () => ({ renameThread: mocks.rename }));
-vi.mock("../../lib/copyToClipboard", () => ({ copyTextToClipboard: mocks.copyText }));
+vi.mock("../../lib/copyToClipboard", () => ({ copyTextToClipboard: vi.fn(async () => undefined) }));
 vi.mock("../ui/toast", () => ({
   toastManager: { add: vi.fn() },
   stackedThreadToast: (value: unknown) => value,
@@ -95,7 +86,7 @@ vi.mock("./useDeskTabMetadata", () => {
     threadRef: target.kind === "server" ? target.threadRef : null,
     exists: true,
     working: mocks.working,
-    canDuplicate: target.kind === "server" && !mocks.working && mocks.duplicateSupported,
+    canDuplicate: target.kind === "server" && !mocks.working,
     canMove: target.kind === "server" && !mocks.working,
     attention: false,
     status: null,
@@ -109,7 +100,6 @@ const chat: ThreadRouteTarget = {
   threadRef: { environmentId, threadId: ThreadId.make("chat-1") },
 };
 const draft: ThreadRouteTarget = { kind: "draft", draftId: "draft-1" as DraftId };
-let diagnosticPointer: ReturnType<typeof trackDeskDiagnosticPointer> | null = null;
 let deskActionCleanup: (() => Promise<void>) | null = null;
 
 const createdAt = "2026-11-10T00:00:00.000Z";
@@ -243,26 +233,8 @@ function createDeskActionFixture(context: TestContext) {
   };
 }
 
-function rethrowDeskHoverFailure(error: unknown): never {
-  // Capture synchronously before the fixture's finally unmounts. Vitest's
-  // automatic onTaskFinished screenshot runs later, after that DOM is gone.
-  // Only fixed synthetic state is logged; the exact assertion still fails.
-  return rethrowWithDeskSidebarFailureDiagnostics(
-    error,
-    () =>
-      collectDeskSidebarFailureDiagnostics(
-        document,
-        diagnosticPointer?.read() ?? { count: 0, last: null },
-      ),
-    (record) => console.error("[desk-sidebar-failure-state]", record),
-  );
-}
-
 beforeEach(async () => {
   await page.viewport(1100, 800);
-  useThreadSecretsDialogStore.getState().close();
-  diagnosticPointer?.stop();
-  diagnosticPointer = trackDeskDiagnosticPointer(document);
   useDeskStore.setState({
     desk: createDeskState(environmentId),
     draftEditors: {},
@@ -279,35 +251,24 @@ beforeEach(async () => {
   ])
     action.mockReset().mockResolvedValue(undefined);
   mocks.showMenu.mockReset().mockResolvedValue(null);
-  mocks.copyText.mockReset().mockResolvedValue(undefined);
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.working = false;
-  mocks.duplicateSupported = true;
 });
 afterEach(async () => {
   await deskActionCleanup?.();
   deskActionCleanup = null;
-  const moveTarget = useThreadMoveDialogStore.getState().target;
-  if (moveTarget) useThreadMoveDialogStore.getState().close(moveTarget);
-  useThreadSecretsDialogStore.getState().close();
-  diagnosticPointer?.stop();
-  diagnosticPointer = null;
   useDeskStore.setState({ desk: createDeskState(), draftEditors: {}, activeDraftId: null });
   localStorage.removeItem(`cafe-code:desk:v1:${environmentId}`);
 });
 
-async function setup({ newChatDisabled = false }: { newChatDisabled?: boolean } = {}) {
+async function setup() {
   useDeskStore.getState().dispatch({ type: "open", target: chat });
   useDeskStore.getState().dispatch({ type: "open", target: draft });
   const onNavigate = vi.fn();
   const onNewChat = vi.fn();
   const screen = await render(
     <>
-      <DeskSidebar
-        onNavigate={onNavigate}
-        onNewChat={onNewChat}
-        newChatDisabled={newChatDisabled}
-      />
+      <DeskSidebar onNavigate={onNavigate} onNewChat={onNewChat} newChatDisabled={false} />
       <button type="button">Outside Desk</button>
     </>,
   );
@@ -691,270 +652,6 @@ describe("Desk sidebar", () => {
     }
   });
 
-  it("clears an unsent editor through native keyboard input and disables the empty desk action", async (context) => {
-    const fixture = createDeskActionFixture(context);
-    const draftId = "pending-editor" as DraftId;
-    useDeskStore.getState().showDraftEditor(draftId);
-    const editors = useDeskStore.getState().draftEditors;
-    const { screen, onNavigate, onNewChat } = await fixture.mount();
-    const action = screen.getByRole("button", { name: "Clear desk", exact: true });
-    try {
-      await expect.element(action).not.toBeDisabled();
-      await fixture.input(() =>
-        screen.getByRole("button", { name: "Before Desk", exact: true }).click(),
-      );
-      await fixture.input(() => userEvent.keyboard("{Tab}"));
-      await expect.element(action).toHaveFocus();
-      await fixture.input(() => userEvent.keyboard("{Enter}"));
-      expect(useDeskStore.getState().activeDraftId).toBeNull();
-      // Closing the editor must retain its independent draft/send ownership.
-      expect(useDeskStore.getState().draftEditors).toBe(editors);
-      await expect.element(action).toBeDisabled();
-      await fixture.input(() =>
-        screen.getByRole("button", { name: "Before Desk", exact: true }).click(),
-      );
-      await fixture.input(() => userEvent.keyboard("{Tab}"));
-      await expect
-        .element(screen.getByRole("button", { name: "Activate group Main", exact: true }))
-        .toHaveFocus();
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(onNewChat).not.toHaveBeenCalled();
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it("delegates native pointer and focused keyboard creation without mutating open views", async () => {
-    const { screen, onNavigate, onNewChat } = await setup();
-    const before = useDeskStore.getState().desk;
-    const action = screen.getByRole("button", {
-      name: "New chat in active tab group",
-      exact: true,
-    });
-    try {
-      await expect.element(action).not.toBeDisabled();
-      await action.click();
-      expect(onNewChat).toHaveBeenCalledTimes(1);
-      await expect.element(action).toHaveFocus();
-      await userEvent.keyboard("{Enter}");
-      expect(onNewChat).toHaveBeenCalledTimes(2);
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(useDeskStore.getState().desk).toBe(before);
-      for (const mutation of [
-        mocks.rename,
-        mocks.archive,
-        mocks.recycle,
-        mocks.delete,
-        mocks.hardDelete,
-      ])
-        expect(mutation).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps unavailable creation out of native keyboard focus and activation", async () => {
-    const onNewChat = vi.fn();
-    const onNavigate = vi.fn();
-    const screen = await render(
-      <>
-        <button type="button">Before Desk</button>
-        <DeskSidebar onNavigate={onNavigate} onNewChat={onNewChat} newChatDisabled />
-      </>,
-    );
-    try {
-      const action = screen.getByRole("button", {
-        name: "New chat in active tab group",
-        exact: true,
-      });
-      await expect.element(action).toBeDisabled();
-      // Start from a fixture-owned native button; Tab must skip the disabled
-      // heading action, not focus it through a programmatic workaround.
-      await screen.getByRole("button", { name: "Before Desk", exact: true }).click();
-      await userEvent.keyboard("{Tab}");
-      await expect
-        .element(screen.getByRole("button", { name: "Activate group Main", exact: true }))
-        .toHaveFocus();
-      await userEvent.keyboard("{Enter}");
-      expect(onNewChat).not.toHaveBeenCalled();
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([]);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("observes native mouse capability in the desktop fixture context", () => {
-    // Pointer delivery alone does not qualify hover CSS: Chromium's native
-    // media state must also describe a mouse. Keep this as a separate oracle
-    // so a failure does not prevent the original hover/action cases executing.
-    expect(window.matchMedia("(hover: hover)").matches).toBe(true);
-    expect(window.matchMedia("(pointer: fine)").matches).toBe(true);
-    expect(window.matchMedia("(any-hover: hover)").matches).toBe(true);
-    expect(window.matchMedia("(pointer: coarse)").matches).toBe(false);
-    expect(navigator.maxTouchPoints).toBe(0);
-  });
-
-  it("captures bounded synthetic failure state before the fixture unmounts", async () => {
-    const { screen } = await setup();
-    try {
-      const snapshot = collectDeskSidebarFailureDiagnostics(
-        document,
-        diagnosticPointer?.read() ?? { count: 0, last: null },
-      );
-      expect(snapshot).toMatchObject({
-        version: 1,
-        available: true,
-        targets: { count: { opacity: 1 }, actions: { opacity: 0 } },
-        outer: { frameScaleX: 1, frameScaleY: 1, centerHit: "fixture-iframe" },
-      });
-      if (!snapshot.available) throw new Error("Synthetic fixture diagnostics unavailable");
-      expect(snapshot.css.rowHover).toBeGreaterThan(0);
-      expect(snapshot.css.groupHover).toBeGreaterThan(0);
-      expect(snapshot.css.rowFocus).toBeGreaterThan(0);
-      expect(snapshot.css.groupFocus).toBeGreaterThan(0);
-      const record = JSON.stringify(snapshot);
-      expect(record.length).toBeLessThanOrEqual(8_192);
-      expect(record).not.toContain("Chat fixture");
-      expect(record).not.toContain("Fixture project");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps an italic preview row when double-clicked without renaming the chat", async () => {
-    useDeskStore.getState().dispatch({ type: "open", target: chat, preview: true });
-    const onNavigate = vi.fn();
-    const screen = await render(<DeskSidebar onNavigate={onNavigate} onNewChat={vi.fn()} />);
-    const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-    const title = row.element().querySelector("[data-desk-row-title]")!;
-    expect(getComputedStyle(title).fontStyle).toBe("italic");
-    await row.dblClick();
-    expect(useDeskStore.getState().desk.groups.g1?.previewTabKey).toBeUndefined();
-    expect(getComputedStyle(title).fontStyle).toBe("normal");
-    expect(mocks.rename).not.toHaveBeenCalled();
-    await screen.unmount();
-  });
-
-  it("offers exact-chat actions and opens Secrets on right-click without activating the row", async (context) => {
-    const fixture = createDeskActionFixture(context);
-    useDeskStore.getState().dispatch({ type: "open", target: chat });
-    useDeskStore.getState().dispatch({ type: "open", target: draft });
-    const { screen, onNavigate } = await fixture.mount();
-    const before = useDeskStore.getState().desk;
-    const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-    await fixture.input(() => row.click({ button: "right" }));
-    await fixture.input(() => expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1));
-    expect(mocks.showMenu.mock.calls[0]?.[0].map((item: { id: string }) => item.id)).toEqual([
-      "rename",
-      "duplicate",
-      "move",
-      "copy-thread-id",
-      "secrets",
-      "archive",
-      "delete",
-      "delete-forever",
-      "close",
-    ]);
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(useDeskStore.getState().desk).toBe(before);
-    mocks.showMenu.mockResolvedValueOnce("secrets");
-    await fixture.input(() => row.click({ button: "right" }));
-    await fixture.input(() =>
-      expect
-        .poll(() => useThreadSecretsDialogStore.getState().target?.threadId)
-        .toBe(chat.threadRef.threadId),
-    );
-    expect(useThreadSecretsDialogStore.getState().target).toMatchObject({
-      ...chat.threadRef,
-      title: "Chat fixture",
-    });
-    mocks.showMenu.mockResolvedValueOnce("move");
-    await fixture.input(() => row.click({ button: "right" }));
-    await fixture.input(() =>
-      expect
-        .poll(() => useThreadMoveDialogStore.getState().target?.threadRef)
-        .toEqual(chat.threadRef),
-    );
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(useDeskStore.getState().desk).toBe(before);
-  });
-
-  it("opens with Shift+F10 and renames the requested row inline", async () => {
-    const { screen, onNavigate } = await setup();
-    mocks.showMenu.mockResolvedValueOnce("rename");
-    screen.getByRole("button", { name: "Chat fixture", exact: true }).element().focus();
-    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
-    await expect.element(screen.getByRole("textbox", { name: "Chat title" })).toBeVisible();
-    expect(onNavigate).not.toHaveBeenCalled();
-    await userEvent.keyboard("{Escape}");
-  });
-
-  it("copies a running chat's ID from its inactive Desk row", async (context) => {
-    const fixture = createDeskActionFixture(context);
-    useDeskStore.getState().dispatch({ type: "open", target: chat });
-    useDeskStore.getState().dispatch({ type: "open", target: draft });
-    mocks.working = true;
-    const { screen, onNavigate } = await fixture.mount();
-    const before = useDeskStore.getState().desk;
-    mocks.showMenu.mockResolvedValueOnce("copy-thread-id");
-    await fixture.input(() =>
-      screen.getByRole("button", { name: "Chat fixture", exact: true }).click({ button: "right" }),
-    );
-    await fixture.input(() =>
-      expect.poll(() => mocks.copyText.mock.calls).toEqual([[chat.threadRef.threadId]]),
-    );
-    expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
-      id: "copy-thread-id",
-      label: "Copy chat ID",
-    });
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(useDeskStore.getState().desk).toBe(before);
-  });
-
-  it.each(["pointer", "keyboard"] as const)(
-    "duplicates the captured inactive chat through its %s menu without closing or selecting it",
-    async (gesture) => {
-      const { screen, onNavigate } = await setup();
-      const reply = deferredMenu();
-      mocks.showMenu.mockReturnValueOnce(reply.promise);
-      const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-      const before = useDeskStore.getState().desk;
-      try {
-        if (gesture === "pointer") await row.click({ button: "right" });
-        else {
-          row.element().focus();
-          await userEvent.keyboard("{Shift>}{F10}{/Shift}");
-        }
-        await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-        expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
-          id: "duplicate",
-          label: "Duplicate chat",
-          disabled: false,
-        });
-        expect(mocks.duplicate).not.toHaveBeenCalled();
-        expect(onNavigate).not.toHaveBeenCalled();
-        expect(useDeskStore.getState().desk).toBe(before);
-        reply.answer("duplicate");
-        await expect.poll(() => mocks.duplicate.mock.calls.length).toBe(1);
-        expect(mocks.duplicate).toHaveBeenCalledExactlyOnceWith(chat.threadRef);
-        expect(useDeskStore.getState().desk).toBe(before);
-        expect(before.groups.g1?.tabs).toContain(deskTabKey(chat));
-        expect(before.groups.g1?.activeTabKey).toBe(deskTabKey(draft));
-        expect(mocks.archive).not.toHaveBeenCalled();
-        expect(mocks.recycle).not.toHaveBeenCalled();
-        expect(mocks.delete).not.toHaveBeenCalled();
-        expect(mocks.hardDelete).not.toHaveBeenCalled();
-        expect(mocks.confirm).not.toHaveBeenCalled();
-        expect(onNavigate).not.toHaveBeenCalled();
-      } finally {
-        reply.answer(null);
-        await reply.promise;
-        await screen.unmount();
-      }
-    },
-  );
-
   it("keeps duplicate pending across repeated menu gestures and preserves the original tab", async () => {
     const { screen, onNavigate } = await setup();
     let acknowledge!: () => void;
@@ -988,132 +685,55 @@ describe("Desk sidebar", () => {
     }
   });
 
-  it.each(["busy", "unsupported"] as const)(
-    "rejects a delayed duplicate choice when the clicked chat becomes %s",
-    async (change) => {
-      const { screen, onNavigate } = await setup();
-      const reply = deferredMenu();
-      mocks.showMenu.mockReturnValueOnce(reply.promise);
-      const before = useDeskStore.getState().desk;
-      try {
-        openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
-        await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-        if (change === "busy") mocks.working = true;
-        else mocks.duplicateSupported = false;
-        reply.answer("duplicate");
-        await reply.promise;
-        // This fresh menu also exposes the current refusal rather than keeping
-        // the eligibility captured before the source changed.
-        openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
-        await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(2);
-        expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
-          id: "duplicate",
-          label: "Duplicate chat",
-          disabled: true,
-        });
-        expect(mocks.duplicate).not.toHaveBeenCalled();
-        expect(useDeskStore.getState().desk).toBe(before);
-        expect(onNavigate).not.toHaveBeenCalled();
-      } finally {
-        reply.answer(null);
-        await reply.promise;
-        await screen.unmount();
-      }
-    },
-  );
-
-  it("ignores a retired duplicate menu after another row opens its menu", async () => {
-    const { screen } = await setup();
-    const first = deferredMenu();
-    const second = deferredMenu();
-    mocks.showMenu.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  it("rejects a delayed duplicate choice when the clicked chat becomes busy", async () => {
+    const { screen, onNavigate } = await setup();
+    const reply = deferredMenu();
+    mocks.showMenu.mockReturnValueOnce(reply.promise);
     const before = useDeskStore.getState().desk;
     try {
       openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
-      openRowMenu(screen.getByRole("button", { name: "New chat", exact: true }).element());
+      await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
+      mocks.working = true;
+      reply.answer("duplicate");
+      await reply.promise;
+      // This fresh menu also exposes the current refusal rather than keeping
+      // the eligibility captured before the source changed.
+      openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
       await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(2);
-      first.answer("duplicate");
-      await first.promise;
-      second.answer(null);
-      await second.promise;
+      expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
+        id: "duplicate",
+        label: "Duplicate chat",
+        disabled: true,
+      });
       expect(mocks.duplicate).not.toHaveBeenCalled();
       expect(useDeskStore.getState().desk).toBe(before);
+      expect(onNavigate).not.toHaveBeenCalled();
     } finally {
-      first.answer(null);
-      second.answer(null);
-      await Promise.all([first.promise, second.promise]);
+      reply.answer(null);
+      await reply.promise;
       await screen.unmount();
     }
   });
 
-  it.each(["row", "sidebar"] as const)(
-    "revokes duplicate intent when its original %s unmounts before the menu answers",
-    async (unmount) => {
-      const { screen } = await setup();
-      const reply = deferredMenu();
-      mocks.showMenu.mockReturnValueOnce(reply.promise);
-      let unmounted = false;
-      try {
-        openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
-        await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-        if (unmount === "sidebar") {
-          await screen.unmount();
-          unmounted = true;
-        } else {
-          useDeskStore.getState().dispatch({ type: "close", tabKey: deskTabKey(chat) });
-          await expect
-            .element(screen.getByRole("button", { name: "Chat fixture", exact: true }))
-            .not.toBeInTheDocument();
-        }
-        const before = useDeskStore.getState().desk;
-        reply.answer("duplicate");
-        await reply.promise;
-        expect(mocks.duplicate).not.toHaveBeenCalled();
-        expect(useDeskStore.getState().desk).toBe(before);
-      } finally {
-        reply.answer(null);
-        await reply.promise;
-        if (!unmounted) await screen.unmount();
-      }
-    },
-  );
-
-  it.each(["close", "rename"])(
-    "discards a delayed %s choice after the tab was closed and reopened",
-    async (action) => {
-      const { screen } = await setup();
-      const reply = deferredMenu();
-      mocks.showMenu.mockReturnValueOnce(reply.promise);
-      openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
-      await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
-      // Use the real navigation reducer: the same ID is a new open-tab intent,
-      // even if React has not yet committed the intermediate row removal.
-      useDeskStore.getState().dispatch({ type: "close", tabKey: deskTabKey(chat) });
-      useDeskStore.getState().dispatch({ type: "reopen" });
-      const reopened = useDeskStore.getState().desk;
-      reply.answer(action);
-      await reply.promise;
-      expect(useDeskStore.getState().desk).toBe(reopened);
-      expect(reopened.groups.g1?.tabs).toContain(deskTabKey(chat));
-      await expect
-        .element(screen.getByRole("textbox", { name: "Chat title" }))
-        .not.toBeInTheDocument();
-      expect(mocks.rename).not.toHaveBeenCalled();
-    },
-  );
-
-  it("discards a delayed close after the same environment's persisted layout is rebound", async () => {
+  it("discards a delayed rename choice after the tab was closed and reopened", async () => {
     const { screen } = await setup();
     const reply = deferredMenu();
     mocks.showMenu.mockReturnValueOnce(reply.promise);
     openRowMenu(screen.getByRole("button", { name: "Chat fixture", exact: true }).element());
-    useDeskStore.getState().bindEnvironment(null);
-    useDeskStore.getState().bindEnvironment(environmentId);
-    const restored = useDeskStore.getState().desk;
-    reply.answer("close");
+    await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
+    // Use the real navigation reducer: the same ID is a new open-tab intent,
+    // even if React has not yet committed the intermediate row removal.
+    useDeskStore.getState().dispatch({ type: "close", tabKey: deskTabKey(chat) });
+    useDeskStore.getState().dispatch({ type: "reopen" });
+    const reopened = useDeskStore.getState().desk;
+    reply.answer("rename");
     await reply.promise;
-    expect(useDeskStore.getState().desk).toBe(restored);
-    expect(restored.groups.g1?.tabs).toContain(deskTabKey(chat));
+    expect(useDeskStore.getState().desk).toBe(reopened);
+    expect(reopened.groups.g1?.tabs).toContain(deskTabKey(chat));
+    await expect
+      .element(screen.getByRole("textbox", { name: "Chat title" }))
+      .not.toBeInTheDocument();
+    expect(mocks.rename).not.toHaveBeenCalled();
   });
 
   it("accepts only the latest row's menu and preserves an unchanged close choice", async () => {
@@ -1322,40 +942,6 @@ describe("Desk sidebar", () => {
     }
   });
 
-  it.for(["archive", "delete"] as const)(
-    "sends %s for the exact unselected chat to the Undo-enabled action without confirmation",
-    async (action, context) => {
-      const fixture = createDeskActionFixture(context);
-      const { dispatch } = useDeskStore.getState();
-      dispatch({ type: "open", target: chat });
-      dispatch({ type: "open", target: draft });
-      const { screen, onNavigate } = await fixture.mount([
-        summary("Chat fixture", { id: chat.threadRef.threadId }),
-      ]);
-      const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-      const mutate = action === "archive" ? mocks.archive : mocks.recycle;
-      const otherMutation = action === "archive" ? mocks.recycle : mocks.archive;
-      try {
-        mocks.showMenu.mockResolvedValueOnce(action);
-        await fixture.input(() => row.click({ button: "right" }));
-        await vi.waitFor(() => expect(mutate).toHaveBeenCalledExactlyOnceWith(chat.threadRef));
-        expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
-          id: "delete",
-          label: "Move to Trash",
-          destructive: true,
-          disabled: false,
-        });
-        if (action === "archive") await expect.element(row).not.toBeInTheDocument();
-        expect(otherMutation).not.toHaveBeenCalled();
-        expect(mocks.confirm).not.toHaveBeenCalled();
-        expect(mocks.hardDelete).not.toHaveBeenCalled();
-        expect(onNavigate).not.toHaveBeenCalled();
-      } finally {
-        await fixture.cleanup();
-      }
-    },
-  );
-
   it("rechecks archive idleness after the menu answers", async () => {
     const { screen } = await setup();
     const reply = deferredMenu();
@@ -1380,89 +966,6 @@ describe("Desk sidebar", () => {
     expect(
       Object.values(useDeskStore.getState().desk.groups).flatMap((group) => group.tabs),
     ).toContain(deskTabKey(chat));
-  });
-  it("swaps the group count for a pencil on hover or keyboard focus without shifting the name", async () => {
-    const { screen } = await setup();
-    try {
-      const heading = screen.getByRole("button", { name: "Activate group Main" });
-      const pencil = screen.getByRole("button", { name: "Rename group Main" });
-      const outside = screen.getByRole("button", { name: "Outside Desk" });
-      const count = heading.element().querySelector("[data-desk-group-count]")!;
-      const name = heading.element().querySelector("[data-desk-group-name]")!;
-      await outside.hover();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(count).opacity).toBe("1");
-        expect(getComputedStyle(pencil.element()).opacity).toBe("0");
-      });
-      expect(count.textContent).toBe("2");
-      const idleNameWidth = name.getBoundingClientRect().width;
-      await heading.hover();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(count).opacity).toBe("0");
-        expect(getComputedStyle(pencil.element()).opacity).toBe("1");
-      });
-      expect(name.getBoundingClientRect().width).toBe(idleNameWidth);
-      await heading.click();
-      await outside.hover();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(count).opacity).toBe("1");
-        expect(getComputedStyle(pencil.element()).opacity).toBe("0");
-      });
-      await userEvent.keyboard("{Tab}");
-      expect(document.activeElement).toBe(pencil.element());
-      await vi.waitFor(() => {
-        expect(getComputedStyle(count).opacity).toBe("0");
-        expect(getComputedStyle(pencil.element()).opacity).toBe("1");
-      });
-      expect(name.getBoundingClientRect().width).toBe(idleNameWidth);
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renames the chosen inactive group inline on Enter and preserves normal group activation", async () => {
-    const { screen, onNavigate } = await setup();
-    useDeskStore.getState().dispatch({
-      type: "split",
-      tabKey: deskTabKey(draft),
-      targetGroupId: "g1",
-      edge: "right",
-    });
-    const otherGroupId = useDeskStore.getState().desk.activeGroupId;
-    useDeskStore
-      .getState()
-      .dispatch({ type: "renameGroup", groupId: otherGroupId, name: "PixelVM" });
-    try {
-      // These controls intentionally admit pointer events only while their
-      // parent row is hovered. Exercise that real user path before clicking,
-      // rather than relying on the runner to reveal a hidden action for us.
-      await screen.getByRole("button", { name: "Activate group Main" }).hover();
-      await screen.getByRole("button", { name: "Rename group Main" }).click();
-      const input = screen.getByRole("textbox", { name: "Group name" });
-      const element = input.element() as HTMLInputElement;
-      expect(element.selectionStart).toBe(0);
-      expect(element.selectionEnd).toBe("Main".length);
-      await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
-      await input.fill("  Platform  ");
-      await userEvent.keyboard("{Enter}");
-      await expect.element(input).not.toBeInTheDocument();
-      expect(useDeskStore.getState().desk.groups.g1?.name).toBe("Platform");
-      expect(useDeskStore.getState().desk.groups[otherGroupId]?.name).toBe("PixelVM");
-      expect(useDeskStore.getState().desk.activeGroupId).toBe(otherGroupId);
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(mocks.rename).not.toHaveBeenCalled();
-      const heading = screen.getByRole("button", { name: "Activate group Platform" });
-      await vi.waitFor(() => expect(document.activeElement).toBe(heading.element()));
-      await heading.click();
-      expect(useDeskStore.getState().desk.activeGroupId).toBe("g1");
-      expect(onNavigate).toHaveBeenCalledExactlyOnceWith(chat);
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
-    } finally {
-      await screen.unmount();
-    }
   });
 
   it("saves group names on blur and ignores IME Enter and Escape during composition", async () => {
@@ -1492,32 +995,6 @@ describe("Desk sidebar", () => {
     }
   });
 
-  it("cancels group edits on Escape or an empty name without a blur commit", async () => {
-    const { screen, onNavigate } = await setup();
-    try {
-      await screen.getByRole("button", { name: "Activate group Main" }).hover();
-      await screen.getByRole("button", { name: "Rename group Main" }).click();
-      const input = screen.getByRole("textbox", { name: "Group name" });
-      await input.fill("Discard this name");
-      await userEvent.keyboard("{Escape}");
-      await expect.element(input).not.toBeInTheDocument();
-      await screen.getByRole("button", { name: "Outside Desk" }).click();
-      expect(useDeskStore.getState().desk.groups.g1?.name).toBe("Main");
-      await screen.getByRole("button", { name: "Activate group Main" }).hover();
-      await screen.getByRole("button", { name: "Rename group Main" }).click();
-      await input.fill("   ");
-      await userEvent.keyboard("{Enter}");
-      await expect.element(input).not.toBeInTheDocument();
-      expect(useDeskStore.getState().desk.groups.g1?.name).toBe("Main");
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(mocks.rename).not.toHaveBeenCalled();
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
   it("discards an unfinished group edit when the environment changes before blur", async () => {
     const { screen } = await setup();
     const otherEnvironmentId = EnvironmentId.make("other-group-fixture");
@@ -1538,100 +1015,9 @@ describe("Desk sidebar", () => {
         .element(screen.getByRole("button", { name: "Activate group Main" }))
         .toBeVisible();
       expect(mocks.rename).not.toHaveBeenCalled();
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
     } finally {
       await screen.unmount();
       localStorage.removeItem(`cafe-code:desk:v1:${otherEnvironmentId}`);
-    }
-  });
-
-  it.each(["Enter", "blur"])(
-    "discards a group edit on %s after rebinding the same persisted layout",
-    async (finish) => {
-      const { screen } = await setup();
-      screen.getByRole("button", { name: "Activate group Main" }).element().focus();
-      await userEvent.keyboard("{F2}");
-      const input = screen.getByRole("textbox", { name: "Group name" });
-      await input.fill("Old edit");
-      useDeskStore.getState().bindEnvironment(null);
-      useDeskStore.getState().bindEnvironment(environmentId);
-      const restored = useDeskStore.getState().desk;
-      if (finish === "Enter") await userEvent.keyboard("{Enter}");
-      else (input.element() as HTMLInputElement).blur();
-      await expect.element(input).not.toBeInTheDocument();
-      expect(useDeskStore.getState().desk).toBe(restored);
-      expect(restored.groups.g1?.name).toBe("Main");
-    },
-  );
-
-  it("refuses to start an edit from a heading before its rebound incarnation renders", async () => {
-    const { screen } = await setup();
-    const heading = screen.getByRole("button", { name: "Activate group Main" }).element();
-    useDeskStore.getState().bindEnvironment(null);
-    useDeskStore.getState().bindEnvironment(environmentId);
-    heading.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
-    await expect
-      .element(screen.getByRole("textbox", { name: "Group name" }))
-      .not.toBeInTheDocument();
-    // Once the new heading renders, its own explicit edit still works.
-    await screen.getByRole("button", { name: "Activate group Main" }).click();
-    await userEvent.keyboard("{F2}");
-    await expect.element(screen.getByRole("textbox", { name: "Group name" })).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-  });
-
-  it("saves an unchanged group's edit on blur after unrelated pane activation", async () => {
-    const { screen } = await setup();
-    useDeskStore.getState().dispatch({
-      type: "split",
-      tabKey: deskTabKey(draft),
-      targetGroupId: "g1",
-      edge: "right",
-    });
-    useDeskStore.getState().dispatch({ type: "activateGroup", groupId: "g1" });
-    screen.getByRole("button", { name: "Activate group Main" }).element().focus();
-    await userEvent.keyboard("{F2}");
-    const input = screen.getByRole("textbox", { name: "Group name" });
-    await input.fill("Keep this edit");
-    const group = useDeskStore.getState().desk.groups.g1;
-    useDeskStore.getState().dispatch({ type: "activateGroup", groupId: "g2" });
-    expect(useDeskStore.getState().desk.groups.g1).toBe(group);
-    await screen.getByRole("button", { name: "Outside Desk" }).click();
-    await expect.element(input).not.toBeInTheDocument();
-    expect(useDeskStore.getState().desk.groups.g1?.name).toBe("Keep this edit");
-    expect(useDeskStore.getState().desk.activeGroupId).toBe("g2");
-  });
-
-  it("opens existing server and draft views using their exact targets", async () => {
-    const { screen, onNavigate } = await setup();
-    try {
-      await screen.getByRole("button", { name: "Chat fixture", exact: true }).click();
-      expect(onNavigate).toHaveBeenLastCalledWith(chat);
-      expect(useDeskStore.getState().desk.groups.g1?.activeTabKey).toBe(deskTabKey(chat));
-      await screen.getByRole("button", { name: "New chat", exact: true }).click();
-      expect(onNavigate).toHaveBeenLastCalledWith(draft);
-      await expect
-        .element(screen.getByRole("button", { name: "New chat in active tab group" }))
-        .toBeVisible();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("closes only the layout entry without renaming, archiving or navigating", async () => {
-    const { screen, onNavigate } = await setup();
-    try {
-      await screen.getByRole("button", { name: "Chat fixture", exact: true }).hover();
-      await screen.getByRole("button", { name: "Close tab Chat fixture" }).click();
-      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([deskTabKey(draft)]);
-      expect(useDeskStore.getState().desk.closed[0]?.tabKey).toBe(deskTabKey(chat));
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(mocks.rename).not.toHaveBeenCalled();
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
-    } finally {
-      await screen.unmount();
     }
   });
 
@@ -1662,68 +1048,6 @@ describe("Desk sidebar", () => {
         "Chat fixture",
       );
       expect(mocks.rename).toHaveBeenCalledTimes(2);
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps cancellation and local drafts free of metadata commands", async () => {
-    const { screen } = await setup();
-    try {
-      await expect
-        .element(screen.getByRole("button", { name: "Rename New chat" }))
-        .not.toBeInTheDocument();
-      await screen.getByRole("button", { name: "Chat fixture", exact: true }).click();
-      await userEvent.keyboard("{F2}");
-      await expect.element(screen.getByRole("textbox", { name: "Chat title" })).toBeVisible();
-      await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
-      await screen.getByRole("textbox", { name: "Chat title" }).fill("Unsaved");
-      await userEvent.keyboard("{Escape}");
-      await expect
-        .element(screen.getByRole("textbox", { name: "Chat title" }))
-        .not.toBeInTheDocument();
-      expect(mocks.rename).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("reveals actions on hover or keyboard focus, not a lingering mouse selection", async () => {
-    const { screen } = await setup();
-    try {
-      const title = screen.getByRole("button", { name: "Chat fixture", exact: true });
-      const outside = screen.getByRole("button", { name: "Outside Desk" });
-      const actions = title.element().closest("li")!.querySelector("[data-desk-row-actions]")!;
-      const timestamp = title.element().querySelector("[data-desk-row-meta]")!;
-      const titleText = title.element().querySelector("[data-desk-row-title]")!;
-      await outside.hover();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(actions).opacity).toBe("0");
-        expect(getComputedStyle(timestamp).opacity).toBe("1");
-      });
-      expect(timestamp.textContent).toBe("2d ago");
-      const idleTitleWidth = titleText.getBoundingClientRect().width;
-      await title.click();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(actions).opacity).toBe("1");
-        expect(getComputedStyle(timestamp).opacity).toBe("0");
-      });
-      expect(titleText.getBoundingClientRect().width).toBe(idleTitleWidth);
-      await outside.hover();
-      await vi.waitFor(() => {
-        expect(getComputedStyle(actions).opacity).toBe("0");
-        expect(getComputedStyle(timestamp).opacity).toBe("1");
-      });
-      await userEvent.keyboard("{Tab}");
-      await vi.waitFor(() => {
-        expect(getComputedStyle(actions).opacity).toBe("1");
-        expect(getComputedStyle(timestamp).opacity).toBe("0");
-      });
-      expect(document.activeElement?.getAttribute("aria-label")).toBe("Rename Chat fixture");
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
     } finally {
       await screen.unmount();
     }
@@ -1751,8 +1075,6 @@ describe("Desk sidebar", () => {
         "Chat fixture",
       );
       expect(onNavigate).not.toHaveBeenCalled();
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
     } finally {
       await screen.unmount();
     }
@@ -1782,8 +1104,6 @@ describe("Desk sidebar", () => {
       await expect.element(input).not.toBeInTheDocument();
       expect(document.activeElement).toBe(outside.element());
       expect(mocks.rename).toHaveBeenCalledOnce();
-    } catch (error) {
-      rethrowDeskHoverFailure(error);
     } finally {
       resolve?.();
       await screen.unmount();

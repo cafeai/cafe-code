@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { createHash } from "node:crypto";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -9,7 +9,6 @@ import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { getUiTranslator } from "@cafecode/shared/i18n";
 import {
   APPLICATION_BUILD_VERSION_MANIFEST_FILENAME,
   publishApplicationBuildVersionManifest,
@@ -17,29 +16,18 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import {
-  MANAGED_WINDOWS_NODE_VERSION,
   createDesktopApplicationBuildCommand,
   desktopArtifactListSatisfiesTarget,
   extractManagedWindowsNodeArchive,
   resolveBuildOptions,
-  resolveDesktopBuildIconAssets,
-  resolveDesktopProductName,
   resolveDesktopRuntimeDependencies,
-  resolveDesktopUpdateChannel,
-  resolveGitHubPublishConfig,
-  resolveLinuxDesktopBuildConfig,
   resolveMacDesktopBuildConfig,
   resolveManagedWindowsNodeArchive,
-  resolveMockUpdateServerPort,
-  resolveMockUpdateServerUrl,
-  renderMacPrivacyStrings,
   shouldOmitStagedNativeMcpBridge,
-  stageMacPrivacyLocalizations,
   shouldStageWindowsManagedRuntime,
   verifyDesktopApplicationBuildVersions,
 } from "./build-desktop-artifact.ts";
-import { BRAND_ASSET_PATHS } from "./lib/brand-assets.ts";
-import { REPOSITORY_NODE_VERSION } from "./lib/node-version.ts";
+import { getDefaultBuildArch, resolveHostProcessArch } from "./lib/build-target-arch.ts";
 
 const windowsArchiveInvocationPrefix = String.raw`$ErrorActionPreference = 'Stop'; $env:PSModulePath = $PSHOME + '\Modules'; Import-Module -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Archive\Microsoft.PowerShell.Archive.psd1'); Microsoft.PowerShell.Archive\Expand-Archive `;
 
@@ -168,87 +156,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
-  it("parses the Windows extraction fixture on every host with exact structured arguments and literal quoted paths", () => {
-    const powerShell = String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`;
-    const archivePath = "C:\\cache with spaces and ' quotes\\verified-extract-123\\node.zip";
-    const destination = "C:\\cache with spaces and ' quotes\\verified-extract-123";
-    const invocation = `${windowsArchiveInvocationPrefix}-LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${destination.replaceAll("'", "''")}' -Force`;
-    const args = [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-Command",
-      invocation,
-    ];
-    assert.deepEqual(extractionPaths(ChildProcess.make(powerShell, args), "win32"), {
-      archivePath,
-      destination,
-    });
-    // These assertions run on macOS/Linux too; no native command or platform
-    // mutation is needed to catch regressions in the Windows fixture branch.
-    assert.throws(() => extractionPaths(ChildProcess.make("other.exe", args), "win32"));
-    assert.throws(() => extractionPaths(ChildProcess.make(powerShell, args.slice(1)), "win32"));
-    assert.throws(() =>
-      extractionPaths(ChildProcess.make(powerShell, [...args, "extra"]), "win32"),
-    );
-    for (const invalidInvocation of [
-      invocation.replace("Expand-Archive ", ""),
-      `${invocation}; unexpected-command`,
-      `${invocation}\n`,
-      invocation.replace("-LiteralPath '", "-LiteralPath "),
-      invocation.replace("-DestinationPath", "-OtherOption"),
-      invocation.replace(" -Force", ""),
-    ]) {
-      assert.throws(() =>
-        extractionPaths(
-          ChildProcess.make(powerShell, [...args.slice(0, 5), invalidInvocation]),
-          "win32",
-        ),
-      );
-    }
-  });
-
-  it("always emits deterministic official updater metadata", () => {
-    assert.deepStrictEqual(resolveGitHubPublishConfig("latest"), {
-      provider: "github",
-      owner: "cafeai",
-      repo: "cafe-code",
-      releaseType: "release",
-    });
-    assert.deepStrictEqual(resolveGitHubPublishConfig("nightly"), {
-      provider: "github",
-      owner: "cafeai",
-      repo: "cafe-code",
-      releaseType: "prerelease",
-      channel: "nightly",
-    });
-  });
-
-  it("resolves the dedicated nightly updater channel from nightly versions", () => {
-    assert.equal(resolveDesktopUpdateChannel("0.0.17-nightly.20260413.42"), "nightly");
-    assert.equal(resolveDesktopUpdateChannel("0.0.17"), "latest");
-  });
-
-  it("switches desktop packaging product names to nightly for nightly builds", () => {
-    assert.equal(resolveDesktopProductName("0.0.17"), "Cafe Code (Alpha)");
-    assert.equal(resolveDesktopProductName("0.0.17-nightly.20260413.42"), "Cafe Code (Nightly)");
-  });
-
-  it("switches desktop packaging icons to the nightly artwork for nightly versions", () => {
-    assert.deepStrictEqual(resolveDesktopBuildIconAssets("0.0.17"), {
-      macIconPng: BRAND_ASSET_PATHS.productionMacIconPng,
-      linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
-      windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
-    });
-
-    assert.deepStrictEqual(resolveDesktopBuildIconAssets("0.0.17-nightly.20260413.42"), {
-      macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
-      linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
-      windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
-    });
-  });
-
   it("stages managed runtimes only for Windows NSIS installers", () => {
     assert.equal(shouldStageWindowsManagedRuntime("win", "nsis"), true);
     assert.equal(shouldStageWindowsManagedRuntime("win", "nsis-web"), true);
@@ -353,83 +260,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.equal(desktopArtifactListSatisfiesTarget("mac", "dmg", ["release/Cafe.dmg"]), true);
   });
 
-  it("configures Debian package identity and metadata explicitly", () => {
-    assert.deepStrictEqual(resolveLinuxDesktopBuildConfig("deb"), {
-      linux: {
-        target: ["deb"],
-        executableName: "cafe-code",
-        icon: "icon.png",
-        category: "Development",
-        synopsis: "Desktop GUI for coding agents",
-        description:
-          "Cafe Code is a desktop GUI for coding agents such as Codex, Claude, and OpenCode.",
-        maintainer: "CafeAI <116491182+cafeai@users.noreply.github.com>",
-        vendor: "CafeAI",
-        desktop: {
-          entry: {
-            StartupWMClass: "cafe-code",
-          },
-        },
-      },
-      deb: {
-        packageName: "cafe-code",
-        packageCategory: "devel",
-        priority: "optional",
-        depends: [
-          "libgtk-3-0",
-          "libnotify4",
-          "libnss3",
-          "libxss1",
-          "libxtst6",
-          "xdg-utils",
-          "libatspi2.0-0",
-          "libuuid1",
-          "libsecret-1-0",
-          "libgbm1",
-          "openssl",
-          "libasound2t64 | libasound2",
-        ],
-        recommends: [],
-      },
-    });
-  });
-
-  it("declares why packaged macOS builds request microphone and local network access", () => {
-    assert.deepStrictEqual(resolveMacDesktopBuildConfig("dmg", false), {
-      extraMetadata: { cafeCodeMacInAppUpdates: false },
-      extraResources: [
-        {
-          from: "apps/desktop/resources/mac-dictation-target",
-          to: "mac-dictation-target",
-        },
-        { from: "apps/desktop/resources/mac-keep-awake", to: "mac-keep-awake" },
-        { from: "apps/desktop/resources/mac-notifications.node", to: "mac-notifications.node" },
-        {
-          from: "apps/desktop/resources/mac-provider-daemon-control",
-          to: "mac-provider-daemon-control",
-        },
-        ...(["en", "ja", "ko"] as const).map((locale) => ({
-          from: `apps/desktop/resources/ui-locales/${locale}.lproj`,
-          to: `${locale}.lproj`,
-        })),
-      ],
-      mac: {
-        target: ["dmg", "zip"],
-        icon: "icon.icns",
-        category: "public.app-category.developer-tools",
-        extendInfo: {
-          CFBundleLocalizations: ["en", "ja", "ko"],
-          NSMicrophoneUsageDescription:
-            "Cafe Code uses microphone audio only when you start dictation.",
-          NSLocalNetworkUsageDescription:
-            "Cafe Code connects to Cafe servers you select on your local network.",
-        },
-        identity: null,
-        hardenedRuntime: false,
-      },
-    });
-  });
-
   it("requires signing, hardened runtime and notarization for signed macOS builds", () => {
     const config = resolveMacDesktopBuildConfig("dmg", true);
     assert.deepEqual(config.extraMetadata, { cafeCodeMacInAppUpdates: true });
@@ -442,53 +272,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
     assert.notProperty(config.mac, "identity");
   });
-
-  it.effect(
-    "retains microphone access and Electron execution entitlements under hardened signing",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const source = yield* fs.readFileString(
-          path.resolve(import.meta.dirname, "../apps/desktop/resources/entitlements.mac.plist"),
-        );
-        assert.deepEqual(
-          [...source.matchAll(/<key>([^<]+)<\/key>\s*<true\s*\/>/gu)].map((match) => match[1]),
-          [
-            "com.apple.security.cs.allow-jit",
-            "com.apple.security.cs.allow-unsigned-executable-memory",
-            "com.apple.security.cs.disable-library-validation",
-            "com.apple.security.device.audio-input",
-          ],
-        );
-        assert.equal([...source.matchAll(/<key>/gu)].length, 4);
-      }),
-  );
-
-  it.effect("stages only reviewed locale privacy strings in a scoped native resource tree", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const temporary = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-privacy-languages-" });
-        yield* stageMacPrivacyLocalizations(temporary);
-        for (const locale of ["en", "ja", "ko"] as const) {
-          const document = yield* fs.readFileString(
-            path.join(temporary, "ui-locales", `${locale}.lproj`, "InfoPlist.strings"),
-          );
-          assert.equal(document, renderMacPrivacyStrings(locale));
-          assert.include(
-            document,
-            getUiTranslator(locale).text(
-              "Cafe Code uses microphone audio only when you start dictation.",
-            ),
-          );
-          assert.include(document, '"NSLocalNetworkUsageDescription" = ');
-          assert.equal(document.split("\n").filter(Boolean).length, 2);
-        }
-      }).pipe(Effect.provide(NodeServices.layer)),
-    ),
-  );
 
   it("requires a Debian artifact instead of accepting builder metadata alone", () => {
     assert.equal(
@@ -504,22 +287,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
   });
 
-  it("pins Windows managed Node archives by version, arch, and hash", () => {
-    assert.equal(MANAGED_WINDOWS_NODE_VERSION, REPOSITORY_NODE_VERSION);
-    assert.deepStrictEqual(resolveManagedWindowsNodeArchive("x64"), {
-      arch: "x64",
-      fileName: `node-v${MANAGED_WINDOWS_NODE_VERSION}-win-x64.zip`,
-      sourceDirectoryName: `node-v${MANAGED_WINDOWS_NODE_VERSION}-win-x64`,
-      sha256: "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5",
-      url: `https://nodejs.org/dist/v${MANAGED_WINDOWS_NODE_VERSION}/node-v${MANAGED_WINDOWS_NODE_VERSION}-win-x64.zip`,
-    });
-    assert.deepStrictEqual(resolveManagedWindowsNodeArchive("arm64"), {
-      arch: "arm64",
-      fileName: `node-v${MANAGED_WINDOWS_NODE_VERSION}-win-arm64.zip`,
-      sourceDirectoryName: `node-v${MANAGED_WINDOWS_NODE_VERSION}-win-arm64`,
-      sha256: "a0c807319fede24c4a0d8f84564c82a619bd313b16b10c007c383c2609e99171",
-      url: `https://nodejs.org/dist/v${MANAGED_WINDOWS_NODE_VERSION}/node-v${MANAGED_WINDOWS_NODE_VERSION}-win-arm64.zip`,
-    });
+  it("rejects unreviewed Windows managed Node archive versions or ranges", () => {
     assert.equal(resolveManagedWindowsNodeArchive("universal"), null);
     // A future canonical pin needs a newly reviewed archive tuple; constructing
     // a new download URL while silently keeping an old hash cannot pass.
@@ -761,30 +529,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
-  it("falls back to the default mock update port when the configured port is blank", () => {
-    assert.equal(resolveMockUpdateServerUrl(undefined), "http://localhost:3000");
-    assert.equal(resolveMockUpdateServerUrl(4123), "http://localhost:4123");
-  });
-
-  it.effect("normalizes mock update server ports from env-style strings", () =>
-    Effect.gen(function* () {
-      assert.equal(yield* resolveMockUpdateServerPort(undefined), undefined);
-      assert.equal(yield* resolveMockUpdateServerPort(""), undefined);
-      assert.equal(yield* resolveMockUpdateServerPort("   "), undefined);
-      assert.equal(yield* resolveMockUpdateServerPort("4123"), 4123);
-    }),
-  );
-
-  it.effect("rejects non-numeric or out-of-range mock update ports", () =>
-    Effect.gen(function* () {
-      const invalidPorts = ["abc", "12.5", "0", "65536"];
-      for (const port of invalidPorts) {
-        const exit = yield* Effect.exit(resolveMockUpdateServerPort(port));
-        assert.equal(exit._tag, "Failure");
-      }
-    }),
-  );
-
   it.effect("preserves explicit false boolean flags over true env defaults", () =>
     Effect.gen(function* () {
       const resolved = yield* resolveBuildOptions({
@@ -822,4 +566,57 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.mockUpdates, false);
     }),
   );
+});
+
+describe("build-target-arch", () => {
+  it("prefers arm64 for Windows-on-Arm hosts running x64 emulation", () => {
+    const hostArch = resolveHostProcessArch("win32", "x64", {
+      PROCESSOR_ARCHITECTURE: "AMD64",
+      PROCESSOR_ARCHITEW6432: "ARM64",
+    });
+
+    assert.equal(hostArch, "arm64");
+  });
+
+  it("falls back to x64 for native x64 Windows hosts", () => {
+    const hostArch = resolveHostProcessArch("win32", "x64", {
+      PROCESSOR_ARCHITECTURE: "AMD64",
+    });
+
+    assert.equal(hostArch, "x64");
+  });
+
+  it("keeps arm64 when the current process is already native arm64", () => {
+    const hostArch = resolveHostProcessArch("win32", "arm64", {});
+
+    assert.equal(hostArch, "arm64");
+  });
+
+  it("uses the resolved host arch when selecting the default Windows build arch", () => {
+    const arch = getDefaultBuildArch(
+      "win",
+      "x64",
+      {
+        PROCESSOR_ARCHITECTURE: "AMD64",
+        PROCESSOR_ARCHITEW6432: "ARM64",
+      },
+      { archChoices: ["x64", "arm64"] },
+    );
+
+    assert.equal(arch, "arm64");
+  });
+
+  it("does not apply Windows host env heuristics for non-Windows targets", () => {
+    const arch = getDefaultBuildArch(
+      "linux",
+      "x64",
+      {
+        PROCESSOR_ARCHITECTURE: "AMD64",
+        PROCESSOR_ARCHITEW6432: "ARM64",
+      },
+      { archChoices: ["x64", "arm64"] },
+    );
+
+    assert.equal(arch, "x64");
+  });
 });

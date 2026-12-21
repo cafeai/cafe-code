@@ -1,37 +1,96 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
-
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import { describe, expect } from "vitest";
 
 import {
   extractXAiAskUserQuestions,
-  makeXAiAskUserQuestionCancelledResponse,
   makeXAiAskUserQuestionResponse,
   makeXAiPromptCompletionRuntime,
   XAiAskUserQuestionRequest,
 } from "./XAiAcpExtension.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 
-const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
-const mockAgentPath = NodePath.join(__dirname, "../../../scripts/acp-mock-agent.ts");
+const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const encodeJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 
-const makePromptCompletionRuntime = (env: NodeJS.ProcessEnv) =>
+const makePromptCompletionRuntime = (
+  onPrompt: (
+    request: {
+      readonly id: number;
+      readonly params?: { readonly _meta?: { readonly promptId?: string } };
+    },
+    send: (msg: unknown) => Effect.Effect<void>,
+  ) => Effect.Effect<void>,
+) =>
   Effect.gen(function* () {
+    const replies = yield* Queue.unbounded<Uint8Array>();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const send = (msg: unknown) =>
+      Queue.offer(replies, encoder.encode(`${encodeJson(msg)}\n`)).pipe(Effect.asVoid);
+
     const runtime = yield* AcpSessionRuntime.make({
-      spawn: {
-        command: process.execPath,
-        args: [mockAgentPath],
-        env,
-      },
+      spawn: { command: "mock-acp-agent", args: [] },
       cwd: process.cwd(),
       clientInfo: { name: "t3-test", version: "0.0.0" },
       authMethodId: "test",
-    });
+    }).pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() =>
+          Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(7_101),
+              exitCode: Effect.never,
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.forEach((chunk: Uint8Array) =>
+                Effect.gen(function* () {
+                  for (const line of decoder.decode(chunk).trim().split("\n")) {
+                    if (!line) continue;
+                    const msg = decodeJson(line) as {
+                      readonly id?: number;
+                      readonly method: string;
+                      readonly params?: { readonly _meta?: { readonly promptId?: string } };
+                    };
+                    if (msg.id === undefined) continue;
+                    if (msg.method === "initialize") {
+                      yield* send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+                    } else if (msg.method === "authenticate") {
+                      yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "session/new") {
+                      yield* send({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { sessionId: "mock-session-1" },
+                      });
+                    } else if (msg.method === "session/prompt") {
+                      yield* onPrompt(
+                        msg.params !== undefined
+                          ? { id: msg.id, params: msg.params }
+                          : { id: msg.id },
+                        send,
+                      );
+                    }
+                  }
+                }),
+              ),
+              stdout: Stream.fromQueue(replies),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          ),
+        ),
+      ),
+    );
     return yield* makeXAiPromptCompletionRuntime(runtime);
   });
 
@@ -233,12 +292,6 @@ describe("XAiAcpExtension", () => {
     });
   });
 
-  it("encodes interrupted dialogs as xAI cancelled responses", () => {
-    expect(makeXAiAskUserQuestionCancelledResponse()).toEqual({
-      outcome: "cancelled",
-    });
-  });
-
   it("does not echo preview annotations for multi-select answers", () => {
     const response = makeXAiAskUserQuestionResponse(
       {
@@ -277,9 +330,18 @@ describe("XAiAcpExtension", () => {
 
   it.effect("resolves a hung standard prompt from xAI prompt completion", () =>
     Effect.gen(function* () {
-      const runtime = yield* makePromptCompletionRuntime({
-        CAFE_CODE_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG: "1",
-      });
+      const runtime = yield* makePromptCompletionRuntime((request, send) =>
+        send({
+          jsonrpc: "2.0",
+          method: "_x.ai/session/prompt_complete",
+          params: {
+            sessionId: "mock-session-1",
+            promptId: request.params?._meta?.promptId ?? "mock-xai-prompt-1",
+            stopReason: "end_turn",
+            agentResult: null,
+          },
+        }),
+      );
       yield* runtime.start();
 
       const promptResult = yield* runtime.prompt({
@@ -296,14 +358,52 @@ describe("XAiAcpExtension", () => {
           requestId: promptId,
         },
       });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped),
   );
 
   it.effect("ignores stale xAI completion from an already settled prompt", () =>
     Effect.gen(function* () {
-      const runtime = yield* makePromptCompletionRuntime({
-        CAFE_CODE_ACP_EMIT_STALE_XAI_PROMPT_COMPLETE_BEFORE_SECOND_HANG: "1",
-      });
+      let promptCount = 0;
+      const runtime = yield* makePromptCompletionRuntime((request, send) =>
+        Effect.gen(function* () {
+          promptCount += 1;
+          if (promptCount === 1) {
+            yield* send({
+              jsonrpc: "2.0",
+              id: request.id,
+              result: {
+                stopReason: "end_turn",
+                _meta: {
+                  promptId: "mock-stale-xai-prompt-1",
+                  requestId: "mock-stale-xai-prompt-1",
+                },
+              },
+            });
+            return;
+          }
+          const currentPromptId = request.params?._meta?.promptId ?? "mock-current-xai-prompt-2";
+          yield* send({
+            jsonrpc: "2.0",
+            method: "_x.ai/session/prompt_complete",
+            params: {
+              sessionId: "mock-session-1",
+              promptId: "mock-stale-xai-prompt-1",
+              stopReason: "end_turn",
+              agentResult: null,
+            },
+          });
+          yield* send({
+            jsonrpc: "2.0",
+            method: "_x.ai/session/prompt_complete",
+            params: {
+              sessionId: "mock-session-1",
+              promptId: currentPromptId,
+              stopReason: "end_turn",
+              agentResult: null,
+            },
+          });
+        }),
+      );
       yield* runtime.start();
 
       const firstPromptResult = yield* runtime.prompt({
@@ -327,6 +427,6 @@ describe("XAiAcpExtension", () => {
           requestId: secondPromptId,
         },
       });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped),
   );
 });

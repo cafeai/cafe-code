@@ -13,6 +13,8 @@ import { CLIENT_SETTINGS_STORAGE_KEY } from "../clientPersistenceStorage";
 import type { DraftId } from "../composerDraftStore";
 import { hasUnseenCompletion } from "../components/Sidebar.logic";
 import { shortcutConflictKey } from "../components/settings/KeybindingsSettings.logic";
+import { keybindingValueForCommand } from "../lib/projectScriptKeybindings";
+import { commandForProjectScript, nextProjectScriptId } from "../projectScripts";
 import {
   areWorkspaceDeskStructuresEqual,
   createDeskState,
@@ -316,5 +318,44 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
         lastVisitedAt: "2026-01-01T10:06:00.000Z",
       }),
     ).toBe(false);
+  });
+
+  it("reads latest matching keybinding value for a project script command", () => {
+    const command = commandForProjectScript("test");
+    const value = keybindingValueForCommand(
+      [
+        {
+          command,
+          shortcut: {
+            key: "escape",
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            modKey: true,
+          },
+        },
+        {
+          command,
+          shortcut: {
+            key: "k",
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: true,
+            altKey: false,
+            modKey: true,
+          },
+        },
+      ],
+      command,
+    );
+
+    expect(value).toBe("mod+shift+k");
+  });
+
+  it("slugifies and dedupes project script ids", () => {
+    expect(nextProjectScriptId("Run Tests", [])).toBe("run-tests");
+    expect(nextProjectScriptId("Run Tests", ["run-tests"])).toBe("run-tests-2");
+    expect(nextProjectScriptId("!!!", [])).toBe("script");
   });
 });

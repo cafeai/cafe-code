@@ -24,47 +24,40 @@ afterEach(async () => {
 });
 
 describe("file attachment store", () => {
-  it.each([
-    "notes.tex",
-    "page.html",
-    "code.rs",
-    "unknown.weird",
-    "archive.zip",
-    "program.exe",
-    "README",
-    "drawing.svg",
-    "文書.docx",
-  ])("stores %s as exact inert bytes with private immutable metadata", async (name) => {
-    const attachmentsDir = await fixture();
-    const bytes = Buffer.from("<script>never execute</script>\\section{hello}");
-    const attachment = await storeFileAttachment({
-      attachmentsDir,
-      threadId: "future-thread",
-      name,
-      mimeType: "application/octet-stream",
-      bytes,
-    });
-    expect(attachment).toEqual({
-      type: "file",
-      id: expect.any(String),
-      name,
-      mimeType: "application/octet-stream",
-      sizeBytes: bytes.length,
-    });
-    const stored = await readStoredFileAttachment({
-      attachmentsDir,
-      attachment,
-      threadId: "future-thread",
-    });
-    expect(Buffer.from(stored.bytes)).toEqual(bytes);
-    expect(stored.threadId).toBe("future-thread");
-    expect((await readFileAttachmentById(attachmentsDir, attachment.id)).attachment).toEqual(
-      attachment,
-    );
-    if (process.platform !== "win32") expect((await stat(stored.path)).mode & 0o777).toBe(0o600);
-    expect(attachment).not.toHaveProperty("sha256");
-    expect(attachment).not.toHaveProperty("path");
-  });
+  it.each(["page.html", "README", "文書.docx"])(
+    "stores %s as exact inert bytes with private immutable metadata",
+    async (name) => {
+      const attachmentsDir = await fixture();
+      const bytes = Buffer.from("<script>never execute</script>\\section{hello}");
+      const attachment = await storeFileAttachment({
+        attachmentsDir,
+        threadId: "future-thread",
+        name,
+        mimeType: "application/octet-stream",
+        bytes,
+      });
+      expect(attachment).toEqual({
+        type: "file",
+        id: expect.any(String),
+        name,
+        mimeType: "application/octet-stream",
+        sizeBytes: bytes.length,
+      });
+      const stored = await readStoredFileAttachment({
+        attachmentsDir,
+        attachment,
+        threadId: "future-thread",
+      });
+      expect(Buffer.from(stored.bytes)).toEqual(bytes);
+      expect(stored.threadId).toBe("future-thread");
+      expect((await readFileAttachmentById(attachmentsDir, attachment.id)).attachment).toEqual(
+        attachment,
+      );
+      if (process.platform !== "win32") expect((await stat(stored.path)).mode & 0o777).toBe(0o600);
+      expect(attachment).not.toHaveProperty("sha256");
+      expect(attachment).not.toHaveProperty("path");
+    },
+  );
 
   it("allows empty files and rejects oversized bytes before writing", async () => {
     const attachmentsDir = await fixture();

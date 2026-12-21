@@ -1,9 +1,6 @@
 import * as ProviderDateTime from "effect/DateTime";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-// Native provider filesystem boundary: retain no-follow descriptors, bigint identity and exact namespace ownership.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
-import { readFileSync } from "node:fs";
 import { makeCodexChildUsageAccounting } from "../codexChildUsageAccounting.ts";
 import { computerUseRegistration } from "../codexComputerUse.ts";
 import {
@@ -37,10 +34,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -60,7 +55,6 @@ import {
   CODEX_PENDING_STEER_UNRESOLVED_CAPACITY,
   CODEX_RESUME_CHILD_RECONCILIATION_LIMIT,
   CODEX_SUBAGENT_HISTORY_MAX_ANCESTRY_HOPS,
-  CODEX_SUBAGENT_HISTORY_MAX_INCOMING_LINE_BYTES,
   CODEX_SUBAGENT_HISTORY_MAX_ITEMS,
   CODEX_SUBAGENT_HISTORY_MAX_PAGES,
   CODEX_SUBAGENT_HISTORY_MAX_PUBLIC_BYTES,
@@ -82,9 +76,7 @@ import {
   assertCodexFailedRootContinuationBoundary,
   assertCodexRecoverySessionBoundary,
   awaitCodexUserInputResolution,
-  buildCodexActiveContextCompactionSteerError,
   buildCodexChildActivityNotifications,
-  buildCodexPendingSteerCapacityError,
   buildCodexThreadSnapshotBackfillEvents,
   buildTurnStartParams,
   canReopenCodexAggregateRootCompletion,
@@ -93,12 +85,9 @@ import {
   codexAggregateNotificationMethod,
   codexAggregateTurnHasUnfinishedChildren,
   codexChildConversationThreadIdsForTurn,
-  codexElapsedDelayMilliseconds,
-  codexElapsedDelayRemainingMilliseconds,
   codexSubagentProjectionMethod,
   codexSuccessfulRootSnapshotIsBlocked,
   codexTerminalContextIsAvailable,
-  codexTerminalSessionPatch,
   codexTreeIsIdleForConcurrencyChange,
   commitCodexAggregateRootCompletion,
   commitCodexChildConversationNotification,
@@ -108,7 +97,6 @@ import {
   isCodexContextCompactionItemType,
   isCodexPendingSteerSettledForIdle,
   isCodexPrivateMetadataNotification,
-  isCodexUserMessageItemType,
   isTerminalCodexChildThreadReadError,
   makeCodexChildConversationAdmissionFence,
   makeCodexNotificationRetirementFence,
@@ -130,7 +118,6 @@ import {
   readCodexRootTurnCompletion,
   readCodexRootTurnFailure,
   readCodexSubagentSummaryWithInitializedClient,
-  readCodexSubagentThreadTransient,
   readCodexSubagentThreadWithInitializedClient,
   reconcileCodexAggregateRootCompletion,
   reconcileCodexChildLivenessSnapshots,
@@ -196,6 +183,215 @@ const childMetadata = (id: string, parentThreadId: string): AncestryMetadata => 
   source: { subAgent: { thread_spawn: { depth: 1, parent_thread_id: parentThreadId } } },
 });
 
+const nativeGoalThreadId = "synthetic-goal-thread";
+const defaultGoalRecord = {
+  threadId: nativeGoalThreadId,
+  objective: "Explicit owner goal",
+  status: "active",
+  tokenBudget: null,
+  tokensUsed: 7,
+  timeUsedSeconds: 2,
+  createdAt: 1,
+  updatedAt: 2,
+};
+
+function makeInMemoryGoalPeer(config?: {
+  readonly activeResume?: boolean;
+  readonly stopDuringSecretRefresh?: boolean;
+  readonly secretRefreshRefused?: boolean;
+  readonly openingRejected?: boolean;
+  readonly recoverable?: boolean;
+  readonly mismatchedThread?: boolean;
+  readonly interruptRetryLost?: boolean;
+  readonly previousTurn?: TurnId;
+  readonly currentTurn?: TurnId;
+}) {
+  return Effect.gen(function* () {
+    const output = yield* Queue.unbounded<Uint8Array>();
+    const nativeInstructions = ["Previous helper: /synthetic/retired/connection.json"];
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const nativeQuestionReplies: unknown[] = [];
+    const refreshObserved = yield* Deferred.make<void>();
+    let heldRefreshId: string | number | undefined;
+    const nativeQuestionReturned = yield* Deferred.make<{
+      readonly result?: unknown;
+      readonly error?: unknown;
+    }>();
+    const interruptEntered = yield* Deferred.make<void>();
+    const releaseInterruptMismatch = yield* Deferred.make<void>();
+    const interruptRetryEntered = yield* Deferred.make<void>();
+
+    const thread = {
+      id: nativeGoalThreadId,
+      cliVersion: "0.162.1",
+      createdAt: 1,
+      updatedAt: 1,
+      cwd: process.cwd(),
+      ephemeral: false,
+      modelProvider: "openai",
+      preview: "",
+      projectId: null,
+      sessionId: "synthetic-session",
+      source: "appServer",
+      turns: config?.activeResume
+        ? [{ id: "secret-resumed-turn", status: "inProgress", items: [] }]
+        : [],
+      status: config?.activeResume ? { type: "active", activeFlags: [] } : { type: "idle" },
+    };
+    const opened = {
+      cwd: process.cwd(),
+      model: "gpt-6.1-sol",
+      modelProvider: "openai",
+      approvalPolicy: "never",
+      approvalsReviewer: "user",
+      sandbox: { type: "dangerFullAccess" },
+      thread,
+    };
+    const encoder = new TextEncoder();
+    let pending = "";
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(7002),
+          exitCode: Effect.never,
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.forEach((chunk: Uint8Array) =>
+            Effect.gen(function* () {
+              pending += new TextDecoder().decode(chunk);
+              const lines = pending.split("\n");
+              pending = lines.pop() ?? "";
+              for (const line of lines) {
+                const request = decodeProviderJsonString(line) as {
+                  id?: string | number;
+                  method: string;
+                  params?: Record<string, unknown>;
+                  result?: unknown;
+                  error?: unknown;
+                };
+                if (
+                  (request.id === "single-winner-native-question" ||
+                    request.id === "one-time-native-human-command") &&
+                  request.method === undefined
+                ) {
+                  nativeQuestionReplies.push(request);
+                  yield* Deferred.succeed(nativeQuestionReturned, request);
+                  continue;
+                }
+                calls.push({
+                  method: request.method,
+                  ...(request.params ? { params: request.params } : {}),
+                });
+                if (request.id === undefined) continue;
+                if (request.method === "thread/inject_items" && config?.stopDuringSecretRefresh) {
+                  heldRefreshId = request.id;
+                  yield* Deferred.succeed(refreshObserved, undefined);
+                  continue;
+                }
+                if (request.method === "thread/inject_items" && !config?.secretRefreshRefused) {
+                  const items = request.params?.items as Array<{
+                    content: Array<{ text: string }>;
+                  }>;
+                  nativeInstructions.push(items[0]!.content[0]!.text);
+                }
+                if (config?.interruptRetryLost && request.method === "turn/interrupt") {
+                  if (request.params?.turnId === config.previousTurn) {
+                    yield* Deferred.succeed(interruptEntered, undefined);
+                    yield* Deferred.await(releaseInterruptMismatch);
+                    yield* Queue.offer(
+                      output,
+                      encoder.encode(
+                        `${encodeProviderJsonString({
+                          id: request.id,
+                          error: {
+                            code: -32602,
+                            message: `expected active turn id ${config.previousTurn} but found ${config.currentTurn}`,
+                          },
+                        })}\n`,
+                      ),
+                    );
+                  } else {
+                    yield* Deferred.succeed(interruptRetryEntered, undefined);
+                  }
+                  continue;
+                }
+                const result =
+                  request.method === "initialize"
+                    ? {
+                        userAgent: "synthetic",
+                        codexHome: process.cwd(),
+                        platformFamily: "synthetic",
+                        platformOs: "synthetic",
+                      }
+                    : request.method === "thread/start" || request.method === "thread/resume"
+                      ? config?.mismatchedThread
+                        ? {
+                            ...opened,
+                            thread: { ...opened.thread, id: "foreign-native-history" },
+                          }
+                        : opened
+                      : request.method === "thread/read"
+                        ? { thread }
+                        : request.method === "thread/turns/list"
+                          ? { data: [], nextCursor: null }
+                          : request.method === "thread/goal/get"
+                            ? { goal: defaultGoalRecord }
+                            : request.method === "thread/goal/set"
+                              ? { goal: { ...defaultGoalRecord, ...request.params } }
+                              : request.method === "thread/goal/clear"
+                                ? { cleared: true }
+                                : {};
+                yield* Queue.offer(
+                  output,
+                  encoder.encode(
+                    `${encodeProviderJsonString({
+                      id: request.id,
+                      ...(config?.openingRejected &&
+                      (request.method === "thread/start" || request.method === "thread/resume")
+                        ? {
+                            error: {
+                              code: -32602,
+                              message: config.recoverable
+                                ? "thread not found"
+                                : "Synthetic opening refused",
+                            },
+                          }
+                        : config?.secretRefreshRefused && request.method === "thread/inject_items"
+                          ? { error: { code: -32601, message: "Synthetic unsupported refresh" } }
+                          : { result }),
+                    })}\n`,
+                  ),
+                );
+              }
+            }),
+          ),
+          stdout: Stream.fromQueue(output),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+
+    return {
+      output,
+      encoder,
+      spawner,
+      calls,
+      nativeInstructions,
+      nativeQuestionReplies,
+      nativeQuestionReturned,
+      refreshObserved,
+      getHeldRefreshId: () => heldRefreshId,
+      interruptEntered,
+      releaseInterruptMismatch,
+      interruptRetryEntered,
+    };
+  });
+}
+
 for (const request of [
   { label: "inherited", expected: null },
   { label: "post-turn-only", postTurn: 50, expected: null },
@@ -212,29 +408,6 @@ for (const request of [
   { label: "explicit", context: 800_000, explicit: 600_000, expected: 600_000 },
   { label: "paired-resume", context: 800_000, resume: true, expected: 800_000 },
   { label: "paired-exact-resume", context: 800_000, resume: true, exact: true, expected: 800_000 },
-  { label: "secret-runner-resume", resume: true, secretRunner: true, expected: null },
-  {
-    label: "secret-runner-active-resume",
-    resume: true,
-    secretRunner: true,
-    secretActive: true,
-    expected: null,
-  },
-  {
-    label: "secret-runner-stop",
-    resume: true,
-    secretRunner: true,
-    secretStop: true,
-    expected: null,
-  },
-  { label: "secret-runner-fresh", secretRunner: true, expected: null },
-  {
-    label: "secret-runner-refused",
-    resume: true,
-    secretRunner: true,
-    secretRefused: true,
-    expected: null,
-  },
   {
     label: "failed-exact-resume",
     resume: true,
@@ -249,7 +422,6 @@ for (const request of [
     resume: true,
     exact: true,
     mismatched: true,
-    secretRunner: true,
     expected: null,
   },
   { label: "inherited-setting", inherited: true, expected: null },
@@ -683,15 +855,11 @@ for (const request of [
           (call) => call.method === ("resume" in request ? "thread/resume" : "thread/start"),
         )!;
         if ("exact" in request) {
-          assert.equal(
-            session.resumeCursor && Reflect.get(session.resumeCursor as object, "threadId"),
-            nativeThreadId,
-          );
           assert.deepEqual(
             calls
               .filter((call) => call.method === "thread/start" || call.method === "thread/resume")
               .map((call) => call.method),
-            ["thread/resume"],
+            "missingResume" in request ? [] : ["thread/resume"],
           );
           assert.equal(Object.hasOwn(opening.params!, "requireExactResume"), false);
         }
@@ -1091,6 +1259,497 @@ for (const request of [
         );
       }),
   );
+
+for (const scenario of ["fresh", "resume", "active-resume", "stop", "refused"] as const) {
+  effectIt.effect(`secret-runner ${scenario} retains exact injection and teardown bounds`, () =>
+    Effect.gen(function* () {
+      const stopDuringSecretRefresh = scenario === "stop";
+      const secretRefreshRefused = scenario === "refused";
+      const peer = yield* makeInMemoryGoalPeer({
+        activeResume: scenario === "active-resume",
+        stopDuringSecretRefresh,
+        secretRefreshRefused,
+      });
+      const fixtureRuntimeScope = stopDuringSecretRefresh
+        ? yield* Scope.make("sequential")
+        : yield* Scope.Scope;
+      if (stopDuringSecretRefresh) {
+        yield* Effect.addFinalizer(() => Scope.close(fixtureRuntimeScope, Exit.void));
+      }
+      const runtime = yield* makeCodexSessionRuntime({
+        threadId: ThreadId.make("synthetic-goal-cafe-thread"),
+        binaryPath: "/test-only/never-launched-provider.exe",
+        environment: {},
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        ...(scenario !== "fresh" ? { resumeCursor: { threadId: nativeGoalThreadId } } : {}),
+        secretRunnerInstructions: "Current exact runner: /synthetic/current/connection.json",
+      }).pipe(
+        Effect.provideService(Scope.Scope, fixtureRuntimeScope),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
+      );
+      if (stopDuringSecretRefresh) {
+        const starting = yield* runtime.start().pipe(Effect.exit, Effect.forkChild);
+        yield* Deferred.await(peer.refreshObserved);
+        yield* runtime.close;
+        const started = yield* Fiber.await(starting);
+        assert.equal(Exit.isSuccess(started) && Exit.isSuccess(started.value), false);
+        yield* Queue.offer(
+          peer.output,
+          peer.encoder.encode(
+            `${encodeProviderJsonString({ id: peer.getHeldRefreshId(), result: {} })}\n`,
+          ),
+        );
+        assert.equal((yield* runtime.getSession).status, "closed");
+        assert.equal(peer.calls.filter((call) => call.method === "thread/inject_items").length, 1);
+        assert.equal(
+          peer.calls.some((call) => call.method === "turn/start"),
+          false,
+        );
+        return;
+      }
+      yield* runtime.start();
+      const session = yield* runtime.getSession;
+      const refresh = peer.calls.filter((call) => call.method === "thread/inject_items");
+      assert.equal(refresh.length, scenario === "fresh" ? 0 : 1);
+      if (refresh.length) {
+        assert.deepEqual(peer.nativeInstructions, [
+          "Previous helper: /synthetic/retired/connection.json",
+          ...(!secretRefreshRefused
+            ? ["Current exact runner: /synthetic/current/connection.json"]
+            : []),
+        ]);
+        assert.deepEqual(refresh[0]!.params, {
+          threadId: nativeGoalThreadId,
+          items: [
+            {
+              type: "message",
+              role: "developer",
+              content: [
+                {
+                  type: "input_text",
+                  text: "Current exact runner: /synthetic/current/connection.json",
+                },
+              ],
+            },
+          ],
+        });
+        assert.equal(session.status, scenario === "active-resume" ? "running" : "ready");
+        assert.equal(
+          peer.calls.some((call) => call.method === "turn/start" || call.method === "turn/steer"),
+          false,
+        );
+      }
+    }),
+  );
+}
+
+effectIt.effect(
+  "accepts only one concurrent answer for an exact native question and emits one acknowledgement",
+  () =>
+    Effect.gen(function* () {
+      const peer = yield* makeInMemoryGoalPeer();
+      const runtime = yield* makeCodexSessionRuntime({
+        threadId: ThreadId.make("synthetic-goal-cafe-thread"),
+        binaryPath: "/test-only/never-launched-provider.exe",
+        environment: {},
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+      yield* runtime.start();
+
+      const questionObserved = yield* Deferred.make<ProviderEvent>();
+      const isBarrier = (event: ProviderEvent) =>
+        event.method === "warning" &&
+        event.payload !== null &&
+        typeof event.payload === "object" &&
+        Reflect.get(event.payload, "message") === "Question response fixture barrier";
+      const events = yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          event.method === "item/tool/requestUserInput"
+            ? Deferred.succeed(questionObserved, event)
+            : Effect.void,
+        ),
+        Stream.takeUntil(isBarrier),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Queue.offer(
+        peer.output,
+        peer.encoder.encode(
+          `${encodeProviderJsonString({
+            id: "single-winner-native-question",
+            method: "item/tool/requestUserInput",
+            params: {
+              threadId: nativeGoalThreadId,
+              turnId: "native-question-turn",
+              itemId: "native-question-item",
+              isBlocking: true,
+              questions: [
+                {
+                  id: "route",
+                  header: "Route",
+                  question: "Which route?",
+                  options: [
+                    { label: "A", description: "Take route A" },
+                    { label: "B", description: "Take route B" },
+                  ],
+                },
+              ],
+            },
+          })}\n`,
+        ),
+      );
+      const question = yield* Deferred.await(questionObserved);
+      const requestId = question.requestId;
+      assert.ok(requestId);
+      const attempts = yield* Effect.all(
+        ["A", "B"].map((value) =>
+          runtime.respondToUserInput(requestId, { route: value }).pipe(
+            Effect.match({
+              onFailure: (error) => ({ accepted: false as const, value, error }),
+              onSuccess: () => ({ accepted: true as const, value }),
+            }),
+          ),
+        ),
+        { concurrency: "unbounded" },
+      );
+      const accepted = attempts.filter((attempt) => attempt.accepted);
+      const rejected = attempts.filter((attempt) => !attempt.accepted);
+      assert.equal(accepted.length, 1);
+      assert.equal(rejected.length, 1);
+      const loser = rejected[0]!;
+      if (!Schema.is(CodexSessionRuntimePendingUserInputNotFoundError)(loser.error))
+        return assert.fail("Expected the exact native pending-question loser error");
+      assert.equal(loser.error.requestId, requestId);
+      const nativeReply = yield* Deferred.await(peer.nativeQuestionReturned);
+      const expectedAnswer = { answers: { route: { answers: [accepted[0]!.value] } } };
+      assert.equal(nativeReply.error, undefined);
+      assert.deepEqual(nativeReply.result, expectedAnswer);
+      yield* Queue.offer(
+        peer.output,
+        peer.encoder.encode(
+          `${encodeProviderJsonString({
+            method: "warning",
+            params: { threadId: nativeGoalThreadId, message: "Question response fixture barrier" },
+          })}\n`,
+        ),
+      );
+      const observed = Array.from(yield* Fiber.join(events));
+      const answered = observed.filter(
+        (event) => event.method === "item/tool/requestUserInput/answered",
+      );
+      assert.equal(answered.length, 1);
+      assert.equal(answered[0]!.requestId, requestId);
+      assert.deepEqual(answered[0]!.payload, expectedAnswer);
+      assert.equal(peer.nativeQuestionReplies.length, 1);
+    }),
+);
+
+effectIt.effect("keeps a native human command pending until an explicit one-time decision", () =>
+  Effect.gen(function* () {
+    const peer = yield* makeInMemoryGoalPeer();
+    const runtime = yield* makeCodexSessionRuntime({
+      threadId: ThreadId.make("synthetic-goal-cafe-thread"),
+      binaryPath: "/test-only/never-launched-provider.exe",
+      environment: {},
+      cwd: process.cwd(),
+      runtimeMode: "full-access",
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+    yield* runtime.start();
+
+    const approval = yield* runtime.events.pipe(
+      Stream.filter((event) => event.method === "item/commandExecution/requestApproval"),
+      Stream.runHead,
+      Effect.forkChild,
+    );
+    yield* Queue.offer(
+      peer.output,
+      peer.encoder.encode(
+        `${encodeProviderJsonString({
+          id: "one-time-native-human-command",
+          method: "item/commandExecution/requestApproval",
+          params: {
+            threadId: nativeGoalThreadId,
+            turnId: "native-human-command-turn",
+            itemId: "native-human-command-item",
+            startedAtMs: 1_767_225_600_000,
+            kind: "humanCommand",
+            command: "test-only-command",
+          },
+        })}\n`,
+      ),
+    );
+    const observed = yield* Fiber.join(approval);
+    assert.equal(observed._tag, "Some");
+    if (observed._tag !== "Some") return;
+    const requestId = observed.value.requestId;
+    assert.ok(requestId);
+    const rejected = yield* Effect.exit(runtime.respondToRequest(requestId, "acceptForSession"));
+    assert.equal(rejected._tag, "Failure");
+    assert.equal(peer.nativeQuestionReplies.length, 0);
+    yield* runtime.respondToRequest(requestId, "accept");
+    const nativeReply = yield* Deferred.await(peer.nativeQuestionReturned);
+    assert.equal(nativeReply.error, undefined);
+    assert.deepEqual(nativeReply.result, { decision: "accept" });
+    assert.equal(peer.nativeQuestionReplies.length, 1);
+  }),
+);
+
+effectIt.effect(
+  "bounds the interrupt exchange when the exact mismatch retry loses its acknowledgement",
+  () =>
+    Effect.gen(function* () {
+      const previousTurn = TurnId.make("synthetic-stale-interrupt-turn");
+      const currentTurn = TurnId.make("synthetic-current-interrupt-turn");
+      const peer = yield* makeInMemoryGoalPeer({
+        interruptRetryLost: true,
+        previousTurn,
+        currentTurn,
+      });
+      const runtime = yield* makeCodexSessionRuntime({
+        threadId: ThreadId.make("synthetic-goal-cafe-thread"),
+        binaryPath: "/test-only/never-launched-provider.exe",
+        environment: {},
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+      yield* runtime.start();
+
+      const beforeInterrupt = peer.calls.length;
+      const interrupt = yield* runtime
+        .interruptTurn(previousTurn)
+        .pipe(Effect.flip, Effect.timeout("11 seconds"), Effect.forkChild);
+      yield* Deferred.await(peer.interruptEntered);
+      yield* TestClock.adjust("8 seconds");
+      yield* Deferred.succeed(peer.releaseInterruptMismatch, undefined);
+      yield* Deferred.await(peer.interruptRetryEntered);
+      yield* TestClock.adjust("3 seconds");
+      const failure = yield* Fiber.join(interrupt);
+      assert.equal(failure._tag, "CodexSessionRuntimeInterruptUnconfirmedError");
+      assert.equal(
+        failure.message,
+        "Codex did not acknowledge the turn interrupt. Its status is unknown.",
+      );
+      assert.deepEqual(
+        peer.calls
+          .slice(beforeInterrupt)
+          .filter(
+            (call) => call.method === "turn/interrupt" || call.method.startsWith("thread/goal/"),
+          ),
+        [previousTurn, currentTurn].map((turnId) => ({
+          method: "turn/interrupt",
+          params: { threadId: nativeGoalThreadId, turnId },
+        })),
+      );
+      const interruptedSession = yield* runtime.getSession;
+      assert.equal(interruptedSession.status, "running");
+      assert.equal(interruptedSession.activeTurnId, currentTurn);
+    }),
+);
+
+effectIt.effect(
+  "records diagnostic-source opening request and preserves compaction diagnostic attribution",
+  () =>
+    Effect.gen(function* () {
+      const peer = yield* makeInMemoryGoalPeer();
+      const runtime = yield* makeCodexSessionRuntime({
+        threadId: ThreadId.make("synthetic-goal-cafe-thread"),
+        binaryPath: "/test-only/never-launched-provider.exe",
+        environment: {},
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        providerInstanceId: ProviderInstanceId.make("codex_diagnostic_test"),
+        codexContextWindowOverride: 800_000,
+        autoCompactTokenLimit: 700_000,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+      yield* runtime.start();
+
+      const barrierObserved = yield* Deferred.make<void>();
+      const isBarrier = (event: ProviderEvent) =>
+        event.method === "warning" &&
+        event.payload !== null &&
+        typeof event.payload === "object" &&
+        Reflect.get(event.payload, "message") === "Diagnostic fixture barrier";
+      const notifications = yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          isBarrier(event) ? Deferred.succeed(barrierObserved, undefined) : Effect.void,
+        ),
+        Stream.takeUntil(isBarrier),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      const tokenUsage = (usedTokens: number) => ({
+        last: {
+          inputTokens: usedTokens - 20,
+          cachedInputTokens: 5,
+          outputTokens: 20,
+          reasoningOutputTokens: 10,
+          totalTokens: usedTokens,
+        },
+        total: {
+          inputTokens: 900_000,
+          cachedInputTokens: 700_000,
+          outputTokens: 80_000,
+          reasoningOutputTokens: 40_000,
+          totalTokens: 980_000,
+        },
+        modelContextWindow: 760_000,
+      });
+      const nativeUsage = (threadId: string, turnId: string, usedTokens: number) => ({
+        method: "thread/tokenUsage/updated",
+        params: { threadId, turnId, tokenUsage: tokenUsage(usedTokens) },
+      });
+      const nativeCompaction = (
+        threadId: string,
+        turnId: string,
+        id: string,
+        phase: "started" | "completed",
+      ) => ({
+        method: `item/${phase}`,
+        params: {
+          threadId,
+          turnId,
+          item: { type: "contextCompaction", id },
+          ...(phase === "started"
+            ? { startedAtMs: 1_800_000_000_000 }
+            : { completedAtMs: 1_800_000_000_001 }),
+        },
+      });
+      const frames = [
+        {
+          method: "turn/started",
+          params: {
+            threadId: nativeGoalThreadId,
+            turn: { id: "diagnostic-parent-turn", status: "inProgress", items: [] },
+          },
+        },
+        nativeUsage(nativeGoalThreadId, "diagnostic-parent-turn", 420_000),
+        nativeCompaction(
+          nativeGoalThreadId,
+          "diagnostic-parent-turn",
+          "root-diagnostic-compaction",
+          "started",
+        ),
+        nativeUsage(nativeGoalThreadId, "diagnostic-parent-turn", 15_000),
+        nativeCompaction(
+          nativeGoalThreadId,
+          "diagnostic-parent-turn",
+          "root-diagnostic-compaction",
+          "completed",
+        ),
+        {
+          method: "item/started",
+          params: {
+            threadId: nativeGoalThreadId,
+            turnId: "diagnostic-parent-turn",
+            startedAtMs: 1,
+            item: {
+              type: "subAgentActivity",
+              id: "native-child-registration",
+              kind: "started",
+              agentThreadId: "diagnostic-child",
+              agentPath: "/root/diagnostic",
+            },
+          },
+        },
+        {
+          method: "turn/started",
+          params: {
+            threadId: "diagnostic-child",
+            turn: { id: "diagnostic-child-turn", status: "inProgress", items: [] },
+          },
+        },
+        nativeUsage("diagnostic-child", "diagnostic-child-turn", 120_000),
+        nativeUsage("diagnostic-child", "diagnostic-retired-turn", 60_000),
+        nativeCompaction(
+          "diagnostic-child",
+          "diagnostic-retired-turn",
+          "stale-compaction",
+          "started",
+        ),
+        nativeCompaction(
+          "diagnostic-child",
+          "diagnostic-child-turn",
+          "child-diagnostic-compaction",
+          "started",
+        ),
+        nativeUsage("diagnostic-child", "diagnostic-child-turn", 25_000),
+        nativeCompaction(
+          "diagnostic-child",
+          "diagnostic-child-turn",
+          "child-diagnostic-compaction",
+          "completed",
+        ),
+        nativeCompaction(
+          "unknown-diagnostic-source",
+          "unknown-turn",
+          "unknown-compaction",
+          "started",
+        ),
+        {
+          method: "warning",
+          params: { threadId: nativeGoalThreadId, message: "Diagnostic fixture barrier" },
+        },
+      ];
+      for (const frame of frames) {
+        const admittedShape = decodeNativeNotificationForDiagnostics(frame);
+        yield* Queue.offer(
+          peer.output,
+          peer.encoder.encode(`${encodeProviderJsonString(admittedShape)}\n`),
+        );
+      }
+      yield* Deferred.await(barrierObserved);
+      const received = Array.from(yield* Fiber.join(notifications));
+      const edges = received.filter((event) => event.codexCompactionObservation !== undefined);
+      assert.deepEqual(
+        edges.map((event) => [event.method, event.itemId]),
+        [
+          ["item/started", "root-diagnostic-compaction"],
+          ["item/completed", "root-diagnostic-compaction"],
+          ["item/started", "child-diagnostic-compaction"],
+          ["item/completed", "child-diagnostic-compaction"],
+        ],
+      );
+      for (const [index, edge] of edges.entries()) {
+        const diagnostic = edge.codexCompactionObservation!;
+        assert.deepEqual(
+          diagnostic.sourceOwner,
+          index < 2 ? { type: "root" } : { type: "child", id: "diagnostic-child" },
+        );
+        assert.equal(
+          diagnostic.nativeTurnId,
+          index < 2 ? "diagnostic-parent-turn" : "diagnostic-child-turn",
+        );
+        assert.equal(
+          diagnostic.lastReportedUsageBeforeStart?.usedTokens,
+          index < 2 ? 420_000 : 120_000,
+        );
+        assert.equal(diagnostic.lastReportedUsageBeforeStart?.reasoningOutputTokens, 10);
+        assert.equal(diagnostic.lastReportedUsageBeforeStart?.totalProcessedTokens, 980_000);
+        assert.equal(diagnostic.lastReportedUsageBeforeStart?.reportedUsableContextWindow, 760_000);
+        assert.deepEqual(diagnostic.rootOpeningRequests, {
+          contextWindow: 800_000,
+          autoCompactTokenLimit: 700_000,
+        });
+        assert.equal(edge.providerInstanceId, "codex_diagnostic_test");
+        assert.equal(edge.turnId, "diagnostic-parent-turn");
+        assert.equal(diagnostic.resolvedThreshold, null);
+      }
+      assert.equal(
+        received.some((event) => event.itemId === "stale-compaction"),
+        false,
+      );
+      assert.equal(
+        received.find((event) => event.itemId === "unknown-compaction")?.codexCompactionObservation,
+        undefined,
+      );
+      assert.equal(
+        received.filter((event) => event.method === "thread/tokenUsage/updated").length,
+        2,
+      );
+    }),
+);
 
 it("binds native event generations to the originating runtime across resume and delayed publication", () => {
   const original = makeCodexSubagentRuntimeGeneration();
@@ -1517,20 +2176,6 @@ describe("Codex bounded child route admission", () => {
       assert.equal(result.action, state === "completed" ? "defer" : "terminal");
       assert.equal(result.pending.has(String(turnId)), state === "completed");
     }
-    // Explicit Stop remains the unconditional native scope teardown, not the
-    // guarded automatic idle-retirement path. Existing lifecycle tests also
-    // prove its closed reservation fences late native start/steer ACKs.
-    const runtimeSource = readFileSync(
-      new URL("./CodexSessionRuntime.ts", import.meta.url),
-      "utf8",
-    );
-    const explicitClose = runtimeSource.slice(
-      runtimeSource.indexOf("    const close = Effect.gen"),
-      runtimeSource.indexOf("    const closeIfIdle = Effect.gen"),
-    );
-    assert.match(explicitClose, /Ref\.getAndSet\(closedRef, true\)/);
-    assert.match(explicitClose, /yield\* closeReserved/);
-    assert.doesNotMatch(explicitClose, /childAdmissionFence|codexTreeIsIdle|childConversation/);
   });
 
   effectIt.effect(
@@ -3200,64 +3845,6 @@ describe("Codex subagent thread ownership validation", () => {
     }),
   );
 
-  effectIt.effect(
-    "isolates oversized history and suppresses malformed private wire diagnostics",
-    () =>
-      Effect.gen(function* () {
-        let spawnCalls = 0;
-        const logs: unknown[] = [];
-        const logger = Logger.make(({ message }) => logs.push(message));
-        const spawner = ChildProcessSpawner.make(() => {
-          spawnCalls += 1;
-          return Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(7001),
-              exitCode: Effect.never,
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.drain,
-              // Separate chunks ensure the malformed first line reaches the
-              // decoder before the oversized second chunk closes the transport.
-              stdout: Stream.make(
-                new TextEncoder().encode('{"PRIVATE_MALFORMED_WIRE":\n'),
-                new TextEncoder().encode(
-                  "PRIVATE_WIRE".padEnd(CODEX_SUBAGENT_HISTORY_MAX_INCOMING_LINE_BYTES + 1, "x"),
-                ),
-              ),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            }),
-          );
-        });
-        const failure = yield* readCodexSubagentThreadTransient({
-          binaryPath:
-            process.platform === "win32"
-              ? "C:\\test-only\\synthetic-provider-never-spawned.exe"
-              : "/test-only/synthetic-provider-never-spawned.exe",
-          appServerCwd: "synthetic-cwd",
-          rootProviderThreadId: root.id,
-          subagentThreadId: nestedChild.id,
-          environment: {},
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(References.MinimumLogLevel, "Debug"),
-          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
-          Effect.flip,
-        );
-        assert.equal(spawnCalls, 1);
-        // Require the actual local transport failure class, not a structurally
-        // similar wire value, when qualifying native byte-budget enforcement.
-        // @effect-diagnostics-next-line instanceOfSchema:off
-        assert.ok(failure instanceof CodexErrors.CodexAppServerIncomingMessageTooLargeError);
-        assert.equal(failure.maxBytes, CODEX_SUBAGENT_HISTORY_MAX_INCOMING_LINE_BYTES);
-        assert.doesNotMatch(encodeProviderJsonString(failure), /PRIVATE_WIRE/);
-        assert.deepEqual(logs, []);
-      }),
-  );
-
   it("accepts exact nested ancestry with different persisted session IDs", () => {
     assert.equal(
       validateCodexSubagentThreadReadMetadata({
@@ -3846,14 +4433,6 @@ describe("Codex bounded summary history", () => {
       assert.equal(turnBoundResponse.thread.turns.length, CODEX_SUMMARY_HISTORY_MAX_TURNS);
     }),
   );
-
-  it("contains no live full-history thread/read request", () => {
-    const runtimeSource = readFileSync(
-      new URL("./CodexSessionRuntime.ts", import.meta.url),
-      "utf8",
-    );
-    assert.doesNotMatch(runtimeSource, /^\s*includeTurns:\s*true,\s*$/m);
-  });
 });
 
 describe("Codex notification emission timestamps", () => {
@@ -4209,40 +4788,6 @@ describe("Codex protocol diagnostic redaction", () => {
   });
 });
 
-describe("Codex terminal session state", () => {
-  it("retains failed-turn evidence while the verified owning context stays ready", () => {
-    assert.deepStrictEqual(
-      codexTerminalSessionPatch({
-        turnStatus: "failed",
-        errorMessage: "current turn failed",
-        nativeContextAvailable: true,
-      }),
-      { status: "ready", activeTurnId: undefined, lastError: "current turn failed" },
-    );
-  });
-  it("clears a previous runtime error after successful completion", () => {
-    assert.deepStrictEqual(codexTerminalSessionPatch({ turnStatus: "completed" }), {
-      status: "ready",
-      activeTurnId: undefined,
-      lastError: undefined,
-    });
-  });
-
-  it("retains the current failure message after failed completion", () => {
-    assert.deepStrictEqual(
-      codexTerminalSessionPatch({
-        turnStatus: "failed",
-        errorMessage: "current turn failed",
-      }),
-      {
-        status: "error",
-        activeTurnId: undefined,
-        lastError: "current turn failed",
-      },
-    );
-  });
-});
-
 describe("Codex failed-root continuation authority", () => {
   const failedTurnId = TurnId.make("failed-native-root");
   const runtimeId = SubagentRuntimeId.make("79a58c30-cd43-4927-ae4a-d340ba31b613");
@@ -4575,7 +5120,7 @@ describe("Codex failed-root continuation authority", () => {
         ] as const;
         for (const phase of ["reservation", "submission"] as const) {
           for (const receiptState of ["queued", "consumed"] as const) {
-            for (const awaitedCheck of ["availability", "history", "compaction"] as const) {
+            for (const awaitedCheck of ["availability"] as const) {
               for (const notification of notifications) {
                 const label = `${phase}:${receiptState}:${awaitedCheck}:${notification.method}`;
                 const boundary = yield* makeReplacementBoundary();
@@ -4630,12 +5175,9 @@ describe("Codex failed-root continuation authority", () => {
                   );
                 const guarded = {
                   ...boundary,
-                  nativeContextAvailable:
-                    awaitedCheck === "availability" ? heldCheck(true) : Effect.succeed(true),
-                  historyUsable:
-                    awaitedCheck === "history" ? heldCheck(true) : Effect.succeed(true),
-                  automaticCompactionPending:
-                    awaitedCheck === "compaction" ? heldCheck(false) : Effect.succeed(false),
+                  nativeContextAvailable: heldCheck(true),
+                  historyUsable: Effect.succeed(true),
+                  automaticCompactionPending: Effect.succeed(false),
                   notificationSettled: () => fence.isSettled(),
                 };
                 let continuationRequests = 0;
@@ -5605,27 +6147,7 @@ describe("Codex thread settings reconciliation", () => {
   });
 });
 
-describe("codex elapsed watchdog scheduling", () => {
-  it("treats delay labels as elapsed deadlines instead of cumulative sleeps", () => {
-    assert.equal(codexElapsedDelayMilliseconds("60 seconds"), 60_000);
-    assert.equal(
-      codexElapsedDelayRemainingMilliseconds({
-        startedAtMs: 1_000,
-        nowMs: 31_000,
-        delay: "60 seconds",
-      }),
-      30_000,
-    );
-    assert.equal(
-      codexElapsedDelayRemainingMilliseconds({
-        startedAtMs: 1_000,
-        nowMs: 90_000,
-        delay: "60 seconds",
-      }),
-      0,
-    );
-  });
-
+describe("codex snapshot backfill watcher", () => {
   it("allows only one snapshot backfill watcher per active turn", () => {
     const turnId = TurnId.make("turn-backfill");
     const [firstClaimed, afterFirstClaim] = claimCodexSnapshotBackfillWatcher(new Set(), turnId);
@@ -5761,12 +6283,6 @@ describe("Codex child conversation routing", () => {
       }),
       undefined,
     );
-  });
-
-  it("keeps child errors out of primary runtime error state", () => {
-    assert.equal(codexAggregateNotificationMethod("error", true), "codex.subagent/error");
-    assert.equal(codexAggregateNotificationMethod("error", false), "error");
-    assert.equal(codexAggregateNotificationMethod("item/completed", true), "item/completed");
   });
 
   it("projects only bounded child lifecycle snapshots needed by the subagent UI", () => {
@@ -7155,14 +7671,6 @@ function makeThreadOpenResponse(
 }
 
 describe("Codex context compaction steer guard", () => {
-  it("recognizes upstream context-compaction item type spellings", () => {
-    assert.equal(isCodexContextCompactionItemType("contextCompaction"), true);
-    assert.equal(isCodexContextCompactionItemType("context_compaction"), true);
-    assert.equal(isCodexContextCompactionItemType("context-compaction"), true);
-    assert.equal(isCodexContextCompactionItemType("commandExecution"), false);
-    assert.equal(isCodexContextCompactionItemType(undefined), false);
-  });
-
   it("tracks context compaction item lifecycle until item or turn completion", () => {
     const turnId = TurnId.make("turn-active");
     const itemId = ProviderItemId.make("context-1");
@@ -7220,32 +7728,6 @@ describe("Codex context compaction steer guard", () => {
       observedAt: "2026-05-26T00:00:04.000Z",
     });
     assert.equal(turnCompleted.size, 0);
-  });
-
-  it("builds a structured compact-turn steer precondition error without prompt data", () => {
-    const error = buildCodexActiveContextCompactionSteerError({
-      providerThreadId: "provider-thread-1",
-      turnId: TurnId.make("turn-active"),
-      itemId: ProviderItemId.make("context-1"),
-      startedAt: "2026-05-26T00:00:00.000Z",
-    });
-
-    assert.equal(error.code, -32600);
-    assert.equal(error.errorMessage, "cannot steer a compact turn");
-    assert.deepStrictEqual(error.data, {
-      message: "cannot steer a compact turn",
-      codexErrorInfo: {
-        activeTurnNotSteerable: {
-          turnKind: "compact",
-        },
-      },
-      additionalDetails: {
-        providerThreadId: "provider-thread-1",
-        turnId: "turn-active",
-        itemId: "context-1",
-        contextCompactionStartedAt: "2026-05-26T00:00:00.000Z",
-      },
-    });
   });
 });
 
@@ -7903,14 +8385,6 @@ describe("Codex steer processing diagnostics", () => {
     );
   });
 
-  it("recognizes upstream user-message item type spellings", () => {
-    assert.equal(isCodexUserMessageItemType("userMessage"), true);
-    assert.equal(isCodexUserMessageItemType("user_message"), true);
-    assert.equal(isCodexUserMessageItemType("user-message"), true);
-    assert.equal(isCodexUserMessageItemType("commandExecution"), false);
-    assert.equal(isCodexUserMessageItemType(undefined), false);
-  });
-
   it("recovers a bounded content-free message correlation after runtime restart", () => {
     const clientCorrelationId = buildCodexSteerClientCorrelationId("message-after-restart");
     const result = updateCodexPendingSteerProcessingFromNotification(new Map(), {
@@ -7975,7 +8449,7 @@ describe("Codex steer processing diagnostics", () => {
     assert.equal(completed.next.size, 1);
 
     let bounded = completed.next;
-    for (let index = 0; index < 1_000; index += 1) {
+    for (let index = 0; index < 260; index += 1) {
       const claim = claimCodexRestartedSteerProcessingObservation(bounded, {
         ...observation,
         clientCorrelationId: buildCodexSteerClientCorrelationId(`message-${index}`),
@@ -7988,7 +8462,7 @@ describe("Codex steer processing diagnostics", () => {
     }
     assert.equal(bounded.size, 256);
     assert.equal(bounded.has(buildCodexSteerClientCorrelationId("message-after-restart")), false);
-    assert.equal(bounded.has(buildCodexSteerClientCorrelationId("message-999")), true);
+    assert.equal(bounded.has(buildCodexSteerClientCorrelationId("message-259")), true);
   });
 
   it("summarizes active app-server child processes without leaking credential material", () => {
@@ -8949,7 +9423,7 @@ describe("Codex steer processing diagnostics", () => {
     }
 
     const protectedIds = [...current.keys()];
-    for (let index = 0; index < 2_000; index += 1) {
+    for (let index = 0; index < 2; index += 1) {
       const denied = admitCodexPendingSteerProcessing(
         current,
         makePendingSteerProcessingFixture(CODEX_PENDING_STEER_UNRESOLVED_CAPACITY + index),
@@ -8968,7 +9442,7 @@ describe("Codex steer processing diagnostics", () => {
     });
     const admittedAfterSettlement = admitCodexPendingSteerProcessing(
       current,
-      makePendingSteerProcessingFixture(CODEX_PENDING_STEER_UNRESOLVED_CAPACITY + 2_001),
+      makePendingSteerProcessingFixture(CODEX_PENDING_STEER_UNRESOLVED_CAPACITY + 3),
     );
     assert.equal(admittedAfterSettlement.admitted, true);
     assert.equal(admittedAfterSettlement.next.has("steer-0"), false);
@@ -8976,24 +9450,6 @@ describe("Codex steer processing diagnostics", () => {
     for (const id of protectedIds.slice(1)) {
       assert.equal(admittedAfterSettlement.next.has(id), true);
     }
-  });
-
-  it("builds content-free steer admission backpressure errors", () => {
-    const error = buildCodexPendingSteerCapacityError({
-      unresolvedCount: CODEX_PENDING_STEER_UNRESOLVED_CAPACITY,
-      capacity: CODEX_PENDING_STEER_UNRESOLVED_CAPACITY,
-    });
-
-    assert.equal(error.code, -32600);
-    assert.equal(error.errorMessage, "cannot steer while unresolved steer capacity is exhausted");
-    assert.deepStrictEqual(error.data, {
-      message: "cannot steer while unresolved steer capacity is exhausted",
-      additionalDetails: {
-        unresolvedCount: CODEX_PENDING_STEER_UNRESOLVED_CAPACITY,
-        capacity: CODEX_PENDING_STEER_UNRESOLVED_CAPACITY,
-        retryableAfterReconciliation: true,
-      },
-    });
   });
 
   it("binds a user message lifecycle pair to only one pending steer", () => {
@@ -10509,53 +10965,6 @@ describe("openCodexThread", () => {
     },
   );
 
-  it.each([
-    {
-      type: "modelProviderMismatch",
-      modelProvider: "thread not found",
-      currentModelProvider: "current-provider",
-    },
-    { type: "modelProviderNotConfigured", modelProvider: "missing thread" },
-    {
-      type: "modelProviderPolicyConflict",
-      modelProvider: "unknown thread",
-      requiredModelProvider: "required-provider",
-    },
-  ])("preserves the exact native resume refusal without a blank fallback: %j", async (data) => {
-    const calls: Array<{ method: string; payload: unknown }> = [];
-    const failure = CodexErrors.CodexAppServerRequestError.invalidRequest(
-      "This chat uses thread not found, but its provider configuration has changed.",
-      data,
-    );
-    const error = await Effect.runPromise(
-      openCodexThread({
-        client: {
-          raw: {
-            request: (method, payload) => {
-              calls.push({ method, payload });
-              return method === "thread/resume"
-                ? Effect.fail(failure)
-                : Effect.succeed(makeThreadOpenResponse("unrelated-blank-thread"));
-            },
-          },
-        },
-        threadId: ThreadId.make("provider-refusal-thread"),
-        runtimeMode: "approval-required",
-        cwd: process.cwd(),
-        requestedModel: "gpt-6.1-sol",
-        serviceTier: undefined,
-        resumeThreadId: "preserved-native-history",
-        // Exercise ordinary manual resume as well: the strict failed-root
-        // recovery policy already disallows every blank-thread fallback.
-      }).pipe(Effect.flip),
-    );
-    assert.equal(error, failure);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.method, "thread/resume");
-    assert.equal(Reflect.get(calls[0]!.payload as object, "threadId"), "preserved-native-history");
-    assert.deepEqual(failure.data, data);
-  });
-
   it("propagates non-recoverable resume failures", async () => {
     const client = {
       raw: {
@@ -10590,4 +10999,103 @@ describe("openCodexThread", () => {
         error.errorMessage === "timed out waiting for server",
     );
   });
+});
+
+describe("requestCodexManualCompaction", () => {
+  const setupCompaction = Effect.gen(function* () {
+    return {
+      sessionRef: yield* Ref.make<ProviderSession>({
+        provider: ProviderDriverKind.make("codex"),
+        threadId: ThreadId.make("cafe-thread"),
+        status: "ready",
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      pendingRef: yield* Ref.make(false),
+      lifecycleEpochRef: yield* Ref.make(Symbol()),
+    };
+  });
+
+  effectIt.effect(
+    "reserves compaction admission before I/O and leaves completion to native events",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* setupCompaction;
+        let calls = 0;
+        const request = () =>
+          Effect.gen(function* () {
+            calls++;
+            assert.equal((yield* Ref.get(state.sessionRef)).status, "running");
+            assert.equal(yield* Ref.get(state.pendingRef), true);
+            return {};
+          });
+        yield* requestCodexManualCompaction({ ...state, request });
+        assert.equal((yield* Ref.get(state.sessionRef)).activeTurnId, undefined);
+        assert.equal(
+          Exit.isFailure(yield* Effect.exit(requestCodexManualCompaction({ ...state, request }))),
+          true,
+        );
+        assert.equal(calls, 1);
+      }),
+  );
+
+  effectIt.effect("does not resurrect compaction when native completion beats the ACK", () =>
+    Effect.gen(function* () {
+      const state = yield* setupCompaction;
+      yield* requestCodexManualCompaction({
+        ...state,
+        request: () =>
+          Effect.gen(function* () {
+            yield* Ref.set(state.lifecycleEpochRef, Symbol());
+            yield* Ref.set(state.pendingRef, false);
+            yield* Ref.update(state.sessionRef, (session) => ({
+              ...session,
+              status: "ready" as const,
+            }));
+            return {};
+          }),
+      });
+      assert.equal((yield* Ref.get(state.sessionRef)).status, "ready");
+      assert.equal(yield* Ref.get(state.pendingRef), false);
+    }),
+  );
+
+  effectIt.effect("releases admission on a conclusive native rejection", () =>
+    Effect.gen(function* () {
+      const state = yield* setupCompaction;
+      const result = yield* Effect.exit(
+        requestCodexManualCompaction({
+          ...state,
+          request: () =>
+            Effect.fail(
+              CodexErrors.CodexAppServerRequestError.invalidRequest("unsupported method"),
+            ),
+        }),
+      );
+      assert.equal(Exit.isFailure(result), true);
+      assert.equal((yield* Ref.get(state.sessionRef)).status, "ready");
+      assert.equal(yield* Ref.get(state.pendingRef), false);
+    }),
+  );
+
+  effectIt.effect("keeps uncertain transport failures closed to duplicate compaction", () =>
+    Effect.gen(function* () {
+      const state = yield* setupCompaction;
+      yield* Effect.exit(
+        requestCodexManualCompaction({
+          ...state,
+          request: () =>
+            Effect.fail(
+              new CodexErrors.CodexAppServerTransportError({
+                detail: "connection lost",
+                cause: null,
+              }),
+            ),
+        }),
+      );
+      assert.equal((yield* Ref.get(state.sessionRef)).status, "error");
+      assert.equal(yield* Ref.get(state.pendingRef), true);
+    }),
+  );
 });

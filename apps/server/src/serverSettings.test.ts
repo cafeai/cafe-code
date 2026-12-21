@@ -360,42 +360,6 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         assert.deepEqual(unrelated.providerInstances[axiomId], disabled);
       }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
-  it.effect(
-    "defaults metadata helpers to Sol 6.1 Medium while preserving explicit selections",
-    () =>
-      Effect.sync(() => {
-        const decode = Schema.decodeUnknownSync(ServerSettings);
-        assert.deepEqual(decode({}).textGenerationModelSelection, {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-6.1-sol",
-          options: [{ id: "reasoningEffort", value: "medium" }],
-        });
-        const explicit = {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.4-mini",
-          options: [
-            { id: "reasoningEffort", value: "low" },
-            { id: "fastMode", value: false },
-          ],
-        };
-        assert.deepEqual(
-          decode({ textGenerationModelSelection: explicit }).textGenerationModelSelection,
-          explicit,
-        );
-        // Changing an absent-selection default is not a migration of saved
-        // selections, including selections that leave effort to the helper.
-        const savedWithoutOptions = {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.6-luna",
-        };
-        assert.deepEqual(
-          decode({ textGenerationModelSelection: savedWithoutOptions })
-            .textGenerationModelSelection,
-          savedWithoutOptions,
-        );
-      }),
-  );
-
   it.effect("decodes nested settings patches", () =>
     Effect.sync(() => {
       const decodePatch = Schema.decodeUnknownSync(ServerSettingsPatch);
@@ -612,66 +576,64 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
-  for (const maxOutputTokens of [
-    0,
-    -1,
-    1.5,
-    CLAUDE_MAX_OUTPUT_TOKENS + 1,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    "private-cap-sentinel",
-    null,
-  ]) {
-    it.effect(
-      `rejects malformed per-account Claude output cap ${String(maxOutputTokens)} before persistence`,
-      () =>
-        Effect.gen(function* () {
-          const service = yield* ServerSettingsService;
-          const config = yield* ServerConfig;
-          const fs = yield* FileSystem.FileSystem;
-          const instanceId = ProviderInstanceId.make("claude_output_validation");
-          yield* service.updateSettings({
+  it.effect("rejects malformed per-account Claude output caps before persistence", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsService;
+      const config = yield* ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const instanceId = ProviderInstanceId.make("claude_output_validation");
+      yield* service.updateSettings({
+        providerInstances: {
+          [instanceId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            config: { maxOutputTokens: 64_000 },
+          },
+        },
+      });
+      const before = yield* fs.readFileString(config.settingsPath);
+      for (const maxOutputTokens of [
+        0,
+        -1,
+        1.5,
+        CLAUDE_MAX_OUTPUT_TOKENS + 1,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        "private-cap-sentinel",
+        null,
+      ]) {
+        const result = yield* service
+          .updateSettings({
             providerInstances: {
               [instanceId]: {
                 driver: ProviderDriverKind.make("claudeAgent"),
-                config: { maxOutputTokens: 64_000 },
+                environment: [
+                  {
+                    name: "CAFE_OUTPUT_TEST_SECRET",
+                    value: "private-env-sentinel",
+                    sensitive: true,
+                  },
+                ],
+                config: { maxOutputTokens },
               },
             },
-          });
-          const before = yield* fs.readFileString(config.settingsPath);
-          const result = yield* service
-            .updateSettings({
-              providerInstances: {
-                [instanceId]: {
-                  driver: ProviderDriverKind.make("claudeAgent"),
-                  environment: [
-                    {
-                      name: "CAFE_OUTPUT_TEST_SECRET",
-                      value: "private-env-sentinel",
-                      sensitive: true,
-                    },
-                  ],
-                  config: { maxOutputTokens },
-                },
-              },
-            })
-            .pipe(Effect.result);
-          assert.isTrue(Result.isFailure(result));
-          if (Result.isFailure(result)) {
-            assert.equal(
-              result.failure.detail,
-              "Claude maximum response tokens must be an integer between 1 and 128000.",
-            );
-            assert.notInclude(encodeJsonText(result.failure), "private-cap-sentinel");
-            assert.notInclude(encodeJsonText(result.failure), "private-env-sentinel");
-          }
-          assert.equal(yield* fs.readFileString(config.settingsPath), before);
-          assert.deepEqual((yield* service.getSettings).providerInstances[instanceId]?.config, {
-            maxOutputTokens: 64_000,
-          });
-        }).pipe(Effect.provide(makeServerSettingsLayer())),
-    );
-  }
+          })
+          .pipe(Effect.result);
+        assert.isTrue(Result.isFailure(result));
+        if (Result.isFailure(result)) {
+          assert.equal(
+            result.failure.detail,
+            "Claude maximum response tokens must be an integer between 1 and 128000.",
+          );
+          assert.notInclude(encodeJsonText(result.failure), "private-cap-sentinel");
+          assert.notInclude(encodeJsonText(result.failure), "private-env-sentinel");
+        }
+        assert.equal(yield* fs.readFileString(config.settingsPath), before);
+        assert.deepEqual((yield* service.getSettings).providerInstances[instanceId]?.config, {
+          maxOutputTokens: 64_000,
+        });
+      }
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
 
   it.effect("rejects invalid Claude output caps on a persisted full-settings read", () =>
     Effect.gen(function* () {

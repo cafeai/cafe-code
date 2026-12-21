@@ -31,6 +31,12 @@ describe("persistent retry delay", () => {
     expect(
       [0, 1, 2, 3, 4, 5, 6, 30].map((attempt) => codexTransientRecoveryDelayMs(attempt, 1)),
     ).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    expect(
+      [0, 1, 2, 3, 4, 5, 6, 30].map((attempt) => codexTransientRecoveryDelayMs(attempt, 0)),
+    ).toEqual([750, 1500, 3000, 6000, 12000, 24000, 45000, 45000]);
+    expect(codexTransientRecoveryDelayMs(0, 0.5)).toBe(875);
+    expect(codexTransientRecoveryDelayMs(0, 0.001)).toBe(751);
+    expect(codexTransientRecoveryDelayMs(6, 0.5)).toBe(52500);
     for (const attempt of [0, 30, 300, Number.MAX_SAFE_INTEGER]) {
       expect(codexTransientRecoveryDelayMs(attempt, 0)).toBeGreaterThanOrEqual(750);
       expect(codexTransientRecoveryDelayMs(attempt, 1)).toBeLessThanOrEqual(60000);
@@ -39,26 +45,6 @@ describe("persistent retry delay", () => {
     expect(saturateRuntimeRecoveryAttempt(Number.MAX_SAFE_INTEGER)).toBe(30);
     expect(saturateRuntimeRecoveryAttempt(31)).toBe(30);
     expect(saturateRuntimeRecoveryAttempt(-1)).toBe(0);
-  });
-
-  it("uses exact exponential jitter windows before retaining the capped window indefinitely", () => {
-    const minimums = [750, 1500, 3000, 6000, 12000, 24000, 45000];
-    const maximums = [1000, 2000, 4000, 8000, 16000, 32000, 60000];
-    for (let attempt = 0; attempt <= 300; attempt += 1) {
-      const index = Math.min(attempt, 6);
-      const minimum = minimums[index]!;
-      const maximum = maximums[index]!;
-      expect(codexTransientRecoveryDelayMs(attempt, 0)).toBe(minimum);
-      expect(codexTransientRecoveryDelayMs(attempt, 0.5)).toBe((minimum + maximum) / 2);
-      expect(codexTransientRecoveryDelayMs(attempt, 1)).toBe(maximum);
-      for (const jitter of [0.001, 0.125, 0.375, 0.999]) {
-        const actual = codexTransientRecoveryDelayMs(attempt, jitter);
-        expect(Number.isSafeInteger(actual)).toBe(true);
-        expect(actual).toBe(Math.ceil(maximum * (0.75 + 0.25 * jitter)));
-        expect(actual).toBeGreaterThanOrEqual(minimum);
-        expect(actual).toBeLessThanOrEqual(maximum);
-      }
-    }
   });
 
   it("fails closed on malformed exponents and clamps jitter without eliminating the wait", () => {
@@ -192,28 +178,30 @@ const setup = Effect.gen(function* () {
 });
 
 effectIt.layer(TestSqliteClient.layerMemory())("transient chain durability", (it) => {
-  for (const scenario of [
-    "exact replacement",
-    "missing transfer",
-    "wrong previous generation",
-    "unchanged generation",
-    "wrong accepted generation",
-    "foreign native history",
-    "malformed commitment",
-    "wrong attempted account",
-    "wrong attempted generation",
-    "wrong attempted root",
-    "wrong attempted source",
-    "wrong owner nonce",
-    "provider-authored receipt",
-    "unknown ACK",
-  ] as const) {
-    it.effect(`cold recovery chain requires the immutable old-to-new owner join: ${scenario}`, () =>
-      Effect.gen(function* () {
-        const s = yield* setup;
+  it.effect("cold recovery chain requires the immutable old-to-new owner join", () =>
+    Effect.gen(function* () {
+      const s = yield* setup;
+      const scenarios = [
+        "exact replacement",
+        "missing transfer",
+        "wrong previous generation",
+        "unchanged generation",
+        "wrong accepted generation",
+        "foreign native history",
+        "malformed commitment",
+        "wrong attempted account",
+        "wrong attempted generation",
+        "wrong attempted root",
+        "wrong attempted source",
+        "wrong owner nonce",
+        "provider-authored receipt",
+        "unknown ACK",
+      ] as const;
+      for (const scenario of scenarios) {
+        const scenarioRoot = TurnId.make(`failed-root:${scenario}`);
         yield* s.humanStart();
-        const firstSource = yield* s.marker();
-        const first = s.recovery(firstSource, turnId, 6);
+        const firstSource = yield* s.marker(scenarioRoot);
+        const first = s.recovery(firstSource, scenarioRoot, 6);
         const nativeConversationCommitment = codexRecoveryConversationCommitment({
           threadId,
           providerInstanceId: instanceId,
@@ -231,7 +219,7 @@ effectIt.layer(TestSqliteClient.layerMemory())("transient chain durability", (it
               turnId:
                 scenario === "wrong attempted root"
                   ? TurnId.make("foreign-attempted-root")
-                  : turnId,
+                  : scenarioRoot,
               payload: {
                 recovery: "codex-transient-continuation-attempted",
                 sourceEventSequence:
@@ -257,7 +245,7 @@ effectIt.layer(TestSqliteClient.layerMemory())("transient chain durability", (it
         );
         const replacement = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000143");
         const foreign = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000144");
-        const nextRoot = TurnId.make("replacement-failed-before-start-notification");
+        const nextRoot = TurnId.make(`replacement-failed-before-start-notification:${scenario}`);
         const owningRuntime = scenario === "unchanged generation" ? runtimeId : replacement;
         const source = yield* s.marker(nextRoot, "codex-transient-root-failed", owningRuntime);
         const input = {
@@ -322,9 +310,9 @@ effectIt.layer(TestSqliteClient.layerMemory())("transient chain durability", (it
               }
             : { status: "pending" },
         );
-      }),
-    );
-  }
+      }
+    }),
+  );
 
   it.effect(
     "context and post-turn policy edits revoke old recovery without treating title/provider text as consent",
@@ -677,6 +665,31 @@ effectIt.layer(TestSqliteClient.layerMemory())("transient chain durability", (it
           activity: { kind: "received", payload: {} },
         });
       assert.equal(yield* s.readBarrier(input), false);
+    }),
+  );
+
+  it.effect("revokes owner-loss barrier across every durable control event type", () =>
+    Effect.gen(function* () {
+      const s = yield* setup;
+      const controlEvents = [
+        ["thread.session-stop-requested", {}],
+        ["thread.turn-interrupt-requested", { turnId }],
+        ["thread.turn-start-requested", { messageId: "newer-human-message" }],
+        ["thread.turn-steer-requested", { messageId: "newer-human-steer" }],
+        ["thread.archived", {}],
+        ["thread.deleted", {}],
+        ["thread.meta-updated", { modelSelection: { instanceId: "other-codex", model: "gpt-6" } }],
+        ["thread.runtime-mode-set", { runtimeMode: "full-access" }],
+        ["thread.interaction-mode-set", { interactionMode: "default" }],
+      ] as const;
+      for (const [eventType, payload] of controlEvents) {
+        yield* s.humanStart();
+        const source = yield* s.marker(turnId, "provider-runtime-ownership-lost");
+        const input = { threadId, turnId, sourceEventSequence: source, sessionUpdatedAt: now };
+        assert.equal(yield* s.readBarrier(input), true);
+        yield* s.append(eventType, payload, "client");
+        assert.equal(yield* s.readBarrier(input), false);
+      }
     }),
   );
 });

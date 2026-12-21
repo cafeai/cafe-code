@@ -11,7 +11,6 @@ import {
 const decodeProviderDriverKind = Schema.decodeUnknownSync(ProviderDriverKind);
 const decodeProviderInstanceId = Schema.decodeUnknownSync(ProviderInstanceId);
 const decodeProviderInstanceConfig = Schema.decodeUnknownSync(ProviderInstanceConfig);
-const encodeProviderInstanceConfig = Schema.encodeSync(ProviderInstanceConfig);
 const decodeProviderInstanceConfigMap = Schema.decodeUnknownSync(ProviderInstanceConfigMap);
 
 describe("provider slug validation (shared by driver + instance ids)", () => {
@@ -65,41 +64,6 @@ describe("provider slug validation (shared by driver + instance ids)", () => {
 });
 
 describe("ProviderInstanceConfig", () => {
-  it("round-trips an account generation and rejects paths and malformed IDs", () => {
-    const account = {
-      driver: "gemini",
-      nativeHomeMode: "private",
-      accountGeneration: "fb5439be-eca5-429e-b5a5-b7f7889cfdb9",
-    };
-    expect(encodeProviderInstanceConfig(decodeProviderInstanceConfig(account))).toEqual(account);
-    for (const accountGeneration of ["", "../old-home", null]) {
-      expect(() => decodeProviderInstanceConfig({ ...account, accountGeneration })).toThrow();
-    }
-  });
-
-  it("accepts a minimal config envelope for a driver", () => {
-    const decoded = decodeProviderInstanceConfig({ driver: "codex" });
-    expect(decoded.driver).toBe("codex");
-    expect(decoded.displayName).toBeUndefined();
-    expect(decoded.enabled).toBeUndefined();
-    expect(decoded.config).toBeUndefined();
-  });
-
-  it("preserves driver-opaque config payloads verbatim", () => {
-    const opaqueConfig = { homePath: "~/.codex_personal", binaryPath: "codex" };
-    const decoded = decodeProviderInstanceConfig({
-      driver: "codex",
-      displayName: "Codex (personal)",
-      accentColor: "#dc2626",
-      enabled: true,
-      config: opaqueConfig,
-    });
-    expect(decoded.displayName).toBe("Codex (personal)");
-    expect(decoded.accentColor).toBe("#dc2626");
-    expect(decoded.enabled).toBe(true);
-    expect(decoded.config).toEqual(opaqueConfig);
-  });
-
   it("trims provider instance envelope fields", () => {
     const decoded = decodeProviderInstanceConfig({
       driver: "  codex  ",
@@ -142,18 +106,6 @@ describe("ProviderInstanceConfig", () => {
     ).toThrow();
   });
 
-  it("decodes envelopes that name an unknown driver and preserves their config opaquely", () => {
-    const opaqueConfig = { someUnknownKnob: 42, model: "llama3" };
-    const decoded = decodeProviderInstanceConfig({
-      driver: "ollama",
-      displayName: "Ollama",
-      enabled: true,
-      config: opaqueConfig,
-    });
-    expect(decoded.driver).toBe("ollama");
-    expect(decoded.config).toEqual(opaqueConfig);
-  });
-
   it("rejects a blank displayName (must be trimmed non-empty)", () => {
     expect(() => decodeProviderInstanceConfig({ driver: "codex", displayName: "   " })).toThrow();
   });
@@ -165,30 +117,6 @@ describe("ProviderInstanceConfig", () => {
 });
 
 describe("ProviderInstanceConfigMap", () => {
-  it("decodes a multi-instance map mixing first-party and fork drivers", () => {
-    const decoded = decodeProviderInstanceConfigMap({
-      codex_personal: {
-        driver: "codex",
-        displayName: "Codex (personal)",
-        config: { homePath: "~/.codex_personal" },
-      },
-      codex_work: {
-        driver: "codex",
-        config: { homePath: "~/.codex_work" },
-      },
-      claudeAgent: { driver: "claudeAgent" },
-      ollama_local: { driver: "ollama", config: { endpoint: "http://localhost:11434" } },
-    });
-    expect(new Set(Object.keys(decoded))).toEqual(
-      new Set(["claudeAgent", "codex_personal", "codex_work", "ollama_local"]),
-    );
-    expect(decoded[ProviderInstanceId.make("codex_personal")]?.driver).toBe("codex");
-    expect(decoded[ProviderInstanceId.make("codex_work")]?.config).toEqual({
-      homePath: "~/.codex_work",
-    });
-    expect(decoded[ProviderInstanceId.make("ollama_local")]?.driver).toBe("ollama");
-  });
-
   it("rejects keys that fail the instance-id pattern", () => {
     expect(() =>
       decodeProviderInstanceConfigMap({

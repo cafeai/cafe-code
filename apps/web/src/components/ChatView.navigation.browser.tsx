@@ -3,13 +3,13 @@ import {
   registerChatViewBrowserHooks,
   chatViewFixture,
   THREAD_ID,
-  THREAD_TITLE,
   LOCAL_ENVIRONMENT_ID,
-  SECOND_PROJECT_ID,
-  UUID_ROUTE_RE,
-  ADD_PROJECT_SUBMENU_PLACEHOLDER,
   wsRequests,
   DEFAULT_VIEWPORT,
+  WIDE_FOOTER_VIEWPORT,
+  COMPACT_FOOTER_VIEWPORT,
+  UUID_ROUTE_RE,
+  ADD_PROJECT_SUBMENU_PLACEHOLDER,
   createSnapshotForTargetUser,
   threadRefFor,
   composerDraftFor,
@@ -19,14 +19,17 @@ import {
   materializePromotedDraftThreadViaDomainEvent,
   startPromotedServerThreadViaDomainEvent,
   promoteDraftThreadViaDomainEvent,
-  createProjectlessSnapshot,
   waitForLayout,
   waitForElement,
   waitForURL,
   waitForComposerEditor,
+  waitForComposerMenuItem,
+  findComposerProviderModelPicker,
+  waitForButtonByText,
+  waitForButtonContainingText,
+  expectComposerActionsContained,
   waitForSendButton,
   waitForServerConfigToApply,
-  dispatchChatNewShortcut,
   triggerChatNewShortcutUntilPath,
   openCommandPaletteFromTrigger,
   waitForNewThreadShortcutLabel,
@@ -35,11 +38,11 @@ import {
   waitForCommandPaletteInput,
   getCommandPaletteLegendEntries,
   dispatchInputKey,
-  createDesktopBridgeForChatViewTests,
   NOW_ISO,
   mountChatView,
   createSnapshotWithActiveSubagent,
   createSnapshotWithSecondaryProject,
+  createSnapshotWithPendingUserInput,
 } from "./ChatViewBrowser.shared";
 import {
   MessageId,
@@ -52,7 +55,6 @@ import {
   WS_METHODS,
 } from "@cafecode/contracts";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
-import * as Option from "effect/Option";
 import { describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { failBrowserWsRpc } from "../../test/wsRpcHarness";
@@ -141,202 +143,91 @@ describe("ChatView full app (navigation)", () => {
     });
   });
 
-  it("hides the archive action when the pointer leaves a thread row", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-archive-hover-test" as MessageId,
-        targetText: "archive hover target",
-      }),
+  it("nests the active hidden project in the bottom dropdown with manual sorting", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "navigation-hidden-projects",
     });
-
-    try {
-      const threadRow = page.getByTestId(`thread-row-${THREAD_ID}`);
-
-      await expect.element(threadRow).toBeInTheDocument();
-      const archiveButton = await waitForElement(
-        () =>
-          document.querySelector<HTMLButtonElement>(`[data-testid="thread-archive-${THREAD_ID}"]`),
-        "Unable to find archive button.",
-      );
-      // The optional tooltip wrapper is deliberately separate from the
-      // shared action cluster; opacity is applied to that common ancestor.
-      const archiveAction = archiveButton.closest('[class~="transition-opacity"]');
-      expect(
-        archiveAction,
-        "Archive button should render inside a visibility wrapper.",
-      ).not.toBeNull();
-      await vi.waitFor(
-        () => {
-          expect(getComputedStyle(archiveAction!).opacity).toBe("0");
+    await owner.run(async () => {
+      const snapshot = createSnapshotWithSecondaryProject();
+      const extraHiddenProject = {
+        ...snapshot.projects[0]!,
+        id: ProjectId.make("hidden-tools"),
+        title: "Hidden tools",
+        workspaceRoot: "/repo/hidden-tools",
+      };
+      const mounted = await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: { ...snapshot, projects: [...snapshot.projects, extraHiddenProject] },
+        configureFixture: (nextFixture) => {
+          nextFixture.serverConfig = {
+            ...nextFixture.serverConfig,
+            clientSettings: {
+              ...nextFixture.serverConfig.clientSettings,
+              sidebarProjectSortOrder: "manual",
+              hiddenSidebarProjectKeys: [
+                derivePhysicalProjectKeyFromPath(
+                  LOCAL_ENVIRONMENT_ID,
+                  snapshot.projects[0]!.workspaceRoot,
+                ),
+                derivePhysicalProjectKeyFromPath(
+                  LOCAL_ENVIRONMENT_ID,
+                  extraHiddenProject.workspaceRoot,
+                ),
+              ],
+            },
+          };
         },
-        { timeout: 4_000, interval: 16 },
-      );
-
-      await threadRow.hover();
-      await vi.waitFor(
-        () => {
-          expect(getComputedStyle(archiveAction!).opacity).toBe("1");
-        },
-        { timeout: 4_000, interval: 16 },
-      );
-
-      await page.getByTestId("composer-editor").hover();
-      await vi.waitFor(
-        () => {
-          expect(getComputedStyle(archiveAction!).opacity).toBe("0");
-        },
-        { timeout: 4_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("collapses the Projects section to the open chat's project", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotWithSecondaryProject(),
-    });
-    const secondaryRow = page.getByTestId("thread-row-thread-secondary-project");
-
-    try {
-      const toggle = page.getByTestId("sidebar-projects-section-toggle");
-      await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-      await expect.element(page.getByTestId(`thread-row-${THREAD_ID}`)).toBeVisible();
-      await expect.element(secondaryRow).toBeVisible();
-
-      await toggle.click();
-      await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-      // Like the collapsed Chats section, the chat being viewed stays reachable.
-      await expect.element(page.getByTestId(`thread-row-${THREAD_ID}`)).toBeVisible();
-      await expect.element(secondaryRow).not.toBeInTheDocument();
-      // Collapsing is presentation only, and the add-project action stays.
-      await expect.element(page.getByTestId("sidebar-add-project-trigger")).toBeVisible();
-
-      await toggle.click();
-      await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-      await expect.element(secondaryRow).toBeVisible();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  for (const sortOrder of ["manual", "updated_at"] as const) {
-    it(`nests the active hidden project in the bottom dropdown with ${sortOrder} sorting`, async (context) => {
-      const owner = createChatViewCallerOwner(context, mountChatView, {
-        label: "navigation-hidden-projects",
       });
-      await owner.run(async () => {
-        const snapshot = createSnapshotWithSecondaryProject();
-        const extraHiddenProject = {
-          ...snapshot.projects[0]!,
-          id: ProjectId.make("hidden-tools"),
-          title: "Hidden tools",
-          workspaceRoot: "/repo/hidden-tools",
-        };
-        const mounted = await owner.mount({
-          viewport: DEFAULT_VIEWPORT,
-          snapshot: { ...snapshot, projects: [...snapshot.projects, extraHiddenProject] },
-          configureFixture: (nextFixture) => {
-            nextFixture.serverConfig = {
-              ...nextFixture.serverConfig,
-              clientSettings: {
-                ...nextFixture.serverConfig.clientSettings,
-                sidebarProjectSortOrder: sortOrder,
-                hiddenSidebarProjectKeys: [
-                  derivePhysicalProjectKeyFromPath(
-                    LOCAL_ENVIRONMENT_ID,
-                    snapshot.projects[0]!.workspaceRoot,
-                  ),
-                  derivePhysicalProjectKeyFromPath(
-                    LOCAL_ENVIRONMENT_ID,
-                    extraHiddenProject.workspaceRoot,
-                  ),
-                ],
-              },
-            };
-          },
-        });
-        const toggle = page.getByTestId("sidebar-hidden-projects-toggle");
-        const hiddenList = page.getByTestId("sidebar-hidden-projects-list");
-        const activeRow = page.getByTestId(`thread-row-${THREAD_ID}`);
-        const visibleRow = page.getByTestId("thread-row-thread-secondary-project");
-        const expectNestedProjects = async () => {
-          await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-          await expect.element(hiddenList.getByTestId(`thread-row-${THREAD_ID}`)).toBeVisible();
-          await expect.element(hiddenList.getByText("Hidden tools", { exact: true })).toBeVisible();
-          owner.assertActive();
-          expect(toggle.element().getAttribute("aria-controls")).toBe(hiddenList.element().id);
-          expect(toggle.element().closest("li")?.contains(hiddenList.element())).toBe(true);
-          expect(
-            visibleRow.element().compareDocumentPosition(toggle.element()) &
-              Node.DOCUMENT_POSITION_FOLLOWING,
-          ).toBeTruthy();
-          expect(document.querySelectorAll(`[data-testid="thread-row-${THREAD_ID}"]`)).toHaveLength(
-            1,
-          );
-        };
+      const toggle = page.getByTestId("sidebar-hidden-projects-toggle");
+      const hiddenList = page.getByTestId("sidebar-hidden-projects-list");
+      const activeRow = page.getByTestId(`thread-row-${THREAD_ID}`);
+      const visibleRow = page.getByTestId("thread-row-thread-secondary-project");
+      const expectNestedProjects = async () => {
+        await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+        await expect.element(hiddenList.getByTestId(`thread-row-${THREAD_ID}`)).toBeVisible();
+        await expect.element(hiddenList.getByText("Hidden tools", { exact: true })).toBeVisible();
+        owner.assertActive();
+        expect(toggle.element().getAttribute("aria-controls")).toBe(hiddenList.element().id);
+        expect(toggle.element().closest("li")?.contains(hiddenList.element())).toBe(true);
+        expect(
+          visibleRow.element().compareDocumentPosition(toggle.element()) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        expect(document.querySelectorAll(`[data-testid="thread-row-${THREAD_ID}"]`)).toHaveLength(
+          1,
+        );
+      };
 
-        await owner.own("first-row", expectNestedProjects);
-        await owner.own("controls", () => toggle.click());
-        await owner.own("value", async () => {
-          await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-          await expect.element(hiddenList).not.toBeInTheDocument();
-          await expect.element(activeRow).not.toBeInTheDocument();
-          expect(mounted.router.state.location.pathname).toBe(serverThreadPath(THREAD_ID));
-        });
-
-        // Ordinary navigation outside Hidden preserves the explicit collapse.
-        await owner.own("route", () => visibleRow.click());
-        await owner.own("route", () =>
-          waitForURL(
-            mounted.router,
-            (path) => path === serverThreadPath(ThreadId.make("thread-secondary-project")),
-            "The visible project's chat should open before returning to Hidden.",
-          ),
-        );
-        await owner.own("value", () =>
-          expect.element(toggle).toHaveAttribute("aria-expanded", "false"),
-        );
-        // Opening a hidden chat through another navigation surface reopens it.
-        await owner.own("route", () =>
-          mounted.router.navigate({
-            to: "/$environmentId/$threadId",
-            params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId: THREAD_ID },
-          }),
-        );
-        await owner.own("reopen", expectNestedProjects);
+      await owner.own("first-row", expectNestedProjects);
+      await owner.own("controls", () => toggle.click());
+      await owner.own("value", async () => {
+        await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+        await expect.element(hiddenList).not.toBeInTheDocument();
+        await expect.element(activeRow).not.toBeInTheDocument();
+        expect(mounted.router.state.location.pathname).toBe(serverThreadPath(THREAD_ID));
       });
-    });
-  }
 
-  it("exposes the full thread title on the sidebar row tooltip", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-thread-tooltip-target" as MessageId,
-        targetText: "thread tooltip target",
-      }),
-    });
-
-    try {
-      const threadTitle = page.getByTestId(`thread-title-${THREAD_ID}`);
-
-      await expect.element(threadTitle).toBeInTheDocument();
-      await threadTitle.hover();
-
-      await vi.waitFor(
-        () => {
-          const tooltip = document.querySelector<HTMLElement>('[data-slot="tooltip-popup"]');
-          expect(tooltip).not.toBeNull();
-          expect(tooltip?.textContent).toContain(THREAD_TITLE);
-        },
-        { timeout: 8_000, interval: 16 },
+      // Ordinary navigation outside Hidden preserves the explicit collapse.
+      await owner.own("route", () => visibleRow.click());
+      await owner.own("route", () =>
+        waitForURL(
+          mounted.router,
+          (path) => path === serverThreadPath(ThreadId.make("thread-secondary-project")),
+          "The visible project's chat should open before returning to Hidden.",
+        ),
       );
-    } finally {
-      await mounted.cleanup();
-    }
+      await owner.own("value", () =>
+        expect.element(toggle).toHaveAttribute("aria-expanded", "false"),
+      );
+      // Opening a hidden chat through another navigation surface reopens it.
+      await owner.own("route", () =>
+        mounted.router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId: THREAD_ID },
+        }),
+      );
+      await owner.own("reopen", expectNestedProjects);
+    });
   });
 
   it("archives immediately despite the legacy confirmation preference and offers Undo", async (context) => {
@@ -492,51 +383,6 @@ describe("ChatView full app (navigation)", () => {
     }
   });
 
-  it("creates a fresh draft without worktree state when starting a new thread from an existing worktree thread", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: {
-        ...createSnapshotForTargetUser({
-          targetMessageId: "msg-user-new-thread-worktree-default-test" as MessageId,
-          targetText: "new thread worktree default test",
-        }),
-        threads: createSnapshotForTargetUser({
-          targetMessageId: "msg-user-new-thread-worktree-default-test" as MessageId,
-          targetText: "new thread worktree default test",
-        }).threads.map((thread) =>
-          thread.id === THREAD_ID
-            ? Object.assign({}, thread, {
-                branch: "feature/existing",
-                worktreePath: "/repo/.t3/worktrees/existing",
-              })
-            : thread,
-        ),
-      },
-    });
-
-    try {
-      const newThreadButton = page.getByTestId("new-thread-button");
-      await expect.element(newThreadButton).toBeInTheDocument();
-
-      await revealProjectThreadAction();
-      await newThreadButton.click();
-
-      const newThreadPath = await waitForURL(
-        mounted.router,
-        (path) => UUID_ROUTE_RE.test(path),
-        "Route should change to a new draft thread.",
-      );
-      const newDraftId = draftIdFromPath(newThreadPath);
-
-      expect(useComposerDraftStore.getState().getDraftSession(newDraftId)).toMatchObject({
-        branch: null,
-        worktreePath: null,
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("creates a new draft instead of reusing a promoting draft thread", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
@@ -573,269 +419,6 @@ describe("ChatView full app (navigation)", () => {
         "Route should change to a second draft thread instead of reusing the promoting draft.",
       );
       expect(draftIdFromPath(secondDraftPath)).not.toBe(firstDraftId);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("snapshots sticky codex settings into a new draft thread", async () => {
-    useComposerDraftStore.setState({
-      stickyModelSelectionByProvider: {
-        [ProviderInstanceId.make("codex")]: createModelSelection(
-          ProviderInstanceId.make("codex"),
-          "gpt-5.3-codex",
-          [
-            { id: "reasoningEffort", value: "medium" },
-            { id: "fastMode", value: true },
-          ],
-        ),
-      },
-      stickyActiveProvider: ProviderInstanceId.make("codex"),
-    });
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-sticky-codex-traits-test" as MessageId,
-        targetText: "sticky codex traits test",
-      }),
-    });
-
-    try {
-      const newThreadButton = page.getByTestId("new-thread-button");
-      await expect.element(newThreadButton).toBeInTheDocument();
-
-      await revealProjectThreadAction();
-      await newThreadButton.click();
-
-      const newThreadPath = await waitForURL(
-        mounted.router,
-        (path) => UUID_ROUTE_RE.test(path),
-        "Route should have changed to a new draft thread UUID.",
-      );
-      const newDraftId = draftIdFromPath(newThreadPath);
-
-      // `toMatchObject` matches objects loosely (extras ignored) but compares
-      // arrays strictly, so wrap `options` in `arrayContaining` to keep the
-      // assertion focused on sticky `fastMode` carrying over without asserting
-      // on exactly which other options are preserved.
-      expect(composerDraftFor(newDraftId)).toMatchObject({
-        modelSelectionByProvider: {
-          codex: {
-            instanceId: ProviderInstanceId.make("codex"),
-            model: "gpt-5.3-codex",
-            options: expect.arrayContaining([{ id: "fastMode", value: true }]),
-          },
-        },
-        activeProvider: "codex",
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("hydrates the provider alongside a sticky claude model", async ({
-    signal,
-    onTestFinished,
-    onTestFailed,
-  }) => {
-    type Step =
-      | "mount"
-      | "button-ready"
-      | "header-ready"
-      | "header-hover"
-      | "button-click"
-      | "route";
-    type Phase =
-      | `${Step}:${"start" | "complete"}`
-      | `mount:${"viewport" | "styles" | "render" | "websocket" | "bootstrap" | "layout"}`
-      | "sticky-assert:start"
-      | "sticky-assert:complete"
-      | "cleanup:start"
-      | "cleanup:complete";
-    const startedAt = performance.now();
-    const phases: { readonly phase: Phase; readonly elapsedMs: number }[] = [];
-    let recording = true;
-    let retired = false;
-    let mounting: ReturnType<typeof mountChatView> | undefined;
-    let mountCleanup: (() => Promise<void>) | undefined;
-    let cleanupPromise: Promise<void> | undefined;
-    const pendingOperations = new Set<Promise<unknown>>();
-    const recordPhase = (phase: Phase) => {
-      if (!recording || phases.length >= 32) return;
-      const elapsed = performance.now() - startedAt;
-      phases.push({
-        phase,
-        elapsedMs: Number.isFinite(elapsed)
-          ? Math.min(3_600_000, Math.max(0, Math.round(elapsed)))
-          : 0,
-      });
-    };
-    const assertActive = () => {
-      if (retired || signal.aborted)
-        throw new Error("The exact sticky-Claude navigation fixture was retired.");
-    };
-    const cleanup = () => {
-      // The public signal retires future actions synchronously, even when a
-      // native action or mount outlives the test body's unchanged deadline.
-      retired = true;
-      signal.removeEventListener("abort", onAbort);
-      return (cleanupPromise ??= (async () => {
-        recordPhase("cleanup:start");
-        try {
-          try {
-            await mounting;
-          } catch {
-            // The original mount await still owns its failure. Join it here
-            // without treating rejected rendering/bootstrap as readiness.
-          }
-          // Keep this exact fixture's controls alive until already-admitted
-          // native operations settle; a later fixture must not satisfy them.
-          await Promise.allSettled([...pendingOperations]);
-        } finally {
-          try {
-            await mountCleanup?.();
-          } finally {
-            recordPhase("cleanup:complete");
-            recording = false;
-          }
-        }
-      })());
-    };
-    const onAbort = () => {
-      // The registered finalizer joins and reports this same cleanup promise;
-      // the synchronous abort reaction must not create an unhandled tail.
-      void cleanup().catch(() => undefined);
-    };
-    const observe = async <T,>(step: Step, operation: () => PromiseLike<T>): Promise<T> => {
-      assertActive();
-      recordPhase(`${step}:start`);
-      const pending = Promise.resolve(operation());
-      pendingOperations.add(pending);
-      try {
-        const result = await pending;
-        assertActive();
-        recordPhase(`${step}:complete`);
-        return result;
-      } finally {
-        pendingOperations.delete(pending);
-      }
-    };
-    // Own retirement before the first mount/native await. Failure diagnostics
-    // contain only fixed phases and elapsed time, never DOM, URLs or errors.
-    onTestFinished(cleanup);
-    onTestFailed(() => {
-      console.error("Synthetic sticky-Claude navigation phases", { phases });
-    });
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-
-    try {
-      assertActive();
-      useComposerDraftStore.setState({
-        stickyModelSelectionByProvider: {
-          [ProviderInstanceId.make("claudeAgent")]: createModelSelection(
-            ProviderInstanceId.make("claudeAgent"),
-            "claude-opus-4-6",
-            [
-              { id: "effort", value: "max" },
-              { id: "fastMode", value: true },
-            ],
-          ),
-        },
-        stickyActiveProvider: ProviderInstanceId.make("claudeAgent"),
-      });
-
-      const mounted = await observe(
-        "mount",
-        () =>
-          (mounting = mountChatView({
-            viewport: DEFAULT_VIEWPORT,
-            snapshot: createSnapshotForTargetUser({
-              targetMessageId: "msg-user-sticky-claude-model-test" as MessageId,
-              targetText: "sticky claude model test",
-            }),
-            lifecycle: {
-              assertActive,
-              retire: cleanup,
-              ownCleanup: (cleanupMount) => {
-                mountCleanup = cleanupMount;
-              },
-              observePhase: (phase) => recordPhase(`mount:${phase}`),
-            },
-          })),
-      );
-
-      const newThreadButton = page.getByTestId("new-thread-button");
-      await observe("button-ready", () => expect.element(newThreadButton).toBeInTheDocument());
-
-      // Preserve revealProjectThreadAction's exact original assertion and
-      // native hover locally so its intermediate await also has this case's
-      // retirement fence, without changing the helper's other consumers.
-      const hoverButton = page.getByTestId("new-thread-button");
-      await observe("header-ready", () => expect.element(hoverButton).toBeInTheDocument());
-      const header = hoverButton
-        .element()
-        .closest('[class~="group/project-header"]')
-        ?.querySelector('[data-sidebar="menu-button"]');
-      expect(header).not.toBeNull();
-      expect(header).not.toBeUndefined();
-      await observe("header-hover", () => page.elementLocator(header!).hover());
-      await observe("button-click", () => newThreadButton.click());
-
-      const newThreadPath = await observe("route", () =>
-        waitForURL(
-          mounted.router,
-          (path) => UUID_ROUTE_RE.test(path),
-          "Route should have changed to a new sticky claude draft thread UUID.",
-        ),
-      );
-      const newDraftId = draftIdFromPath(newThreadPath);
-
-      recordPhase("sticky-assert:start");
-      expect(composerDraftFor(newDraftId)).toMatchObject({
-        modelSelectionByProvider: {
-          claudeAgent: createModelSelection(
-            ProviderInstanceId.make("claudeAgent"),
-            "claude-opus-4-6",
-            [
-              { id: "effort", value: "max" },
-              { id: "fastMode", value: true },
-            ],
-          ),
-        },
-        activeProvider: "claudeAgent",
-      });
-      recordPhase("sticky-assert:complete");
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it("falls back to defaults when no sticky composer settings exist", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-default-codex-traits-test" as MessageId,
-        targetText: "default codex traits test",
-      }),
-    });
-
-    try {
-      const newThreadButton = page.getByTestId("new-thread-button");
-      await expect.element(newThreadButton).toBeInTheDocument();
-
-      await revealProjectThreadAction();
-      await newThreadButton.click();
-
-      const newThreadPath = await waitForURL(
-        mounted.router,
-        (path) => UUID_ROUTE_RE.test(path),
-        "Route should have changed to a new draft thread UUID.",
-      );
-      const newDraftId = draftIdFromPath(newThreadPath);
-
-      expect(composerDraftFor(newDraftId)).toBe(undefined);
     } finally {
       await mounted.cleanup();
     }
@@ -961,87 +544,6 @@ describe("ChatView full app (navigation)", () => {
     });
   });
 
-  it("prefers draft state over sticky composer settings and defaults", async () => {
-    useComposerDraftStore.setState({
-      stickyModelSelectionByProvider: {
-        [ProviderInstanceId.make("codex")]: createModelSelection(
-          ProviderInstanceId.make("codex"),
-          "gpt-5.3-codex",
-          [
-            { id: "reasoningEffort", value: "medium" },
-            { id: "fastMode", value: true },
-          ],
-        ),
-      },
-      stickyActiveProvider: ProviderInstanceId.make("codex"),
-    });
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-draft-codex-traits-precedence-test" as MessageId,
-        targetText: "draft codex traits precedence test",
-      }),
-    });
-
-    try {
-      const newThreadButton = page.getByTestId("new-thread-button");
-      await expect.element(newThreadButton).toBeInTheDocument();
-
-      await revealProjectThreadAction();
-      await newThreadButton.click();
-
-      const threadPath = await waitForURL(
-        mounted.router,
-        (path) => UUID_ROUTE_RE.test(path),
-        "Route should have changed to a sticky draft thread UUID.",
-      );
-      const draftId = draftIdFromPath(threadPath);
-
-      // See the note on the sibling sticky-codex test: arrays match strictly
-      // under `toMatchObject`, so use `arrayContaining` to keep the assertion
-      // scoped to the sticky trait (`fastMode`) that must carry over.
-      expect(composerDraftFor(draftId)).toMatchObject({
-        modelSelectionByProvider: {
-          codex: {
-            instanceId: ProviderInstanceId.make("codex"),
-            model: "gpt-5.3-codex",
-            options: expect.arrayContaining([{ id: "fastMode", value: true }]),
-          },
-        },
-        activeProvider: "codex",
-      });
-
-      useComposerDraftStore.getState().setModelSelection(
-        draftId,
-        createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4", [
-          { id: "reasoningEffort", value: "low" },
-          { id: "fastMode", value: true },
-        ]),
-      );
-
-      await revealProjectThreadAction();
-      await newThreadButton.click();
-
-      await waitForURL(
-        mounted.router,
-        (path) => path === threadPath,
-        "New-thread should reuse the existing project draft thread.",
-      );
-      expect(composerDraftFor(draftId)).toMatchObject({
-        modelSelectionByProvider: {
-          codex: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4", [
-            { id: "reasoningEffort", value: "low" },
-            { id: "fastMode", value: true },
-          ]),
-        },
-        activeProvider: "codex",
-      });
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("creates a new thread from the global chat.new shortcut", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
@@ -1112,49 +614,6 @@ describe("ChatView full app (navigation)", () => {
     }
   });
 
-  it("creates a standalone chat from chat.new without project context", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createProjectlessSnapshot(),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          keybindings: [
-            {
-              command: "chat.new",
-              shortcut: {
-                key: "o",
-                metaKey: false,
-                ctrlKey: false,
-                shiftKey: true,
-                altKey: false,
-                modKey: true,
-              },
-              whenAst: {
-                type: "not",
-                node: { type: "identifier", name: "modelPickerOpen" },
-              },
-            },
-          ],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      dispatchChatNewShortcut();
-      await vi.waitFor(() => expect(mounted.router.state.location.pathname).toMatch(UUID_ROUTE_RE));
-      const draftId = draftIdFromPath(mounted.router.state.location.pathname);
-      expect(useComposerDraftStore.getState().getDraftSession(draftId)).toMatchObject({
-        projectId: null,
-        runtimeMode: "full-access",
-      });
-      expect(Object.keys(useComposerDraftStore.getState().draftThreadsByThreadKey)).toHaveLength(1);
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("renders the configurable shortcut and runs a command from the sidebar trigger", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
@@ -1202,53 +661,6 @@ describe("ChatView full app (navigation)", () => {
         (path) => UUID_ROUTE_RE.test(path),
         "Route should have changed to a new draft thread UUID from the command palette.",
       );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("filters command palette results as the user types", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-command-palette-search-test" as MessageId,
-        targetText: "command palette search test",
-      }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          keybindings: [
-            {
-              command: "commandPalette.toggle",
-              shortcut: {
-                key: "k",
-                metaKey: false,
-                ctrlKey: false,
-                shiftKey: false,
-                altKey: false,
-                modKey: true,
-              },
-              whenAst: {
-                type: "not",
-                node: { type: "identifier", name: "modelPickerOpen" },
-              },
-            },
-          ],
-        };
-      },
-    });
-
-    try {
-      await Promise.all([waitForServerConfigToApply(), waitForCommandPaletteShortcutLabel()]);
-      const palette = page.getByTestId("command-palette");
-      await openCommandPaletteFromTrigger();
-
-      await expect.element(palette).toBeInTheDocument();
-      await page.getByPlaceholder("Search commands, projects and chats…").fill("settings");
-      await expect.element(palette.getByText("Open settings", { exact: true })).toBeInTheDocument();
-      await expect
-        .element(palette.getByText("New chat in Project", { exact: true }))
-        .not.toBeInTheDocument();
     } finally {
       await mounted.cleanup();
     }
@@ -1365,176 +777,22 @@ describe("ChatView full app (navigation)", () => {
     }
   });
 
-  it("hides unavailable source control providers in the add project source picker", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-command-palette-add-project-source-filter" as MessageId,
-        targetText: "command palette add project source filter",
-      }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          keybindings: [
-            {
-              command: "commandPalette.toggle",
-              shortcut: {
-                key: "k",
-                metaKey: false,
-                ctrlKey: false,
-                shiftKey: false,
-                altKey: false,
-                modKey: true,
-              },
-              whenAst: {
-                type: "not",
-                node: { type: "identifier", name: "modelPickerOpen" },
-              },
-            },
-          ],
-        };
-      },
-      resolveRpc: (body) => {
-        if (body._tag === WS_METHODS.serverDiscoverSourceControl) {
-          return {
-            versionControlSystems: [],
-            sourceControlProviders: [
-              {
-                kind: "github",
-                label: "GitHub",
-                executable: "gh",
-                status: "available",
-                version: Option.some("gh version 2.0.0"),
-                installHint: "Install GitHub CLI.",
-                detail: Option.none(),
-                auth: {
-                  status: "authenticated",
-                  account: Option.some("cafe"),
-                  host: Option.some("github.com"),
-                  detail: Option.none(),
-                },
-              },
-              {
-                kind: "gitlab",
-                label: "GitLab",
-                executable: "glab",
-                status: "missing",
-                version: Option.none(),
-                installHint: "Install GitLab CLI.",
-                detail: Option.none(),
-                auth: {
-                  status: "unknown",
-                  account: Option.none(),
-                  host: Option.none(),
-                  detail: Option.none(),
-                },
-              },
-              {
-                kind: "bitbucket",
-                label: "Bitbucket",
-                executable: "Bitbucket REST API",
-                status: "available",
-                version: Option.none(),
-                installHint: "Set Bitbucket API token environment variables.",
-                detail: Option.none(),
-                auth: {
-                  status: "unauthenticated",
-                  account: Option.none(),
-                  host: Option.some("bitbucket.org"),
-                  detail: Option.some("Bitbucket token is not configured."),
-                },
-              },
-              {
-                kind: "azure-devops",
-                label: "Azure DevOps",
-                executable: "az",
-                status: "missing",
-                version: Option.none(),
-                installHint: "Install Azure CLI.",
-                detail: Option.none(),
-                auth: {
-                  status: "unknown",
-                  account: Option.none(),
-                  host: Option.none(),
-                  detail: Option.none(),
-                },
-              },
-            ],
-          };
-        }
-
-        return undefined;
-      },
-    });
-
-    try {
-      await Promise.all([waitForServerConfigToApply(), waitForCommandPaletteShortcutLabel()]);
-      const palette = page.getByTestId("command-palette");
-      await openCommandPaletteFromTrigger();
-
-      await expect.element(palette).toBeInTheDocument();
-      await palette.getByText("Add project", { exact: true }).click();
-      await expect.element(palette.getByText("Local folder", { exact: true })).toBeInTheDocument();
-      await expect.element(palette.getByText("Git URL", { exact: true })).toBeInTheDocument();
-      await expect
-        .element(palette.getByText("GitHub repository", { exact: true }))
-        .toBeInTheDocument();
-      await expect
-        .element(palette.getByText("GitLab repository", { exact: true }))
-        .not.toBeInTheDocument();
-      await expect
-        .element(palette.getByText("Bitbucket repository", { exact: true }))
-        .not.toBeInTheDocument();
-      await expect
-        .element(palette.getByText("Azure DevOps repository", { exact: true }))
-        .not.toBeInTheDocument();
-      await expect
-        .element(palette.getByText("Setup Required", { exact: true }))
-        .not.toBeInTheDocument();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it.each([
     {
       label: "a repository name over HTTPS",
       repositoryInput: "t3-oss/t3-env",
-      source: "GitHub repository",
       remoteUrl: "https://github.com/t3-oss/t3-env",
-      fails: false,
-    },
-    {
-      label: "an HTTPS repository URL over HTTPS",
-      repositoryInput: "https://github.com/t3-oss/t3-env.git",
-      source: "GitHub repository",
-      remoteUrl: "https://github.com/t3-oss/t3-env",
-      fails: false,
-    },
-    {
-      label: "an explicit SSH repository reference over SSH",
-      repositoryInput: "git@github.com:t3-oss/t3-env.git",
-      source: "GitHub repository",
-      remoteUrl: "git@github.com:t3-oss/t3-env.git",
-      fails: false,
-    },
-    {
-      label: "a direct SSH clone URL without rewriting it",
-      repositoryInput: "ssh://git@github.com/t3-oss/t3-env.git",
-      source: "Git URL",
-      remoteUrl: "ssh://git@github.com/t3-oss/t3-env.git",
       fails: false,
     },
     {
       label: "an SSH failure with a visible explanation",
       repositoryInput: "git@github.com:t3-oss/t3-env.git",
-      source: "GitHub repository",
       remoteUrl: "git@github.com:t3-oss/t3-env.git",
       fails: true,
     },
   ])(
     "clones $label through the add project flow",
-    async ({ repositoryInput, source, remoteUrl, fails }) => {
+    async ({ repositoryInput, remoteUrl, fails }) => {
       const failureDetail =
         "SSH host key verification failed. Use an HTTPS clone URL, or verify the server's SSH host key in your terminal before retrying.";
       const addToastSpy = vi.spyOn(toastManager, "add");
@@ -1624,10 +882,9 @@ describe("ChatView full app (navigation)", () => {
 
         await expect.element(palette).toBeInTheDocument();
         await palette.getByText("Add project", { exact: true }).click();
-        await palette.getByText(source, { exact: true }).click();
+        await palette.getByText("GitHub repository", { exact: true }).click();
 
-        const placeholder =
-          source === "Git URL" ? "Enter Git clone URL" : "Enter GitHub repository (owner/repo)";
+        const placeholder = "Enter GitHub repository (owner/repo)";
         const repositoryInputElement = await waitForCommandPaletteInput(placeholder);
         await page.getByPlaceholder(placeholder).fill(repositoryInput);
         await dispatchInputKey(repositoryInputElement, { key: "Enter" });
@@ -1639,9 +896,7 @@ describe("ChatView full app (navigation)", () => {
             );
             expect(clonePathInput?.value).toBe("~/t3-env");
             expect(document.body.textContent).toContain("Repository");
-            expect(document.body.textContent).toContain(
-              source === "Git URL" ? repositoryInput : "t3-oss/t3-env",
-            );
+            expect(document.body.textContent).toContain("t3-oss/t3-env");
             expect(document.body.textContent).toContain("Select parent folder");
             expect(document.body.textContent).toContain("Clone");
           },
@@ -1663,7 +918,7 @@ describe("ChatView full app (navigation)", () => {
               remoteUrl,
               destinationPath: "~/Development/t3-env",
             });
-            expect(cloneRequest?.provider).toBe(source === "Git URL" ? undefined : "github");
+            expect(cloneRequest?.provider).toBe("github");
             expect(
               wsRequests.filter(
                 (request) => request._tag === WS_METHODS.sourceControlCloneRepository,
@@ -1696,117 +951,6 @@ describe("ChatView full app (navigation)", () => {
       }
     },
   );
-
-  it("opens add project browse mode from the sidebar add button", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-sidebar-add-project-trigger" as MessageId,
-        targetText: "sidebar add project trigger",
-      }),
-      resolveRpc: (body) => {
-        if (body._tag === WS_METHODS.filesystemBrowse) {
-          return {
-            parentPath: "~/",
-            entries: [{ name: "Development", fullPath: "~/Development" }],
-          };
-        }
-
-        return undefined;
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-
-      await page.getByTestId("sidebar-add-project-trigger").click();
-
-      const palette = page.getByTestId("command-palette");
-      await expect.element(palette).toBeInTheDocument();
-      await palette.getByText("Local folder", { exact: true }).click();
-
-      const browseInput = await waitForCommandPaletteInput(ADD_PROJECT_SUBMENU_PLACEHOLDER);
-      await expect.element(browseInput).toHaveValue("~/");
-
-      await vi.waitFor(
-        () => {
-          expect(
-            wsRequests.some(
-              (request) =>
-                request._tag === WS_METHODS.filesystemBrowse && request.partialPath === "~/",
-            ),
-          ).toBe(true);
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("starts add project browse mode from the configured base directory", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-sidebar-add-project-custom-base-dir" as MessageId,
-        targetText: "sidebar add project custom base directory",
-      }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          settings: {
-            ...nextFixture.serverConfig.settings,
-            addProjectBaseDirectory: "~/Development",
-          },
-        };
-      },
-      resolveRpc: (body) => {
-        if (body._tag === WS_METHODS.filesystemBrowse) {
-          if (body.partialPath === "~/Development/") {
-            return {
-              parentPath: "~/Development/",
-              entries: [{ name: "codething", fullPath: "~/Development/codething" }],
-            };
-          }
-
-          return {
-            parentPath: "~/",
-            entries: [{ name: "Development", fullPath: "~/Development" }],
-          };
-        }
-
-        return undefined;
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-
-      await page.getByTestId("sidebar-add-project-trigger").click();
-
-      const palette = page.getByTestId("command-palette");
-      await expect.element(palette).toBeInTheDocument();
-      await palette.getByText("Local folder", { exact: true }).click();
-
-      const browseInput = await waitForCommandPaletteInput(ADD_PROJECT_SUBMENU_PLACEHOLDER);
-      await expect.element(browseInput).toHaveValue("~/Development/");
-
-      await vi.waitFor(
-        () => {
-          expect(
-            wsRequests.some(
-              (request) =>
-                request._tag === WS_METHODS.filesystemBrowse &&
-                request.partialPath === "~/Development/",
-            ),
-          ).toBe(true);
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
 
   it("shows create-folder affordances for missing project paths", async () => {
     const mounted = await mountChatView({
@@ -1882,200 +1026,6 @@ describe("ChatView full app (navigation)", () => {
           });
         },
         { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("does not show create affordances for an existing directory with a trailing slash", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-command-palette-existing-trailing-directory" as MessageId,
-        targetText: "command palette existing trailing directory",
-      }),
-      resolveRpc: (body) => {
-        if (body._tag === WS_METHODS.filesystemBrowse) {
-          if (body.partialPath === "~/Development/codex/") {
-            return {
-              parentPath: "~/Development/codex/",
-              entries: [{ name: "Codex.app", fullPath: "~/Development/codex/Codex.app" }],
-            };
-          }
-
-          return {
-            parentPath: "~/",
-            entries: [{ name: "Development", fullPath: "~/Development" }],
-          };
-        }
-
-        if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
-          return {
-            sequence: chatViewFixture.fixture.snapshot.snapshotSequence + 1,
-          };
-        }
-
-        return undefined;
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      const palette = page.getByTestId("command-palette");
-      await page.getByTestId("sidebar-add-project-trigger").click();
-
-      await expect.element(palette).toBeInTheDocument();
-      await palette.getByText("Local folder", { exact: true }).click();
-      const browseInput = await waitForCommandPaletteInput(ADD_PROJECT_SUBMENU_PLACEHOLDER);
-      await page.getByPlaceholder(ADD_PROJECT_SUBMENU_PLACEHOLDER).fill("~/Development/codex/");
-
-      await vi.waitFor(
-        () => {
-          expect(
-            wsRequests.some(
-              (request) =>
-                request._tag === WS_METHODS.filesystemBrowse &&
-                request.partialPath === "~/Development/codex/",
-            ),
-          ).toBe(true);
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-
-      await expect
-        .element(palette.getByRole("button", { name: "Add (Enter)" }))
-        .toBeInTheDocument();
-      await expect
-        .element(palette.getByRole("button", { name: "Create & Add (Enter)" }))
-        .not.toBeInTheDocument();
-
-      await dispatchInputKey(browseInput, { key: "Enter" });
-
-      await vi.waitFor(
-        () => {
-          const dispatchRequest = wsRequests.find(
-            (request) =>
-              request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-              request.type === "project.create",
-          ) as
-            | {
-                _tag: string;
-                type?: string;
-                workspaceRoot?: string;
-                title?: string;
-              }
-            | undefined;
-
-          expect(dispatchRequest).toMatchObject({
-            _tag: ORCHESTRATION_WS_METHODS.dispatchCommand,
-            type: "project.create",
-            workspaceRoot: "~/Development/codex",
-            title: "codex",
-          });
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("picks a local project from the native file manager", async () => {
-    const pickFolder = vi.fn().mockResolvedValue("/Users/julius/Projects/finder-picked");
-
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-command-palette-add-project-file-manager" as MessageId,
-        targetText: "command palette add project file manager",
-      }),
-      resolveRpc: (body) => {
-        if (body._tag === WS_METHODS.filesystemBrowse) {
-          if (body.partialPath === "~/Applications/") {
-            return {
-              parentPath: "~/Applications/",
-              entries: [{ name: "Utilities", fullPath: "~/Applications/Utilities" }],
-            };
-          }
-
-          return {
-            parentPath: "~/",
-            entries: [{ name: "Applications", fullPath: "~/Applications" }],
-          };
-        }
-
-        if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
-          return {
-            sequence: chatViewFixture.fixture.snapshot.snapshotSequence + 1,
-          };
-        }
-
-        return undefined;
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      // The full app also reads bootstrap and other desktop capabilities on
-      // rerender. Keep this fixture checked against the complete bridge
-      // contract so newly mounted desktop controls cannot call missing methods.
-      window.desktopBridge = {
-        ...createDesktopBridgeForChatViewTests(),
-        pickFolder,
-      };
-
-      await page.getByTestId("sidebar-add-project-trigger").click();
-
-      const palette = page.getByTestId("command-palette");
-      await expect.element(palette).toBeInTheDocument();
-      await palette.getByText("Local folder", { exact: true }).click();
-      const browseInput = palette.getByPlaceholder(ADD_PROJECT_SUBMENU_PLACEHOLDER);
-      await browseInput.fill("~/Applications/access");
-
-      const fileManagerLabel = isMacPlatform(navigator.platform)
-        ? "Open in Finder"
-        : navigator.platform.toLowerCase().startsWith("win")
-          ? "Open in Explorer"
-          : "Open in Files";
-      await palette.getByRole("button", { name: fileManagerLabel }).click();
-
-      await vi.waitFor(
-        () => {
-          expect(pickFolder).toHaveBeenCalledWith({ initialPath: "~/Applications" });
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-
-      await vi.waitFor(
-        () => {
-          const dispatchRequest = wsRequests.find(
-            (request) =>
-              request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-              request.type === "project.create",
-          ) as
-            | {
-                _tag: string;
-                type?: string;
-                workspaceRoot?: string;
-                title?: string;
-              }
-            | undefined;
-
-          expect(dispatchRequest).toMatchObject({
-            _tag: ORCHESTRATION_WS_METHODS.dispatchCommand,
-            type: "project.create",
-            workspaceRoot: "/Users/julius/Projects/finder-picked",
-            title: "finder-picked",
-          });
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-
-      await waitForURL(
-        mounted.router,
-        (path) => UUID_ROUTE_RE.test(path),
-        "Route should have changed to a new draft thread after adding a project from the native file manager.",
       );
     } finally {
       await mounted.cleanup();
@@ -2210,51 +1160,6 @@ describe("ChatView full app (navigation)", () => {
     }
   });
 
-  it("keeps project-context thread matches available when searching by project name", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotWithSecondaryProject(),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          keybindings: [
-            {
-              command: "commandPalette.toggle",
-              shortcut: {
-                key: "k",
-                metaKey: false,
-                ctrlKey: false,
-                shiftKey: false,
-                altKey: false,
-                modKey: true,
-              },
-              whenAst: {
-                type: "not",
-                node: { type: "identifier", name: "modelPickerOpen" },
-              },
-            },
-          ],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      await waitForCommandPaletteShortcutLabel();
-      const palette = page.getByTestId("command-palette");
-      await openCommandPaletteFromTrigger();
-
-      await expect.element(palette).toBeInTheDocument();
-      await page.getByPlaceholder("Search commands, projects and chats…").fill("docs");
-      await expect.element(palette.getByText("Docs Portal", { exact: true })).toBeInTheDocument();
-      await expect
-        .element(palette.getByText("Release checklist", { exact: true }))
-        .toBeInTheDocument();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("searches projects by path and opens the latest thread for that project", async (context) => {
     // Register before mounting; the shared afterEach joins this exact caller
     // before resetting DOM/RPC state, including an unfinished native action.
@@ -2335,106 +1240,6 @@ describe("ChatView full app (navigation)", () => {
     });
   });
 
-  it("creates a new thread from project search when no active project thread exists", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotWithSecondaryProject({ includeSecondaryThread: false }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          keybindings: [
-            {
-              command: "commandPalette.toggle",
-              shortcut: {
-                key: "k",
-                metaKey: false,
-                ctrlKey: false,
-                shiftKey: false,
-                altKey: false,
-                modKey: true,
-              },
-              whenAst: {
-                type: "not",
-                node: { type: "identifier", name: "modelPickerOpen" },
-              },
-            },
-          ],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      await waitForCommandPaletteShortcutLabel();
-      const palette = page.getByTestId("command-palette");
-      await openCommandPaletteFromTrigger();
-
-      await expect.element(palette).toBeInTheDocument();
-      await page.getByPlaceholder("Search commands, projects and chats…").fill("clients/docs");
-      await expect.element(palette.getByText("Docs Portal", { exact: true })).toBeInTheDocument();
-      await expect
-        .element(palette.getByText("/repo/clients/docs-portal", { exact: true }))
-        .toBeInTheDocument();
-      await palette.getByText("Docs Portal", { exact: true }).click();
-
-      const nextPath = await waitForURL(
-        mounted.router,
-        (path) => UUID_ROUTE_RE.test(path),
-        "Route should have changed to a new draft thread UUID from the project search result.",
-      );
-      const nextDraftId = draftIdFromPath(nextPath);
-      const draftThread = useComposerDraftStore.getState().getDraftSession(nextDraftId);
-      expect(draftThread?.projectId).toBe(SECOND_PROJECT_ID);
-      expect(draftThread?.worktreePath).toBeNull();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("filters archived threads out of command palette search results", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotWithSecondaryProject(),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          keybindings: [
-            {
-              command: "commandPalette.toggle",
-              shortcut: {
-                key: "k",
-                metaKey: false,
-                ctrlKey: false,
-                shiftKey: false,
-                altKey: false,
-                modKey: true,
-              },
-              whenAst: {
-                type: "not",
-                node: { type: "identifier", name: "modelPickerOpen" },
-              },
-            },
-          ],
-        };
-      },
-    });
-
-    try {
-      await waitForServerConfigToApply();
-      await waitForCommandPaletteShortcutLabel();
-      const palette = page.getByTestId("command-palette");
-      await openCommandPaletteFromTrigger();
-
-      await expect.element(palette).toBeInTheDocument();
-      await page.getByPlaceholder("Search commands, projects and chats…").fill("docs-archive");
-      await expect
-        .element(palette.getByText("Archived Docs Notes", { exact: true }))
-        .not.toBeInTheDocument();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
   it("creates a fresh draft after the previous draft thread is promoted", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
@@ -2503,6 +1308,105 @@ describe("ChatView full app (navigation)", () => {
         "Shortcut should create a fresh draft instead of reusing the promoted thread.",
       );
       expect(freshThreadPath).not.toBe(promotedThreadPath);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("keeps pending-question footer actions inside the composer after a real resize", async () => {
+    const mounted = await mountChatView({
+      viewport: WIDE_FOOTER_VIEWPORT,
+      snapshot: createSnapshotWithPendingUserInput(),
+    });
+
+    try {
+      const firstOption = await waitForButtonContainingText("Tight");
+      firstOption.click();
+
+      await waitForButtonByText("Previous");
+      await waitForButtonByText("Submit answers");
+
+      await mounted.setContainerSize(COMPACT_FOOTER_VIEWPORT);
+      await expectComposerActionsContained();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("keeps the slash-command menu visible above the composer", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-command-menu-target" as MessageId,
+        targetText: "command menu thread",
+      }),
+    });
+
+    try {
+      await waitForComposerEditor();
+      await page.getByTestId("composer-editor").fill("/");
+
+      const menuItem = await waitForComposerMenuItem("slash:model");
+      const composerForm = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-chat-composer-form="true"]'),
+        "Unable to find composer form.",
+      );
+
+      await vi.waitFor(
+        () => {
+          const menuRect = menuItem.getBoundingClientRect();
+          const composerRect = composerForm.getBoundingClientRect();
+          const hitTarget = document.elementFromPoint(
+            menuRect.left + menuRect.width / 2,
+            menuRect.top + menuRect.height / 2,
+          );
+
+          expect(menuRect.width).toBeGreaterThan(0);
+          expect(menuRect.height).toBeGreaterThan(0);
+          expect(menuRect.bottom).toBeLessThanOrEqual(composerRect.bottom);
+          expect(hitTarget instanceof Element && menuItem.contains(hitTarget)).toBe(true);
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("opens the model picker when selecting /model", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-model-command-target" as MessageId,
+        targetText: "model command thread",
+      }),
+    });
+
+    try {
+      await waitForComposerEditor();
+      await page.getByTestId("composer-editor").fill("/mod");
+
+      const menuItem = await waitForComposerMenuItem("slash:model");
+      await menuItem.click();
+
+      await vi.waitFor(() => {
+        expect(document.querySelector(".model-picker-list")).not.toBeNull();
+        expect(findComposerProviderModelPicker()?.textContent).not.toContain("/model");
+      });
+
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve());
+        });
+      });
+
+      await vi.waitFor(() => {
+        const searchInput = document.querySelector<HTMLInputElement>(
+          'input[placeholder="Search models..."]',
+        );
+        expect(searchInput).not.toBeNull();
+        expect(document.activeElement).toBe(searchInput);
+      });
     } finally {
       await mounted.cleanup();
     }

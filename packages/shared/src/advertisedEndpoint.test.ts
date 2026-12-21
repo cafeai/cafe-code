@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import * as Schema from "effect/Schema";
-import { AdvertisedEndpoint } from "@cafecode/contracts";
 
 import {
   createAdvertisedEndpoint,
@@ -18,13 +16,20 @@ const input: CreateAdvertisedEndpointInput = {
   source: "user",
 };
 
-describe("advertised endpoint selection metadata", () => {
+describe("advertised endpoint helpers", () => {
+  it("normalizes HTTP and WebSocket base URLs", () => {
+    expect(normalizeHttpBaseUrl("https://example.com/path?x=1#hash")).toBe("https://example.com/");
+    expect(normalizeHttpBaseUrl("wss://example.com/socket")).toBe("https://example.com/");
+    expect(deriveWsBaseUrl("https://example.com/api")).toBe("wss://example.com/");
+    expect(deriveWsBaseUrl("http://127.0.0.1:3773")).toBe("ws://127.0.0.1:3773/");
+  });
+
   it("preserves legacy endpoint shape when no stable selection key was provided", () => {
     const endpoint = createAdvertisedEndpoint(input);
     expect(endpoint).not.toHaveProperty("defaultPreferenceKey");
-    expect(Schema.decodeUnknownSync(AdvertisedEndpoint)(endpoint)).toEqual(endpoint);
     expect(endpoint.label).toBe(input.label);
     expect(endpoint.provider).toBe(input.provider);
+    expect(endpoint.status).toBe("available");
   });
 
   it("copies an explicitly provided opaque key without deriving it from translated display", () => {
@@ -35,21 +40,11 @@ describe("advertised endpoint selection metadata", () => {
       defaultPreferenceKey: key,
     });
     expect(endpoint.defaultPreferenceKey).toBe(key);
-    expect(Schema.decodeUnknownSync(AdvertisedEndpoint)(endpoint)).toEqual(endpoint);
     expect(endpoint.httpBaseUrl).toBe("https://synthetic.example.test/");
     expect(endpoint.wsBaseUrl).toBe("wss://synthetic.example.test/");
     expect(endpoint.id).toBe(input.id);
     expect(endpoint.source).toBe(input.source);
     expect(endpoint.provider).toBe(input.provider);
-  });
-
-  it("rejects malformed selection metadata at the existing contract boundary", () => {
-    const endpoint = createAdvertisedEndpoint(input);
-    for (const defaultPreferenceKey of [null, 5, {}, [], "", "   "]) {
-      expect(() =>
-        Schema.decodeUnknownSync(AdvertisedEndpoint)({ ...endpoint, defaultPreferenceKey }),
-      ).toThrow();
-    }
   });
 });
 

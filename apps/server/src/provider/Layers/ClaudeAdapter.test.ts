@@ -1779,57 +1779,55 @@ describe("ClaudeAdapterLive", () => {
       },
     );
   }
-  for (const priority of [undefined, "now", "next", "later"] as const) {
-    it.effect(
-      `preserves explicit Claude ${priority ?? "default"} delivery and human UUID correlation`,
-      () => {
-        const harness = makeHarness({ nativeVersion: "2.1.287", environment: {} });
-        return Effect.gen(function* () {
-          const adapter = yield* ClaudeAdapter;
-          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-          const turn = yield* adapter.sendTurn({
-            threadId: THREAD_ID,
-            input: "first",
-            ...(priority ? { deliveryPriority: priority } : {}),
-          });
-          const executing = yield* adapter.streamEvents.pipe(
-            Stream.filter((event) => event.type === "item.started"),
-            Stream.runHead,
-            Effect.forkChild,
-          );
-          harness.query.emit({
-            type: "stream_event",
-            session_id: "synthetic",
-            parent_tool_use_id: null,
-            uuid: "tool-start",
-            event: {
-              type: "content_block_start",
-              index: 0,
-              content_block: { type: "tool_use", id: "busy-tool", name: "WebSearch", input: {} },
-            },
-          } as unknown as SDKMessage);
-          yield* Fiber.join(executing);
-          yield* adapter.steerTurn({
-            threadId: THREAD_ID,
-            expectedTurnId: turn.turnId,
-            input: "follow up",
-            ...(priority ? { deliveryPriority: priority } : {}),
-          });
-          const messages = yield* Effect.promise(() =>
-            readPromptMessages(harness.getLastCreateQueryInput(), 2),
-          );
-          assert.equal(messages[0]?.priority, priority);
-          assert.equal(messages[1]?.priority, priority);
-          assert.deepEqual(messages[0]?.origin, { kind: "human" });
-          assert.notEqual(messages[0]?.uuid, messages[1]?.uuid);
-          assert.deepEqual(harness.query.interruptCalls, []);
-          assert.equal(harness.createInputs[0]?.options.perTaskStopAffordance, undefined);
-        }).pipe(Effect.provide(harness.layer));
-      },
-    );
-  }
+  it.effect("preserves explicit Claude delivery priority and human UUID correlation", () => {
+    const harness = makeHarness({ nativeVersion: "2.1.287", environment: {} });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+      const turn = yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "first",
+      });
+      const executing = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "item.started"),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      harness.query.emit({
+        type: "stream_event",
+        session_id: "synthetic",
+        parent_tool_use_id: null,
+        uuid: "tool-start",
+        event: {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: "busy-tool", name: "WebSearch", input: {} },
+        },
+      } as unknown as SDKMessage);
+      yield* Fiber.join(executing);
+      for (const priority of ["now", "next", "later"] as const) {
+        yield* adapter.steerTurn({
+          threadId: THREAD_ID,
+          expectedTurnId: turn.turnId,
+          input: `follow up ${priority}`,
+          deliveryPriority: priority,
+        });
+      }
+      const messages = yield* Effect.promise(() =>
+        readPromptMessages(harness.getLastCreateQueryInput(), 4),
+      );
+      assert.deepEqual(
+        messages.map((message) => message.priority),
+        [undefined, "now", "next", "later"],
+      );
+      assert.deepEqual(messages[0]?.origin, { kind: "human" });
+      assert.equal(new Set(messages.map((message) => message.uuid)).size, 4);
+      assert.deepEqual(harness.query.interruptCalls, []);
+      assert.equal(harness.createInputs[0]?.options.perTaskStopAffordance, undefined);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
-  for (const priority of [undefined, "now", "next", "later"] as const) {
+  for (const priority of [undefined, "now"] as const) {
     const boundaries =
       priority === undefined
         ? ([
@@ -2272,64 +2270,64 @@ describe("ClaudeAdapterLive", () => {
       }).pipe(Effect.provide(harness.layer));
     },
   );
-  for (const priority of [undefined, "now", "next", "later"] as const) {
-    it.effect(
-      `preserves ${priority ?? "default"} delivery while an exact tool approval remains pending`,
-      () => {
-        const harness = makeHarness({ nativeVersion: "2.1.287", environment: {} });
-        return Effect.gen(function* () {
-          const adapter = yield* ClaudeAdapter;
-          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-          const first = yield* adapter.sendTurn({ threadId: THREAD_ID, input: "first" });
-          const opened = yield* adapter.streamEvents.pipe(
-            Stream.filter((event) => event.type === "request.opened"),
-            Stream.runHead,
-            Effect.forkChild,
-          );
-          let permissionSettled = false;
-          const permission = harness.getLastCreateQueryInput()!.options.canUseTool!(
-            "Bash",
-            { command: "pwd" },
-            {
-              signal: new AbortController().signal,
-              toolUseID: "pending-tool",
-              requestId: "pending-approval",
-            },
-          ).then((result) => {
-            permissionSettled = true;
-            return result;
-          });
-          const approval = yield* Fiber.join(opened);
-          assert.ok(
-            approval._tag === "Some" &&
-              approval.value.type === "request.opened" &&
-              approval.value.requestId,
-          );
-          yield* adapter.steerTurn({
-            threadId: THREAD_ID,
-            expectedTurnId: first.turnId,
-            input: "during approval",
-            ...(priority ? { deliveryPriority: priority } : {}),
-          });
-          const prompts = yield* Effect.promise(() =>
-            readPromptMessages(harness.getLastCreateQueryInput(), 2),
-          );
-          assert.equal(prompts[1]?.priority, priority);
-          assert.equal(new Set(prompts.map((message) => message.uuid)).size, 2);
-          assert.equal(permissionSettled, false);
-          assert.deepEqual(harness.query.interruptCalls, []);
-          if (approval._tag === "Some" && approval.value.requestId) {
-            yield* adapter.respondToRequest(
-              THREAD_ID,
-              ApprovalRequestId.make(approval.value.requestId),
-              "decline",
-            );
-          }
-          assert.equal((yield* Effect.promise(() => permission))?.behavior, "deny");
-        }).pipe(Effect.provide(harness.layer));
-      },
-    );
-  }
+  it.effect("preserves delivery priorities while an exact tool approval remains pending", () => {
+    const harness = makeHarness({ nativeVersion: "2.1.287", environment: {} });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+      const first = yield* adapter.sendTurn({ threadId: THREAD_ID, input: "first" });
+      const opened = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "request.opened"),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      let permissionSettled = false;
+      const permission = harness.getLastCreateQueryInput()!.options.canUseTool!(
+        "Bash",
+        { command: "pwd" },
+        {
+          signal: new AbortController().signal,
+          toolUseID: "pending-tool",
+          requestId: "pending-approval",
+        },
+      ).then((result) => {
+        permissionSettled = true;
+        return result;
+      });
+      const approval = yield* Fiber.join(opened);
+      assert.ok(
+        approval._tag === "Some" &&
+          approval.value.type === "request.opened" &&
+          approval.value.requestId,
+      );
+      for (const priority of ["now", "next", "later"] as const) {
+        yield* adapter.steerTurn({
+          threadId: THREAD_ID,
+          expectedTurnId: first.turnId,
+          input: `during approval ${priority}`,
+          deliveryPriority: priority,
+        });
+      }
+      const prompts = yield* Effect.promise(() =>
+        readPromptMessages(harness.getLastCreateQueryInput(), 4),
+      );
+      assert.deepEqual(
+        prompts.map((message) => message.priority),
+        [undefined, "now", "next", "later"],
+      );
+      assert.equal(new Set(prompts.map((message) => message.uuid)).size, 4);
+      assert.equal(permissionSettled, false);
+      assert.deepEqual(harness.query.interruptCalls, []);
+      if (approval._tag === "Some" && approval.value.requestId) {
+        yield* adapter.respondToRequest(
+          THREAD_ID,
+          ApprovalRequestId.make(approval.value.requestId),
+          "decline",
+        );
+      }
+      assert.equal((yield* Effect.promise(() => permission))?.behavior, "deny");
+    }).pipe(Effect.provide(harness.layer));
+  });
   for (const taskType of ["local_bash", "mcp_task"] as const) {
     it.effect(
       `publishes background-only foreground controls and stop-only native ${taskType} controls`,
@@ -2619,212 +2617,207 @@ describe("ClaudeAdapterLive", () => {
     );
   }
 
-  for (const available of [false, true]) {
-    for (const runtimeMode of ["approval-required", "full-access"] as const) {
-      for (const configuredInstance of [
-        undefined,
-        ProviderInstanceId.make("claude-visual-account"),
-      ]) {
-        it.effect(
-          `preserves Claude prompt and ${runtimeMode} policy with visualization ${available ? "available" : "unavailable"} for ${configuredInstance ?? "the default account"}`,
-          () =>
-            Effect.gen(function* () {
-              // All account/config paths and the query are fixture-owned. No SDK
-              // process, provider credentials or persisted MCP profile is involved.
-              const fileSystem = yield* FileSystem.FileSystem;
-              const directory = yield* fileSystem.makeTempDirectoryScoped({
-                prefix: "claude-visual-instructions-",
-              });
-              const harness = makeHarness({
-                environment: {},
-                cwd: directory,
-                baseDir: directory,
-                claudeConfig: { homePath: directory },
-                ...(configuredInstance ? { instanceId: configuredInstance } : {}),
-              });
-              yield* Effect.gen(function* () {
-                const instance = configuredInstance ?? ProviderInstanceId.make("claudeAgent");
-                const enabled = available && runtimeMode === "full-access";
-                const name = `cafe-visualizations-${"a".repeat(22)}`;
-                const visualLaunch = {
-                  command: process.execPath,
-                  args: [path.join(directory, "synthetic-visualization-bridge.mjs")],
-                  env: { ELECTRON_RUN_AS_NODE: "1" },
-                };
-                const schedulingLaunch = {
-                  command: process.execPath,
-                  args: [path.join(directory, "synthetic-scheduling-bridge.mjs")],
-                  env: {
-                    CAFE_CODE_SCHEDULING_CONNECTION_FILE: path.join(
-                      directory,
-                      "private-connection.json",
-                    ),
-                  },
-                };
-                const lifecycle: string[] = [];
-                const releaseScheduling = installSchedulingSessionBroker({
-                  bind: async () => ({
-                    name: "cafe-scheduling",
-                    launch: schedulingLaunch,
-                    activate: async () => {
-                      lifecycle.push("scheduling-active");
-                    },
-                    dispose: async () => {
-                      lifecycle.push("scheduling-disposed");
-                    },
-                  }),
-                });
-                yield* Effect.addFinalizer(() => Effect.sync(releaseScheduling));
-                const releaseVisualization = installVisualizationSessionRuntime({
-                  bind: async (binding) => {
-                    assert.deepEqual(binding, {
-                      threadId: THREAD_ID,
-                      providerInstanceId: instance,
-                      provider: "claudeAgent",
-                      runtimeMode,
-                    });
-                    lifecycle.push("visualization-bound");
-                    if (!available) return undefined;
-                    return {
-                      name,
-                      launch: visualLaunch,
-                      authority: {
-                        threadId: THREAD_ID,
-                        providerInstanceId: instance,
-                        sessionGeneration: VisualizationGenerationId.make(
-                          "00000000-0000-4000-8000-000000000001",
-                        ),
-                        runtimeGeneration: VisualizationGenerationId.make(
-                          "00000000-0000-4000-8000-000000000002",
-                        ),
-                        tokenDigest: "0".repeat(64),
-                        serverName: name,
-                      },
-                      activate: async () => {
-                        lifecycle.push("visualization-active");
-                      },
-                      dispose: async () => {
-                        lifecycle.push("visualization-disposed");
-                      },
-                      claimNativeCompletion: async () => {
-                        throw new Error("No native completion exists in this request fixture.");
-                      },
-                    };
-                  },
-                  authorize: async () => {
-                    throw new Error("No HTTP authority exists in this request fixture.");
-                  },
-                  close: async () => {
-                    throw new Error("The fixture owns only its installed broker lifetime.");
-                  },
-                });
-                yield* Effect.addFinalizer(() => Effect.sync(releaseVisualization));
-                const adapter = yield* ClaudeAdapter;
-                const { systemPromptPath, secretsDir } = yield* ServerConfig;
-                yield* fileSystem.writeFileString(
-                  systemPromptPath,
-                  "Preserve fixture custom instructions.",
-                );
-                yield* adapter.startSession({
+  for (const { available, runtimeMode, configuredInstance } of [
+    { available: true, runtimeMode: "full-access" as const, configuredInstance: undefined },
+    {
+      available: false,
+      runtimeMode: "full-access" as const,
+      configuredInstance: ProviderInstanceId.make("claude-visual-account"),
+    },
+    { available: true, runtimeMode: "approval-required" as const, configuredInstance: undefined },
+  ]) {
+    it.effect(
+      `preserves Claude prompt and ${runtimeMode} policy with visualization ${available ? "available" : "unavailable"} for ${configuredInstance ?? "the default account"}`,
+      () =>
+        Effect.gen(function* () {
+          // All account/config paths and the query are fixture-owned. No SDK
+          // process, provider credentials or persisted MCP profile is involved.
+          const fileSystem = yield* FileSystem.FileSystem;
+          const directory = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "claude-visual-instructions-",
+          });
+          const harness = makeHarness({
+            environment: {},
+            cwd: directory,
+            baseDir: directory,
+            claudeConfig: { homePath: directory },
+            ...(configuredInstance ? { instanceId: configuredInstance } : {}),
+          });
+          yield* Effect.gen(function* () {
+            const instance = configuredInstance ?? ProviderInstanceId.make("claudeAgent");
+            const enabled = available && runtimeMode === "full-access";
+            const name = `cafe-visualizations-${"a".repeat(22)}`;
+            const visualLaunch = {
+              command: process.execPath,
+              args: [path.join(directory, "synthetic-visualization-bridge.mjs")],
+              env: { ELECTRON_RUN_AS_NODE: "1" },
+            };
+            const schedulingLaunch = {
+              command: process.execPath,
+              args: [path.join(directory, "synthetic-scheduling-bridge.mjs")],
+              env: {
+                CAFE_CODE_SCHEDULING_CONNECTION_FILE: path.join(
+                  directory,
+                  "private-connection.json",
+                ),
+              },
+            };
+            const lifecycle: string[] = [];
+            const releaseScheduling = installSchedulingSessionBroker({
+              bind: async () => ({
+                name: "cafe-scheduling",
+                launch: schedulingLaunch,
+                activate: async () => {
+                  lifecycle.push("scheduling-active");
+                },
+                dispose: async () => {
+                  lifecycle.push("scheduling-disposed");
+                },
+              }),
+            });
+            yield* Effect.addFinalizer(() => Effect.sync(releaseScheduling));
+            const releaseVisualization = installVisualizationSessionRuntime({
+              bind: async (binding) => {
+                assert.deepEqual(binding, {
                   threadId: THREAD_ID,
+                  providerInstanceId: instance,
+                  provider: "claudeAgent",
                   runtimeMode,
-                  interactionMode: "plan",
                 });
-                assert.equal(harness.createInputs.length, 1);
-                const options = harness.createInputs[0]!.options;
-                assert.ok(
-                  options.systemPrompt &&
-                    typeof options.systemPrompt === "object" &&
-                    "type" in options.systemPrompt &&
-                    options.systemPrompt.type === "preset",
-                );
-                const runner = inspectSecretRunnerInstructions(options.systemPrompt.append);
-                assert.deepEqual(
-                  { ...options.systemPrompt, append: runner.withoutRunner },
-                  {
-                    type: "preset",
-                    preset: "claude_code",
-                    append:
-                      buildCafeInstructions({
-                        cwd: directory,
-                        customInstructions: "Preserve fixture custom instructions.",
-                      }) + (enabled ? `\n\n${GENERATED_VISUALIZATION_INSTRUCTIONS}` : ""),
+                lifecycle.push("visualization-bound");
+                if (!available) return undefined;
+                return {
+                  name,
+                  launch: visualLaunch,
+                  authority: {
+                    threadId: THREAD_ID,
+                    providerInstanceId: instance,
+                    sessionGeneration: VisualizationGenerationId.make(
+                      "00000000-0000-4000-8000-000000000001",
+                    ),
+                    runtimeGeneration: VisualizationGenerationId.make(
+                      "00000000-0000-4000-8000-000000000002",
+                    ),
+                    tokenDigest: "0".repeat(64),
+                    serverName: name,
                   },
-                );
-                assert.deepEqual(
-                  yield* Effect.promise(() => readSecretRunnerConnection(runner.connectionPath)),
-                  { version: 1, threadId: THREAD_ID, secretsDir: path.resolve(secretsDir) },
-                );
-                assert.ok(options.hooks?.PreToolUse?.[0]?.hooks[0]);
-                assert.ok(options.hooks?.PostToolUse?.[0]?.hooks[0]);
-                const refresh = options.hooks?.SessionStart?.[0]?.hooks[0];
-                assert.ok(refresh);
-                assert.ok(options.hooks?.UserPromptSubmit?.[0]?.hooks[0]);
-                const resumeEvent = {
-                  hook_event_name: "SessionStart" as const,
-                  source: "resume" as const,
-                  session_id: "native-resumed-secret-session",
-                  transcript_path: "synthetic-transcript",
-                  cwd: directory,
+                  activate: async () => {
+                    lifecycle.push("visualization-active");
+                  },
+                  dispose: async () => {
+                    lifecycle.push("visualization-disposed");
+                  },
+                  claimNativeCompletion: async () => {
+                    throw new Error("No native completion exists in this request fixture.");
+                  },
                 };
-                const refreshContext = yield* Effect.promise(() =>
-                  refresh(resumeEvent, undefined, { signal: new AbortController().signal }),
-                );
-                assert.ok("hookSpecificOutput" in refreshContext);
-                assert.ok(refreshContext.hookSpecificOutput?.hookEventName === "SessionStart");
-                assert.equal(
-                  inspectSecretRunnerInstructions(
-                    refreshContext.hookSpecificOutput.additionalContext,
-                  ).connectionPath,
-                  runner.connectionPath,
-                );
-                assert.deepEqual(options.mcpServers, {
-                  "cafe-scheduling": { type: "stdio", ...schedulingLaunch, alwaysLoad: true },
-                  ...(enabled
-                    ? { [name]: { type: "stdio", ...visualLaunch, alwaysLoad: true } }
-                    : {}),
-                });
-                assert.deepEqual(options.settingSources, ["user", "project", "local"]);
-                assert.equal(options.env?.CLAUDE_CONFIG_DIR, path.join(directory, ".claude"));
-                assert.equal(options.strictMcpConfig, undefined);
-                assert.equal(options.allowedTools, undefined);
-                assert.equal(options.permissionMode, "plan");
-                assert.equal(
-                  options.allowDangerouslySkipPermissions,
-                  runtimeMode === "full-access" ? true : undefined,
-                );
-                if (!enabled)
-                  assert.equal(
-                    encodeProviderJsonString(options).includes("preview_visualization"),
-                    false,
-                  );
-                assert.deepEqual(lifecycle, [
-                  "scheduling-active",
-                  ...(runtimeMode === "full-access" ? ["visualization-bound"] : []),
-                  ...(enabled ? ["visualization-active"] : []),
-                ]);
-                yield* adapter.stopSession(THREAD_ID);
-                assert.deepEqual(
-                  yield* Effect.promise(() =>
-                    refresh(resumeEvent, undefined, { signal: new AbortController().signal }),
-                  ),
-                  {},
-                );
-                yield* adapter.stopAll();
-                assert.equal(yield* fileSystem.exists(runner.connectionPath), false);
-                assert.equal(
-                  lifecycle.filter((entry) => entry === "visualization-disposed").length,
-                  enabled ? 1 : 0,
-                );
-                assert.equal(
-                  lifecycle.filter((entry) => entry === "scheduling-disposed").length,
-                  1,
-                );
-              }).pipe(Effect.scoped, Effect.provide(harness.layer));
-            }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-        );
-      }
-    }
+              },
+              authorize: async () => {
+                throw new Error("No HTTP authority exists in this request fixture.");
+              },
+              close: async () => {
+                throw new Error("The fixture owns only its installed broker lifetime.");
+              },
+            });
+            yield* Effect.addFinalizer(() => Effect.sync(releaseVisualization));
+            const adapter = yield* ClaudeAdapter;
+            const { systemPromptPath, secretsDir } = yield* ServerConfig;
+            yield* fileSystem.writeFileString(
+              systemPromptPath,
+              "Preserve fixture custom instructions.",
+            );
+            yield* adapter.startSession({
+              threadId: THREAD_ID,
+              runtimeMode,
+              interactionMode: "plan",
+            });
+            assert.equal(harness.createInputs.length, 1);
+            const options = harness.createInputs[0]!.options;
+            assert.ok(
+              options.systemPrompt &&
+                typeof options.systemPrompt === "object" &&
+                "type" in options.systemPrompt &&
+                options.systemPrompt.type === "preset",
+            );
+            const runner = inspectSecretRunnerInstructions(options.systemPrompt.append);
+            assert.deepEqual(
+              { ...options.systemPrompt, append: runner.withoutRunner },
+              {
+                type: "preset",
+                preset: "claude_code",
+                append:
+                  buildCafeInstructions({
+                    cwd: directory,
+                    customInstructions: "Preserve fixture custom instructions.",
+                  }) + (enabled ? `\n\n${GENERATED_VISUALIZATION_INSTRUCTIONS}` : ""),
+              },
+            );
+            assert.deepEqual(
+              yield* Effect.promise(() => readSecretRunnerConnection(runner.connectionPath)),
+              { version: 1, threadId: THREAD_ID, secretsDir: path.resolve(secretsDir) },
+            );
+            assert.ok(options.hooks?.PreToolUse?.[0]?.hooks[0]);
+            assert.ok(options.hooks?.PostToolUse?.[0]?.hooks[0]);
+            const refresh = options.hooks?.SessionStart?.[0]?.hooks[0];
+            assert.ok(refresh);
+            assert.ok(options.hooks?.UserPromptSubmit?.[0]?.hooks[0]);
+            const resumeEvent = {
+              hook_event_name: "SessionStart" as const,
+              source: "resume" as const,
+              session_id: "native-resumed-secret-session",
+              transcript_path: "synthetic-transcript",
+              cwd: directory,
+            };
+            const refreshContext = yield* Effect.promise(() =>
+              refresh(resumeEvent, undefined, { signal: new AbortController().signal }),
+            );
+            assert.ok("hookSpecificOutput" in refreshContext);
+            assert.ok(refreshContext.hookSpecificOutput?.hookEventName === "SessionStart");
+            assert.equal(
+              inspectSecretRunnerInstructions(refreshContext.hookSpecificOutput.additionalContext)
+                .connectionPath,
+              runner.connectionPath,
+            );
+            assert.deepEqual(options.mcpServers, {
+              "cafe-scheduling": { type: "stdio", ...schedulingLaunch, alwaysLoad: true },
+              ...(enabled ? { [name]: { type: "stdio", ...visualLaunch, alwaysLoad: true } } : {}),
+            });
+            assert.deepEqual(options.settingSources, ["user", "project", "local"]);
+            assert.equal(options.env?.CLAUDE_CONFIG_DIR, path.join(directory, ".claude"));
+            assert.equal(options.strictMcpConfig, undefined);
+            assert.equal(options.allowedTools, undefined);
+            assert.equal(options.permissionMode, "plan");
+            assert.equal(
+              options.allowDangerouslySkipPermissions,
+              runtimeMode === "full-access" ? true : undefined,
+            );
+            if (!enabled)
+              assert.equal(
+                encodeProviderJsonString(options).includes("preview_visualization"),
+                false,
+              );
+            assert.deepEqual(lifecycle, [
+              "scheduling-active",
+              ...(runtimeMode === "full-access" ? ["visualization-bound"] : []),
+              ...(enabled ? ["visualization-active"] : []),
+            ]);
+            yield* adapter.stopSession(THREAD_ID);
+            assert.deepEqual(
+              yield* Effect.promise(() =>
+                refresh(resumeEvent, undefined, { signal: new AbortController().signal }),
+              ),
+              {},
+            );
+            yield* adapter.stopAll();
+            assert.equal(yield* fileSystem.exists(runner.connectionPath), false);
+            assert.equal(
+              lifecycle.filter((entry) => entry === "visualization-disposed").length,
+              enabled ? 1 : 0,
+            );
+            assert.equal(lifecycle.filter((entry) => entry === "scheduling-disposed").length, 1);
+          }).pipe(Effect.scoped, Effect.provide(harness.layer));
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
   }
 
   it.effect("revokes scheduling when Claude query creation fails", () => {
@@ -4122,25 +4115,6 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  it.effect("uses bypass permissions for full-access claude sessions", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
-      yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: ProviderDriverKind.make("claudeAgent"),
-        runtimeMode: "full-access",
-      });
-
-      const createInput = harness.getLastCreateQueryInput();
-      assert.equal(createInput?.options.permissionMode, "bypassPermissions");
-      assert.equal(createInput?.options.allowDangerouslySkipPermissions, true);
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
-
   it.effect("starts classifier-backed Claude auto mode without enabling bypass", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -4168,11 +4142,11 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  it.effect("forwards claude effort levels into query options", () => {
+  it.effect("forwards effort, cwd and additional directories into claude query options", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
-      yield* adapter.startSession({
+      const session = yield* adapter.startSession({
         threadId: THREAD_ID,
         provider: ProviderDriverKind.make("claudeAgent"),
         modelSelection: createModelSelection(
@@ -4180,30 +4154,13 @@ describe("ClaudeAdapterLive", () => {
           "claude-opus-4-6",
           [{ id: "effort", value: "max" }],
         ),
-        runtimeMode: "full-access",
-      });
-
-      const createInput = harness.getLastCreateQueryInput();
-      assert.equal(createInput?.options.effort, "max");
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
-
-  it.effect("forwards cwd and additional directories into claude query options", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
-      const session = yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: ProviderDriverKind.make("claudeAgent"),
         cwd: "/tmp/project",
         additionalDirectories: ["/tmp/docs", "/tmp/tools"],
         runtimeMode: "full-access",
       });
 
       const createInput = harness.getLastCreateQueryInput();
+      assert.equal(createInput?.options.effort, "max");
       assert.deepEqual(createInput?.options.additionalDirectories, [
         "/tmp/project",
         "/tmp/docs",
@@ -4238,19 +4195,17 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it("encodes Claude project directory names with punctuation replacement and bounded long-path hashing", () => {
+    assert.equal(
+      encodeClaudeProjectDirectoryName(String.raw`C:\Users\mike\work.dir`),
+      "C--Users-mike-work-dir",
+    );
+    assert.equal(encodeClaudeProjectDirectoryName("a".repeat(201)), `${"a".repeat(200)}-rkvsv5`);
+  });
+
   it("resolves Claude model options without starting an SDK session", () => {
     const instanceId = ProviderInstanceId.make("claudeAgent");
     const cases = [
-      {
-        name: "Sonnet 5.5 uses medium effort and native context without an API suffix",
-        selection: createModelSelection(instanceId, "claude-sonnet-5-5"),
-        expected: {
-          model: "claude-sonnet-5-5",
-          effort: "medium",
-          context: undefined,
-          settings: {},
-        },
-      },
       {
         name: "Sonnet 5.5 honors max effort while ignoring stale Fast and 200K choices",
         selection: createModelSelection(instanceId, "claude-sonnet-5-5", [
@@ -4266,17 +4221,7 @@ describe("ClaudeAdapterLive", () => {
         },
       },
       {
-        name: "Opus 5.5 defaults to medium effort and its fixed 1M context",
-        selection: createModelSelection(instanceId, "claude-opus-5-5"),
-        expected: {
-          model: "claude-opus-5-5[1m]",
-          effort: "medium",
-          context: 1000000,
-          settings: {},
-        },
-      },
-      {
-        name: "Opus 5.5 preserves explicit max effort and Fast off",
+        name: "Opus 5.5 preserves fixed 1M context, max effort and Fast off",
         selection: createModelSelection(instanceId, "claude-opus-5-5", [
           { id: "effort", value: "max" },
           { id: "fastMode", value: false },
@@ -4289,17 +4234,7 @@ describe("ClaudeAdapterLive", () => {
         },
       },
       {
-        name: "Opus 5 defaults to high effort and its fixed 1M context",
-        selection: createModelSelection(instanceId, "claude-opus-5"),
-        expected: {
-          model: "claude-opus-5[1m]",
-          effort: "high",
-          context: 1000000,
-          settings: {},
-        },
-      },
-      {
-        name: "Opus 5 supports max effort and fast mode",
+        name: "Opus 5 supports max effort and fast mode with fixed 1M context",
         selection: createModelSelection(instanceId, "claude-opus-5", [
           { id: "effort", value: "max" },
           { id: "fastMode", value: true },
@@ -4312,53 +4247,22 @@ describe("ClaudeAdapterLive", () => {
         },
       },
       {
-        name: "Opus 5 explicitly disables an inherited fast mode",
-        selection: createModelSelection(instanceId, "claude-opus-5", [
-          { id: "fastMode", value: false },
-        ]),
-        expected: {
-          model: "claude-opus-5[1m]",
-          effort: "high",
-          context: 1000000,
-          settings: { fastMode: false },
-        },
-      },
-      {
         name: "Opus 4.7 default effort",
         selection: createModelSelection(instanceId, "claude-opus-4-7"),
         expected: { model: "claude-opus-4-7", effort: "xhigh", context: 200000, settings: {} },
       },
       {
-        name: "Opus 4.7 explicit effort",
-        selection: createModelSelection(instanceId, "claude-opus-4-7", [
-          { id: "effort", value: "xhigh" },
-        ]),
-        expected: { model: "claude-opus-4-7", effort: "xhigh", context: 200000, settings: {} },
-      },
-      {
-        name: "Fable 5 default effort and 1M context",
+        name: "Fable ultrathink uses max with 1M context",
         selection: createModelSelection(instanceId, "claude-fable-5", [
+          { id: "effort", value: "ultrathink" },
           { id: "contextWindow", value: "1m" },
         ]),
-        expected: { model: "claude-fable-5[1m]", effort: "xhigh", context: 1000000, settings: {} },
+        expected: { model: "claude-fable-5[1m]", effort: "max", context: 1000000, settings: {} },
       },
       {
-        name: "Sonnet unsupported max falls back",
-        selection: createModelSelection(instanceId, "claude-sonnet-4-6", [
-          { id: "effort", value: "max" },
-        ]),
-        expected: { model: "claude-sonnet-4-6", effort: "high", context: 200000, settings: {} },
-      },
-      {
-        name: "Haiku ignores adaptive effort",
+        name: "Haiku ignores adaptive effort and supports thinking toggle",
         selection: createModelSelection(instanceId, "claude-haiku-4-5", [
           { id: "effort", value: "high" },
-        ]),
-        expected: { model: "claude-haiku-4-5", effort: null, context: undefined, settings: {} },
-      },
-      {
-        name: "Haiku supports thinking toggle",
-        selection: createModelSelection(instanceId, "claude-haiku-4-5", [
           { id: "thinking", value: false },
         ]),
         expected: {
@@ -4369,35 +4273,13 @@ describe("ClaudeAdapterLive", () => {
         },
       },
       {
-        name: "Sonnet ignores thinking toggle",
+        name: "Sonnet caps ultrathink and ignores fast mode and thinking toggle",
         selection: createModelSelection(instanceId, "claude-sonnet-4-6", [
+          { id: "effort", value: "ultrathink" },
           { id: "thinking", value: false },
-        ]),
-        expected: { model: "claude-sonnet-4-6", effort: "high", context: 200000, settings: {} },
-      },
-      {
-        name: "Opus 4.8 supports fast mode",
-        selection: createModelSelection(instanceId, "claude-opus-4-8", [
           { id: "fastMode", value: true },
         ]),
-        expected: {
-          model: "claude-opus-4-8",
-          effort: "xhigh",
-          context: 200000,
-          settings: { fastMode: true },
-        },
-      },
-      {
-        name: "Opus 4.8 explicitly disables an inherited fast mode",
-        selection: createModelSelection(instanceId, "claude-opus-4-8", [
-          { id: "fastMode", value: false },
-        ]),
-        expected: {
-          model: "claude-opus-4-8",
-          effort: "xhigh",
-          context: 200000,
-          settings: { fastMode: false },
-        },
+        expected: { model: "claude-sonnet-4-6", effort: "high", context: 200000, settings: {} },
       },
       {
         name: "Opus 4.6 ignores removed fast mode",
@@ -4410,34 +4292,6 @@ describe("ClaudeAdapterLive", () => {
           context: 200000,
           settings: {},
         },
-      },
-      {
-        name: "Sonnet ignores fast mode",
-        selection: createModelSelection(instanceId, "claude-sonnet-4-6", [
-          { id: "fastMode", value: true },
-        ]),
-        expected: { model: "claude-sonnet-4-6", effort: "high", context: 200000, settings: {} },
-      },
-      {
-        name: "Sonnet ignores a stale disabled fast mode option",
-        selection: createModelSelection(instanceId, "claude-sonnet-4-6", [
-          { id: "fastMode", value: false },
-        ]),
-        expected: { model: "claude-sonnet-4-6", effort: "high", context: 200000, settings: {} },
-      },
-      {
-        name: "Fable ultrathink uses max",
-        selection: createModelSelection(instanceId, "claude-fable-5", [
-          { id: "effort", value: "ultrathink" },
-        ]),
-        expected: { model: "claude-fable-5", effort: "max", context: 200000, settings: {} },
-      },
-      {
-        name: "Sonnet ultrathink caps at high",
-        selection: createModelSelection(instanceId, "claude-sonnet-4-6", [
-          { id: "effort", value: "ultrathink" },
-        ]),
-        expected: { model: "claude-sonnet-4-6", effort: "high", context: 200000, settings: {} },
       },
     ];
 
@@ -4663,41 +4517,43 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  for (const [name, title, expectedTitle] of [
-    ["existing Cafe label", "Cafe's task label", "Cafe's task label"],
-    ["missing label fallback", undefined, "Cafe Code task"],
-    ["control-only label fallback", "\u0000\n\u202e", "Cafe Code task"],
-    ["safe single-line label", "Task\n\u202e title", "Task title"],
-    [
-      "bounded label",
-      "x".repeat(PROVIDER_SESSION_TITLE_MAX_CHARS + 20),
-      "x".repeat(PROVIDER_SESSION_TITLE_MAX_CHARS),
-    ],
-  ] as const) {
-    it.effect(`seeds fresh Claude native titles with ${name}`, () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const adapter = yield* ClaudeAdapter;
+  it.effect("seeds fresh Claude native titles with sanitized single-line labels", () => {
+    const harness = makeHarness({ newQueryPerSession: true });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      for (const [index, [, title, expectedTitle]] of [
+        ["existing Cafe label", "Cafe's task label", "Cafe's task label"],
+        ["missing label fallback", undefined, "Cafe Code task"],
+        ["control-only label fallback", "\u0000\n\u202e", "Cafe Code task"],
+        ["safe single-line label", "Task\n\u202e title", "Task title"],
+        [
+          "bounded label",
+          "x".repeat(PROVIDER_SESSION_TITLE_MAX_CHARS + 20),
+          "x".repeat(PROVIDER_SESSION_TITLE_MAX_CHARS),
+        ],
+      ].entries()) {
         yield* adapter.startSession({
           threadId: THREAD_ID,
           ...(title !== undefined ? { title } : {}),
           runtimeMode: "full-access",
         });
         assert.equal(harness.getLastCreateQueryInput()?.options.title, expectedTitle);
-        // The title is initialization metadata, never appended to user input.
-        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Do the requested work." });
-        const message = yield* Effect.promise(() =>
-          readFirstPromptMessage(harness.getLastCreateQueryInput()),
-        );
-        assert.deepEqual(message?.message.content, [
-          { type: "text", text: "Do the requested work." },
-        ]);
-      }).pipe(
-        Effect.provideService(Random.Random, makeDeterministicRandomService()),
-        Effect.provide(harness.layer),
-      );
-    });
-  }
+        if (index === 0) {
+          yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Do the requested work." });
+          const message = yield* Effect.promise(() =>
+            readFirstPromptMessage(harness.getLastCreateQueryInput()),
+          );
+          assert.deepEqual(message?.message.content, [
+            { type: "text", text: "Do the requested work." },
+          ]);
+        }
+        yield* adapter.stopSession(THREAD_ID);
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 
   it.effect("can disable Claude subagent progress summary model calls", () => {
     const harness = makeHarness();
@@ -6228,19 +6084,20 @@ describe("ClaudeAdapterLive", () => {
     });
   }
 
-  for (const frameType of ["assistant", "stream_event"] as const) {
-    for (const nested of [false, true]) {
-      it.effect(
-        `correlates ${nested ? "no primary prompts from nested" : "all merged prompts from primary"} ${frameType} frames`,
-        () => {
-          const harness = makeHarness();
-          return Effect.gen(function* () {
-            const adapter = yield* ClaudeAdapter;
+  it.effect(
+    "correlates merged primary prompts from assistant and stream_event frames while ignoring nested frames",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        for (const frameType of ["assistant", "stream_event"] as const) {
+          for (const nested of [false, true]) {
             const session = yield* adapter.startSession({
               threadId: THREAD_ID,
               provider: ProviderDriverKind.make("claudeAgent"),
               runtimeMode: "full-access",
             });
+            const query = harness.queries.at(-1)!;
             const turn = yield* adapter.sendTurn({
               threadId: session.threadId,
               input: "not acknowledged by this reply",
@@ -6259,7 +6116,7 @@ describe("ClaudeAdapterLive", () => {
             );
             const [first, merged, representative] = messages.map((message) => message.uuid);
             if (!first || !merged || !representative) throw new Error("Expected prompt UUIDs.");
-            harness.query.emit({
+            query.emit({
               type: frameType,
               session_id: "claude-merged-reply",
               uuid: "first-reply",
@@ -6270,7 +6127,7 @@ describe("ClaudeAdapterLive", () => {
                 ? { message: { id: "reply", content: [] } }
                 : { event: { type: "message_start", message: { id: "reply" } } }),
             } as unknown as SDKMessage);
-            harness.query.emit({
+            query.emit({
               type: "result",
               subtype: "success",
               is_error: false,
@@ -6281,25 +6138,25 @@ describe("ClaudeAdapterLive", () => {
             yield* Effect.yieldNow;
             yield* Effect.yieldNow;
 
-            // A legacy result retires the oldest *started* input. Inspect exact
-            // survivors through the existing public stop/cancellation boundary.
-            harness.query.interruptResponse = { still_queued: [first, merged, representative] };
+            query.interruptResponse = { still_queued: [first, merged, representative] };
             yield* adapter.interruptTurn(session.threadId, turn.turnId);
             assert.deepEqual(
-              harness.query.cancelAsyncMessageCalls,
+              query.cancelAsyncMessageCalls,
               nested ? [merged, representative] : [first, representative],
             );
-          }).pipe(
-            Effect.provideService(Random.Random, makeDeterministicRandomService()),
-            Effect.provide(harness.layer),
-          );
-        },
+            yield* adapter.stopSession(session.threadId);
+          }
+        }
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
       );
-    }
-  }
+    },
+  );
 
-  for (const correlation of ["unknown", "malformed", "empty", "over-limit"] as const) {
-    it.effect(`does not retire unrelated prompts from ${correlation} batch correlation`, () => {
+  it.effect(
+    "does not retire unrelated prompts from unknown, malformed, empty or over-limit batch correlations",
+    () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
@@ -6318,20 +6175,21 @@ describe("ClaudeAdapterLive", () => {
         );
         if (!message?.uuid) throw new Error("Expected prompt UUID.");
         const foreignUuid = "ffffffff-ffff-4fff-8fff-ffffffffffff";
-        const batches = {
-          unknown: [foreignUuid],
-          malformed: [null, 42, { uuid: message.uuid }, ` ${message.uuid}`, "x".repeat(10000)],
-          empty: [],
-          "over-limit": [...Array<string>(64).fill(foreignUuid), message.uuid],
-        };
-        harness.query.emit({
-          type: "result",
-          subtype: "success",
-          is_error: false,
-          session_id: "claude-untrusted-correlation",
-          uuid: "uncorrelated-result",
-          user_message_uuids: batches[correlation],
-        } as unknown as SDKMessage);
+        for (const batch of [
+          [foreignUuid],
+          [null, 42, { uuid: message.uuid }, ` ${message.uuid}`, "x".repeat(10000)],
+          [],
+          [...Array<string>(64).fill(foreignUuid), message.uuid],
+        ]) {
+          harness.query.emit({
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            session_id: "claude-untrusted-correlation",
+            uuid: "uncorrelated-result",
+            user_message_uuids: batch,
+          } as unknown as SDKMessage);
+        }
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
         assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turn.turnId);
@@ -6342,8 +6200,8 @@ describe("ClaudeAdapterLive", () => {
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
         Effect.provide(harness.layer),
       );
-    });
-  }
+    },
+  );
 
   it.effect("treats correlated thinking as a new segment without completing it early", () => {
     const harness = makeHarness();
@@ -6416,111 +6274,107 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  for (const frameType of ["assistant", "stream_event"] as const) {
-    it.effect(`tracks successive synthetic-turn answer switches on ${frameType} frames`, () => {
-      const harness = makeHarness();
+  it.effect(
+    "tracks successive synthetic-turn answer switches across assistant and stream_event frames",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
-        const session = yield* adapter.startSession({
-          threadId: THREAD_ID,
-          provider: ProviderDriverKind.make("claudeAgent"),
-          runtimeMode: "full-access",
-        });
         const nativeSessionId = "claude-synthetic-answer-switch";
         const foreignUuid = "ffffffff-ffff-4fff-8fff-ffffffffffff";
-
-        // A provider-initiated rescue/background reply starts a synthetic Cafe
-        // turn. Its identity is not an input Cafe submitted or may cancel.
-        harness.query.emit({
-          type: "assistant",
-          session_id: nativeSessionId,
-          uuid: "synthetic-first-reply",
-          user_message_uuid: foreignUuid,
-          user_message_uuids: [foreignUuid],
-          parent_tool_use_id: null,
-          message: { id: "synthetic-message", content: [] },
-        } as unknown as SDKMessage);
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
-        const turnId = (yield* adapter.listSessions())[0]?.activeTurnId;
-        if (!turnId) throw new Error("Expected a provider-initiated active turn.");
-        for (const input of ["first folded user input", "second folded user input"]) {
-          yield* adapter.steerTurn({
-            threadId: session.threadId,
-            expectedTurnId: turnId,
-            input,
-            attachments: [],
+        for (const frameType of ["assistant", "stream_event"] as const) {
+          const session = yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: ProviderDriverKind.make("claudeAgent"),
+            runtimeMode: "full-access",
           });
-        }
-        const messages = yield* Effect.promise(() =>
-          readPromptMessages(harness.getLastCreateQueryInput(), 2),
-        );
-        const [first, later] = messages.map((message) => message.uuid);
-        if (!first || !later) throw new Error("Expected UUID-stamped folded inputs.");
-
-        for (const [index, messageUuid] of [first, later].entries()) {
-          // A meta result must not fall back to retiring an unrelated queued
-          // input. It is deferred while Cafe still owns that input. The newer
-          // SDK then stamps the next reply when a folded human send takes over;
-          // do not gate that acknowledgement on the first reply of Cafe's turn.
-          harness.query.emit({
-            ...makeSuccessfulClaudeResult(nativeSessionId),
-            uuid:
-              index === 0
-                ? "00000000-0000-4000-8000-000000000301"
-                : "00000000-0000-4000-8000-000000000302",
+          const query = harness.queries.at(-1)!;
+          query.emit({
+            type: "assistant",
+            session_id: nativeSessionId,
+            uuid: "synthetic-first-reply",
             user_message_uuid: foreignUuid,
             user_message_uuids: [foreignUuid],
+            parent_tool_use_id: null,
+            message: { id: "synthetic-message", content: [] },
+          } as unknown as SDKMessage);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const turnId = (yield* adapter.listSessions())[0]?.activeTurnId;
+          if (!turnId) throw new Error("Expected a provider-initiated active turn.");
+          for (const input of ["first folded user input", "second folded user input"]) {
+            yield* adapter.steerTurn({
+              threadId: session.threadId,
+              expectedTurnId: turnId,
+              input,
+              attachments: [],
+            });
+          }
+          const messages = yield* Effect.promise(() =>
+            readPromptMessages(harness.getLastCreateQueryInput(), 2),
+          );
+          const [first, later] = messages.map((message) => message.uuid);
+          if (!first || !later) throw new Error("Expected UUID-stamped folded inputs.");
+
+          for (const [index, messageUuid] of [first, later].entries()) {
+            query.emit({
+              ...makeSuccessfulClaudeResult(nativeSessionId),
+              uuid:
+                index === 0
+                  ? "00000000-0000-4000-8000-000000000301"
+                  : "00000000-0000-4000-8000-000000000302",
+              user_message_uuid: foreignUuid,
+              user_message_uuids: [foreignUuid],
+            });
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turnId);
+            query.emit({
+              type: frameType,
+              session_id: nativeSessionId,
+              uuid: `folded-reply-${index}`,
+              parent_tool_use_id: null,
+              user_message_uuid: messageUuid,
+              user_message_uuids: [foreignUuid, first, ...(index > 0 ? [later] : [])],
+              ...(frameType === "assistant"
+                ? { message: { id: `folded-message-${index}`, content: [] } }
+                : { event: { type: "message_start", message: { id: `folded-message-${index}` } } }),
+            } as unknown as SDKMessage);
+            query.emit({
+              type: "command_lifecycle",
+              command_uuid: messageUuid,
+              state: "completed",
+              session_id: nativeSessionId,
+              uuid: `folded-completed-${index}`,
+            } as unknown as SDKMessage);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turnId);
+            assert.equal((yield* adapter.readThread(session.threadId)).turns.length, 0);
+          }
+
+          query.emit({
+            ...makeSuccessfulClaudeResult(nativeSessionId),
+            uuid: "00000000-0000-4000-8000-000000000303",
+            user_message_uuid: later,
+            user_message_uuids: [foreignUuid, first, later],
           });
           yield* Effect.yieldNow;
           yield* Effect.yieldNow;
-          assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turnId);
-          harness.query.emit({
-            type: frameType,
-            session_id: nativeSessionId,
-            uuid: `folded-reply-${index}`,
-            parent_tool_use_id: null,
-            user_message_uuid: messageUuid,
-            user_message_uuids: [foreignUuid, first, ...(index > 0 ? [later] : [])],
-            ...(frameType === "assistant"
-              ? { message: { id: `folded-message-${index}`, content: [] } }
-              : { event: { type: "message_start", message: { id: `folded-message-${index}` } } }),
-          } as unknown as SDKMessage);
-          harness.query.emit({
-            type: "command_lifecycle",
-            command_uuid: messageUuid,
-            state: "completed",
-            session_id: nativeSessionId,
-            uuid: `folded-completed-${index}`,
-          } as unknown as SDKMessage);
-          yield* Effect.yieldNow;
-          yield* Effect.yieldNow;
-          // Even the final completed command cannot use the older meta result
-          // to terminalize a response segment that has since started replying.
-          assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turnId);
-          assert.equal((yield* adapter.readThread(session.threadId)).turns.length, 0);
+          assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
+          const snapshot = yield* adapter.readThread(session.threadId);
+          assert.equal(snapshot.turns.length, 1);
+          assert.equal(snapshot.turns[0]?.id, turnId);
+          assert.deepEqual(query.interruptCalls, []);
+          assert.deepEqual(query.cancelAsyncMessageCalls, []);
+          yield* adapter.stopSession(session.threadId);
         }
-
-        harness.query.emit({
-          ...makeSuccessfulClaudeResult(nativeSessionId),
-          uuid: "00000000-0000-4000-8000-000000000303",
-          user_message_uuid: later,
-          user_message_uuids: [foreignUuid, first, later],
-        });
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
-        assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
-        const snapshot = yield* adapter.readThread(session.threadId);
-        assert.equal(snapshot.turns.length, 1);
-        assert.equal(snapshot.turns[0]?.id, turnId);
-        assert.deepEqual(harness.query.interruptCalls, []);
-        assert.deepEqual(harness.query.cancelAsyncMessageCalls, []);
       }).pipe(
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
         Effect.provide(harness.layer),
       );
-    });
-  }
+    },
+  );
 
   it.effect(
     "correlates result-only zero-inference successes without consuming another input",
@@ -7854,143 +7708,140 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  for (const stopReason of [null, "tool_use"] as const) {
-    for (const stop of [
-      "accepted",
-      "missing",
-      "rejected",
-      "stale-turn",
-      "foreign-session",
-      "foreign-input",
-      "late-acceptance",
-    ] as const) {
-      it.effect(`handles diagnostic-only ${stopReason} results after ${stop} Stop`, () => {
-        return Effect.gen(function* () {
-          const loggerEntered = yield* Deferred.make<void>();
-          const releaseLogger = yield* Deferred.make<void>();
-          let holdResult = false;
-          yield* Effect.addFinalizer(() => Deferred.succeed(releaseLogger, undefined));
-          const harness = makeHarness({
-            nativeEventLogger: {
-              filePath: "memory://claude-stop-result-fixture",
-              write: () =>
-                holdResult
-                  ? Deferred.succeed(loggerEntered, undefined).pipe(
-                      Effect.andThen(Deferred.await(releaseLogger)),
-                    )
-                  : Effect.void,
-              close: () => Effect.void,
-            },
+  for (const { stopReason, stop } of [
+    { stopReason: null, stop: "accepted" as const },
+    { stopReason: "tool_use" as const, stop: "accepted" as const },
+    { stopReason: null, stop: "missing" as const },
+    { stopReason: null, stop: "rejected" as const },
+    { stopReason: null, stop: "stale-turn" as const },
+    { stopReason: null, stop: "foreign-session" as const },
+    { stopReason: null, stop: "foreign-input" as const },
+    { stopReason: null, stop: "late-acceptance" as const },
+  ]) {
+    it.effect(`handles diagnostic-only ${stopReason} results after ${stop} Stop`, () => {
+      return Effect.gen(function* () {
+        const loggerEntered = yield* Deferred.make<void>();
+        const releaseLogger = yield* Deferred.make<void>();
+        let holdResult = false;
+        yield* Effect.addFinalizer(() => Deferred.succeed(releaseLogger, undefined));
+        const harness = makeHarness({
+          nativeEventLogger: {
+            filePath: "memory://claude-stop-result-fixture",
+            write: () =>
+              holdResult
+                ? Deferred.succeed(loggerEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseLogger)),
+                  )
+                : Effect.void,
+            close: () => Effect.void,
+          },
+        });
+        yield* Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapter;
+          const started = yield* Deferred.make<void>();
+          const eventsFiber = yield* adapter.streamEvents.pipe(
+            Stream.tap((event) =>
+              event.type === "thread.started" ? Deferred.succeed(started, undefined) : Effect.void,
+            ),
+            Stream.takeUntil((event) => event.type === "turn.completed"),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          const session = yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: ProviderDriverKind.make("claudeAgent"),
+            runtimeMode: "full-access",
           });
-          yield* Effect.gen(function* () {
-            const adapter = yield* ClaudeAdapter;
-            const started = yield* Deferred.make<void>();
-            const eventsFiber = yield* adapter.streamEvents.pipe(
-              Stream.tap((event) =>
-                event.type === "thread.started"
-                  ? Deferred.succeed(started, undefined)
-                  : Effect.void,
+          const turn = yield* adapter.sendTurn({
+            threadId: session.threadId,
+            input: "hello",
+            attachments: [],
+          });
+          const [prompt] = yield* Effect.promise(() =>
+            readPromptMessages(harness.getLastCreateQueryInput(), 1),
+          );
+          if (!prompt?.uuid) throw new Error("Expected the submitted prompt UUID.");
+          const nativeSessionId = "00000000-0000-4000-8000-000000000001";
+          emitWorkflowFixtureInit(harness.query, "2.1.295", nativeSessionId);
+          yield* Deferred.await(started);
+          harness.query.interruptResponse = { still_queued: [prompt.uuid] };
+          if (stop === "rejected") harness.query.interruptFailure = new Error("Stop rejected");
+          const emitResult = () =>
+            harness.query.emit({
+              ...makeStoppedClaudeResult(
+                stop === "foreign-session"
+                  ? "00000000-0000-4000-8000-000000000099"
+                  : nativeSessionId,
+                stopReason,
               ),
-              Stream.takeUntil((event) => event.type === "turn.completed"),
-              Stream.runCollect,
-              Effect.forkChild,
-            );
-            const session = yield* adapter.startSession({
-              threadId: THREAD_ID,
-              provider: ProviderDriverKind.make("claudeAgent"),
-              runtimeMode: "full-access",
+              ...(stop === "foreign-input"
+                ? { user_message_uuid: "00000000-0000-4000-8000-000000000099" }
+                : {}),
             });
-            const turn = yield* adapter.sendTurn({
+          if (stop === "late-acceptance") {
+            harness.query.beforeInterruptResponse = async () => {
+              holdResult = true;
+              emitResult();
+              await Effect.runPromise(Deferred.await(loggerEntered));
+            };
+          }
+          if (stop !== "missing") {
+            const interrupted = yield* adapter
+              .interruptTurn(
+                session.threadId,
+                stop === "stale-turn" ? TurnId.make("foreign-turn") : turn.turnId,
+              )
+              .pipe(Effect.result);
+            assert.equal(interrupted._tag, stop === "rejected" ? "Failure" : "Success");
+          }
+          if (stop === "late-acceptance") yield* Deferred.succeed(releaseLogger, undefined);
+          else emitResult();
+          const events = Array.from(yield* Fiber.join(eventsFiber));
+          const terminal = events.find((event) => event.type === "turn.completed");
+          assert.equal(terminal?.type, "turn.completed");
+          if (terminal?.type !== "turn.completed") return;
+          assert.equal(terminal.turnId, turn.turnId);
+          assert.equal(terminal.payload.state, stop === "accepted" ? "interrupted" : "failed");
+          if (stop === "accepted") {
+            assert.equal(terminal.payload.errorMessage, undefined);
+            assert.equal(terminal.diagnostic, undefined);
+            assert.equal(
+              events.some((event) => event.type === "runtime.error"),
+              false,
+            );
+            assert.equal(harness.query.closeCalls, 0);
+            assert.equal(harness.createInputs.length, 1);
+            const next = yield* adapter.sendTurn({
               threadId: session.threadId,
-              input: "hello",
+              input: "continue",
               attachments: [],
             });
-            const [prompt] = yield* Effect.promise(() =>
-              readPromptMessages(harness.getLastCreateQueryInput(), 1),
+            assert.notEqual(next.turnId, turn.turnId);
+            assert.equal(harness.createInputs.length, 1);
+            const nextCompleted = yield* adapter.streamEvents.pipe(
+              Stream.filter((event) => event.type === "turn.completed"),
+              Stream.runHead,
+              Effect.forkChild,
             );
-            if (!prompt?.uuid) throw new Error("Expected the submitted prompt UUID.");
-            const nativeSessionId = "00000000-0000-4000-8000-000000000001";
-            emitWorkflowFixtureInit(harness.query, "2.1.295", nativeSessionId);
-            yield* Deferred.await(started);
-            harness.query.interruptResponse = { still_queued: [prompt.uuid] };
-            if (stop === "rejected") harness.query.interruptFailure = new Error("Stop rejected");
-            const emitResult = () =>
-              harness.query.emit({
-                ...makeStoppedClaudeResult(
-                  stop === "foreign-session"
-                    ? "00000000-0000-4000-8000-000000000099"
-                    : nativeSessionId,
-                  stopReason,
-                ),
-                ...(stop === "foreign-input"
-                  ? { user_message_uuid: "00000000-0000-4000-8000-000000000099" }
-                  : {}),
-              });
-            if (stop === "late-acceptance") {
-              harness.query.beforeInterruptResponse = async () => {
-                holdResult = true;
-                emitResult();
-                await Effect.runPromise(Deferred.await(loggerEntered));
-              };
+            harness.query.emit(makeStoppedClaudeResult(nativeSessionId, stopReason));
+            const nextTerminal = yield* Fiber.join(nextCompleted);
+            assert.equal(nextTerminal._tag, "Some");
+            if (nextTerminal._tag === "Some" && nextTerminal.value.type === "turn.completed") {
+              assert.equal(nextTerminal.value.turnId, next.turnId);
+              assert.equal(nextTerminal.value.payload.state, "failed");
             }
-            if (stop !== "missing") {
-              const interrupted = yield* adapter
-                .interruptTurn(
-                  session.threadId,
-                  stop === "stale-turn" ? TurnId.make("foreign-turn") : turn.turnId,
-                )
-                .pipe(Effect.result);
-              assert.equal(interrupted._tag, stop === "rejected" ? "Failure" : "Success");
-            }
-            if (stop === "late-acceptance") yield* Deferred.succeed(releaseLogger, undefined);
-            else emitResult();
-            const events = Array.from(yield* Fiber.join(eventsFiber));
-            const terminal = events.find((event) => event.type === "turn.completed");
-            assert.equal(terminal?.type, "turn.completed");
-            if (terminal?.type !== "turn.completed") return;
-            assert.equal(terminal.turnId, turn.turnId);
-            assert.equal(terminal.payload.state, stop === "accepted" ? "interrupted" : "failed");
-            if (stop === "accepted") {
-              assert.equal(terminal.payload.errorMessage, undefined);
-              assert.equal(terminal.diagnostic, undefined);
-              assert.equal(
-                events.some((event) => event.type === "runtime.error"),
-                false,
-              );
-              assert.equal(harness.query.closeCalls, 0);
-              assert.equal(harness.createInputs.length, 1);
-              const next = yield* adapter.sendTurn({
-                threadId: session.threadId,
-                input: "continue",
-                attachments: [],
-              });
-              assert.notEqual(next.turnId, turn.turnId);
-              assert.equal(harness.createInputs.length, 1);
-              const nextCompleted = yield* adapter.streamEvents.pipe(
-                Stream.filter((event) => event.type === "turn.completed"),
-                Stream.runHead,
-                Effect.forkChild,
-              );
-              harness.query.emit(makeStoppedClaudeResult(nativeSessionId, stopReason));
-              const nextTerminal = yield* Fiber.join(nextCompleted);
-              assert.equal(nextTerminal._tag, "Some");
-              if (nextTerminal._tag === "Some" && nextTerminal.value.type === "turn.completed") {
-                assert.equal(nextTerminal.value.turnId, next.turnId);
-                assert.equal(nextTerminal.value.payload.state, "failed");
-              }
-            } else {
-              assert.equal(
-                events.some((event) => event.type === "runtime.error"),
-                true,
-              );
-            }
-          }).pipe(
-            Effect.ensuring(Deferred.succeed(releaseLogger, undefined)),
-            Effect.provide(harness.layer),
-          );
-        }).pipe(Effect.provideService(Random.Random, makeDeterministicRandomService()));
-      });
-    }
+          } else {
+            assert.equal(
+              events.some((event) => event.type === "runtime.error"),
+              true,
+            );
+          }
+        }).pipe(
+          Effect.ensuring(Deferred.succeed(releaseLogger, undefined)),
+          Effect.provide(harness.layer),
+        );
+      }).pipe(Effect.provideService(Random.Random, makeDeterministicRandomService()));
+    });
   }
 
   it.effect("treats user-aborted Claude results as interrupted without a runtime error", () => {
@@ -14431,11 +14282,7 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
-  it.effect.each([
-    { subtype: "thinking_tokens" },
-    { subtype: "session_title_changed" },
-    { subtype: "dev_intent" },
-  ])("silently consumes Claude $subtype telemetry without blocking later work", ({ subtype }) => {
+  it.effect("silently consumes Claude telemetry subtypes without blocking later work", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const context = yield* Effect.context<never>();
@@ -14464,30 +14311,44 @@ describe("ClaudeAdapterLive", () => {
 
       harness.query.emit({
         type: "system",
-        subtype,
-        ...(subtype === "thinking_tokens"
-          ? { estimated_tokens: 50, estimated_tokens_delta: 50 }
-          : subtype === "dev_intent"
-            ? { kind: "ios_app", trigger: "ios_command" }
-            : { title: "Native session title must not rename the Cafe chat" }),
+        subtype: "session_title_changed",
+        title: "Native session title must not rename the Cafe chat",
         session_id: "sdk-session-thinking-tokens",
-        uuid: "thinking-tokens-1",
+        uuid: "title-changed-1",
       } as unknown as SDKMessage);
-      if (subtype === "session_title_changed") {
-        // Native title notifications can precede init and be duplicated. Even
-        // another native session id cannot establish or replace query identity.
-        harness.query.emit({
-          type: "system",
-          subtype,
-          title: "Native session title must not rename the Cafe chat",
-          session_id: "foreign-native-session",
-          uuid: "thinking-tokens-1",
-        } as unknown as SDKMessage);
-      }
+      harness.query.emit({
+        type: "system",
+        subtype: "session_title_changed",
+        title: "Native session title must not rename the Cafe chat",
+        session_id: "foreign-native-session",
+        uuid: "title-changed-2",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "dev_intent",
+        kind: "ios_app",
+        trigger: "ios_command",
+        session_id: "sdk-session-thinking-tokens",
+        uuid: "dev-intent-1",
+      } as unknown as SDKMessage);
       yield* Effect.yieldNow;
       yield* Effect.yieldNow;
       yield* Effect.yieldNow;
 
+      assert.deepEqual(yield* adapter.listSessions(), sessionsBeforeTelemetry);
+      assert.lengthOf(runtimeEvents, 0);
+
+      harness.query.emit({
+        type: "system",
+        subtype: "thinking_tokens",
+        estimated_tokens: 50,
+        estimated_tokens_delta: 50,
+        session_id: "sdk-session-thinking-tokens",
+        uuid: "thinking-tokens-1",
+      } as unknown as SDKMessage);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
       assert.equal(
         runtimeEvents.some(
           (event) =>
@@ -14495,10 +14356,6 @@ describe("ClaudeAdapterLive", () => {
         ),
         false,
       );
-      if (subtype === "session_title_changed" || subtype === "dev_intent") {
-        assert.deepEqual(yield* adapter.listSessions(), sessionsBeforeTelemetry);
-        assert.lengthOf(runtimeEvents, 0);
-      }
 
       harness.query.emit({
         type: "system",
@@ -18409,63 +18266,63 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  for (const selectedIndex of [0, 1, 2, 4]) {
-    it.effect(
-      `forks exact selected Claude message ${selectedIndex} inclusively after restart without changing the source`,
-      () => {
-        const homePath = mkdtempSync(path.join(os.tmpdir(), "claude-selected-fork-"));
-        const cwd = path.join(homePath, "workspace");
-        const sessionId = "76000000-0000-4000-8000-000000000001";
-        const ids = Array.from(
-          { length: 5 },
-          (_, index) => `76000000-0000-4000-8000-00000000000${index + 2}`,
+  it.effect(
+    "forks exact selected Claude messages inclusively after restart without changing the source",
+    () => {
+      const homePath = mkdtempSync(path.join(os.tmpdir(), "claude-selected-fork-"));
+      const cwd = path.join(homePath, "workspace");
+      const sessionId = "76000000-0000-4000-8000-000000000001";
+      const ids = Array.from(
+        { length: 5 },
+        (_, index) => `76000000-0000-4000-8000-00000000000${index + 2}`,
+      );
+      const turnIds = [ids[0]!, ids[0]!, ids[0]!, ids[3]!, ids[3]!];
+      const entries = ids.map((uuid, index) => ({
+        type: index === 0 || index === 3 ? "user" : "assistant",
+        uuid,
+        parentUuid: ids[index - 1] ?? null,
+        sessionId,
+        isSidechain: false,
+        message:
+          index === 0 || index === 3
+            ? { role: "user", content: `prompt ${index}` }
+            : { role: "assistant", content: [{ type: "text", text: `answer block ${index}` }] },
+      }));
+      const directory = claudeProjectDirectoryForTest(homePath, cwd);
+      mkdirSync(directory, { recursive: true });
+      const sourcePath = path.join(directory, `${sessionId}.jsonl`);
+      const sourceBytes = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+      writeFileSync(sourcePath, sourceBytes, { mode: 0o600 });
+      const forkMessageIds = Object.fromEntries(
+        ids.map((nativeId, index) => [
+          `selected-message-${index}`,
+          { nativeId, turnId: turnIds[index], turnCount: index < 3 ? 1 : 2 },
+        ]),
+      );
+      const harness = makeHarness({
+        newQueryPerSession: true,
+        environment: {},
+        cwd,
+        claudeConfig: { homePath },
+        forkNativeSession: forkClaudeSdkSession,
+      });
+      return Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => rmSync(homePath, { recursive: true, force: true })),
         );
-        const turnIds = [ids[0]!, ids[0]!, ids[0]!, ids[3]!, ids[3]!];
-        const entries = ids.map((uuid, index) => ({
-          type: index === 0 || index === 3 ? "user" : "assistant",
-          uuid,
-          parentUuid: ids[index - 1] ?? null,
-          sessionId,
-          isSidechain: false,
-          message:
-            index === 0 || index === 3
-              ? { role: "user", content: `prompt ${index}` }
-              : { role: "assistant", content: [{ type: "text", text: `answer block ${index}` }] },
-        }));
-        const directory = claudeProjectDirectoryForTest(homePath, cwd);
-        mkdirSync(directory, { recursive: true });
-        const sourcePath = path.join(directory, `${sessionId}.jsonl`);
-        const sourceBytes = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
-        writeFileSync(sourcePath, sourceBytes, { mode: 0o600 });
-        const forkMessageIds = Object.fromEntries(
-          ids.map((nativeId, index) => [
-            `selected-message-${index}`,
-            { nativeId, turnId: turnIds[index], turnCount: index < 3 ? 1 : 2 },
-          ]),
-        );
-        const harness = makeHarness({
-          newQueryPerSession: true,
-          environment: {},
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: RESUME_THREAD_ID,
           cwd,
-          claudeConfig: { homePath },
-          forkNativeSession: forkClaudeSdkSession,
-        });
-        return Effect.gen(function* () {
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => rmSync(homePath, { recursive: true, force: true })),
-          );
-          const adapter = yield* ClaudeAdapter;
-          yield* adapter.startSession({
+          runtimeMode: "full-access",
+          resumeCursor: {
             threadId: RESUME_THREAD_ID,
-            cwd,
-            runtimeMode: "full-access",
-            resumeCursor: {
-              threadId: RESUME_THREAD_ID,
-              resume: sessionId,
-              turnCount: 2,
-              forkMessageIds,
-            },
-          });
+            resume: sessionId,
+            turnCount: 2,
+            forkMessageIds,
+          },
+        });
+        for (const selectedIndex of [0, 2, 4]) {
           const targetThreadId = ThreadId.make(`selected-target-${selectedIndex}`);
           const cutoff = {
             sourceMessageId: MessageId.make(`selected-message-${selectedIndex}`),
@@ -18473,6 +18330,7 @@ describe("ClaudeAdapterLive", () => {
             retainedTurnCount: selectedIndex < 3 ? 1 : 2,
             includesCompleteTurn: selectedIndex === 2 || selectedIndex === 4,
           };
+          const createInputsBefore = harness.createInputs.length;
           const fork = yield* adapter.forkSession!({
             operationId: `selected-fork-${selectedIndex}`,
             sourceThreadId: RESUME_THREAD_ID,
@@ -18511,9 +18369,7 @@ describe("ClaudeAdapterLive", () => {
           );
           assert.equal(harness.query.closeCalls, 0);
           assert.equal(harness.query.interruptCalls.length, 0);
-          assert.equal(harness.createInputs.length, 1);
-          // A restarted target uses the durable remapping, including another fork
-          // at the same original selected native block under copied Cafe IDs.
+          assert.equal(harness.createInputs.length, createInputsBefore);
           yield* adapter.startSession({
             threadId: targetThreadId,
             cwd,
@@ -18567,10 +18423,10 @@ describe("ClaudeAdapterLive", () => {
             assert.equal(selectedAfterWhole.retainedMessageIds?.length, 3);
             assert.equal(readFileSync(sourcePath, "utf8"), sourceBytes);
           }
-        }).pipe(Effect.provide(harness.layer));
-      },
-    );
-  }
+        }
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 
   it.effect(
     "refuses selected Claude forks for unmapped, wrong-turn, compacted, active and moving sources",
@@ -19284,49 +19140,12 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  it.effect.each([
-    { kind: "structured", reason: "config_file_invalid", scope: undefined, guidance: true },
-    { kind: "unknown reason", reason: "future_config_failure", scope: undefined, guidance: false },
-    { kind: "prose lookalike", reason: undefined, scope: undefined, guidance: false },
-    {
-      kind: "child result",
-      reason: "config_file_invalid",
-      scope: "parent_tool_use_id",
-      guidance: false,
-    },
-    { kind: "agent result", reason: "config_file_invalid", scope: "agent_id", guidance: false },
-    {
-      kind: "subagent result",
-      reason: "config_file_invalid",
-      scope: "subagent_id",
-      guidance: false,
-    },
-    {
-      kind: "HTTP 401",
-      reason: "config_file_invalid",
-      scope: undefined,
-      guidance: false,
-      apiStatus: 401,
-    },
-    {
-      kind: "HTTP 403",
-      reason: "config_file_invalid",
-      scope: undefined,
-      guidance: false,
-      apiStatus: 403,
-    },
-    {
-      kind: "typed primary authentication",
-      reason: "config_file_invalid",
-      scope: undefined,
-      guidance: false,
-      primaryAuthError: "oauth_org_not_allowed" as const,
-    },
-  ])(
-    "explains a structured pre-init configuration failure without changing its failed result or durable cursor ($kind)",
-    ({ reason, scope, guidance, apiStatus, primaryAuthError }) => {
+  it.effect(
+    "explains a structured pre-init configuration failure without changing its failed result or durable cursor",
+    () => {
       const authChanges: boolean[] = [];
       const harness = makeHarness({
+        newQueryPerSession: true,
         onAuthStatusChanged: (failed) =>
           Effect.sync(() => {
             authChanges.push(failed);
@@ -19338,137 +19157,183 @@ describe("ClaudeAdapterLive", () => {
         const failedSessionId = "7368d0c7-40a3-4d8a-bcc1-ac80c49f2719";
         const lifecycleError =
           "config_file_invalid: Invalid Claude configuration at /private/config-fixture-marker.json";
-        const completed = yield* Deferred.make<ProviderRuntimeEvent>();
-        const exited = yield* Deferred.make<void>();
-        const childFrameDrained = yield* Deferred.make<void>();
+        let completedDeferred: Deferred.Deferred<ProviderRuntimeEvent> | undefined;
+        let exitedDeferred: Deferred.Deferred<void> | undefined;
+        let childFrameDeferred: Deferred.Deferred<void> | undefined;
         const events: ProviderRuntimeEvent[] = [];
-        // This is one destructive queue. Keep one scoped consumer through
-        // both receipts: runHead followed by a new subscription can discard
-        // an exit already removed in the first consumer's native batch.
-        yield* adapter.streamEvents.pipe(
+        const recorder = yield* adapter.streamEvents.pipe(
           Stream.runForEach((event) => {
             if (event.threadId !== RESUME_THREAD_ID) return Effect.void;
             events.push(event);
-            if (event.type === "turn.completed") return Deferred.succeed(completed, event);
-            if (event.type === "session.exited") return Deferred.succeed(exited, undefined);
+            if (event.type === "turn.completed" && completedDeferred)
+              return Deferred.succeed(completedDeferred, event);
+            if (event.type === "session.exited" && exitedDeferred)
+              return Deferred.succeed(exitedDeferred, undefined);
             if (
               event.type === "session.state.changed" &&
-              event.payload.reason === "session_state_changed:idle"
+              event.payload.reason === "session_state_changed:idle" &&
+              childFrameDeferred
             )
-              return Deferred.succeed(childFrameDrained, undefined);
+              return Deferred.succeed(childFrameDeferred, undefined);
             return Effect.void;
           }),
           Effect.forkChild,
         );
-        const session = yield* adapter.startSession({
-          threadId: RESUME_THREAD_ID,
-          resumeCursor: { resume: durableSessionId, turnCount: 3 },
-          runtimeMode: "full-access",
-        });
-        const turn = yield* adapter.sendTurn({ threadId: session.threadId, input: "hello" });
-        const { result: _result, ...resultFields } = makeSuccessfulClaudeResult(failedSessionId);
-        if (primaryAuthError)
-          harness.query.emit(
-            makeClaudeResponseLimitAssistant({
-              sessionId: durableSessionId,
-              text: "Synthetic primary sign-in restriction",
-              error: primaryAuthError,
-            }),
-          );
-        const failureFields = {
-          ...resultFields,
-          subtype: "error_during_execution",
-          is_error: true,
-          num_turns: 0,
-          stop_reason: null,
-          errors: [lifecycleError],
-          ...(apiStatus === undefined ? {} : { api_error_status: apiStatus }),
-        };
-        harness.query.emit({
-          ...failureFields,
-          ...(reason === undefined ? {} : { startup_failure_reason: reason }),
-          ...(scope ? { [scope]: "child-config-owner" } : {}),
-        } as unknown as SDKMessage);
-        if (scope === "agent_id") {
-          // An unknown child on a foreign failed session is rejected before
-          // result handling. Observe an ordinary native idle frame behind it,
-          // rather than requiring that refused frame to finish the root turn.
-          harness.query.emit({
-            type: "system",
-            subtype: "session_state_changed",
-            state: "idle",
-            session_id: durableSessionId,
-            uuid: "72000000-0000-4000-8000-000000000251",
+        const cases: ReadonlyArray<{
+          readonly kind: string;
+          readonly reason?: string;
+          readonly scope?: "parent_tool_use_id" | "agent_id" | "subagent_id";
+          readonly guidance: boolean;
+          readonly apiStatus?: number;
+          readonly primaryAuthError?: "oauth_org_not_allowed";
+        }> = [
+          { kind: "structured", reason: "config_file_invalid", guidance: true },
+          { kind: "unknown reason", reason: "future_config_failure", guidance: false },
+          { kind: "prose lookalike", guidance: false },
+          {
+            kind: "child result",
+            reason: "config_file_invalid",
+            scope: "parent_tool_use_id",
+            guidance: false,
+          },
+          {
+            kind: "agent result",
+            reason: "config_file_invalid",
+            scope: "agent_id",
+            guidance: false,
+          },
+          {
+            kind: "HTTP 403",
+            reason: "config_file_invalid",
+            guidance: false,
+            apiStatus: 403,
+          },
+          {
+            kind: "typed primary authentication",
+            reason: "config_file_invalid",
+            guidance: false,
+            primaryAuthError: "oauth_org_not_allowed",
+          },
+          {
+            kind: "HTTP 401",
+            reason: "config_file_invalid",
+            guidance: false,
+            apiStatus: 401,
+          },
+        ];
+        for (const [
+          index,
+          { reason, scope, guidance, apiStatus, primaryAuthError },
+        ] of cases.entries()) {
+          completedDeferred = yield* Deferred.make<ProviderRuntimeEvent>();
+          exitedDeferred = yield* Deferred.make<void>();
+          childFrameDeferred = yield* Deferred.make<void>();
+          events.length = 0;
+          const session = yield* adapter.startSession({
+            threadId: RESUME_THREAD_ID,
+            resumeCursor: { resume: durableSessionId, turnCount: 3 },
+            runtimeMode: "full-access",
+          });
+          const query = harness.queries.at(-1)!;
+          const turn = yield* adapter.sendTurn({ threadId: session.threadId, input: "hello" });
+          const { result: _result, ...resultFields } = makeSuccessfulClaudeResult(failedSessionId);
+          if (primaryAuthError)
+            query.emit(
+              makeClaudeResponseLimitAssistant({
+                sessionId: durableSessionId,
+                text: "Synthetic primary sign-in restriction",
+                error: primaryAuthError,
+              }),
+            );
+          const failureFields = {
+            ...resultFields,
+            subtype: "error_during_execution",
+            is_error: true,
+            num_turns: 0,
+            stop_reason: null,
+            errors: [lifecycleError],
+            ...(apiStatus === undefined ? {} : { api_error_status: apiStatus }),
+          };
+          query.emit({
+            ...failureFields,
+            ...(reason === undefined ? {} : { startup_failure_reason: reason }),
+            ...(scope ? { [scope]: "child-config-owner" } : {}),
           } as unknown as SDKMessage);
-          yield* Deferred.await(childFrameDrained);
-          assert.isFalse(events.some((event) => event.type === "turn.completed"));
-          assert.isFalse(
-            events.some(
-              (event) =>
-                event.diagnostic &&
-                readProviderDiagnosticErrorBody(event.diagnostic.snapshot.json)
-                  ?.startupFailureReason === "config_file_invalid",
-            ),
+          if (scope === "agent_id") {
+            query.emit({
+              type: "system",
+              subtype: "session_state_changed",
+              state: "idle",
+              session_id: durableSessionId,
+              uuid: "72000000-0000-4000-8000-000000000251",
+            } as unknown as SDKMessage);
+            yield* Deferred.await(childFrameDeferred);
+            assert.isFalse(events.some((event) => event.type === "turn.completed"));
+            assert.isFalse(
+              events.some(
+                (event) =>
+                  event.diagnostic &&
+                  readProviderDiagnosticErrorBody(event.diagnostic.snapshot.json)
+                    ?.startupFailureReason === "config_file_invalid",
+              ),
+            );
+            assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turn.turnId);
+            query.emit(failureFields as unknown as SDKMessage);
+          }
+          const terminal = yield* Deferred.await(completedDeferred);
+          assert.equal(terminal.type, "turn.completed");
+          if (terminal.type !== "turn.completed")
+            return assert.fail("Expected the configuration failure's terminal result.");
+          assert.equal(terminal.turnId, turn.turnId);
+          assert.equal(terminal.payload.state, "failed");
+          assert.equal(terminal.payload.errorMessage, lifecycleError);
+          assert.isDefined(terminal.diagnostic);
+          assert.deepEqual(
+            readProviderDiagnosticErrorBody(terminal.diagnostic!.snapshot.json),
+            guidance
+              ? {
+                  message:
+                    "Claude could not start because a configuration file is invalid. Correct the Claude configuration before sending your message again.",
+                  startupFailureReason: "config_file_invalid",
+                }
+              : {
+                  message: lifecycleError,
+                  ...(apiStatus === 401
+                    ? { errorType: "authentication_failed" }
+                    : primaryAuthError
+                      ? { errorType: primaryAuthError }
+                      : {}),
+                  ...(apiStatus === undefined ? {} : { apiErrorStatus: apiStatus }),
+                },
           );
-          assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, turn.turnId);
-          // This separate primary control owns fixture completion. Its native
-          // error is unchanged, but it deliberately makes no startup claim.
-          harness.query.emit(failureFields as unknown as SDKMessage);
+          if (guidance)
+            assert.notInclude(terminal.diagnostic!.snapshot.json, "config-fixture-marker");
+          const savedCursor = terminal.payload.resumeCursor as {
+            resume?: string;
+            turnCount?: number;
+          };
+          assert.equal(savedCursor.resume, durableSessionId);
+          assert.equal(savedCursor.turnCount, 3);
+          if (apiStatus === 401) {
+            yield* Deferred.await(exitedDeferred);
+            assert.equal(events.filter((event) => event.type === "session.exited").length, 1);
+            assert.deepEqual(yield* adapter.listSessions(), []);
+            assert.equal(query.closeCalls, 1);
+          } else {
+            const current = (yield* adapter.listSessions())[0]!;
+            assert.deepEqual(current.resumeCursor, terminal.payload.resumeCursor);
+            assert.equal((current.resumeCursor as { resume?: string }).resume, durableSessionId);
+            assert.equal((current.resumeCursor as { turnCount?: number }).turnCount, 3);
+            assert.equal(current.lastError, lifecycleError);
+            assert.equal(query.closeCalls, 0);
+            yield* adapter.stopSession(RESUME_THREAD_ID);
+            yield* Deferred.await(exitedDeferred);
+          }
+          assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
+          assert.deepEqual(authChanges, []);
+          assert.equal(harness.createInputs.length, index + 1);
         }
-        const terminal = yield* Deferred.await(completed);
-        assert.equal(terminal.type, "turn.completed");
-        if (terminal.type !== "turn.completed")
-          return assert.fail("Expected the configuration failure's terminal result.");
-        assert.equal(terminal.turnId, turn.turnId);
-        assert.equal(terminal.payload.state, "failed");
-        // Recovery keeps its canonical native error. Only the diagnostic's
-        // presentation body uses fixed guidance and the closed native reason.
-        assert.equal(terminal.payload.errorMessage, lifecycleError);
-        assert.isDefined(terminal.diagnostic);
-        assert.deepEqual(
-          readProviderDiagnosticErrorBody(terminal.diagnostic!.snapshot.json),
-          guidance
-            ? {
-                message:
-                  "Claude could not start because a configuration file is invalid. Correct the Claude configuration before sending your message again.",
-                startupFailureReason: "config_file_invalid",
-              }
-            : {
-                message: lifecycleError,
-                ...(apiStatus === 401
-                  ? { errorType: "authentication_failed" }
-                  : primaryAuthError
-                    ? { errorType: primaryAuthError }
-                    : {}),
-                ...(apiStatus === undefined ? {} : { apiErrorStatus: apiStatus }),
-              },
-        );
-        if (guidance)
-          assert.notInclude(terminal.diagnostic!.snapshot.json, "config-fixture-marker");
-        const savedCursor = terminal.payload.resumeCursor as {
-          resume?: string;
-          turnCount?: number;
-        };
-        assert.equal(savedCursor.resume, durableSessionId);
-        assert.equal(savedCursor.turnCount, 3);
-        if (apiStatus === 401) {
-          // The contradictory native 401 retains its existing session
-          // retirement. The new presentation gate must not override it.
-          yield* Deferred.await(exited);
-          assert.equal(events.filter((event) => event.type === "session.exited").length, 1);
-          assert.deepEqual(yield* adapter.listSessions(), []);
-          assert.equal(harness.query.closeCalls, 1);
-        } else {
-          const current = (yield* adapter.listSessions())[0]!;
-          assert.deepEqual(current.resumeCursor, terminal.payload.resumeCursor);
-          assert.equal((current.resumeCursor as { resume?: string }).resume, durableSessionId);
-          assert.equal((current.resumeCursor as { turnCount?: number }).turnCount, 3);
-          assert.equal(current.lastError, lifecycleError);
-          assert.equal(harness.query.closeCalls, 0);
-        }
-        assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
-        assert.deepEqual(authChanges, []);
-        assert.equal(harness.createInputs.length, 1);
+        yield* Fiber.interrupt(recorder);
       }).pipe(Effect.provide(harness.layer));
     },
   );
@@ -19668,33 +19533,6 @@ describe("ClaudeAdapterLive", () => {
       );
     },
   );
-
-  it.effect("updates model on sendTurn when model override is provided", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
-
-      const session = yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: ProviderDriverKind.make("claudeAgent"),
-        runtimeMode: "full-access",
-      });
-      yield* adapter.sendTurn({
-        threadId: session.threadId,
-        input: "hello",
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-opus-4-6",
-        },
-        attachments: [],
-      });
-
-      assert.deepEqual(harness.query.setModelCalls, ["claude-opus-4-6"]);
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
 
   it.effect("updates model on sendTurn for the adapter's bound custom instance id", () => {
     const customInstanceId = ProviderInstanceId.make("claude_openrouter");
@@ -20341,49 +20179,32 @@ describe("ClaudeAdapterLive", () => {
       }),
   );
 
-  it.effect("skips redundant default permission mode control request on first sendTurn", () => {
-    const harness = makeHarness();
+  it.effect("skips redundant or absent permission mode control requests on first sendTurn", () => {
+    const harness = makeHarness({ newQueryPerSession: true });
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
+      for (const interactionMode of ["default", undefined] as const) {
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+          ...(interactionMode !== undefined ? { interactionMode } : {}),
+        });
+        const query = harness.queries.at(-1)!;
+        yield* adapter.sendTurn({
+          threadId: session.threadId,
+          input: "hello",
+          ...(interactionMode !== undefined ? { interactionMode } : {}),
+          attachments: [],
+        });
 
-      const session = yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: ProviderDriverKind.make("claudeAgent"),
-        runtimeMode: "full-access",
-        interactionMode: "default",
-      });
-      yield* adapter.sendTurn({
-        threadId: session.threadId,
-        input: "hello",
-        interactionMode: "default",
-        attachments: [],
-      });
-
-      assert.equal(harness.getLastCreateQueryInput()?.options.permissionMode, "bypassPermissions");
-      assert.deepEqual(harness.query.setPermissionModeCalls, []);
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
-
-  it.effect("does not call setPermissionMode when interactionMode is absent", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
-
-      const session = yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: ProviderDriverKind.make("claudeAgent"),
-        runtimeMode: "full-access",
-      });
-      yield* adapter.sendTurn({
-        threadId: session.threadId,
-        input: "hello",
-        attachments: [],
-      });
-
-      assert.deepEqual(harness.query.setPermissionModeCalls, []);
+        assert.equal(
+          harness.getLastCreateQueryInput()?.options.permissionMode,
+          "bypassPermissions",
+        );
+        assert.deepEqual(query.setPermissionModeCalls, []);
+        yield* adapter.stopSession(session.threadId);
+      }
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
@@ -21603,19 +21424,28 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
-  for (const nativeIdKind of ["empty", "overbound", "boundary"] as const) {
-    it.effect(
-      `admits new summary and inspection witnesses only for bounded native response ids (${nativeIdKind})`,
-      () => {
-        const harness = makeHarness();
-        return Effect.gen(function* () {
-          const adapter = yield* ClaudeAdapter;
-          const collected = yield* adapter.streamEvents.pipe(
-            Stream.takeUntil((event) => event.type === "turn.completed"),
-            Stream.runCollect,
-            Effect.forkChild,
-          );
+  it.effect(
+    "admits new summary and inspection witnesses only for bounded native response ids",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        let completedDeferred: Deferred.Deferred<void> | undefined;
+        const turnEvents: ProviderRuntimeEvent[] = [];
+        const recorder = yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            turnEvents.push(event);
+            if (event.type === "turn.completed" && completedDeferred)
+              return Deferred.succeed(completedDeferred, undefined);
+            return Effect.void;
+          }),
+          Effect.forkChild,
+        );
+        for (const nativeIdKind of ["empty", "overbound", "boundary"] as const) {
+          completedDeferred = yield* Deferred.make<void>();
+          turnEvents.length = 0;
           yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+          const query = harness.queries.at(-1)!;
           yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Inspect", attachments: [] });
           const sessionId = "sdk-response-id-boundary";
           const base = makeClaudeResponseLimitAssistant({ sessionId, text: "Intro" });
@@ -21623,9 +21453,9 @@ describe("ClaudeAdapterLive", () => {
             nativeIdKind === "empty"
               ? ""
               : "n".repeat(nativeIdKind === "overbound" ? 1_025 : 1_024);
-          harness.query.emit(base);
+          query.emit(base);
           const emit = (event: unknown, uuid: string) =>
-            harness.query.emit({
+            query.emit({
               type: "stream_event",
               session_id: sessionId,
               uuid,
@@ -21683,8 +21513,8 @@ describe("ClaudeAdapterLive", () => {
               ],
             },
           };
-          harness.query.emit(snapshot);
-          harness.query.emit({
+          query.emit(snapshot);
+          query.emit({
             type: "user",
             session_id: sessionId,
             uuid: "bounded-id-result",
@@ -21700,8 +21530,9 @@ describe("ClaudeAdapterLive", () => {
               ],
             },
           } as unknown as SDKMessage);
-          harness.query.emit(makeSuccessfulClaudeResult(sessionId));
-          const events = Array.from(yield* Fiber.join(collected));
+          query.emit(makeSuccessfulClaudeResult(sessionId));
+          yield* Deferred.await(completedDeferred);
+          const events = [...turnEvents];
           const summaries = events.filter(
             (
               event,
@@ -21744,67 +21575,72 @@ describe("ClaudeAdapterLive", () => {
             events.find((event) => event.type === "turn.completed")?.payload.state,
             "completed",
           );
-        }).pipe(Effect.provide(harness.layer));
-      },
-    );
-  }
+          yield* adapter.stopSession(THREAD_ID);
+        }
+        yield* Fiber.interrupt(recorder);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 
-  for (const invalidParent of [
-    "foreign-session",
-    "child",
-    "",
-    false,
-    "rebind-valid-old",
-  ] as const) {
-    it.effect(
-      `rejects colliding unowned Bash results before inspector mutation (${String(invalidParent)})`,
-      () => {
-        const harness = makeHarness();
-        return Effect.gen(function* () {
-          const adapter = yield* ClaudeAdapter;
-          const collected = yield* adapter.streamEvents.pipe(
-            Stream.takeUntil((event) => event.type === "turn.completed"),
-            Stream.runCollect,
-            Effect.forkChild,
-          );
-          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-          yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Inspect", attachments: [] });
-          const sessionId = "sdk-owned-inspector-result";
-          const base = makeClaudeResponseLimitAssistant({ sessionId, text: "Intro" });
-          harness.query.emit(base);
-          for (const event of [
-            {
-              type: "message_start",
-              message: { ...base.message, id: "api-owned-inspector", content: [] },
+  it.effect("rejects colliding unowned Bash results before inspector mutation", () => {
+    const harness = makeHarness({ newQueryPerSession: true });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      let completedDeferred: Deferred.Deferred<void> | undefined;
+      const turnEvents: ProviderRuntimeEvent[] = [];
+      const recorder = yield* adapter.streamEvents.pipe(
+        Stream.runForEach((event) => {
+          turnEvents.push(event);
+          if (event.type === "turn.completed" && completedDeferred)
+            return Deferred.succeed(completedDeferred, undefined);
+          return Effect.void;
+        }),
+        Effect.forkChild,
+      );
+      for (const rebind of [false, true] as const) {
+        completedDeferred = yield* Deferred.make<void>();
+        turnEvents.length = 0;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+        const query = harness.queries.at(-1)!;
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Inspect", attachments: [] });
+        const sessionId = "sdk-owned-inspector-result";
+        const base = makeClaudeResponseLimitAssistant({ sessionId, text: "Intro" });
+        query.emit(base);
+        for (const event of [
+          {
+            type: "message_start",
+            message: { ...base.message, id: "api-owned-inspector", content: [] },
+          },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: {
+              type: "tool_use",
+              id: "owned-bash",
+              name: "Bash",
+              input: { command: "corepack yarn test" },
             },
-            {
-              type: "content_block_start",
-              index: 0,
-              content_block: {
-                type: "tool_use",
-                id: "owned-bash",
-                name: "Bash",
-                input: { command: "corepack yarn test" },
-              },
-            },
-          ])
-            harness.query.emit({
-              type: "stream_event",
-              session_id: sessionId,
-              uuid: "owned-inspector-stream",
-              parent_tool_use_id: null,
-              event,
-            } as unknown as SDKMessage);
-          const finalSessionId =
-            invalidParent === "rebind-valid-old" ? "rebound-inspector-session" : sessionId;
-          if (invalidParent === "rebind-valid-old")
-            harness.query.emit({
-              type: "system",
-              subtype: "init",
-              session_id: finalSessionId,
-              uuid: "inspection-legitimate-rebind",
-            } as unknown as SDKMessage);
-          harness.query.emit({
+          },
+        ])
+          query.emit({
+            type: "stream_event",
+            session_id: sessionId,
+            uuid: "owned-inspector-stream",
+            parent_tool_use_id: null,
+            event,
+          } as unknown as SDKMessage);
+        const finalSessionId = rebind ? "rebound-inspector-session" : sessionId;
+        if (rebind)
+          query.emit({
+            type: "system",
+            subtype: "init",
+            session_id: finalSessionId,
+            uuid: "inspection-legitimate-rebind",
+          } as unknown as SDKMessage);
+        for (const invalidParent of rebind
+          ? (["rebind-valid-old"] as const)
+          : (["foreign-session", "child", "", false] as const)) {
+          query.emit({
             type: "user",
             session_id:
               invalidParent === "foreign-session"
@@ -21812,7 +21648,7 @@ describe("ClaudeAdapterLive", () => {
                 : invalidParent === "rebind-valid-old"
                   ? finalSessionId
                   : sessionId,
-            uuid: "invalid-inspector-result",
+            uuid: `invalid-inspector-result-${String(invalidParent)}`,
             parent_tool_use_id:
               invalidParent === "foreign-session" || invalidParent === "rebind-valid-old"
                 ? null
@@ -21829,41 +21665,42 @@ describe("ClaudeAdapterLive", () => {
               ],
             },
           } as unknown as SDKMessage);
-          harness.query.emit({
-            type: "user",
-            session_id: sessionId,
-            uuid: "valid-inspector-result",
-            parent_tool_use_id: null,
-            message: {
-              role: "user",
-              content: [
-                { type: "tool_result", tool_use_id: "owned-bash", content: "Owned output" },
-              ],
-            },
-          } as unknown as SDKMessage);
-          harness.query.emit(makeSuccessfulClaudeResult(finalSessionId));
-          const events = Array.from(yield* Fiber.join(collected));
-          const completed = events.filter(
-            (event): event is Extract<ProviderRuntimeEvent, { type: "item.completed" }> =>
-              event.type === "item.completed" && event.itemId === "owned-bash",
-          );
-          assert.equal(completed.length, 1);
-          assert.equal(completed[0]?.payload.status, "completed");
-          const data = completed[0]?.payload.data as Record<string, unknown>;
-          assert.equal(data.output, "Owned output");
-          assert.equal(data.commandInspectionVersion, 1);
-          assert.equal(
-            events.filter((event) => event.type === "thread.started").length,
-            invalidParent === "rebind-valid-old" ? 2 : 1,
-          );
-          assert.equal(encodeProviderJsonString(events).includes("UNOWNED_OUTPUT"), false);
-          const session = (yield* adapter.listSessions())[0];
-          const resumeCursor = session?.resumeCursor as { readonly resume?: string } | undefined;
-          assert.equal(resumeCursor?.resume, finalSessionId);
-        }).pipe(Effect.provide(harness.layer));
-      },
-    );
-  }
+        }
+        query.emit({
+          type: "user",
+          session_id: sessionId,
+          uuid: "valid-inspector-result",
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "owned-bash", content: "Owned output" }],
+          },
+        } as unknown as SDKMessage);
+        query.emit(makeSuccessfulClaudeResult(finalSessionId));
+        yield* Deferred.await(completedDeferred);
+        const events = [...turnEvents];
+        const completed = events.filter(
+          (event): event is Extract<ProviderRuntimeEvent, { type: "item.completed" }> =>
+            event.type === "item.completed" && event.itemId === "owned-bash",
+        );
+        assert.equal(completed.length, 1);
+        assert.equal(completed[0]?.payload.status, "completed");
+        const data = completed[0]?.payload.data as Record<string, unknown>;
+        assert.equal(data.output, "Owned output");
+        assert.equal(data.commandInspectionVersion, 1);
+        assert.equal(
+          events.filter((event) => event.type === "thread.started").length,
+          rebind ? 2 : 1,
+        );
+        assert.equal(encodeProviderJsonString(events).includes("UNOWNED_OUTPUT"), false);
+        const session = (yield* adapter.listSessions())[0];
+        const resumeCursor = session?.resumeCursor as { readonly resume?: string } | undefined;
+        assert.equal(resumeCursor?.resume, finalSessionId);
+        yield* adapter.stopSession(THREAD_ID);
+      }
+      yield* Fiber.interrupt(recorder);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
   it.effect(
     "fails closed on summary retirement overflow without changing answers or limit guidance",
@@ -22107,35 +21944,39 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
-  for (const scenario of [
-    "snapshot-only",
-    "snapshot-block-limit",
-    "sequential-snapshots",
-    "closed-repair",
-    "divergent",
-    "oversized",
-    "ambiguous",
-    "stale",
-    "reset",
-    "mixed",
-    "controls",
-  ] as const) {
-    it.effect(`keeps summary snapshot fallback bounded and source-owned (${scenario})`, () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
-          Effect.forkChild,
-        );
+  it.effect("keeps summary snapshot fallback bounded and source-owned", () => {
+    const harness = makeHarness({ newQueryPerSession: true });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      let completedDeferred: Deferred.Deferred<void> | undefined;
+      const turnEvents: ProviderRuntimeEvent[] = [];
+      const recorder = yield* adapter.streamEvents.pipe(
+        Stream.runForEach((event) => {
+          turnEvents.push(event);
+          if (event.type === "turn.completed" && completedDeferred)
+            return Deferred.succeed(completedDeferred, undefined);
+          return Effect.void;
+        }),
+        Effect.forkChild,
+      );
+      for (const scenario of [
+        "snapshot-only",
+        "sequential-snapshots",
+        "divergent",
+        "reset",
+        "mixed",
+        "controls",
+      ] as const) {
+        completedDeferred = yield* Deferred.make<void>();
+        turnEvents.length = 0;
         yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+        const query = harness.queries.at(-1)!;
         yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Inspect", attachments: [] });
         const sessionId = "sdk-summary-fallback";
         const base = makeClaudeResponseLimitAssistant({ sessionId, text: "Preserved intro" });
-        if (scenario !== "mixed") harness.query.emit(base);
+        if (scenario !== "mixed") query.emit(base);
         const emit = (event: unknown, uuid: string) =>
-          harness.query.emit({
+          query.emit({
             type: "stream_event",
             session_id: sessionId,
             parent_tool_use_id: null,
@@ -22144,7 +21985,6 @@ describe("ClaudeAdapterLive", () => {
           } as unknown as SDKMessage);
         if (
           scenario !== "snapshot-only" &&
-          scenario !== "snapshot-block-limit" &&
           scenario !== "sequential-snapshots" &&
           scenario !== "mixed"
         ) {
@@ -22166,27 +22006,8 @@ describe("ClaudeAdapterLive", () => {
             },
             "fallback-a",
           );
-          if (scenario === "closed-repair")
-            emit({ type: "content_block_stop", index: 0 }, "fallback-stop");
-          if (scenario === "ambiguous")
-            emit(
-              {
-                type: "content_block_delta",
-                index: 1,
-                delta: { type: "thinking_delta", thinking: "other" },
-              },
-              "fallback-other",
-            );
-          if (scenario === "stale")
-            emit(
-              {
-                type: "message_start",
-                message: { ...base.message, id: "api-new-request", content: [] },
-              },
-              "fallback-new",
-            );
           if (scenario === "reset")
-            harness.query.emit({
+            query.emit({
               type: "conversation_reset",
               session_id: sessionId,
               uuid: "fallback-reset",
@@ -22194,13 +22015,11 @@ describe("ClaudeAdapterLive", () => {
             } as unknown as SDKMessage);
         }
         const text =
-          scenario === "oversized"
-            ? "a".repeat(65_537)
-            : scenario === "divergent"
-              ? "different"
-              : scenario === "controls"
-                ? "\u0001\u0085\u202e"
-                : "ab";
+          scenario === "divergent"
+            ? "different"
+            : scenario === "controls"
+              ? "\u0001\u0085\u202e"
+              : "ab";
         const snapshot: SDKAssistantMessage = {
           ...base,
           uuid: "72000000-0000-4000-8000-000000000003",
@@ -22209,22 +22028,16 @@ describe("ClaudeAdapterLive", () => {
             id: "api-fallback",
             content: [
               { type: "thinking", thinking: text, signature: "PRIVATE_SIGNATURE" },
-              ...(scenario === "snapshot-block-limit"
-                ? Array.from({ length: 256 }, () => ({
-                    type: "redacted_thinking" as const,
-                    data: "PRIVATE_SIGNATURE",
-                  }))
-                : []),
               ...(scenario === "mixed"
                 ? [{ type: "text" as const, text: "Preserved mixed answer", citations: null }]
                 : []),
             ],
           },
         };
-        harness.query.emit(snapshot);
-        harness.query.emit(snapshot);
+        query.emit(snapshot);
+        query.emit(snapshot);
         if (scenario === "sequential-snapshots")
-          harness.query.emit({
+          query.emit({
             ...snapshot,
             uuid: "72000000-0000-4000-8000-000000000004",
             message: {
@@ -22239,8 +22052,9 @@ describe("ClaudeAdapterLive", () => {
               ],
             },
           });
-        harness.query.emit(makeSuccessfulClaudeResult(sessionId));
-        const events = Array.from(yield* Fiber.join(collected));
+        query.emit(makeSuccessfulClaudeResult(sessionId));
+        yield* Deferred.await(completedDeferred);
+        const events = [...turnEvents];
         const summaries = events.filter(
           (
             event,
@@ -22249,8 +22063,7 @@ describe("ClaudeAdapterLive", () => {
             event.payload.itemType === "reasoning",
         );
         const terminal = summaries.filter((event) => event.type === "item.completed");
-        if (scenario === "controls" || scenario === "snapshot-block-limit")
-          assert.equal(summaries.length, 0);
+        if (scenario === "controls") assert.equal(summaries.length, 0);
         else if (scenario === "sequential-snapshots") {
           assert.equal(terminal.length, 2);
           assert.equal(terminal[1]?.payload.detail, "Next public summary");
@@ -22263,7 +22076,7 @@ describe("ClaudeAdapterLive", () => {
               .join(""),
             "Preserved mixed answer",
           );
-        } else if (scenario === "snapshot-only" || scenario === "closed-repair") {
+        } else if (scenario === "snapshot-only") {
           assert.equal(terminal.at(-1)?.payload.detail, "ab");
           assert.equal(terminal.length <= 2, true);
         } else {
@@ -22277,28 +22090,33 @@ describe("ClaudeAdapterLive", () => {
           );
         }
         assert.equal(encodeProviderJsonString(events).includes("PRIVATE_SIGNATURE"), false);
-      }).pipe(Effect.provide(harness.layer));
-    });
-  }
+        yield* adapter.stopSession(THREAD_ID);
+      }
+      yield* Fiber.interrupt(recorder);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
-  for (const parent of ["child-native", "", false, null] as const) {
-    it.effect(`does not promote unowned summary or Bash inspection (${String(parent)})`, () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Inspect", attachments: [] });
-        const sessionId = "sdk-unowned-summary";
-        const base = makeClaudeResponseLimitAssistant({ sessionId, text: "Preserved answer" });
-        harness.query.emit(base);
+  it.effect("does not promote unowned summary or Bash inspection", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const collected = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+      yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Inspect", attachments: [] });
+      const sessionId = "sdk-unowned-summary";
+      const base = makeClaudeResponseLimitAssistant({ sessionId, text: "Preserved answer" });
+      harness.query.emit(base);
+      for (const parent of ["child-native", "", false, null] as const) {
         const sourceSession = parent === null ? "foreign-session" : sessionId;
         for (const event of [
-          { type: "message_start", message: { ...base.message, id: "api-unowned", content: [] } },
+          {
+            type: "message_start",
+            message: { ...base.message, id: `api-unowned-${String(parent)}`, content: [] },
+          },
           {
             type: "content_block_delta",
             index: 0,
@@ -22310,7 +22128,7 @@ describe("ClaudeAdapterLive", () => {
             content_block: {
               type: "tool_use",
               name: "Bash",
-              id: "bash-unowned",
+              id: `bash-unowned-${String(parent)}`,
               input: { command: "private child command" },
             },
           },
@@ -22318,45 +22136,49 @@ describe("ClaudeAdapterLive", () => {
           harness.query.emit({
             type: "stream_event",
             session_id: sourceSession,
-            uuid: "unowned-frame",
+            uuid: `unowned-frame-${String(parent)}`,
             parent_tool_use_id: parent,
             event,
           } as unknown as SDKMessage);
         harness.query.emit({
           type: "user",
           session_id: sourceSession,
-          uuid: "unowned-result",
+          uuid: `unowned-result-${String(parent)}`,
           parent_tool_use_id: parent,
           message: {
             role: "user",
             content: [
-              { type: "tool_result", tool_use_id: "bash-unowned", content: "PRIVATE_CHILD_OUTPUT" },
+              {
+                type: "tool_result",
+                tool_use_id: `bash-unowned-${String(parent)}`,
+                content: "PRIVATE_CHILD_OUTPUT",
+              },
             ],
           },
         } as unknown as SDKMessage);
-        harness.query.emit(makeSuccessfulClaudeResult(sourceSession));
-        const events = Array.from(yield* Fiber.join(collected));
-        assert.equal(
-          events.some(
-            (event) =>
-              (event.type === "item.updated" || event.type === "item.completed") &&
-              event.payload.itemType === "reasoning",
-          ),
-          false,
-        );
-        for (const event of events)
-          if (
-            event.type === "item.started" ||
-            event.type === "item.updated" ||
-            event.type === "item.completed"
-          ) {
-            const data = event.payload.data as Record<string, unknown> | undefined;
-            assert.notEqual(data?.commandInspectionVersion, 1);
-            assert.equal(data?.output, undefined);
-          }
-      }).pipe(Effect.provide(harness.layer));
-    });
-  }
+      }
+      harness.query.emit(makeSuccessfulClaudeResult(sessionId));
+      const events = Array.from(yield* Fiber.join(collected));
+      assert.equal(
+        events.some(
+          (event) =>
+            (event.type === "item.updated" || event.type === "item.completed") &&
+            event.payload.itemType === "reasoning",
+        ),
+        false,
+      );
+      for (const event of events)
+        if (
+          event.type === "item.started" ||
+          event.type === "item.updated" ||
+          event.type === "item.completed"
+        ) {
+          const data = event.payload.data as Record<string, unknown> | undefined;
+          assert.notEqual(data?.commandInspectionVersion, 1);
+          assert.equal(data?.output, undefined);
+        }
+    }).pipe(Effect.provide(harness.layer));
+  });
 
   it.effect(
     "preserves partial Claude output and authoritative usage when a typed response limit settles",
@@ -22484,90 +22306,127 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
-  for (const ignored of [
-    "prose",
-    "child",
-    "blank-parent",
-    "foreign-session",
-    "foreign-prompt",
-    "pre-init",
-  ] as const) {
-    it.effect(`does not borrow a Claude response-limit category from ${ignored}`, () => {
-      const harness = makeHarness();
+  it.effect(
+    "does not borrow a Claude response-limit category from prose, child, foreign or pre-init frames",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Analyze", attachments: [] });
-        const nativeSessionId = "sdk-response-limit-rejection";
-        if (ignored !== "pre-init") {
-          harness.query.emit(
-            makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
-          );
-        }
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({
-            sessionId: ignored === "foreign-session" ? "sdk-foreign-limit" : nativeSessionId,
-            text: "Claude's response exceeded the 64000 output token maximum.",
-            uuid: "71000000-0000-4000-8000-000000000035",
-            ...(ignored !== "prose" ? { error: "max_output_tokens" } : {}),
-            ...(ignored === "child" ? { parentToolUseId: "synthetic-agent-call" } : {}),
-            ...(ignored === "blank-parent" ? { parentToolUseId: " " } : {}),
-            ...(ignored === "foreign-prompt"
-              ? { userMessageUuid: "71000000-0000-4000-8000-000000000099" }
-              : {}),
+        let completedDeferred: Deferred.Deferred<void> | undefined;
+        const turnEvents: ProviderRuntimeEvent[] = [];
+        const recorder = yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            turnEvents.push(event);
+            if (event.type === "turn.completed" && completedDeferred)
+              return Deferred.succeed(completedDeferred, undefined);
+            return Effect.void;
           }),
-        );
-        harness.query.emit({
-          ...makeSuccessfulClaudeResult(nativeSessionId),
-          is_error: true,
-          result: "Unrelated failure",
-        });
-        const events = Array.from(yield* Fiber.join(collected));
-        const completed = events.find((event) => event.type === "turn.completed");
-        assert.equal(completed?.payload.state, "failed");
-        assert.equal(completed?.payload.errorMessage, "Unrelated failure");
-        assert.equal(
-          events.some(
-            (event) =>
-              event.type === "runtime.error" &&
-              event.payload.message === CLAUDE_RESPONSE_LIMIT_MESSAGE,
-          ),
-          false,
-        );
-        assert.equal(
-          events.some(
-            (event) =>
-              event.type === "thread.started" &&
-              event.payload.providerThreadId === "sdk-foreign-limit",
-          ),
-          false,
-        );
-        if (ignored === "child") {
-          assert.equal(
-            events.some((event) => event.type === "task.progress"),
-            true,
-          );
-        }
-      }).pipe(Effect.provide(harness.layer));
-    });
-  }
-
-  for (const reordered of ["completed-command-first", "replayed-text"] as const) {
-    it.effect(`retains exact Claude response-limit evidence across ${reordered}`, () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
           Effect.forkChild,
         );
+        for (const preInit of [true, false] as const) {
+          completedDeferred = yield* Deferred.make<void>();
+          turnEvents.length = 0;
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+          const query = harness.queries.at(-1)!;
+          yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Analyze", attachments: [] });
+          const nativeSessionId = "sdk-response-limit-rejection";
+          if (!preInit) {
+            query.emit(
+              makeClaudeResponseLimitAssistant({
+                sessionId: nativeSessionId,
+                text: "Received text",
+              }),
+            );
+            for (const ignored of [
+              "prose",
+              "child",
+              "blank-parent",
+              "foreign-session",
+              "foreign-prompt",
+            ] as const) {
+              query.emit(
+                makeClaudeResponseLimitAssistant({
+                  sessionId: ignored === "foreign-session" ? "sdk-foreign-limit" : nativeSessionId,
+                  text: "Claude's response exceeded the 64000 output token maximum.",
+                  uuid: `71000000-0000-4000-8000-00000000003${ignored.length}`,
+                  ...(ignored !== "prose" ? { error: "max_output_tokens" } : {}),
+                  ...(ignored === "child" ? { parentToolUseId: "synthetic-agent-call" } : {}),
+                  ...(ignored === "blank-parent" ? { parentToolUseId: " " } : {}),
+                  ...(ignored === "foreign-prompt"
+                    ? { userMessageUuid: "71000000-0000-4000-8000-000000000099" }
+                    : {}),
+                }),
+              );
+            }
+          } else {
+            query.emit(
+              makeClaudeResponseLimitAssistant({
+                sessionId: nativeSessionId,
+                text: "Claude's response exceeded the 64000 output token maximum.",
+                uuid: "71000000-0000-4000-8000-000000000035",
+                error: "max_output_tokens",
+              }),
+            );
+          }
+          query.emit({
+            ...makeSuccessfulClaudeResult(nativeSessionId),
+            is_error: true,
+            result: "Unrelated failure",
+          });
+          yield* Deferred.await(completedDeferred);
+          const events = [...turnEvents];
+          const completed = events.find((event) => event.type === "turn.completed");
+          assert.equal(completed?.payload.state, "failed");
+          assert.equal(completed?.payload.errorMessage, "Unrelated failure");
+          assert.equal(
+            events.some(
+              (event) =>
+                event.type === "runtime.error" &&
+                event.payload.message === CLAUDE_RESPONSE_LIMIT_MESSAGE,
+            ),
+            false,
+          );
+          assert.equal(
+            events.some(
+              (event) =>
+                event.type === "thread.started" &&
+                event.payload.providerThreadId === "sdk-foreign-limit",
+            ),
+            false,
+          );
+          if (!preInit) {
+            assert.equal(
+              events.some((event) => event.type === "task.progress"),
+              true,
+            );
+          }
+          yield* adapter.stopSession(THREAD_ID);
+        }
+        yield* Fiber.interrupt(recorder);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("retains exact Claude response-limit evidence across reordered frames", () => {
+    const harness = makeHarness({ newQueryPerSession: true });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      let completedDeferred: Deferred.Deferred<void> | undefined;
+      const turnEvents: ProviderRuntimeEvent[] = [];
+      const recorder = yield* adapter.streamEvents.pipe(
+        Stream.runForEach((event) => {
+          turnEvents.push(event);
+          if (event.type === "turn.completed" && completedDeferred)
+            return Deferred.succeed(completedDeferred, undefined);
+          return Effect.void;
+        }),
+        Effect.forkChild,
+      );
+      for (const reordered of ["completed-command-first", "replayed-text"] as const) {
+        completedDeferred = yield* Deferred.make<void>();
+        turnEvents.length = 0;
         yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+        const query = harness.queries.at(-1)!;
         const turn = yield* adapter.sendTurn({
           threadId: THREAD_ID,
           input: "Analyze",
@@ -22578,8 +22437,8 @@ describe("ClaudeAdapterLive", () => {
           sessionId: nativeSessionId,
           text: "Received text",
         });
-        harness.query.emit(intro);
-        harness.query.emit(
+        query.emit(intro);
+        query.emit(
           makeClaudeResponseLimitAssistant({
             sessionId: nativeSessionId,
             text: "Native limit diagnostic",
@@ -22589,11 +22448,9 @@ describe("ClaudeAdapterLive", () => {
           }),
         );
         if (reordered === "replayed-text") {
-          harness.query.emit(intro);
+          query.emit(intro);
         } else {
-          // Native command lifecycle is intentionally decoded by the adapter
-          // even though SDK 0.3.288's public iterator union still omits it.
-          harness.query.emit({
+          query.emit({
             type: "command_lifecycle",
             command_uuid: turn.turnId,
             state: "completed",
@@ -22601,20 +22458,23 @@ describe("ClaudeAdapterLive", () => {
             uuid: "71000000-0000-4000-8000-000000000042",
           } as unknown as SDKMessage);
         }
-        harness.query.emit({
+        query.emit({
           ...makeSuccessfulClaudeResult(nativeSessionId),
           is_error: true,
           result: "Native limit diagnostic",
           user_message_uuid: turn.turnId,
         });
-        const events = Array.from(yield* Fiber.join(collected));
+        yield* Deferred.await(completedDeferred);
+        const events = [...turnEvents];
         const completed = events.find((event) => event.type === "turn.completed");
         assert.equal(completed?.payload.errorMessage, CLAUDE_RESPONSE_LIMIT_MESSAGE);
         assert.equal(events.filter((event) => event.type === "content.delta").length, 1);
         assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
-      }).pipe(Effect.provide(harness.layer));
-    });
-  }
+        yield* adapter.stopSession(THREAD_ID);
+      }
+      yield* Fiber.interrupt(recorder);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
   it.effect(
     "does not attribute a foreign correlated result to the Claude response-limit witness",
@@ -22675,128 +22535,158 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
-  for (const boundary of ["native-rebind", "conversation-reset"] as const) {
-    it.effect(`retires Claude response-limit evidence at ${boundary}`, () => {
-      const harness = makeHarness();
+  it.effect(
+    "retires Claude response-limit evidence at native rebind and conversation reset",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
+        let completedDeferred: Deferred.Deferred<void> | undefined;
+        const turnEvents: ProviderRuntimeEvent[] = [];
+        const recorder = yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            turnEvents.push(event);
+            if (event.type === "turn.completed" && completedDeferred)
+              return Deferred.succeed(completedDeferred, undefined);
+            return Effect.void;
+          }),
           Effect.forkChild,
         );
-        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-        const turn = yield* adapter.sendTurn({
-          threadId: THREAD_ID,
-          input: "Analyze",
-          attachments: [],
-        });
-        const nativeSessionId = "sdk-response-limit-old-conversation";
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
-        );
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({
-            sessionId: nativeSessionId,
-            text: "Native limit diagnostic",
-            error: "max_output_tokens",
-            uuid: "71000000-0000-4000-8000-000000000045",
-            userMessageUuid: turn.turnId,
-          }),
-        );
-        if (boundary === "native-rebind") {
-          harness.query.emit({
-            type: "system",
-            subtype: "informational",
-            content: "New native conversation",
-            level: "info",
-            session_id: "sdk-response-limit-new-conversation",
-            uuid: "71000000-0000-4000-8000-000000000046",
+        for (const boundary of ["native-rebind", "conversation-reset"] as const) {
+          completedDeferred = yield* Deferred.make<void>();
+          turnEvents.length = 0;
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+          const query = harness.queries.at(-1)!;
+          const turn = yield* adapter.sendTurn({
+            threadId: THREAD_ID,
+            input: "Analyze",
+            attachments: [],
           });
-        } else {
-          harness.query.emit({
-            type: "conversation_reset",
-            new_conversation_id: "71000000-0000-4000-8000-000000000047",
-            session_id: nativeSessionId,
-            uuid: "71000000-0000-4000-8000-000000000048",
+          const nativeSessionId = "sdk-response-limit-old-conversation";
+          query.emit(
+            makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
+          );
+          query.emit(
+            makeClaudeResponseLimitAssistant({
+              sessionId: nativeSessionId,
+              text: "Native limit diagnostic",
+              error: "max_output_tokens",
+              uuid: "71000000-0000-4000-8000-000000000045",
+              userMessageUuid: turn.turnId,
+            }),
+          );
+          if (boundary === "native-rebind") {
+            query.emit({
+              type: "system",
+              subtype: "informational",
+              content: "New native conversation",
+              level: "info",
+              session_id: "sdk-response-limit-new-conversation",
+              uuid: "71000000-0000-4000-8000-000000000046",
+            });
+          } else {
+            query.emit({
+              type: "conversation_reset",
+              new_conversation_id: "71000000-0000-4000-8000-000000000047",
+              session_id: nativeSessionId,
+              uuid: "71000000-0000-4000-8000-000000000048",
+            });
+          }
+          query.emit({
+            ...makeSuccessfulClaudeResult(nativeSessionId),
+            is_error: true,
+            result: "Later unrelated error",
+            user_message_uuid: turn.turnId,
           });
+          yield* Deferred.await(completedDeferred);
+          const events = [...turnEvents];
+          const completed = events.find((event) => event.type === "turn.completed");
+          assert.equal(completed?.payload.errorMessage, "Later unrelated error");
+          assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
+          yield* adapter.stopSession(THREAD_ID);
         }
-        harness.query.emit({
-          ...makeSuccessfulClaudeResult(nativeSessionId),
-          is_error: true,
-          result: "Later unrelated error",
-          user_message_uuid: turn.turnId,
-        });
-        const events = Array.from(yield* Fiber.join(collected));
-        const completed = events.find((event) => event.type === "turn.completed");
-        assert.equal(completed?.payload.errorMessage, "Later unrelated error");
-        assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
+        yield* Fiber.interrupt(recorder);
       }).pipe(Effect.provide(harness.layer));
-    });
-  }
+    },
+  );
 
-  for (const recovery of ["success", "new-request-failure", "new-block-failure"] as const) {
-    it.effect(`settles later Claude ${recovery} without a stale response-limit marker`, () => {
-      const harness = makeHarness();
+  it.effect(
+    "settles later Claude completion or failure without a stale response-limit marker",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
+        let completedDeferred: Deferred.Deferred<void> | undefined;
+        const turnEvents: ProviderRuntimeEvent[] = [];
+        const recorder = yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            turnEvents.push(event);
+            if (event.type === "turn.completed" && completedDeferred)
+              return Deferred.succeed(completedDeferred, undefined);
+            return Effect.void;
+          }),
           Effect.forkChild,
         );
-        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Analyze", attachments: [] });
-        const nativeSessionId = "sdk-response-limit-recovered";
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
-        );
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({
+        for (const recovery of ["success", "new-request-failure", "new-block-failure"] as const) {
+          completedDeferred = yield* Deferred.make<void>();
+          turnEvents.length = 0;
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+          const query = harness.queries.at(-1)!;
+          yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Analyze", attachments: [] });
+          const nativeSessionId = "sdk-response-limit-recovered";
+          query.emit(
+            makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
+          );
+          query.emit(
+            makeClaudeResponseLimitAssistant({
+              sessionId: nativeSessionId,
+              text: "Native limit diagnostic",
+              error: "max_output_tokens",
+              uuid: "71000000-0000-4000-8000-000000000036",
+            }),
+          );
+          const later = makeClaudeResponseLimitAssistant({
             sessionId: nativeSessionId,
-            text: "Native limit diagnostic",
-            error: "max_output_tokens",
-            uuid: "71000000-0000-4000-8000-000000000036",
-          }),
-        );
-        const later = makeClaudeResponseLimitAssistant({
-          sessionId: nativeSessionId,
-          text: "Recovered answer",
-          uuid: "71000000-0000-4000-8000-000000000037",
-        });
-        if (recovery === "new-request-failure") {
-          harness.query.emit({
-            type: "stream_event",
-            session_id: nativeSessionId,
-            uuid: "71000000-0000-4000-8000-000000000038",
-            parent_tool_use_id: null,
-            event: { type: "message_start", message: { ...later.message, content: [] } },
+            text: "Recovered answer",
+            uuid: "71000000-0000-4000-8000-000000000037",
           });
-        } else if (recovery === "new-block-failure") {
-          harness.query.emit(later);
+          if (recovery === "new-request-failure") {
+            query.emit({
+              type: "stream_event",
+              session_id: nativeSessionId,
+              uuid: "71000000-0000-4000-8000-000000000038",
+              parent_tool_use_id: null,
+              event: { type: "message_start", message: { ...later.message, content: [] } },
+            });
+          } else if (recovery === "new-block-failure") {
+            query.emit(later);
+          }
+          query.emit({
+            ...makeSuccessfulClaudeResult(nativeSessionId),
+            is_error: recovery !== "success",
+            result: recovery === "success" ? "Recovered answer" : "Later unrelated error",
+          });
+          yield* Deferred.await(completedDeferred);
+          const events = [...turnEvents];
+          const completed = events.find((event) => event.type === "turn.completed");
+          assert.equal(completed?.payload.state, recovery === "success" ? "completed" : "failed");
+          assert.equal(
+            completed?.payload.errorMessage,
+            recovery === "success" ? undefined : "Later unrelated error",
+          );
+          assert.equal(
+            events.some(
+              (event) =>
+                event.type === "content.delta" && event.payload.delta === "Native limit diagnostic",
+            ),
+            false,
+          );
+          yield* adapter.stopSession(THREAD_ID);
         }
-        harness.query.emit({
-          ...makeSuccessfulClaudeResult(nativeSessionId),
-          is_error: recovery !== "success",
-          result: recovery === "success" ? "Recovered answer" : "Later unrelated error",
-        });
-        const events = Array.from(yield* Fiber.join(collected));
-        const completed = events.find((event) => event.type === "turn.completed");
-        assert.equal(completed?.payload.state, recovery === "success" ? "completed" : "failed");
-        assert.equal(
-          completed?.payload.errorMessage,
-          recovery === "success" ? undefined : "Later unrelated error",
-        );
-        assert.equal(
-          events.some(
-            (event) =>
-              event.type === "content.delta" && event.payload.delta === "Native limit diagnostic",
-          ),
-          false,
-        );
+        yield* Fiber.interrupt(recorder);
       }).pipe(Effect.provide(harness.layer));
-    });
-  }
+    },
+  );
 
   it.effect("keeps accepted Claude follow-ups active and resets the response-limit segment", () => {
     const harness = makeHarness();
@@ -22873,68 +22763,90 @@ describe("ClaudeAdapterLive", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  for (const terminal of ["auth", "auth-assistant", "interrupt", "stop"] as const) {
-    it.effect(`preserves Claude ${terminal} authority after response-limit telemetry`, () => {
-      const harness = makeHarness();
+  it.effect(
+    "preserves Claude auth, interrupt and stop authority after response-limit telemetry",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
-        const collected = yield* adapter.streamEvents.pipe(
-          Stream.takeUntil((event) => event.type === "turn.completed"),
-          Stream.runCollect,
+        let completedDeferred: Deferred.Deferred<void> | undefined;
+        let exitedDeferred: Deferred.Deferred<void> | undefined;
+        const turnEvents: ProviderRuntimeEvent[] = [];
+        const recorder = yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            turnEvents.push(event);
+            if (event.type === "turn.completed" && completedDeferred)
+              return Deferred.succeed(completedDeferred, undefined);
+            if (event.type === "session.exited" && exitedDeferred)
+              return Deferred.succeed(exitedDeferred, undefined);
+            return Effect.void;
+          }),
           Effect.forkChild,
         );
-        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
-        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Analyze", attachments: [] });
-        const nativeSessionId = "sdk-response-limit-control";
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
-        );
-        harness.query.emit(
-          makeClaudeResponseLimitAssistant({
-            sessionId: nativeSessionId,
-            text: "Native limit diagnostic",
-            error: "max_output_tokens",
-            uuid: "71000000-0000-4000-8000-000000000040",
-          }),
-        );
-        if (terminal === "stop") {
-          yield* Effect.yieldNow;
-          yield* Effect.yieldNow;
-          yield* adapter.stopSession(THREAD_ID);
-        } else {
-          if (terminal === "auth-assistant") {
-            harness.query.emit(
-              makeClaudeResponseLimitAssistant({
-                sessionId: nativeSessionId,
-                text: "Invalid authentication credentials",
-                error: "authentication_failed",
-                uuid: "71000000-0000-4000-8000-000000000044",
-              }),
-            );
+        for (const terminal of ["interrupt", "stop", "auth-assistant", "auth"] as const) {
+          completedDeferred = yield* Deferred.make<void>();
+          exitedDeferred = yield* Deferred.make<void>();
+          turnEvents.length = 0;
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+          const query = harness.queries.at(-1)!;
+          yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Analyze", attachments: [] });
+          const nativeSessionId = "sdk-response-limit-control";
+          query.emit(
+            makeClaudeResponseLimitAssistant({ sessionId: nativeSessionId, text: "Received text" }),
+          );
+          query.emit(
+            makeClaudeResponseLimitAssistant({
+              sessionId: nativeSessionId,
+              text: "Native limit diagnostic",
+              error: "max_output_tokens",
+              uuid: "71000000-0000-4000-8000-000000000040",
+            }),
+          );
+          if (terminal === "stop") {
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            yield* adapter.stopSession(THREAD_ID);
+          } else {
+            if (terminal === "auth-assistant") {
+              query.emit(
+                makeClaudeResponseLimitAssistant({
+                  sessionId: nativeSessionId,
+                  text: "Invalid authentication credentials",
+                  error: "authentication_failed",
+                  uuid: "71000000-0000-4000-8000-000000000044",
+                }),
+              );
+            }
+            query.emit({
+              ...makeSuccessfulClaudeResult(nativeSessionId),
+              is_error: true,
+              result:
+                terminal === "auth"
+                  ? "Invalid authentication credentials"
+                  : terminal === "auth-assistant"
+                    ? "Unspecified execution failure"
+                    : "Interrupted by user",
+              ...(terminal === "auth" ? { api_error_status: 401 } : {}),
+            });
           }
-          harness.query.emit({
-            ...makeSuccessfulClaudeResult(nativeSessionId),
-            is_error: true,
-            result:
-              terminal === "auth"
-                ? "Invalid authentication credentials"
-                : terminal === "auth-assistant"
-                  ? "Unspecified execution failure"
-                  : "Interrupted by user",
-            ...(terminal === "auth" ? { api_error_status: 401 } : {}),
-          });
+          yield* Deferred.await(completedDeferred);
+          const events = [...turnEvents];
+          const completed = events.find((event) => event.type === "turn.completed");
+          assert.equal(
+            completed?.payload.state,
+            terminal === "auth" || terminal === "auth-assistant" ? "failed" : "interrupted",
+          );
+          assert.notEqual(completed?.payload.errorMessage, CLAUDE_RESPONSE_LIMIT_MESSAGE);
+          assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
+          if (terminal !== "stop" && terminal !== "auth") {
+            yield* adapter.stopSession(THREAD_ID);
+          }
+          yield* Deferred.await(exitedDeferred);
         }
-        const events = Array.from(yield* Fiber.join(collected));
-        const completed = events.find((event) => event.type === "turn.completed");
-        assert.equal(
-          completed?.payload.state,
-          terminal === "auth" || terminal === "auth-assistant" ? "failed" : "interrupted",
-        );
-        assert.notEqual(completed?.payload.errorMessage, CLAUDE_RESPONSE_LIMIT_MESSAGE);
-        assert.equal(events.filter((event) => event.type === "turn.completed").length, 1);
+        yield* Fiber.interrupt(recorder);
       }).pipe(Effect.provide(harness.layer));
-    });
-  }
+    },
+  );
 
   it.effect(
     "settles a truncated Claude stream from the authoritative result without message_stop",

@@ -26,6 +26,7 @@ import { checkOpenCodeProviderStatus } from "./Layers/OpenCodeProvider.ts";
 import {
   buildOpenCodePermissionRules,
   OpenCodeRuntime,
+  resolveOpenCodeSessionConfig,
   type OpenCodeRuntimeShape,
 } from "./opencodeRuntime.ts";
 import {
@@ -93,6 +94,64 @@ describe("OpenCode 2 protocol helpers", () => {
     const v2Rules = toOpenCodeV2PermissionRules(v1Rules);
     expect(v2Rules).toContainEqual({ action: "shell", resource: "*", effect: "ask" });
     expect(fromOpenCodeV2PermissionRules(v2Rules)).toEqual(v1Rules);
+  });
+
+  it("emits native OpenCode 2 mcp.servers config and preserves V1/V2 shadowing", () => {
+    const updatedAt = "2026-12-21T09:00:00.000Z";
+    const binding = {
+      name: "cafe-code",
+      launch: {
+        command: "/usr/bin/node",
+        args: ["/private/bridge.mjs", "/private/connection.json"],
+        env: { ELECTRON_RUN_AS_NODE: "1" },
+      },
+    };
+    const launch = resolveOpenCodeSessionConfig(
+      binding,
+      [
+        {
+          id: "shadowed-v2",
+          name: "notes",
+          updatedAt,
+          transport: "stdio",
+          command: "node",
+          args: ["notes.js"],
+          env: {},
+          hasSensitiveEnv: false,
+        },
+        {
+          id: "admitted-v2",
+          name: "issues",
+          updatedAt,
+          transport: "http",
+          url: "http://127.0.0.1:12345/mcp/remote/issues",
+          headers: { Authorization: "Bearer synthetic" },
+          hasSensitiveHeaders: true,
+        },
+      ],
+      JSON.stringify({ mcp: { servers: { notes: { disabled: true } } } }),
+      "v2",
+    );
+    expect(JSON.parse(launch.content)).toEqual({
+      mcp: {
+        servers: {
+          notes: { disabled: true },
+          "cafe-code": {
+            type: "local",
+            command: ["/usr/bin/node", "/private/bridge.mjs", "/private/connection.json"],
+            environment: { ELECTRON_RUN_AS_NODE: "1" },
+          },
+          issues: {
+            type: "remote",
+            url: "http://127.0.0.1:12345/mcp/remote/issues",
+            headers: { Authorization: "Bearer synthetic" },
+            oauth: false,
+          },
+        },
+      },
+    });
+    expect(launch.globalMcpSelection).toEqual([{ id: "admitted-v2", updatedAt }]);
+    expect(resolveOpenCodeSessionConfig().content).toBe("{}");
   });
 
   it("probes /api/info to distinguish V2 servers, V1 servers, and auth rejections", async () => {

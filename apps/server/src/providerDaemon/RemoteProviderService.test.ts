@@ -6,6 +6,7 @@ import * as path from "node:path";
 
 import {
   CommandId,
+  EventId,
   PROVIDER_DAEMON_EVENTS_PATH,
   PROVIDER_DAEMON_HEALTH_PATH,
   PROVIDER_DAEMON_RPC_PATH,
@@ -18,6 +19,7 @@ import {
   type DrainingProviderDaemonClientConfig,
   type ProviderDaemonClientConfig,
   type ProviderDaemonHealth,
+  type ProviderRuntimeEvent,
   type ProviderSession,
   type ProviderSessionStartInput,
 } from "@cafecode/contracts";
@@ -48,6 +50,11 @@ import { ProviderSessionRuntimeRepository } from "../persistence/Services/Provid
 import { ProviderSessionRuntimeRepositoryLive } from "../persistence/Layers/ProviderSessionRuntime.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
+import {
+  attachProviderDaemonRuntimeEventCursor,
+  readProviderDaemonRuntimeEventCursor,
+  rewindProviderDaemonCursorForReplay,
+} from "./ProviderDaemonRuntimeCursor.ts";
 import {
   RemoteProviderServiceLive,
   attachCommandIdToMutatingProviderDaemonRequest,
@@ -2211,4 +2218,27 @@ describe("RemoteProviderService", () => {
       }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(NodeServices.layer)),
     );
   }
+
+  it("attaches a non-enumerable provider daemon cursor to runtime events", () => {
+    const event: ProviderRuntimeEvent = {
+      type: "runtime.warning",
+      eventId: EventId.make("event-cursor-test"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId: ThreadId.make("thread-cursor-test"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      payload: {
+        message: "warning",
+      },
+    };
+    const withCursor = attachProviderDaemonRuntimeEventCursor(event, 42);
+
+    assert.equal(readProviderDaemonRuntimeEventCursor(withCursor), 42);
+    assert.isFalse(JSON.stringify(withCursor).includes("cafecodeProviderDaemonCursor"));
+  });
+
+  it("rewinds persisted cursors by a bounded replay overlap", () => {
+    assert.equal(rewindProviderDaemonCursorForReplay(2_500, 1_000), 1_500);
+    assert.equal(rewindProviderDaemonCursorForReplay(20, 1_000), 0);
+    assert.equal(rewindProviderDaemonCursorForReplay(Number.NaN, 1_000), 0);
+  });
 });

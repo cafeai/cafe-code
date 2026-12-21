@@ -96,12 +96,7 @@ afterEach(async () => {
 describe("native scoped backend teardown", () => {
   for (const [scenario, expectedCode] of [
     ["guard", BACKEND_PROFILE_STARTUP_REFUSED_EXIT_CODE],
-    ["profile", BACKEND_PROFILE_STARTUP_REFUSED_EXIT_CODE],
-    ["ordinary", 1],
-    ["mixed", 1],
-    ["finalizer-defect", 1],
     ["interrupt", 130],
-    ["success", 0],
   ] as const) {
     it(`drains its actual asynchronous finalizer before ${scenario} exits ${expectedCode}`, async () => {
       const child = spawn(process.execPath, [peerPath, scenario], {

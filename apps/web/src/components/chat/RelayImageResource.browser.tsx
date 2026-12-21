@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
-import { render } from "vitest-browser-react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import type { ReactNode } from "react";
-import { useRelayImageResource, useRelayImageSource } from "../../environments/relay/media";
+import { render } from "vitest-browser-react";
+import { useRelayImageResource } from "../../environments/relay/media";
 
 const mocks = vi.hoisted(() => ({
   fetchAppResource: vi.fn(),
@@ -21,96 +20,81 @@ function RelayMediaProbe({
   readonly maxBytes?: number;
 }) {
   const resource = useRelayImageResource(source, maxBytes !== undefined ? { maxBytes } : undefined);
-  const direct = useRelayImageSource(source, maxBytes);
   return (
     <div
       data-testid="probe"
       data-src={resource.src ?? ""}
-      data-direct={direct ?? ""}
       data-loading={String(resource.loading)}
       data-failed={String(resource.failed)}
     />
   );
 }
 
-function ownRelayImageFixture(test: TestContext) {
-  let retired = false,
-    cleanupPromise: Promise<void> | undefined;
-  const views = new Set<ReturnType<typeof render>>();
-  const retire = () => {
-    retired = true;
-    test.signal.removeEventListener("abort", retire);
-  };
-  const cleanup = () => {
-    retire();
-    return (cleanupPromise ??= (async () => {
-      const mounted = await Promise.allSettled(views);
-      for (const entry of mounted) {
-        if (entry.status === "fulfilled") {
-          await entry.value.unmount();
-        }
-      }
-      views.clear();
-    })());
-  };
-  test.onTestFinished(cleanup);
-  test.signal.addEventListener("abort", retire, { once: true });
-  if (test.signal.aborted) retire();
-  const assertActive = () => {
-    if (retired || test.signal.aborted) throw new Error("Relay image fixture retired.");
-  };
-  return {
-    cleanup,
-    async mount(node: ReactNode) {
-      assertActive();
-      const pending = render(node);
-      views.add(pending);
-      const view = await pending;
-      assertActive();
-      return view;
-    },
-  };
-}
-
-let fixture: ReturnType<typeof ownRelayImageFixture>;
-
-beforeEach((test) => {
-  fixture = ownRelayImageFixture(test);
-});
-
+let mounted: Awaited<ReturnType<typeof render>> | undefined;
 afterEach(async () => {
-  await fixture.cleanup();
+  await mounted?.unmount();
+  mounted = undefined;
   mocks.fetchAppResource.mockReset();
+  vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
 
 describe("useRelayImageResource", () => {
-  it("resolves virtual relay attachment images up to explicit byte limits and marks HTTP errors failed", async () => {
+  it("promotes bounded raster images to blob URLs and revokes them on unmount", async () => {
     const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL");
     mocks.fetchAppResource.mockResolvedValueOnce(
-      new Response(payload, {
-        status: 200,
-        headers: { "content-type": "image/png" },
-      }),
+      new Response(payload, { status: 200, headers: { "content-type": "image/png" } }),
     );
 
-    const okRender = await fixture.mount(
+    mounted = await render(
       <RelayMediaProbe
         source="https://fixture.cafecode-relay.invalid/attachments/img-1"
         maxBytes={512_000}
       />,
     );
+    let blobUrl = "";
     await vi.waitFor(() => {
       const node = page.getByTestId("probe").element() as HTMLElement;
       expect(node.dataset.loading).toBe("false");
       expect(node.dataset.failed).toBe("false");
       expect(node.dataset.src).toMatch(/^blob:/);
+      blobUrl = node.dataset.src ?? "";
     });
-    await okRender.unmount();
+    await mounted.unmount();
+    mounted = undefined;
+    expect(revokeSpy).toHaveBeenCalledWith(blobUrl);
+  });
 
-    mocks.fetchAppResource.mockResolvedValueOnce(new Response(null, { status: 404 }));
-    await fixture.mount(
-      <RelayMediaProbe source="https://fixture.cafecode-relay.invalid/attachments/missing" />,
+  it.each([
+    { label: "HTTP 404", response: () => new Response(null, { status: 404 }) },
+    {
+      label: "disallowed SVG MIME",
+      response: () =>
+        new Response("<svg/>", { status: 200, headers: { "content-type": "image/svg+xml" } }),
+    },
+    {
+      label: "disallowed HTML MIME",
+      response: () =>
+        new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } }),
+    },
+    {
+      label: "maxBytes overflow",
+      response: () =>
+        new Response(new Uint8Array(64), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+    },
+  ])("marks $label as failed without minting a blob URL", async ({ response }) => {
+    const createSpy = vi.spyOn(URL, "createObjectURL");
+    mocks.fetchAppResource.mockResolvedValueOnce(response());
+
+    mounted = await render(
+      <RelayMediaProbe
+        source="https://fixture.cafecode-relay.invalid/attachments/blocked"
+        maxBytes={16}
+      />,
     );
     await vi.waitFor(() => {
       const node = page.getByTestId("probe").element() as HTMLElement;
@@ -118,5 +102,25 @@ describe("useRelayImageResource", () => {
       expect(node.dataset.failed).toBe("true");
       expect(node.dataset.src).toBe("");
     });
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it("aborts an in-flight relay image request when unmounted", async () => {
+    let observedSignal: AbortSignal | undefined;
+    mocks.fetchAppResource.mockImplementationOnce(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>(() => {
+          observedSignal = init?.signal ?? undefined;
+        }),
+    );
+
+    mounted = await render(
+      <RelayMediaProbe source="https://fixture.cafecode-relay.invalid/attachments/pending" />,
+    );
+    await vi.waitFor(() => expect(observedSignal).toBeDefined());
+    expect(observedSignal?.aborted).toBe(false);
+    await mounted.unmount();
+    mounted = undefined;
+    expect(observedSignal?.aborted).toBe(true);
   });
 });

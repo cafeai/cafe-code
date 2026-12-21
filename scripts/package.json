@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsgo --noEmit",
     "test": "vitest run --config ../vitest.config.ts"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "@effect/language-service": "catalog:",
     "@effect/vitest": "catalog:",
     "@napi-rs/canvas": "1.0.8",
+    "@typescript/native-preview": "catalog:",
     "oxfmt": "^0.70.0",
     "tsdown": "catalog:",
     "typescript": "catalog:",

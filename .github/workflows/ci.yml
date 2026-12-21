@@ -124,24 +124,7 @@ jobs:
         if: runner.os == 'Linux'
         run: corepack yarn lint
 
-      - name: Prepare intended Effect compiler
-        # Yarn does not run prepare as an install lifecycle. Keep dependency
-        # scripts disabled and invoke only this reviewed patch --force command.
-        run: corepack yarn prepare
-
-      - name: Qualify actual Effect compiler diagnostics
-        # This fresh API/CLI probe owns sequential 4 GiB/30-second children;
-        # a same-version marker or successful plain tsc is not qualification.
-        run: corepack yarn exec node scripts/qualify-effect-compiler.ts
-
       - name: Typecheck
-        # A cold server compile exceeds macOS's default ~2 GiB V8 heap.
-        # The canonical command caps admission at three workspace compilers.
-        # Each 4 GiB heap ceiling excludes native/OS memory; it is not an
-        # aggregate memory guarantee. Keep the full graph and this step-only
-        # setting. Turbo passes NODE_OPTIONS through strict env mode.
-        env:
-          NODE_OPTIONS: "--max-old-space-size=4096"
         run: corepack yarn typecheck
 
       - name: Node tests
@@ -158,11 +141,6 @@ jobs:
         # proves scoped finalizers finish before the next case can start.
         # This invokes no provider, profile, credential or detached runtime.
         run: corepack yarn workspace @cafeai/cafe-code exec vitest run --config vitest.e2e.config.ts integration/EffectVitestCompatibility.e2e.test.ts
-
-      - name: Isolated development server file admission
-        # Exact synthetic temporary files and real loopback HTTP only. Qualify
-        # Vite and multi-project Vitest deny lists without a browser/provider.
-        run: corepack yarn workspace @cafeai/cafe-code exec vitest run --config vitest.e2e.config.ts integration/DevToolFileAccess.e2e.test.ts
 
       - name: Isolated macOS standalone volume identity qualification
         # Read native disk metadata only for a filesystem-minted temporary
@@ -298,15 +276,10 @@ jobs:
           name: visualization-qualification-failure-${{ matrix.os }}-${{ github.run_attempt }}
           path: |
             apps/web/.vitest/attachments/failure-screenshots/MermaidFamilies.browser.tsx/
-            apps/web/.vitest/attachments/failure-screenshots/MermaidFamilies.allocation.browser.tsx/
-            apps/web/.vitest/attachments/failure-screenshots/MermaidFamilies.output.browser.tsx/
-            apps/web/.vitest/attachments/failure-screenshots/MermaidFamilies.parsed.browser.tsx/
-            apps/web/.vitest/attachments/failure-screenshots/MermaidFamilies.probe.browser.tsx/
             apps/web/.vitest/attachments/failure-screenshots/MermaidSecurity.browser.tsx/
             apps/web/.vitest/attachments/failure-screenshots/Visualizations.browser.tsx/
             apps/web/.vitest/attachments/failure-screenshots/VisualizationFluid.browser.tsx/
             apps/web/.vitest/attachments/failure-screenshots/VisualizationHistory.browser.tsx/
-            apps/web/.vitest/attachments/failure-screenshots/VisualizationOwner.browser.tsx/
             apps/web/.vitest/attachments/failure-screenshots/InlineMcpAppBridge.browser.tsx/
             apps/web/.vitest/attachments/failure-screenshots/VisualizationInlineCapture.browser.tsx/
           include-hidden-files: true

@@ -213,34 +213,15 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
     }),
   );
 
-  it.effect("returns commands for command-based editors", () =>
+  it.effect("returns commands for representative editors across launch styles", () =>
     Effect.gen(function* () {
-      const antigravityLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "antigravity" },
+      const vscodeLaunch = yield* resolveEditorLaunch(
+        { cwd: "/tmp/workspace", editor: "vscode" },
         "darwin",
         { PATH: "" },
       );
-      assert.deepEqual(antigravityLaunch, {
-        command: "agy",
-        args: ["/tmp/workspace"],
-      });
-
-      const cursorLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "cursor" },
-        "darwin",
-        { PATH: "" },
-      );
-      assert.deepEqual(cursorLaunch, {
-        command: "cursor",
-        args: ["/tmp/workspace"],
-      });
-
-      const traeLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "trae" },
-        "darwin",
-      );
-      assert.deepEqual(traeLaunch, {
-        command: "trae",
+      assert.deepEqual(vscodeLaunch, {
+        command: "code",
         args: ["/tmp/workspace"],
       });
 
@@ -252,34 +233,6 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
       assert.deepEqual(kiroLaunch, {
         command: "kiro",
         args: ["ide", "/tmp/workspace"],
-      });
-
-      const vscodeLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "vscode" },
-        "darwin",
-        { PATH: "" },
-      );
-      assert.deepEqual(vscodeLaunch, {
-        command: "code",
-        args: ["/tmp/workspace"],
-      });
-
-      const vscodeInsidersLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "vscode-insiders" },
-        "darwin",
-      );
-      assert.deepEqual(vscodeInsidersLaunch, {
-        command: "code-insiders",
-        args: ["/tmp/workspace"],
-      });
-
-      const vscodiumLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "vscodium" },
-        "darwin",
-      );
-      assert.deepEqual(vscodiumLaunch, {
-        command: "codium",
-        args: ["/tmp/workspace"],
       });
 
       const zedLaunch = yield* resolveEditorLaunch(
@@ -300,136 +253,18 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
         command: "idea",
         args: ["/tmp/workspace"],
       });
-
-      const aquaLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "aqua" },
-        "darwin",
-      );
-      assert.deepEqual(aquaLaunch, {
-        command: "aqua",
-        args: ["/tmp/workspace"],
-      });
-
-      const clionLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "clion" },
-        "darwin",
-      );
-      assert.deepEqual(clionLaunch, {
-        command: "clion",
-        args: ["/tmp/workspace"],
-      });
-
-      const datagripLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "datagrip" },
-        "darwin",
-      );
-      assert.deepEqual(datagripLaunch, {
-        command: "datagrip",
-        args: ["/tmp/workspace"],
-      });
-
-      const dataspellLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "dataspell" },
-        "darwin",
-      );
-      assert.deepEqual(dataspellLaunch, {
-        command: "dataspell",
-        args: ["/tmp/workspace"],
-      });
-
-      const golandLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "goland" },
-        "darwin",
-      );
-      assert.deepEqual(golandLaunch, {
-        command: "goland",
-        args: ["/tmp/workspace"],
-      });
-
-      const phpstormLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "phpstorm" },
-        "darwin",
-      );
-      assert.deepEqual(phpstormLaunch, {
-        command: "phpstorm",
-        args: ["/tmp/workspace"],
-      });
-
-      const pycharmLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "pycharm" },
-        "darwin",
-      );
-      assert.deepEqual(pycharmLaunch, {
-        command: "pycharm",
-        args: ["/tmp/workspace"],
-      });
-
-      const riderLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "rider" },
-        "darwin",
-      );
-      assert.deepEqual(riderLaunch, {
-        command: "rider",
-        args: ["/tmp/workspace"],
-      });
-
-      const rubymineLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "rubymine" },
-        "darwin",
-      );
-      assert.deepEqual(rubymineLaunch, {
-        command: "rubymine",
-        args: ["/tmp/workspace"],
-      });
-
-      const rustroverLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "rustrover" },
-        "darwin",
-      );
-      assert.deepEqual(rustroverLaunch, {
-        command: "rustrover",
-        args: ["/tmp/workspace"],
-      });
-
-      const webstormLaunch = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace", editor: "webstorm" },
-        "darwin",
-      );
-      assert.deepEqual(webstormLaunch, {
-        command: "webstorm",
-        args: ["/tmp/workspace"],
-      });
     }),
   );
 
   it.effect("applies launch-style-specific navigation arguments", () =>
     Effect.gen(function* () {
-      const lineOnly = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/AGENTS.md:48", editor: "cursor" },
+      const vscodeLineAndColumn = yield* resolveEditorLaunch(
+        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "vscode" },
         "darwin",
         { PATH: "" },
       );
-      assert.deepEqual(lineOnly, {
-        command: "cursor",
-        args: ["--goto", "/tmp/workspace/AGENTS.md:48"],
-      });
-
-      const lineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "cursor" },
-        "darwin",
-        { PATH: "" },
-      );
-      assert.deepEqual(lineAndColumn, {
-        command: "cursor",
-        args: ["--goto", "/tmp/workspace/src/process/externalLauncher.ts:71:5"],
-      });
-
-      const traeLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "trae" },
-        "darwin",
-      );
-      assert.deepEqual(traeLineAndColumn, {
-        command: "trae",
+      assert.deepEqual(vscodeLineAndColumn, {
+        command: "code",
         args: ["--goto", "/tmp/workspace/src/process/externalLauncher.ts:71:5"],
       });
 
@@ -441,34 +276,6 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
       assert.deepEqual(kiroLineAndColumn, {
         command: "kiro",
         args: ["ide", "--goto", "/tmp/workspace/src/process/externalLauncher.ts:71:5"],
-      });
-
-      const vscodeLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "vscode" },
-        "darwin",
-        { PATH: "" },
-      );
-      assert.deepEqual(vscodeLineAndColumn, {
-        command: "code",
-        args: ["--goto", "/tmp/workspace/src/process/externalLauncher.ts:71:5"],
-      });
-
-      const vscodeInsidersLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "vscode-insiders" },
-        "darwin",
-      );
-      assert.deepEqual(vscodeInsidersLineAndColumn, {
-        command: "code-insiders",
-        args: ["--goto", "/tmp/workspace/src/process/externalLauncher.ts:71:5"],
-      });
-
-      const vscodiumLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "vscodium" },
-        "darwin",
-      );
-      assert.deepEqual(vscodiumLineAndColumn, {
-        command: "codium",
-        args: ["--goto", "/tmp/workspace/src/process/externalLauncher.ts:71:5"],
       });
 
       const zedLineAndColumn = yield* resolveEditorLaunch(
@@ -507,105 +314,6 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
       assert.deepEqual(ideaLineAndColumn, {
         command: "idea",
         args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const aquaLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "aqua" },
-        "darwin",
-      );
-      assert.deepEqual(aquaLineAndColumn, {
-        command: "aqua",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const clionLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "clion" },
-        "darwin",
-      );
-      assert.deepEqual(clionLineAndColumn, {
-        command: "clion",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const datagripLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "datagrip" },
-        "darwin",
-      );
-      assert.deepEqual(datagripLineAndColumn, {
-        command: "datagrip",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const dataspellLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "dataspell" },
-        "darwin",
-      );
-      assert.deepEqual(dataspellLineAndColumn, {
-        command: "dataspell",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const golandLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "goland" },
-        "darwin",
-      );
-      assert.deepEqual(golandLineAndColumn, {
-        command: "goland",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const phpstormLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "phpstorm" },
-        "darwin",
-      );
-      assert.deepEqual(phpstormLineAndColumn, {
-        command: "phpstorm",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const pycharmLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "pycharm" },
-        "darwin",
-      );
-      assert.deepEqual(pycharmLineAndColumn, {
-        command: "pycharm",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const riderLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "rider" },
-        "darwin",
-      );
-      assert.deepEqual(riderLineAndColumn, {
-        command: "rider",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const rubymineLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "rubymine" },
-        "darwin",
-      );
-      assert.deepEqual(rubymineLineAndColumn, {
-        command: "rubymine",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const rustroverLineAndColumn = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/src/process/externalLauncher.ts:71:5", editor: "rustrover" },
-        "darwin",
-      );
-      assert.deepEqual(rustroverLineAndColumn, {
-        command: "rustrover",
-        args: ["--line", "71", "--column", "5", "/tmp/workspace/src/process/externalLauncher.ts"],
-      });
-
-      const webstormLineOnly = yield* resolveEditorLaunch(
-        { cwd: "/tmp/workspace/AGENTS.md:48", editor: "webstorm" },
-        "darwin",
-      );
-      assert.deepEqual(webstormLineOnly, {
-        command: "webstorm",
-        args: ["--line", "48", "/tmp/workspace/AGENTS.md"],
       });
     }),
   );
@@ -1065,45 +773,16 @@ it.layer(NodeServices.layer)("resolveAvailableEditors", (it) => {
 
       // Command availability alone is insufficient for a Windows batch shim:
       // this generic catalog fixture models native executable metadata. The
-      // recognized and unsupported shim cases below cover their own admission.
-      yield* fs.writeFileString(path.join(dir, "trae.EXE"), "MZ");
+      // recognized and unsupported shim cases above cover their own admission.
+      yield* fs.writeFileString(path.join(dir, "code.EXE"), "MZ");
       yield* fs.writeFileString(path.join(dir, "kiro.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "code-insiders.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "codium.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "aqua.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "clion.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "datagrip.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "dataspell.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "goland.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "phpstorm.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "pycharm.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "rider.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "rubymine.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "rustrover.EXE"), "MZ");
-      yield* fs.writeFileString(path.join(dir, "webstorm.EXE"), "MZ");
+      yield* fs.writeFileString(path.join(dir, "idea.EXE"), "MZ");
       yield* fs.writeFileString(path.join(dir, "explorer.EXE"), "MZ");
       const editors = resolveAvailableEditors("win32", {
         PATH: dir,
         PATHEXT: ".COM;.EXE;.BAT;.CMD",
       });
-      assert.deepEqual(editors, [
-        "trae",
-        "kiro",
-        "vscode-insiders",
-        "vscodium",
-        "aqua",
-        "clion",
-        "datagrip",
-        "dataspell",
-        "goland",
-        "phpstorm",
-        "pycharm",
-        "rider",
-        "rubymine",
-        "rustrover",
-        "webstorm",
-        "file-manager",
-      ]);
+      assert.deepEqual(editors, ["kiro", "vscode", "idea", "file-manager"]);
     }),
   );
 

@@ -1,5 +1,6 @@
-import { assert, describe, it } from "@effect/vitest";
+import { describe, expect, it } from "vitest";
 
+import { selectMacArtifacts } from "./macos-native-artifact-smoke.ts";
 import {
   desktopSmokeChromiumSwitches,
   hasWindowsProviderOwnershipEvidence,
@@ -32,7 +33,7 @@ describe("native desktop runtime smoke", () => {
         other: "private-metadata",
       },
     );
-    assert.deepEqual(failure, {
+    expect(failure).toEqual({
       exitCode: 1,
       signal: null,
       checks: {
@@ -56,11 +57,11 @@ describe("native desktop runtime smoke", () => {
       { exitCode: null, signal: "SIGTRAP", stdout: "", stderr: "native startup failure" },
       undefined,
     );
-    assert.equal(missing.signal, "SIGTRAP");
-    assert.equal(missing.stderr, "native startup failure");
-    assert.deepEqual(missing.failedChecks, []);
-    assert.deepEqual(missing.phases, []);
-    assert.deepEqual(Object.values(missing.checks), Array(7).fill(null));
+    expect(missing.signal).toBe("SIGTRAP");
+    expect(missing.stderr).toBe("native startup failure");
+    expect(missing.failedChecks).toEqual([]);
+    expect(missing.phases).toEqual([]);
+    expect(Object.values(missing.checks)).toEqual(Array(7).fill(null));
     const repeated = summarizeRuntimeSelfTestFailure(
       {
         exitCode: 1,
@@ -70,7 +71,7 @@ describe("native desktop runtime smoke", () => {
       },
       undefined,
     );
-    assert.equal(repeated.phases.length, 16);
+    expect(repeated.phases.length).toBe(16);
   });
 
   it("requires exact authenticated Windows identity plus generation for new Windows artifact readiness", () => {
@@ -80,7 +81,9 @@ describe("native desktop runtime smoke", () => {
       windowsProcessIdentity: { pid: 27, creationTime100ns: "134348901321234567" },
       windowsOwnershipId: "9a90b48d-868f-4614-ae9c-66d50293d52b",
     };
-    assert.isTrue(hasWindowsProviderOwnershipEvidence({ providerDaemon: { lastHealth: health } }));
+    expect(hasWindowsProviderOwnershipEvidence({ providerDaemon: { lastHealth: health } })).toBe(
+      true,
+    );
     for (const invalid of [
       {},
       { ...health, windowsOwnershipId: undefined },
@@ -93,14 +96,12 @@ describe("native desktop runtime smoke", () => {
       },
       { ...health, windowsProcessIdentity: { pid: 27, creationTime100ns: "18446744073709551616" } },
     ])
-      assert.isFalse(
-        hasWindowsProviderOwnershipEvidence({ providerDaemon: { lastHealth: invalid } }),
+      expect(hasWindowsProviderOwnershipEvidence({ providerDaemon: { lastHealth: invalid } })).toBe(
+        false,
       );
   });
 
   it("reads the actual full debug wrappers without relaxing packaged Windows readiness", () => {
-    // DesktopDebugServer.buildFullDebugSnapshot wraps both raw snapshots;
-    // unlike compact debug, the outer objects expose availability only.
     const health = {
       ok: true,
       pid: 27,
@@ -123,7 +124,7 @@ describe("native desktop runtime smoke", () => {
         history: [],
       },
     };
-    assert.deepEqual(summarizeDesktopDebugReadiness(full), {
+    expect(summarizeDesktopDebugReadiness(full)).toEqual({
       providerAvailable: true,
       providerStatus: "running",
       providerHealthOk: true,
@@ -131,15 +132,15 @@ describe("native desktop runtime smoke", () => {
       rendererLocalApiAvailable: true,
       rendererWebSocketConnected: true,
     });
-    assert.isTrue(isReadyDesktopDebugSnapshot(full));
-    assert.isTrue(hasWindowsProviderOwnershipEvidence(full));
-    assert.isFalse(
+    expect(isReadyDesktopDebugSnapshot(full)).toBe(true);
+    expect(hasWindowsProviderOwnershipEvidence(full)).toBe(true);
+    expect(
       isReadyDesktopDebugSnapshot({
         ...full,
         renderer: { ...full.renderer, available: false },
       }),
-    );
-    assert.isFalse(
+    ).toBe(false);
+    expect(
       isReadyDesktopDebugSnapshot({
         ...full,
         renderer: {
@@ -147,13 +148,13 @@ describe("native desktop runtime smoke", () => {
           snapshot: { ...full.renderer.snapshot, connection: { connected: false } },
         },
       }),
-    );
+    ).toBe(false);
     for (const invalidHealth of [
       { ...health, ok: false },
       { ...health, windowsOwnershipId: undefined },
       { ...health, windowsProcessIdentity: { ...health.windowsProcessIdentity, pid: 28 } },
     ])
-      assert.isFalse(
+      expect(
         hasWindowsProviderOwnershipEvidence({
           ...full,
           providerDaemon: {
@@ -161,7 +162,7 @@ describe("native desktop runtime smoke", () => {
             snapshot: { ...full.providerDaemon.snapshot, lastHealth: invalidHealth },
           },
         }),
-      );
+      ).toBe(false);
   });
 
   it("does not substitute compact fields for a malformed full snapshot", () => {
@@ -174,9 +175,9 @@ describe("native desktop runtime smoke", () => {
         connection: { connected: true },
       },
     };
-    assert.isFalse(isReadyDesktopDebugSnapshot(invalidFull));
-    assert.isFalse(hasWindowsProviderOwnershipEvidence(invalidFull));
-    assert.deepEqual(summarizeDesktopDebugReadiness(invalidFull), {
+    expect(isReadyDesktopDebugSnapshot(invalidFull)).toBe(false);
+    expect(hasWindowsProviderOwnershipEvidence(invalidFull)).toBe(false);
+    expect(summarizeDesktopDebugReadiness(invalidFull)).toEqual({
       providerAvailable: true,
       providerStatus: null,
       providerHealthOk: false,
@@ -188,42 +189,38 @@ describe("native desktop runtime smoke", () => {
 
   it("parses explicit app and resource paths", () => {
     const options = parseRuntimeSmokeArgs(["--app", "./Cafe Code", "--resources", "./Resources"]);
-    assert.match(options.appPath, /Cafe Code$/);
-    assert.match(options.resourcesPath ?? "", /Resources$/);
+    expect(options.appPath).toMatch(/Cafe Code$/);
+    expect(options.resourcesPath ?? "").toMatch(/Resources$/);
   });
 
   it("derives native packaged resource locations", () => {
-    assert.equal(
-      resolvePackagedResourcesPath("C:\\Cafe\\Cafe Code.exe", "win32"),
+    expect(resolvePackagedResourcesPath("C:\\Cafe\\Cafe Code.exe", "win32")).toBe(
       "C:\\Cafe\\resources",
     );
-    assert.equal(
+    expect(
       resolvePackagedResourcesPath(
         "/Applications/Cafe Code.app/Contents/MacOS/Cafe Code",
         "darwin",
       ),
-      "/Applications/Cafe Code.app/Contents/Resources",
-    );
+    ).toBe("/Applications/Cafe Code.app/Contents/Resources");
   });
 
   it("extracts only a loopback desktop debug endpoint", () => {
-    assert.equal(
-      readDebugUrl("noise [Cafe Code debug] http://127.0.0.1:4567/debug more"),
+    expect(readDebugUrl("noise [Cafe Code debug] http://127.0.0.1:4567/debug more")).toBe(
       "http://127.0.0.1:4567/debug",
     );
-    assert.isUndefined(readDebugUrl("[Cafe Code debug] http://192.0.2.1:4567/debug"));
+    expect(readDebugUrl("[Cafe Code debug] http://192.0.2.1:4567/debug")).toBeUndefined();
   });
 
   it("disables Chromium sandboxing only for an explicit container smoke", () => {
-    assert.deepEqual(desktopSmokeChromiumSwitches({}), []);
-    assert.deepEqual(
+    expect(desktopSmokeChromiumSwitches({})).toEqual([]);
+    expect(
       desktopSmokeChromiumSwitches({ CAFE_CODE_NATIVE_SMOKE_DISABLE_CHROMIUM_SANDBOX: "1" }),
-      ["--no-sandbox"],
-    );
+    ).toEqual(["--no-sandbox"]);
   });
 
   it("requires provider health and a hydrated renderer IPC surface", () => {
-    assert.isTrue(
+    expect(
       isReadyDesktopDebugSnapshot({
         providerDaemon: { available: true, lastHealth: { ok: true } },
         renderer: {
@@ -232,8 +229,8 @@ describe("native desktop runtime smoke", () => {
           connection: { connected: true },
         },
       }),
-    );
-    assert.isFalse(
+    ).toBe(true);
+    expect(
       isReadyDesktopDebugSnapshot({
         providerDaemon: { available: true, lastHealth: { ok: true } },
         renderer: {
@@ -242,26 +239,50 @@ describe("native desktop runtime smoke", () => {
           connection: { connected: false },
         },
       }),
-    );
-    assert.isFalse(
+    ).toBe(false);
+    expect(
       isReadyDesktopDebugSnapshot({
         providerDaemon: { available: true, lastHealth: { ok: true } },
         renderer: { available: false },
       }),
-    );
-    assert.deepEqual(
+    ).toBe(false);
+    expect(
       summarizeDesktopDebugReadiness({
         providerDaemon: { available: true, status: "running", lastHealth: { ok: false } },
         renderer: { available: false },
       }),
-      {
-        providerAvailable: true,
-        providerStatus: "running",
-        providerHealthOk: false,
-        rendererAvailable: false,
-        rendererLocalApiAvailable: false,
-        rendererWebSocketConnected: false,
-      },
+    ).toEqual({
+      providerAvailable: true,
+      providerStatus: "running",
+      providerHealthOk: false,
+      rendererAvailable: false,
+      rendererLocalApiAvailable: false,
+      rendererWebSocketConnected: false,
+    });
+  });
+});
+
+describe("macOS native artifact smoke", () => {
+  it("selects architecture-matched DMG and ZIP artifacts", () => {
+    expect(
+      selectMacArtifacts(
+        [
+          "Cafe-Code-0.0.51-arm64.dmg",
+          "Cafe-Code-0.0.51-arm64.zip",
+          "Cafe-Code-0.0.51-x64.dmg",
+          "Cafe-Code-0.0.51-x64.zip",
+        ],
+        "arm64",
+      ),
+    ).toEqual({
+      dmg: "Cafe-Code-0.0.51-arm64.dmg",
+      zip: "Cafe-Code-0.0.51-arm64.zip",
+    });
+  });
+
+  it("rejects incomplete architecture pairs", () => {
+    expect(() => selectMacArtifacts(["Cafe-Code-0.0.51-x64.dmg"], "x64")).toThrow(
+      /one x64 DMG and ZIP/,
     );
   });
 });

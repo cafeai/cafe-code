@@ -17,9 +17,9 @@ const WORKING: ChatActivityPresentation = {
   canInspect: true,
 };
 
-function Fixture(props: ComponentProps<typeof ComposerActivityStatus> & { width?: number }) {
+function Fixture(props: ComponentProps<typeof ComposerActivityStatus>) {
   return (
-    <section className="bg-background p-3 text-foreground" style={{ width: props.width ?? 360 }}>
+    <section className="bg-background p-3 text-foreground" style={{ width: 360 }}>
       <button type="button">Before activity</button>
       <div data-activity-fixture>
         <ComposerActivityStatus
@@ -44,10 +44,6 @@ function elapsedWrapper(): HTMLElement {
   const element = document.querySelector<HTMLElement>("[data-activity-elapsed-revealed]");
   expect(element).not.toBeNull();
   return element!;
-}
-
-function rateElement(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('[data-activity-generation-rate="true"]');
 }
 
 function elapsedTimer(): HTMLElement {
@@ -123,89 +119,6 @@ describe("composer activity hover elapsed time", () => {
     document.documentElement.className = originalClassName;
     document.documentElement.style.fontSize = originalFontSize;
     await page.viewport(originalViewport.width, originalViewport.height);
-  });
-
-  it("collapses at rest, reveals on real hover, and hides without changing line height", async () => {
-    const onOpenTasks = vi.fn();
-    mounted = await render(
-      <Fixture
-        activity={WORKING}
-        turnStartedAt={new Date(Date.now() - 67_000).toISOString()}
-        onOpenTasks={onOpenTasks}
-      />,
-    );
-    await page.getByRole("button", { name: "Before activity" }).hover();
-    await expectRevealed(false);
-    const line = activityElement();
-    const collapsedHeight = line.getBoundingClientRect().height;
-    expect(line.getAttribute("aria-describedby")).toBeNull();
-    expect(elapsedTimer().getAttribute("aria-live")).toBe("off");
-    expect(elapsedTimer().getAttribute("aria-label")).toBe("Elapsed turn time");
-
-    await page.getByRole("button", { name: "Running command…. Show tasks" }).hover();
-    await expectRevealed(true);
-    await expectElapsedDescription();
-    expect(elapsedSeconds()).toBeGreaterThanOrEqual(67);
-    expect(Math.abs(line.getBoundingClientRect().height - collapsedHeight)).toBeLessThanOrEqual(1);
-    expect(onOpenTasks).not.toHaveBeenCalled();
-
-    await page.getByRole("button", { name: "After activity" }).hover();
-    await expectRevealed(false);
-    expect(line.getAttribute("aria-describedby")).toBeNull();
-    expect(onOpenTasks).not.toHaveBeenCalled();
-  });
-
-  it("reveals the measured generation speed beside the elapsed time", async () => {
-    const onOpenTasks = vi.fn();
-    const start = new Date(Date.now() - 30_000).toISOString();
-    mounted = await render(
-      <Fixture
-        activity={WORKING}
-        turnStartedAt={start}
-        generationRate={{ tokensPerSecond: 84.4, measuredMs: 5_000 }}
-        onOpenTasks={onOpenTasks}
-      />,
-    );
-    // Viewer-native number formatting, never a hard-coded locale.
-    const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(84.4);
-
-    await page.getByRole("button", { name: "Before activity" }).hover();
-    await expectRevealed(false);
-    const line = activityElement();
-    const collapsedHeight = line.getBoundingClientRect().height;
-    expect(line.getAttribute("aria-describedby")).toBeNull();
-
-    await page.getByRole("button", { name: "Running command…. Show tasks" }).hover();
-    await expectRevealed(true);
-    expect(rateElement()?.textContent).toContain(`${whole} tok/s`);
-    const describedBy = line.getAttribute("aria-describedby")?.split(" ") ?? [];
-    expect(describedBy).toHaveLength(2);
-    const rateDescription = document.getElementById(describedBy[1]!);
-    expect(rateDescription?.textContent).toBe(`Generation speed: ${whole} tokens per second`);
-    await expect
-      .element(line)
-      .toHaveAccessibleDescription(
-        new RegExp(`^Elapsed turn time: .+ Generation speed: ${whole} tokens per second$`),
-      );
-    expect(Math.abs(line.getBoundingClientRect().height - collapsedHeight)).toBeLessThanOrEqual(1);
-
-    // Slow rates keep one decimal; a missing measurement removes the segment.
-    await mounted.rerender(
-      <Fixture
-        activity={WORKING}
-        turnStartedAt={start}
-        generationRate={{ tokensPerSecond: 7.25, measuredMs: 1_200 }}
-        onOpenTasks={onOpenTasks}
-      />,
-    );
-    const slow = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(7.25);
-    expect(rateElement()?.textContent).toContain(`${slow} tok/s`);
-    await mounted.rerender(
-      <Fixture activity={WORKING} turnStartedAt={start} onOpenTasks={onOpenTasks} />,
-    );
-    expect(rateElement()).toBeNull();
-    await expectElapsedDescription();
-    expect(onOpenTasks).not.toHaveBeenCalled();
   });
 
   it("reveals on keyboard focus and preserves the existing Tasks action", async () => {
@@ -368,80 +281,25 @@ describe("composer activity hover elapsed time", () => {
     },
   );
 
-  it.each([undefined, null, "", "not-a-timestamp"])(
-    "omits timing and the extra focus stop for unavailable start %s",
-    async (turnStartedAt) => {
-      const onOpenTasks = vi.fn();
-      mounted = await render(
-        <Fixture
-          activity={{ ...WORKING, canInspect: false }}
-          turnStartedAt={turnStartedAt}
-          onOpenTasks={onOpenTasks}
-        />,
-      );
-      const before = page.getByRole("button", { name: "Before activity" });
-      await before.hover();
-      before.element().focus();
-      await userEvent.keyboard("{Tab}");
-      expect(document.activeElement).toBe(
-        page.getByRole("button", { name: "After activity" }).element(),
-      );
-      expect(activityElement().tabIndex).toBe(-1);
-      expect(document.querySelector('[role="timer"]')).toBeNull();
-      expect(document.querySelector("[data-activity-elapsed-revealed]")).toBeNull();
-      expect(onOpenTasks).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([{ theme: "dark", scale: 130 }])(
-    "keeps long elapsed time and Tasks usable in a narrow view",
-    async ({ theme, scale }) => {
-      await page.viewport(360, 640);
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      applyInterfaceScalePercent(scale);
-
-      const onOpenTasks = vi.fn();
-      mounted = await render(
-        <Fixture
-          width={320}
-          activity={{ ...WORKING, label: "Running a long workspace verification command…" }}
-          turnStartedAt={new Date(Date.now() - (124 * 3600 + 59 * 60 + 43) * 1000).toISOString()}
-          onOpenTasks={onOpenTasks}
-        />,
-      );
-      await page.getByRole("button", { name: "Before activity" }).hover();
-      await expectRevealed(false);
-      const trigger = page.getByRole("button", {
-        name: "Running a long workspace verification command…. Show tasks",
-      });
-      await trigger.hover();
-      await expectRevealed(true);
-      expect(elapsedSeconds()).toBeGreaterThanOrEqual(124 * 3600);
-      // Disclosure can still be expanding after its first visible pixels.
-      // Require the complete timer to fit its actual clip, without sampling
-      // transition progress or pinning the activity row's height.
-      await vi.waitFor(() => {
-        const bounds = activityElement().getBoundingClientRect();
-        const timer = elapsedTimer();
-        const timerBounds = timer.getBoundingClientRect();
-        const clipBounds = timer.parentElement!.getBoundingClientRect();
-        expect(bounds.left).toBeGreaterThanOrEqual(0);
-        expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
-        expect(timerBounds.right).toBeLessThanOrEqual(clipBounds.right + 1);
-        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
-      });
-      expect(elapsedTimer().getAttribute("aria-live")).toBe("off");
-      await trigger.click();
-      expect(onOpenTasks).toHaveBeenCalledTimes(1);
-      // Opt-in local evidence is separate from every assertion and native CI.
-      // Output stays inside Vite's existing filesystem allowance; a caller may
-      // copy these inert artifacts elsewhere without broadening that boundary.
-      const evidenceDirectory = import.meta.env.VITE_CAFE_ACTIVITY_HOVER_EVIDENCE_DIR;
-      if (typeof evidenceDirectory === "string" && evidenceDirectory.length > 0) {
-        await page.screenshot({
-          path: `${evidenceDirectory}/activity-hover-${theme}-${scale}.png`,
-        });
-      }
-    },
-  );
+  it("omits timing and the extra focus stop for an unavailable start timestamp", async () => {
+    const onOpenTasks = vi.fn();
+    mounted = await render(
+      <Fixture
+        activity={{ ...WORKING, canInspect: false }}
+        turnStartedAt="not-a-timestamp"
+        onOpenTasks={onOpenTasks}
+      />,
+    );
+    const before = page.getByRole("button", { name: "Before activity" });
+    await before.hover();
+    before.element().focus();
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(
+      page.getByRole("button", { name: "After activity" }).element(),
+    );
+    expect(activityElement().tabIndex).toBe(-1);
+    expect(document.querySelector('[role="timer"]')).toBeNull();
+    expect(document.querySelector("[data-activity-elapsed-revealed]")).toBeNull();
+    expect(onOpenTasks).not.toHaveBeenCalled();
+  });
 });

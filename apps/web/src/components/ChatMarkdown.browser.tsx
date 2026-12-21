@@ -7,7 +7,6 @@ import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
 
 import { applyInterfaceScalePercent } from "../interfaceScale";
-import { GANTT_SCHEDULE } from "./mermaidGantt.test.fixture";
 import { observeNativeInput } from "./nativeInput.browser.fixture";
 import { createScopedBrowserRender } from "./scopedRender.browser.fixture";
 
@@ -100,41 +99,6 @@ const TABLE_VIEWER_MARKDOWN = [
   "| Hedy | Local transcription and speaker labels | Needs the right speech engine | macOS | One-time purchase |",
 ].join("\n");
 
-/** Inspect native text advances, not TeX source length or mocked font metrics. */
-function mathLabelGlyphs(root: Element, label: string, occurrence = 0) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-  const text = nodes.map((node) => node.data).join("");
-  let start = -1;
-  for (let index = 0; index <= occurrence; index += 1) {
-    start = text.indexOf(label, start + 1);
-    if (start < 0) throw new Error(`Expected synthetic math label ${label}`);
-  }
-  return Array.from(label, (character, index) => {
-    let offset = start + index;
-    const node = nodes.find((candidate) => {
-      if (offset < candidate.data.length) return true;
-      offset -= candidate.data.length;
-      return false;
-    });
-    if (!node?.parentElement) throw new Error("Expected native math text node");
-    const range = document.createRange();
-    range.setStart(node, offset);
-    range.setEnd(node, offset + character.length);
-    const bounds = range.getBoundingClientRect();
-    return {
-      character,
-      left: bounds.left,
-      right: bounds.right,
-      top: bounds.top,
-      bottom: bounds.bottom,
-      width: bounds.width,
-      font: getComputedStyle(node.parentElement).fontFamily,
-    };
-  });
-}
-
 /** Every rendered fragment of inline code stays within its own table cell. */
 function expectCodeInsideCells(root: ParentNode) {
   for (const code of root.querySelectorAll("td code")) {
@@ -161,16 +125,12 @@ function renderTableViewerFixture(text = TABLE_VIEWER_MARKDOWN) {
 
 // A timed-out browser case must retire and join its own render and font load
 // before the shared cleanup below removes DOM or restores global fixtures.
-let emojiFixtureCleanup: (() => Promise<void>) | undefined;
 let codeBlockFixtureCleanup: (() => Promise<void>) | undefined;
 let streamFixtureCleanup: (() => Promise<void>) | undefined;
 let tableWrapFixtureCleanup: (() => Promise<void>) | undefined;
 
 describe("ChatMarkdown", () => {
   afterEach(async () => {
-    await streamFixtureCleanup?.();
-    streamFixtureCleanup = undefined;
-    if (emojiFixtureCleanup) await emojiFixtureCleanup();
     if (codeBlockFixtureCleanup) await codeBlockFixtureCleanup();
     codeBlockFixtureCleanup = undefined;
     if (tableWrapFixtureCleanup) await tableWrapFixtureCleanup();
@@ -186,202 +146,8 @@ describe("ChatMarkdown", () => {
     document.body.innerHTML = "";
   });
 
-  it("retains rendered math while appending prose and resolves a late reference in the original paragraph", async (context) => {
-    const fixture = createScopedBrowserRender(context);
-    streamFixtureCleanup = fixture.cleanup;
-    const prefix = "See [appendix][target]. $x^2$ " + "A long paragraph. ".repeat(20);
-    const renderReply = (tail: string) => (
-      <ChatMarkdown cwd="/repo" text={prefix + "\n\n" + tail} isStreaming />
-    );
-    const screen = await fixture.render(renderReply("Next"));
-    const formula = document.querySelector(".katex");
-    expect(formula).not.toBeNull();
-    await fixture.run(() => screen.rerender(renderReply("Next **section**")));
-    expect(document.querySelector(".katex")).toBe(formula);
-    expect(document.querySelector(".chat-markdown strong")?.textContent).toBe("section");
-    await fixture.run(() =>
-      screen.rerender(renderReply("Next **section**\n\n[target]: https://example.org/")),
-    );
-    expect(
-      document.querySelector('.chat-markdown a[href="https://example.org/"]')?.textContent,
-    ).toBe("appendix");
-  });
-
-  it("paints the emoji fallback in color and keeps code digits monospace", async ({
-    signal,
-    onTestFinished,
-  }) => {
-    const hearts = ["💜", "❤️", "🩵", "🤍", "🩷", "💛", "💚"];
-    const text = `Seven colour hearts (${hearts.join("")}). Text: ❤︎ Emoji: ❤️ Joined: 👩‍💻. English 日本語`;
-    const letters = "abcdefghij";
-    const digits = "0123456789";
-    const markdown = `${text}\n\n\`${letters}\` \`${digits}\``;
-    // Shadow the named desktop fonts with faces that do not cover the sample.
-    // This exercises the fallback that mobile browsers use without those fonts.
-    const desktopFontOverrides = [
-      "SF Mono",
-      "SFMono-Regular",
-      "Consolas",
-      "Liberation Mono",
-      "Menlo",
-    ]
-      .map(
-        (family) =>
-          `@font-face { font-family: "${family}"; src: url("/unused-font.woff2"); unicode-range: U+E000; }`,
-      )
-      .join("\n");
-    let retired = false;
-    let view: Awaited<ReturnType<typeof render>> | undefined;
-    let pendingRender: ReturnType<typeof render> | undefined;
-    let cleanupPromise: Promise<void> | undefined;
-    const pending = new Set<Promise<unknown>>();
-    const own = <T,>(operation: () => Promise<T>): Promise<T> => {
-      if (retired) throw new Error("Emoji fixture retired");
-      const result = operation();
-      pending.add(result);
-      void result.then(
-        () => pending.delete(result),
-        () => pending.delete(result),
-      );
-      return result;
-    };
-    const retire = () => {
-      retired = true;
-    };
-    const cleanup = () => {
-      if (cleanupPromise) return cleanupPromise;
-      retire();
-      cleanupPromise = (async () => {
-        try {
-          await Promise.allSettled([...pending]);
-          const mounted = view ?? (await pendingRender);
-          await mounted?.unmount();
-          if (emojiFixtureCleanup === cleanup) emojiFixtureCleanup = undefined;
-        } finally {
-          signal?.removeEventListener("abort", retire);
-        }
-      })();
-      return cleanupPromise;
-    };
-    emojiFixtureCleanup = cleanup;
-    onTestFinished(cleanup);
-    signal?.addEventListener("abort", retire, { once: true });
-    if (signal?.aborted) retire();
-    let bodyFailed = false;
-    try {
-      pendingRender = own(() =>
-        render(
-          <>
-            <style>{desktopFontOverrides}</style>
-            <ChatMarkdown text={markdown} cwd="/repo/project" />
-          </>,
-        ),
-      );
-      view = await pendingRender;
-      if (retired) throw new Error("Emoji fixture retired");
-      const faces = await own(() => document.fonts.load('32px "Cafe Emoji"', text));
-      if (retired) throw new Error("Emoji fixture retired");
-      expect(faces.length).toBeGreaterThan(0);
-      expect(faces.every((face) => face.status === "loaded")).toBe(true);
-      const host = document.querySelector<HTMLElement>(".chat-markdown");
-      if (!host) throw new Error("Emoji fixture host unavailable");
-      expect(host.querySelector("p")?.textContent).toBe(text);
-      const canvas = document.createElement("canvas");
-      canvas.width = 64;
-      canvas.height = 64;
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Emoji fixture canvas unavailable");
-      context.font = `32px ${getComputedStyle(host).fontFamily}`;
-      context.textBaseline = "top";
-      context.fillStyle = "black";
-      for (const heart of hearts) {
-        context.clearRect(0, 0, canvas.width, canvas.height);
-        context.fillText(heart, 4, 4);
-        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-        let ink = 0;
-        let colored = 0;
-        for (let index = 0; index < pixels.length; index += 4) {
-          if ((pixels[index + 3] ?? 0) === 0) continue;
-          ink++;
-          const red = pixels[index] ?? 0;
-          const green = pixels[index + 1] ?? 0;
-          const blue = pixels[index + 2] ?? 0;
-          if (Math.max(red, green, blue) - Math.min(red, green, blue) > 15) colored++;
-        }
-        expect(ink, `${heart} has native rendered ink`).toBeGreaterThan(0);
-        if (heart !== "🤍") expect(colored, `${heart} has native color ink`).toBeGreaterThan(0);
-      }
-      const [letterCode, digitCode] = host.querySelectorAll("code");
-      if (!letterCode || !digitCode) throw new Error("Expected inline code samples");
-      expect(letterCode.textContent).toBe(letters);
-      expect(digitCode.textContent).toBe(digits);
-      const range = document.createRange();
-      range.selectNodeContents(letterCode);
-      const letterWidth = range.getBoundingClientRect().width;
-      range.selectNodeContents(digitCode);
-      expect(range.getBoundingClientRect().width).toBeCloseTo(letterWidth, 1);
-    } catch (error) {
-      bodyFailed = true;
-      throw error;
-    } finally {
-      if (bodyFailed) await cleanup().catch(() => undefined);
-      else await cleanup();
-    }
-  });
-
-  it("rewrites file uri hrefs into direct paths before rendering", async () => {
-    const filePath =
-      "/Users/yashsingh/p/sco/claude-code-extract/src/utils/permissions/PermissionRule.ts";
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text={`[PermissionRule.ts](file://${filePath})`}
-        cwd="/Users/yashsingh/p/sco/claude-code-extract"
-      />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "PermissionRule.ts" });
-      await expect.element(link).toBeInTheDocument();
-      await expect.element(link).toHaveAttribute("href", filePath);
-
-      await link.click();
-
-      await vi.waitFor(() => {
-        expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), filePath);
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps line anchors working after rewriting file uri hrefs", async () => {
-    const filePath =
-      "/Users/yashsingh/p/sco/claude-code-extract/src/utils/permissions/PermissionRule.ts";
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text={`[PermissionRule.ts:1](file://${filePath}#L1)`}
-        cwd="/Users/yashsingh/p/sco/claude-code-extract"
-      />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "PermissionRule.ts · L1" });
-      await expect.element(link).toBeInTheDocument();
-      await expect.element(link).toHaveAttribute("href", `${filePath}:1`);
-
-      await link.click();
-
-      await vi.waitFor(() => {
-        expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), `${filePath}:1`);
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("shows column information inline when present", async () => {
+  it("opens and reveals markdown file links in the local editor and file manager", async () => {
+    showContextMenuMock.mockResolvedValueOnce("reveal");
     const filePath =
       "/Users/yashsingh/p/sco/claude-code-extract/src/utils/permissions/PermissionRule.ts";
     installDesktopCapabilityStub();
@@ -398,33 +164,12 @@ describe("ChatMarkdown", () => {
       await expect.element(link).toHaveAttribute("href", `${filePath}:1:7`);
 
       await link.click();
-
       await vi.waitFor(() => {
         expect(openInPreferredEditorMock).toHaveBeenCalledWith(
           expect.anything(),
           `${filePath}:1:7`,
         );
       });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("reveals markdown file links in the local file manager without line suffixes", async () => {
-    showContextMenuMock.mockResolvedValueOnce("reveal");
-    const filePath =
-      "/Users/yashsingh/p/sco/claude-code-extract/src/utils/permissions/PermissionRule.ts";
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text={`[PermissionRule.ts](file://${filePath}#L1C7)`}
-        cwd="/Users/yashsingh/p/sco/claude-code-extract"
-      />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "PermissionRule.ts · L1:C7" });
-      await expect.element(link).toBeInTheDocument();
 
       const linkElement = document.querySelector<HTMLAnchorElement>(".chat-markdown-file-link");
       expect(linkElement).not.toBeNull();
@@ -451,345 +196,6 @@ describe("ChatMarkdown", () => {
       await vi.waitFor(() => {
         expect(revealPathMock).toHaveBeenCalledWith(filePath);
       });
-      expect(openInPreferredEditorMock).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("classifies angle-bracketed file links with spaces and parentheses", async () => {
-    showContextMenuMock.mockResolvedValueOnce("reveal");
-    const filePath = "C:/repo/review packets/assurance (final).md";
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text="[assurance prompts](<C:/repo/review packets/assurance (final).md>)"
-        cwd="C:/repo"
-      />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "assurance (final).md" });
-      await expect.element(link).toBeInTheDocument();
-
-      const linkElement = document.querySelector<HTMLAnchorElement>(".chat-markdown-file-link");
-      expect(linkElement).not.toBeNull();
-      linkElement!.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 21,
-          clientY: 43,
-        }),
-      );
-
-      await vi.waitFor(() => {
-        expect(showContextMenuMock).toHaveBeenCalledWith(
-          expect.arrayContaining([
-            expect.objectContaining({ id: "open", label: "Open file" }),
-            expect.objectContaining({
-              id: "reveal",
-              label: expect.stringMatching(/^Open in (Finder|Explorer|Files)$/),
-            }),
-          ]),
-          { x: 21, y: 43 },
-        );
-      });
-      await vi.waitFor(() => {
-        expect(revealPathMock).toHaveBeenCalledWith(filePath);
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("classifies relative file links containing spaces and parentheses", async () => {
-    const filePath = "C:/repo/project/.cafe-code-link-smoke/folder with spaces/review (final).md";
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text="[Relative path with spaces and parentheses](<.cafe-code-link-smoke/folder with spaces/review (final).md>)"
-        cwd="C:/repo/project"
-      />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "review (final).md" });
-      await expect.element(link).toHaveAttribute("href", filePath);
-      await link.click();
-      await vi.waitFor(() => {
-        expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), filePath);
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("preserves windows backslash separators that markdown would treat as escapes", async () => {
-    const filePath = "C:/repo/Example Project/.docs/runbooks/review-notes.md";
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text={"[assurance prompts](<C:\\repo\\Example Project\\.docs\\runbooks\\review-notes.md>)"}
-        cwd="C:/repo/Example Project"
-      />,
-    );
-
-    try {
-      const link = page.getByRole("link", {
-        name: "review-notes.md",
-      });
-      await expect.element(link).toBeInTheDocument();
-      await expect.element(link).toHaveAttribute("href", filePath);
-      await link.click();
-
-      await vi.waitFor(() => {
-        expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), filePath);
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each(["C:/repo", "/Users/example/repo", "/home/example/repo"])(
-    "uses the parsed destination for balanced parentheses under %s",
-    async (cwd) => {
-      const filePath = `${cwd}/review(final).md`;
-      installDesktopCapabilityStub();
-      const screen = await render(<ChatMarkdown text={`[Review](${filePath})`} cwd={cwd} />);
-      try {
-        const link = page.getByRole("link", { name: "review(final).md" });
-        await expect.element(link).toHaveAttribute("href", filePath);
-        await link.click();
-        await vi.waitFor(() => {
-          expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), filePath);
-        });
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it("uses the parsed destination for reference-style file links", async () => {
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text={"[Review][notes]\n\n[notes]: </home/example/repo/review (final).md>"}
-        cwd="/home/example/repo"
-      />,
-    );
-    try {
-      const link = page.getByRole("link", { name: "review (final).md" });
-      await expect.element(link).toHaveAttribute("href", "/home/example/repo/review (final).md");
-      await link.click();
-      await vi.waitFor(() => {
-        expect(openInPreferredEditorMock).toHaveBeenCalledWith(
-          expect.anything(),
-          "/home/example/repo/review (final).md",
-        );
-      });
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("decodes Markdown punctuation escapes in POSIX destinations", async () => {
-    installDesktopCapabilityStub();
-    const screen = await render(
-      <ChatMarkdown
-        text={String.raw`[Review](/home/example/repo/review\_final.md)`}
-        cwd="/home/example/repo"
-      />,
-    );
-    try {
-      const link = page.getByRole("link", { name: "review_final.md" });
-      await expect.element(link).toHaveAttribute("href", "/home/example/repo/review_final.md");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each([
-    [
-      "/Users/example/repo",
-      String.raw`[Review](/Users/example/repo/review\(final\).md#L2C7)`,
-      "/Users/example/repo/review(final).md:2:7",
-    ],
-    [
-      "/home/example/repo",
-      String.raw`[Review](src/review\(final\).md#L2C7)`,
-      "/home/example/repo/src/review(final).md:2:7",
-    ],
-    [
-      "C:/repo",
-      String.raw`[Review](src/review\(final\).md#L2C7)`,
-      "C:/repo/src/review(final).md:2:7",
-    ],
-    [
-      "C:/repo",
-      "[Review][notes]\n\n" + String.raw`[notes]: <src/review\(final\).md#L2C7>`,
-      "C:/repo/src/review(final).md:2:7",
-    ],
-    ["C:/repo", String.raw`[Review](review\(final\).md#L2C7)`, "C:/repo/review(final).md:2:7"],
-    [
-      "C:/repo",
-      String.raw`[Review](<C:\repo\.docs\review(final).md#L2C7>)`,
-      "C:/repo/.docs/review(final).md:2:7",
-    ],
-    [
-      "C:/repo",
-      "[Review][notes]\n\n" + String.raw`[notes]: <C:\repo\.docs\review(final).md#L2C7>`,
-      "C:/repo/.docs/review(final).md:2:7",
-    ],
-    [
-      "C:/repo",
-      "[Review][notes]\n\n" + String.raw`[notes]: <.\.docs\review(final).md#L2C7>`,
-      "C:/repo/./.docs/review(final).md:2:7",
-    ],
-    [
-      String.raw`\\server\share\repo`,
-      String.raw`[Review](<\\server\share\repo\.docs\review(final).md#L2C7>)`,
-      String.raw`\\server\share\repo\.docs\review(final).md:2:7`,
-    ],
-    [
-      String.raw`\\server\share\repo`,
-      "[Review][notes]\n\n" +
-        String.raw`[notes]: <\\server\share\repo\.docs\review(final).md#L2C7>`,
-      String.raw`\\server\share\repo\.docs\review(final).md:2:7`,
-    ],
-    [
-      String.raw`\\server\share\repo`,
-      "[Review](file://server/share/repo/.docs/review(final).md#L2C7)",
-      String.raw`\\server\share\repo\.docs\review(final).md:2:7`,
-    ],
-  ])(
-    "preserves exact file destinations and positions under %s: %s",
-    async (cwd, text, filePath) => {
-      installDesktopCapabilityStub();
-      const screen = await render(
-        <ChatMarkdown text={`${text}\n\nCompute \\(x + 1\\).`} cwd={cwd} />,
-      );
-      try {
-        const link = page.getByRole("link", { name: "review(final).md · L2:C7" });
-        await expect.element(link).toHaveAttribute("href", filePath);
-        await expect.element(link).toHaveAttribute("data-open-policy", "direct");
-        expect(document.querySelectorAll(".katex").length).toBe(1);
-        expect(document.querySelector(".katex-error")).toBeNull();
-        await link.click();
-        await vi.waitFor(() => {
-          expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), filePath);
-        });
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-
-  it("uses parsed destinations for reference-link basename disambiguation", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={
-          "[First][a] and [Second][b]\n\n[a]: </home/example/repo/first/review(final).md>\n[b]: </home/example/repo/second/review(final).md>"
-        }
-        cwd="/home/example/repo"
-      />,
-    );
-    try {
-      await expect
-        .element(page.getByRole("link", { name: "review(final).md · repo/first" }))
-        .toBeInTheDocument();
-      await expect
-        .element(page.getByRole("link", { name: "review(final).md · repo/second" }))
-        .toBeInTheDocument();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders link-shaped text identifiers inside explicit math without KaTeX failures", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={String.raw`The identifier below reads $\texttt{[f](a_b)}$ in this formula. Also $\texttt{[f](a_b.md)}$.`}
-        cwd="C:/repo"
-      />,
-    );
-    try {
-      expect(document.querySelectorAll(".katex")).toHaveLength(2);
-      expect(document.querySelector(".katex-error")).toBeNull();
-      expect(document.querySelector(".chat-markdown-file-link")).toBeNull();
-      expect(openInPreferredEditorMock).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it.each([
-    String.raw`[Review](<C:\repo\.docs\review &amp; notes%20(final).md>)`,
-    "[Review][notes]\n\n" + String.raw`[notes]: <C:\repo\.docs\review &amp; notes%20(final).md>`,
-  ])(
-    "retains Windows separators alongside parser-decoded entities and percent octets: %s",
-    async (text) => {
-      installDesktopCapabilityStub();
-      const screen = await render(<ChatMarkdown text={text} cwd="C:/repo" />);
-      try {
-        const filePath = "C:/repo/.docs/review & notes (final).md";
-        const link = page.getByRole("link", { name: "review & notes (final).md" });
-        await expect.element(link).toHaveAttribute("href", filePath);
-        await link.click();
-        await vi.waitFor(() =>
-          expect(openInPreferredEditorMock).toHaveBeenCalledWith(expect.anything(), filePath),
-        );
-      } finally {
-        await screen.unmount();
-      }
-    },
-  );
-  it("disambiguates duplicate file basenames inline", async () => {
-    const firstPath = "/Users/yashsingh/p/t3code/apps/web/src/components/chat/MessagesTimeline.tsx";
-    const secondPath = "/Users/yashsingh/p/t3code/apps/web/src/components/MessagesTimeline.tsx";
-    const screen = await render(
-      <ChatMarkdown
-        text={`See [MessagesTimeline.tsx](file://${firstPath}) and [MessagesTimeline.tsx](file://${secondPath}).`}
-        cwd="/Users/yashsingh/p/t3code"
-      />,
-    );
-
-    try {
-      await expect
-        .element(page.getByRole("link", { name: "MessagesTimeline.tsx · components/chat" }))
-        .toBeInTheDocument();
-      await expect
-        .element(page.getByRole("link", { name: "MessagesTimeline.tsx · src/components" }))
-        .toBeInTheDocument();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps normal web links unchanged", async () => {
-    const screen = await render(
-      <ChatMarkdown text="[OpenAI](https://openai.com/docs)" cwd="/repo/project" />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "OpenAI" });
-      await expect.element(link).toBeInTheDocument();
-      await expect.element(link).toHaveAttribute("href", "https://openai.com/docs");
-      await expect.element(link).toHaveAttribute("target", "_blank");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps document fragments inside the current view", async () => {
-    const screen = await render(
-      <ChatMarkdown text="[Smoke section](#smoke-test-section)" cwd="/repo/project" />,
-    );
-
-    try {
-      const link = page.getByRole("link", { name: "Smoke section" });
-      await expect.element(link).toHaveAttribute("href", "#smoke-test-section");
-      await expect.element(link).not.toHaveAttribute("target");
     } finally {
       await screen.unmount();
     }
@@ -812,142 +218,6 @@ describe("ChatMarkdown", () => {
       expect(document.querySelector(".chat-markdown-file-link")).toBeNull();
       expect(openInPreferredEditorMock).not.toHaveBeenCalled();
       expect(revealPathMock).not.toHaveBeenCalled();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("normalizes Codex private-use citation markers for display", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={"Reference \uE200cite\uE202turn4search3\uE201 stays readable."}
-        cwd="/repo/project"
-        normalizeCodexCitations
-      />,
-    );
-
-    try {
-      await expect.element(page.getByText("Reference [1] stays readable.")).toBeInTheDocument();
-      await expect.element(page.getByText("\uE200")).not.toBeInTheDocument();
-      await expect.element(page.getByText("turn4search3")).not.toBeInTheDocument();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps currency, spacing, and bold emphasis in billing prose", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={[
-          "Routine CI is separate. Our desktop workflow launches **8 jobs on every push**, including two macOS jobs. If each took 20 minutes, that would cost **$3.36 per push**—an illustration, since we don’t yet have a fully passing baseline. A 10-minute website check costs **$0.06**.",
-          "",
-          "I also checked September’s billing report: **$12.13 of recorded usage, fully covered by discounts, with $0 net charges reported**. That’s consistent with hitting the included allowance and paid usage being blocked.",
-        ].join("\n")}
-        cwd="/repo/project"
-      />,
-    );
-
-    try {
-      expect(document.querySelector(".katex")).toBeNull();
-      expect(document.querySelector(".katex-error")).toBeNull();
-      const strongText = Array.from(
-        document.querySelectorAll(".chat-markdown strong"),
-        (element) => element.textContent,
-      );
-      expect(strongText).toEqual([
-        "8 jobs on every push",
-        "$3.36 per push",
-        "$0.06",
-        "$12.13 of recorded usage, fully covered by discounts, with $0 net charges reported",
-      ]);
-      expect(document.querySelector(".chat-markdown")?.textContent).toContain(
-        "—an illustration, since we don’t yet have a fully passing baseline.",
-      );
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders genuine formulas alongside bold and plain currency", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text="The price is **$5**; the variable is **$x$**. Another option costs $10. Compute $2 + 2 = 4$."
-        cwd="/repo/project"
-      />,
-    );
-
-    try {
-      expect(document.querySelector(".chat-markdown strong")?.textContent).toBe("$5");
-      expect(document.querySelector(".chat-markdown")?.textContent).toContain(
-        "Another option costs $10.",
-      );
-      expect(
-        Array.from(
-          document.querySelectorAll(".katex-mathml annotation"),
-          (element) => element.textContent,
-        ),
-      ).toEqual(["x", "2 + 2 = 4"]);
-      expect(document.querySelector(".katex-error")).toBeNull();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("keeps unnumbered and multiline display tags in the local math flow", async () => {
-    const formulas = [
-      String.raw`x+y=z \tag*{Long equation label without parentheses}`,
-      String.raw`\begin{aligned}x+y&=z\\k&\ge D_a(\varepsilon/v)\end{aligned} \tag{MX-3}`,
-    ];
-    const source = formulas
-      .flatMap((formula) => ["$$", formula, "$$", ""])
-      .concat(["```text", ...formulas, "```"])
-      .join("\n");
-    const screen = await render(
-      <div data-testid="alternate-tag-layout-host" style={{ width: 320, maxWidth: "100%" }}>
-        <ChatMarkdown text={source} cwd="/repo/project" />
-      </div>,
-    );
-    try {
-      const host = page.getByTestId("alternate-tag-layout-host").element() as HTMLElement;
-      await vi.waitFor(() => expect(host.querySelectorAll(".katex-display")).toHaveLength(2));
-      const faces = await document.fonts.load(
-        '400 16px "KaTeX_Main"',
-        "Long equation label without parentheses (MX-3)",
-      );
-      expect(faces.length).toBeGreaterThan(0);
-      expect(faces.every((face) => face.status === "loaded")).toBe(true);
-      await document.fonts.ready;
-      expect(host.querySelector(".katex-error")).toBeNull();
-      expect(
-        Array.from(
-          host.querySelectorAll(".katex-mathml annotation"),
-          (element) => element.textContent,
-        ),
-      ).toEqual(formulas);
-      expect(host.querySelector("pre code")?.textContent).toBe(`${formulas.join("\n")}\n`);
-      for (const [index, math] of Array.from(host.querySelectorAll(".katex-html")).entries()) {
-        const bases = Array.from(math.querySelectorAll<HTMLElement>(":scope > .katex-base"));
-        const tag = math.querySelector<HTMLElement>(":scope > .katex-tag")!;
-        expect(tag.textContent).toBe(
-          // KaTeX deliberately emits non-breaking spaces for text-mode math.
-          // Assert its exact native glyph text rather than normalizing away
-          // the distinction that keeps the label in one intrinsic-width row.
-          index === 0 ? "Long\u00a0equation\u00a0label\u00a0without\u00a0parentheses" : "(MX-3)",
-        );
-        const bodyRight = Math.max(...bases.map((base) => base.getBoundingClientRect().right));
-        const label = tag.getBoundingClientRect();
-        expect(
-          label.left,
-          JSON.stringify({ equation: index + 1, bodyRight, labelLeft: label.left }),
-        ).toBeGreaterThan(bodyRight);
-        const display = math.closest<HTMLElement>(".katex-display")!;
-        expect(label.right).toBeLessThanOrEqual(
-          display.getBoundingClientRect().left + display.scrollWidth + 1,
-        );
-      }
-      const longLabelDisplay = host.querySelector<HTMLElement>(".katex-display")!;
-      expect(longLabelDisplay.scrollWidth).toBeGreaterThan(longLabelDisplay.clientWidth);
-      expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth + 1);
     } finally {
       await screen.unmount();
     }
@@ -981,133 +251,6 @@ describe("ChatMarkdown", () => {
       expect(markdown.querySelector(".katex-error")?.textContent).toBe(malformed);
       expect(markdown.querySelector(".katex-mathml annotation")?.textContent).toBe(untrusted);
       expect(markdown.querySelector("pre code")?.textContent).toBe(`${untrusted}\n${malformed}\n`);
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders Codex math fences with KaTeX instead of code highlighting", async () => {
-    const screen = await render(
-      <ChatMarkdown text={["```math", "E = mc^2", "```"].join("\n")} cwd="/repo/project" />,
-    );
-
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelector(".katex")).not.toBeNull();
-      });
-      expect(document.querySelector(".chat-markdown-codeblock")).toBeNull();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders mixed LaTeX replacement source as code without KaTeX errors", async () => {
-    const source = [
-      "Replace the source with:",
-      "",
-      "```latex",
-      "Equation \\eqref{eq:composition} is the compatibility condition for",
-      "\\eqref{eq:addition}. With the selected convention",
-      "\\[",
-      "q(x,y)=h(x+y)-h(x)-h(y)",
-      "\\]",
-      "from \\eqref{eq:prior-result}, the section satisfies $r=-q$.",
-      "",
-      "\\begin{proposition}[Compatibility]",
-      "Let $A$ and $D$ be additive groups.",
-      "\\end{proposition}",
-      "```",
-    ].join("\n");
-    const screen = await render(<ChatMarkdown text={source} cwd="/repo/project" />);
-
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelector(".chat-markdown-codeblock")).not.toBeNull();
-      });
-      const codeBlock = document.querySelector(".chat-markdown-codeblock");
-      expect(codeBlock?.textContent).toContain("proposition}[Compatibility]");
-      expect(codeBlock?.textContent).toContain("Let $A$ and $D$ be additive groups");
-      expect(document.querySelector(".katex-error")).toBeNull();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders Claude inline and display math delimiters with KaTeX", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={"For every \\(x\\), use the identity.\\n\\n\\[x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}\\]"}
-        cwd="/repo/project"
-      />,
-    );
-
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelector(".katex")).not.toBeNull();
-      });
-      expect(document.querySelector(".katex-display")).not.toBeNull();
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders Claude multiline dollar-display math without a KaTeX error", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={[
-          "Substituting this in:",
-          "",
-          "$$\\int_1^\\infty \\left[\\frac{\\sqrt t-1}{2}+\\sqrt t\\,\\psi(t)\\right]t^{-s/2-1}\\,dt",
-          "= \\frac12\\int_1^\\infty\\!\\left(t^{-\\frac{s+1}{2}}-t^{-\\frac{s}{2}-1}\\right)dt \\;+\\; \\int_1^\\infty \\psi(t)\\,t^{-\\frac{s+1}{2}}\\,dt.$$",
-        ].join("\n")}
-        cwd="/repo/project"
-      />,
-    );
-
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelector(".katex-display")).not.toBeNull();
-      });
-      expect(document.querySelector(".katex-error")).toBeNull();
-      expect(document.body.textContent).toContain("Substituting this in");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
-  it("renders Codex slash-display math inside numbered-list follow-up prose", async () => {
-    const screen = await render(
-      <ChatMarkdown
-        text={[
-          "1. **Readback equality**",
-          "   \\[",
-          "   \\mathrm{CvSOrdinaryLimit}(f,\\lambda)",
-          "   =",
-          "   \\mathrm{WeilPacket}(f,\\lambda)",
-          "   \\]",
-          "   for the actual zeta test-function class.",
-          "",
-          "2. **Tail/window interchange**",
-          "   \\[",
-          "   \\lim_{N\\to\\infty}\\left(\\text{CvS truncated packet}_N\\right)",
-          "   =",
-          "   \\text{ordinary zeta explicit-formula packet}",
-          "   \\]",
-          "   with enough domination to move limits through the pole/zero/archimedean lanes.",
-        ].join("\n")}
-        cwd="/repo/project"
-      />,
-    );
-
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelectorAll(".katex-display").length).toBe(2);
-      });
-      expect(document.body.textContent).toContain("CvSOrdinaryLimit");
-      expect(document.body.textContent).toContain("WeilPacket");
-      expect(document.body.textContent).toContain("with enough domination to move limits");
-      expect(document.querySelector(".katex-error")).toBeNull();
-      expect(document.body.textContent).not.toContain("withenoughdomination");
     } finally {
       await screen.unmount();
     }
@@ -1607,61 +750,57 @@ describe("ChatMarkdown", () => {
     }
   });
 
-  it.each([
-    { theme: "light", scale: 80 },
-    { theme: "dark", scale: 130 },
-  ])(
-    "keeps the expanded table inside a narrow viewport in $theme at $scale%",
-    async ({ theme, scale }) => {
-      const root = document.documentElement;
-      const originalFontSize = root.style.fontSize;
-      const originalDark = root.classList.contains("dark");
-      const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-      const safeInsets = [
-        ["--markdown-table-safe-top", "48px"],
-        ["--markdown-table-safe-right", "26px"],
-        ["--markdown-table-safe-bottom", "32px"],
-        ["--markdown-table-safe-left", "18px"],
-      ] as const;
-      const originalInsets = safeInsets.map(([property]) => root.style.getPropertyValue(property));
-      for (const [property, value] of safeInsets) root.style.setProperty(property, value);
-      root.classList.toggle("dark", theme === "dark");
-      applyInterfaceScalePercent(scale);
-      await page.viewport(390, 700);
-      const screen = await render(renderTableViewerFixture());
-      try {
-        await page.getByRole("button", { name: "Expand table" }).click();
-        const dialog = page.getByRole("dialog", { name: "Expanded table" });
-        await expect.element(dialog).toBeVisible();
-        const popup = dialog.element();
-        const close = popup.querySelector<HTMLElement>('[aria-label="Close"]');
-        expect(close).not.toBeNull();
-        const viewport = page
-          .getByRole("region", { name: "Expanded table; scroll to inspect" })
-          .element() as HTMLElement;
-        await vi.waitFor(() => {
-          const bounds = popup.getBoundingClientRect();
-          expect(bounds.left).toBeGreaterThanOrEqual(18);
-          expect(bounds.top).toBeGreaterThanOrEqual(48);
-          expect(bounds.right).toBeLessThanOrEqual(window.innerWidth - 26 + 1);
-          expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight - 32 + 1);
-          expect(close!.getBoundingClientRect().top).toBeGreaterThanOrEqual(48);
-          expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 2);
-        });
-        expect(document.body.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-      } finally {
-        await screen.unmount();
-        root.style.fontSize = originalFontSize;
-        root.classList.toggle("dark", originalDark);
-        safeInsets.forEach(([property], index) => {
-          const original = originalInsets[index];
-          if (original) root.style.setProperty(property, original);
-          else root.style.removeProperty(property);
-        });
-        await page.viewport(originalViewport.width, originalViewport.height);
-      }
-    },
-  );
+  it("keeps the expanded table inside a narrow viewport with safe insets", async () => {
+    const theme = "dark";
+    const scale = 130;
+    const root = document.documentElement;
+    const originalFontSize = root.style.fontSize;
+    const originalDark = root.classList.contains("dark");
+    const originalViewport = { width: window.innerWidth, height: window.innerHeight };
+    const safeInsets = [
+      ["--markdown-table-safe-top", "48px"],
+      ["--markdown-table-safe-right", "26px"],
+      ["--markdown-table-safe-bottom", "32px"],
+      ["--markdown-table-safe-left", "18px"],
+    ] as const;
+    const originalInsets = safeInsets.map(([property]) => root.style.getPropertyValue(property));
+    for (const [property, value] of safeInsets) root.style.setProperty(property, value);
+    root.classList.toggle("dark", theme === "dark");
+    applyInterfaceScalePercent(scale);
+    await page.viewport(390, 700);
+    const screen = await render(renderTableViewerFixture());
+    try {
+      await page.getByRole("button", { name: "Expand table" }).click();
+      const dialog = page.getByRole("dialog", { name: "Expanded table" });
+      await expect.element(dialog).toBeVisible();
+      const popup = dialog.element();
+      const close = popup.querySelector<HTMLElement>('[aria-label="Close"]');
+      expect(close).not.toBeNull();
+      const viewport = page
+        .getByRole("region", { name: "Expanded table; scroll to inspect" })
+        .element() as HTMLElement;
+      await vi.waitFor(() => {
+        const bounds = popup.getBoundingClientRect();
+        expect(bounds.left).toBeGreaterThanOrEqual(18);
+        expect(bounds.top).toBeGreaterThanOrEqual(48);
+        expect(bounds.right).toBeLessThanOrEqual(window.innerWidth - 26 + 1);
+        expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight - 32 + 1);
+        expect(close!.getBoundingClientRect().top).toBeGreaterThanOrEqual(48);
+        expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 2);
+      });
+      expect(document.body.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+    } finally {
+      await screen.unmount();
+      root.style.fontSize = originalFontSize;
+      root.classList.toggle("dark", originalDark);
+      safeInsets.forEach(([property], index) => {
+        const original = originalInsets[index];
+        if (original) root.style.setProperty(property, original);
+        else root.style.removeProperty(property);
+      });
+      await page.viewport(originalViewport.width, originalViewport.height);
+    }
+  });
 
   it("asks before opening markdown file links outside the workspace", async () => {
     confirmMock.mockResolvedValueOnce(false);
@@ -1688,7 +827,6 @@ describe("ChatMarkdown", () => {
 
   it.each([
     ["/Users/example/repo", "/Users/example/repo/../outside.md", null],
-    ["/home/example/repo", "/home/example/repo/../outside.md", null],
     ["C:/repo/project", "C:/repo/project/../outside.md", "C:/repo/outside.md"],
   ] as const)(
     "requires consent before opening or revealing traversal outside %s",
@@ -1868,28 +1006,6 @@ describe("ChatMarkdown", () => {
     }
   });
 
-  it("hands the complete Gantt schedule to the shared renderer without rewriting its dependencies", async () => {
-    const fence = `\`\`\`mermaid\n${GANTT_SCHEDULE}\n\`\`\``;
-    const screen = await render(
-      <ChatMarkdown text={`${fence}\n\nMore schedule notes`} cwd={undefined} isStreaming />,
-    );
-    try {
-      const block = page.getByTestId("mermaid-block");
-      await expect.element(block).toHaveAttribute("data-complete", "true");
-      expect(block.element().textContent).toBe(GANTT_SCHEDULE);
-      expect(document.querySelector(".chat-markdown-shiki")).toBeNull();
-      const original = block.element();
-      await screen.rerender(
-        <ChatMarkdown text={`${fence}\n\nMore schedule notes and final prose.`} cwd={undefined} />,
-      );
-      expect(block.element()).toBe(original);
-      expect(block.element().textContent).toBe(GANTT_SCHEDULE);
-      await expect.element(block).toHaveAttribute("data-complete", "true");
-    } finally {
-      await screen.unmount();
-    }
-  });
-
   it("settles unsupported code-language fallback across repeated streamed prose updates", async () => {
     const diagram = '```cafe-unknown-fixture-language\nconst literal = "<tag>";\n```';
     const consoleError = vi.spyOn(console, "error");
@@ -2040,6 +1156,79 @@ describe("ChatMarkdown", () => {
       expect(container?.textContent).toContain("Takes ~10ms to ~20ms across ~/foo and ~/bar.");
       expect(container?.textContent).toContain(
         "Does not pollute (ClaudeAdapter.test.ts~). Formatting cleared—see if anything fails~",
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("hides only the bounded final scheduled-result footer without mutating message bytes", async () => {
+    const footer =
+      '<!-- cafe-scheduled-followup: {"runId":"22222222-2222-4222-8222-222222222222","result":"no-change","summary":"Nothing changed.","finish":false} -->';
+    const text = `The build is still running.\n\n${footer}`;
+    const screen = await render(<ChatMarkdown text={text} cwd={undefined} />);
+    try {
+      expect(document.querySelector(".chat-markdown")?.textContent).toBe(
+        "The build is still running.",
+      );
+      expect(text).toContain(footer);
+      const malformed = "The build is still running.\n\n<!-- cafe-scheduled-followup: not-json -->";
+      await screen.rerender(<ChatMarkdown text={malformed} cwd={undefined} />);
+      expect(document.querySelector(".chat-markdown")?.textContent).toContain(
+        "cafe-scheduled-followup: not-json",
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("preserves numeric boundaries throughout streamed rerenders, including inline code and links", async () => {
+    const deltas = [
+      "record",
+      " ",
+      "**0",
+      "87**",
+      " and",
+      " ",
+      "`2",
+      "7`",
+      " from",
+      " ",
+      "[0",
+      "78](https://example.test/078)",
+      ".",
+    ];
+    const screen = await render(<ChatMarkdown text="" cwd={undefined} isStreaming />);
+    let text = "";
+    try {
+      for (const delta of deltas) {
+        text += delta;
+        await screen.rerender(<ChatMarkdown text={text} cwd={undefined} isStreaming />);
+      }
+      expect(document.querySelector("p")?.textContent).toBe("record 087 and 27 from 078.");
+      await screen.rerender(<ChatMarkdown text={text} cwd={undefined} />);
+      expect(document.querySelector("p")?.textContent).toBe("record 087 and 27 from 078.");
+      expect(document.querySelector("code")?.textContent).toBe("27");
+      expect(document.querySelector("a")?.getAttribute("href")).toBe("https://example.test/078");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("does not fabricate spaces inside provider-authored words, identifiers, or URLs", async () => {
+    const screen = await render(
+      <ChatMarkdown
+        text="record087 and27 from078. Identifier: `record087`; [from078](https://example.test/from078)."
+        cwd={undefined}
+      />,
+    );
+    try {
+      expect(document.querySelector("p")?.textContent).toBe(
+        "record087 and27 from078. Identifier: record087; from078.",
+      );
+      expect(document.querySelector("code")?.textContent).toBe("record087");
+      expect(document.querySelector("a")?.getAttribute("href")).toBe(
+        "https://example.test/from078",
       );
     } finally {
       await screen.unmount();

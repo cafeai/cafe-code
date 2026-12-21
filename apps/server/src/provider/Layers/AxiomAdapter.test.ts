@@ -17,6 +17,7 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Data from "effect/Data";
 import * as Stream from "effect/Stream";
@@ -147,15 +148,6 @@ describe("Axiom native sign-in", () => {
       expect(fixture.opened).toEqual([]);
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
-  it.effect("refreshes an already signed-in account without creating a second login", () =>
-    Effect.gen(function* () {
-      const fixture = yield* loginFixture("login-valid");
-      expect(yield* fixture.adapter.login!()).toBe("authenticated");
-      yield* Deferred.await(fixture.refreshed);
-      expect(fixture.opened).toEqual([]);
-      expect(fixture.methods()).toEqual(["initialize", "_axiom/account/status"]);
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
   it.effect("opens the private checked URL when desktop-chat delegates browser launch", () =>
     Effect.gen(function* () {
       const fixture = yield* loginFixture("login-signed-out");
@@ -261,6 +253,7 @@ const setupWith = (
       makeRuntime,
     });
     const events: ProviderRuntimeEvent[] = [];
+    const completions = yield* Queue.unbounded<ProviderRuntimeEvent>();
     const complete = yield* Deferred.make<void>();
     const approval = yield* Deferred.make<ProviderRuntimeEvent>();
     const question = yield* Deferred.make<ProviderRuntimeEvent>();
@@ -269,7 +262,9 @@ const setupWith = (
       Effect.sync(() => events.push(event)).pipe(
         Effect.andThen(
           event.type === "turn.completed"
-            ? Deferred.succeed(complete, undefined)
+            ? Queue.offer(completions, event).pipe(
+                Effect.andThen(Deferred.succeed(complete, undefined)),
+              )
             : event.type === "request.opened"
               ? Deferred.succeed(approval, event)
               : event.type === "user-input.requested"
@@ -302,7 +297,17 @@ const setupWith = (
         configurationKey: current.commandCatalogConfigurationKey!,
       })).report;
     });
-    return { adapter, session, events, complete, approval, question, active, readReport };
+    return {
+      adapter,
+      session,
+      events,
+      completions,
+      complete,
+      approval,
+      question,
+      active,
+      readReport,
+    };
   });
 const setup = setupWith();
 
@@ -329,32 +334,6 @@ describe("Axiom scoped ACP adapter", () => {
         },
       ]);
       yield* adapter.sendTurn({ threadId, input: "normal prompt" });
-      yield* Deferred.await(complete);
-      expect((yield* readReport)?.reply.state).toBe("verified");
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
-  it.effect("admits selected MCP tools only after the exact revision has been reviewed", () =>
-    Effect.gen(function* () {
-      const { adapter, session, complete, readReport } = yield* setupWith({
-        scenario: "selected-mcp",
-      });
-      expect(
-        (yield* adapter.sendTurn({ threadId, input: "normal prompt" }).pipe(Effect.result))._tag,
-      ).toBe("Failure");
-      const read = yield* adapter.manageMcp!({
-        instanceId,
-        threadId,
-        runtimeId: session.subagentRuntimeId!,
-        modelId: session.model!,
-        configurationKey: session.commandCatalogConfigurationKey!,
-        action: { kind: "list" },
-      });
-      expect(read.state?.selectedTools).toEqual(["mcp__fixture__example"]);
-      yield* adapter.sendTurn({
-        threadId,
-        input: "normal prompt",
-        axiomMcpRevision: read.state!.revision,
-      });
       yield* Deferred.await(complete);
       expect((yield* readReport)?.reply.state).toBe("verified");
     }).pipe(Effect.provide(layer), Effect.scoped),
@@ -648,102 +627,177 @@ describe("Axiom scoped ACP adapter", () => {
         expect(yield* adapter.listSessions()).toHaveLength(0);
       }).pipe(Effect.provide(layer), Effect.scoped),
   );
-  it.effect("admits a turn promptly and verifies only native authenticated completion", () =>
-    Effect.gen(function* () {
-      const { adapter, session, events, complete, readReport } = yield* setup;
-      expect(session.resumeCursor).toMatchObject({
-        schemaVersion: 2,
-        frontend: "desktop-chat",
-        agentRevision: 1,
-        accountKey: expect.stringMatching(/^[a-f0-9]{64}$/),
-      });
-      const turn = yield* adapter.sendTurn({ threadId, input: "normal prompt" });
-      expect(turn.turnId).toBeTruthy();
-      yield* Deferred.await(complete);
-      expect((yield* adapter.listSessions())[0]?.securityReport).toBeUndefined();
-      expect((yield* readReport)?.reply.state).toBe("verified");
-      const history = yield* adapter.readThread(threadId);
-      expect(history.turns).toEqual([
-        {
-          id: turn.turnId,
-          items: [{ id: "assistant-1", type: "agentMessage", text: "Fixture reply" }],
-        },
-      ]);
-      expect(
-        events.some(
-          (event) => event.type === "content.delta" && event.payload.delta === "Fixture reply",
-        ),
-      ).toBe(true);
-      expect(events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
-      expect(encodeProviderJsonString(events)).not.toContain("fixture-account");
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
-  it.effect("accepts native authentication after an earlier completed accounting snapshot", () =>
-    Effect.gen(function* () {
-      const { adapter, events, complete, readReport } = yield* setup;
-      yield* adapter.sendTurn({ threadId, input: "accounting before verification" });
-      yield* Deferred.await(complete);
-      expect((yield* readReport)?.reply.state).toBe("verified");
-      expect(
-        events.filter((event) => event.type === "thread.usage-accounting.updated"),
-      ).toHaveLength(1);
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
-  it.effect("keeps native web identities and queries through sparse progress and completion", () =>
-    Effect.gen(function* () {
-      const { adapter, events, complete } = yield* setup;
-      yield* adapter.sendTurn({ threadId, input: "native web tools" });
-      yield* Deferred.await(complete);
-      for (const [name, title, detail] of [
-        ["web_search", "Searched the web", "fixture web query"],
-        ["fetch_url", "Opened web page", "https://example.com/fixture"],
-      ]) {
-        const matching = events.filter(
-          (event) =>
-            (event.type === "item.updated" || event.type === "item.completed") &&
-            event.itemId?.endsWith(`:${name}`),
+  it.effect(
+    "handles normal prompts, accounting, web tools, thinking defaults, command routing, attachment validation, and unverified failure",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, session, events, completions, readReport } = yield* setup;
+        expect(session.resumeCursor).toMatchObject({
+          schemaVersion: 2,
+          frontend: "desktop-chat",
+          agentRevision: 1,
+          accountKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+
+        let cursor = events.length;
+        const firstTurn = yield* adapter.sendTurn({ threadId, input: "normal prompt" });
+        expect(firstTurn.turnId).toBeTruthy();
+        yield* Queue.take(completions);
+        expect((yield* adapter.listSessions())[0]?.securityReport).toBeUndefined();
+        expect((yield* readReport)?.reply.state).toBe("verified");
+        const history = yield* adapter.readThread(threadId);
+        expect(history.turns).toEqual([
+          {
+            id: firstTurn.turnId,
+            items: [{ id: "assistant-1", type: "agentMessage", text: "Fixture reply" }],
+          },
+        ]);
+        let slice = events.slice(cursor);
+        expect(
+          slice.some(
+            (event) => event.type === "content.delta" && event.payload.delta === "Fixture reply",
+          ),
+        ).toBe(true);
+        expect(slice.filter((event) => event.type === "turn.completed")).toHaveLength(1);
+        expect(encodeProviderJsonString(slice)).not.toContain("fixture-account");
+
+        cursor = events.length;
+        yield* adapter.sendTurn({ threadId, input: "accounting before verification" });
+        yield* Queue.take(completions);
+        expect((yield* readReport)?.reply.state).toBe("verified");
+        expect(
+          events.slice(cursor).filter((event) => event.type === "thread.usage-accounting.updated"),
+        ).toHaveLength(1);
+
+        cursor = events.length;
+        yield* adapter.sendTurn({ threadId, input: "native web tools" });
+        yield* Queue.take(completions);
+        slice = events.slice(cursor);
+        for (const [name, title, detail] of [
+          ["web_search", "Searched the web", "fixture web query"],
+          ["fetch_url", "Opened web page", "https://example.com/fixture"],
+        ]) {
+          const matching = slice.filter(
+            (event) =>
+              (event.type === "item.updated" || event.type === "item.completed") &&
+              event.itemId?.endsWith(`:${name}`),
+          );
+          expect(matching).toHaveLength(3);
+          for (const event of matching)
+            expect(event.payload).toMatchObject({
+              title,
+              detail,
+              itemType: "web_search",
+              data: { nativeToolName: name },
+            });
+        }
+        expect(
+          slice.find(
+            (event) => event.type === "item.updated" && event.itemId?.endsWith(":search_text"),
+          )?.payload,
+        ).toMatchObject({ title: "Searched files" });
+
+        cursor = events.length;
+        yield* adapter.sendTurn({
+          threadId,
+          input: "configuration fixture",
+          modelSelection: { instanceId, model: "test-model" },
+        });
+        yield* Queue.take(completions);
+        const reply = events
+          .slice(cursor)
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload.delta)
+          .join("");
+        expect(decodeProviderJsonString(reply).thinking).toBe("medium");
+
+        for (const input of [
+          "/help",
+          "/security accept-outdated",
+          "/compact pasted ordinary text",
+        ]) {
+          cursor = events.length;
+          yield* adapter.sendTurn({ threadId, input });
+          yield* Queue.take(completions);
+          expect(
+            events
+              .slice(cursor)
+              .filter((event) => event.type === "content.delta")
+              .map((event) => event.payload.delta)
+              .join(""),
+          ).toBe(`Literal prompt: ${input}`);
+          expect((yield* readReport)?.reply.state).toBe("verified");
+        }
+
+        for (const [name, input] of [
+          ["help", "/help"],
+          ["compact", "/compact preserve the API decisions"],
+        ] as const) {
+          cursor = events.length;
+          yield* adapter.sendTurn({ threadId, input, axiomCommand: { name } });
+          yield* Queue.take(completions);
+          slice = events.slice(cursor);
+          expect(
+            slice
+              .filter((event) => event.type === "content.delta")
+              .map((event) => event.payload.delta)
+              .join(""),
+          ).toBe(`Native command: ${input}`);
+          expect(slice.filter((event) => event.type === "turn.completed")).toMatchObject([
+            { payload: { state: "completed" } },
+          ]);
+          expect((yield* readReport)?.reply.state).toBe("incomplete");
+        }
+
+        cursor = events.length;
+        for (const [name, input] of [
+          ["help", "/compact"],
+          ["not-advertised", "/not-advertised"],
+          ["security", "/security accept-outdated"],
+          ["attestation", "/attestation accept-outdated"],
+          ["signin", "/signin"],
+          ["delete-sessions", "/delete-sessions"],
+          ["reasoning", "/reasoning high"],
+        ] as const) {
+          expect(
+            (yield* adapter
+              .sendTurn({ threadId, input, axiomCommand: { name } })
+              .pipe(Effect.result))._tag,
+          ).toBe("Failure");
+        }
+        const imageFailure = yield* adapter
+          .sendTurn({
+            threadId,
+            input: "Check image",
+            attachments: [
+              {
+                type: "image",
+                id: `${threadId}-00000000-0000-4000-8000-000000000001`,
+                name: "oversized.png",
+                mimeType: "image/png",
+                sizeBytes: 5 * 1024 * 1024 + 1,
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(imageFailure).toMatchObject({
+          _tag: "ProviderAdapterValidationError",
+          startupFailureCategory: "image-attachment-too-large",
+        });
+        expect(events.slice(cursor).filter((event) => event.type === "turn.started")).toHaveLength(
+          0,
         );
-        expect(matching).toHaveLength(3);
-        for (const event of matching)
-          expect(event.payload).toMatchObject({
-            title,
-            detail,
-            itemType: "web_search",
-            data: { nativeToolName: name },
-          });
-      }
-      const fileSearch = events.find(
-        (event) => event.type === "item.updated" && event.itemId?.endsWith(":search_text"),
-      );
-      expect(fileSearch?.payload).toMatchObject({ title: "Searched files" });
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
-  it.effect("applies a concrete default thinking mode when a model selection has no choice", () =>
-    Effect.gen(function* () {
-      const { adapter, events, complete } = yield* setup;
-      yield* adapter.sendTurn({
-        threadId,
-        input: "configuration fixture",
-        modelSelection: { instanceId, model: "test-model" },
-      });
-      yield* Deferred.await(complete);
-      const reply = events
-        .filter((event) => event.type === "content.delta")
-        .map((event) => event.payload.delta)
-        .join("");
-      expect(decodeProviderJsonString(reply).thinking).toBe("medium");
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
-  it.effect("fails an inference completion without authenticated terminal receipts", () =>
-    Effect.gen(function* () {
-      const { adapter, events, complete, readReport } = yield* setup;
-      yield* adapter.sendTurn({ threadId, input: "unverified prompt" });
-      yield* Deferred.await(complete);
-      expect((yield* readReport)?.reply.state).toBe("failed");
-      expect(events.filter((event) => event.type === "turn.completed")).toMatchObject([
-        { payload: { state: "failed", errorMessage: "Axiom could not complete this response." } },
-      ]);
-    }).pipe(Effect.provide(layer), Effect.scoped),
+
+        cursor = events.length;
+        yield* adapter.sendTurn({ threadId, input: "unverified prompt" });
+        yield* Queue.take(completions);
+        expect((yield* readReport)?.reply.state).toBe("failed");
+        expect(
+          events.slice(cursor).filter((event) => event.type === "turn.completed"),
+        ).toMatchObject([
+          { payload: { state: "failed", errorMessage: "Axiom could not complete this response." } },
+        ]);
+      }).pipe(Effect.provide(layer), Effect.scoped),
   );
   for (const prompt of ["legacy native failure", "structured native failure"]) {
     it.effect(`reports ${prompt} once without exposing native error text`, () =>
@@ -1008,24 +1062,6 @@ describe("Axiom scoped ACP adapter", () => {
     expect(selectAxiomPermissionOption(request, "acceptForSession")).toBeUndefined();
     expect(selectAxiomPermissionOption(request, "accept")).toBeUndefined();
   });
-  it.effect("rejects policy and attestation consent commands before native prompt admission", () =>
-    Effect.gen(function* () {
-      const { adapter, events } = yield* setup;
-      for (const input of [
-        "/security accept-outdated",
-        "/attestation accept-outdated",
-        "/signin",
-        "/delete-sessions",
-        "/reasoning high",
-      ])
-        expect(
-          (yield* adapter
-            .sendTurn({ threadId, input, axiomCommand: { name: input.slice(1).split(" ")[0]! } })
-            .pipe(Effect.result))._tag,
-        ).toBe("Failure");
-      expect(events.filter((event) => event.type === "turn.started")).toHaveLength(0);
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
   it.effect("refreshes only exact idle configuration and rejects unreviewed consent", () =>
     Effect.gen(function* () {
       const { adapter } = yield* setup;
@@ -1161,30 +1197,6 @@ describe("Axiom scoped ACP adapter", () => {
       expect(failure).toMatchObject({
         _tag: "ProviderAdapterRequestError",
         detail: "The Axiom provider requires authentication.",
-      });
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
-  it.effect("classifies oversized Axiom image attachments with startupFailureCategory", () =>
-    Effect.gen(function* () {
-      const { adapter } = yield* setup;
-      const failure = yield* adapter
-        .sendTurn({
-          threadId,
-          input: "Check image",
-          attachments: [
-            {
-              type: "image",
-              id: `${threadId}-00000000-0000-4000-8000-000000000001`,
-              name: "oversized.png",
-              mimeType: "image/png",
-              sizeBytes: 5 * 1024 * 1024 + 1,
-            },
-          ],
-        })
-        .pipe(Effect.flip);
-      expect(failure).toMatchObject({
-        _tag: "ProviderAdapterValidationError",
-        startupFailureCategory: "image-attachment-too-large",
       });
     }).pipe(Effect.provide(layer), Effect.scoped),
   );

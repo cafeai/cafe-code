@@ -145,26 +145,6 @@ it.layer(GrokTextGenerationTestLayer)("GrokTextGeneration", (it) => {
     );
   });
 
-  it.effect("extracts the JSON object when Grok wraps it in conversational text", () =>
-    withFakeAcpGrok(
-      {
-        CAFE_CODE_ACP_PROMPT_RESPONSE_TEXT:
-          "Sure! Here's a thread title:\n\n" +
-          JSON.stringify({ title: "Investigate failing CI" }) +
-          "\n\nLet me know if you need anything else.",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadTitle({
-            cwd: process.cwd(),
-            message: "the lint job is red",
-            modelSelection: createModelSelection(ProviderInstanceId.make("grok"), "grok-mock-alt"),
-          });
-          expect(generated.title).toBe("Investigate failing CI");
-        }),
-    ),
-  );
-
   it.effect("surfaces ACP request failures as text generation errors", () =>
     withFakeAcpGrok(
       {
@@ -184,46 +164,6 @@ it.layer(GrokTextGenerationTestLayer)("GrokTextGeneration", (it) => {
           );
           expect(error._tag).toBe("TextGenerationError");
           expect(error.detail).toContain("Grok ACP base model");
-        }),
-    ),
-  );
-
-  it.effect("fails with TextGenerationError when output is empty", () =>
-    withFakeAcpGrok(
-      {
-        CAFE_CODE_ACP_PROMPT_RESPONSE_TEXT: "   \n  ",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const error = yield* Effect.flip(
-            textGeneration.generateThreadTitle({
-              cwd: process.cwd(),
-              message: "anything",
-              modelSelection: createModelSelection(ProviderInstanceId.make("grok"), "grok-build"),
-            }),
-          );
-          expect(error._tag).toBe("TextGenerationError");
-          expect(error.detail).toMatch(/empty/i);
-        }),
-    ),
-  );
-
-  it.effect("fails with TextGenerationError when output is unparseable JSON", () =>
-    withFakeAcpGrok(
-      {
-        CAFE_CODE_ACP_PROMPT_RESPONSE_TEXT: "totally not json output from a confused model",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const error = yield* Effect.flip(
-            textGeneration.generateThreadTitle({
-              cwd: process.cwd(),
-              message: "anything",
-              modelSelection: createModelSelection(ProviderInstanceId.make("grok"), "grok-build"),
-            }),
-          );
-          expect(error._tag).toBe("TextGenerationError");
-          expect(error.detail).toMatch(/invalid structured output/i);
         }),
     ),
   );

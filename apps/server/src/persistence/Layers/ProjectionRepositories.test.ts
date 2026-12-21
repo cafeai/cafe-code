@@ -1,138 +1,27 @@
-import { EventId, ProjectId, ThreadId, ProviderInstanceId } from "@cafecode/contracts";
+import { CheckpointRef, EventId, MessageId, ThreadId, TurnId } from "@cafecode/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { SqlitePersistenceMemory } from "./Sqlite.ts";
-import { ProjectionProjectRepositoryLive } from "./ProjectionProjects.ts";
+import { ProjectionCheckpointRepositoryLive } from "./ProjectionCheckpoints.ts";
 import { ProjectionThreadActivityRepositoryLive } from "./ProjectionThreadActivities.ts";
-import { ProjectionThreadRepositoryLive } from "./ProjectionThreads.ts";
-import { ProjectionProjectRepository } from "../Services/ProjectionProjects.ts";
+import { ProjectionThreadMessageRepositoryLive } from "./ProjectionThreadMessages.ts";
+import { ProjectionCheckpointRepository } from "../Services/ProjectionCheckpoints.ts";
 import { ProjectionThreadActivityRepository } from "../Services/ProjectionThreadActivities.ts";
-import { ProjectionThreadRepository } from "../Services/ProjectionThreads.ts";
+import { ProjectionThreadMessageRepository } from "../Services/ProjectionThreadMessages.ts";
 
 const projectionRepositoriesLayer = it.layer(
   Layer.mergeAll(
-    ProjectionProjectRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
-    ProjectionThreadRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
+    ProjectionCheckpointRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
     ProjectionThreadActivityRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
+    ProjectionThreadMessageRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
     SqlitePersistenceMemory,
   ),
 );
 
 projectionRepositoriesLayer("Projection repositories", (it) => {
-  it.effect("stores SQL NULL for missing project model options", () =>
-    Effect.gen(function* () {
-      const projects = yield* ProjectionProjectRepository;
-      const sql = yield* SqlClient.SqlClient;
-
-      yield* projects.upsert({
-        projectId: ProjectId.make("project-null-options"),
-        title: "Null options project",
-        workspaceRoot: "/tmp/project-null-options",
-        additionalWorkspaceRoots: [],
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.4",
-        },
-        scripts: [],
-        createdAt: "2026-03-24T00:00:00.000Z",
-        updatedAt: "2026-03-24T00:00:00.000Z",
-        deletedAt: null,
-      });
-
-      const rows = yield* sql<{
-        readonly defaultModelSelection: string | null;
-      }>`
-        SELECT default_model_selection_json AS "defaultModelSelection"
-        FROM projection_projects
-        WHERE project_id = 'project-null-options'
-      `;
-      const row = rows[0];
-      if (!row) {
-        return yield* Effect.die("Expected projection_projects row to exist.");
-      }
-
-      assert.strictEqual(
-        row.defaultModelSelection,
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
-        JSON.stringify({
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.4",
-        }),
-      );
-
-      const persisted = yield* projects.getById({
-        projectId: ProjectId.make("project-null-options"),
-      });
-      assert.deepStrictEqual(Option.getOrNull(persisted)?.defaultModelSelection, {
-        instanceId: ProviderInstanceId.make("codex"),
-        model: "gpt-5.4",
-      });
-    }),
-  );
-
-  it.effect("stores JSON for thread model options", () =>
-    Effect.gen(function* () {
-      const threads = yield* ProjectionThreadRepository;
-      const sql = yield* SqlClient.SqlClient;
-
-      yield* threads.upsert({
-        threadId: ThreadId.make("thread-null-options"),
-        projectId: ProjectId.make("project-null-options"),
-        title: "Null options thread",
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-opus-4-6",
-        },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        latestTurnId: null,
-        createdAt: "2026-03-24T00:00:00.000Z",
-        updatedAt: "2026-03-24T00:00:00.000Z",
-        archivedAt: null,
-        latestUserMessageAt: null,
-        pendingApprovalCount: 0,
-        pendingUserInputCount: 0,
-        hasActionableProposedPlan: 0,
-        deletedAt: null,
-      });
-
-      const rows = yield* sql<{
-        readonly modelSelection: string | null;
-      }>`
-        SELECT model_selection_json AS "modelSelection"
-        FROM projection_threads
-        WHERE thread_id = 'thread-null-options'
-      `;
-      const row = rows[0];
-      if (!row) {
-        return yield* Effect.die("Expected projection_threads row to exist.");
-      }
-
-      assert.strictEqual(
-        row.modelSelection,
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
-        JSON.stringify({
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-opus-4-6",
-        }),
-      );
-
-      const persisted = yield* threads.getById({
-        threadId: ThreadId.make("thread-null-options"),
-      });
-      assert.deepStrictEqual(Option.getOrNull(persisted)?.modelSelection, {
-        instanceId: ProviderInstanceId.make("claudeAgent"),
-        model: "claude-opus-4-6",
-      });
-    }),
-  );
-
   it.effect("counts pending user-input callbacks without loading activity rows", () =>
     Effect.gen(function* () {
       const activities = yield* ProjectionThreadActivityRepository;
@@ -363,5 +252,335 @@ projectionRepositoriesLayer("Projection repositories", (it) => {
           assert.strictEqual(count, scenario.expected, scenario.name);
         }
       }),
+  );
+
+  it.effect("creates an orphan missing provider diff as non-terminal checkpoint metadata", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionCheckpointRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread-orphan-provider-diff");
+      const turnId = TurnId.make("turn-orphan-provider-diff");
+
+      yield* repository.upsert({
+        threadId,
+        turnId,
+        checkpointTurnCount: 1,
+        checkpointRef: CheckpointRef.make("provider-diff:event-orphan"),
+        status: "missing",
+        files: [],
+        assistantMessageId: null,
+        completedAt: "2026-07-14T00:00:01.000Z",
+      });
+
+      const rows = yield* sql<{
+        readonly state: string;
+        readonly completedAt: string | null;
+        readonly checkpointCompletedAt: string | null;
+      }>`
+        SELECT
+          state,
+          completed_at AS "completedAt",
+          checkpoint_completed_at AS "checkpointCompletedAt"
+        FROM projection_turns
+        WHERE thread_id = ${threadId}
+          AND turn_id = ${turnId}
+      `;
+      assert.deepEqual(rows, [
+        {
+          state: "running",
+          completedAt: null,
+          checkpointCompletedAt: "2026-07-14T00:00:01.000Z",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("does not terminalize an existing running turn for a missing provider diff", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionCheckpointRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread-running-provider-diff");
+      const turnId = TurnId.make("turn-running-provider-diff");
+
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id,
+          turn_id,
+          pending_message_id,
+          source_proposed_plan_thread_id,
+          source_proposed_plan_id,
+          assistant_message_id,
+          state,
+          requested_at,
+          started_at,
+          completed_at,
+          checkpoint_turn_count,
+          checkpoint_ref,
+          checkpoint_status,
+          checkpoint_files_json
+        )
+        VALUES (
+          ${threadId},
+          ${turnId},
+          NULL,
+          NULL,
+          NULL,
+          'assistant-live',
+          'running',
+          '2026-07-14T00:00:00.000Z',
+          '2026-07-14T00:00:00.000Z',
+          NULL,
+          NULL,
+          NULL,
+          NULL,
+          '[]'
+        )
+      `;
+
+      yield* repository.upsert({
+        threadId,
+        turnId,
+        checkpointTurnCount: 1,
+        checkpointRef: CheckpointRef.make("provider-diff:event-running"),
+        status: "missing",
+        files: [],
+        assistantMessageId: null,
+        completedAt: "2026-07-14T00:00:01.000Z",
+      });
+
+      const rows = yield* sql<{
+        readonly state: string;
+        readonly completedAt: string | null;
+        readonly assistantMessageId: string | null;
+        readonly checkpointStatus: string | null;
+      }>`
+        SELECT
+          state,
+          completed_at AS "completedAt",
+          assistant_message_id AS "assistantMessageId",
+          checkpoint_status AS "checkpointStatus"
+        FROM projection_turns
+        WHERE thread_id = ${threadId}
+          AND turn_id = ${turnId}
+      `;
+      assert.deepEqual(rows, [
+        {
+          state: "running",
+          completedAt: null,
+          assistantMessageId: "assistant-live",
+          checkpointStatus: "missing",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("ignores incomplete checkpoint projection rows", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionCheckpointRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread-incomplete-checkpoint");
+
+      yield* repository.upsert({
+        threadId,
+        turnId: TurnId.make("turn-complete"),
+        checkpointTurnCount: 1,
+        checkpointRef: CheckpointRef.make("checkpoint-complete"),
+        status: "ready",
+        files: [],
+        assistantMessageId: null,
+        completedAt: "2026-03-18T00:00:01.000Z",
+      });
+
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id,
+          turn_id,
+          pending_message_id,
+          source_proposed_plan_thread_id,
+          source_proposed_plan_id,
+          assistant_message_id,
+          state,
+          requested_at,
+          started_at,
+          completed_at,
+          checkpoint_turn_count,
+          checkpoint_ref,
+          checkpoint_status,
+          checkpoint_files_json
+        )
+        VALUES (
+          ${threadId},
+          'turn-incomplete',
+          NULL,
+          NULL,
+          NULL,
+          NULL,
+          'running',
+          '2026-03-18T00:00:02.000Z',
+          '2026-03-18T00:00:02.000Z',
+          NULL,
+          2,
+          'checkpoint-incomplete',
+          'ready',
+          '[]'
+        )
+      `;
+
+      const rows = yield* repository.listByThreadId({ threadId });
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.checkpointTurnCount, 1);
+
+      const complete = yield* repository.getByThreadAndTurnCount({
+        threadId,
+        checkpointTurnCount: 1,
+      });
+      assert.equal(complete._tag, "Some");
+
+      const incomplete = yield* repository.getByThreadAndTurnCount({
+        threadId,
+        checkpointTurnCount: 2,
+      });
+      assert.equal(incomplete._tag, "None");
+    }),
+  );
+
+  it.effect("preserves existing attachments when upsert omits attachments", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionThreadMessageRepository;
+      const threadId = ThreadId.make("thread-preserve-attachments");
+      const messageId = MessageId.make("message-preserve-attachments");
+      const createdAt = "2026-02-28T19:00:00.000Z";
+      const updatedAt = "2026-02-28T19:00:01.000Z";
+      const persistedAttachments = [
+        {
+          type: "image" as const,
+          id: "thread-preserve-attachments-att-1",
+          name: "example.png",
+          mimeType: "image/png",
+          sizeBytes: 5,
+        },
+      ];
+
+      yield* repository.upsert({
+        messageId,
+        threadId,
+        turnId: null,
+        role: "user",
+        text: "initial",
+        attachments: persistedAttachments,
+        isStreaming: false,
+        createdAt,
+        updatedAt,
+      });
+
+      yield* repository.upsert({
+        messageId,
+        threadId,
+        turnId: null,
+        role: "user",
+        text: "updated",
+        isStreaming: false,
+        createdAt,
+        updatedAt: "2026-02-28T19:00:02.000Z",
+      });
+
+      const rows = yield* repository.listByThreadId({ threadId });
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.text, "updated");
+      assert.deepEqual(rows[0]?.attachments, persistedAttachments);
+
+      const rowById = yield* repository.getByMessageId({ messageId });
+      assert.equal(rowById._tag, "Some");
+      if (rowById._tag === "Some") {
+        assert.equal(rowById.value.text, "updated");
+        assert.deepEqual(rowById.value.attachments, persistedAttachments);
+      }
+    }),
+  );
+
+  it.effect("allows explicit attachment clearing with an empty array", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionThreadMessageRepository;
+      const threadId = ThreadId.make("thread-clear-attachments");
+      const messageId = MessageId.make("message-clear-attachments");
+      const createdAt = "2026-02-28T19:10:00.000Z";
+
+      yield* repository.upsert({
+        messageId,
+        threadId,
+        turnId: null,
+        role: "assistant",
+        text: "with attachment",
+        attachments: [
+          {
+            type: "image",
+            id: "thread-clear-attachments-att-1",
+            name: "example.png",
+            mimeType: "image/png",
+            sizeBytes: 5,
+          },
+        ],
+        isStreaming: false,
+        createdAt,
+        updatedAt: "2026-02-28T19:10:01.000Z",
+      });
+
+      yield* repository.upsert({
+        messageId,
+        threadId,
+        turnId: null,
+        role: "assistant",
+        text: "cleared",
+        attachments: [],
+        isStreaming: false,
+        createdAt,
+        updatedAt: "2026-02-28T19:10:02.000Z",
+      });
+
+      const rows = yield* repository.listByThreadId({ threadId });
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.text, "cleared");
+      assert.deepEqual(rows[0]?.attachments, []);
+    }),
+  );
+
+  it.effect("keeps messages with the same provider id isolated by thread", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionThreadMessageRepository;
+      const firstThreadId = ThreadId.make("thread-shared-message-id-a");
+      const secondThreadId = ThreadId.make("thread-shared-message-id-b");
+      const messageId = MessageId.make("message-shared-provider-id");
+      const createdAt = "2026-02-28T20:00:00.000Z";
+
+      yield* repository.upsert({
+        messageId,
+        threadId: firstThreadId,
+        turnId: null,
+        role: "assistant",
+        text: "first thread",
+        isStreaming: false,
+        createdAt,
+        updatedAt: "2026-02-28T20:00:01.000Z",
+      });
+
+      yield* repository.upsert({
+        messageId,
+        threadId: secondThreadId,
+        turnId: null,
+        role: "assistant",
+        text: "second thread",
+        isStreaming: false,
+        createdAt,
+        updatedAt: "2026-02-28T20:00:02.000Z",
+      });
+
+      const firstRows = yield* repository.listByThreadId({ threadId: firstThreadId });
+      const secondRows = yield* repository.listByThreadId({ threadId: secondThreadId });
+
+      assert.equal(firstRows.length, 1);
+      assert.equal(firstRows[0]?.text, "first thread");
+      assert.equal(secondRows.length, 1);
+      assert.equal(secondRows[0]?.text, "second thread");
+    }),
   );
 });

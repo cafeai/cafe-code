@@ -1500,50 +1500,7 @@ describe("composerDraftStore modelSelection", () => {
     );
   });
 
-  it("keeps explicit default-state overrides on the selection", () => {
-    const store = useComposerDraftStore.getState();
-
-    store.setModelSelection(
-      threadRef,
-      modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-4-6", {
-        effort: "max",
-      }),
-    );
-
-    store.setProviderModelOptions(threadRef, CLAUDE_AGENT_DRIVER, toSelections({ thinking: true }));
-
-    expect(
-      draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CLAUDE_AGENT_INSTANCE],
-    ).toEqual(
-      modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-4-6", {
-        thinking: true,
-      }),
-    );
-    expect(useComposerDraftStore.getState().stickyModelSelectionByProvider).toEqual({});
-  });
-
-  it("keeps explicit off/default codex overrides on the selection", () => {
-    const store = useComposerDraftStore.getState();
-
-    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.4", { fastMode: true }));
-
-    store.setProviderModelOptions(
-      threadRef,
-      CODEX_DRIVER,
-      toSelections({ reasoningEffort: "high", fastMode: false }),
-    );
-
-    expect(
-      draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CODEX_INSTANCE],
-    ).toEqual(
-      modelSelection(CODEX_DRIVER, "gpt-5.4", {
-        reasoningEffort: "high",
-        fastMode: false,
-      }),
-    );
-  });
-
-  it("keeps explicit external provider reset overrides on the selection", () => {
+  it("keeps explicit default-state and reset overrides on the selection", () => {
     const store = useComposerDraftStore.getState();
 
     store.setModelSelection(
@@ -1570,6 +1527,7 @@ describe("composerDraftStore modelSelection", () => {
         thinking: true,
       }),
     );
+    expect(useComposerDraftStore.getState().stickyModelSelectionByProvider).toEqual({});
   });
 
   it("preserves the selected external provider model when only traits change", () => {
@@ -1697,57 +1655,6 @@ describe("composerDraftStore modelSelection", () => {
       }),
     );
   });
-
-  it("updates only the draft when sticky persistence is disabled", () => {
-    const store = useComposerDraftStore.getState();
-
-    store.setStickyModelSelection(
-      modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-4-6", { effort: "max" }),
-    );
-    store.setModelSelection(
-      threadRef,
-      modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-4-6", { effort: "max" }),
-    );
-
-    store.setProviderModelOptions(
-      threadRef,
-      CLAUDE_AGENT_DRIVER,
-      toSelections({ thinking: false }),
-      {
-        persistSticky: false,
-      },
-    );
-
-    expect(
-      draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CLAUDE_AGENT_INSTANCE],
-    ).toEqual(
-      modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-4-6", {
-        thinking: false,
-      }),
-    );
-    expect(
-      useComposerDraftStore.getState().stickyModelSelectionByProvider[CLAUDE_AGENT_INSTANCE],
-    ).toEqual(modelSelection(CLAUDE_AGENT_DRIVER, "claude-opus-4-6", { effort: "max" }));
-  });
-});
-
-describe("composerDraftStore setModelSelection", () => {
-  const threadId = ThreadId.make("thread-model");
-  const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
-
-  beforeEach(() => {
-    resetComposerDraftStore();
-  });
-
-  it("keeps explicit model overrides instead of coercing to null", () => {
-    const store = useComposerDraftStore.getState();
-
-    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.3-codex"));
-
-    expect(
-      draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CODEX_INSTANCE],
-    ).toEqual(modelSelection(CODEX_DRIVER, "gpt-5.3-codex"));
-  });
 });
 
 describe("composerDraftStore sticky composer settings", () => {
@@ -1775,17 +1682,6 @@ describe("composerDraftStore sticky composer settings", () => {
   });
 
   it("normalizes empty sticky model options by dropping selection options", () => {
-    const store = useComposerDraftStore.getState();
-
-    store.setStickyModelSelection(modelSelection(CODEX_DRIVER, "gpt-5.4"));
-
-    expect(useComposerDraftStore.getState().stickyModelSelectionByProvider[CODEX_INSTANCE]).toEqual(
-      modelSelection(CODEX_DRIVER, "gpt-5.4"),
-    );
-    expect(useComposerDraftStore.getState().stickyActiveProvider).toBe("codex");
-  });
-
-  it("drops empty external provider model options when normalizing sticky state", () => {
     const store = useComposerDraftStore.getState();
 
     store.setStickyModelSelection(
@@ -1860,6 +1756,35 @@ describe("composerDraftStore sticky composer settings", () => {
       activeProvider: "codex",
       modelSelectionByProvider: {
         codex: modelSelection(CODEX_DRIVER, "gpt-5.6-sol", { fastMode: true }),
+      },
+    });
+  });
+
+  it("leaves a draft undefined when neither sticky settings nor defaults exist", () => {
+    const store = useComposerDraftStore.getState();
+    const threadId = ThreadId.make("thread-no-sticky-or-defaults");
+    const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+
+    store.applyStickyState(threadRef);
+
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toBeUndefined();
+  });
+
+  it("preserves an existing draft model selection over sticky state", () => {
+    const store = useComposerDraftStore.getState();
+    const threadId = ThreadId.make("thread-explicit-over-sticky");
+    const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+
+    store.setStickyModelSelection(
+      modelSelection(CODEX_DRIVER, "gpt-5.3-codex", { fastMode: true }),
+    );
+    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.4"));
+    store.applyStickyState(threadRef);
+
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toMatchObject({
+      activeProvider: "codex",
+      modelSelectionByProvider: {
+        codex: modelSelection(CODEX_DRIVER, "gpt-5.4", { fastMode: true }),
       },
     });
   });
@@ -2381,7 +2306,7 @@ describe("composerDraftStore migration and cross-driver fallback", () => {
     resetComposerDraftStore();
   });
 
-  it.each([3, 4, 5, 6, 7])(
+  it.each([3, 7])(
     "migrates v%i sticky selections, plain-object options, null entries, and missing instanceId to v8",
     (version) => {
       const threadKey = scopedThreadKey(

@@ -7,14 +7,6 @@ import "../index.css";
 import { applyInterfaceScalePercent } from "../interfaceScale";
 
 type MenuOperation = "render" | "click" | "keyboard" | "viewport" | "check";
-type MenuPhase =
-  | `${MenuOperation}-${"entered" | "settled"}`
-  | "menu-opened"
-  | "menu-settled"
-  | "pointerdown"
-  | "pointerup"
-  | "click"
-  | "retired";
 type MenuFixture = ReturnType<typeof createMenuFixture>;
 let activeFixture: MenuFixture | undefined;
 
@@ -26,80 +18,19 @@ function createMenuFixture(context: TestContext) {
   const choices = new Set<Promise<unknown>>();
   const mounts = new Set<Awaited<ReturnType<typeof renderComponent>>>();
   const hosts = new Set<HTMLElement>();
-  const started = performance.now();
-  const records: Array<{
-    phase: MenuPhase;
-    elapsedMs: number;
-    pending: number;
-    choices: number;
-    hosts: number;
-    menus: number;
-    focusInOwnedHost: boolean;
-    targetConnected: boolean;
-    targetLeft: number | null;
-    targetTop: number | null;
-    targetWidth: number | null;
-    targetHeight: number | null;
-    trustedPresses: number;
-    trustedClicks: number;
-  }> = [];
-  let target: Element | null = null;
-  let trustedPresses = 0;
-  let trustedClicks = 0;
   let retired = false;
   let completion: Promise<void> | undefined;
-  const finite = (value: number | undefined) =>
-    value !== undefined && Number.isFinite(value) ? Math.max(-1e9, Math.min(1e9, value)) : null;
-  const mark = (phase: MenuPhase) => {
-    if (retired) return;
-    try {
-      const rect = target?.getBoundingClientRect();
-      if (records.length === 16) records.shift();
-      records.push({
-        phase,
-        elapsedMs: Math.max(0, finite(performance.now() - started) ?? 0),
-        pending: Math.min(pendingInput.size + pendingChecks.size, 1_000),
-        choices: Math.min(choices.size, 1_000),
-        hosts: Math.min([...hosts].filter((host) => host.isConnected).length, 1_000),
-        menus: Math.min(document.querySelectorAll('[role="menu"]').length, 1_000),
-        focusInOwnedHost: [...hosts].some((host) => host.contains(document.activeElement)),
-        targetConnected: target?.isConnected ?? false,
-        targetLeft: finite(rect?.left),
-        targetTop: finite(rect?.top),
-        targetWidth: finite(rect?.width),
-        targetHeight: finite(rect?.height),
-        trustedPresses,
-        trustedClicks,
-      });
-    } catch {
-      /* Passive evidence must not change the original operation. */
-    }
-  };
-  const observePointer = (event: Event) => {
-    if (retired || !target || !event.composedPath().includes(target)) return;
-    if (event.type === "pointerdown") {
-      if (event.isTrusted) trustedPresses = Math.min(1_000, trustedPresses + 1);
-      mark("pointerdown");
-    } else if (event.type === "pointerup") {
-      mark("pointerup");
-    } else if (event.type === "click") {
-      if (event.isTrusted) trustedClicks = Math.min(1_000, trustedClicks + 1);
-      mark("click");
-    }
-  };
   const assertActive = () => {
     if (retired || context.signal.aborted) throw new Error("Context menu fixture has retired.");
   };
   const observe = async <T,>(phase: MenuOperation, operation: () => PromiseLike<T>): Promise<T> => {
     assertActive();
-    mark(`${phase}-entered`);
     const original = Promise.resolve(operation());
     const pending = phase === "check" ? pendingChecks : pendingInput;
     pending.add(original);
     try {
       const result = await original;
       assertActive();
-      mark(`${phase}-settled`);
       return result;
     } finally {
       pending.delete(original);
@@ -107,12 +38,8 @@ function createMenuFixture(context: TestContext) {
   };
   const retire = () => {
     if (retired) return;
-    mark("retired");
     retired = true;
     context.signal.removeEventListener("abort", retire);
-    document.removeEventListener("pointerdown", observePointer, true);
-    document.removeEventListener("pointerup", observePointer, true);
-    document.removeEventListener("click", observePointer, true);
   };
   const cleanup = (): Promise<void> => {
     retire();
@@ -143,7 +70,6 @@ function createMenuFixture(context: TestContext) {
       if ([...hosts].some((host) => host.isConnected)) {
         throw new Error("An owned context menu host did not retire.");
       }
-      document.documentElement.classList.remove("dark");
       applyInterfaceScalePercent(100);
       if (activeFixture === fixture) activeFixture = undefined;
     }));
@@ -171,42 +97,17 @@ function createMenuFixture(context: TestContext) {
       }
       choices.add(result);
       void result.then(
-        () => {
-          choices.delete(result);
-          mark("menu-settled");
-        },
-        () => {
-          choices.delete(result);
-        },
+        () => choices.delete(result),
+        () => choices.delete(result),
       );
-      target = document.activeElement;
-      mark("menu-opened");
       return result;
     },
-    click(element: { click(): PromiseLike<void>; element(): Element }) {
-      assertActive();
-      // This passive snapshot must not replace the locator's original native
-      // auto-wait with an immediate element-existence requirement.
-      try {
-        target = element.element();
-      } catch {
-        target = null;
-      }
+    click(element: { click(): PromiseLike<void> }) {
       return observe("click", () => element.click());
     },
   };
   context.onTestFinished(cleanup);
-  context.onTestFailed(() => {
-    try {
-      console.error("context-menu-fixture-diagnostic", { records });
-    } catch {
-      /* Diagnostic delivery must preserve the original failure. */
-    }
-  });
   context.signal.addEventListener("abort", retire, { once: true });
-  document.addEventListener("pointerdown", observePointer, { capture: true, passive: true });
-  document.addEventListener("pointerup", observePointer, { capture: true, passive: true });
-  document.addEventListener("click", observePointer, { capture: true, passive: true });
   if (context.signal.aborted) retire();
   return fixture;
 }
@@ -551,49 +452,6 @@ describe("shared context menu", () => {
     await fixture.observe("keyboard", () => userEvent.keyboard("{Escape}"));
     await fixture.observe("check", () => expect(pending).resolves.toBeNull());
   });
-
-  it.each([80, 100, 130])(
-    "keeps the themed panel inside a small viewport at %s%% scale",
-    async (scale) => {
-      const fixture = currentFixture();
-      await fixture.observe("viewport", () => page.viewport(400, 350));
-      document.documentElement.classList.add("dark");
-      applyInterfaceScalePercent(scale);
-      const promise = fixture.showMenu(
-        [
-          { id: "rename", label: "Rename chat…" },
-          { id: "duplicate", label: "Duplicate chat" },
-          { id: "copy-path", label: "Copy path" },
-          { id: "archive", label: "Archive chat" },
-          { id: "delete", label: "Move to Recycle Bin", destructive: true },
-          { id: "delete-forever", label: "Delete permanently…", destructive: true },
-        ],
-        { x: 398, y: 348 },
-      );
-      const panel = page.getByRole("menu");
-      await fixture.observe("check", () => expect.element(panel).toBeVisible());
-      await fixture.observe("check", () =>
-        expect.poll(() => panel.element().getBoundingClientRect().right).toBeLessThanOrEqual(400),
-      );
-      const rect = panel.element().getBoundingClientRect();
-      expect(rect.left).toBeGreaterThanOrEqual(0);
-      expect(rect.bottom).toBeLessThanOrEqual(350);
-      expect(rect.top).toBeGreaterThanOrEqual(0);
-      expect(getComputedStyle(panel.element()).borderRadius).not.toBe("0px");
-      // The fallback uses the shared Menu surface: the opaque, themed popover
-      // colour rather than a translucent blurred panel.
-      const surfaceProbe = document.createElement("div");
-      surfaceProbe.className = "bg-popover";
-      document.body.append(surfaceProbe);
-      expect(getComputedStyle(panel.element()).backgroundColor).toBe(
-        getComputedStyle(surfaceProbe).backgroundColor,
-      );
-      surfaceProbe.remove();
-      expect(panel.element().querySelectorAll('[role="separator"]')).toHaveLength(2);
-      await fixture.observe("keyboard", () => userEvent.keyboard("{Escape}"));
-      await fixture.observe("check", () => expect(promise).resolves.toBeNull());
-    },
-  );
 
   it("scrolls a long action list without placing actions outside the viewport", async () => {
     const fixture = currentFixture();

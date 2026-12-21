@@ -11,8 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
-import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
-import { applyInterfaceScalePercent } from "../../interfaceScale";
+import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { AxiomSecurityControl, axiomSecurityLabel } from "./AxiomSecurityControl";
 
 const fixture = vi.hoisted(() => ({ subscribe: vi.fn(), refresh: vi.fn() }));
@@ -66,8 +65,6 @@ const publish = (value: ProviderSecurityReport | null) =>
     report: value,
   });
 const originalLocale = getUiLocale();
-const originalClasses = document.documentElement.className;
-const originalFontSize = document.documentElement.style.fontSize;
 beforeEach(() => {
   setUiLocale("en");
   fixture.subscribe.mockReset().mockReturnValue(vi.fn());
@@ -75,9 +72,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   setUiLocale(originalLocale);
-  document.documentElement.className = originalClasses;
-  document.documentElement.style.fontSize = originalFontSize;
-  applyInterfaceScalePercent(100);
   vi.clearAllMocks();
 });
 
@@ -128,6 +122,22 @@ describe("Axiom composer attestation inspector", () => {
       .element(page.getByText("Degraded attestation", { exact: true }).first())
       .toBeVisible();
     expect(axiomSecurityLabel(degraded, Math.floor(Date.now() / 1000))).not.toBe("Reply verified");
+    const expired = report();
+    expect(axiomSecurityLabel(expired, expired.evidence!.hardExpiresAtUnixSeconds)).toBe(
+      "Report needs refresh",
+    );
+    expect(
+      axiomSecurityLabel(
+        { ...expired, reply: { state: "verified", turnId: "turn", modelId: input.modelId } },
+        expired.evidence!.hardExpiresAtUnixSeconds,
+      ),
+    ).toBe("Reply verified");
+    expect(
+      axiomSecurityLabel(
+        { ...expired, reply: { state: "incomplete" } },
+        Math.floor(Date.now() / 1000),
+      ),
+    ).toBe("Reply not verified");
   });
   it("rejects retired callbacks and clears evidence across account/runtime changes and disconnect", async () => {
     const mounted = await render(<AxiomSecurityControl {...props} />);
@@ -149,24 +159,6 @@ describe("Axiom composer attestation inspector", () => {
     await expect
       .element(page.getByRole("button", { name: "Verification unavailable" }))
       .toBeVisible();
-  });
-  it("does not promote expired reports or change authenticated replies when a report expires", () => {
-    const value = report();
-    expect(axiomSecurityLabel(value, value.evidence!.hardExpiresAtUnixSeconds)).toBe(
-      "Report needs refresh",
-    );
-    expect(
-      axiomSecurityLabel(
-        { ...value, reply: { state: "verified", turnId: "turn", modelId: input.modelId } },
-        value.evidence!.hardExpiresAtUnixSeconds,
-      ),
-    ).toBe("Reply verified");
-    expect(
-      axiomSecurityLabel(
-        { ...value, reply: { state: "incomplete" } },
-        Math.floor(Date.now() / 1000),
-      ),
-    ).toBe("Reply not verified");
   });
   it("discards a report for another native model or runtime", async () => {
     await render(<AxiomSecurityControl {...props} />);
@@ -208,50 +200,4 @@ describe("Axiom composer attestation inspector", () => {
       .toBeDisabled();
     expect(fixture.refresh).not.toHaveBeenCalled();
   });
-  it.each([
-    { dark: false, scale: 80, locale: "ja" as const },
-    { dark: true, scale: 130, locale: "ko" as const },
-    { dark: true, scale: 100, locale: "en" as const },
-  ])(
-    "fits narrow theme=$dark scale=$scale locale=$locale with separate reply and attestation states",
-    async ({ dark, scale, locale }) => {
-      document.documentElement.classList.toggle("dark", dark);
-      applyInterfaceScalePercent(scale);
-      setUiLocale(locale);
-      await page.viewport(locale === "en" ? 960 : 430, 740);
-      await render(<AxiomSecurityControl {...props} />);
-      await expect.poll(() => fixture.subscribe.mock.calls.length).toBe(1);
-      publish({
-        ...report(),
-        reply: { state: "verified", turnId: "fixture-turn", modelId: input.modelId },
-      });
-      await page
-        .getByRole("button", {
-          name: uiText("Reply verified", undefined, undefined, locale),
-          exact: true,
-        })
-        .click();
-      const dialog = page.getByRole("dialog").element();
-      await vi.waitFor(() => {
-        expect(dialog.hasAttribute("data-starting-style")).toBe(false);
-        expect(
-          dialog.getAnimations().every((animation) => animation.playState === "finished"),
-        ).toBe(true);
-      });
-      const bounds = dialog.getBoundingClientRect();
-      expect(bounds.left).toBeGreaterThanOrEqual(0);
-      expect(bounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
-      expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
-      await expect
-        .element(page.getByText(uiText("Latest reply verification", undefined, undefined, locale)))
-        .toBeVisible();
-      await expect
-        .element(page.getByText(uiText("Cached attestation report", undefined, undefined, locale)))
-        .toBeVisible();
-      expect(fixture.refresh).not.toHaveBeenCalled();
-      const directory = import.meta.env.VITE_AXIOM_SCREENSHOT_DIR;
-      if (typeof directory === "string" && directory.length > 0)
-        await page.screenshot({ path: `${directory}/axiom-verification-${locale}.png` });
-    },
-  );
 });

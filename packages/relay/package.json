@@ -13,7 +13,7 @@
     "./*": "./src/*.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsgo --noEmit",
     "test": "vitest run --config ../../vitest.config.ts"
   },
   "dependencies": {
@@ -32,6 +32,7 @@
     "@effect/language-service": "catalog:",
     "@types/node": "catalog:",
     "@types/ws": "^8.18.1",
+    "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"

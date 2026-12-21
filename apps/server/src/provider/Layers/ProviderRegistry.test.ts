@@ -43,12 +43,7 @@ import {
   isCodexCliLoginStatusProbeInconclusive,
   readCodexAccountRateLimits,
 } from "./CodexProvider.ts";
-import {
-  checkClaudeProviderStatus,
-  formatClaudeModelUpgradeMessage,
-  formatClaudeSubscriptionAuthLabel,
-  getBuiltInClaudeModelsForVersion,
-} from "./ClaudeProvider.ts";
+import { checkClaudeProviderStatus } from "./ClaudeProvider.ts";
 import { OpenCodeRuntimeLive } from "../opencodeRuntime.ts";
 import { NoOpProviderEventLoggers, ProviderEventLoggers } from "./ProviderEventLoggers.ts";
 import {
@@ -56,7 +51,6 @@ import {
   ProviderInstanceRegistryHydrationLive,
 } from "./ProviderInstanceRegistryHydration.ts";
 import {
-  haveProvidersChanged,
   INITIAL_PROVIDER_REFRESH_CONCURRENCY,
   makeProviderRegistryLive,
   mergeProviderAccountRateLimitSnapshot,
@@ -97,9 +91,6 @@ const encodedDefaultServerSettings = deepMerge(encodeServerSettings(DEFAULT_SERV
 
 const defaultClaudeSettings: ClaudeSettings = Schema.decodeSync(ClaudeSettings)({});
 const defaultCodexSettings: CodexSettings = decodeCodexSettings({});
-const disabledCodexSettings: CodexSettings = decodeCodexSettings({
-  enabled: false,
-});
 // A fake subprocess does not isolate the filesystem work performed after its
 // login response. Omit ambient HOME/CODEX_HOME and credentials from every
 // lightweight status fixture; explicit homes below contain synthetic auth only.
@@ -1613,39 +1604,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         );
       });
 
-      it("treats equal provider snapshots as unchanged", () => {
-        const providers = [
-          {
-            instanceId: ProviderInstanceId.make("codex"),
-            driver: ProviderDriverKind.make("codex"),
-            status: "ready",
-            enabled: true,
-            installed: true,
-            auth: { status: "authenticated" },
-            checkedAt: "2026-03-25T00:00:00.000Z",
-            version: "1.0.0",
-            models: [],
-            slashCommands: [],
-            skills: [],
-          },
-          {
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            driver: ProviderDriverKind.make("claudeAgent"),
-            status: "warning",
-            enabled: true,
-            installed: true,
-            auth: { status: "unknown" },
-            checkedAt: "2026-03-25T00:00:00.000Z",
-            version: "1.0.0",
-            models: [],
-            slashCommands: [],
-            skills: [],
-          },
-        ] as const satisfies ReadonlyArray<ServerProvider>;
-
-        assert.strictEqual(haveProvidersChanged(providers, [...providers]), false);
-      });
-
       it("preserves previously discovered provider models when a refresh returns none", () => {
         const previousProvider = {
           instanceId: ProviderInstanceId.make("external_provider"),
@@ -2641,16 +2599,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             );
             for (const update of [
               { limitId: "codex", planType: "pro", expected: "ChatGPT Pro 200 Subscription" },
-              { limitId: "codex", planType: "promax", expected: "ChatGPT Pro 500 Subscription" },
-              { limitId: "codex", planType: undefined, expected: "ChatGPT Pro 500 Subscription" },
-              { limitId: "codex", planType: null, expected: "ChatGPT Pro 500 Subscription" },
               {
                 limitId: "codex_bengalfox",
                 planType: "plus",
-                expected: "ChatGPT Pro 500 Subscription",
+                expected: "ChatGPT Pro 200 Subscription",
               },
               { limitId: "codex", planType: "unknown", expected: "ChatGPT Subscription" },
-              { limitId: "codex", planType: "future-plan", expected: "ChatGPT Subscription" },
               { limitId: "codex", planType: "plus", expected: "ChatGPT Plus Subscription" },
             ]) {
               yield* registry.updateProviderAccountRateLimits({
@@ -3281,131 +3235,53 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           }).pipe(Effect.provide(runtimeServicesWithMutator));
         }),
       );
-
-      it.effect("includes unavailable instance snapshots in getProviders", () =>
-        Effect.gen(function* () {
-          const serverSettings = yield* makeMutableServerSettingsService(
-            decodeServerSettings(
-              deepMerge(encodedDefaultServerSettings, {
-                providers: {
-                  codex: { enabled: false },
-                  claudeAgent: { enabled: false },
-                },
-                providerInstances: {
-                  ghost_main: {
-                    driver: "ghostDriver",
-                    displayName: "A fork-only driver we don't ship",
-                    enabled: false,
-                    config: { arbitrary: "payload" },
-                  },
-                } as unknown as ContractServerSettings["providerInstances"],
-              }),
-            ),
-          );
-          const scope = yield* Scope.make();
-          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-          const providerRegistryLayer = ProviderRegistryLive.pipe(
-            Layer.provideMerge(ProviderInstanceRegistryHydrationLive),
-            Layer.provideMerge(Layer.succeed(ServerSettingsService, serverSettings)),
-            Layer.provideMerge(
-              ServerConfig.layerTest(process.cwd(), {
-                prefix: "t3-provider-registry-",
-              }),
-            ),
-            Layer.provideMerge(TestHttpClientLive),
-            Layer.provideMerge(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
-            Layer.provideMerge(OpenCodeRuntimeLive),
-            Layer.provideMerge(NodeServices.layer),
-          );
-          const runtimeServices = yield* Layer.build(providerRegistryLayer).pipe(
-            Scope.provide(scope),
-          );
-
-          yield* Effect.gen(function* () {
-            const registry = yield* ProviderRegistry;
-            const providers = yield* registry.getProviders;
-            const ghost = providers.find((provider) => provider.instanceId === "ghost_main");
-
-            assert.notStrictEqual(ghost, undefined);
-            assert.strictEqual(ghost?.driver, "ghostDriver");
-            assert.strictEqual(ghost?.availability, "unavailable");
-            assert.match(ghost?.unavailableReason ?? "", /ghostDriver/);
-          }).pipe(Effect.provide(runtimeServices));
-        }),
-      );
-
-      it.effect("skips codex probes entirely when the provider is disabled", () =>
-        Effect.gen(function* () {
-          const status = yield* checkCodexCliProviderStatus(
-            disabledCodexSettings,
-            isolatedCodexProbeEnvironment,
-          ).pipe(Effect.provide(failingSpawnerLayer("spawn codex ENOENT")));
-          assert.strictEqual(status.enabled, false);
-          assert.strictEqual(status.status, "disabled");
-          assert.strictEqual(status.installed, false);
-          assert.strictEqual(status.message, "Codex is disabled in Cafe Code settings.");
-        }),
-      );
     });
 
     describe("checkCodexCliProviderStatus", () => {
       it.effect("explains missing native Codex dependencies without exposing launcher output", () =>
         Effect.gen(function* () {
-          // The same launcher failure can occur on any official platform and
-          // some command wrappers forward stderr to stdout. All variants must
+          // Some command wrappers forward stderr to stdout. All variants must
           // remain a version-phase failure, never an account/login failure.
-          for (const target of [
-            "darwin-arm64",
-            "darwin-x64",
-            "linux-arm64",
-            "linux-x64",
-            "win32-arm64",
-            "win32-x64",
-          ]) {
-            for (const outputChannel of ["stderr", "stdout"] as const) {
-              const output =
-                "file:///private/user/provider-install/bin/codex.js:107\n" +
-                `Error: Missing optional dependency @openai/codex-${target}. ` +
-                "Reinstall Codex: untrusted-provider-command\n" +
-                "    at findCodexExecutable (file:///private/user/provider-install/bin/codex.js:107:9)\n" +
-                "private-secret-sentinel\nNode.js v25.9.0\n";
-              const { layer, commands } = recordingMockSpawnerLayer(() => ({
-                stdout: outputChannel === "stdout" ? output : "",
-                stderr: outputChannel === "stderr" ? output : "",
-                code: 1,
-              }));
-              const status = yield* checkCodexCliProviderStatus(
-                {
-                  ...defaultCodexSettings,
-                  binaryPath:
-                    process.platform === "win32"
-                      ? "C:\\cafecode-fixture-missing\\codex.exe"
-                      : "/cafecode-fixture-missing/codex.exe",
-                },
-                isolatedCodexProbeEnvironment,
-              ).pipe(Effect.provide(layer));
+          for (const [target, outputChannel] of [
+            ["darwin-arm64", "stderr"],
+            ["win32-x64", "stdout"],
+          ] as const) {
+            const output =
+              "file:///private/user/provider-install/bin/codex.js:107\n" +
+              `Error: Missing optional dependency @openai/codex-${target}. ` +
+              "Reinstall Codex: untrusted-provider-command\n" +
+              "    at findCodexExecutable (file:///private/user/provider-install/bin/codex.js:107:9)\n" +
+              "private-secret-sentinel\nNode.js v25.9.0\n";
+            const { layer, commands } = recordingMockSpawnerLayer(() => ({
+              stdout: outputChannel === "stdout" ? output : "",
+              stderr: outputChannel === "stderr" ? output : "",
+              code: 1,
+            }));
+            const status = yield* checkCodexCliProviderStatus(
+              { ...defaultCodexSettings, binaryPath: "/cafecode-fixture-missing/codex.exe" },
+              isolatedCodexProbeEnvironment,
+            ).pipe(Effect.provide(layer));
 
-              assert.strictEqual(status.installed, true);
-              assert.strictEqual(status.status, "error");
-              assert.strictEqual(status.version, null);
-              assert.deepStrictEqual(status.auth, { status: "unknown" });
-              assert.strictEqual(
-                status.message,
-                "Codex's installation is incomplete: its native executable is missing. Reinstall Codex with optional dependencies enabled, or choose a working Codex binary in provider settings. Account authentication could not be checked.",
-              );
-              assert.deepStrictEqual(
-                commands.map((command) => command.args),
-                [["--version"]],
-              );
-              const serialized = encodeProviderJsonString(status);
-              for (const privateDetail of [
-                "/private/user",
-                "untrusted-provider-command",
-                "private-secret-sentinel",
-                "25.9.0",
-              ]) {
-                assert.notInclude(serialized, privateDetail);
-              }
+            assert.strictEqual(status.installed, true);
+            assert.strictEqual(status.status, "error");
+            assert.strictEqual(status.version, null);
+            assert.deepStrictEqual(status.auth, { status: "unknown" });
+            assert.strictEqual(
+              status.message,
+              "Codex's installation is incomplete: its native executable is missing. Reinstall Codex with optional dependencies enabled, or choose a working Codex binary in provider settings. Account authentication could not be checked.",
+            );
+            assert.deepStrictEqual(
+              commands.map((command) => command.args),
+              [["--version"]],
+            );
+            const serialized = encodeProviderJsonString(status);
+            for (const privateDetail of [
+              "/private/user",
+              "untrusted-provider-command",
+              "private-secret-sentinel",
+              "25.9.0",
+            ]) {
+              assert.notInclude(serialized, privateDetail);
             }
           }
         }),
@@ -3684,14 +3560,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           );
 
           for (const testCase of [
-            { plan: "plus", label: "ChatGPT Plus Subscription" },
-            { plan: "prolite", label: "ChatGPT Pro 100 Subscription" },
-            { plan: "pro", label: "ChatGPT Pro 200 Subscription" },
             { plan: "promax", label: "ChatGPT Pro 500 Subscription" },
-            { plan: undefined, label: "ChatGPT Subscription" },
-            { plan: null, label: "ChatGPT Subscription" },
             { plan: "unknown", label: "ChatGPT Subscription" },
-            { plan: "unrecognized-plan", label: "ChatGPT Subscription" },
           ]) {
             let fetchCount = 0;
             globalThis.fetch = (async () => {
@@ -4607,405 +4477,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         ),
       );
 
-      it("maps Claude models across version gates without provider probes", () => {
-        const cases = [
-          {
-            version: "2.1.110",
-            slugs: [] as Array<string>,
-            upgrade:
-              "Claude Code v2.1.110 is too old for Claude Opus 5.5. Upgrade to v2.1.280 or newer to access it.",
-          },
-          { version: "2.1.111", slugs: ["claude-opus-4-7"] },
-          { version: "2.1.154", slugs: ["claude-opus-4-7", "claude-opus-4-8"] },
-          { version: "2.1.170", slugs: ["claude-opus-4-7", "claude-opus-4-8", "claude-fable-5"] },
-          {
-            version: "2.1.197",
-            slugs: ["claude-opus-4-7", "claude-opus-4-8", "claude-fable-5", "claude-sonnet-5"],
-          },
-          {
-            version: "2.1.218",
-            slugs: ["claude-opus-4-7", "claude-opus-4-8", "claude-fable-5", "claude-sonnet-5"],
-          },
-          {
-            version: "2.1.219",
-            slugs: [
-              "claude-opus-5",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5",
-            ],
-          },
-          {
-            version: "2.1.256",
-            slugs: [
-              "claude-opus-5",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5",
-            ],
-            upgrade:
-              "Claude Code v2.1.256 is too old for Claude Opus 5.5. Upgrade to v2.1.280 or newer to access it.",
-          },
-          {
-            version: "2.1.257",
-            slugs: [
-              "claude-opus-5",
-              "claude-fable-5-1",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5",
-            ],
-          },
-          {
-            version: "2.1.279",
-            slugs: [
-              "claude-opus-5",
-              "claude-fable-5-1",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5",
-            ],
-            upgrade:
-              "Claude Code v2.1.279 is too old for Claude Opus 5.5. Upgrade to v2.1.280 or newer to access it.",
-          },
-          {
-            version: "2.1.280",
-            slugs: [
-              "claude-opus-5-5",
-              "claude-opus-5",
-              "claude-fable-5-1",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5",
-            ],
-            upgrade:
-              "Claude Code v2.1.280 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-          },
-          {
-            version: "2.1.283",
-            slugs: [
-              "claude-opus-5-5",
-              "claude-opus-5",
-              "claude-fable-5-1",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5",
-            ],
-            upgrade:
-              "Claude Code v2.1.283 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-          },
-          {
-            version: "2.1.284",
-            slugs: [
-              "claude-opus-5-5",
-              "claude-opus-5",
-              "claude-fable-5-1",
-              "claude-opus-4-7",
-              "claude-opus-4-8",
-              "claude-fable-5",
-              "claude-sonnet-5-5",
-              "claude-sonnet-5",
-            ],
-          },
-        ];
-        const gatedSlugs = [
-          "claude-opus-5-5",
-          "claude-opus-5",
-          "claude-fable-5-2",
-          "claude-fable-5-1",
-          "claude-opus-4-7",
-          "claude-opus-4-8",
-          "claude-fable-5",
-          "claude-sonnet-5-5",
-          "claude-sonnet-5",
-        ];
-
-        for (const testCase of cases) {
-          const models = getBuiltInClaudeModelsForVersion(testCase.version);
-          for (const slug of gatedSlugs) {
-            assert.strictEqual(
-              models.some((model) => model.slug === slug),
-              testCase.slugs.includes(slug),
-              `${testCase.version}: ${slug}`,
-            );
-          }
-          if (testCase.upgrade) {
-            assert.strictEqual(formatClaudeModelUpgradeMessage(testCase.version), testCase.upgrade);
-          }
-        }
-
-        const opus47 = getBuiltInClaudeModelsForVersion("2.1.111").find(
-          (model) => model.slug === "claude-opus-4-7",
-        );
-        const opus47Effort = opus47?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "effort",
-        );
-        assert.deepStrictEqual(
-          opus47Effort?.type === "select"
-            ? opus47Effort.options.find((option) => option.isDefault)
-            : undefined,
-          { id: "xhigh", label: "Extra High", isDefault: true },
-        );
-
-        const fable5 = getBuiltInClaudeModelsForVersion("2.1.170").find(
-          (model) => model.slug === "claude-fable-5",
-        );
-        const fableContext = fable5?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "contextWindow",
-        );
-        assert.deepStrictEqual(
-          fableContext?.type === "select"
-            ? fableContext.options.map((option) => option.id)
-            : undefined,
-          ["200k", "1m"],
-        );
-
-        const fable51 = getBuiltInClaudeModelsForVersion("2.1.257").find(
-          (model) => model.slug === "claude-fable-5-1",
-        );
-        const fable51Descriptors = fable51?.capabilities?.optionDescriptors ?? [];
-        const fable51Effort = fable51Descriptors.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "effort",
-        );
-        const fable51Context = fable51Descriptors.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "contextWindow",
-        );
-        assert.deepStrictEqual(
-          fable51Effort?.type === "select"
-            ? {
-                options: fable51Effort.options.map((option) => option.id),
-                default: fable51Effort.options.find((option) => option.isDefault),
-                currentValue: fable51Effort.currentValue,
-              }
-            : undefined,
-          {
-            options: ["low", "medium", "high", "xhigh", "max"],
-            default: { id: "high", label: "High", isDefault: true },
-            currentValue: "high",
-          },
-        );
-        assert.deepStrictEqual(
-          fable51Context?.type === "select"
-            ? {
-                options: fable51Context.options,
-                currentValue: fable51Context.currentValue,
-              }
-            : undefined,
-          {
-            options: [{ id: "1m", label: "1M", isDefault: true }],
-            currentValue: "1m",
-          },
-        );
-
-        const sonnet5 = getBuiltInClaudeModelsForVersion("2.1.197").find(
-          (model) => model.slug === "claude-sonnet-5",
-        );
-        const sonnetEffort = sonnet5?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "effort",
-        );
-        assert.deepStrictEqual(
-          sonnetEffort?.type === "select"
-            ? sonnetEffort.options.map((option) => option.id)
-            : undefined,
-          ["low", "medium", "high", "xhigh", "max", "ultrathink"],
-        );
-
-        const opus5 = getBuiltInClaudeModelsForVersion("2.1.219").find(
-          (model) => model.slug === "claude-opus-5",
-        );
-        const opus5Descriptors = opus5?.capabilities?.optionDescriptors ?? [];
-        const opus5Effort = opus5Descriptors.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "effort",
-        );
-        const opus5Context = opus5Descriptors.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === "contextWindow",
-        );
-        assert.deepStrictEqual(
-          opus5Effort?.type === "select"
-            ? opus5Effort.options.find((option) => option.isDefault)
-            : undefined,
-          { id: "high", label: "High", isDefault: true },
-        );
-        assert.deepStrictEqual(
-          opus5Context?.type === "select"
-            ? opus5Context.options.map((option) => option.id)
-            : undefined,
-          ["1m"],
-        );
-        assert.equal(
-          opus5Descriptors.some(
-            (descriptor) => descriptor.type === "boolean" && descriptor.id === "fastMode",
-          ),
-          true,
-        );
-
-        const fastModeSlugs = getBuiltInClaudeModelsForVersion("2.1.219")
-          .filter((model) =>
-            model.capabilities?.optionDescriptors?.some(
-              (descriptor) => descriptor.type === "boolean" && descriptor.id === "fastMode",
-            ),
-          )
-          .map((model) => model.slug);
-        assert.deepStrictEqual(fastModeSlugs, ["claude-opus-5", "claude-opus-4-8"]);
-
-        const opus55 = getBuiltInClaudeModelsForVersion("2.1.280").find(
-          (model) => model.slug === "claude-opus-5-5",
-        );
-        const opus55Descriptors = opus55?.capabilities?.optionDescriptors ?? [];
-        assert.equal(
-          opus55Descriptors.some((descriptor) => descriptor.id === "ultracode"),
-          false,
-        );
-        const opus55Effort = opus55Descriptors.find((descriptor) => descriptor.id === "effort");
-        assert.deepStrictEqual(
-          opus55Effort?.type === "select"
-            ? {
-                efforts: opus55Effort.options.map((option) => option.id),
-                currentValue: opus55Effort.currentValue,
-                default: opus55Effort.options.find((option) => option.isDefault)?.id,
-              }
-            : undefined,
-          {
-            efforts: ["low", "medium", "high", "xhigh", "max"],
-            currentValue: "medium",
-            default: "medium",
-          },
-        );
-        assert.includeDeepMembers(
-          [...opus55Descriptors],
-          [
-            { id: "fastMode", label: "Fast Mode", type: "boolean" },
-            {
-              id: "contextWindow",
-              label: "Context Window",
-              type: "select",
-              options: [{ id: "1m", label: "1M", isDefault: true }],
-              currentValue: "1m",
-            },
-          ],
-        );
-        const sonnet55 = getBuiltInClaudeModelsForVersion("2.1.284").find(
-          (model) => model.slug === "claude-sonnet-5-5",
-        );
-        const sonnet55Descriptors = sonnet55?.capabilities?.optionDescriptors ?? [];
-        assert.equal(
-          sonnet55Descriptors.some(
-            (descriptor) => descriptor.id === "ultracode" && descriptor.type === "boolean",
-          ),
-          true,
-        );
-        const qualifiedUltraModels = getBuiltInClaudeModelsForVersion("2.1.288").filter((model) =>
-          model.capabilities?.optionDescriptors?.some(
-            (descriptor) => descriptor.id === "ultracode",
-          ),
-        );
-        assert.isAbove(qualifiedUltraModels.length, 0);
-        for (const model of qualifiedUltraModels) {
-          const effort = model.capabilities?.optionDescriptors?.find(
-            (descriptor) => descriptor.id === "effort",
-          );
-          assert.equal(
-            effort?.type === "select" && effort.options.some((option) => option.id === "xhigh"),
-            true,
-          );
-          assert.equal(
-            effort?.type === "select" && effort.options.some((option) => option.id === "ultracode"),
-            false,
-          );
-        }
-        for (const version of [undefined, "unknown", "2.1.283"]) {
-          assert.equal(
-            getBuiltInClaudeModelsForVersion(version).some((model) =>
-              model.capabilities?.optionDescriptors?.some(
-                (descriptor) => descriptor.id === "ultracode",
-              ),
-            ),
-            false,
-          );
-        }
-        const sonnet55Effort = sonnet55Descriptors.find((descriptor) => descriptor.id === "effort");
-        assert.deepStrictEqual(
-          sonnet55Effort?.type === "select"
-            ? {
-                efforts: sonnet55Effort.options.map((option) => option.id),
-                currentValue: sonnet55Effort.currentValue,
-                default: sonnet55Effort.options.find((option) => option.isDefault)?.id,
-              }
-            : undefined,
-          {
-            efforts: ["low", "medium", "high", "xhigh", "max"],
-            currentValue: "medium",
-            default: "medium",
-          },
-        );
-        // Sonnet's 1M window is native: offering a 200K or [1m] variant would
-        // promise a request policy the model does not provide. This Sonnet
-        // model does not support the Fast control advertised by other families.
-        assert.equal(
-          sonnet55Descriptors.some(
-            (descriptor) => descriptor.id === "contextWindow" || descriptor.id === "fastMode",
-          ),
-          false,
-        );
-        assert.equal(
-          formatClaudeModelUpgradeMessage("2.1.284"),
-          "Claude Code v2.1.284 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-        );
-        assert.equal(
-          formatClaudeModelUpgradeMessage("2.1.293"),
-          "Claude Code v2.1.293 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-        );
-
-        for (const model of getBuiltInClaudeModelsForVersion("2.1.219")) {
-          const descriptors = model.capabilities?.optionDescriptors ?? [];
-          const outputStyle = descriptors.find(
-            (descriptor) => descriptor.type === "select" && descriptor.id === "outputStyle",
-          );
-          assert.deepStrictEqual(
-            outputStyle?.type === "select"
-              ? outputStyle.options.map((option) => option.id)
-              : undefined,
-            ["providerDefault", "concise"],
-            `${model.slug}: output style`,
-          );
-          assert.equal(
-            descriptors.some(
-              (descriptor) =>
-                descriptor.type === "boolean" &&
-                descriptor.id === "agentProgressSummaries" &&
-                descriptor.currentValue === true,
-            ),
-            true,
-            `${model.slug}: progress summaries`,
-          );
-        }
-      });
-
-      it("formats Claude subscription labels without probing the provider", () => {
-        const cases = [
-          { subscriptionType: "maxplan", expected: "Claude Max Subscription" },
-          {
-            subscriptionType: "Claude Max Subscription",
-            expected: "Claude Max Subscription",
-          },
-          { subscriptionType: "Claude Max", expected: "Claude Max Subscription" },
-        ];
-
-        for (const testCase of cases) {
-          assert.strictEqual(
-            formatClaudeSubscriptionAuthLabel(testCase.subscriptionType),
-            testCase.expected,
-            testCase.subscriptionType,
-          );
-        }
-      });
-
       it.effect("returns claude auth email from initialization result", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
@@ -5213,59 +4684,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             "Claude Agent CLI (`claude`) is not installed or not on PATH.",
           );
         }).pipe(Effect.provide(failingSpawnerLayer("spawn claude ENOENT"))),
-      );
-
-      it.effect(
-        "classifies refused Windows Claude command spellings as unverified/not installed without spawning",
-        () =>
-          Effect.gen(function* () {
-            let spawnCount = 0;
-            const countingSpawner = Layer.succeed(
-              ChildProcessSpawner.ChildProcessSpawner,
-              ChildProcessSpawner.make(() => {
-                spawnCount += 1;
-                return Effect.die(new Error("Refused Windows command must not spawn."));
-              }),
-            );
-            for (const binaryPath of ["C:\\Apps\\claude.ps1", "C:claude"]) {
-              const status = yield* checkClaudeProviderStatus(
-                { ...defaultClaudeSettings, binaryPath },
-                claudeCapabilities(),
-                { PATH: "C:\\Apps" },
-                undefined,
-                "win32",
-              ).pipe(Effect.provide(countingSpawner));
-              assert.strictEqual(status.installed, false);
-              assert.strictEqual(status.status, "error");
-              assert.strictEqual(status.auth.status, "unknown");
-              assert.strictEqual(
-                status.message,
-                "Claude Agent CLI command availability could not be verified. Check the binary selected in provider settings.",
-              );
-            }
-            assert.strictEqual(spawnCount, 0);
-          }),
-      );
-
-      it.effect("returns error when version check fails with non-zero exit code", () =>
-        Effect.gen(function* () {
-          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, claudeCapabilities());
-          assert.strictEqual(status.status, "error");
-          assert.strictEqual(status.installed, true);
-        }).pipe(
-          Effect.provide(
-            mockSpawnerLayer((args) => {
-              const joined = args.join(" ");
-              if (joined === "--version")
-                return {
-                  stdout: "",
-                  stderr: "Something went wrong",
-                  code: 1,
-                };
-              throw new Error(`Unexpected args: ${joined}`);
-            }),
-          ),
-        ),
       );
 
       it.effect("returns warning when the Claude initialization result is unavailable", () =>

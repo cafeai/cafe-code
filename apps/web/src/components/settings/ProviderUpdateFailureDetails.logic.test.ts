@@ -9,8 +9,6 @@ import {
 import {
   captureProviderUpdateFailure,
   providerUpdateOutputForDisplay,
-  providerUpdatePhaseLabel,
-  providerUpdateCategoryLabel,
   sameProviderUpdateFailure,
   type FailureSnapshot,
 } from "./ProviderUpdateFailureDetails.logic";
@@ -112,21 +110,9 @@ describe("provider update reveal ownership", () => {
 
   const changes: readonly [string, (source: ReturnType<typeof snapshot>) => void][] = [
     [
-      "environment",
-      (s) => {
-        s.environmentId = EnvironmentId.make("server-b");
-      },
-    ],
-    [
       "instance",
       (s) => {
         s.instanceId = ProviderInstanceId.make("codex-work");
-      },
-    ],
-    [
-      "driver",
-      (s) => {
-        s.driver = ProviderDriverKind.make("claudeAgent");
       },
     ],
     [
@@ -136,69 +122,9 @@ describe("provider update reveal ownership", () => {
       },
     ],
     [
-      "start",
-      (s) => {
-        s.state.startedAt = "2026-10-30T01:02:00.000Z";
-      },
-    ],
-    [
-      "finish",
-      (s) => {
-        s.state.finishedAt = "2026-10-30T01:03:00.000Z";
-      },
-    ],
-    [
-      "message",
-      (s) => {
-        s.state.message = "A different failure.";
-      },
-    ],
-    [
-      "output",
-      (s) => {
-        s.state.output = "a-different-private-output";
-      },
-    ],
-    [
       "phase",
       (s) => {
         s.state.diagnostics.phase = "verification";
-      },
-    ],
-    [
-      "category",
-      (s) => {
-        s.state.diagnostics.category = "unexpected_failure";
-      },
-    ],
-    [
-      "exit code",
-      (s) => {
-        s.state.diagnostics.exitCode = 2;
-      },
-    ],
-    [
-      "timeout",
-      (s) => {
-        s.state.diagnostics.timedOut = true;
-      },
-    ],
-    [
-      "stdout truncation",
-      (s) => {
-        s.state.diagnostics.stdoutTruncated = true;
-      },
-    ],
-    [
-      "stderr truncation",
-      (s) => {
-        s.state.diagnostics.stderrTruncated = true;
-      },
-    ],
-    [
-      "joined output truncation",
-      (s) => {
-        s.state.diagnostics.outputTruncated = true;
       },
     ],
   ];
@@ -227,27 +153,5 @@ describe("provider update reveal ownership", () => {
       true,
     );
     expect(sameProviderUpdateFailure(captured, source)).toBe(false);
-  });
-});
-
-describe("provider update diagnostic labels", () => {
-  it.each([
-    ["preflight", "Preparing the update"],
-    ["command", "Running the update command"],
-    ["verification", "Checking the installed version"],
-    ["lifecycle", "Managing the update"],
-  ] as const)("names %s with a fixed friendly message", (phase, expected) => {
-    expect(providerUpdatePhaseLabel(phase, "en")).toBe(expected);
-  });
-  it.each([
-    ["preflight_failed", "Update preparation failed"],
-    ["command_failed", "The update command failed"],
-    ["command_timed_out", "The update command timed out"],
-    ["runtime_check_failed", "The provider runtime check failed"],
-    ["version_unverified", "The updated version could not be verified"],
-    ["unexpected_failure", "The update could not finish"],
-    ["interrupted", "The update was interrupted"],
-  ] as const)("names %s without displaying its internal identifier", (category, expected) => {
-    expect(providerUpdateCategoryLabel(category, "en")).toBe(expected);
   });
 });

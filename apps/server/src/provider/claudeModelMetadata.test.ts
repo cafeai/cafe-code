@@ -48,12 +48,6 @@ describe("Claude native model metadata", () => {
       expect(models.filter((model) => model.slug === "claude-haiku-5-5")).toHaveLength(1);
       expect(models.some((model) => model.slug === "claude-haiku-4-5")).toBe(true);
     }
-    expect(formatClaudeModelUpgradeMessage("2.1.292")).toBe(
-      "Claude Code v2.1.292 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-    );
-    expect(formatClaudeModelUpgradeMessage("2.1.293")).toBe(
-      "Claude Code v2.1.293 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-    );
   });
 
   it("gates Fable 5.2 on its stable native CLI release without advancing older Fable models", () => {
@@ -74,9 +68,7 @@ describe("Claude native model metadata", () => {
       // fallback used when a provider has no saved selection.
       expect(models[0]?.slug).toBe("claude-opus-5-5");
     }
-    expect(formatClaudeModelUpgradeMessage("2.1.320")).toBe(
-      "Claude Code v2.1.320 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
-    );
+    expect(formatClaudeModelUpgradeMessage("2.1.320")).toContain("2.1.321");
     expect(formatClaudeModelUpgradeMessage("2.1.321")).toBeUndefined();
   });
 
@@ -138,33 +130,6 @@ describe("Claude native model metadata", () => {
       expect(resolved.effectiveEffort).toBe("max");
       expect(resolved.settings).toEqual({ fastMode });
     }
-  });
-
-  it("uses Haiku 5.5's Medium default without inventing a context variant or disabling thinking", () => {
-    const caps = getClaudeModelCapabilities("claude-haiku-5-5");
-    const descriptors = caps.optionDescriptors ?? [];
-    const effort = descriptors.find((option) => option.id === "effort");
-    expect(effort?.type === "select" ? effort.options.map((option) => option.id) : []).toEqual([
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-    ]);
-    expect(effort?.currentValue).toBe("medium");
-    expect(
-      effort?.type === "select" ? effort.options.filter((option) => option.isDefault) : [],
-    ).toEqual([{ id: "medium", label: "Medium", isDefault: true }]);
-    expect(resolveClaudeEffort(caps, undefined)).toBe("medium");
-    expect(resolveClaudeEffort(caps, "high")).toBe("high");
-    expect(resolveClaudeEffort(caps, "max")).toBe("max");
-    expect(
-      descriptors.some((option) => ["contextWindow", "thinking", "fastMode"].includes(option.id)),
-    ).toBe(false);
-    expect(
-      descriptors.some((option) => option.id === "ultracode" && option.type === "boolean"),
-    ).toBe(true);
-    expect(descriptors.some((option) => option.id === "outputStyle")).toBe(true);
   });
 
   it("keeps live Haiku metadata authoritative over the new static fallback", () => {

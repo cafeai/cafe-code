@@ -234,6 +234,12 @@ layer("ProviderActivityDiagnostics", (it) => {
         const rows =
           yield* sql`SELECT activity_id FROM provider_activity_diagnostics WHERE activity_id = ${owner.activityId}`;
         assert.equal(rows.length, 0);
+        const oversizedDirect =
+          yield* sql`INSERT INTO provider_activity_diagnostics (activity_id, thread_id, turn_id, snapshot_json, occurrence_key, created_at)
+      VALUES ('oversized-direct-error', ${owner.threadId}, ${owner.turnId}, ${"x".repeat(65_537)}, NULL, ${observedAt})`.pipe(
+            Effect.exit,
+          );
+        assert.equal(Exit.isFailure(oversizedDirect), true);
         yield* sql`INSERT INTO provider_activity_diagnostics (activity_id, thread_id, turn_id, snapshot_json, occurrence_key, created_at)
       VALUES (${owner.activityId}, ${owner.threadId}, ${owner.turnId}, '{"private":"secret-corrupt-diagnostic"', NULL, ${observedAt})`;
         const result = yield* store.read(owner).pipe(Effect.result);

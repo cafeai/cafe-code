@@ -1211,7 +1211,7 @@ export function createLocalVerificationFingerprint(
       }
       if (task.scope.kind === "typecheck") {
         const compiler = await realpath(task.scope.compiler);
-        if (!inside(join(root, "node_modules/typescript"), compiler)) refuse();
+        if (!inside(join(root, "node_modules/@typescript"), compiler)) refuse();
         addFile(compiler);
       }
       // Bind the running executable and actual Yarn/Corepack program bytes,

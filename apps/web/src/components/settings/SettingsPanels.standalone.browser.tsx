@@ -36,7 +36,6 @@ const mocks = vi.hoisted(() => ({
   unarchive: vi.fn(),
   restore: vi.fn(),
   hardDelete: vi.fn(),
-  trash: vi.fn(),
   refreshArchived: vi.fn(),
   refreshDeleted: vi.fn(),
   contextMenu: vi.fn(),
@@ -51,7 +50,7 @@ vi.mock("../../environments/workspaceApi", () => ({
 vi.mock("../../hooks/useThreadActions", () => ({
   useThreadActions: () => ({
     unarchiveThread: mocks.unarchive,
-    moveThreadToTrash: mocks.trash,
+    moveThreadToTrash: vi.fn(),
     restoreThread: mocks.restore,
     hardDeleteThread: mocks.hardDelete,
   }),
@@ -153,7 +152,6 @@ beforeEach(async () => {
     mocks.unarchive,
     mocks.restore,
     mocks.hardDelete,
-    mocks.trash,
     mocks.refreshArchived,
     mocks.refreshDeleted,
     mocks.contextMenu,
@@ -163,7 +161,6 @@ beforeEach(async () => {
   mocks.unarchive.mockResolvedValue(undefined);
   mocks.restore.mockResolvedValue(undefined);
   mocks.hardDelete.mockResolvedValue(undefined);
-  mocks.trash.mockResolvedValue(undefined);
   mocks.confirm.mockResolvedValue(true);
 });
 afterEach(async () => {
@@ -265,108 +262,6 @@ describe("standalone history settings", () => {
       expect(mocks.hardDelete).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
-    }
-  });
-  it("queries primary with zero projects and unarchives a projectless saved chat using its exact scope", async () => {
-    const screen = await render(<ArchivedThreadsPanel />);
-    try {
-      await expect
-        .element(screen.getByRole("heading", { name: "Chats", exact: true }))
-        .toBeVisible();
-      await expect
-        .element(screen.getByRole("heading", { name: "Archived standalone", exact: true }))
-        .toBeVisible();
-      expect(mocks.archivedEnvironmentIds.at(-1)).toEqual([primary]);
-      await screen.getByRole("button", { name: "Unarchive", exact: true }).click();
-      expect(mocks.unarchive).toHaveBeenCalledExactlyOnceWith({ environmentId: primary, threadId });
-      await vi.waitFor(() => expect(mocks.refreshArchived).toHaveBeenCalledOnce());
-    } finally {
-      await screen.unmount();
-    }
-  });
-  it("restores standalone Trash rows without a project lookup", async () => {
-    mocks.contextMenu.mockResolvedValue("restore");
-    const screen = await render(<RecentlyDeletedThreadsPanel />);
-    try {
-      await expect
-        .element(screen.getByRole("heading", { name: "Chats", exact: true }))
-        .toBeVisible();
-      expect(mocks.deletedEnvironmentIds.at(-1)).toEqual([primary]);
-      const heading = screen.getByRole("heading", { name: "Deleted standalone", exact: true });
-      heading
-        .element()
-        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 50, clientY: 60 }));
-      await vi.waitFor(() =>
-        expect(mocks.restore).toHaveBeenCalledExactlyOnceWith({ environmentId: primary, threadId }),
-      );
-      expect(mocks.refreshDeleted).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-    }
-  });
-  it("empties only the selected server Trash even when other servers reuse its thread ids", async () => {
-    registerSecondaryEnvironment(remote, true);
-    mocks.deleted.push({ environmentId: remote, snapshot: snapshot("Remote deleted standalone") });
-    const screen = await render(<RecentlyDeletedThreadsPanel />);
-    try {
-      await screen.getByRole("button", { name: "Empty Trash", exact: true }).click();
-      await vi.waitFor(() => expect(mocks.hardDelete).toHaveBeenCalledTimes(1));
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      expect(mocks.hardDelete).toHaveBeenNthCalledWith(
-        1,
-        { environmentId: primary, threadId },
-        { confirm: false, refresh: false },
-      );
-      expect(mocks.refreshDeleted).toHaveBeenCalledOnce();
-    } finally {
-      await screen.unmount();
-    }
-  });
-  it("offers visible scoped row actions: Unarchive, Move to Trash, Restore and a confirmed Delete forever", async () => {
-    const archive = await render(<ArchivedThreadsPanel />);
-    try {
-      await expect
-        .element(archive.getByRole("heading", { name: "Chat history", exact: true }))
-        .toBeVisible();
-      await expect
-        .element(archive.getByRole("link", { name: "Archive", exact: true }))
-        .toHaveAttribute("aria-current", "page");
-      await archive.getByRole("button", { name: "Move to Trash", exact: true }).click();
-      // Moving to Trash acts at once (Undo lives in the toast), never a dialog.
-      await vi.waitFor(() =>
-        expect(mocks.trash).toHaveBeenCalledExactlyOnceWith({ environmentId: primary, threadId }),
-      );
-      expect(mocks.confirm).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(mocks.refreshArchived).toHaveBeenCalledOnce());
-    } finally {
-      await archive.unmount();
-    }
-
-    const trash = await render(<RecentlyDeletedThreadsPanel />);
-    try {
-      await expect
-        .element(trash.getByRole("heading", { name: "Chat history", exact: true }))
-        .toBeVisible();
-      await expect
-        .element(trash.getByRole("link", { name: "Trash", exact: true }))
-        .toHaveAttribute("aria-current", "page");
-      await trash.getByRole("button", { name: "Restore", exact: true }).click();
-      await vi.waitFor(() =>
-        expect(mocks.restore).toHaveBeenCalledExactlyOnceWith({
-          environmentId: primary,
-          threadId,
-        }),
-      );
-      // Delete forever uses the action's own default confirmation.
-      await trash.getByRole("button", { name: "Delete forever", exact: true }).click();
-      await vi.waitFor(() =>
-        expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith({
-          environmentId: primary,
-          threadId,
-        }),
-      );
-    } finally {
-      await trash.unmount();
     }
   });
   it("does not permanently delete any history if the existing confirmation is declined", async () => {

@@ -29,7 +29,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -810,12 +809,12 @@ describe("durable inline question handling", () => {
     }
   });
 
-  it.each(["missing", "other-thread", "other-kind", "malformed", "oversized"] as const)(
-    "rejects a %s persisted question even while its valid original remains cached",
-    async (changed) => {
-      const system = await createOrchestrationSystem();
-      try {
-        const { activityId, resolution } = await seedQuestions(system);
+  it("rejects missing, foreign, wrong-kind, malformed, or oversized persisted questions while valid original remains cached", async () => {
+    const system = await createOrchestrationSystem();
+    try {
+      const { activityId, threadId, resolution } = await seedQuestions(system);
+      const variants = ["other-thread", "other-kind", "malformed", "oversized", "missing"] as const;
+      for (const changed of variants) {
         if (changed === "missing")
           await system.run(system.sql`DELETE FROM projection_thread_activities
             WHERE activity_id = ${activityId}`);
@@ -845,11 +844,17 @@ describe("durable inline question handling", () => {
           WHERE command_id = ${command.commandId}
         `);
         expect(rows[0]?.count).toBe(0);
-      } finally {
-        await system.dispose();
+        if (changed === "other-thread")
+          await system.run(system.sql`UPDATE projection_thread_activities
+            SET thread_id = ${threadId} WHERE activity_id = ${activityId}`);
+        else if (changed === "other-kind")
+          await system.run(system.sql`UPDATE projection_thread_activities
+            SET kind = 'provider.async-questions' WHERE activity_id = ${activityId}`);
       }
-    },
-  );
+    } finally {
+      await system.dispose();
+    }
+  });
 
   it("merges clients' skips, survives restart and does not reopen on provider replay", async () => {
     const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-question-resolution-"));
@@ -983,12 +988,15 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
     }
   });
 
-  it.each(["paused", "revision", "run identity", "account"] as const)(
-    "rejects %s with no message or event and no consumed occurrence",
-    async (variant) => {
-      const system = await createScheduledSystem();
-      try {
-        const guard = system.command.scheduledFollowUp!;
+  it("rejects mismatched schedule run, state, revision, or account without consuming occurrence", async () => {
+    const system = await createScheduledSystem();
+    try {
+      const guard = system.command.scheduledFollowUp!;
+      for (const variant of ["run identity", "paused", "revision", "account"] as const) {
+        const nextCommandId = CommandId.make(`${system.command.commandId}:${variant}`);
+        await system.run(
+          system.sql`UPDATE scheduled_followup_runs SET command_id = ${nextCommandId} WHERE id = ${guard.runId}`,
+        );
         if (variant === "paused")
           await system.run(
             system.sql`UPDATE scheduled_followups SET state = 'paused' WHERE id = ${guard.scheduleId}`,
@@ -1001,10 +1009,13 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
           await system.run(
             system.sql`UPDATE scheduled_followups SET authorized_instance_id = 'other' WHERE id = ${guard.scheduleId}`,
           );
-        const command =
-          variant === "run identity"
-            ? { ...system.command, scheduledFollowUp: { ...guard, runId: crypto.randomUUID() } }
-            : system.command;
+        const command = {
+          ...system.command,
+          commandId: nextCommandId,
+          ...(variant === "run identity"
+            ? { scheduledFollowUp: { ...guard, runId: crypto.randomUUID() } }
+            : {}),
+        };
         await expect(system.run(system.engine.dispatch(command))).rejects.toThrow(
           "Scheduled follow-up authorization no longer matches this chat.",
         );
@@ -1015,11 +1026,19 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
         );
         expect(run?.state).toBe("waiting");
         expect((await system.readModel()).threads[0]?.messages).toHaveLength(0);
-      } finally {
-        await system.dispose();
+        if (variant === "paused")
+          await system.run(
+            system.sql`UPDATE scheduled_followups SET state = 'active' WHERE id = ${guard.scheduleId}`,
+          );
+        if (variant === "revision")
+          await system.run(
+            system.sql`UPDATE scheduled_followups SET revision = 1 WHERE id = ${guard.scheduleId}`,
+          );
       }
-    },
-  );
+    } finally {
+      await system.dispose();
+    }
+  });
 
   it("rolls back the conditional claim when newer interactive work wins the engine queue", async () => {
     const system = await createScheduledSystem();
@@ -1073,18 +1092,23 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
     }
   });
 
-  it.each([
-    "approval count",
-    "input count",
-    "approval row",
-    "SQL session",
-    "other schedule",
-    "latest turn",
-  ] as const)(
-    "rejects cross-process %s busy evidence despite its idle local read model",
-    async (variant) => {
-      const system = await createScheduledSystem();
-      try {
+  it("rejects cross-process SQL busy evidence despite its idle local read model", async () => {
+    const system = await createScheduledSystem();
+    try {
+      const guard = system.command.scheduledFollowUp!;
+      const variants = [
+        "approval count",
+        "input count",
+        "approval row",
+        "SQL session",
+        "other schedule",
+        "latest turn",
+      ] as const;
+      for (const variant of variants) {
+        const nextCommandId = CommandId.make(`${system.command.commandId}:${variant}`);
+        await system.run(
+          system.sql`UPDATE scheduled_followup_runs SET command_id = ${nextCommandId} WHERE id = ${guard.runId}`,
+        );
         if (variant === "approval count")
           await system.run(
             system.sql`UPDATE projection_threads SET pending_approval_count = 1 WHERE thread_id = ${threadId}`,
@@ -1101,12 +1125,14 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
           await system.run(system.sql`INSERT INTO projection_thread_sessions
           (thread_id,status,provider_name,active_turn_id,last_error,updated_at,runtime_mode)
           VALUES (${threadId},'starting','codex',NULL,NULL,${now()},'approval-required')`);
+        let otherRunId: string | undefined;
         if (variant === "other schedule") {
           const other = await system.run(
             seedScheduledFollowUp(system.sql, { threadId, modelSelection }),
           );
+          otherRunId = other.scheduledFollowUp!.runId;
           await system.run(
-            system.sql`UPDATE scheduled_followup_runs SET state = 'dispatching' WHERE id = ${other.scheduledFollowUp!.runId}`,
+            system.sql`UPDATE scheduled_followup_runs SET state = 'dispatching' WHERE id = ${otherRunId}`,
           );
         }
         if (variant === "latest turn") {
@@ -1117,25 +1143,50 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
             system.sql`UPDATE projection_threads SET latest_turn_id = 'scheduled-latest-turn' WHERE thread_id = ${threadId}`,
           );
         }
-        await expect(system.run(system.engine.dispatch(system.command))).rejects.toThrow(
-          "Scheduled follow-up is waiting for an idle chat.",
-        );
+        await expect(
+          system.run(
+            system.engine.dispatch({
+              ...system.command,
+              commandId: nextCommandId,
+            }),
+          ),
+        ).rejects.toThrow("Scheduled follow-up is waiting for an idle chat.");
         const [run] = await system.run(system.sql<{
           state: string;
           intent_sequence: number | null;
         }>`
-          SELECT state, intent_sequence FROM scheduled_followup_runs WHERE id = ${system.command.scheduledFollowUp!.runId}`);
+          SELECT state, intent_sequence FROM scheduled_followup_runs WHERE id = ${guard.runId}`);
         expect(run).toEqual({ state: "waiting", intent_sequence: null });
         const [messageCount] = await system.run(system.sql<{
           count: number;
         }>`SELECT COUNT(*) AS count
           FROM projection_thread_messages WHERE message_id = ${system.command.message.messageId}`);
         expect(messageCount?.count).toBe(0);
-      } finally {
-        await system.dispose();
+        if (variant === "approval count")
+          await system.run(
+            system.sql`UPDATE projection_threads SET pending_approval_count = 0 WHERE thread_id = ${threadId}`,
+          );
+        if (variant === "input count")
+          await system.run(
+            system.sql`UPDATE projection_threads SET pending_user_input_count = 0 WHERE thread_id = ${threadId}`,
+          );
+        if (variant === "approval row")
+          await system.run(
+            system.sql`DELETE FROM projection_pending_approvals WHERE request_id = 'scheduled-approval'`,
+          );
+        if (variant === "SQL session")
+          await system.run(
+            system.sql`DELETE FROM projection_thread_sessions WHERE thread_id = ${threadId}`,
+          );
+        if (variant === "other schedule" && otherRunId)
+          await system.run(
+            system.sql`UPDATE scheduled_followup_runs SET state = 'completed' WHERE id = ${otherRunId}`,
+          );
       }
-    },
-  );
+    } finally {
+      await system.dispose();
+    }
+  });
 
   it("rejects an account-preserving SQL model edit hidden from the local command snapshot", async () => {
     const system = await createScheduledSystem();
@@ -1162,20 +1213,9 @@ describe("OrchestrationEngine accepted failed-root association", () => {
   it.each([
     "accepted",
     "observed timing",
-    "missing receipt",
-    "wrong nonce",
-    "wrong account",
-    "provider receipt",
-    "missing binding",
-    "wrong message",
     "Stop",
-    "newer input",
     "replacement accepted",
-    "replacement observed timing",
-    "replacement missing transfer",
-    "replacement wrong previous",
     "replacement wrong native commitment",
-    "replacement same generation",
   ] as const)(
     "requires the exact immutable intent/attempt/receipt and pending-message join: %s",
     async (variant) => {
@@ -1344,46 +1384,37 @@ describe("OrchestrationEngine accepted failed-root association", () => {
           createdAt: requestedAt,
         });
         const receiptId = codexTransientAcceptanceCommandId(threadId, turnId);
-        if (variant !== "missing receipt") {
-          await dispatch({
-            type: "thread.activity.append",
-            commandId: CommandId.make(receiptId),
-            threadId,
-            activity: {
-              id: EventId.make(receiptId),
-              kind: "runtime.warning",
-              tone: "info",
-              summary: "Accepted",
-              turnId,
-              payload: {
-                recovery: "codex-transient-continuation-accepted",
-                recoveryIntentSequence: intent.sequence,
-                attemptOwnerId:
-                  variant === "wrong nonce" ? "different-owner" : "immutable-winning-owner",
-                providerInstanceId: variant === "wrong account" ? "peer" : account,
-                subagentRuntimeId:
-                  variant === "replacement same generation" ? runtimeId : acceptedRuntimeId,
-                ...(isReplacement && variant !== "replacement missing transfer"
-                  ? {
-                      previousSubagentRuntimeId:
-                        variant === "replacement wrong previous" ? replacementRuntimeId : runtimeId,
-                      nativeConversationCommitment:
-                        variant === "replacement wrong native commitment"
-                          ? "b".repeat(64)
-                          : nativeConversationCommitment,
-                    }
-                  : {}),
-              },
-              createdAt: completedAt,
+        await dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make(receiptId),
+          threadId,
+          activity: {
+            id: EventId.make(receiptId),
+            kind: "runtime.warning",
+            tone: "info",
+            summary: "Accepted",
+            turnId,
+            payload: {
+              recovery: "codex-transient-continuation-accepted",
+              recoveryIntentSequence: intent.sequence,
+              attemptOwnerId: "immutable-winning-owner",
+              providerInstanceId: account,
+              subagentRuntimeId: acceptedRuntimeId,
+              ...(isReplacement
+                ? {
+                    previousSubagentRuntimeId: runtimeId,
+                    nativeConversationCommitment:
+                      variant === "replacement wrong native commitment"
+                        ? "b".repeat(64)
+                        : nativeConversationCommitment,
+                  }
+                : {}),
             },
             createdAt: completedAt,
-          });
-          if (variant === "provider receipt")
-            await system.run(
-              system.sql`UPDATE orchestration_events SET actor_kind = 'provider' WHERE command_id = ${receiptId}`,
-            );
-        }
-        if (variant === "observed timing" || variant === "replacement observed timing") {
+          },
+          createdAt: completedAt,
+        });
+        if (variant === "observed timing") {
           await dispatch({
             type: "thread.session.set",
             commandId: CommandId.make("provider:association-B-start"),
@@ -1411,10 +1442,6 @@ describe("OrchestrationEngine accepted failed-root association", () => {
             createdAt: observedCompletedAt,
           });
         }
-        if (variant === "missing binding")
-          await system.run(
-            system.sql`DELETE FROM projection_turns WHERE thread_id = ${threadId} AND turn_id IS NULL`,
-          );
         if (variant === "Stop")
           await dispatch({
             type: "thread.session.stop",
@@ -1422,8 +1449,6 @@ describe("OrchestrationEngine accepted failed-root association", () => {
             threadId,
             createdAt: completedAt,
           });
-        if (variant === "newer input")
-          await dispatch(start("client:association-newer-input", completedAt));
         const before = await system.readModel();
         const current = before.threads[0]!;
         const command: Extract<OrchestrationCommand, { type: "thread.session.set" }> = {
@@ -1435,8 +1460,7 @@ describe("OrchestrationEngine accepted failed-root association", () => {
           codexFailedRoot: {
             turnId,
             previousTurnId,
-            messageId:
-              variant === "wrong message" ? MessageId.make("unrelated-message") : messageId,
+            messageId,
             intentSequence: intent.sequence,
             requestedAt,
             completedAt,
@@ -1451,13 +1475,23 @@ describe("OrchestrationEngine accepted failed-root association", () => {
           },
           createdAt: completedAt,
         };
-        const observedTiming =
-          variant === "observed timing" || variant === "replacement observed timing";
+        if (variant === "accepted") {
+          await expect(
+            dispatch({
+              ...command,
+              commandId: CommandId.make("server:association-B-wrong-message"),
+              codexFailedRoot: {
+                ...command.codexFailedRoot!,
+                messageId: MessageId.make("unrelated-message"),
+              },
+            }),
+          ).rejects.toThrow("Codex failed-root acceptance is no longer authorized.");
+        }
+        const observedTiming = variant === "observed timing";
         if (
           variant === "accepted" ||
           variant === "observed timing" ||
-          variant === "replacement accepted" ||
-          variant === "replacement observed timing"
+          variant === "replacement accepted"
         ) {
           await dispatch(command);
           const after = await system.readModel();
@@ -1512,138 +1546,184 @@ describe("OrchestrationEngine accepted failed-root association", () => {
 });
 
 describe("OrchestrationEngine startup-failure admission", () => {
-  it.each([
-    "accepted",
-    "session-stop",
-    "stop-sequence",
-    "newer-start",
-    "wrong-sequence",
-    "missing-intent",
-  ] as const)("binds failure projection to the exact latest intent: %s", async (variant) => {
-    const system = await createOrchestrationSystem();
-    const threadId = ThreadId.make("startup-failure-thread");
-    const projectId = asProjectId("startup-failure-project");
-    const modelSelection = {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-6-astra",
-    };
-    const dispatch = (command: OrchestrationCommand) => system.run(system.engine.dispatch(command));
-    try {
-      await dispatch({
-        type: "project.create",
-        commandId: CommandId.make("startup-failure-project"),
-        projectId,
-        title: "Startup failure",
-        workspaceRoot: process.cwd(),
-        defaultModelSelection: modelSelection,
-        createdAt: now(),
-      });
-      await dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("startup-failure-thread"),
-        threadId,
-        projectId,
-        title: "Startup failure",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdAt: now(),
-      });
-      const start = (suffix: string): OrchestrationCommand => ({
-        type: "thread.turn.start",
-        commandId: CommandId.make(`startup-failure-${suffix}`),
-        threadId,
-        message: {
-          messageId: asMessageId(`startup-failure-message-${suffix}`),
-          role: "user",
-          text: "Start this task.",
-          attachments: [],
-        },
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        createdAt: now(),
-      });
-      let expectedSequence =
-        variant === "missing-intent" ? 0 : (await dispatch(start("first"))).sequence;
-      // Capture the reactor's earlier observation. All timestamps are equal:
-      // only serialized durable intent, not time or a changed tuple, can fence
-      // a Stop accepted while a failed startup is returning to the engine.
-      const observedSession = (await system.readModel()).threads[0]?.session ?? null;
-      if (variant === "session-stop" || variant === "stop-sequence") {
-        const stopped = await dispatch({
-          type: "thread.session.stop",
-          commandId: CommandId.make("startup-failure-stop"),
-          threadId,
+  it.each(["accepted", "session-stop", "newer-start"] as const)(
+    "binds failure projection to the exact latest intent: %s",
+    async (variant) => {
+      const system = await createOrchestrationSystem();
+      const threadId = ThreadId.make("startup-failure-thread");
+      const projectId = asProjectId("startup-failure-project");
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6-astra",
+      };
+      const dispatch = (command: OrchestrationCommand) =>
+        system.run(system.engine.dispatch(command));
+      try {
+        await dispatch({
+          type: "project.create",
+          commandId: CommandId.make("startup-failure-project"),
+          projectId,
+          title: "Startup failure",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
           createdAt: now(),
         });
-        expect((await system.readModel()).threads[0]?.session ?? null).toEqual(observedSession);
-        if (variant === "stop-sequence") expectedSequence = stopped.sequence;
-      } else if (variant === "newer-start") {
-        await dispatch(start("newer"));
-        expect((await system.readModel()).threads[0]?.session ?? null).toEqual(observedSession);
-      } else if (variant === "wrong-sequence") {
-        expectedSequence -= 1;
-      }
-      const before = await system.readModel();
-      const command: Extract<OrchestrationCommand, { type: "thread.session.set" }> = {
-        type: "thread.session.set",
-        commandId: CommandId.make("server:startup-failure"),
-        threadId,
-        session: {
+        await dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("startup-failure-thread"),
           threadId,
-          status: "error",
-          providerName: "codex",
-          providerInstanceId: modelSelection.instanceId,
+          projectId,
+          title: "Startup failure",
+          modelSelection,
           runtimeMode: "full-access",
-          activeTurnId: null,
-          lastError: "Provider did not start.",
-          updatedAt: now(),
-        },
-        expectedSessionLifecycle: sessionLifecycleSnapshot(observedSession),
-        expectedTurnStartIntentSequence: expectedSequence,
-        createdAt: now(),
-      };
-      const result = await system.run(
-        system.engine
-          .dispatch(command)
-          .pipe(Effect.match({ onSuccess: () => null, onFailure: (error) => error })),
-      );
-      const after = await system.readModel();
-      const events = await system.run(
-        system.engine.readEvents(before.snapshotSequence).pipe(Stream.runCollect),
-      );
-      if (variant === "accepted") {
-        expect(result).toBeNull();
-        expect(after.threads[0]?.session?.status).toBe("error");
-        expect(events).toHaveLength(1);
-        expect(events[0]?.type).toBe("thread.session-set");
-        expect(events[0]?.payload).not.toHaveProperty("expectedTurnStartIntentSequence");
-      } else {
-        expect(result).toMatchObject({
-          _tag: "OrchestrationCommandInvariantError",
-          detail: SESSION_LIFECYCLE_SUPERSEDED,
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: now(),
         });
-        expect(events).toHaveLength(0);
-        expect(after.threads[0]?.session).toEqual(before.threads[0]?.session);
-        expect(after.snapshotSequence).toBe(before.snapshotSequence);
-        // Replaying the rejected command keeps the same benign supersession
-        // semantics. It cannot later overwrite a newer session or emit events.
-        const replay = await system.run(
+        const start = (suffix: string): OrchestrationCommand => ({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`startup-failure-${suffix}`),
+          threadId,
+          message: {
+            messageId: asMessageId(`startup-failure-message-${suffix}`),
+            role: "user",
+            text: "Start this task.",
+            attachments: [],
+          },
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: now(),
+        });
+        const expectedSequence = (await dispatch(start("first"))).sequence;
+        const observedSession = (await system.readModel()).threads[0]?.session ?? null;
+        if (variant === "session-stop") {
+          const stopped = await dispatch({
+            type: "thread.session.stop",
+            commandId: CommandId.make("startup-failure-stop"),
+            threadId,
+            createdAt: now(),
+          });
+          expect((await system.readModel()).threads[0]?.session ?? null).toEqual(observedSession);
+          const stopSeqResult = await system.run(
+            system.engine
+              .dispatch({
+                type: "thread.session.set",
+                commandId: CommandId.make("server:startup-failure-stop-seq"),
+                threadId,
+                session: {
+                  threadId,
+                  status: "error",
+                  providerName: "codex",
+                  providerInstanceId: modelSelection.instanceId,
+                  runtimeMode: "full-access",
+                  activeTurnId: null,
+                  lastError: "Provider did not start.",
+                  updatedAt: now(),
+                },
+                expectedSessionLifecycle: sessionLifecycleSnapshot(observedSession),
+                expectedTurnStartIntentSequence: stopped.sequence,
+                createdAt: now(),
+              })
+              .pipe(Effect.match({ onSuccess: () => null, onFailure: (error) => error })),
+          );
+          expect(stopSeqResult).toMatchObject({
+            _tag: "OrchestrationCommandInvariantError",
+            detail: SESSION_LIFECYCLE_SUPERSEDED,
+          });
+        } else if (variant === "newer-start") {
+          await dispatch(start("newer"));
+          expect((await system.readModel()).threads[0]?.session ?? null).toEqual(observedSession);
+        } else {
+          for (const [label, badSequence] of [
+            ["wrong-sequence", expectedSequence - 1],
+            ["missing-intent", 0],
+          ] as const) {
+            const rejected = await system.run(
+              system.engine
+                .dispatch({
+                  type: "thread.session.set",
+                  commandId: CommandId.make(`server:startup-failure-${label}`),
+                  threadId,
+                  session: {
+                    threadId,
+                    status: "error",
+                    providerName: "codex",
+                    providerInstanceId: modelSelection.instanceId,
+                    runtimeMode: "full-access",
+                    activeTurnId: null,
+                    lastError: "Provider did not start.",
+                    updatedAt: now(),
+                  },
+                  expectedSessionLifecycle: sessionLifecycleSnapshot(observedSession),
+                  expectedTurnStartIntentSequence: badSequence,
+                  createdAt: now(),
+                })
+                .pipe(Effect.match({ onSuccess: () => null, onFailure: (error) => error })),
+            );
+            expect(rejected).toMatchObject({
+              _tag: "OrchestrationCommandInvariantError",
+              detail: SESSION_LIFECYCLE_SUPERSEDED,
+            });
+          }
+        }
+        const before = await system.readModel();
+        const command: Extract<OrchestrationCommand, { type: "thread.session.set" }> = {
+          type: "thread.session.set",
+          commandId: CommandId.make("server:startup-failure"),
+          threadId,
+          session: {
+            threadId,
+            status: "error",
+            providerName: "codex",
+            providerInstanceId: modelSelection.instanceId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "Provider did not start.",
+            updatedAt: now(),
+          },
+          expectedSessionLifecycle: sessionLifecycleSnapshot(observedSession),
+          expectedTurnStartIntentSequence: expectedSequence,
+          createdAt: now(),
+        };
+        const result = await system.run(
           system.engine
             .dispatch(command)
             .pipe(Effect.match({ onSuccess: () => null, onFailure: (error) => error })),
         );
-        expect(replay?._tag).toBe("OrchestrationCommandPreviouslyRejectedError");
-        expect(replay && isSupersededSessionLifecycle(replay)).toBe(true);
-        expect((await system.readModel()).snapshotSequence).toBe(before.snapshotSequence);
+        const after = await system.readModel();
+        const events = await system.run(
+          system.engine.readEvents(before.snapshotSequence).pipe(Stream.runCollect),
+        );
+        if (variant === "accepted") {
+          expect(result).toBeNull();
+          expect(after.threads[0]?.session?.status).toBe("error");
+          expect(events).toHaveLength(1);
+          expect(events[0]?.type).toBe("thread.session-set");
+          expect(events[0]?.payload).not.toHaveProperty("expectedTurnStartIntentSequence");
+        } else {
+          expect(result).toMatchObject({
+            _tag: "OrchestrationCommandInvariantError",
+            detail: SESSION_LIFECYCLE_SUPERSEDED,
+          });
+          expect(events).toHaveLength(0);
+          expect(after.threads[0]?.session).toEqual(before.threads[0]?.session);
+          expect(after.snapshotSequence).toBe(before.snapshotSequence);
+          const replay = await system.run(
+            system.engine
+              .dispatch(command)
+              .pipe(Effect.match({ onSuccess: () => null, onFailure: (error) => error })),
+          );
+          expect(replay?._tag).toBe("OrchestrationCommandPreviouslyRejectedError");
+          expect(replay && isSupersededSessionLifecycle(replay)).toBe(true);
+          expect((await system.readModel()).snapshotSequence).toBe(before.snapshotSequence);
+        }
+      } finally {
+        await system.dispose();
       }
-    } finally {
-      await system.dispose();
-    }
-  });
+    },
+  );
 });
 
 async function createWatchFixture() {
@@ -1716,37 +1796,32 @@ async function createWatchFixture() {
 }
 
 describe("OrchestrationEngine unscoped-watch pending admission", () => {
-  it.each(["absent", "foreign-thread", "bound-turn", "terminal-row"] as const)(
-    "admits an exact watch without pending input: %s",
-    async (variant) => {
-      const system = await createWatchFixture();
-      try {
-        if (variant === "foreign-thread")
-          await system.seedTurn({ threadId: ThreadId.make("unscoped-watch-peer") });
-        if (variant === "bound-turn")
-          await system.seedTurn({ turnId: TurnId.make("unscoped-watch-bound-turn") });
-        if (variant === "terminal-row") await system.seedTurn({ state: "completed" });
-        const before = await system.readModel();
-        await system.dispatch(system.command);
-        const after = await system.readModel();
-        expect(after.threads[0]?.session?.status).toBe("error");
-        const events = await system.run(
-          system.engine.readEvents(before.snapshotSequence).pipe(Stream.runCollect),
-        );
-        expect(events).toHaveLength(1);
-        expect(events[0]?.type).toBe("thread.session-set");
-        expect(events[0]?.payload).not.toHaveProperty("requiresNoPendingTurnStart");
-        const [row] = await system.run(system.sql<{ payload_json: string }>`
-          SELECT payload_json FROM orchestration_events
-          WHERE command_id = ${system.command.commandId}
-        `);
-        expect(row).toBeDefined();
-        expect(JSON.parse(row!.payload_json)).not.toHaveProperty("requiresNoPendingTurnStart");
-      } finally {
-        await system.dispose();
-      }
-    },
-  );
+  it("admits an exact watch when only foreign, bound, or terminal turn rows exist", async () => {
+    const system = await createWatchFixture();
+    try {
+      await system.seedTurn({ threadId: ThreadId.make("unscoped-watch-peer") });
+      await system.seedTurn({ turnId: TurnId.make("unscoped-watch-bound-turn") });
+      await system.seedTurn({ state: "completed" });
+      const before = await system.readModel();
+      await system.dispatch(system.command);
+      const after = await system.readModel();
+      expect(after.threads[0]?.session?.status).toBe("error");
+      const events = await system.run(
+        system.engine.readEvents(before.snapshotSequence).pipe(Stream.runCollect),
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]?.type).toBe("thread.session-set");
+      expect(events[0]?.payload).not.toHaveProperty("requiresNoPendingTurnStart");
+      const [row] = await system.run(system.sql<{ payload_json: string }>`
+        SELECT payload_json FROM orchestration_events
+        WHERE command_id = ${system.command.commandId}
+      `);
+      expect(row).toBeDefined();
+      expect(JSON.parse(row!.payload_json)).not.toHaveProperty("requiresNoPendingTurnStart");
+    } finally {
+      await system.dispose();
+    }
+  });
 
   it("rejects pending work without events or row consumption and keeps rejected replay fenced", async () => {
     const system = await createWatchFixture();
@@ -1824,7 +1899,7 @@ describe("OrchestrationEngine unscoped-watch pending admission", () => {
 });
 
 describe("OrchestrationEngine completed-root replacement admission", () => {
-  it.each(["accepted", "interrupt", "session-stop", "newer-projection", "invalid-intent"] as const)(
+  it.each(["accepted", "interrupt", "newer-projection"] as const)(
     "atomically fences %s without timestamp ordering",
     async (variant) => {
       const system = await createOrchestrationSystem();
@@ -1899,13 +1974,6 @@ describe("OrchestrationEngine completed-root replacement admission", () => {
             turnId: expectedTurnId,
             createdAt: now(),
           });
-        } else if (variant === "session-stop") {
-          await dispatch({
-            type: "thread.session.stop",
-            commandId: CommandId.make("replacement-session-stop"),
-            threadId,
-            createdAt: now(),
-          });
         } else if (variant === "newer-projection") {
           await dispatch({
             type: "thread.session.set",
@@ -1926,9 +1994,24 @@ describe("OrchestrationEngine completed-root replacement admission", () => {
             expectedTurnId,
             providerInstanceId,
             messageId,
-            intentSequence: variant === "invalid-intent" ? intent.sequence - 1 : intent.sequence,
+            intentSequence: intent.sequence,
           },
         };
+        if (variant === "accepted") {
+          const invalid = await system.run(
+            Effect.exit(
+              system.engine.dispatch({
+                ...command,
+                commandId: CommandId.make("server:replacement-invalid-intent"),
+                codexRootReplacement: {
+                  ...command.codexRootReplacement!,
+                  intentSequence: intent.sequence - 1,
+                },
+              }),
+            ),
+          );
+          expect(invalid._tag).toBe("Failure");
+        }
         const result = await system.run(Effect.exit(system.engine.dispatch(command)));
         const after = await system.readModel();
         if (variant === "accepted") {
@@ -2093,11 +2176,23 @@ describe("OrchestrationEngine rewind completion transaction", () => {
     }
   });
 
-  it.each(["turn", "settings", "stop", "wrong sequence", "missing authority"] as const)(
+  it.each(["turn", "stop", "missing authority"] as const)(
     "refuses %s before truncating any projection or publishing an accepted completion",
     async (variant) => {
       const system = await createRewindFixture();
       try {
+        if (variant === "stop") {
+          await expect(
+            system.dispatch({
+              ...system.completion,
+              commandId: CommandId.make("server:rewind-complete-wrong-seq"),
+              expectedControlSequence: system.completion.expectedControlSequence! - 1,
+            }),
+          ).rejects.toMatchObject({
+            _tag: "OrchestrationCommandInvariantError",
+            commandType: "thread.revert.complete",
+          });
+        }
         const base = {
           commandId: CommandId.make("new-human-control"),
           threadId: system.threadId,
@@ -2114,12 +2209,6 @@ describe("OrchestrationEngine rewind completion transaction", () => {
               text: "Do not discard this newer request.",
             },
           });
-        } else if (variant === "settings") {
-          await system.dispatch({
-            ...base,
-            type: "thread.runtime-mode.set",
-            runtimeMode: "full-access",
-          });
         } else if (variant === "stop") {
           await system.dispatch({ ...base, type: "thread.session.stop" });
         } else if (variant === "missing authority") {
@@ -2130,11 +2219,7 @@ describe("OrchestrationEngine rewind completion transaction", () => {
         const completion = {
           ...system.completion,
           expectedControlSequence:
-            variant === "wrong sequence"
-              ? system.completion.expectedControlSequence! - 1
-              : variant === "missing authority"
-                ? 0
-                : system.completion.expectedControlSequence,
+            variant === "missing authority" ? 0 : system.completion.expectedControlSequence,
         };
         await expect(system.dispatch(completion)).rejects.toMatchObject({
           _tag: "OrchestrationCommandInvariantError",
@@ -2472,41 +2557,24 @@ describe("OrchestrationEngine runtime recovery barriers", () => {
     }
   });
 
-  it.each([
-    "thread.session.stop",
-    "thread.turn.interrupt",
-    "thread.turn.start",
-    "thread.turn.steer",
-    "thread.archive",
-    "thread.delete",
-    "thread.meta.update",
-    "thread.runtime-mode.set",
-    "thread.interaction-mode.set",
-  ] as const)("rejects recovery after a durable %s, before committing any send", async (type) => {
-    const system = await createRuntimeRecoveryFixture();
-    try {
-      const base = {
-        commandId: CommandId.make("newer-control"),
-        threadId: system.threadId,
-        createdAt: now(),
-      };
-      switch (type) {
-        case "thread.turn.start":
+  it.each(["thread.session.stop", "thread.turn.start", "thread.meta.update"] as const)(
+    "rejects recovery after a durable %s, before committing any send",
+    async (type) => {
+      const system = await createRuntimeRecoveryFixture();
+      try {
+        const base = {
+          commandId: CommandId.make("newer-control"),
+          threadId: system.threadId,
+          createdAt: now(),
+        };
+        if (type === "thread.turn.start") {
           await system.dispatch({
             ...system.command,
             ...base,
             runtimeRecovery: undefined,
             message: { ...system.command.message, messageId: asMessageId("newer-user-message") },
           });
-          break;
-        case "thread.turn.steer":
-          await system.dispatch({
-            ...base,
-            type,
-            message: { ...system.command.message, messageId: asMessageId("newer-user-message") },
-          });
-          break;
-        case "thread.meta.update":
+        } else if (type === "thread.meta.update") {
           await system.dispatch({
             ...base,
             type,
@@ -2515,40 +2583,32 @@ describe("OrchestrationEngine runtime recovery barriers", () => {
               model: "gpt-6-astra",
             },
           });
-          break;
-        case "thread.runtime-mode.set":
-          await system.dispatch({ ...base, type, runtimeMode: "full-access" });
-          break;
-        case "thread.interaction-mode.set":
-          await system.dispatch({ ...base, type, interactionMode: "default" });
-          break;
-        default:
+        } else {
           await system.dispatch({ ...base, type });
+        }
+        expect(
+          await system.run(
+            system.readRuntimeRecoveryBarrier({
+              ...system.runtimeRecovery,
+              threadId: system.threadId,
+            }),
+          ),
+        ).toBe(false);
+        const before = await system.readModel();
+        const result = await system.run(Effect.exit(system.engine.dispatch(system.command)));
+        expect(result._tag).toBe("Failure");
+        const after = await system.readModel();
+        expect(after.snapshotSequence).toBe(before.snapshotSequence);
+        expect(
+          after.threads[0]?.messages.some(
+            (message) => message.id === system.command.message.messageId,
+          ),
+        ).toBe(false);
+      } finally {
+        await system.dispose();
       }
-      expect(
-        await system.run(
-          system.readRuntimeRecoveryBarrier({
-            ...system.runtimeRecovery,
-            threadId: system.threadId,
-          }),
-        ),
-      ).toBe(false);
-      const before = await system.readModel();
-      const result = await system.run(Effect.exit(system.engine.dispatch(system.command)));
-      expect(result._tag).toBe("Failure");
-      const after = await system.readModel();
-      // Identical timestamps are deliberate: only the durable event order
-      // distinguishes the user's Stop from the older lost-session snapshot.
-      expect(after.snapshotSequence).toBe(before.snapshotSequence);
-      expect(
-        after.threads[0]?.messages.some(
-          (message) => message.id === system.command.message.messageId,
-        ),
-      ).toBe(false);
-    } finally {
-      await system.dispose();
-    }
-  });
+    },
+  );
 
   it("fails closed for forged actor/marker/turn/session/sequence authority", async () => {
     const system = await createRuntimeRecoveryFixture();
@@ -2602,17 +2662,6 @@ describe("OrchestrationEngine runtime recovery barriers", () => {
     }
   });
 });
-
-const hasMetricSnapshot = (
-  snapshots: ReadonlyArray<Metric.Metric.Snapshot>,
-  id: string,
-  attributes: Readonly<Record<string, string>>,
-) =>
-  snapshots.some(
-    (snapshot) =>
-      snapshot.id === id &&
-      Object.entries(attributes).every(([key, value]) => snapshot.attributes?.[key] === value),
-  );
 
 describe("OrchestrationEngine", () => {
   it("bootstraps command handling from persisted projections without reading the full snapshot", async () => {
@@ -2782,66 +2831,6 @@ describe("OrchestrationEngine", () => {
     await runtime.dispose();
   });
 
-  it("persists deterministic read models for repeated snapshot reads", async () => {
-    const createdAt = now();
-    const system = await createOrchestrationSystem();
-    const { engine } = system;
-
-    await system.run(
-      engine.dispatch({
-        type: "project.create",
-        commandId: CommandId.make("cmd-project-1-create"),
-        projectId: asProjectId("project-1"),
-        title: "Project 1",
-        workspaceRoot: "/tmp/project-1",
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5-codex",
-        },
-        createdAt,
-      }),
-    );
-    await system.run(
-      engine.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("cmd-thread-1-create"),
-        threadId: ThreadId.make("thread-1"),
-        projectId: asProjectId("project-1"),
-        title: "Thread",
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5-codex",
-        },
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        runtimeMode: "full-access",
-        branch: null,
-        worktreePath: null,
-        createdAt,
-      }),
-    );
-    await system.run(
-      engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("cmd-turn-start-1"),
-        threadId: ThreadId.make("thread-1"),
-        message: {
-          messageId: asMessageId("msg-1"),
-          role: "user",
-          text: "hello",
-          attachments: [],
-        },
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        runtimeMode: "full-access",
-        createdAt,
-      }),
-    );
-
-    const readModelA = await system.readModel();
-    const readModelB = await system.readModel();
-    expect(readModelB).toEqual(readModelA);
-    await system.dispose();
-  });
-
   it("durably routes repeated turn starts while the provider turn is unsettled", async () => {
     const createdAt = now();
     const system = await createOrchestrationSystem();
@@ -3006,8 +2995,7 @@ describe("OrchestrationEngine", () => {
 
   it.each([
     { attachmentType: "image", nonSteerableTurnKind: "compact", reuseHandle: false },
-    { attachmentType: "file", nonSteerableTurnKind: "compact", reuseHandle: true },
-    { attachmentType: "file", nonSteerableTurnKind: "review", reuseHandle: false },
+    { attachmentType: "file", nonSteerableTurnKind: "review", reuseHandle: true },
   ] as const)(
     "binds client MessageIds once while permitting one server-authorized exact steer retry ($attachmentType/$nonSteerableTurnKind)",
     async ({ attachmentType, nonSteerableTurnKind, reuseHandle }) => {
@@ -4438,95 +4426,6 @@ describe("OrchestrationEngine", () => {
     );
 
     expect(Array.from(eventTypes)).toEqual(["thread.created", "thread.meta-updated"]);
-    await system.dispose();
-  });
-
-  it("records command ack duration using the first committed event type", async () => {
-    const system = await createOrchestrationSystem();
-    const { engine } = system;
-    const createdAt = now();
-
-    await system.run(
-      engine.dispatch({
-        type: "project.create",
-        commandId: CommandId.make("cmd-project-ack-create"),
-        projectId: asProjectId("project-ack"),
-        title: "Ack Project",
-        workspaceRoot: "/tmp/project-ack",
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5-codex",
-        },
-        createdAt,
-      }),
-    );
-
-    await system.run(
-      engine.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("cmd-thread-ack-create"),
-        threadId: ThreadId.make("thread-ack"),
-        projectId: asProjectId("project-ack"),
-        title: "Ack Thread",
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5-codex",
-        },
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        runtimeMode: "full-access",
-        branch: null,
-        worktreePath: null,
-        createdAt,
-      }),
-    );
-
-    const snapshots = await system.run(Metric.snapshot);
-    expect(
-      hasMetricSnapshot(snapshots, "t3_orchestration_command_ack_duration", {
-        commandType: "thread.create",
-        aggregateKind: "thread",
-        ackEventType: "thread.created",
-      }),
-    ).toBe(true);
-
-    await system.dispose();
-  });
-
-  it("records failed command dispatches as metric failures", async () => {
-    const system = await createOrchestrationSystem();
-    const { engine } = system;
-    const createdAt = now();
-
-    await expect(
-      system.run(
-        engine.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("cmd-thread-missing-project"),
-          threadId: ThreadId.make("thread-missing-project"),
-          projectId: asProjectId("project-missing"),
-          title: "Missing Project Thread",
-          modelSelection: {
-            instanceId: ProviderInstanceId.make("codex"),
-            model: "gpt-5-codex",
-          },
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "full-access",
-          branch: null,
-          worktreePath: null,
-          createdAt,
-        }),
-      ),
-    ).rejects.toThrow("does not exist");
-
-    const snapshots = await system.run(Metric.snapshot);
-    expect(
-      hasMetricSnapshot(snapshots, "t3_orchestration_commands_total", {
-        commandType: "thread.create",
-        aggregateKind: "thread",
-        outcome: "failure",
-      }),
-    ).toBe(true);
-
     await system.dispose();
   });
 

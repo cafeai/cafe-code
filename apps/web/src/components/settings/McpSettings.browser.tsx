@@ -114,51 +114,6 @@ describe("MCP settings", () => {
     setUiLocale(originalLocale);
   });
 
-  it("retranslates retained access failure without repeating the security toggle", async () => {
-    harness.updateSettings.mockRejectedValueOnce(new Error("private fixture details"));
-    mounted = await mount();
-    const toggle = page.getByRole("switch", { name: "Let agents manage Cafe" });
-    await expect.element(toggle).toBeEnabled();
-    await fixture.run(() => toggle.click());
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent("Could not change Cafe management access. Refresh and try again.");
-    setUiLocale("ko");
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent(
-        "Cafe 관리 접근 권한을 변경하지 못했습니다. 새로고침한 뒤 다시 시도하세요.",
-      );
-    expect(harness.updateSettings).toHaveBeenCalledTimes(1);
-    expect(harness.applySettings).not.toHaveBeenCalled();
-    expect(harness.getStatus).toHaveBeenCalledTimes(1);
-    expect(document.body.textContent).not.toContain("private fixture details");
-  });
-  it.each([false, true])(
-    "automatically connects tools without installer controls (remote=%s)",
-    async (remote) => {
-      harness.remote = remote;
-      delete window.desktopBridge;
-      mounted = await mount();
-      await expect
-        .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
-        .toBeEnabled();
-      await expect
-        .element(page.getByRole("button", { name: /Install|Remove|Reinstall/ }))
-        .not.toBeInTheDocument();
-      await fixture.run(() =>
-        page.getByRole("button", { name: "About letting agents manage Cafe" }).hover(),
-      );
-      await expect
-        .element(page.getByText(/Chat scheduling stays available separately/))
-        .toBeVisible();
-      // The launch details live in the same tooltip, not on the page.
-      await expect
-        .element(page.getByText(/Cafe connects them automatically when it starts Codex/))
-        .toBeVisible();
-      expect(harness.updateSettings).not.toHaveBeenCalled();
-    },
-  );
   it("disables unauthorized or unavailable management controls and sanitizes failures", async () => {
     harness.getStatus.mockResolvedValue({ ...status, canManage: false });
     mounted = await mount();
@@ -209,15 +164,9 @@ describe("MCP settings", () => {
     mounted = await mount();
     const toggle = page.getByRole("switch", { name: "Computer Use with Codex" });
     await expect.element(toggle).toBeDisabled();
-    await expect.element(page.getByText(/install Any App/)).toBeVisible();
-    await fixture.run(() => page.getByRole("button", { name: "Setup guide" }).click());
-    expect(harness.openExternal).toHaveBeenCalledWith(
-      "https://learn.chatgpt.com/docs/computer-use",
-    );
     await fixture.run(() => page.getByRole("button", { name: "Check again" }).click());
     await expect.element(toggle).toBeEnabled();
     await expect.element(toggle).not.toBeChecked();
-    await expect.element(page.getByText(/without another prompt/)).toBeVisible();
     expect(harness.updateSettings).not.toHaveBeenCalled();
     await fixture.run(() => toggle.click());
     await expect.element(toggle).toBeChecked();

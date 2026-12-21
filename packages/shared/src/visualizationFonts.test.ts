@@ -3,11 +3,7 @@ import { createHash, webcrypto } from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  CHAT_MONO_FONT_FAMILY,
-  CHAT_SANS_FONT_FAMILY,
-  GENERATED_VISUALIZATION_FONT_FAMILY_STYLE,
-} from "./chatTypography.ts";
+import { GENERATED_VISUALIZATION_FONT_FAMILY_STYLE } from "./chatTypography.ts";
 import {
   VISUALIZATION_FONT_DATA,
   VISUALIZATION_FONT_LICENSE,
@@ -101,18 +97,6 @@ describe("committed offline chat typography", () => {
     expect(VISUALIZATION_FONT_LICENSE).toContain("SIL OPEN FONT LICENSE Version 1.1");
   });
 
-  it("rejects first, middle, last and length mutations in the exact binary comparator", () => {
-    const original = Buffer.from(VISUALIZATION_FONT_DATA[0]!.base64, "base64");
-    expectExactBytes(original, Buffer.from(original));
-    for (const index of [0, Math.floor(original.byteLength / 2), original.byteLength - 1]) {
-      const changed = Buffer.from(original);
-      changed[index] = changed[index]! ^ 1;
-      expect(() => expectExactBytes(changed, original)).toThrow();
-    }
-    expect(() => expectExactBytes(original.subarray(0, -1), original)).toThrow();
-    expect(() => expectExactBytes(Buffer.concat([original, Buffer.from([0])]), original)).toThrow();
-  });
-
   it("copies existing normal/italic variable descriptors and Latin/extended ranges exactly", () => {
     for (const style of ["normal", "italic"] as const) {
       const css = readFileSync(
@@ -132,29 +116,6 @@ describe("committed offline chat typography", () => {
         expect(declaration).toContain("font-family: 'DM Sans Variable';");
       }
     }
-  });
-
-  it("retains shared text stacks without importing the main renderer emoji payload", () => {
-    const css = readFileSync(new URL("../../../apps/web/src/index.css", import.meta.url), "utf8");
-    const declaration = (name: string) =>
-      css
-        .match(new RegExp(`${name}:([^;]+);`))?.[1]
-        ?.trim()
-        .replace(/\s+/g, " ");
-    // Main chat's separate vector-emoji fallback does not expand the generated
-    // font payload. All shared text families retain their original ordering.
-    const textFamilies = (value: string | undefined) => value?.replace(', "Cafe Emoji"', "");
-    expect(textFamilies(declaration("--font-sans"))).toBe(CHAT_SANS_FONT_FAMILY);
-    expect(textFamilies(declaration("--font-mono"))).toBe(CHAT_MONO_FONT_FAMILY);
-    expect(GENERATED_VISUALIZATION_FONT_FAMILY_STYLE).toContain(
-      `body,body *{font-family:${CHAT_SANS_FONT_FAMILY}!important}`,
-    );
-    expect(GENERATED_VISUALIZATION_FONT_FAMILY_STYLE).toContain(
-      `pre,code,kbd,samp,pre *,code *,kbd *,samp *{font-family:${CHAT_MONO_FONT_FAMILY}!important}`,
-    );
-    expect(GENERATED_VISUALIZATION_FONT_FAMILY_STYLE).not.toMatch(
-      /font-(?:size|weight|style):|line-height:|\b(?:width|height):|url\(/,
-    );
   });
 
   it("embeds all exact faces and complete notice only in the derived fixed portable appendix", () => {

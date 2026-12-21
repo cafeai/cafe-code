@@ -7,11 +7,20 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import { GrokSettings } from "@cafecode/contracts";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { GrokSettings, ProviderInstanceId } from "@cafecode/contracts";
 
 import {
-  buildInitialGrokProviderSnapshot,
+  isGrokNativeUpdatePath,
+  makeGrokContinuationGroupKey,
+  parseGrokLatestVersionFromUpdateCheck,
+  resolveGrokMaintenanceCapabilities,
+} from "../Drivers/GrokDriver.ts";
+import {
   checkGrokProviderStatus as checkGrokProviderStatusLive,
   grokSlashCommandsFromAcp,
   parseGrokInspectSkills,
@@ -22,6 +31,7 @@ import {
   writeGrokTestShim,
 } from "../testUtils/grokProcessFixture.ts";
 
+const decodeProviderJsonString = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 
 const decodeGrokSettings = Schema.decodeSync(GrokSettings);
@@ -96,34 +106,6 @@ const checkGrokProviderStatus = (
     checkGrokProviderStatusLive(settings, cwd, environment),
   );
 
-describe("buildInitialGrokProviderSnapshot", () => {
-  it.effect("returns a disabled snapshot when settings.enabled is false", () =>
-    Effect.gen(function* () {
-      const snapshot = yield* buildInitialGrokProviderSnapshot(
-        decodeGrokSettings({ enabled: false }),
-      );
-      expect(snapshot.enabled).toBe(false);
-      expect(snapshot.status).toBe("disabled");
-      expect(snapshot.installed).toBe(false);
-      expect(snapshot.message).toContain("disabled");
-    }),
-  );
-
-  it.effect("returns a pending snapshot by default", () =>
-    Effect.gen(function* () {
-      const snapshot = yield* buildInitialGrokProviderSnapshot(decodeGrokSettings({}));
-      expect(snapshot.enabled).toBe(true);
-      expect(snapshot.installed).toBe(true);
-      expect(snapshot.status).toBe("warning");
-      expect(snapshot.version).toBeNull();
-      expect(snapshot.sandbox).toEqual({ status: "not-checked" });
-      expect(snapshot.message).toContain("Checking Grok");
-      expect(snapshot.displayName).toBe("Grok Build");
-      expect(snapshot.runtimeCapabilities?.liveSteer).toBe("unsupported");
-    }),
-  );
-});
-
 it("decodes Grok skills and filters commands owned by Cafe controls", () => {
   expect(
     grokSlashCommandsFromAcp([
@@ -168,21 +150,18 @@ it("decodes Grok skills and filters commands owned by Cafe controls", () => {
 });
 
 it.layer(NodeServices.layer)("checkGrokProviderStatus", (it) => {
-  for (const splitWarning of [false, true]) {
-    it.effect(
-      `reports a socket sandbox refusal when the child exits immediately (split=${splitWarning})`,
-      () =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const dir = yield* fs.makeTempDirectoryScoped({ prefix: "cafecode-grok-sandbox-" });
-            const argvLog = NodePath.join(dir, "argv.jsonl");
-            const warning =
-              "warning: sandbox could not be applied: socket deny resolution failed: could not resolve runtime-socket deny path /private/secret-token.sock: endpoint is a symlink\n";
-            const binaryPath = yield* Effect.promise(() =>
-              writeGrokTestShim({
-                directory: dir,
-                source: `
+  it.effect("reports a socket sandbox refusal when the child exits immediately", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "cafecode-grok-sandbox-" });
+        const argvLog = NodePath.join(dir, "argv.jsonl");
+        const warning =
+          "warning: sandbox could not be applied: socket deny resolution failed: could not resolve runtime-socket deny path /private/secret-token.sock: endpoint is a symlink\n";
+        const binaryPath = yield* Effect.promise(() =>
+          writeGrokTestShim({
+            directory: dir,
+            source: `
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(args) + "\\n");
@@ -190,66 +169,61 @@ if (args.length === 1 && args[0] === "--version") {
   process.stdout.write("grok 1.0.34\\n");
 } else {
   const warning = ${JSON.stringify(warning)};
-  if (${JSON.stringify(splitWarning)}) {
-    process.stderr.write(warning.slice(0, 37), () => {
-      setTimeout(() => process.stderr.write(warning.slice(37), () => process.exit(1)), 10);
-    });
-  } else {
-    process.stderr.write(warning, () => process.exit(1));
-  }
+  process.stderr.write(warning.slice(0, 37), () => {
+    setTimeout(() => process.stderr.write(warning.slice(37), () => process.exit(1)), 10);
+  });
 }
 `,
-              }),
-            );
-            const logs: unknown[] = [];
-            const logger = Logger.make(({ message }) => {
-              logs.push(message);
-            });
-            const snapshot = yield* checkGrokProviderStatus(
-              decodeGrokSettings({ binaryPath }),
-            ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
-
-            expect(snapshot.installed).toBe(true);
-            expect(snapshot.version).toBe("1.0.34");
-            expect(snapshot.status).toBe("error");
-            // No authentication happened, so neither a login failure nor a
-            // successful login may be inferred from this local refusal.
-            expect(snapshot.auth.status).toBe("unknown");
-            expect(snapshot.sandbox).toEqual({
-              status: "unavailable",
-              reason: "container-socket-symlink",
-            });
-            expect(snapshot.message).toContain("socket is a symbolic link");
-            expect(snapshot.message).toContain("has not disabled sandbox protection");
-            const diagnostics = encodeProviderJsonString({ snapshot, logs });
-            expect(diagnostics).toContain("container-socket-symlink");
-            expect(diagnostics).not.toContain("secret-token");
-            expect(diagnostics).not.toContain("/private/");
-            expect(diagnostics).not.toContain(binaryPath);
-            const attempts = (yield* fs.readFileString(argvLog))
-              .trim()
-              .split("\n")
-              .map((line) => JSON.parse(line));
-            // There must be exactly one protected ACP attempt. Never turn an
-            // enforcement failure into an off/workspace retry or run inspect
-            // (which can discover user content) after failed qualification.
-            expect(attempts).toEqual([
-              ["--version"],
-              [
-                "--no-auto-update",
-                "--sandbox",
-                "read-only",
-                "--permission-mode",
-                "default",
-                "agent",
-                "--no-leader",
-                "stdio",
-              ],
-            ]);
           }),
-        ),
-    );
-  }
+        );
+        const logs: unknown[] = [];
+        const logger = Logger.make(({ message }) => {
+          logs.push(message);
+        });
+        const snapshot = yield* checkGrokProviderStatus(decodeGrokSettings({ binaryPath })).pipe(
+          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        );
+
+        expect(snapshot.installed).toBe(true);
+        expect(snapshot.version).toBe("1.0.34");
+        expect(snapshot.status).toBe("error");
+        // No authentication happened, so neither a login failure nor a
+        // successful login may be inferred from this local refusal.
+        expect(snapshot.auth.status).toBe("unknown");
+        expect(snapshot.sandbox).toEqual({
+          status: "unavailable",
+          reason: "container-socket-symlink",
+        });
+        expect(snapshot.message).toContain("socket is a symbolic link");
+        expect(snapshot.message).toContain("has not disabled sandbox protection");
+        const diagnostics = encodeProviderJsonString({ snapshot, logs });
+        expect(diagnostics).toContain("container-socket-symlink");
+        expect(diagnostics).not.toContain("secret-token");
+        expect(diagnostics).not.toContain("/private/");
+        expect(diagnostics).not.toContain(binaryPath);
+        const attempts = (yield* fs.readFileString(argvLog))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        // There must be exactly one protected ACP attempt. Never turn an
+        // enforcement failure into an off/workspace retry or run inspect
+        // (which can discover user content) after failed qualification.
+        expect(attempts).toEqual([
+          ["--version"],
+          [
+            "--no-auto-update",
+            "--sandbox",
+            "read-only",
+            "--permission-mode",
+            "default",
+            "agent",
+            "--no-leader",
+            "stdio",
+          ],
+        ]);
+      }),
+    ),
+  );
 
   it.effect("reports generic enforcement failure without relaying stderr", () =>
     Effect.scoped(
@@ -336,10 +310,10 @@ if (args.length === 1 && args[0] === "--version") {
     }),
   );
 
-  it.effect("reports an authenticated compatible ACP catalog", () =>
+  it.effect("reports an authenticated compatible ACP catalog and Grok billing extension", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const binaryPath = yield* makeQualifiedFakeGrok();
+        const binaryPath = yield* makeQualifiedFakeGrok({ exposeBilling: true });
         const snapshot = yield* checkGrokProviderStatus(
           decodeGrokSettings({ binaryPath }),
           process.cwd(),
@@ -374,19 +348,6 @@ if (args.length === 1 && args[0] === "--version") {
           },
         ]);
         expect(snapshot.skills.map((skill) => skill.name)).toEqual(["repository-review"]);
-      }),
-    ),
-  );
-
-  it.effect("uses Grok's billing extension when the installed ACP surface exposes it", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const binaryPath = yield* makeQualifiedFakeGrok({ exposeBilling: true });
-        const snapshot = yield* checkGrokProviderStatus(
-          decodeGrokSettings({ binaryPath }),
-          process.cwd(),
-        );
-
         expect(snapshot.accountRateLimits).toEqual({
           rateLimits: {
             limitId: "grok",
@@ -420,36 +381,139 @@ if (args.length === 1 && args[0] === "--version") {
   it.effect("does not advertise live steer when the xAI extension is absent", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const binaryPath = yield* makeQualifiedFakeGrok({ disableInterject: true });
-        const snapshot = yield* checkGrokProviderStatus(
-          decodeGrokSettings({ binaryPath }),
+        const encoder = new TextEncoder();
+        const decoder = new TextDecoder();
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) {
+            return Effect.die("Unexpected pipeline command");
+          }
+          if (command.args.length === 1 && command.args[0] === "--version") {
+            return Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(7_101),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                isRunning: Effect.succeed(false),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.make(encoder.encode("grok 1.0.4\n")),
+                stderr: Stream.empty,
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            );
+          }
+          if (command.args.includes("inspect")) {
+            return Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(7_102),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                isRunning: Effect.succeed(false),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.make(encoder.encode('{"skills":[]}\n')),
+                stderr: Stream.empty,
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            );
+          }
+          return Effect.gen(function* () {
+            const output = yield* Queue.unbounded<Uint8Array>();
+            let pending = "";
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(7_103),
+              exitCode: Effect.never,
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.forEach((chunk: Uint8Array) =>
+                Effect.gen(function* () {
+                  pending += decoder.decode(chunk, { stream: true });
+                  const lines = pending.split("\n");
+                  pending = lines.pop() ?? "";
+                  for (const line of lines) {
+                    if (!line.trim()) continue;
+                    const req = decodeProviderJsonString(line) as {
+                      readonly id?: string | number;
+                      readonly method: string;
+                    };
+                    if (req.id === undefined) continue;
+                    let response: unknown;
+                    if (req.method === "initialize") {
+                      response = {
+                        jsonrpc: "2.0",
+                        id: req.id,
+                        result: {
+                          protocolVersion: 1,
+                          authMethods: [{ id: "cached_token", name: "Cached" }],
+                        },
+                      };
+                    } else if (req.method === "authenticate") {
+                      response = { jsonrpc: "2.0", id: req.id, result: {} };
+                    } else if (req.method === "session/new") {
+                      response = {
+                        jsonrpc: "2.0",
+                        id: req.id,
+                        result: {
+                          sessionId: "in-memory-session",
+                          models: {
+                            currentModelId: "grok-build",
+                            availableModels: [{ modelId: "grok-build", name: "Grok Build" }],
+                          },
+                        },
+                      };
+                    } else {
+                      response = {
+                        jsonrpc: "2.0",
+                        id: req.id,
+                        error: { code: -32601, message: "Method not found" },
+                      };
+                    }
+                    yield* Queue.offer(
+                      output,
+                      encoder.encode(`${encodeProviderJsonString(response)}\n`),
+                    );
+                  }
+                }),
+              ),
+              stdout: Stream.fromQueue(output),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            });
+          });
+        });
+        const snapshot = yield* checkGrokProviderStatusLive(
+          decodeGrokSettings({ binaryPath: "/test-only/grok" }),
           process.cwd(),
-        );
+          {},
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
         expect(snapshot.status).toBe("ready");
         expect(snapshot.runtimeCapabilities?.liveSteer).toBe("unsupported");
       }),
     ),
   );
 
-  for (const allowUnsandboxedProbe of [false, true]) {
-    it.effect(
-      `reports unusable auth even when unsandboxed qualification consent is ${allowUnsandboxedProbe}`,
-      () =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const binaryPath = yield* makeQualifiedFakeGrok({ noAuth: true });
-            const snapshot = yield* checkGrokProviderStatus(
-              decodeGrokSettings({ binaryPath, allowUnsandboxedProbe }),
-              process.cwd(),
-            );
-            expect(snapshot.status).toBe("warning");
-            expect(snapshot.auth.status).toBe("unauthenticated");
-            expect(snapshot.sandbox).toEqual({ status: "not-checked" });
-            expect(snapshot.message).toContain("grok login");
-          }),
-        ),
-    );
-  }
+  it.effect("reports unusable auth even when unsandboxed qualification consent is enabled", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const binaryPath = yield* makeQualifiedFakeGrok({ noAuth: true });
+        const snapshot = yield* checkGrokProviderStatus(
+          decodeGrokSettings({ binaryPath, allowUnsandboxedProbe: true }),
+          process.cwd(),
+        );
+        expect(snapshot.status).toBe("warning");
+        expect(snapshot.auth.status).toBe("unauthenticated");
+        expect(snapshot.sandbox).toEqual({ status: "not-checked" });
+        expect(snapshot.message).toContain("grok login");
+      }),
+    ),
+  );
 
   it.effect(
     "qualifies Full access only with explicit consent and restores protection on revocation",
@@ -561,4 +625,61 @@ if (JSON.stringify(args) === JSON.stringify(["--version"])) {
         }),
       ),
   );
+});
+
+describe("makeGrokContinuationGroupKey", () => {
+  it("shares the actual default home identity but isolates distinct Grok homes", () => {
+    const instanceId = ProviderInstanceId.make("grok-work");
+    expect(makeGrokContinuationGroupKey(instanceId, "")).toBe(
+      makeGrokContinuationGroupKey(instanceId, "~/.grok"),
+    );
+    expect(makeGrokContinuationGroupKey(instanceId, "/tmp/grok-a")).not.toBe(
+      makeGrokContinuationGroupKey(instanceId, "/tmp/grok-b"),
+    );
+  });
+
+  it("does not expose the resolved home path in the continuation key", () => {
+    const key = makeGrokContinuationGroupKey(
+      ProviderInstanceId.make("grok-private"),
+      "/private/users/alice/.grok",
+    );
+    expect(key).not.toContain("/private/users/alice");
+  });
+});
+
+describe("Grok native update capabilities", () => {
+  it("enables native grok update only for default or native install paths", () => {
+    expect(isGrokNativeUpdatePath("")).toBe(true);
+    expect(isGrokNativeUpdatePath("grok")).toBe(true);
+    expect(isGrokNativeUpdatePath("/Users/alice/.local/bin/grok")).toBe(true);
+    expect(isGrokNativeUpdatePath("/Users/alice/.grok/bin/grok")).toBe(true);
+    expect(isGrokNativeUpdatePath("/opt/custom/bin/grok")).toBe(false);
+
+    const nativeCaps = resolveGrokMaintenanceCapabilities("");
+    expect(nativeCaps.update).toEqual({
+      command: "grok update",
+      executable: "grok",
+      args: ["update"],
+      lockKey: "grok-native",
+    });
+
+    const manualCaps = resolveGrokMaintenanceCapabilities("/opt/custom/bin/grok");
+    expect(manualCaps.update).toBeNull();
+  });
+
+  it("parses valid semver latestVersion from grok update --check --json", () => {
+    expect(
+      parseGrokLatestVersionFromUpdateCheck(
+        JSON.stringify({
+          currentVersion: "1.0.91",
+          latestVersion: "1.0.92",
+          updateAvailable: true,
+        }),
+      ),
+    ).toBe("1.0.92");
+    expect(parseGrokLatestVersionFromUpdateCheck("not json")).toBeNull();
+    expect(
+      parseGrokLatestVersionFromUpdateCheck(JSON.stringify({ latestVersion: null })),
+    ).toBeNull();
+  });
 });

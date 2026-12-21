@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import { ProviderInstanceId, ThreadId } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -161,4 +161,65 @@ it.effect("upgrades current chat intent while preserving native and attempted wo
       ],
     );
   }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);
+
+it.effect("112: recognizes valid saved desktop sign-ins without changing other grants", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 111 });
+    const issued = "2026-01-01T00:00:00.000Z";
+    const active = "2199-02-01T00:00:00.000Z";
+    const electron = "Mozilla/5.0 Electron/42.0";
+    yield* sql`
+      INSERT INTO auth_sessions (
+        session_id, subject, role, method, issued_at, expires_at,
+        client_user_agent, client_device_type, revoked_at
+      ) VALUES
+        ('saved', 'one-time-token', 'client', 'bearer-session-token',
+          ${issued}, ${active}, ${electron}, 'desktop', NULL),
+        ('cookie', 'admin-password', 'owner', 'browser-session-cookie',
+          ${issued}, ${active}, ${electron}, 'desktop', NULL),
+        ('cli', 'admin-password', 'owner', 'bearer-session-token',
+          ${issued}, ${active}, NULL, 'bot', NULL),
+        ('relay', 'relay-pairing', 'client', 'bearer-session-token',
+          ${issued}, ${active}, ${electron}, 'desktop', NULL),
+        ('expired', 'one-time-token', 'client', 'bearer-session-token',
+          ${issued}, ${issued}, ${electron}, 'desktop', NULL),
+        ('revoked', 'one-time-token', 'client', 'bearer-session-token',
+          ${issued}, ${active}, ${electron}, 'desktop', ${issued})
+    `;
+    expect(yield* runMigrations({ toMigrationInclusive: 112 })).toEqual([
+      [112, "RememberedAuthSessions"],
+    ]);
+    expect(
+      yield* sql`SELECT session_id, expires_at FROM auth_sessions WHERE renewable = 1`,
+    ).toEqual([{ session_id: "saved", expires_at: active }]);
+    expect(yield* runMigrations({ toMigrationInclusive: 112 })).toEqual([]);
+  }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);
+
+it.effect(
+  "114: creates multi-daemon active runtime tables and backfills singleton generations",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 113 });
+
+      yield* sql`INSERT INTO scheduling_session_runtime (singleton, generation) VALUES (1, 'sched-legacy-gen')`;
+      yield* sql`INSERT INTO visualization_session_runtime (singleton, generation) VALUES (1, 'viz-legacy-gen')`;
+
+      expect(yield* runMigrations({ toMigrationInclusive: 114 })).toEqual([
+        [114, "MultiDaemonSessionRuntimes"],
+      ]);
+
+      expect(
+        yield* sql`SELECT generation, daemon_id FROM scheduling_session_active_runtimes`,
+      ).toEqual([{ generation: "sched-legacy-gen", daemon_id: null }]);
+      expect(
+        yield* sql`SELECT generation, daemon_id FROM visualization_session_active_runtimes`,
+      ).toEqual([{ generation: "viz-legacy-gen", daemon_id: null }]);
+
+      // Idempotent re-run produces no further migrations.
+      expect(yield* runMigrations({ toMigrationInclusive: 114 })).toEqual([]);
+    }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
 );

@@ -24,7 +24,7 @@ try {
   const admitted = await discoverLocalTypecheckPrograms(testRepositoryRoot, controller.signal);
   const programs = concurrency > 1 ? prioritizeLocalTypecheckPrograms(admitted) : admitted;
   process.stdout.write(
-    `Complete local typechecking: ${programs.length} programs; at most ${concurrency} native compilers, 4 GiB V8 heap each.\n`,
+    `Complete local typechecking: ${programs.length} programs; at most ${concurrency} native compilers.\n`,
   );
   const cache = await openLocalVerificationCache(testRepositoryRoot, requested);
   const result = await runLocalTypecheckPrograms(

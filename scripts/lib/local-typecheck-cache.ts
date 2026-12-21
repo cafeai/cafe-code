@@ -54,11 +54,8 @@ export function cachedLocalTypecheckLaunch(
     const task: LocalVerificationTask = {
       id: `typecheck:${program.name}`,
       cwd: program.cwd,
-      args: [process.execPath, program.compiler, "--noEmit"],
-      environment: Object.freeze({
-        ...process.env,
-        NODE_OPTIONS: "--max-old-space-size=4096",
-      }),
+      args: [program.compiler, "--noEmit"],
+      environment: Object.freeze({ ...process.env }),
       scope: {
         kind: "typecheck",
         workspace: relative(root, program.cwd).replaceAll("\\", "/"),

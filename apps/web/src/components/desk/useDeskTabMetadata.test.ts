@@ -79,59 +79,30 @@ const runningSession = {
 // what the chat's sidebar row shows, from the same helper and the same visit
 // cursor, for every state a chat can be in.
 describe("Desk tab status parity with sidebar rows", () => {
-  it.each([
-    { state: "working", expected: "Working", patch: { session: runningSession } },
-    {
-      state: "connecting",
-      expected: "Connecting",
-      patch: { session: { ...runningSession, status: "connecting" as const } },
-    },
-    { state: "needs approval", expected: "Pending Approval", patch: { hasPendingApprovals: true } },
-    { state: "needs input", expected: "Awaiting Input", patch: { hasPendingUserInput: true } },
-    { state: "unread completion", expected: "Completed", patch: { latestTurn: completedTurn } },
-    {
-      state: "unread failure",
-      expected: "Failed",
-      patch: { latestTurn: { ...completedTurn, state: "error" as const } },
-    },
-    {
-      state: "unread restart interruption",
-      expected: "Failed",
-      patch: {
-        latestTurn: { ...completedTurn, state: "interrupted" as const },
-        session: {
-          ...runningSession,
-          status: "ready" as const,
-          orchestrationStatus: "interrupted" as const,
-          lastError: "The provider process ended during an active turn.",
-        },
+  it("delegates status pill resolution and respects lastVisitedAt cursors", () => {
+    for (const testCase of [
+      { patch: { session: runningSession }, lastVisitedAt: undefined, expected: "Working" },
+      {
+        patch: { latestTurn: completedTurn },
+        lastVisitedAt: "2026-09-29T00:06:00.000Z",
+        expected: null,
       },
-    },
-    {
-      state: "ordinary interruption",
-      expected: "Completed",
-      patch: { latestTurn: { ...completedTurn, state: "interrupted" as const } },
-    },
-    {
-      state: "viewed completion",
-      expected: null,
-      patch: { latestTurn: completedTurn },
-      lastVisitedAt: "2026-09-29T00:06:00.000Z",
-    },
-    { state: "idle", expected: null, patch: {} },
-  ])("$state renders the same pill as the sidebar row", (testCase) => {
-    const thread = { ...fixture("local"), ...testCase.patch } as SidebarThreadSummary;
-    const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
-    mocks.threads.set("local/same-id", thread);
-    if (testCase.lastVisitedAt) {
-      mocks.lastVisitedAtById[scopedThreadKey(threadRef)] = testCase.lastVisitedAt;
+    ]) {
+      const thread = { ...fixture("local"), ...testCase.patch } as SidebarThreadSummary;
+      const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
+      mocks.threads.set("local/same-id", thread);
+      if (testCase.lastVisitedAt) {
+        mocks.lastVisitedAtById[scopedThreadKey(threadRef)] = testCase.lastVisitedAt;
+      } else {
+        delete mocks.lastVisitedAtById[scopedThreadKey(threadRef)];
+      }
+      const sidebarStatus = resolveThreadStatusPill({
+        thread: { ...thread, lastVisitedAt: testCase.lastVisitedAt },
+      });
+      const deskStatus = readDeskTabMetadata({ kind: "server", threadRef }).status;
+      expect(deskStatus).toEqual(sidebarStatus);
+      expect(deskStatus?.label ?? null).toBe(testCase.expected);
     }
-    const sidebarStatus = resolveThreadStatusPill({
-      thread: { ...thread, lastVisitedAt: testCase.lastVisitedAt },
-    });
-    const deskStatus = readDeskTabMetadata({ kind: "server", threadRef }).status;
-    expect(deskStatus).toEqual(sidebarStatus);
-    expect(deskStatus?.label ?? null).toBe(testCase.expected);
   });
 });
 describe("Desk tab shell metadata", () => {

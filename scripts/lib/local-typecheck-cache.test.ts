@@ -1,7 +1,4 @@
-// These are lexical fixture program identities; no compiler or profile IO runs.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
-import { resolve } from "node:path";
-import { describe, expect, it, vi, type TestContext } from "vitest";
+import { describe, expect, it } from "vitest";
 import { cachedLocalTypecheckLaunch as nativeCachedLaunch } from "./local-typecheck-cache.ts";
 import type { LocalCompilerExit } from "./local-typecheck.ts";
 import type { LocalVerificationCache } from "./local-verification-cache.ts";
@@ -13,104 +10,7 @@ const successful = { code: 0, signal: null, transportError: false } as const;
 const cachedLocalTypecheckLaunch: typeof nativeCachedLaunch = (root, cache, launch) =>
   nativeCachedLaunch(root, cache, launch, async () => {});
 
-function isolatedTaskEnvironment(context: TestContext) {
-  context.onTestFinished(() => {
-    vi.unstubAllEnvs();
-  });
-  for (const name of Object.keys(process.env).filter((name) => name.startsWith("GIT_")))
-    vi.stubEnv(name, undefined);
-  for (const name of [
-    "CI",
-    "GITHUB_ACTIONS",
-    "NODE_OPTIONS",
-    "NODE_PATH",
-    "BASH_ENV",
-    "ENV",
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FRAMEWORK_PATH",
-  ])
-    vi.stubEnv(name, undefined);
-  vi.stubEnv("CODEX_TOOL_CALL_ID", "synthetic-inherited-call");
-  vi.stubEnv("CAFE_CODE_CACHE_ENV_SENTINEL", "retain-literal");
-}
-
 describe("cached compiler admission", () => {
-  it("fingerprints and launches one exact frozen eligible task environment", async (context) => {
-    isolatedTaskEnvironment(context);
-    const root = import.meta.dirname;
-    const eligible = {
-      ...program,
-      cwd: resolve(root, "packages/effect-codex-app-server"),
-    };
-    let fingerprintEnvironment: Readonly<NodeJS.ProcessEnv> | undefined;
-    let cacheCalls = 0;
-    let launches = 0;
-    const cache: LocalVerificationCache = {
-      async run(task, _signal, execute) {
-        cacheCalls += 1;
-        fingerprintEnvironment = task.environment;
-        expect(Object.isFrozen(task.environment)).toBe(true);
-        expect(Object.hasOwn(task.environment, "CODEX_TOOL_CALL_ID")).toBe(
-          process.platform === "win32",
-        );
-        expect(task.environment.CAFE_CODE_CACHE_ENV_SENTINEL === "retain-literal").toBe(true);
-        expect(task.environment.NODE_OPTIONS).toBe("--max-old-space-size=4096");
-        await execute();
-        return { status: "fresh", message: "Synthetic exact environment qualified." };
-      },
-    };
-    const held = cachedLocalTypecheckLaunch(root, cache, (_program, environment) => {
-      launches += 1;
-      // A hash-only omission would fail this exact-object execution seam.
-      expect(environment === fingerprintEnvironment).toBe(true);
-      return { closed: Promise.resolve(successful), terminate: () => {} };
-    })(eligible);
-    expect(await held.closed).toEqual(successful);
-    expect(cacheCalls).toBe(1);
-    expect(launches).toBe(1);
-    expect(process.env.CODEX_TOOL_CALL_ID === "synthetic-inherited-call").toBe(true);
-    expect(process.env.CAFE_CODE_CACHE_ENV_SENTINEL === "retain-literal").toBe(true);
-  });
-
-  it("retains the inherited call marker for fresh and ineligible compiler programs", async (context) => {
-    isolatedTaskEnvironment(context);
-    for (const scenario of [
-      { reuse: false, workspace: "packages/effect-codex-app-server" },
-      { reuse: true, workspace: "apps/desktop" },
-    ]) {
-      let fingerprintEnvironment: Readonly<NodeJS.ProcessEnv> | undefined;
-      let cacheCalls = 0;
-      let launches = 0;
-      const cache: LocalVerificationCache = {
-        async run(task, _signal, execute) {
-          cacheCalls += 1;
-          fingerprintEnvironment = task.environment;
-          await execute();
-          return { status: "fresh", message: "Synthetic fresh close." };
-        },
-      };
-      const held = cachedLocalTypecheckLaunch(
-        import.meta.dirname,
-        scenario.reuse ? cache : undefined,
-        (_program, environment) => {
-          launches += 1;
-          expect(Object.isFrozen(environment)).toBe(true);
-          expect(environment?.CODEX_TOOL_CALL_ID === "synthetic-inherited-call").toBe(true);
-          expect(environment?.CAFE_CODE_CACHE_ENV_SENTINEL === "retain-literal").toBe(true);
-          if (scenario.reuse) expect(environment === fingerprintEnvironment).toBe(true);
-          return { closed: Promise.resolve(successful), terminate: () => {} };
-        },
-      )({ ...program, cwd: resolve(import.meta.dirname, scenario.workspace) });
-      expect(await held.closed).toEqual(successful);
-      expect(launches).toBe(1);
-      expect(cacheCalls).toBe(scenario.reuse ? 1 : 0);
-    }
-    expect(process.env.CODEX_TOOL_CALL_ID === "synthetic-inherited-call").toBe(true);
-  });
-
   it("retires recognized metadata before a fresh local launch even without a receipt session", async () => {
     const order: string[] = [];
     const held = nativeCachedLaunch(
@@ -131,8 +31,7 @@ describe("cached compiler admission", () => {
     let launches = 0;
     const cache: LocalVerificationCache = {
       async run(task) {
-        expect(task.args.at(-1)).toBe("--noEmit");
-        expect(task.environment.NODE_OPTIONS).toBe("--max-old-space-size=4096");
+        expect(task.args).toEqual([program.compiler, "--noEmit"]);
         return { status: "reused", message: "REUSED exact fixture inputs." };
       },
     };

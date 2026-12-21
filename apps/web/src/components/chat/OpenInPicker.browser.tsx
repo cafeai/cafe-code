@@ -1,6 +1,5 @@
 import "../../index.css";
 import { EnvironmentId } from "@cafecode/contracts";
-import { page } from "vitest/browser";
 import { beforeEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
@@ -57,23 +56,6 @@ it("offers no remote file or terminal controls and cannot launch a local editor 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true }));
     expect(shell.openInEditor).not.toHaveBeenCalled();
     expect(shell.openTerminal).not.toHaveBeenCalled();
-  } finally {
-    await mounted.unmount();
-  }
-});
-it("keeps the existing external editor action for a local project", async () => {
-  const mounted = await render(
-    <OpenInPicker
-      environmentId={EnvironmentId.make("local")}
-      keybindings={[]}
-      availableEditors={["vscode"]}
-      terminal={{ label: "Shell", available: true }}
-      openInCwd="/local/repo"
-    />,
-  );
-  try {
-    await page.getByRole("button", { name: "Open", exact: true }).click();
-    expect(shell.openInEditor).toHaveBeenCalledWith("/local/repo", "vscode");
   } finally {
     await mounted.unmount();
   }

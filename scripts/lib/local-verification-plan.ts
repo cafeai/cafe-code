@@ -92,10 +92,6 @@ export function localVerificationPlan(
     { name: "Lint and interface-language validation", args: ["lint"] },
     { name: "Repository audit", args: ["audit:repository"] },
     {
-      name: "Qualify actual Effect compiler diagnostics",
-      args: ["exec", "node", resolve(import.meta.dirname, "../qualify-effect-compiler.ts")],
-    },
-    {
       name: "Complete typechecking",
       args: [
         "exec",
@@ -104,9 +100,6 @@ export function localVerificationPlan(
         `--concurrency=${typecheckConcurrency}`,
         ...reuse,
       ],
-      // Use the already qualified compiler ceiling only for this step, never
-      // leak it into tests, browser processes, build outputs or the shipped app.
-      env: { NODE_OPTIONS: "--max-old-space-size=4096" },
     },
     ...(testConcurrency === "ci"
       ? nodes

@@ -25,15 +25,24 @@ describe("private Claude fork message correspondence", () => {
     }
   });
   it("bounds admission and keeps ambiguous reused Cafe identities unavailable to a replacement", () => {
-    const ids = readClaudeForkMessageIds(undefined);
-    for (let index = 0; index < 4097; index += 1)
-      rememberClaudeForkMessage({
-        ids,
-        messageId: `m${index}`,
-        nativeId: `79000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
-        turnId: oldId,
-        turnCount: 1,
-      });
+    const preseeded = Object.fromEntries(
+      Array.from({ length: 4096 }, (_, index) => [
+        `m${index}`,
+        {
+          nativeId: `79000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
+          turnId: oldId,
+          turnCount: 1,
+        },
+      ]),
+    );
+    const ids = readClaudeForkMessageIds(preseeded);
+    rememberClaudeForkMessage({
+      ids,
+      messageId: "m4096",
+      nativeId: `79000000-0000-4000-8000-${(4096).toString(16).padStart(12, "0")}`,
+      turnId: oldId,
+      turnCount: 1,
+    });
     expect(Object.keys(ids)).toHaveLength(4096);
     expect(ids.m0).toBeUndefined();
     rememberClaudeForkMessage({

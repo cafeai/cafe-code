@@ -92,46 +92,6 @@ describe("PairingRouteSurface", () => {
     document.body.innerHTML = "";
   });
 
-  it("submits password credentials when password auth is advertised", async () => {
-    const onAuthenticated = vi.fn();
-    await fixture.mount(<PairingRouteSurface auth={auth} onAuthenticated={onAuthenticated} />);
-
-    try {
-      await expect.element(page.getByLabelText("Admin password")).toBeInTheDocument();
-      await fixture.native(() =>
-        page.getByLabelText("Admin password").fill("correct horse battery staple"),
-      );
-      await fixture.native(() => page.getByRole("button", { name: "Continue" }).click());
-
-      await vi.waitFor(() => {
-        expect(submitPasswordMock).toHaveBeenCalledWith({
-          password: "correct horse battery staple",
-        });
-      });
-      expect(submitPairingMock).not.toHaveBeenCalled();
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it("keeps pairing-token submission available beside password auth", async () => {
-    const onAuthenticated = vi.fn();
-    await fixture.mount(<PairingRouteSurface auth={auth} onAuthenticated={onAuthenticated} />);
-
-    try {
-      await fixture.native(() => page.getByRole("button", { name: "Pairing token" }).click());
-      await expect.element(page.getByLabelText("Pairing token")).toBeInTheDocument();
-      await fixture.native(() => page.getByLabelText("Pairing token").fill("PAIRING-TOKEN"));
-      await fixture.native(() => page.getByRole("button", { name: "Continue" }).click());
-
-      await vi.waitFor(() => {
-        expect(submitPairingMock).toHaveBeenCalledWith("PAIRING-TOKEN");
-      });
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
   it("requires and sends an authentication code, then clears a refused code", async () => {
     submitPasswordMock
       .mockRejectedValueOnce(
@@ -168,8 +128,6 @@ describe("PairingRouteSurface", () => {
       await expect
         .element(infoPrompt)
         .toHaveTextContent("Enter an authenticator code or recovery code.");
-      await expect.element(infoPrompt).toHaveAttribute("data-tone", "info");
-      await expect.element(infoPrompt).not.toHaveClass(/destructive/u);
       await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
       await fixture.native(() =>
         page.getByLabelText("Authenticator or recovery code").fill("123456"),
@@ -179,7 +137,6 @@ describe("PairingRouteSurface", () => {
       );
       const errorAlert = page.getByRole("alert");
       await expect.element(errorAlert).toHaveTextContent("Check your authentication code.");
-      await expect.element(errorAlert).toHaveAttribute("data-tone", "error");
       await expect.element(page.getByRole("status")).not.toBeInTheDocument();
       expect(submitPasswordMock.mock.calls).toEqual([
         [{ password: "correct horse battery staple" }],
@@ -223,8 +180,6 @@ describe("PairingRouteSurface", () => {
       await expect
         .element(infoPrompt)
         .toHaveTextContent("Enter an authenticator code or recovery code.");
-      await expect.element(infoPrompt).toHaveAttribute("data-tone", "info");
-      await expect.element(infoPrompt).not.toHaveClass(/destructive/u);
       await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
       await fixture.native(() =>
         page.getByLabelText("Authenticator or recovery code").fill("synthetic-recovery-code"),

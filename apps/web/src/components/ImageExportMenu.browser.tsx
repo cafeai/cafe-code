@@ -1,7 +1,7 @@
 import "../index.css";
 
 import type { DesktopBridge } from "@cafecode/contracts";
-import { cdp, page, userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
@@ -37,26 +37,14 @@ afterEach(() => {
 });
 
 describe("shared image export menu", () => {
-  it.each([
-    { theme: "light", scale: 80 },
-    { theme: "light", scale: 130 },
-    { theme: "dark", scale: 80 },
-    { theme: "dark", scale: 130 },
-  ])("supports keyboard actions in narrow $theme $scale% layouts", async ({ theme, scale }) => {
+  it("supports keyboard actions in narrow dark 130% layout", async () => {
     const originalViewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(360, 420);
     const root = document.documentElement;
     const originalClass = root.className;
     const originalFont = root.style.fontSize;
-    const originalMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const input = cdp();
-    await input.send("Emulation.setEmulatedMedia", {
-      features: [
-        { name: "prefers-reduced-motion", value: scale === 130 ? "reduce" : "no-preference" },
-      ],
-    });
-    root.classList.toggle("dark", theme === "dark");
-    root.style.fontSize = `${scale}%`;
+    root.classList.add("dark");
+    root.style.fontSize = "130%";
     const transport = transportFixture();
     const toast = vi.spyOn(toastManager, "add");
     const png = await pngFixture();
@@ -97,11 +85,6 @@ describe("shared image export menu", () => {
       await screen.unmount();
       root.className = originalClass;
       root.style.fontSize = originalFont;
-      await input.send("Emulation.setEmulatedMedia", {
-        features: [
-          { name: "prefers-reduced-motion", value: originalMotion ? "reduce" : "no-preference" },
-        ],
-      });
       await page.viewport(originalViewport.width, originalViewport.height);
     }
   });

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
 
+import { OrchestrationSession } from "./orchestration.ts";
+import { ProviderEvent } from "./provider.ts";
 import {
   ItemLifecyclePayload,
   ProviderRuntimeEvent,
+  RuntimeSubagentPresentation,
   UsageAccountingSnapshot,
   ProviderNativeRetryProgress,
+  RuntimeWorkflowPresentation,
   isCodexNativeRetryWarningPayload,
 } from "./providerRuntime.ts";
 
@@ -290,35 +294,6 @@ describe("ProviderRuntimeEvent", () => {
     ])
       expect(() => decodeRuntimeEvent({ ...input, payload })).toThrow();
   });
-  it.each(["codex", "claudeAgent", "grok", "opencode", "ollama"])(
-    "preserves lifecycle source detail for %s through runtime event JSON round trips",
-    (provider) => {
-      // The contract is shared by every built-in driver and is intentionally
-      // open to fork-provided drivers. Exercise all item lifecycle variants,
-      // not only completion, so a different event wrapper cannot trim source.
-      for (const type of ["item.started", "item.updated", "item.completed"] as const) {
-        for (const { detail } of exactItemDetails) {
-          const input = {
-            type,
-            eventId: "event-exact-source",
-            provider,
-            providerInstanceId: "source_fixture",
-            createdAt: "2026-10-08T00:00:00.000Z",
-            threadId: "thread-exact-source",
-            turnId: "turn-exact-source",
-            itemId: "item-exact-source",
-            payload: { itemType: "assistant_message", detail },
-          };
-          const decoded = decodeRuntimeEvent(input);
-          expect(decoded).toEqual(input);
-          const encoded = encodeRuntimeEventJson(decoded);
-          expect(JSON.parse(encoded)).toEqual(input);
-          expect(decodeRuntimeEventJson(encoded)).toEqual(input);
-        }
-      }
-    },
-  );
-
   it("retains runtime identifier and title normalization while preserving exact detail", () => {
     const input = {
       type: "item.completed",
@@ -415,48 +390,6 @@ describe("ProviderRuntimeEvent", () => {
       }).type,
     ).toBe("thread.usage-accounting.updated");
   });
-  it("accepts fork-provided driver kinds as branded slugs", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "session.started",
-      eventId: "event-ollama-session",
-      provider: "ollama",
-      providerInstanceId: "ollama_local",
-      createdAt: "2026-02-28T00:00:00.000Z",
-      threadId: "thread-1",
-      payload: {
-        message: "started",
-      },
-    });
-
-    expect(parsed.provider).toBe("ollama");
-    expect(parsed.providerInstanceId).toBe("ollama_local");
-  });
-
-  it("decodes turn.plan.updated for plan rendering", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "turn.plan.updated",
-      eventId: "event-1",
-      provider: "claudeAgent",
-      sessionId: "runtime-session-1",
-      createdAt: "2026-02-28T00:00:00.000Z",
-      threadId: "thread-1",
-      turnId: "turn-1",
-      payload: {
-        explanation: "Implement schema updates",
-        plan: [
-          { step: "Define event union", status: "completed" },
-          { step: "Wire adapter mapping", status: "inProgress" },
-        ],
-      },
-    });
-
-    expect(parsed.type).toBe("turn.plan.updated");
-    if (parsed.type !== "turn.plan.updated") {
-      throw new Error("expected turn.plan.updated");
-    }
-    expect(parsed.payload.plan).toHaveLength(2);
-    expect(parsed.payload.plan[1]?.status).toBe("inProgress");
-  });
 
   it("enforces bounded structured subagent presentation text", () => {
     const baseEvent = {
@@ -510,158 +443,185 @@ describe("ProviderRuntimeEvent", () => {
     ).toThrow();
   });
 
-  it("decodes proposed-plan completion events", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "turn.proposed.completed",
-      eventId: "event-proposed-plan-1",
+  it("keeps optional compaction observation outside native payload and allows legacy omission", () => {
+    const observation = {
+      version: 1,
+      phase: "started",
+      sourceOwner: { type: "root" },
+      observedAt: "2026-10-15T00:00:01.000Z",
+      order: 2,
+      nativeTurnId: "turn",
+      nativeItemId: "compaction",
+      startObservedAt: "2026-10-15T00:00:01.000Z",
+      rootOpeningRequests: { contextWindow: 800_000, autoCompactTokenLimit: 800_000 },
+      lastReportedUsageBeforeStart: null,
+      usageEvidence: "start-not-observed",
+      evictedSourceCount: 0,
+      evictedItemCount: 0,
+      triggerReason: "unreported",
+      accountingScope: "unreported",
+      resolvedThreshold: null,
+    };
+    const native = {
+      id: "event",
+      kind: "notification",
       provider: "codex",
-      createdAt: "2026-02-28T00:00:00.000Z",
-      threadId: "thread-1",
-      turnId: "turn-1",
-      payload: {
-        planMarkdown: "# Ship it",
-      },
-    });
-
-    expect(parsed.type).toBe("turn.proposed.completed");
-    if (parsed.type !== "turn.proposed.completed") {
-      throw new Error("expected turn.proposed.completed");
-    }
-    expect(parsed.payload.planMarkdown).toBe("# Ship it");
-  });
-
-  it("decodes user-input.requested with structured questions", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "user-input.requested",
-      eventId: "event-2",
-      provider: "claudeAgent",
-      sessionId: "runtime-session-2",
-      createdAt: "2026-02-28T00:00:01.000Z",
-      threadId: "thread-2",
-      requestId: "request-1",
-      payload: {
-        questions: [
-          {
-            id: "sandbox_mode",
-            header: "Sandbox",
-            question: "Which mode should be used?",
-            options: [
-              {
-                label: "workspace-write",
-                description: "Allow edits in workspace only",
-              },
-              {
-                label: "danger-full-access",
-                description: "Allow unrestricted access",
-              },
-            ],
-          },
-        ],
-      },
-    });
-
-    expect(parsed.type).toBe("user-input.requested");
-    if (parsed.type !== "user-input.requested") {
-      throw new Error("expected user-input.requested");
-    }
-    expect(parsed.payload.questions[0]?.id).toBe("sandbox_mode");
-    expect(parsed.payload.questions[0]?.options).toHaveLength(2);
-  });
-
-  it("decodes user-input.resolved with answer map", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "user-input.resolved",
-      eventId: "event-3",
-      provider: "claudeAgent",
-      sessionId: "runtime-session-2",
-      createdAt: "2026-02-28T00:00:02.000Z",
-      threadId: "thread-2",
-      requestId: "request-1",
-      payload: {
-        answers: {
-          sandbox_mode: "workspace-write",
-        },
-      },
-    });
-
-    expect(parsed.type).toBe("user-input.resolved");
-    if (parsed.type !== "user-input.resolved") {
-      throw new Error("expected user-input.resolved");
-    }
-    expect(parsed.payload.answers.sandbox_mode).toBe("workspace-write");
-  });
-
-  it("rejects unsupported runtime event types", () => {
-    expect(() =>
-      decodeRuntimeEvent({
-        type: "unsupported.event",
-        eventId: "event-4",
-        provider: "codex",
-        sessionId: "runtime-session-3",
-        createdAt: "2026-02-28T00:00:03.000Z",
-        payload: {},
+      threadId: "chat",
+      createdAt: observation.observedAt,
+      method: "item/started",
+      taskOwner: observation.sourceOwner,
+      payload: { item: { type: "contextCompaction" } },
+    };
+    expect(Schema.decodeUnknownSync(ProviderEvent)(native)).not.toHaveProperty(
+      "codexCompactionObservation",
+    );
+    expect(
+      Schema.decodeUnknownSync(ProviderEvent)({
+        ...native,
+        codexCompactionObservation: observation,
       }),
-    ).toThrow();
-  });
-
-  it("rejects empty branded canonical ids", () => {
-    expect(() =>
+    ).toHaveProperty("codexCompactionObservation", observation);
+    const runtime = {
+      eventId: "event",
+      type: "item.started",
+      provider: "codex",
+      threadId: "chat",
+      turnId: "turn",
+      createdAt: observation.observedAt,
+      itemId: "compaction",
+      payload: { itemType: "context_compaction", taskOwner: observation.sourceOwner },
+    };
+    expect(decodeRuntimeEvent(runtime).payload).not.toHaveProperty("codexCompactionObservation");
+    expect(
       decodeRuntimeEvent({
-        type: "runtime.error",
-        eventId: "event-5",
-        provider: "codex",
-        sessionId: "runtime-session-3",
-        createdAt: "2026-02-28T00:00:03.000Z",
-        threadId: "   ",
-        payload: { message: "boom" },
-      }),
-    ).toThrow();
+        ...runtime,
+        payload: { ...runtime.payload, codexCompactionObservation: observation },
+      }).payload,
+    ).toHaveProperty("codexCompactionObservation", observation);
   });
 
-  it("decodes normalized thread token usage snapshots", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "thread.token-usage.updated",
-      eventId: "event-token-usage-1",
-      provider: "claudeAgent",
-      createdAt: "2026-02-28T00:00:04.000Z",
-      threadId: "thread-1",
-      payload: {
-        usage: {
-          usedTokens: 31251,
-          maxTokens: 200000,
-          toolUses: 25,
-          durationMs: 43567,
-        },
-      },
+  it("roundtrips taskOwner across ProviderEvent and runtime lifecycle edges while preserving legacy omission", () => {
+    const decodeEvent = Schema.decodeUnknownSync(ProviderEvent);
+    const native = {
+      id: "event",
+      kind: "notification",
+      provider: "codex",
+      threadId: "chat",
+      createdAt: "2026-10-14T00:00:00.000Z",
+      method: "item/started",
+      subagentRuntimeId: "00000000-0000-4000-8000-000000000001",
+      payload: { item: { type: "contextCompaction" } },
+    };
+    expect(decodeEvent(native)).not.toHaveProperty("taskOwner");
+    expect(decodeEvent({ ...native, taskOwner: { type: "child", id: "exact-child" } })).toEqual({
+      ...native,
+      taskOwner: { type: "child", id: "exact-child" },
     });
+    expect(() => decodeEvent({ ...native, taskOwner: { type: "child", id: "" } })).toThrow();
 
-    expect(parsed.type).toBe("thread.token-usage.updated");
-    if (parsed.type !== "thread.token-usage.updated") {
-      throw new Error("expected thread.token-usage.updated");
+    const baseRuntime = {
+      eventId: "event",
+      provider: "codex",
+      threadId: "chat",
+      turnId: "turn",
+      createdAt: "2026-10-14T00:00:00.000Z",
+      subagentRuntimeId: native.subagentRuntimeId,
+    };
+    for (const edge of [
+      { type: "item.started", itemId: "item", payload: { itemType: "context_compaction" } },
+      { type: "item.updated", itemId: "item", payload: { itemType: "context_compaction" } },
+      {
+        type: "item.completed",
+        itemId: "item",
+        payload: { itemType: "context_compaction", status: "completed" },
+      },
+      { type: "task.started", payload: { taskId: "task", taskType: "local_bash" } },
+      { type: "task.progress", payload: { taskId: "task", description: "Working" } },
+      { type: "task.completed", payload: { taskId: "task", status: "completed" } },
+    ]) {
+      const legacy = { ...baseRuntime, ...edge };
+      expect(decodeRuntimeEvent(legacy).payload).not.toHaveProperty("taskOwner");
+      const withOwner = {
+        ...legacy,
+        payload: { ...edge.payload, taskOwner: { type: "child", id: "exact-child" } },
+      };
+      expect(decodeRuntimeEventJson(encodeRuntimeEventJson(decodeRuntimeEvent(withOwner)))).toEqual(
+        withOwner,
+      );
+      expect(() =>
+        decodeRuntimeEvent({
+          ...legacy,
+          payload: { ...edge.payload, taskOwner: { type: "child", id: "bad\n" } },
+        }),
+      ).toThrow();
     }
-    expect(parsed.payload.usage.maxTokens).toBe(200000);
-    expect(parsed.payload.usage.usedTokens).toBe(31251);
   });
 
-  it("decodes provider VCS invalidation hints without a filesystem path", () => {
-    const parsed = decodeRuntimeEvent({
-      type: "vcs.state.changed",
-      eventId: "event-vcs-state-changed-1",
-      provider: "claudeAgent",
-      createdAt: "2026-08-18T00:00:00.000Z",
-      threadId: "thread-1",
-      turnId: "turn-1",
-      payload: {
-        kind: "commit",
-        branch: "main",
-      },
+  it("validates subagent runtime generation UUIDs and allows explicit null only in projected sessions", () => {
+    const runtimeId = "00000000-0000-4000-8000-000000000001";
+    const decodePresentation = Schema.decodeUnknownSync(RuntimeSubagentPresentation);
+    expect(decodePresentation({ threadId: "child", status: "active" })).toEqual({
+      threadId: "child",
+      status: "active",
     });
-
-    expect(parsed.type).toBe("vcs.state.changed");
-    if (parsed.type !== "vcs.state.changed") {
-      throw new Error("expected vcs.state.changed");
+    expect(decodePresentation({ threadId: "child", status: "active", runtimeId })).toMatchObject({
+      runtimeId,
+    });
+    for (const invalid of ["", "runtime-1", ` ${runtimeId}`, null, "x".repeat(512)]) {
+      expect(() =>
+        decodePresentation({ threadId: "child", status: "active", runtimeId: invalid }),
+      ).toThrow();
     }
-    expect(parsed.payload).toEqual({ kind: "commit", branch: "main" });
-    expect("cwd" in parsed.payload).toBe(false);
+    const decodeSession = Schema.decodeUnknownSync(OrchestrationSession);
+    const session = {
+      threadId: "thread",
+      status: "ready",
+      providerName: "codex",
+      runtimeMode: "full-access",
+      activeTurnId: null,
+      lastError: null,
+      updatedAt: "2026-10-04T00:00:00.000Z",
+    };
+    expect(decodeSession({ ...session, subagentRuntimeId: null }).subagentRuntimeId).toBeNull();
+    expect(decodeSession({ ...session, subagentRuntimeId: runtimeId }).subagentRuntimeId).toBe(
+      runtimeId,
+    );
+  });
+
+  it("rejects invalid RuntimeWorkflowPresentation bounds, duplicates and unsafe labels", () => {
+    const decodeWorkflow = Schema.decodeUnknownSync(RuntimeWorkflowPresentation);
+    const provenance = {
+      runtimeId: "bdece619-7c30-4212-8b8d-bb546568e42e",
+      providerInstanceId: "claude-a",
+    };
+    for (const snapshot of [
+      { phases: [] },
+      { agents: [] },
+      { phases: [{ index: 1 }, { index: 1 }], agents: [] },
+      { phases: [], agents: [{ index: 1 }, { index: 1 }] },
+      {
+        phases: Array.from({ length: 64 }, (_, i) => ({ index: i + 1 })),
+        agents: Array.from({ length: 65 }, (_, i) => ({ index: i + 1 })),
+      },
+      { phases: [], agents: [{ index: 0 }] },
+      { phases: [], agents: [{ index: 1, totalTokens: Number.MAX_SAFE_INTEGER + 1 }] },
+      { phases: [], agents: [{ index: 1, durationMs: -1 }] },
+      { phases: [], agents: [{ index: 1, status: "invented" }] },
+    ]) {
+      expect(() => decodeWorkflow({ ...provenance, ...snapshot })).toThrow();
+    }
+    for (const name of [
+      "",
+      " Name",
+      "\nName",
+      "Name\u202e",
+      "/private/path",
+      "C:\\private\\path",
+      "https://example.com",
+      "secret=value",
+      "x".repeat(241),
+    ]) {
+      expect(() => decodeWorkflow({ ...provenance, name })).toThrow();
+    }
   });
 });

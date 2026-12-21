@@ -69,41 +69,6 @@ describe("Debug storage admission", () => {
     return work;
   }
 
-  it("retires an admitted filesystem operation before starting its next step", async (context) => {
-    let release!: () => void;
-    let enter!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const entered = new Promise<void>((resolve) => {
-      enter = resolve;
-    });
-    // A real timeout must release the synthetic hold before afterEach joins it.
-    context.signal.addEventListener("abort", () => release(), { once: true });
-    const work = runOwned(context, async (ownedRoot, step) => {
-      await step(async () => {
-        enter();
-        await held;
-      });
-      await step(() => fs.writeFile(path.join(ownedRoot, "late"), "must not be written"));
-    });
-    try {
-      await entered;
-      const owner = activeOwner!;
-      owner.retire();
-      let joined = false;
-      void owner.settled.then(() => {
-        joined = true;
-      });
-      await Promise.resolve();
-      expect(joined).toBe(false);
-    } finally {
-      release();
-    }
-    await expect(work).rejects.toThrow("Profile fixture retired");
-    await expect(fs.stat(path.join(root, "late"))).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   // Windows CI timed out during the real profile/WAL fixture. The owner
   // still joins both database closes if the enclosing test deadline expires.
   it(

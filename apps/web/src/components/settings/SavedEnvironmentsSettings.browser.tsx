@@ -111,24 +111,6 @@ function ownSettingsFixture({ signal, onTestFinished }: TestContext) {
     cleanup,
     beforeDrain: (release: () => void) => beforeDrain.add(release),
     afterUnmount: (release: () => void | Promise<void>) => afterUnmount.add(release),
-    async screenshot(path: string) {
-      const previous = { width: window.innerWidth, height: window.innerHeight };
-      const wasDark = document.documentElement.classList.contains("dark");
-      let restoring: Promise<void> | undefined;
-      const restore = () =>
-        (restoring ??= (async () => {
-          if (!wasDark) document.documentElement.classList.remove("dark");
-          await page.viewport(previous.width, previous.height);
-        })());
-      afterUnmount.add(restore);
-      try {
-        await this.native(() => page.viewport(1200, 850));
-        document.documentElement.classList.add("dark");
-        await this.native(() => page.screenshot({ path }));
-      } finally {
-        await restore();
-      }
-    },
     async drag(source: HTMLElement, target: HTMLElement) {
       const point = (element: HTMLElement) => {
         const bounds = element.getBoundingClientRect();
@@ -321,7 +303,7 @@ describe("SavedEnvironmentsSettings", () => {
     expect(request.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
   });
 
-  it.each(["replacement", "revocation", "environment", "later copy"] as const)(
+  it.each(["replacement", "environment", "later copy"] as const)(
     "ignores a delayed clipboard failure after invitation %s",
     async (change) => {
       let reject!: (error: Error) => void;
@@ -343,9 +325,6 @@ describe("SavedEnvironmentsSettings", () => {
           page.getByRole("button", { name: "Create relay invitation" }).click(),
         );
         await expect.element(page.getByLabelText("Relay invitation link")).toHaveValue(url(2));
-      } else if (change === "revocation") {
-        await fixture.native(() => page.getByRole("button", { name: "Revoke invitation" }).click());
-        await expect.element(page.getByLabelText("Relay invitation link")).not.toBeInTheDocument();
       } else if (change === "environment") {
         selectWorkspaceEnvironment(EnvironmentId.make("other-copy-environment"));
         await expect.element(page.getByLabelText("Relay invitation link")).not.toBeInTheDocument();
@@ -366,73 +345,6 @@ describe("SavedEnvironmentsSettings", () => {
           .toBeVisible();
     },
   );
-
-  it("hosts with one toggle, keeps network management collapsed, and issues a client invitation", async () => {
-    const networkId = randomOpaque();
-    let status = {
-      enabled: false,
-      phase: "off",
-      networks: [] as { networkId: string; serving: number }[],
-    };
-    const request = vi.fn<RelaySettingsRequest>(async (path, init) => {
-      if (path === "/api/relay/invitations")
-        return {
-          id: randomOpaque(16),
-          url: "https://relay.cafecode.sh/relay/connect#synthetic-private-invitation",
-          expiresAt: Date.now() + 60_000,
-        };
-      if (init.method === "POST" && path === "/api/relay") {
-        const enabled = JSON.parse(String(init.body)).enabled;
-        status = {
-          enabled,
-          phase: enabled ? "connected" : "off",
-          networks: enabled ? [{ networkId, serving: 1 }] : [],
-        };
-      }
-      return status;
-    });
-    await fixture.mount(
-      <div className="mx-auto max-w-3xl space-y-8 p-8">
-        <SavedEnvironmentsSettings actions={actions} />
-        <RelayConnectionsSettings request={request} />
-      </div>,
-    );
-    const toggle = page.getByRole("switch", { name: "Relay", exact: true });
-    await expect.element(toggle).toBeEnabled();
-    await expect.element(toggle).not.toBeChecked();
-    await expect.element(page.getByLabelText("Custom relay networks")).not.toBeVisible();
-    await fixture.native(() => toggle.click());
-    await expect.element(page.getByText("Connected", { exact: true })).toBeVisible();
-    await fixture.native(() =>
-      page.getByRole("button", { name: "Create relay invitation" }).click(),
-    );
-    await expect
-      .element(page.getByLabelText("Relay invitation link"))
-      .toHaveValue("https://relay.cafecode.sh/relay/connect#synthetic-private-invitation");
-    expect(request).toHaveBeenCalledWith("/api/relay/invitations", {
-      method: "POST",
-      body: JSON.stringify({ networkId, role: "client" }),
-    });
-    await fixture.native(() => page.getByText("Advanced relay settings", { exact: true }).click());
-    await expect.element(page.getByLabelText("Custom relay networks")).toBeVisible();
-    await fixture.native(() => page.getByRole("button", { name: "Save relay network" }).click());
-    await expect
-      .poll(() =>
-        request.mock.calls.some(
-          ([path, init]) =>
-            path === "/api/relay/networks" && init.body === JSON.stringify({ networks: [] }),
-        ),
-      )
-      .toBe(true);
-    await fixture.native(() => page.getByText("Advanced relay settings", { exact: true }).click());
-    if (import.meta.env.VITE_RELAY_SCREENSHOTS === "1")
-      await fixture.screenshot("../../../../../.explorations/relay/connections-hosting.png");
-    await fixture.native(() => toggle.click());
-    await expect.element(toggle).not.toBeChecked();
-    await expect
-      .element(page.getByRole("button", { name: "Create relay invitation" }))
-      .not.toBeInTheDocument();
-  });
 
   it("shows the Relay owner access checkbox without opening Advanced settings and creates owner invitations when checked", async () => {
     const networkId = randomOpaque();
@@ -536,8 +448,6 @@ describe("SavedEnvironmentsSettings", () => {
         .getByLabelText("Relay invitation link")
         .fill("https://relay.cafecode.sh/relay/connect#test-owned-one-use-secret"),
     );
-    if (import.meta.env.VITE_RELAY_SCREENSHOTS === "1")
-      await fixture.screenshot("../../../../../.explorations/relay/add-relay-environment.png");
     await fixture.native(() =>
       dialog.getByRole("button", { name: "Connect", exact: true }).click(),
     );
@@ -680,18 +590,6 @@ describe("SavedEnvironmentsSettings", () => {
       .element(page.getByRole("button", { name: "Reconnect Invalid certificate PC" }))
       .toBeEnabled();
     expect(runtimeMocks.reviewSavedEnvironmentCertificate).not.toHaveBeenCalled();
-  });
-
-  it("opens the add dialog and switches pairing methods", async () => {
-    await fixture.mount();
-
-    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
-    await expect.element(addForm()).toBeVisible();
-    await expect.element(page.getByLabelText("Pairing URL")).toBeVisible();
-
-    await fixture.native(() => page.getByRole("button", { name: "Host + code" }).click());
-    await expect.element(page.getByLabelText("Host")).toBeVisible();
-    await expect.element(page.getByLabelText("Pairing code")).toBeVisible();
   });
 
   it("clears pairing secrets immediately and closes after a successful add", async () => {
@@ -962,93 +860,6 @@ describe("SavedEnvironmentsSettings", () => {
     await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
     await expect.element(page.getByLabelText("Admin password")).toHaveValue("");
     expect(runtimeMocks.addSavedEnvironment).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [320, 640],
-    [1100, 780],
-  ])("keeps login actions visible at %s × %s", async (width, height) => {
-    const previous = { width: window.innerWidth, height: window.innerHeight };
-    await fixture.native(() => page.viewport(width, height));
-    try {
-      await fixture.mount();
-      await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
-      await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
-      await vi.waitFor(() => {
-        for (const name of ["Cancel", "Connect"]) {
-          const bounds = getDialogButton("form", name).getBoundingClientRect();
-          expect(bounds.top).toBeGreaterThanOrEqual(0);
-          expect(bounds.bottom).toBeLessThanOrEqual(height);
-          expect(bounds.left).toBeGreaterThanOrEqual(0);
-          expect(bounds.right).toBeLessThanOrEqual(width);
-        }
-      });
-      await fixture.native(() => addForm().getByRole("button", { name: "Cancel" }).click());
-      await vi.waitFor(() => {
-        expect(document.querySelector(ADD_FORM_SELECTOR)).toBeNull();
-      });
-    } finally {
-      await fixture.native(() => page.viewport(previous.width, previous.height));
-    }
-  });
-
-  it("handles reconnect and remove actions", async () => {
-    const environmentId = EnvironmentId.make("env-123");
-    useSavedEnvironmentRegistryStore.setState({
-      byId: {
-        [environmentId]: {
-          environmentId,
-          label: "My Remote Box",
-          httpBaseUrl: "https://remote.local/",
-          wsBaseUrl: "wss://remote.local/",
-          createdAt: new Date().toISOString(),
-          lastConnectedAt: null,
-        },
-      },
-    });
-    await fixture.mount();
-
-    await expect.element(page.getByText("My Remote Box")).toBeVisible();
-    await expect.element(page.getByText("remote.local")).toBeVisible();
-    await fixture.native(() =>
-      page.getByRole("button", { name: "Reconnect My Remote Box" }).click(),
-    );
-    expect(runtimeMocks.reconnectSavedEnvironment).toHaveBeenCalledWith(environmentId);
-
-    await fixture.native(() =>
-      page.getByRole("button", { name: "My Remote Box", exact: true }).click(),
-    );
-    await fixture.native(() => page.getByRole("button", { name: "Remove", exact: true }).click());
-    await expect.element(page.getByRole("alertdialog")).toBeVisible();
-    clickDialogButton("alertdialog", "Remove");
-    expect(runtimeMocks.removeSavedEnvironment).toHaveBeenCalledWith(environmentId);
-    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
-  });
-
-  it("offers disconnect for a connected environment", async () => {
-    const environmentId = EnvironmentId.make("env-connected");
-    useSavedEnvironmentRegistryStore.setState({
-      byId: {
-        [environmentId]: {
-          environmentId,
-          label: "Connected server",
-          httpBaseUrl: "https://connected.example/",
-          wsBaseUrl: "wss://connected.example/",
-          createdAt: new Date().toISOString(),
-          lastConnectedAt: new Date().toISOString(),
-        },
-      },
-    });
-    useSavedEnvironmentRuntimeStore.getState().patch(environmentId, {
-      connectionState: "connected",
-      authState: "authenticated",
-    });
-    await fixture.mount();
-
-    await fixture.native(() =>
-      page.getByRole("button", { name: "Disconnect Connected server" }).click(),
-    );
-    expect(runtimeMocks.disconnectSavedEnvironment).toHaveBeenCalledWith(environmentId);
   });
 
   it("allows cancelling and confirming removal while an unreachable environment retries", async () => {

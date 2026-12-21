@@ -1,12 +1,12 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as TestSqliteClient from "../TestSqliteClient.ts";
 import { runMigrations } from "../Migrations.ts";
 
-it.layer(TestSqliteClient.layerMemory())("094_CodexContextWindowOverride", (it) => {
+describe("Session policy constraint migrations (081, 094, 098)", () => {
   it.effect(
-    "preserves legacy unknown policy and all prior rows, while fencing exact requested/materialized integers",
+    "094: preserves legacy unknown policy and all prior rows, while fencing exact requested/materialized integers",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -94,6 +94,122 @@ it.layer(TestSqliteClient.layerMemory())("094_CodexContextWindowOverride", (it) 
           [{ event_id: "numeric-context" }, { event_id: "reset-context" }],
         );
         assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
-      }),
+      }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+  );
+
+  it.effect(
+    "081: retains legacy parent/session rows, indexes and child admission while adding unknown policy",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 80 });
+        yield* sql`INSERT INTO projection_threads(thread_id, project_id, title, created_at, updated_at)
+      VALUES ('legacy', NULL, 'Legacy', '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z')`;
+        yield* sql`INSERT INTO projection_thread_sessions(thread_id, status, provider_name, provider_instance_id, runtime_mode, active_turn_id, last_error, updated_at)
+      VALUES ('legacy', 'ready', 'codex', 'codex', 'approval-required', NULL, NULL, '2026-10-03T00:00:00.000Z')`;
+        yield* sql`INSERT INTO attachment_content_commitments VALUES ('retained', 'legacy', ${"a".repeat(64)}, 64)`;
+        const schema =
+          yield* sql`SELECT name, type, sql FROM sqlite_schema WHERE type IN ('index', 'trigger') ORDER BY name`;
+        const children = yield* sql`SELECT * FROM attachment_content_commitments`;
+        // Keep this migration's schema-only assertion scoped to migration 081.
+        // Later migrations intentionally add their own indexes and triggers.
+        yield* runMigrations({ toMigrationInclusive: 81 });
+        assert.deepEqual(
+          yield* sql`SELECT thread_id, title, subagent_limits_json FROM projection_threads`,
+          [{ thread_id: "legacy", title: "Legacy", subagent_limits_json: null }],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT thread_id, max_concurrent_subagents, max_concurrent_subagents_known FROM projection_thread_sessions`,
+          [
+            {
+              thread_id: "legacy",
+              max_concurrent_subagents: null,
+              max_concurrent_subagents_known: 0,
+            },
+          ],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT name, type, sql FROM sqlite_schema WHERE type IN ('index', 'trigger') ORDER BY name`,
+          schema,
+        );
+        assert.deepEqual(yield* sql`SELECT * FROM attachment_content_commitments`, children);
+        assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
+        for (const invalid of [0, -1, 1.5, 65]) {
+          assert.equal(
+            (yield* Effect.result(
+              sql`UPDATE projection_thread_sessions SET max_concurrent_subagents = ${invalid}, max_concurrent_subagents_known = 1 WHERE thread_id = 'legacy'`,
+            ))._tag,
+            "Failure",
+          );
+        }
+        assert.equal(
+          (yield* Effect.result(
+            sql`UPDATE projection_thread_sessions SET max_concurrent_subagents = 4, max_concurrent_subagents_known = 0 WHERE thread_id = 'legacy'`,
+          ))._tag,
+          "Failure",
+        );
+        yield* sql`UPDATE projection_thread_sessions SET max_concurrent_subagents = 4, max_concurrent_subagents_known = 1 WHERE thread_id = 'legacy'`;
+        yield* sql`UPDATE projection_thread_sessions SET max_concurrent_subagents = NULL, max_concurrent_subagents_known = 1 WHERE thread_id = 'legacy'`;
+        assert.deepEqual(
+          yield* sql`SELECT max_concurrent_subagents_known FROM projection_thread_sessions`,
+          [{ max_concurrent_subagents_known: 1 }],
+        );
+      }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+  );
+
+  it.effect(
+    "098: keeps historical context pairing unknown and preserves prior rows and schema objects",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 97 });
+        yield* sql`INSERT INTO projection_thread_sessions(thread_id, status, provider_name,
+        provider_instance_id, runtime_mode, active_turn_id, last_error, updated_at,
+        codex_context_window_override, codex_context_window_override_known)
+        VALUES ('legacy-pairing', 'ready', 'codex', 'codex', 'full-access', NULL, NULL,
+          '2026-10-14T00:00:00.000Z', 800000, 1)`;
+        const before = yield* sql`SELECT * FROM projection_thread_sessions`;
+        const objects = yield* sql`SELECT name, type, sql FROM sqlite_schema
+        WHERE type IN ('index', 'trigger') ORDER BY name`;
+        yield* runMigrations({ toMigrationInclusive: 99 });
+        const rows = yield* sql`SELECT * FROM projection_thread_sessions`;
+        assert.equal(rows.length, 1);
+        const {
+          codex_auto_compact_token_limit: value,
+          codex_auto_compact_token_limit_known: known,
+          ...retained
+        } = rows[0]!;
+        assert.equal(value, null);
+        assert.equal(known, 0);
+        assert.deepEqual(retained, before[0]);
+        assert.deepEqual(
+          yield* sql`SELECT name, type, sql FROM sqlite_schema
+        WHERE type IN ('index', 'trigger') ORDER BY name`,
+          objects,
+        );
+        for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+          assert.equal(
+            (yield* Effect.result(sql`UPDATE projection_thread_sessions
+          SET codex_auto_compact_token_limit = ${invalid}, codex_auto_compact_token_limit_known = 1`))
+              ._tag,
+            "Failure",
+          );
+        assert.equal(
+          (yield* Effect.result(sql`UPDATE projection_thread_sessions
+        SET codex_auto_compact_token_limit = 800000, codex_auto_compact_token_limit_known = 0`))
+            ._tag,
+          "Failure",
+        );
+        for (const valid of [1, 800_000, Number.MAX_SAFE_INTEGER, null]) {
+          yield* sql`UPDATE projection_thread_sessions SET codex_auto_compact_token_limit = ${valid},
+          codex_auto_compact_token_limit_known = 1`;
+          assert.deepEqual(
+            yield* sql`SELECT codex_auto_compact_token_limit AS value,
+          codex_auto_compact_token_limit_known AS known FROM projection_thread_sessions`,
+            [{ value: valid, known: 1 }],
+          );
+        }
+        assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
+      }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
   );
 });

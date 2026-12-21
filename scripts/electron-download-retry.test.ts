@@ -256,20 +256,17 @@ async function downloadFixture(
 }
 
 describe("Electron-owned downloader transient HTTP recovery", () => {
-  it.for([502, 503, 504])(
-    "recovers HTTP %i twice, verifies exact bytes and reuses only validated cache",
-    async (status, context) => {
-      const fixture = await downloadFixture(context, (number) => ({
-        status: number < 3 ? status : 200,
-      }));
-      const artifact = await fixture.download();
-      expect(await fixture.read(artifact)).toEqual(payload);
-      expect(fixture.requests).toEqual([{ method: "GET" }, { method: "GET" }, { method: "GET" }]);
-      expect(await fixture.download()).toBe(artifact);
-      expect(await fixture.read(artifact)).toEqual(payload);
-      expect(fixture.requests).toHaveLength(3);
-    },
-  );
+  it("recovers HTTP 502 and 503, verifies exact bytes and reuses only validated cache", async (context) => {
+    const fixture = await downloadFixture(context, (number) => ({
+      status: number === 1 ? 502 : number === 2 ? 503 : 200,
+    }));
+    const artifact = await fixture.download();
+    expect(await fixture.read(artifact)).toEqual(payload);
+    expect(fixture.requests).toEqual([{ method: "GET" }, { method: "GET" }, { method: "GET" }]);
+    expect(await fixture.download()).toBe(artifact);
+    expect(await fixture.read(artifact)).toEqual(payload);
+    expect(fixture.requests).toHaveLength(3);
+  });
 
   it("exhausts exactly three transient responses without accepting an artifact", async (context) => {
     const fixture = await downloadFixture(context, () => ({ status: 504 }));

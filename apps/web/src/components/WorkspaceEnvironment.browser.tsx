@@ -4,9 +4,11 @@ import { useSyncExternalStore } from "react";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_CLIENT_SETTINGS,
+  type OrchestrationShellSnapshot,
   type ServerConfig,
 } from "@cafecode/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -42,7 +44,10 @@ vi.mock("../localApi", () => ({
   }),
   readLocalApi: () => undefined,
 }));
-import { writePrimaryEnvironmentDescriptor } from "../environments/primary";
+import {
+  resetPrimaryEnvironmentDescriptorForTests,
+  writePrimaryEnvironmentDescriptor,
+} from "../environments/primary";
 import {
   useSavedEnvironmentRegistryStore,
   useSavedEnvironmentRuntimeStore,
@@ -53,6 +58,7 @@ import { useSettings } from "../hooks/useSettings";
 import { useHasUnseenThreadCompletions } from "./sidebar/unseenCompletions";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { resetServerStateForTests, setServerConfigSnapshot } from "../rpc/serverState";
+import { recordWsConnectionOpened, resetWsConnectionStateForTests } from "../rpc/wsConnectionState";
 import {
   resetWorkspaceEnvironmentForTests,
   selectWorkspaceEnvironment,
@@ -61,6 +67,7 @@ import {
   WorkspaceEnvironmentProvider,
 } from "../environments/workspace";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { InitialBackendBootstrapSurface } from "./InitialBackendBootstrapSurface";
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { useTheme } from "../hooks/useTheme";
 import { useSettingsBackNavigation } from "../hooks/useSettingsBackNavigation";
@@ -84,7 +91,9 @@ beforeEach(() => {
   fixture.params = {};
   fixture.pathname = "/";
   fixture.navigate.mockReset();
-  useStore.setState({ environmentStateById: {} });
+  resetWsConnectionStateForTests();
+  resetPrimaryEnvironmentDescriptorForTests();
+  useStore.setState({ activeEnvironmentId: null, environmentStateById: {} });
   useSavedEnvironmentRuntimeStore.setState({ byId: {} });
   resetServerStateForTests();
   resetWorkspaceEnvironmentForTests();
@@ -107,6 +116,10 @@ afterEach(async () => {
   // Join this same completion before the next case's store/global reset. A
   // rejected cleanup keeps its lease rather than treating rejection as close.
   await retireSettingsThemeCase?.();
+  resetWsConnectionStateForTests();
+  Reflect.deleteProperty(window, "desktopBridge");
+  resetPrimaryEnvironmentDescriptorForTests();
+  useStore.setState({ activeEnvironmentId: null, environmentStateById: {} });
 });
 
 function Catalog() {
@@ -241,65 +254,23 @@ it("keeps Settings on its section when switching, isolates themes and returns to
   const remoteThemeKey = `${themeKey}:server:remote`;
   const localTheme = localStorage.getItem(themeKey);
   const remoteTheme = localStorage.getItem(remoteThemeKey);
-  type Phase =
-    | "render"
-    | "initial-theme"
-    | "remote-open"
-    | "remote-choice"
-    | "remote-theme"
-    | "use-light"
-    | "use-dark"
-    | "remote-back"
-    | "local-open"
-    | "local-choice"
-    | "local-theme"
-    | "local-back"
-    | "retirement"
-    | "unmount";
-  const started = performance.now();
-  const phases: { phase: Phase; state: "entered" | "settled"; count: number; elapsedMs: number }[] =
-    [];
-  let observationsRetired = false;
   let retired = false;
-  let nativeStarts = 0;
   let mountedScreen: Awaited<ReturnType<typeof render>> | undefined;
   let pendingRender: ReturnType<typeof render> | undefined;
   let cleanupPromise: Promise<void> | undefined;
   let restoreHistoryBack: (() => void) | undefined;
   let storagePrepared = false;
   const pending = new Set<Promise<unknown>>();
-  const mark = (phase: Phase, state: "entered" | "settled") => {
-    try {
-      if (observationsRetired) return;
-      if (phases.length === 16) phases.shift();
-      const elapsed = performance.now() - started;
-      phases.push({
-        phase,
-        state,
-        count: Math.min(8, nativeStarts),
-        elapsedMs: Number.isFinite(elapsed)
-          ? Math.max(0, Math.min(60_000, Math.floor(elapsed)))
-          : 0,
-      });
-    } catch {
-      /* Fixed passive observations never replace a native/assertion failure. */
-    }
-  };
   const assertActive = () => {
     if (retired || context.signal.aborted) throw new Error("Workspace theme fixture retired");
   };
-  const own = <T,>(phase: Phase, start: () => Promise<T>, native = false): Promise<T> => {
+  const own = <T,>(start: () => Promise<T>): Promise<T> => {
     assertActive();
-    if (native) nativeStarts += 1;
-    mark(phase, "entered");
     const result = start();
     pending.add(result);
-    // Keep the original native promise/error. These reactions only account for
-    // its settlement; every caller fences again before its next continuation.
     void result.then(
       () => {
         pending.delete(result);
-        if (!retired && !context.signal.aborted) mark(phase, "settled");
       },
       () => {
         pending.delete(result);
@@ -308,9 +279,7 @@ it("keeps Settings on its section when switching, isolates themes and returns to
     return result;
   };
   const retire = () => {
-    if (retired) return;
     retired = true;
-    mark("retirement", "entered");
   };
   const cleanup = (): Promise<void> => {
     if (cleanupPromise) return cleanupPromise;
@@ -318,14 +287,12 @@ it("keeps Settings on its section when switching, isolates themes and returns to
     cleanupPromise = (async () => {
       try {
         // Keep the controls and captured globals intact until the exact render
-        // and original native calls settle. Never join the body/finalizer itself.
+        // and original native calls settle.
         await Promise.allSettled([...pending]);
         const acquired = pendingRender ? (await Promise.allSettled([pendingRender]))[0] : undefined;
         const mounted =
           mountedScreen ?? (acquired?.status === "fulfilled" ? acquired.value : undefined);
-        mark("unmount", "entered");
         await mounted?.unmount();
-        mark("unmount", "settled");
         restoreHistoryBack?.();
         if (storagePrepared) {
           if (localTheme === null) localStorage.removeItem(themeKey);
@@ -333,29 +300,16 @@ it("keeps Settings on its section when switching, isolates themes and returns to
           if (remoteTheme === null) localStorage.removeItem(remoteThemeKey);
           else localStorage.setItem(remoteThemeKey, remoteTheme);
         }
-        mark("retirement", "settled");
         if (retireSettingsThemeCase === cleanup) retireSettingsThemeCase = undefined;
       } finally {
-        observationsRetired = true;
         context.signal.removeEventListener("abort", retire);
       }
     })();
     return cleanupPromise;
   };
-  // Install public retirement/completion ownership before globals change or
-  // render starts. A late resolved render still belongs to cleanup, not a new case.
   retireSettingsThemeCase = cleanup;
   context.signal.addEventListener("abort", retire, { once: true });
   context.onTestFinished(cleanup);
-  context.onTestFailed(() => {
-    try {
-      console.error(
-        `Synthetic workspace theme phases (phase:state:count:ms): ${phases.map(({ phase, state, count, elapsedMs }) => `${phase}:${state}:${count}:${elapsedMs}`).join(",")}`,
-      );
-    } catch {
-      /* No source, DOM, storage values, paths or raw errors enter diagnostics. */
-    }
-  });
   if (context.signal.aborted) retire();
   let bodyFailed = false;
   try {
@@ -365,7 +319,7 @@ it("keeps Settings on its section when switching, isolates themes and returns to
     localStorage.removeItem(remoteThemeKey);
     const historyBack = vi.spyOn(window.history, "back").mockImplementation(() => {});
     restoreHistoryBack = () => historyBack.mockRestore();
-    pendingRender = own("render", () =>
+    pendingRender = own(() =>
       render(
         <WorkspaceEnvironmentProvider>
           <WorkspaceEnvironmentSelector />
@@ -376,63 +330,33 @@ it("keeps Settings on its section when switching, isolates themes and returns to
     const screen = await pendingRender;
     assertActive();
     mountedScreen = screen;
-    await own("initial-theme", () =>
-      expect.element(screen.getByTestId("theme")).toHaveTextContent("light"),
-    );
+    await own(() => expect.element(screen.getByTestId("theme")).toHaveTextContent("light"));
     assertActive();
-    await own(
-      "remote-open",
-      () => screen.getByRole("combobox", { name: "Workspace server" }).click(),
-      true,
-    );
+    await own(() => screen.getByRole("combobox", { name: "Workspace server" }).click());
     assertActive();
-    await own(
-      "remote-choice",
-      () => page.getByRole("option", { name: "PC (offline)", exact: true }).click(),
-      true,
-    );
+    await own(() => page.getByRole("option", { name: "PC (offline)", exact: true }).click());
     assertActive();
     expect(fixture.navigate).not.toHaveBeenCalled();
-    await own("remote-theme", () =>
-      expect.element(screen.getByTestId("theme")).toHaveTextContent("dark"),
-    );
+    await own(() => expect.element(screen.getByTestId("theme")).toHaveTextContent("dark"));
     assertActive();
-    await own("use-light", () => screen.getByRole("button", { name: "Use light" }).click(), true);
+    await own(() => screen.getByRole("button", { name: "Use light" }).click());
     assertActive();
-    await own("use-dark", () => screen.getByRole("button", { name: "Use dark" }).click(), true);
+    await own(() => screen.getByRole("button", { name: "Use dark" }).click());
     assertActive();
     expect(localStorage.getItem(themeKey)).toBe("light");
     expect(localStorage.getItem(remoteThemeKey)).toBe("dark");
-    await own(
-      "remote-back",
-      () => screen.getByRole("button", { name: "Back", exact: true }).click(),
-      true,
-    );
+    await own(() => screen.getByRole("button", { name: "Back", exact: true }).click());
     assertActive();
     expect(fixture.navigate).toHaveBeenCalledWith({ to: "/" });
     expect(historyBack).not.toHaveBeenCalled();
-    await own(
-      "local-open",
-      () => screen.getByRole("combobox", { name: "Workspace server" }).click(),
-      true,
-    );
+    await own(() => screen.getByRole("combobox", { name: "Workspace server" }).click());
     assertActive();
-    await own(
-      "local-choice",
-      () => page.getByRole("option", { name: "Local server", exact: true }).click(),
-      true,
-    );
+    await own(() => page.getByRole("option", { name: "Local server", exact: true }).click());
     assertActive();
-    await own("local-theme", () =>
-      expect.element(screen.getByTestId("theme")).toHaveTextContent("light"),
-    );
+    await own(() => expect.element(screen.getByTestId("theme")).toHaveTextContent("light"));
     assertActive();
     fixture.navigate.mockClear();
-    await own(
-      "local-back",
-      () => screen.getByRole("button", { name: "Back", exact: true }).click(),
-      true,
-    );
+    await own(() => screen.getByRole("button", { name: "Back", exact: true }).click());
     assertActive();
     expect(historyBack).toHaveBeenCalledOnce();
     expect(fixture.navigate).not.toHaveBeenCalled();
@@ -590,135 +514,119 @@ it("keeps the workspace selector absent until a remote connection is saved", asy
     .not.toBeInTheDocument();
 });
 
-it("keeps long server labels usable in a narrow sidebar and cancels without switching", async ({
-  onTestFinished,
-  signal,
-}) => {
-  const root = document.documentElement;
-  const originalFontSize = root.style.fontSize;
-  const originallyDark = root.classList.contains("dark");
-  const label = "Salt's MacBook Pro with a very long server name";
+it("boots from InitialBackendBootstrapSurface and publishes sanitized readiness telemetry", async () => {
+  const publishDebugSnapshot = vi.fn().mockResolvedValue(undefined);
+  window.desktopBridge = {
+    getDebugEndpointState: vi.fn().mockResolvedValue({ enabled: true, url: null }),
+    publishDebugSnapshot,
+  } as unknown as NonNullable<typeof window.desktopBridge>;
+  writePrimaryEnvironmentDescriptor({
+    environmentId: local,
+    label: "Bootstrap environment",
+    platform: { os: "darwin", arch: "arm64" },
+    serverVersion: "0.0.0-test",
+    capabilities: { repositoryIdentity: true },
+  });
+  useStore.setState({ activeEnvironmentId: local, environmentStateById: {} });
+
   const host = document.createElement("div");
-  host.style.width = "208px";
-  let retired = false;
-  let screen: Awaited<ReturnType<typeof render>> | undefined;
-  let pendingRender: ReturnType<typeof render> | undefined;
-  let cleanupPromise: Promise<void> | undefined;
-  const pending = new Set<Promise<unknown>>();
-  const requireActive = () => {
-    if (retired) throw new Error("Workspace menu containment fixture retired");
-  };
-  const own = <T,>(operation: () => Promise<T>): Promise<T> => {
-    requireActive();
-    const result = operation();
-    pending.add(result);
-    // Track both outcomes without replacing the original native action/error.
-    void result.then(
-      () => pending.delete(result),
-      () => pending.delete(result),
-    );
-    return result;
-  };
-  const retire = () => {
-    retired = true;
-  };
-  const cleanup = () => {
-    if (cleanupPromise) return cleanupPromise;
-    retire();
-    cleanupPromise = (async () => {
-      try {
-        // Keep the exact controls mounted until admitted native actions close.
-        // Retirement prevents any late continuation from starting another one.
-        await Promise.allSettled([...pending]);
-        const mounted = screen ?? (await pendingRender);
-        await mounted?.unmount();
-      } finally {
-        root.style.fontSize = originalFontSize;
-        root.classList.toggle("dark", originallyDark);
-        host.remove();
-        signal.removeEventListener("abort", retire);
-      }
-    })();
-    return cleanupPromise;
-  };
-  onTestFinished(cleanup);
-  signal.addEventListener("abort", retire, { once: true });
-  if (signal.aborted) retire();
-  let bodyFailed = false;
+  document.body.append(host);
+  const screen = await render(
+    <AppAtomRegistryProvider>
+      <InitialBackendBootstrapSurface>
+        <div data-testid="bootstrapped-workspace">Workspace loaded</div>
+      </InitialBackendBootstrapSurface>
+    </AppAtomRegistryProvider>,
+    { container: host },
+  );
   try {
-    requireActive();
-    writePrimaryEnvironmentDescriptor({ environmentId: local, label } as never);
-    document.body.append(host);
-    pendingRender = own(() =>
-      render(
-        <WorkspaceEnvironmentProvider>
-          <WorkspaceEnvironmentSelector />
-          <Current />
-        </WorkspaceEnvironmentProvider>,
-        { container: host },
-      ),
+    expect(document.querySelector('[data-testid="initial-backend-bootstrap-loading"]')).not.toBe(
+      null,
     );
-    screen = await pendingRender;
-    requireActive();
-    for (const dark of [false, true]) {
-      requireActive();
-      root.classList.toggle("dark", dark);
-      for (const scale of [80, 100, 130]) {
-        requireActive();
-        root.style.fontSize = `${scale}%`;
-        const trigger = screen.getByRole("combobox", { name: "Workspace server" });
-        const triggerElement = trigger.element();
-        const triggerBounds = triggerElement.getBoundingClientRect();
-        const hostBounds = host.getBoundingClientRect();
-        // Protect usable hit targets and clipping, not icon alignment, exact
-        // popup/trigger width, theme colors or transient animation geometry.
-        expect(triggerBounds.left).toBeGreaterThanOrEqual(hostBounds.left);
-        expect(triggerBounds.right).toBeLessThanOrEqual(hostBounds.right);
-        await own(() => trigger.click());
-        requireActive();
-        await own(() => expect.element(page.getByRole("listbox")).toBeVisible());
-        requireActive();
-        const list = page.getByRole("listbox").element();
-        const popup = list.closest<HTMLElement>('[data-slot="select-popup"]')!;
-        const selected = page.getByRole("option", { name: label, exact: true });
-        // Visibility precedes Base UI's queued item focus. Escape must belong
-        // to this exact selected option, not the still-focused trigger.
-        await own(() => expect.element(selected).toHaveFocus());
-        requireActive();
-        expect(popup.hasAttribute("data-open")).toBe(true);
-        const bounds = popup.getBoundingClientRect();
-        expect(bounds.left).toBeGreaterThanOrEqual(0);
-        expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
-        expect(bounds.top).toBeGreaterThanOrEqual(0);
-        expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight);
-        expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
-        await own(() => userEvent.keyboard("{Escape}"));
-        requireActive();
-        await own(() => expect.element(trigger).toHaveFocus());
-        requireActive();
-        expect(trigger.element()).toBe(triggerElement);
-        expect(triggerElement.getAttribute("aria-expanded")).toBe("false");
-        // A semantically closed popup may remain while its exit paints. The
-        // original Escape must still restore real focus and preserve selection.
-        expect(
-          !popup.isConnected ||
-            (popup.hasAttribute("data-closed") && !popup.hasAttribute("data-open")),
-        ).toBe(true);
-        expect(screen.getByTestId("workspace").element().textContent).toBe(local);
-        expect(fixture.navigate).not.toHaveBeenCalled();
-      }
-    }
-  } catch (error) {
-    bodyFailed = true;
-    throw error;
+    expect(document.body.textContent).toContain("Connecting to workspace");
+    expect(document.querySelector('[data-testid="bootstrapped-workspace"]')).toBe(null);
+
+    const nowIso = "2026-03-04T12:00:00.000Z";
+    const projectId = ProjectId.make("project-bootstrap-surface");
+    const threadId = ThreadId.make("thread-bootstrap-surface");
+    const snapshot: OrchestrationShellSnapshot = {
+      snapshotSequence: 1,
+      projects: [
+        {
+          id: projectId,
+          title: "Bootstrap project",
+          workspaceRoot: "/repo/bootstrap-project",
+          additionalWorkspaceRoots: [],
+          repositoryIdentity: null,
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
+          scripts: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ],
+      threads: [
+        {
+          id: threadId,
+          projectId,
+          title: "Bootstrap thread",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          latestTurn: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+          deletedAt: null,
+          session: {
+            threadId,
+            status: "ready",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: nowIso,
+          },
+          latestUserMessageAt: null,
+          hasPendingApprovals: false,
+          hasPendingUserInput: false,
+          hasActionableProposedPlan: false,
+        },
+      ],
+      updatedAt: nowIso,
+    };
+    recordWsConnectionOpened();
+    useStore.getState().syncServerShellSnapshot(snapshot, local);
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="initial-backend-bootstrap-loading"]')).toBe(
+        null,
+      );
+      expect(document.querySelector('[data-testid="bootstrapped-workspace"]')).not.toBe(null);
+      expect(publishDebugSnapshot).toHaveBeenCalled();
+    });
+    const telemetry = publishDebugSnapshot.mock.calls.at(-1)?.[0];
+    expect(telemetry).toMatchObject({
+      source: "InitialBackendBootstrapSurface",
+      diagnostics: { localApi: { available: true } },
+      connection: {
+        bootstrapComplete: true,
+        phase: "connected",
+        hasConnected: true,
+        connected: true,
+      },
+    });
+    expect(JSON.stringify(telemetry)).not.toMatch(/socket|url|error|environment/i);
   } finally {
-    try {
-      await cleanup();
-    } catch (error) {
-      // The finish hook still receives a rejected cleanup promise; it must not
-      // replace an already-propagating native action or assertion failure.
-      if (!bodyFailed) throw error;
-    }
+    await screen.unmount();
+    host.remove();
   }
 });
 

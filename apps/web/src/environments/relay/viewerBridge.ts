@@ -221,7 +221,7 @@ class ViewerSocket extends EventTarget implements WebSocket {
   readonly extensions = "";
   readonly protocol = "cafe-relay.ndjson";
   binaryType: BinaryType = "arraybuffer";
-  readyState: number = this.CONNECTING;
+  readyState: 0 | 1 | 2 | 3 = this.CONNECTING;
   bufferedAmount = 0;
   onopen: WebSocket["onopen"] = null;
   onclose: WebSocket["onclose"] = null;

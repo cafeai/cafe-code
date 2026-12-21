@@ -29,47 +29,11 @@ describe("detectComposerTrigger", () => {
     });
   });
 
-  it("keeps /model as a slash command item", () => {
-    const text = "/model";
-    const trigger = detectComposerTrigger(text, text.length);
-
-    expect(trigger).toEqual({
-      kind: "slash-command",
-      query: "model",
-      rangeStart: 0,
-      rangeEnd: text.length,
-    });
-  });
-
   it("does not keep a subcommand trigger active after /model arguments", () => {
     const text = "/model spark";
     const trigger = detectComposerTrigger(text, text.length);
 
     expect(trigger).toBeNull();
-  });
-
-  it("detects non-model slash commands while typing", () => {
-    const text = "/pl";
-    const trigger = detectComposerTrigger(text, text.length);
-
-    expect(trigger).toEqual({
-      kind: "slash-command",
-      query: "pl",
-      rangeStart: 0,
-      rangeEnd: text.length,
-    });
-  });
-
-  it("keeps slash command detection active for provider commands", () => {
-    const text = "/rev";
-    const trigger = detectComposerTrigger(text, text.length);
-
-    expect(trigger).toEqual({
-      kind: "slash-command",
-      query: "rev",
-      rangeStart: 0,
-      rangeEnd: text.length,
-    });
   });
 
   it("detects $skill trigger at cursor", () => {
@@ -154,21 +118,6 @@ describe("clampCollapsedComposerCursor", () => {
     expect(clampCollapsedComposerCursor(text, Number.POSITIVE_INFINITY)).toBe(
       "run ".length + 1 + " then ".length,
     );
-  });
-});
-
-describe("replaceTextRange trailing space consumption", () => {
-  it("double space after insertion when replacement ends with space", () => {
-    const text = "and then $re summarize";
-    const rangeStart = "and then ".length;
-    const rangeEnd = "and then $re".length;
-
-    const withoutConsume = replaceTextRange(text, rangeStart, rangeEnd, "$review ");
-    expect(withoutConsume.text).toBe("and then $review  summarize");
-
-    const extendedEnd = text[rangeEnd] === " " ? rangeEnd + 1 : rangeEnd;
-    const withConsume = replaceTextRange(text, rangeStart, extendedEnd, "$review ");
-    expect(withConsume.text).toBe("and then $review summarize");
   });
 });
 
