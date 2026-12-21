@@ -1,11 +1,28 @@
 # Desk and chat tabs
 
-Last updated: 2026-12-15 09:58:05 JST (UTC+0900)
+Last updated: 2026-12-21 11:24:00 JST (UTC+0900)
 
 Use **Projects** to browse the saved project/chat catalog, including the separate
 **Chats** section for conversations without a project. Use **Desk** to
 show your open chats and browse their chat groups. Atrium, Settings,
 project actions and the chat composer stay in their usual places.
+
+## Focus on one chat
+
+In Desk, choose **Focus** in a saved chat's header or right-click its sidebar
+row or tab and choose **Focus this chat**. The default shortcut is
+**⌘ Shift F** on Mac and **Ctrl Shift F** elsewhere. Focus works with the tab
+bar on or off. The sidebar shows just that chat, even if a filter or a folded
+group would normally hide it. Enable **Hide sidebar in Focus** in chat settings
+to start with the sidebar closed.
+
+Choose **Exit Focus** in the chat header or repeat the shortcut to return to
+your tabs, splits, selected chat and sidebar. Opening another chat or leaving
+Desk ends Focus. The mode is local to this window. Other chats keep running
+and keep their unread status. Their completion notifications are quiet while
+you focus, but requests for input or approval can still reach you.
+
+## Browsing chats
 
 In Projects, click the **Chats** heading to collapse that section; the chat you
 are viewing stays visible, and a status dot on the heading shows if a hidden chat
@@ -158,9 +175,9 @@ remains a separate desktop smoke check.
   A delayed delete result does not navigate away from a chat you selected later,
   even if you switched away and back while deletion was pending.
 - Dividers stop at usable pane sizes, including nested groups. Use the existing
-  focus/restore icon to expand one group and return to the split layout. Saved
+  maximize/restore icon to expand one group and return to the split layout. Saved
   ratios that no longer fit are adjusted for display without losing your layout
-  preference. The focus icon appears only when there is more than one group (or a
+  preference. The maximize icon appears only when there is more than one group (or a
   group is still focused). If three columns no longer fit, Desk can temporarily
   stack the nested pair, keeping the same chats and your saved layout. Widening
   the window brings the columns back. If there is too little space even for

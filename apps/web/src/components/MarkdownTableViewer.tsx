@@ -15,6 +15,7 @@ import type { ExtraProps } from "react-markdown";
 import { isElectron } from "../env";
 import { useTheme } from "../hooks/useTheme";
 import { usePinchAndDoubleTapZoom } from "../hooks/useTouchGestures";
+import { createTablePng } from "../lib/markdownTablePng";
 import { isWindowsPlatform } from "../lib/utils";
 import { scrollViewportOnArrowKey } from "../lib/viewportKeyboardScroll";
 import { ImageExportMenu } from "./ImageExportMenu";
@@ -324,9 +325,6 @@ export function MarkdownTable({ node: _node, children, ...props }: TableProps & 
     [children, _node, props.className, props.style, resolvedTheme],
   );
   const createPng = async (signal: AbortSignal): Promise<Blob> => {
-    // Fonts and the presentation snapshotter are needed only for explicit
-    // export actions, so ordinary chat rendering does not load their module.
-    const { createTablePng } = await import("../lib/tableImageExport");
     signal.throwIfAborted();
     const table = sourceTableRef.current;
     if (!table?.isConnected) throw new Error("This table could not be exported as an image.");

@@ -3,6 +3,7 @@ import { deriveTurnActivity, useCompactionPulse } from "~/renderPlugins/turnActi
 import { useQuotaWarning } from "~/renderPlugins/quotaWarning";
 import { visualState } from "~/renderPlugins/visualState";
 import { useUiLocale, useUiPresentation } from "~/i18n";
+import { DeskFocusButton } from "./desk/DeskFocusButton";
 import { uiText } from "@cafecode/shared/i18n";
 import {
   type ApprovalRequestId,
@@ -10755,6 +10756,7 @@ export default function ChatView(props: ChatViewProps) {
     antigravity: sessionRailQuotaDriver === "gemini",
   });
   const paneVisualState = visualState(requestedSignals, {
+    focusMode: pane.focusMode === true,
     ...turnActivity,
     compacting: turnActivity.compacting || compactionPulse,
     connecting: isComposerConnecting,
@@ -10888,7 +10890,7 @@ export default function ChatView(props: ChatViewProps) {
   const handleHeaderTouchStart = useCallback(
     (event: ReactTouchEvent<HTMLElement>) => {
       suppressHeaderClickRef.current = false;
-      if (!isMobile || event.touches.length !== 1) {
+      if (pane.focusMode || !isMobile || event.touches.length !== 1) {
         headerSwipeRef.current = null;
         return;
       }
@@ -10896,14 +10898,14 @@ export default function ChatView(props: ChatViewProps) {
       if (!touch) return;
       headerSwipeRef.current = { startX: touch.clientX, startY: touch.clientY };
     },
-    [isMobile],
+    [isMobile, pane.focusMode],
   );
 
   const handleHeaderTouchEnd = useCallback(
     (event: ReactTouchEvent<HTMLElement>) => {
       const swipe = headerSwipeRef.current;
       headerSwipeRef.current = null;
-      if (!swipe || !isMobile) return;
+      if (pane.focusMode || !swipe || !isMobile) return;
       const touch = event.changedTouches.item(0);
       if (!touch) return;
       const dx = touch.clientX - swipe.startX;
@@ -10921,7 +10923,7 @@ export default function ChatView(props: ChatViewProps) {
         cycleHeaderConversation(dx < 0 ? "next" : "previous");
       }
     },
-    [cycleHeaderConversation, isMobile],
+    [cycleHeaderConversation, isMobile, pane.focusMode],
   );
 
   const handleHeaderTouchCancel = useCallback(() => {
@@ -10984,7 +10986,16 @@ export default function ChatView(props: ChatViewProps) {
         }}
       >
         <VisualLayers target="titleBar" />
-        {props.navigationSlot ? props.navigationSlot(headerControls) : headerControls}
+        {props.navigationSlot ? (
+          props.navigationSlot(headerControls)
+        ) : pane.focusMode !== undefined && routeKind === "server" ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            {headerControls}
+            <DeskFocusButton threadRef={routeThreadRef} />
+          </div>
+        ) : (
+          headerControls
+        )}
       </header>
       {pane.active &&
       pane.visible &&

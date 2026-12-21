@@ -336,6 +336,7 @@ export const ClientSettingsSchema = Schema.Struct({
   // chat's full header instead of the tab strip, so its name stays visible.
   // Presentation only: saved tabs, previews and splits are unchanged.
   showDeskTabs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  focusHideSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // Desk is the sidebar's open-chats view. When off, the sidebar always shows
   // Projects and hides the Desk/Projects switch. Presentation only: the saved
   // Desk layout and sidebar choice are kept, so turning it back on restores them.
@@ -1248,6 +1249,7 @@ export const ClientSettingsPatch = Schema.Struct({
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   showDeskTabs: Schema.optionalKey(Schema.Boolean),
+  focusHideSidebar: Schema.optionalKey(Schema.Boolean),
   deskEnabled: Schema.optionalKey(Schema.Boolean),
   hiddenSidebarProjectKeys: Schema.optionalKey(HiddenSidebarProjectKeys),
   autoOpenPlanSidebar: Schema.optionalKey(Schema.Boolean),

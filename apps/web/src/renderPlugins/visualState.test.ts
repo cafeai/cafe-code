@@ -31,6 +31,16 @@ const settled = {
 } as const;
 
 describe("pane visual signals", () => {
+  it("lets themes opt in to Focus alongside live activity without affecting existing themes", () => {
+    const input = { ...settled, focusMode: true, approval: true };
+    expect(
+      visualState(new Set(["approval", "focus-mode"]), input)
+        ?.split(" ")
+        .toSorted(),
+    ).toEqual(["approval", "focus-mode"]);
+    expect(visualState(requested, input)).toBe("approval");
+    expect(visualState(new Set(["focus-mode"]), settled)).toBeUndefined();
+  });
   it("retains concurrent signals, publishing only those requested by enabled plugins", () => {
     const active = {
       ...settled,

@@ -427,6 +427,14 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       uiText("chat tabs, tabs, desk", undefined, "settings search keywords", locale),
   },
   {
+    id: "chats.focus",
+    path: "/settings/chat-threads",
+    kind: "setting",
+    title: (locale) => uiText("Hide sidebar in Focus", undefined, undefined, locale),
+    section: section.layout,
+    keywords: (locale) => uiText("Focus this chat", undefined, undefined, locale),
+  },
+  {
     id: "chats.clickBehavior",
     path: "/settings/chat-threads",
     kind: "setting",

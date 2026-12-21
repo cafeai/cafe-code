@@ -57,6 +57,9 @@ const local = { scheme: optional(mode) };
 // decoder and retain their original bytes. An author can only name a finite
 // host observation, never supply a selector or inspect its underlying data.
 const signals = [
+  // Keyboard focus remains the existing "focus" pseudo-state. This is the
+  // separate, explicit single-chat view and can coexist with turn activity.
+  "focus-mode",
   "connecting",
   "responding",
   "compacting",
@@ -256,6 +259,7 @@ export function simulationRuns(simulation: CardPreview["cards"][number]["simulat
   // Detached work can outlive the prompt. Preview that case, and keep the
   // companion asleep before connection and for settled turn outcomes.
   switch (simulation) {
+    case "focus-mode":
     case "connecting":
     case "background":
     case "stopped":

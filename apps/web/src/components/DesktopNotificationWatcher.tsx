@@ -5,6 +5,7 @@ import type {
   ThreadId,
 } from "@cafecode/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeskStore } from "../deskStore";
 import { getUiLocale, subscribeUiLocale, uiText } from "@cafecode/shared/i18n";
 import { useParams, useRouter } from "@tanstack/react-router";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
@@ -132,6 +133,15 @@ type NotificationTagResolution =
   | { readonly status: "found"; readonly threadRef: ScopedThreadRef }
   | { readonly status: "pending"; readonly environmentId: EnvironmentId }
   | { readonly status: "invalid" | "unavailable" };
+
+// This is a local presentation preference only. Never suppress an approval
+// or a question, mark a chat read, or touch the notification subscription.
+function quietCompletion(environmentId: EnvironmentId, threadId: ThreadId): boolean {
+  const focused = useDeskStore.getState().focusedThread;
+  return (
+    focused !== null && (focused.environmentId !== environmentId || focused.threadId !== threadId)
+  );
+}
 
 function hasImmediateQueuedFollowUpForThread(
   environmentId: EnvironmentId,
@@ -439,7 +449,8 @@ export function DesktopNotificationWatcher() {
           if (!enabled) return;
           if (
             notification.kind === "completion" &&
-            hasImmediateQueuedFollowUpForThread(envId, notification.threadId)
+            (quietCompletion(envId, notification.threadId) ||
+              hasImmediateQueuedFollowUpForThread(envId, notification.threadId))
           ) {
             return;
           }
@@ -664,7 +675,8 @@ export function DesktopNotificationWatcher() {
           return;
         if (
           kind === "completion" &&
-          hasImmediateQueuedFollowUpForThread(thread.environmentId, thread.id)
+          (quietCompletion(thread.environmentId, thread.id) ||
+            hasImmediateQueuedFollowUpForThread(thread.environmentId, thread.id))
         ) {
           return;
         }

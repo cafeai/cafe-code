@@ -49,6 +49,7 @@ const STATIC_KEYBINDING_COMMANDS = [
   "composer.submit",
   "composer.steer",
   "commandPalette.toggle",
+  "chat.focus",
   "chat.new",
   "chat.newLocal",
   "editor.openFavorite",

@@ -37,6 +37,7 @@ import ChatView from "../ChatView";
 import { NoActiveThreadState } from "../NoActiveThreadState";
 import { ThreadStatusLabel } from "../ThreadStatusLabel";
 import { SidebarInset } from "../ui/sidebar";
+import { DeskFocusButton } from "./DeskFocusButton";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle, DialogDescription } from "../ui/dialog";
 import { Input } from "../ui/input";
@@ -150,6 +151,7 @@ function useDeskRouteSync() {
   const routeKey = target ? deskTabKey(target) : "";
   const desk = useDeskStore((s) => s.desk);
   const activeDraftId = useDeskStore((s) => s.activeDraftId);
+  const focusedThread = useDeskStore((s) => s.focusedThread);
   const bindEnvironment = useDeskStore((s) => s.bindEnvironment);
   const dispatch = useDeskStore((s) => s.dispatch);
   const bootstrapped = useStore((s) => selectEnvironmentState(s, environmentId).bootstrapComplete);
@@ -295,10 +297,15 @@ function useDeskRouteSync() {
       }
     }
     const latest = useDeskStore.getState().desk;
-    const currentEditor = useDeskStore.getState().activeDraftId;
-    const activeKey = currentEditor
-      ? deskTabKey({ kind: "draft", draftId: currentEditor })
-      : (latest.groups[latest.activeGroupId]?.activeTabKey ?? "");
+    // Follow the temporary view through the same serialized route writer.
+    // Reading the live store also covers a cleanup earlier in this commit.
+    const focused = useDeskStore.getState().focusedThread;
+    const currentEditor = focused ? null : useDeskStore.getState().activeDraftId;
+    const activeKey = focused
+      ? deskTabKey({ kind: "server", threadRef: focused })
+      : currentEditor
+        ? deskTabKey({ kind: "draft", draftId: currentEditor })
+        : (latest.groups[latest.activeGroupId]?.activeTabKey ?? "");
     // Preserve the existing no-project empty route behavior. Its route guard,
     // not the layout, decides whether an unknown deep link should redirect.
     if (
@@ -330,6 +337,7 @@ function useDeskRouteSync() {
   }, [
     desk,
     activeDraftId,
+    focusedThread,
     environmentId,
     bootstrapped,
     routeKey,
@@ -614,6 +622,7 @@ function GroupTabs({
   hint,
   restoreGroups,
   canRestoreGroups,
+  focusControl,
   showFocusToggle,
   onToggleFocus,
   onMenu,
@@ -630,6 +639,7 @@ function GroupTabs({
   restoreGroups: boolean;
   canRestoreGroups: boolean;
   /** Focus/restore has a visible effect only with several groups or an active focus. */
+  focusControl: ReactNode;
   showFocusToggle: boolean;
   onToggleFocus: () => void;
   onMenu: (key: string | null, position: { x: number; y: number }) => void;
@@ -709,20 +719,21 @@ function GroupTabs({
           {controls}
         </div>
       )}
+      {focusControl}
       {showFocusToggle && (
         <button
           className="desk-icon"
           aria-label={
             restoreGroups
               ? uiText("Restore all groups", undefined, undefined, uiLocale)
-              : uiText("Focus {value0}", { value0: group.name }, undefined, uiLocale)
+              : uiText("Maximize {value0}", { value0: group.name }, undefined, uiLocale)
           }
           title={
             restoreGroups
               ? canRestoreGroups
                 ? uiText("Restore all groups", undefined, undefined, uiLocale)
                 : uiText("Enlarge the window to restore all groups", undefined, undefined, uiLocale)
-              : uiText("Focus group", undefined, undefined, uiLocale)
+              : uiText("Maximize group", undefined, undefined, uiLocale)
           }
           disabled={restoreGroups && !canRestoreGroups}
           onClick={onToggleFocus}
@@ -790,10 +801,18 @@ function Pane({
       onPointerDownCapture={(event) => {
         // Only a primary gesture selects the pane. Opening a tab's secondary
         // menu must retain the active chat, route and composer ownership.
-        if (event.button === 0 && !isTabContextMenuGesture(event))
+        if (
+          !useDeskStore.getState().focusedThread &&
+          !(event.target instanceof Element && event.target.closest("[data-desk-focus]")) &&
+          event.button === 0 &&
+          !isTabContextMenuGesture(event)
+        )
           dispatch({ type: "activateGroup", groupId: group.id });
       }}
-      onFocusCapture={() => dispatch({ type: "activateGroup", groupId: group.id })}
+      onFocusCapture={(event) => {
+        if (!useDeskStore.getState().focusedThread && !event.target.closest("[data-desk-focus]"))
+          dispatch({ type: "activateGroup", groupId: group.id });
+      }}
     >
       {children}
       {hint?.kind === "pane" && hint.groupId === group.id && (
@@ -915,6 +934,7 @@ export default function DeskWorkspace() {
   const desk = useDeskStore((s) => s.desk);
   const draftEditors = useDeskStore((s) => s.draftEditors);
   const activeDraftId = useDeskStore((s) => s.activeDraftId);
+  const focusedThread = useDeskStore((s) => s.focusedThread);
   const dispatch = useDeskStore((s) => s.dispatch);
   const defaultDocked = useUiStateStore((s) => s.sessionRailDocked);
   const { openRenameChat, renameChatDialog } = useRenameChat();
@@ -947,6 +967,7 @@ export default function DeskWorkspace() {
       // during the unmount commit prevents that answer from affecting a new
       // mount even before passive effects have been flushed.
       menuOwner.current = null;
+      useDeskStore.getState().focusThread(null);
     },
     [],
   );
@@ -987,9 +1008,21 @@ export default function DeskWorkspace() {
   // A vertical stack can fit even when there isn't room for two columns.
   // Narrow web navigation remains independent of native Desk geometry.
   const narrow = area.width > 0 && fittedLayout === null;
-  const isolated = compactNavigation
-    ? desk.activeGroupId
-    : (desk.focusedGroupId ?? (narrow ? desk.activeGroupId : null));
+  // Project a single chat without rewriting the layout, preview, draft or
+  // maximized group underneath it. Navigation and removal retire this view.
+  const canFocus = deskEnabled && desk.sidebarMode === "desk";
+  const focusKey = focusedThread ? deskTabKey({ kind: "server", threadRef: focusedThread }) : null;
+  const focusGroup = focusKey ? deskGroupForTab(desk, focusKey) : undefined;
+  const inFocus = !!focusGroup;
+  useLayoutEffect(() => {
+    menuOwner.current = null;
+    if (!canFocus) useDeskStore.getState().focusThread(null);
+  }, [focusedThread, canFocus]);
+  const isolated =
+    focusGroup?.id ??
+    (compactNavigation
+      ? desk.activeGroupId
+      : (desk.focusedGroupId ?? (narrow ? desk.activeGroupId : null)));
   const restoreGroups = desk.focusedGroupId !== null || (narrow && groupIds.length > 1);
   const canRestoreGroups = groupIds.length < 2 || !narrow;
   // With one group and nothing focused, Focus/Restore would change nothing on
@@ -1015,7 +1048,7 @@ export default function DeskWorkspace() {
     ? [{ groupId: isolated, rect: { x: 0, y: 0, width: 1, height: 1 } }]
     : geometry.panes;
   const activeEditor =
-    activeDraftId && drafts[activeDraftId]?.environmentId === primaryEnvironmentId
+    !inFocus && activeDraftId && drafts[activeDraftId]?.environmentId === primaryEnvironmentId
       ? draftEditors[activeDraftId]
       : null;
   const editorGroupId =
@@ -1023,7 +1056,7 @@ export default function DeskWorkspace() {
   const editorTarget: ThreadRouteTarget | null = activeEditor
     ? { kind: "draft", draftId: activeEditor.draftId }
     : null;
-  const activeKey = desk.groups[desk.activeGroupId]?.activeTabKey;
+  const activeKey = focusKey ?? desk.groups[desk.activeGroupId]?.activeTabKey;
   const selectedTarget = editorTarget ?? (activeKey ? desk.targets[activeKey] : null);
   const hasTabs = Object.values(desk.groups).some((g) => g.tabs.length > 0);
   const hasVisibleChat = hasTabs || editorTarget !== null;
@@ -1104,6 +1137,12 @@ export default function DeskWorkspace() {
         label: uiText("Rename chat…", undefined, undefined, uiLocale),
         disabled: !readDeskTabMetadata(target).threadRef,
       });
+      if (canFocus && target.kind === "server" && readDeskTabMetadata(target).exists) {
+        items.push({
+          id: "focus-chat",
+          label: uiText("Focus this chat", undefined, undefined, uiLocale),
+        });
+      }
       items.push(...chatActions.items(target));
       item("close", uiText("Close tab", undefined, undefined, uiLocale), {
         type: "close",
@@ -1216,7 +1255,7 @@ export default function DeskWorkspace() {
       "focus",
       restoreGroups
         ? uiText("Restore all groups", undefined, undefined, uiLocale)
-        : uiText("Focus group", undefined, undefined, uiLocale),
+        : uiText("Maximize group", undefined, undefined, uiLocale),
       { type: "focus", groupId: restoreGroups ? null : groupId },
       restoreGroups && !canRestoreGroups,
     );
@@ -1234,6 +1273,18 @@ export default function DeskWorkspace() {
     );
     const clicked = await readLocalApi()?.contextMenu.show(items, position);
     if (!clicked || menuOwner.current !== owner) return;
+    if (clicked === "focus-chat") {
+      const live = useDeskStore.getState();
+      if (
+        canFocus &&
+        live.desk === current &&
+        !live.focusedThread &&
+        target?.kind === "server" &&
+        readDeskTabMetadata(target).exists
+      )
+        live.focusThread(target.threadRef);
+      return;
+    }
     // Chat mutations retain their captured environment/chat authority and
     // perform their existing metadata/confirmation checks independently of
     // navigation. Never resolve them from whichever tab is now active.
@@ -1375,7 +1426,7 @@ export default function DeskWorkspace() {
           threadId={target.threadRef.threadId}
           routeKind="server"
           navigationSlot={navigationSlot}
-          navigationShowsTitle={!showDeskTabs}
+          navigationShowsTitle={inFocus || !showDeskTabs}
         />
       ) : null;
     }
@@ -1388,7 +1439,7 @@ export default function DeskWorkspace() {
         draftId={target.draftId}
         routeKind="draft"
         navigationSlot={navigationSlot}
-        navigationShowsTitle={!showDeskTabs}
+        navigationShowsTitle={inFocus || !showDeskTabs}
       />
     );
   }
@@ -1413,7 +1464,7 @@ export default function DeskWorkspace() {
           setHint(null);
         }}
       >
-        <div className="desk-workspace" ref={root}>
+        <div className="desk-workspace" data-focus-mode={inFocus || undefined} ref={root}>
           {!hasVisibleChat ? (
             <NoActiveThreadState
               secondaryActions={
@@ -1437,11 +1488,11 @@ export default function DeskWorkspace() {
           ) : (
             panes.map(({ groupId, rect }) => {
               const group = desk.groups[groupId];
-              const key = group?.activeTabKey;
+              const key = focusKey ?? group?.activeTabKey;
               const pendingEditor = editorTarget !== null && groupId === editorGroupId;
               const target = pendingEditor ? editorTarget : key ? desk.targets[key] : null;
               if (!group || !target || desk.environmentId !== primaryEnvironmentId) return null;
-              const active = groupId === desk.activeGroupId;
+              const active = inFocus || groupId === desk.activeGroupId;
               return (
                 <Pane
                   key={deskTabKey(target)}
@@ -1454,6 +1505,7 @@ export default function DeskWorkspace() {
                     value={{
                       active,
                       visible: true,
+                      ...(canFocus ? { focusMode: inFocus } : {}),
                       autoFocusComposer: target.kind === "draft",
                       sessionRailDocked: group.sessionRailDocked ?? defaultDocked,
                       onSessionRailDockedChange: (docked) =>
@@ -1471,17 +1523,22 @@ export default function DeskWorkspace() {
                                 rect={rect}
                                 group={group}
                                 pendingEditor={pendingEditor}
-                                showTabs={showDeskTabs}
+                                showTabs={showDeskTabs && !inFocus}
+                                focusControl={
+                                  canFocus && target.kind === "server" ? (
+                                    <DeskFocusButton threadRef={target.threadRef} />
+                                  ) : null
+                                }
                                 preview={
                                   deskOpenPolicy === "tabs" &&
                                   !pendingEditor &&
                                   group.previewTabKey !== undefined &&
-                                  group.previewTabKey === group.activeTabKey
+                                  group.previewTabKey === key
                                 }
                                 hint={hint}
                                 restoreGroups={restoreGroups}
                                 canRestoreGroups={canRestoreGroups}
-                                showFocusToggle={showFocusToggle}
+                                showFocusToggle={showFocusToggle && !inFocus}
                                 onToggleFocus={() => toggleGroupFocus(groupId)}
                                 onMenu={(key, pos) => {
                                   void showMenu(groupId, key, pos);
@@ -1492,7 +1549,7 @@ export default function DeskWorkspace() {
                                   setRenameGroup({ groupId, desk: useDeskStore.getState().desk });
                                 }}
                               />
-                              {isolated && groupIds.length > 1 && (
+                              {!inFocus && isolated && groupIds.length > 1 && (
                                 <div
                                   className="desk-group-switcher"
                                   role="group"
@@ -1558,7 +1615,7 @@ export default function DeskWorkspace() {
             const session = drafts[editor.draftId];
             // Keep pending sends mounted in the background without mounting
             // idle recovered drafts or introducing a second provider owner.
-            return editor.draftId !== activeDraftId &&
+            return (inFocus || editor.draftId !== activeDraftId) &&
               session?.environmentId === primaryEnvironmentId &&
               (session.promotedTo ||
                 isChatSendInFlight(session.environmentId, session.threadId)) ? (

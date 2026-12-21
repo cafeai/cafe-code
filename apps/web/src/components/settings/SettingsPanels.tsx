@@ -858,6 +858,34 @@ export function ChatSettingsPanel() {
         />
 
         <SettingsRow
+          searchId="chats.focus"
+          title={uiText("Hide sidebar in Focus", undefined, undefined, uiLocale)}
+          description={uiText(
+            "Start Focus with the sidebar closed. Your usual layout returns when you exit.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+          resetAction={
+            settings.focusHideSidebar !== DEFAULT_UNIFIED_SETTINGS.focusHideSidebar ? (
+              <SettingResetButton
+                label={uiText("Hide sidebar in Focus", undefined, undefined, uiLocale)}
+                onClick={() =>
+                  updateSettings({ focusHideSidebar: DEFAULT_UNIFIED_SETTINGS.focusHideSidebar })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.focusHideSidebar}
+              onCheckedChange={(checked) => updateSettings({ focusHideSidebar: Boolean(checked) })}
+              aria-label={uiText("Hide sidebar in Focus", undefined, undefined, uiLocale)}
+            />
+          }
+        />
+
+        <SettingsRow
           searchId="chats.clickBehavior"
           title={uiText("Clicking a chat", undefined, undefined, uiLocale)}
           description={uiText(

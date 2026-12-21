@@ -226,12 +226,23 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   };
   const showMenu = async (position: { x: number; y: number }) => {
     if (editing || savingRef.current || useDeskStore.getState().desk !== deskSnapshot) return;
+    const focused = useDeskStore.getState().focusedThread;
     const owner = menuOwnership.claim();
     rowMenuOwner.current = owner;
     const action = await readLocalApi()?.contextMenu.show(
       [
         ...(metadata.threadRef && metadata.exists
           ? [{ id: "rename", label: uiText("Rename chat…", undefined, undefined, uiLocale) }]
+          : []),
+        ...(target.kind === "server" && metadata.exists
+          ? [
+              {
+                id: "focus-chat",
+                label: focused
+                  ? uiText("Exit Focus", undefined, undefined, uiLocale)
+                  : uiText("Focus this chat", undefined, undefined, uiLocale),
+              },
+            ]
           : []),
         ...chatActions.items(target),
         ...(onClose
@@ -242,6 +253,16 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
     );
     if (!menuOwnership.owns(owner) || rowMenuOwner.current !== owner) return;
     revokeMenu();
+    if (action === "focus-chat" && target.kind === "server" && metadata.exists) {
+      const live = useDeskStore.getState();
+      if (live.desk !== deskSnapshot || live.focusedThread !== focused) return;
+      // Nested group members may not have a tab yet. Keep a new tab without
+      // replacing a preview or selecting it in the layout under Focus.
+      if (!focused && !deskGroupForTab(deskSnapshot, deskTabKey(target)))
+        live.dispatch({ type: "open", target, activate: false });
+      live.focusThread(focused ? null : target.threadRef);
+      return;
+    }
     if (action === "rename" || action === "close") {
       // Reopened tabs and restored layouts can reuse the same chat/group IDs.
       // Local intent belongs to this immutable snapshot, not its successor.
@@ -747,6 +768,7 @@ export function DeskSidebar({
 
   const desk = useDeskStore((state) => state.desk);
   const activeDraftId = useDeskStore((state) => state.activeDraftId);
+  const focused = useDeskStore((state) => state.focusedThread);
   const dispatch = useDeskStore((state) => state.dispatch);
   const openChat = useOpenDeskSidebarChat(onNavigate);
   const drafts = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
@@ -847,6 +869,36 @@ export function DeskSidebar({
     },
     [],
   );
+  // A collapsed group or filter must never hide the one focused chat.
+  // Leave the filter, expansion state and unread bookkeeping untouched.
+  if (focused) {
+    const target = { kind: "server" as const, threadRef: focused };
+    const key = deskTabKey(target);
+    const group = deskGroupForTab(desk, key);
+    return (
+      <section
+        aria-label={uiText("Desk open chats", undefined, undefined, uiLocale)}
+        className="px-2 py-2"
+      >
+        <div className="mb-1 flex items-center gap-2 px-2 text-xs font-medium">
+          <span className="text-primary">{uiText("Focus", undefined, undefined, uiLocale)}</span>
+          <span className="truncate text-muted-foreground">{group?.name}</span>
+        </div>
+        <DeskSidebarRow
+          key={key}
+          target={target}
+          depth={0}
+          selected
+          preview={group?.previewTabKey === key}
+          chatActions={chatActions}
+          deskSnapshot={desk}
+          menuOwnership={menuOwnership}
+          onActivate={() => onNavigate(target)}
+          onKeepOpen={() => dispatch({ type: "keepOpen", tabKey: key })}
+        />
+      </section>
+    );
+  }
   return (
     <section
       aria-label={uiText("Desk open chats", undefined, undefined, uiLocale)}

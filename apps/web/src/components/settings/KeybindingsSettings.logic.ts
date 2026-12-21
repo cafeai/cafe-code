@@ -335,6 +335,8 @@ export function commandLabel(command: KeybindingCommand): string {
   switch (raw) {
     case "commandPalette.toggle":
       return uiText("Command Palette: Toggle");
+    case "chat.focus":
+      return uiText("Toggle chat Focus");
     case "chat.new":
       return uiText("Chat: New");
     case "chat.newLocal":

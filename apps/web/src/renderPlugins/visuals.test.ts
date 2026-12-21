@@ -50,6 +50,7 @@ describe("visual contributions", () => {
   });
   it("accepts new signals in styles, layers and matching previews alongside original rules", () => {
     for (const state of [
+      "focus-mode",
       "connecting",
       "responding",
       "compacting",

@@ -177,6 +177,7 @@ export const DevicePreferencesSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_CLICK_BEHAVIOR)),
   ),
   showDeskTabs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  focusHideSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deskEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_DESK_ENABLED)),
   ),
@@ -259,6 +260,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   showDeskTabs: Schema.optionalKey(Schema.Boolean),
+  focusHideSidebar: Schema.optionalKey(Schema.Boolean),
   deskEnabled: Schema.optionalKey(Schema.Boolean),
   autoOpenPlanSidebar: Schema.optionalKey(Schema.Boolean),
   dismissedFirstRunHints: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
@@ -321,6 +323,7 @@ export function extractDevicePreferences(
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
     showDeskTabs: source.showDeskTabs,
+    focusHideSidebar: source.focusHideSidebar,
     deskEnabled: source.deskEnabled,
     autoOpenPlanSidebar: source.autoOpenPlanSidebar,
     dismissedFirstRunHints: [...source.dismissedFirstRunHints],

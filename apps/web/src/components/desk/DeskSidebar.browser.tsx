@@ -836,6 +836,31 @@ describe("Desk sidebar", () => {
     await screen.unmount();
   });
 
+  it("shows just the focused chat and restores the draft via its context menu", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const { dispatch } = useDeskStore.getState();
+    dispatch({ type: "sidebarMode", mode: "desk" });
+    dispatch({ type: "open", target: chat });
+    dispatch({ type: "open", target: draft });
+    const { screen, onNavigate } = await fixture.mount();
+    const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
+    const draftRow = screen.getByRole("button", { name: "New chat", exact: true });
+    const before = useDeskStore.getState().desk;
+    try {
+      await expect.element(draftRow).toBeVisible();
+      mocks.showMenu.mockResolvedValue("focus-chat");
+      await fixture.input(() => row.click({ button: "right" }));
+      await expect.element(draftRow).not.toBeInTheDocument();
+      await fixture.input(() => row.click({ button: "right" }));
+      await expect.element(draftRow).toBeVisible();
+      expect(useDeskStore.getState().desk).toBe(before);
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      useDeskStore.getState().focusThread(null);
+      await fixture.cleanup();
+    }
+  });
+
   it("offers exact-chat actions and opens Secrets on right-click without activating the row", async (context) => {
     const fixture = createDeskActionFixture(context);
     useDeskStore.getState().dispatch({ type: "open", target: chat });
@@ -847,6 +872,7 @@ describe("Desk sidebar", () => {
     await fixture.input(() => expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1));
     expect(mocks.showMenu.mock.calls[0]?.[0].map((item: { id: string }) => item.id)).toEqual([
       "rename",
+      "focus-chat",
       "duplicate",
       "move",
       "copy-thread-id",

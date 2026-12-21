@@ -5070,6 +5070,14 @@ export default function Sidebar() {
       const traversalDirection = threadTraversalDirectionFromCommand(command);
       const jumpIndex = threadJumpIndexFromCommand(command ?? "");
       if (sidebarMode === "desk" && !isOnSettings) {
+        if (
+          useDeskStore.getState().focusedThread &&
+          (traversalDirection !== null || jumpIndex !== null)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         // The visible Desk order, including unsent local drafts, is the
         // navigation authority here. Hidden project catalog ordering must
         // not unexpectedly replace the active pane when a shortcut is used.

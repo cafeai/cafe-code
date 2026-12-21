@@ -693,7 +693,7 @@ describe("Desk workspace navigation chrome", () => {
         }
         const actions = bar.querySelector<HTMLElement>('button[aria-label="Main tab actions"]')!;
         // The first trailing icon follows the reserved drag area. With one
-        // unfocused group that is the actions button (Focus group is hidden).
+        // unfocused group that is the actions button (Maximize group is hidden).
         const firstTrailingIcon = bar.querySelector<HTMLElement>(":scope > .desk-icon")!;
         const strip = bar.querySelector<HTMLElement>(".desk-tab-strip")!;
         const usableRight = box.right - parseFloat(style.paddingRight);
@@ -781,7 +781,7 @@ describe("Desk workspace navigation chrome", () => {
       }
     },
   );
-  it("keeps the chat selected through Focus group when a hidden editor's first send completes", async () => {
+  it("keeps the chat selected through Maximize group when a hidden editor's first send completes", async () => {
     const draftId = DraftId.make("sending-editor");
     const draft = {
       environmentId,
@@ -810,7 +810,7 @@ describe("Desk workspace navigation chrome", () => {
       await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
       expect(mocks.showMenu.mock.lastCall?.[0]).toContainEqual({
         id: "focus",
-        label: "Focus group",
+        label: "Maximize group",
         disabled: false,
       });
       await vi.waitFor(() => {
@@ -1353,12 +1353,39 @@ describe("Desk workspace navigation chrome", () => {
     },
   );
 
-  it("shows the Focus group button only when it can change the layout", async () => {
+  it.each([true, false])(
+    "isolates an inactive pane and restores the exact split with tab bar %s",
+    async (showDeskTabs) => {
+      mocks.settings = { deskEnabled: true, showDeskTabs };
+      const { dispatch } = useDeskStore.getState();
+      dispatch({ type: "sidebarMode", mode: "desk" });
+      const { screen, host, cleanup } = await setup(["one", "two"]);
+      try {
+        dispatch({ type: "split", tabKey: key("two"), targetGroupId: "g1", edge: "right" });
+        const main = screen.getByRole("region", { name: "Main chat group" });
+        await main.getByRole("button", { name: "Focus this chat" }).click();
+        await expect.element(screen.getByRole("heading", { name: "Chat one" })).toBeVisible();
+        expect(host.querySelectorAll(".desk-pane")).toHaveLength(1);
+        expect(host.querySelector('[role="tablist"]')).toBeNull();
+        expect(useDeskStore.getState().desk.activeGroupId).toBe("g2");
+        await screen.getByRole("button", { name: "Exit Focus" }).click();
+        await expect.element(screen.getByText("Existing chat two")).toBeVisible();
+        expect(host.querySelectorAll(".desk-pane")).toHaveLength(2);
+        expect(Boolean(host.querySelector('[role="tablist"]'))).toBe(showDeskTabs);
+        expect(useDeskStore.getState().desk.activeGroupId).toBe("g2");
+        await expect.poll(() => mocks.params.threadId).toBe("two");
+      } finally {
+        await cleanup();
+      }
+    },
+  );
+
+  it("shows the Maximize group button only when it can change the layout", async () => {
     const { screen, cleanup } = await setup(["one", "two"]);
     try {
       await expect.element(screen.getByRole("button", { name: "Main tab actions" })).toBeVisible();
       await expect
-        .element(screen.getByRole("button", { name: "Focus Main", exact: true }))
+        .element(screen.getByRole("button", { name: "Maximize Main", exact: true }))
         .not.toBeInTheDocument();
 
       useDeskStore.getState().dispatch({
@@ -1368,9 +1395,9 @@ describe("Desk workspace navigation chrome", () => {
         edge: "right",
       });
       await expect
-        .element(screen.getByRole("button", { name: "Focus Main", exact: true }))
+        .element(screen.getByRole("button", { name: "Maximize Main", exact: true }))
         .toBeVisible();
-      await screen.getByRole("button", { name: "Focus Group 2", exact: true }).click();
+      await screen.getByRole("button", { name: "Maximize Group 2", exact: true }).click();
       expect(useDeskStore.getState().desk.focusedGroupId).toBe("g2");
 
       // Merging the focused group leaves one group that is still focused; the
@@ -1381,7 +1408,7 @@ describe("Desk workspace navigation chrome", () => {
       await restore.click();
       expect(useDeskStore.getState().desk.focusedGroupId).toBeNull();
       await expect
-        .element(screen.getByRole("button", { name: "Focus Main", exact: true }))
+        .element(screen.getByRole("button", { name: "Maximize Main", exact: true }))
         .not.toBeInTheDocument();
     } finally {
       await cleanup();
@@ -2491,7 +2518,7 @@ describe("Desk workspace navigation chrome", () => {
         const composer = screen.getByRole("textbox", { name: "Existing composer three" });
         await composer.fill("Keep the focused group's draft");
         const composerElement = composer.element();
-        await screen.getByRole("button", { name: "Focus Group 2", exact: true }).click();
+        await screen.getByRole("button", { name: "Maximize Group 2", exact: true }).click();
         expect(useDeskStore.getState().desk.focusedGroupId).toBe("g2");
         expect(host.querySelectorAll(".desk-pane")).toHaveLength(1);
         if (entry === "menu") {
@@ -2611,12 +2638,12 @@ describe("Desk workspace navigation chrome", () => {
       await page.viewport(1000, 850);
       await vi.waitFor(() => expectUsablePanes(host, 2));
       await expect
-        .element(screen.getByRole("button", { name: "Focus Group 2", exact: true }))
+        .element(screen.getByRole("button", { name: "Maximize Group 2", exact: true }))
         .toBeEnabled();
 
       // Explicit focus survives the same narrow interval; restoring becomes
       // possible on expansion without rewriting the preferred 20/80 ratio.
-      await screen.getByRole("button", { name: "Focus Group 2", exact: true }).click();
+      await screen.getByRole("button", { name: "Maximize Group 2", exact: true }).click();
       await page.viewport(650, 850);
       await expect.element(restore).toBeDisabled();
       const restoreLayout = screen.getByRole("button", { name: "Restore layout", exact: true });
@@ -2661,7 +2688,7 @@ describe("Desk workspace navigation chrome", () => {
         .element()
         .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       await expect.element(separator).toHaveAttribute("aria-valuenow", "55");
-      await screen.getByRole("button", { name: "Focus Group 2", exact: true }).click();
+      await screen.getByRole("button", { name: "Maximize Group 2", exact: true }).click();
       expect(useDeskStore.getState().desk.focusedGroupId).toBe("g2");
       await screen.getByRole("button", { name: "Restore layout", exact: true }).click();
       await expect.element(separator).toBeVisible();

@@ -126,6 +126,7 @@ border when work finishes.
 
 | State          | When it applies in the current chat                                                                                                                           |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `focus-mode`   | Desk is showing this one chat in Focus. This can overlap turn activity. The original `focus` state still follows keyboard or pointer focus within a control.  |
 | `connecting`   | Cafe is connecting to the provider for this chat.                                                                                                             |
 | `responding`   | The current turn is streaming an assistant reply.                                                                                                             |
 | `compacting`   | Context compaction is in progress. Providers that only announce completion can trigger a short pulse.                                                         |

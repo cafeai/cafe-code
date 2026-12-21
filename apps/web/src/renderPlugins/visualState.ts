@@ -7,6 +7,7 @@ import type { VisualSignal } from "@cafecode/shared/renderPlugins";
 export function visualState(
   requested: ReadonlySet<VisualSignal>,
   input: {
+    readonly focusMode?: boolean;
     readonly connecting: boolean;
     readonly responding: boolean;
     readonly compacting: boolean;
@@ -40,6 +41,7 @@ export function visualState(
     !input.question &&
     !error;
   const flags: Record<VisualSignal, boolean> = {
+    "focus-mode": input.focusMode === true,
     connecting: input.connecting,
     // An earlier assistant item may remain open while the model sleeps or
     // compacts. The explicit provider pause takes precedence over that stream.

@@ -14,6 +14,7 @@ import {
 export interface ChatPaneState {
   readonly active: boolean;
   readonly visible: boolean;
+  readonly focusMode?: boolean;
   readonly autoFocusComposer?: boolean;
   readonly sessionRailDocked?: boolean;
   readonly onSessionRailDockedChange?: (docked: boolean) => void;

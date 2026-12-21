@@ -95,6 +95,7 @@ function useOptionalSidebar() {
 
 function SidebarProvider({
   defaultOpen = true,
+  temporary = false,
   open: openProp,
   onOpenChange: setOpenProp,
   className,
@@ -103,6 +104,7 @@ function SidebarProvider({
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean;
+  temporary?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -112,10 +114,21 @@ function SidebarProvider({
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(defaultOpen);
-  const open = openProp ?? _open;
+  // While a temporary view owns the sidebar, toggles must not leak into
+  // the ordinary preference or its cookie. Do not remount the chat subtree.
+  const [temporaryOpen, setTemporaryOpen] = React.useState<boolean | null>(null);
+  React.useLayoutEffect(() => {
+    if (!temporary) setTemporaryOpen(null);
+    else setOpenMobile(false);
+  }, [temporary]);
+  const open = (temporary ? temporaryOpen : null) ?? openProp ?? _open;
   const setOpen = React.useCallback(
     async (value: boolean | ((value: boolean) => boolean)) => {
       const openState = typeof value === "function" ? value(open) : value;
+      if (temporary) {
+        setTemporaryOpen(openState);
+        return;
+      }
       if (setOpenProp) {
         setOpenProp(openState);
       } else {
@@ -130,7 +143,7 @@ function SidebarProvider({
         value: String(openState),
       });
     },
-    [setOpenProp, open],
+    [temporary, setOpenProp, open],
   );
 
   // Helper to toggle the sidebar.
