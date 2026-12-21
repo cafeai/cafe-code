@@ -11182,6 +11182,67 @@ __metadata:
   languageName: node
   linkType: hard
 
+"vitest@patch:vitest@npm%3A5.0.5#./.yarn/patches/vitest-5.0.5-runner-source.patch::locator=%40cafecode%2Fmonorepo%40workspace%3A.":
+  version: 5.0.5
+  resolution: "vitest@patch:vitest@npm%3A5.0.5#./.yarn/patches/vitest-5.0.5-runner-source.patch::version=5.0.5&hash=bf65cc&locator=%40cafecode%2Fmonorepo%40workspace%3A."
+  dependencies:
+    "@types/chai": "npm:^5.2.2"
+    "@vitest/mocker": "npm:5.0.5"
+    chai: "npm:^6.3.0"
+    es-module-lexer: "npm:^2.3.2"
+    expect-type: "npm:^1.4.0"
+    magic-string: "npm:^1.4.3"
+    obug: "npm:^3.0.0"
+    picomatch: "npm:^4.0.7"
+    std-env: "npm:^4.3.0"
+    tinybench: "npm:^6.2.2"
+    tinyexec: "npm:^1.3.1"
+    tinyglobby: "npm:^0.2.17"
+    why-is-node-running: "npm:3.2.1"
+  peerDependencies:
+    "@edge-runtime/vm": "*"
+    "@opentelemetry/api": ^1.9.0
+    "@types/node": ^22.0.0 || >=24.0.0
+    "@vitest/browser-playwright": 5.0.5
+    "@vitest/browser-preview": 5.0.5
+    "@vitest/browser-webdriverio": ^5.0.0-beta.5 || >=5.0.0
+    "@vitest/coverage-istanbul": 5.0.5
+    "@vitest/coverage-v8": 5.0.5
+    "@vitest/ui": 5.0.5
+    happy-dom: "*"
+    jsdom: "*"
+    vite: ^6.4.0 || ^7.0.0 || ^8.0.0
+  peerDependenciesMeta:
+    "@edge-runtime/vm":
+      optional: true
+    "@opentelemetry/api":
+      optional: true
+    "@types/node":
+      optional: true
+    "@vitest/browser-playwright":
+      optional: true
+    "@vitest/browser-preview":
+      optional: true
+    "@vitest/browser-webdriverio":
+      optional: true
+    "@vitest/coverage-istanbul":
+      optional: true
+    "@vitest/coverage-v8":
+      optional: true
+    "@vitest/ui":
+      optional: true
+    happy-dom:
+      optional: true
+    jsdom:
+      optional: true
+    vite:
+      optional: false
+  bin:
+    vitest: ./vitest.mjs
+  checksum: 10c0/a863c1045503f4aac42ec7e62d60a27747402f819388dbf2224c1c4a7e177c2c6d6a6f5db88f42f1e1d7392ab9167438ec746e13f982441cff3e95128b4a880e
+  languageName: node
+  linkType: hard
+
 "weald@npm:^1.1.0":
   version: 1.1.3
   resolution: "weald@npm:1.1.3"

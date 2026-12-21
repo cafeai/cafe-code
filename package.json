@@ -128,6 +128,7 @@
     "undici": "8.12.2",
     "uuid": "^13.0.1",
     "vite": "8.3.8",
+    "vitest": "patch:vitest@npm%3A5.0.5#./.yarn/patches/vitest-5.0.5-runner-source.patch",
     "ws": "^8.23.2",
     "yaml": "2.9.1",
     "yauzl": "3.4.0",
