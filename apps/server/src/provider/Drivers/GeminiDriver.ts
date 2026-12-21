@@ -263,6 +263,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         const source = yield* geminiQuotaSource(cli);
         const report = yield* readGeminiAccountRateLimits({
           binaryPath: cli.binaryPath,
+          version: cli.version,
           nativeHome: cli.nativeHome,
           environment,
           spawner,
@@ -422,13 +423,15 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         const historicalSource =
           !unauthenticated && qualifiedCli ? yield* geminiQuotaSource(qualifiedCli) : null;
         const accountRateLimits = historicalQuota(historicalSource);
+        // Discovery can fail after this probe has already qualified the
+        // executable. Settings still needs its version to offer the update
+        // that may fix ACP. Never borrow a prior probe's version or login.
         const observedVersion =
-          unauthenticated && qualifiedCli
-            ? qualifiedCli.version
-            : error._tag === "GeminiCliQualificationError" &&
-                error.reason === "private-home-unsupported"
-              ? (error.version ?? null)
-              : null;
+          qualifiedCli?.version ??
+          (error._tag === "GeminiCliQualificationError" &&
+          error.reason === "private-home-unsupported"
+            ? (error.version ?? null)
+            : null);
         return snapshotFor(checkedAt, {
           installed,
           version: observedVersion,

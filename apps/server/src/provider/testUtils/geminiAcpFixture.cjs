@@ -382,7 +382,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       clientAdvertisedFormElicitation = Boolean(params?.clientCapabilities?.elicitation?.form);
       result(id, {
         protocolVersion: 1,
-        agentInfo: { name: "antigravity-acp", version },
+        agentInfo: {
+          name: version === "1.6.1" ? "Antigravity ACP Server" : "antigravity-acp",
+          version,
+        },
         agentCapabilities: {
           sessionCapabilities: { resume: {} },
           ...(process.env.CAFE_GEMINI_FIXTURE_SUPPORTS_IMAGES === "true"
@@ -630,6 +633,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           return;
         }
         process.exit(1);
+      }
+      if (input === "Change native model" || input === "Change native effort") {
+        // Leave the original RPC open. The following text is an ordered
+        // barrier so the test never has to sleep or race a config event.
+        const configOptions = config();
+        if (input === "Change native model") {
+          configOptions[1] = options("native-model", "model", "gemini-4-carbon", [
+            "gemini-4-carbon",
+          ]);
+        } else {
+          configOptions[2] = options("native-thinking", "thought_level", "high", ["low", "high"]);
+        }
+        update({ sessionUpdate: "config_option_update", configOptions });
+        text("Native configuration changed.");
+        return;
       }
       if (input === "Start the steering fixture" && steeringRootId === undefined) {
         steeringRootId = id;

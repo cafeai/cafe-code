@@ -61,11 +61,13 @@ The model picker uses the current account’s ACP model list. Cafe confirms a sw
 
 Chats support streamed replies, reasoning and tool activity, native one-time approvals, structured questions (single-select, multi-select, custom answers, and skip/dismiss via ACP form elicitation), and context usage when the CLI reports it. PNG, JPEG, and WebP attachments up to 10 MiB each (20 MiB per turn) are available when the session advertises images. Stop cancels the active work and retires the process. Reopening a native conversation requires an acknowledged ACP resume or load.
 
-Attach files such as Markdown, source code, PDFs, and DOCX in the composer. Cafe includes a validated inventory in the prompt, and Antigravity opens those files with its available read tools and the chat’s tool permissions. When available, PDFs and DOCX also include a bounded extracted text view. Document and binary support depends on the available readers.
+Attach files such as Markdown, source code, PDFs, and DOCX in the composer. Cafe includes a validated inventory in the prompt, and Antigravity opens those files with its available read tools and the chat’s tool permissions. When available, PDFs and DOCX also include a bounded extracted text view. On CLI 1.6.1 and later, Cafe suggests using `read_file` to request just the relevant pages, spreadsheet cells, or media time range. Support varies by model and account. Cafe keeps non-image file contents out of the initial prompt.
 
 Use **Steer** while Gemini is working to send a follow-up to its current Antigravity session. Once Cafe submits the message to that session's transport queue, the message leaves the steering shelf and stays in the conversation. Cafe keeps the turn open until all admitted responses settle. It queues a follow-up for later if the original request is no longer available before submission. If a submitted request loses its response, Cafe records a delivery warning in the work log. [Antigravity ACP steering](https://antigravity.google/docs/ide/extensions/acp/)
 
 After submission, new foreground text starts in a separate bubble below the steer. The time beside the steer shows when Cafe observed its latest request status. Gemini can finish that request while the original turn continues streaming. The status alone cannot tell you which instructions Gemini has read.
+
+Cafe checks the live model and thinking level again before sending. If either changes during a response, Cafe lets that response finish and defers new follow-ups while the settings differ. The same check applies to scheduled follow-ups.
 
 Expand **Gemini thinking** in the work log to read the text Antigravity streams for the current turn. Tool entries show the native calls and their progress. When desktop notifications are enabled, Cafe can notify you that a Gemini turn finished or is waiting for tool approval while you’re away from its chat. Antigravity's terminal-specific status hints and bells are local to that terminal. [ACP session updates](https://agentclientprotocol.com/protocol/v1/prompt-turn)
 
@@ -92,6 +94,8 @@ Cafe attaches its management MCP when it opens or resumes a Gemini session. The 
 Cafe Secrets is supported when the configured Antigravity CLI advertises `_meta.antigravity.systemPrompt.append` capability during ACP initialization. On open and resume/load, Cafe attaches a fresh chat-bound private runner invocation through `_meta.antigravity.systemPrompt.append`. Gemini calls the runner through its ordinary shell tool and permission policy without any blanket approval. Composer sends, steering, queued follow-ups, and structured ACP form elicitation free-text answers all participate; older or unconfirmed CLIs fail closed on secret-bearing messages while keeping reference-free chats available. [Cafe Secrets](cafe-secrets.md)
 
 ### Antigravity CLI updates
+
+On CLI 1.6.0 and later, Cafe runs the headless quota check with `--no-server` so a terminal’s shared server setting cannot redirect the check. This leaves interactive settings unchanged. If model discovery fails after a successful version check, Settings still shows the version observed during that check. Sign-in and model availability require separate confirmation.
 
 Cafe disables Antigravity CLI background auto-updates (`AGY_CLI_DISABLE_AUTO_UPDATE=true`) for live ACP sessions, login, quota, and version probes so the binary is never replaced underneath an active process. Instead, Cafe checks for newer Antigravity CLI releases against Google's official per-platform release manifest (or Homebrew's `antigravity-cli` cask metadata for canonical Homebrew Caskroom installs) and surfaces update advisories in the launch notification, sidebar, and **Settings → Agents**.
 

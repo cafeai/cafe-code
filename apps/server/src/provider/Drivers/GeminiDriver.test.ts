@@ -255,6 +255,8 @@ it.live("preserves historical Gemini quota until fresh usage or a conclusive sig
     catalogErrorCode = -32603;
     const inconclusiveStatus = yield* instance.snapshot.refresh;
     assert.equal(inconclusiveStatus.auth.status, "unknown");
+    assert.equal(inconclusiveStatus.version, "1.5.16");
+    assert.deepEqual(inconclusiveStatus.models, []);
     assert.deepEqual(inconclusiveStatus.accountRateLimits, staleQuota.accountRateLimits);
 
     catalogErrorCode = undefined;
@@ -278,6 +280,7 @@ it.live("preserves historical Gemini quota until fresh usage or a conclusive sig
     ide = true;
     const unavailable = yield* instance.snapshot.refresh;
     assert.equal(unavailable.status, "error");
+    assert.isNull(unavailable.version);
     assert.deepEqual(unavailable.models, []);
     assert.equal(startedAcp, 5);
   }).pipe(Effect.provide(configLayer)),
@@ -726,10 +729,13 @@ it.live(
       const instanceId = ProviderInstanceId.make("gemini-advisory");
       let version = "1.5.28";
       let authRequired = false;
+      const quotaLaunches: Array<ReadonlyArray<string>> = [];
       const spawner = ChildProcessSpawner.make((command) => {
         if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
           return native.spawn(command);
         }
+        if (command.args.includes("/usage")) quotaLaunches.push(command.args);
+        else assert.notInclude(command.args, "--no-server");
         return native.spawn(
           ChildProcess.make(command.command, [fixture, ...command.args], {
             ...command.options,
@@ -792,6 +798,14 @@ it.live(
       );
       const current = yield* instance.snapshot.refresh;
       assert.equal(current.version, "1.6.1");
+      // Only the 1.6+ print command takes the standalone-server flag.
+      // The private home and zero-turn slash command stay bound to this probe.
+      assert.isAtLeast(quotaLaunches.length, 2);
+      assert.notInclude(quotaLaunches[0]!, "--no-server");
+      const latestQuota = quotaLaunches.at(-1)!;
+      assert.deepEqual(latestQuota.slice(0, 3), ["--gemini_dir", tempRoot, "--no-server"]);
+      assert.include(latestQuota, "--print");
+      assert.isDefined(current.accountRateLimits);
       const settled = yield* Fiber.join(enrichedCurrent);
       assert.equal(settled._tag, "Some");
     }).pipe(Effect.provide(configLayer)),

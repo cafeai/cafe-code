@@ -3,6 +3,7 @@ import type {
   ServerProviderAccountRateLimitSnapshot,
   ServerProviderAccountRateLimitWindow,
 } from "@cafecode/contracts";
+import { compareSemverVersions } from "@cafecode/shared/semver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -167,6 +168,7 @@ function readVerificationUrlFromFailure(stdoutText: string, stderrText: string):
 
 export function readGeminiAccountRateLimits(input: {
   readonly binaryPath: string;
+  readonly version: string;
   readonly nativeHome?: string | undefined;
   readonly environment: NodeJS.ProcessEnv;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
@@ -182,6 +184,10 @@ export function readGeminiAccountRateLimits(input: {
         input.binaryPath,
         [
           ...geminiPrivateHomeArgs(input.nativeHome),
+          // CLI 1.6 added a shared server for terminal sessions. Keep the
+          // zero-turn report in the exact profile and child we launch and
+          // retire, even if the user's interactive CLI prefers a server.
+          ...(compareSemverVersions(input.version, "1.6.0") >= 0 ? ["--no-server"] : []),
           "--settings",
           '{"disableSlashCommands":false}',
           "--print",

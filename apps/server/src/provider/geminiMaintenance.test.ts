@@ -11,6 +11,8 @@ import { join } from "node:path";
 import {
   GEMINI_HOMEBREW_CASK_API_URL,
   GEMINI_RELEASE_MANIFEST_BASE_URL,
+  fetchGeminiHomebrewCaskLatestVersion,
+  fetchGeminiManifestLatestVersion,
   isGeminiNativeCommandPath,
   observedGeminiHomebrewCask,
   parseGeminiHomebrewCaskVersion,
@@ -108,6 +110,26 @@ describe("geminiMaintenance", () => {
     expect(binding?.env?.agy_cli_disable_auto_update).toBeUndefined();
   });
 
+  it("keeps unresolved and lookalike standalone installations manual-only", () => {
+    const binaryPath = "/Users/alice/.local/bin/agy";
+    for (const realCommandPath of [
+      null,
+      "/Users/bob/.local/bin/agy",
+      "/Users/alice/project/.local/bin/agy",
+      "/Users/alice/.LOCAL/bin/agy",
+      "/Users/alice/.local\\bin\\agy",
+      "/Users/alice/project/../.local/bin/agy",
+    ]) {
+      const capabilities = resolveGeminiMaintenanceCapabilities({
+        binaryPath,
+        platform: "darwin",
+        env: { HOME: "/Users/alice" },
+        realCommandPath,
+      });
+      expect(capabilities.update).toBeNull();
+    }
+  });
+
   it("qualifies standalone Windows native installs and rejects .cmd wrappers and unverified paths", () => {
     const nativeExe = "C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe";
     const batchShim = "C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.cmd";
@@ -158,6 +180,14 @@ describe("geminiMaintenance", () => {
       resolveRealPath: () => null,
     });
     expect(unverified.update).toBeNull();
+    const foreign = resolveGeminiMaintenanceCapabilities({
+      binaryPath: nativeExe,
+      platform: "win32",
+      env: { LocalAppData: "C:\\Users\\Bob\\AppData\\Local" },
+      probeFile: (candidate) => files.has(candidate.toLowerCase()),
+      realCommandPath: nativeExe,
+    });
+    expect(foreign.update).toBeNull();
   });
 
   it("qualifies canonical macOS and Linux Homebrew antigravity-cli casks and fails closed on unknown or unverified Homebrew paths", () => {
@@ -254,6 +284,7 @@ describe("geminiMaintenance", () => {
           binaryPath: "/Users/alice/.local/bin/agy",
           realCommandPath: "/Users/alice/.local/bin/agy",
           platform: "darwin",
+          env: { HOME: "/Users/alice" },
           arch: "arm64",
         });
         const manualCaps = resolveGeminiMaintenanceCapabilities({
@@ -337,6 +368,19 @@ describe("geminiMaintenance", () => {
       }),
   );
 
+  it.effect("rejects oversized update responses even without a content length", () =>
+    Effect.gen(function* () {
+      const oversized = httpClientFromHandler(() =>
+        Response.json({ version: "1.6.1", padding: "x".repeat(64 * 1024) }),
+      );
+      const versions = yield* Effect.all([
+        fetchGeminiManifestLatestVersion("darwin_arm64"),
+        fetchGeminiHomebrewCaskLatestVersion(),
+      ]).pipe(Effect.provide(oversized));
+      expect(versions).toEqual([null, null]);
+    }),
+  );
+
   if (process.platform !== "win32") {
     it.effect(
       "resolves realPath symlinks through resolveGeminiMaintenanceCapabilitiesEffect on POSIX",
@@ -352,12 +396,24 @@ describe("geminiMaintenance", () => {
           yield* fs.makeDirectory(otherDir, { recursive: true });
 
           const standalonePath = join(localBin, "agy");
+          const env = { HOME: tempRoot, PATH: localBin, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+          const missing = yield* resolveGeminiMaintenanceCapabilitiesEffect({
+            binaryPath: standalonePath,
+            env,
+          });
+          expect(missing.update).toBeNull();
           yield* fs.writeFileString(standalonePath, "#!/bin/sh\nexit 0\n");
+          yield* fs.chmod(standalonePath, 0o600);
+          const nonExecutable = yield* resolveGeminiMaintenanceCapabilitiesEffect({
+            binaryPath: standalonePath,
+            env,
+          });
+          expect(nonExecutable.update).toBeNull();
           yield* fs.chmod(standalonePath, 0o755);
 
           const standaloneCaps = yield* resolveGeminiMaintenanceCapabilitiesEffect({
             binaryPath: standalonePath,
-            env: { PATH: localBin, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+            env,
           });
           expect(standaloneCaps.update?.command).toBe("agy update");
           expect(getProviderMaintenanceExecutionBinding(standaloneCaps.update!)?.executable).toBe(
@@ -373,7 +429,7 @@ describe("geminiMaintenance", () => {
 
           const redirectedCaps = yield* resolveGeminiMaintenanceCapabilitiesEffect({
             binaryPath: standalonePath,
-            env: { PATH: localBin },
+            env,
           });
           expect(redirectedCaps.update).toBeNull();
         }).pipe(Effect.provide(NodeServices.layer)),

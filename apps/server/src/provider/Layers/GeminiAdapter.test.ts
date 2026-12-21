@@ -373,6 +373,47 @@ it.live(
     }).pipe(Effect.provide(configLayer)),
 );
 
+it.live(
+  "guides 1.6.1 media-only reads through the private inventory without inlining file contents",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const { adapter, threadId, start } = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.6.1",
+        CAFE_GEMINI_FIXTURE_ECHO_PROMPT: "true",
+      });
+      const bytes = Buffer.from("private synthetic media data");
+      const attachment = yield* Effect.promise(() =>
+        storeFileAttachment({
+          attachmentsDir: config.attachmentsDir,
+          threadId,
+          name: "clip.mp4",
+          mimeType: "video/mp4",
+          bytes,
+        }),
+      );
+      const completed = yield* Deferred.make<void>();
+      const replies: string[] = [];
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          if (event.type === "content.delta") replies.push(event.payload.delta);
+          if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+        }),
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* adapter.startSession(start);
+      yield* adapter.sendTurn({ threadId, attachments: [attachment] });
+      yield* Deferred.await(completed);
+      const blocks = decodeJsonText(replies.join("")) as Array<{ type: string; text: string }>;
+      assert.lengthOf(blocks, 1);
+      const manifest = blocks[0]!.text;
+      assert.include(manifest, "read_file");
+      assert.include(manifest, "clip.mp4");
+      assert.notInclude(manifest, bytes.toString("utf8"));
+      assert.notInclude(manifest, bytes.toString("base64"));
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(configLayer)),
+);
+
 it.live("keeps an assistant message open across updates to a running Gemini tool", () =>
   Effect.gen(function* () {
     const { adapter, threadId, start } = yield* makeFixtureAdapter();
@@ -474,6 +515,44 @@ it.live("separates later Gemini text even when the steer RPC finishes before the
     );
   }).pipe(Effect.provide(configLayer)),
 );
+
+for (const change of ["model", "effort"]) {
+  it.live(`defers Gemini steers after a native ${change} change without stopping the root`, () =>
+    Effect.gen(function* () {
+      const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.6.1",
+      });
+      const changed = yield* Deferred.make<void>();
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        event.type === "content.delta" && event.payload.delta === "Native configuration changed."
+          ? Deferred.succeed(changed, undefined)
+          : Effect.void,
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* adapter.startSession(start);
+      const root = yield* adapter.sendTurn({
+        threadId,
+        input: `Change native ${change}`,
+        modelSelection,
+      });
+      yield* Deferred.await(changed);
+      const failure = yield* adapter
+        .steerTurn({
+          threadId,
+          expectedTurnId: root.turnId,
+          input: "Keep this for the configured model",
+        })
+        .pipe(Effect.flip);
+      assert.equal(failure._tag, "ProviderAdapterRequestError");
+      if (failure._tag === "ProviderAdapterRequestError") {
+        assert.equal(failure.remoteErrorTag, "gemini-follow-up-not-admitted");
+      }
+      const [session] = yield* adapter.listSessions();
+      assert.equal(session?.activeTurnId, root.turnId);
+      assert.isTrue(session?.scheduledSteerBlocked);
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(configLayer)),
+  );
+}
 
 it.live(
   "keeps a Gemini turn active until its admitted follow-up and separates background output",

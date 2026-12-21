@@ -93,7 +93,10 @@ function findSelector(
   const candidates = options.filter(
     (option): option is SelectOption =>
       option.type === "select" &&
-      (option.category === category || (option.category == null && option.id === canonicalId)),
+      // Category is optional in ACP. Accept the standard thought_level ID
+      // alongside the older thinking_level spelling only when uncategorized.
+      (option.category === category ||
+        (option.category == null && (option.id === canonicalId || option.id === category))),
   );
   const selected = candidates[0];
   if (
@@ -143,6 +146,20 @@ export function readGeminiAcpSelection(options: ConfigOptions): {
   if (model === undefined) return {};
   const reasoningEffort = activeValue(findSelector(options, "thought_level", "thinking_level"));
   return { model, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}) };
+}
+
+// A settings acknowledgement is only a snapshot. Recheck the active model
+// and its negotiated effort on the exact options held for this prompt. A
+// model without an effort selector can still use the native default.
+export function matchesGeminiAcpSelection(
+  options: ConfigOptions,
+  expected: { readonly model: string; readonly reasoningEffort?: string | undefined },
+): boolean {
+  const current = readGeminiAcpSelection(options);
+  return (
+    current.model === expected.model &&
+    (expected.reasoningEffort === undefined || current.reasoningEffort === expected.reasoningEffort)
+  );
 }
 
 const STANDARD_EFFORTS = [

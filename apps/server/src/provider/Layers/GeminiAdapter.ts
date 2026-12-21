@@ -109,6 +109,7 @@ import {
 import {
   applyGeminiAcpSelection,
   GeminiAcpSelectionError,
+  matchesGeminiAcpSelection,
   readGeminiAcpSelection,
   supportsGeminiSystemPromptAppend,
 } from "../acp/GeminiAcpSupport.ts";
@@ -146,6 +147,13 @@ const MAX_SEEN_DETACHED_MESSAGES = 16;
 const MAX_OPENING_CONTEXT_SESSIONS = 4;
 const BACKGROUND_REPLY_TRUNCATION_NOTICE = "\n\n[Gemini background reply truncated by Cafe.]";
 const IMAGE_MIME_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
+// Antigravity 1.6.1 can read portions of documents and media through its
+// native tool. Do not embed generic file bytes or assume that every account
+// and model can slice the same formats. Keep ordinary text prompts unchanged.
+const MULTIMODAL_FILE =
+  /\.(?:pdf|docx?|pptx?|xlsx?|od[pst]|wav|mp3|m4a|ogg|flac|mp4|mov|webm|mkv)$/iu;
+const MULTIMODAL_READ_GUIDANCE =
+  "For document, spreadsheet or media attachments, use read_file on the original when needed. If supported, request just the relevant pages, cells or time range. Report any unread sections.";
 const NATIVE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/u;
 const NativeSessionId = Schema.String.check(Schema.isPattern(NATIVE_ID_PATTERN));
 const decodeNativeSessionId = Schema.decodeUnknownEffect(NativeSessionId);
@@ -213,7 +221,9 @@ interface GeminiBackgroundReply {
 interface GeminiPromptGroup {
   readonly turnId: TurnId;
   readonly model: string;
+  readonly reasoningEffort: string | undefined;
   readonly steers: Map<number, GeminiSteerAttempt>;
+  selectionChanged: boolean;
   usageModelConfirmed: boolean;
   pending: number;
   submitted: number;
@@ -237,6 +247,7 @@ interface SessionOwner {
   readonly permissionConfigId: string;
   readonly bypassPermissions: boolean;
   readonly supportsImages: boolean;
+  readonly supportsMultimodalReads: boolean;
   readonly approvals: Map<ApprovalRequestId, PendingApproval>;
   readonly questions: Map<ApprovalRequestId, PendingQuestion>;
   readonly toolBindings: Map<string, GeminiToolBinding>;
@@ -361,10 +372,16 @@ const configureSession = Effect.fn("gemini.configureSession")(function* (
     }
   }
   const applied = yield* applyGeminiAcpSelection(runtime, selection);
-  const current = getPermissionModeOption(yield* runtime.getConfigOptions, expectedMode);
+  const options = yield* runtime.getConfigOptions;
+  const current = getPermissionModeOption(options, expectedMode);
   if (current?.id !== mode.id || current.currentValue !== expectedMode) {
     return yield* new GeminiAcpSelectionError({
       issue: "Gemini changed its permission mode during configuration.",
+    });
+  }
+  if (!matchesGeminiAcpSelection(options, applied)) {
+    return yield* new GeminiAcpSelectionError({
+      issue: "Gemini changed the model or thinking level during configuration.",
     });
   }
   return { ...applied, permissionConfigId: mode.id };
@@ -1221,6 +1238,16 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         return;
       }
       if (!owns(ctx) || ctx.permissionModeRevoked) return;
+      if (event._tag === "SessionConfigurationChanged" && ctx.promptGroup) {
+        // Let the existing request finish. A later steer must wait for a
+        // newly configured turn if the native selection has changed.
+        const group = ctx.promptGroup;
+        const options = yield* ctx.runtime.getConfigOptions;
+        group.selectionChanged = !matchesGeminiAcpSelection(options, group);
+        if (readGeminiAcpSelection(options).model !== group.model)
+          group.usageModelConfirmed = false;
+        return;
+      }
       if (event._tag === "ToolCallUpdated") {
         yield* ctx.toolLifecycle.withPermits(1)(projectTool(ctx, event));
         return;
@@ -1861,6 +1888,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           permissionConfigId: applied.permissionConfigId,
           bypassPermissions,
           supportsImages: capabilities?.promptCapabilities?.image === true,
+          supportsMultimodalReads: compareSemverVersions(qualified.version, "1.6.1") >= 0,
           approvals: new Map(),
           questions: new Map(),
           toolBindings: new Map(),
@@ -1996,12 +2024,6 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       const mode = getPermissionModeOption(configOptions, ctx.permissionMode);
       if (!ownsPromptGroup(ctx, group)) return;
       if (
-        group.usageModelConfirmed &&
-        readGeminiAcpSelection(configOptions).model !== group.model
-      ) {
-        group.usageModelConfirmed = false;
-      }
-      if (
         !ctx.runtime.promptInGroup ||
         ctx.permissionModeRevoked ||
         mode?.id !== ctx.permissionConfigId ||
@@ -2010,6 +2032,13 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         ctx.permissionModeRevoked = true;
         return yield* new GeminiAcpSelectionError({
           issue: "Gemini changed permission mode before sending the prompt.",
+        });
+      }
+      // The fork can run after a native config notification. Check the same
+      // snapshot the ACP writer fences by identity at transport admission.
+      if (!matchesGeminiAcpSelection(configOptions, group)) {
+        return yield* new GeminiAcpSelectionError({
+          issue: "Gemini changed the model or thinking level before sending the prompt.",
         });
       }
       const result = yield* ctx.runtime.promptInGroup(
@@ -2195,9 +2224,27 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     const images = yield* Effect.forEach(imageAttachments, (attachment) =>
       imageBlock(ctx.session.threadId, attachment, operation),
     );
+    const suggestNativeReader =
+      fileManifest &&
+      ctx.supportsMultimodalReads &&
+      attachments.some(
+        (attachment) =>
+          attachment.type === "file" &&
+          (MULTIMODAL_FILE.test(attachment.name) ||
+            /^(?:audio\/|video\/|application\/pdf$)/iu.test(attachment.mimeType)),
+      );
     return [
       ...(text ? [{ type: "text" as const, text }] : []),
-      ...(fileManifest ? [{ type: "text" as const, text: fileManifest }] : []),
+      ...(fileManifest
+        ? [
+            {
+              type: "text" as const,
+              text: suggestNativeReader
+                ? MULTIMODAL_READ_GUIDANCE + "\n" + fileManifest
+                : fileManifest,
+            },
+          ]
+        : []),
       ...images,
     ];
   });
@@ -2217,6 +2264,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     return ctx.session.activeTurnId &&
       (!group ||
         !ownsPromptGroup(ctx, group) ||
+        group.selectionChanged ||
         ctx.permissionModeRevoked ||
         !group.latestQueued ||
         group.pending !== 1 ||
@@ -2235,6 +2283,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         if (
           !group ||
           group.turnId !== input.expectedTurnId ||
+          group.selectionChanged ||
           (input.scheduledTarget !== undefined &&
             (ctx.approvals.size > 0 || ctx.questions.size > 0)) ||
           !ownsPromptGroup(ctx, group) ||
@@ -2245,7 +2294,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         )
           return yield* deferSteer();
         const prompt = yield* makePrompt(ctx, input, "steerTurn");
+        // Preparing files can yield for seconds. Refuse before registering a
+        // steer so the existing deferred-delivery path retains this input.
+        const options = yield* ctx.runtime.getConfigOptions;
         if (
+          !matchesGeminiAcpSelection(options, group) ||
           (input.scheduledTarget !== undefined &&
             (ctx.approvals.size > 0 || ctx.questions.size > 0)) ||
           !ownsPromptGroup(ctx, group) ||
@@ -2332,12 +2385,20 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             "Gemini changed permission mode before sending the prompt.",
           );
         }
+        if (!matchesGeminiAcpSelection(yield* ctx.runtime.getConfigOptions, applied)) {
+          return yield* invalid(
+            "sendTurn",
+            "Gemini changed the model or thinking level before sending the prompt.",
+          );
+        }
         const turnId = TurnId.make(yield* Random.nextUUIDv4);
         const eventBase = yield* base(input.threadId);
         yield* Effect.gen(function* () {
           const group: GeminiPromptGroup = {
             turnId,
             model: applied.model,
+            reasoningEffort: applied.reasoningEffort,
+            selectionChanged: false,
             steers: new Map(),
             usageModelConfirmed: true,
             pending: 1,

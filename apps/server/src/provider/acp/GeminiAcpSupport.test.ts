@@ -4,6 +4,7 @@ import type { InitializeResponse, SessionConfigOption } from "effect-acp/schema"
 import {
   applyGeminiAcpSelection,
   buildGeminiAcpModels,
+  matchesGeminiAcpSelection,
   readGeminiAcpTierLabel,
   supportsGeminiSystemPromptAppend,
 } from "./GeminiAcpSupport.ts";
@@ -66,6 +67,24 @@ function asInit(agentCapabilities: unknown): InitializeResponse {
 }
 
 describe("Antigravity ACP model catalogue and selection", () => {
+  it("binds category-free thought selectors without guessing across ambiguous controls", () => {
+    const model = modelSelector(neon, [neon, carbon]);
+    const current = { ...effortSelector("thought_level", "max", ["none", "max"]), category: null };
+    const expected = { model: neon, reasoningEffort: "max" };
+    expect(
+      buildGeminiAcpModels([model, current])[0]?.capabilities?.optionDescriptors,
+    ).toMatchObject([{ id: "reasoningEffort", currentValue: "max" }]);
+    expect(matchesGeminiAcpSelection([model, current], expected)).toBe(true);
+    expect(matchesGeminiAcpSelection([model], { model: neon })).toBe(true);
+    expect(matchesGeminiAcpSelection([model], expected)).toBe(false);
+    expect(matchesGeminiAcpSelection([model, { ...current, category: "mode" }], expected)).toBe(
+      false,
+    );
+    expect(
+      matchesGeminiAcpSelection([model, current, { ...current, id: "thinking_level" }], expected),
+    ).toBe(false);
+  });
+
   it("catalogues only account-advertised models and preserves negotiated values", () => {
     const models = buildGeminiAcpModels(
       [

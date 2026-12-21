@@ -1532,6 +1532,7 @@ describe("providerMaintenanceRunner", () => {
         arch: isWin32 ? "x64" : "arm64",
         env: {
           HOME: "/Users/alice",
+          LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
           AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         },
         ...(isWin32
@@ -1621,6 +1622,7 @@ describe("providerMaintenanceRunner", () => {
         realCommandPath: nativePath,
         platform: isWin32 ? "win32" : "darwin",
         arch: isWin32 ? "x64" : "arm64",
+        env: { HOME: "/Users/alice", LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" },
         ...(isWin32
           ? {
               probeFile: (candidate) => candidate.toLowerCase() === nativePath.toLowerCase(),

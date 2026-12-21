@@ -8,12 +8,12 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest } from "effect/unstable/http";
+import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/unstable/http";
 
 import { expandHomePath } from "../pathExpansion.ts";
 import {
   LATEST_VERSION_TIMEOUT_MS,
-  hasPathSeparator,
   makeManualOnlyProviderMaintenanceCapabilities,
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
@@ -42,6 +42,7 @@ export const GEMINI_HOMEBREW_CASK_API_URL =
   "https://formulae.brew.sh/api/cask/antigravity-cli.json";
 export const GEMINI_HOMEBREW_CASK_NAME = "antigravity-cli";
 const GEMINI_CLI_DISABLE_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE";
+const GEMINI_METADATA_MAX_BYTES = 64 * 1024;
 
 const GEMINI_NATIVE_POSIX_PATH_PATTERN = /^\/(?:.+\/)?\.local\/bin\/agy$/u;
 const GEMINI_NATIVE_WINDOWS_PATH_PATTERN =
@@ -136,6 +137,25 @@ export function parseGeminiHomebrewCaskVersion(value: unknown): string | null {
   return match[1];
 }
 
+// Both endpoints return small public metadata documents. Bound decoded bytes
+// before parsing, even when the server sends a compressed or chunked reply.
+const readVersionMetadata = Effect.fn("gemini.readVersionMetadata")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  const bytes = new Uint8Array(GEMINI_METADATA_MAX_BYTES);
+  let length = 0;
+  yield* Stream.runForEach(response.stream, (chunk) => {
+    if (chunk.byteLength > bytes.length - length) return Effect.fail("metadata-too-large");
+    bytes.set(chunk, length);
+    length += chunk.byteLength;
+    return Effect.void;
+  });
+  return yield* Effect.try({
+    try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)),
+    catch: () => "invalid-metadata",
+  });
+});
+
 export const fetchGeminiManifestLatestVersion = Effect.fn("fetchGeminiManifestLatestVersion")(
   function* (manifestPlatform: GeminiManifestPlatform) {
     const client = yield* HttpClient.HttpClient;
@@ -147,8 +167,8 @@ export const fetchGeminiManifestLatestVersion = Effect.fn("fetchGeminiManifestLa
         if (response.status < 200 || response.status >= 300) {
           return Effect.succeed(null);
         }
-        return response.json.pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(GeminiManifestResponse)),
+        return readVersionMetadata(response).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(GeminiManifestResponse))),
           Effect.map((payload) => parseGeminiManifestVersion(payload.version)),
         );
       }),
@@ -171,8 +191,10 @@ export const fetchGeminiHomebrewCaskLatestVersion = Effect.fn(
       if (response.status < 200 || response.status >= 300) {
         return Effect.succeed(null);
       }
-      return response.json.pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(GeminiHomebrewCaskResponse)),
+      return readVersionMetadata(response).pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(Schema.fromJsonString(GeminiHomebrewCaskResponse)),
+        ),
         Effect.map((payload) => {
           if (payload.token !== undefined && payload.token !== GEMINI_HOMEBREW_CASK_NAME) {
             return null;
@@ -276,7 +298,39 @@ export function isGeminiNativeCommandPath(
   }
   return platform === "win32"
     ? GEMINI_NATIVE_WINDOWS_PATH_PATTERN.test(normalized)
-    : GEMINI_NATIVE_POSIX_PATH_PATTERN.test(normalized);
+    : (platform === "linux" || platform === "darwin") &&
+        canonical === commandPath &&
+        !commandPath.includes("\\") &&
+        GEMINI_NATIVE_POSIX_PATH_PATTERN.test(commandPath);
+}
+
+function installRoot(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (platform === "win32") {
+    // Multiple casings with conflicting values cannot identify a unique owner.
+    const roots = Object.keys(env).filter((key) => key.toUpperCase() === "LOCALAPPDATA");
+    const root = roots.length === 1 ? env[roots[0]!] : undefined;
+    return root && win32Path.isAbsolute(root) ? root : null;
+  }
+  return env.HOME && posixPath.isAbsolute(env.HOME) ? env.HOME : null;
+}
+
+// A matching suffix alone would admit another user's installation, or a
+// project-local lookalike. Only the observed target under this user's install
+// root can own native updates. Aliases into Homebrew are handled separately.
+function matchesNativeInstall(
+  target: string,
+  platform: NodeJS.Platform,
+  root: string | null,
+): boolean {
+  if (!root || hasControlOrInvalidPathChars(root) || !isGeminiNativeCommandPath(target, platform))
+    return false;
+  return platform === "win32"
+    ? normalizeCommandPath(target) ===
+        normalizeCommandPath(win32Path.join(root, "agy", "bin", "agy.exe"))
+    : target === posixPath.join(root, ".local", "bin", "agy");
 }
 
 function resolveGeminiExecutableForPlatform(
@@ -300,12 +354,10 @@ function resolveGeminiExecutableForPlatform(
       return null;
     }
   }
-  return (
-    resolveCommandPath(command, {
-      platform: options.platform,
-      ...(options.env ? { env: options.env } : {}),
-    }) ?? (hasPathSeparator(command) ? command : null)
-  );
+  return resolveCommandPath(command, {
+    platform: options.platform,
+    ...(options.env ? { env: options.env } : {}),
+  });
 }
 
 function stripGeminiDisableAutoUpdateEnv(
@@ -318,37 +370,47 @@ export function resolveGeminiMaintenanceCapabilities(
   options?: GeminiMaintenanceResolutionOptions,
 ): ProviderMaintenanceCapabilities {
   const platform = options?.platform ?? process.platform;
+  const binaryPath = nonEmptyString(options?.binaryPath);
+  const resolvedCommandPath = !binaryPath
+    ? null
+    : platform !== "win32" && options?.realCommandPath && posixPath.isAbsolute(binaryPath)
+      ? binaryPath
+      : resolveGeminiExecutableForPlatform(binaryPath, {
+          platform,
+          env: options?.env,
+          probeFile: options?.probeFile,
+        });
+  return classifyGeminiInstallation(
+    options,
+    platform,
+    resolvedCommandPath,
+    installRoot(platform, options?.env),
+  );
+}
+
+function classifyGeminiInstallation(
+  options: GeminiMaintenanceResolutionOptions | undefined,
+  platform: NodeJS.Platform,
+  resolvedCommandPath: string | null,
+  root: string | null,
+): ProviderMaintenanceCapabilities {
   const manifestBinding = makeGeminiManifestLatestVersionBinding({
     platform,
     ...(options?.arch !== undefined ? { arch: options.arch } : {}),
     ...(options?.isMusl !== undefined ? { isMusl: options.isMusl } : {}),
   });
-  const binaryPath = nonEmptyString(options?.binaryPath);
-  if (!binaryPath) {
-    return makeManualOnlyProviderMaintenanceCapabilities({
+  const manualOnly = () =>
+    makeManualOnlyProviderMaintenanceCapabilities({
       provider: GEMINI_DRIVER,
       packageName: null,
       latestVersionBinding: manifestBinding,
     });
-  }
-
-  const resolvedCommandPath = resolveGeminiExecutableForPlatform(binaryPath, {
-    platform,
-    env: options?.env,
-    probeFile: options?.probeFile,
-  });
-  if (!resolvedCommandPath) {
-    return makeManualOnlyProviderMaintenanceCapabilities({
-      provider: GEMINI_DRIVER,
-      packageName: null,
-      latestVersionBinding: manifestBinding,
-    });
-  }
+  if (!resolvedCommandPath) return manualOnly();
 
   const probeFile = options?.probeFile ?? defaultWindowsFileProbe;
   const readShimFile = options?.readShimFile ?? defaultWindowsShimFileReader;
   const observedRealCommandPath =
-    typeof options?.realCommandPath === "string" && options.realCommandPath.length > 0
+    options?.realCommandPath !== undefined
       ? options.realCommandPath
       : options?.resolveRealPath !== undefined
         ? options.resolveRealPath(resolvedCommandPath)
@@ -366,11 +428,7 @@ export function resolveGeminiMaintenanceCapabilities(
   if (isKnownGeminiHomebrewCaskroomPath(effectiveRealCommandPath, platform)) {
     const cask = observedGeminiHomebrewCask(effectiveRealCommandPath, platform);
     if (!cask) {
-      return makeManualOnlyProviderMaintenanceCapabilities({
-        provider: GEMINI_DRIVER,
-        packageName: null,
-        latestVersionBinding: manifestBinding,
-      });
+      return manualOnly();
     }
     return makeProviderMaintenanceCapabilities({
       provider: GEMINI_DRIVER,
@@ -384,64 +442,38 @@ export function resolveGeminiMaintenanceCapabilities(
     });
   }
 
+  if (
+    !effectiveRealCommandPath ||
+    !matchesNativeInstall(effectiveRealCommandPath, platform, root)
+  ) {
+    return manualOnly();
+  }
+  let executionExecutable = effectiveRealCommandPath;
   if (platform === "win32") {
-    if (
-      effectiveRealCommandPath !== null &&
-      probeFile(resolvedCommandPath) &&
-      probeFile(effectiveRealCommandPath) &&
-      isGeminiNativeCommandPath(effectiveRealCommandPath, "win32")
-    ) {
-      let preparedNativeExecutable: string | null = null;
-      try {
-        const prepared = resolveWindowsSpawnInvocation(effectiveRealCommandPath, ["update"], {
-          platform: "win32",
-          env: options?.env,
-          probeFile,
-          readShimFile,
-        });
-        if (!prepared.shell) {
-          preparedNativeExecutable = prepared.command;
-        }
-      } catch {
-        preparedNativeExecutable = null;
-      }
-      if (preparedNativeExecutable !== null) {
-        return makeProviderMaintenanceCapabilities({
-          provider: GEMINI_DRIVER,
-          packageName: null,
-          updateExecutable: "agy",
-          updateArgs: ["update"],
-          updateLockKey: "gemini-native",
-          executionExecutable: preparedNativeExecutable,
-          executionEnv: stripGeminiDisableAutoUpdateEnv(options?.env),
-          latestVersionBinding: manifestBinding,
-        });
-      }
+    if (!probeFile(resolvedCommandPath) || !probeFile(effectiveRealCommandPath))
+      return manualOnly();
+    try {
+      const prepared = resolveWindowsSpawnInvocation(effectiveRealCommandPath, ["update"], {
+        platform: "win32",
+        env: options?.env,
+        probeFile,
+        readShimFile,
+      });
+      if (prepared.shell) return manualOnly();
+      executionExecutable = prepared.command;
+    } catch {
+      return manualOnly();
     }
-    return makeManualOnlyProviderMaintenanceCapabilities({
-      provider: GEMINI_DRIVER,
-      packageName: null,
-      latestVersionBinding: manifestBinding,
-    });
   }
 
-  const authoritativeNativePath = effectiveRealCommandPath ?? resolvedCommandPath;
-  if (isGeminiNativeCommandPath(authoritativeNativePath, platform)) {
-    return makeProviderMaintenanceCapabilities({
-      provider: GEMINI_DRIVER,
-      packageName: null,
-      updateExecutable: "agy",
-      updateArgs: ["update"],
-      updateLockKey: "gemini-native",
-      executionExecutable: authoritativeNativePath,
-      executionEnv: stripGeminiDisableAutoUpdateEnv(options?.env),
-      latestVersionBinding: manifestBinding,
-    });
-  }
-
-  return makeManualOnlyProviderMaintenanceCapabilities({
+  return makeProviderMaintenanceCapabilities({
     provider: GEMINI_DRIVER,
     packageName: null,
+    updateExecutable: "agy",
+    updateArgs: ["update"],
+    updateLockKey: "gemini-native",
+    executionExecutable,
+    executionEnv: stripGeminiDisableAutoUpdateEnv(options?.env),
     latestVersionBinding: manifestBinding,
   });
 }
@@ -462,34 +494,29 @@ export const resolveGeminiMaintenanceCapabilitiesEffect = Effect.fn(
         : false;
   const rawBinaryPath = nonEmptyString(options?.binaryPath);
   const binaryPath = rawBinaryPath ? expandHomePath(rawBinaryPath) : null;
-  if (!binaryPath) {
-    return resolveGeminiMaintenanceCapabilities({
-      ...options,
-      binaryPath,
-      platform,
-      arch,
-      isMusl,
-    });
-  }
-
-  const resolvedCommandPath = resolveGeminiExecutableForPlatform(binaryPath, {
-    platform,
-    env: options?.env,
-    probeFile: options?.probeFile,
-  });
+  // Keep the exact executable lookup that produced this observation. A
+  // second PATH lookup after awaiting realPath could select another install.
+  const resolvedCommandPath = binaryPath
+    ? resolveGeminiExecutableForPlatform(binaryPath, {
+        platform,
+        env: options?.env,
+        probeFile: options?.probeFile,
+      })
+    : null;
   if (!resolvedCommandPath) {
-    return resolveGeminiMaintenanceCapabilities({
-      ...options,
-      binaryPath,
-      platform,
-      arch,
-      isMusl,
-    });
+    return classifyGeminiInstallation({ ...options, arch, isMusl }, platform, null, null);
   }
 
   const realCommandPath = yield* fileSystem
     .realPath(resolvedCommandPath)
     .pipe(Effect.catch(() => Effect.succeed(null)));
+  // Resolve the home itself (e.g. /var -> /private/var on macOS), never
+  // follow a redirected .local/bin when constructing the expected target.
+  const root = installRoot(platform, options?.env);
+  const realInstallRoot =
+    root && realCommandPath && isGeminiNativeCommandPath(realCommandPath, platform)
+      ? yield* fileSystem.realPath(root).pipe(Effect.catch(() => Effect.succeed(null)))
+      : null;
 
   let effectiveProbeFile = options?.probeFile;
   if (platform === "win32" && effectiveProbeFile === undefined) {
@@ -522,13 +549,16 @@ export const resolveGeminiMaintenanceCapabilitiesEffect = Effect.fn(
     }
   }
 
-  return resolveGeminiMaintenanceCapabilities({
-    ...options,
-    binaryPath,
+  return classifyGeminiInstallation(
+    {
+      ...options,
+      arch,
+      isMusl,
+      realCommandPath,
+      ...(effectiveProbeFile ? { probeFile: effectiveProbeFile } : {}),
+    },
     platform,
-    arch,
-    isMusl,
-    realCommandPath,
-    ...(effectiveProbeFile ? { probeFile: effectiveProbeFile } : {}),
-  });
+    resolvedCommandPath,
+    realInstallRoot,
+  );
 });
