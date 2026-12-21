@@ -34,6 +34,8 @@ describe("parseGenericCliVersion", () => {
       ["codex-cli 0.159.0\n", "0.159.0"],
       ["2.1.217 (Claude Code)\n", "2.1.217"],
       ["opencode 1.17.18\n", "1.17.18"],
+      ["opencode v2.6.6\n", "2.6.6"],
+      ["v2.6.6\n", "2.6.6"],
       ["Grok CLI 0.9.3\n", "0.9.3"],
       ["version: 0.159.2\n", "0.159.2"],
       ["codex-cli-0.159.0\n", "0.159.0"],
@@ -53,6 +55,7 @@ describe("parseGenericCliVersion", () => {
       expect(parsed).toBe(version);
       expect(supportsSubagentConcurrency(driver, parsed)).toBe(false);
     }
+    expect(parseGenericCliVersion("opencode v2.6.6-beta.1\n")).toBe("2.6.6-beta.1");
     expect(supportsSubagentConcurrency("codex", parseGenericCliVersion("codex-cli 0.159.0"))).toBe(
       true,
     );
@@ -98,6 +101,8 @@ describe("parseGenericCliVersion", () => {
       "codex-cli 0.159.0bad",
       "codex-cli 0.159.0_beta",
       "codex-cli x0.159.0",
+      "opencode vv2.6.6",
+      "opencode v2.6.6+build.1",
       "codex-cli 0.159.0-alpha..1\nunrelated SDK 9.9.9",
       "codex-cli 0.159.0-alpha..1-2.3.4",
     ]) {

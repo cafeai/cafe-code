@@ -149,7 +149,7 @@ export function parseGenericCliVersion(output: string): string | null {
   // Build metadata is unsupported by our shared minimum-version comparator:
   // it can fall back to lexical ordering and admit a numerically older CLI.
   // Treat the complete token as unknown rather than stripping that metadata.
-  const candidate = output.match(/\b(\d+\.\d+[\w.+-]*)/)?.[1];
+  const candidate = output.match(/\bv?(\d+\.\d+[\w.+-]*)/)?.[1];
   if (
     candidate === undefined ||
     !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(

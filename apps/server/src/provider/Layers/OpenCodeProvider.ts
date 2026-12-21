@@ -23,6 +23,7 @@ import {
   openCodeRuntimeErrorDetail,
   type OpenCodeInventory,
 } from "../opencodeRuntime.ts";
+import { resolveOpenCodeProtocolForVersion } from "../opencodeV2Client.ts";
 import type { Agent, ProviderListResponse } from "@opencode-ai/sdk/v2";
 
 const PROVIDER = ProviderDriverKind.make("opencode");
@@ -173,7 +174,15 @@ function openCodeCapabilitiesForModel(input: {
   readonly agents: ReadonlyArray<Agent>;
 }): ModelCapabilities {
   const variantValues = Object.keys(input.model.variants ?? {});
-  const defaultVariant = inferDefaultVariant(input.providerID, variantValues);
+  const explicitDefaultVariant =
+    "defaultVariant" in input.model &&
+    typeof (input.model as { readonly defaultVariant?: unknown }).defaultVariant === "string"
+      ? (input.model as { readonly defaultVariant: string }).defaultVariant
+      : undefined;
+  const defaultVariant =
+    explicitDefaultVariant && variantValues.includes(explicitDefaultVariant)
+      ? explicitDefaultVariant
+      : inferDefaultVariant(input.providerID, variantValues);
   const variantOptions = variantValues.map((value) =>
     defaultVariant === value
       ? { id: value, label: titleCaseSlug(value), isDefault: true as const }
@@ -404,6 +413,8 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     }
   }
 
+  const localProtocol = version ? resolveOpenCodeProtocolForVersion(version) : undefined;
+  let observedServerVersion: string | null = null;
   const inventoryExit = yield* Effect.exit(
     Effect.scoped(
       Effect.gen(function* () {
@@ -411,6 +422,10 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
           .connectToOpenCodeServer({
             binaryPath: openCodeSettings.binaryPath,
             serverUrl: openCodeSettings.serverUrl,
+            ...(isExternalServer && openCodeSettings.serverPassword
+              ? { serverPassword: openCodeSettings.serverPassword }
+              : {}),
+            ...(localProtocol ? { protocol: localProtocol } : {}),
             environment,
           })
           .pipe(
@@ -419,14 +434,17 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
                 new OpenCodeProbeError({ cause, detail: openCodeRuntimeErrorDetail(cause) }),
             ),
           );
+        observedServerVersion = server.serverVersion ?? null;
+        const effectivePassword = server.external
+          ? openCodeSettings.serverPassword || undefined
+          : server.serverPassword;
         return yield* openCodeRuntime
           .loadOpenCodeInventory(
             openCodeRuntime.createOpenCodeSdkClient({
               baseUrl: server.url,
               directory: cwd,
-              ...(isExternalServer && openCodeSettings.serverPassword
-                ? { serverPassword: openCodeSettings.serverPassword }
-                : {}),
+              ...(effectivePassword ? { serverPassword: effectivePassword } : {}),
+              ...(server.protocol ? { protocol: server.protocol } : {}),
             }),
           )
           .pipe(
@@ -438,8 +456,9 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
       }),
     ),
   );
+  const effectiveVersion = version ?? observedServerVersion;
   if (inventoryExit._tag === "Failure") {
-    return fallback(Cause.squash(inventoryExit.cause), version);
+    return fallback(Cause.squash(inventoryExit.cause), effectiveVersion);
   }
 
   const models = providerModelsFromSettings(
@@ -456,7 +475,7 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     models,
     probe: {
       installed: true,
-      version,
+      version: effectiveVersion,
       status: connectedCount > 0 ? "ready" : "warning",
       auth: {
         status: connectedCount > 0 ? "authenticated" : "unknown",

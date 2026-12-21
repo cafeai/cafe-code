@@ -1,5 +1,6 @@
 import type { ManagementMcpBinding } from "../mcp/sessionConnection.ts";
 import { globalMcpSelection, type GlobalMcpSessionServerBinding } from "../mcp/remoteMcpProxy.ts";
+import { randomBytes } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import type {
@@ -37,6 +38,11 @@ import { makeWindowsSafeCommand, WindowsCommandError } from "./windowsCommand.ts
 
 import { isWindowsCommandNotFound } from "../processRunner.ts";
 import { collectStreamAsString } from "./providerSnapshot.ts";
+import {
+  createOpenCodeV2Client,
+  probeOpenCodeServerProtocol,
+  type OpenCodeProtocolVersion,
+} from "./opencodeV2Client.ts";
 import * as NetService from "@cafecode/shared/Net";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
 // Official runtime overrides: https://docs.opencode.ai/docs/config/
@@ -50,6 +56,7 @@ export function resolveOpenCodeSessionConfig(
   binding?: Pick<ManagementMcpBinding, "name" | "launch">,
   globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding>,
   existingConfigContent?: string,
+  protocol?: OpenCodeProtocolVersion,
 ) {
   let base: Record<string, unknown> = {};
   if (typeof existingConfigContent === "string" && existingConfigContent.trim().length > 0) {
@@ -66,6 +73,61 @@ export function resolveOpenCodeSessionConfig(
     typeof base.mcp === "object" && base.mcp !== null && !Array.isArray(base.mcp)
       ? { ...(base.mcp as Record<string, unknown>) }
       : {};
+  const existingV2Servers =
+    typeof existingMcp.servers === "object" &&
+    existingMcp.servers !== null &&
+    !Array.isArray(existingMcp.servers)
+      ? { ...(existingMcp.servers as Record<string, unknown>) }
+      : undefined;
+  const useV2Layout = protocol === "v2" || existingV2Servers !== undefined;
+
+  if (useV2Layout) {
+    const servers: Record<string, unknown> = { ...existingV2Servers };
+    // Respect inherited V1 direct entries under `mcp` as reserved names too so
+    // Cafe never shadows a user-defined server during mixed V1/V2 config load.
+    const inheritedNames = new Set<string>(Object.keys(servers));
+    for (const [key, value] of Object.entries(existingMcp)) {
+      if (
+        key !== "servers" &&
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value)
+      ) {
+        inheritedNames.add(key);
+      }
+    }
+    if (binding) {
+      servers[binding.name] = {
+        type: "local",
+        command: [binding.launch.command, ...binding.launch.args],
+        environment: binding.launch.env,
+      };
+    }
+    const supplied: GlobalMcpSessionServerBinding[] = [];
+    for (const server of globalMcpServers ?? []) {
+      if (inheritedNames.has(server.name) || server.name in servers) continue;
+      if (server.transport === "stdio") {
+        servers[server.name] = {
+          type: "local",
+          command: [server.command, ...server.args],
+          ...(Object.keys(server.env).length > 0 ? { environment: { ...server.env } } : {}),
+        };
+      } else {
+        servers[server.name] = {
+          type: "remote",
+          url: server.url,
+          ...(Object.keys(server.headers).length > 0 ? { headers: { ...server.headers } } : {}),
+          oauth: false,
+        };
+      }
+      supplied.push(server);
+    }
+    if (Object.keys(servers).length > 0) {
+      base.mcp = { ...existingMcp, servers };
+    }
+    return { content: JSON.stringify(base), globalMcpSelection: globalMcpSelection(supplied) };
+  }
+
   const mcp: Record<string, unknown> = { ...existingMcp };
   if (binding) {
     mcp[binding.name] = {
@@ -102,12 +164,15 @@ export function resolveOpenCodeSessionConfig(
   return { content: JSON.stringify(base), globalMcpSelection: globalMcpSelection(supplied) };
 }
 
-const OPENCODE_SERVER_READY_PREFIX = "opencode server listening";
+const OPENCODE_V1_SERVER_READY_PREFIX = "opencode server listening";
+const OPENCODE_V2_SERVER_READY_PREFIX = "server listening";
 const DEFAULT_OPENCODE_SERVER_TIMEOUT_MS = 5_000;
 const DEFAULT_HOSTNAME = "127.0.0.1";
 export interface OpenCodeServerProcess {
   readonly globalMcpSelection?: GlobalMcpSessionSelection;
   readonly url: string;
+  readonly protocol?: OpenCodeProtocolVersion;
+  readonly serverPassword?: string;
   readonly exitCode: Effect.Effect<number, never>;
 }
 
@@ -115,6 +180,9 @@ export interface OpenCodeServerConnection {
   /** Present only for a local launch that observed its exact startup bindings. */
   readonly globalMcpSelection?: GlobalMcpSessionSelection;
   readonly url: string;
+  readonly protocol?: OpenCodeProtocolVersion;
+  readonly serverPassword?: string;
+  readonly serverVersion?: string | null;
   readonly exitCode: Effect.Effect<number, never> | null;
   readonly external: boolean;
 }
@@ -211,6 +279,7 @@ export interface OpenCodeRuntimeShape {
    */
   readonly startOpenCodeServerProcess: (input: {
     readonly binaryPath: string;
+    readonly protocol?: OpenCodeProtocolVersion;
     readonly managementMcp?: Pick<ManagementMcpBinding, "name" | "launch">;
     readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
     readonly environment?: NodeJS.ProcessEnv;
@@ -226,6 +295,8 @@ export interface OpenCodeRuntimeShape {
   readonly connectToOpenCodeServer: (input: {
     readonly binaryPath: string;
     readonly serverUrl?: string | null;
+    readonly serverPassword?: string | null;
+    readonly protocol?: OpenCodeProtocolVersion;
     readonly managementMcp?: Pick<ManagementMcpBinding, "name" | "launch">;
     readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
     readonly environment?: NodeJS.ProcessEnv;
@@ -242,17 +313,29 @@ export interface OpenCodeRuntimeShape {
     readonly baseUrl: string;
     readonly directory: string;
     readonly serverPassword?: string;
+    readonly protocol?: OpenCodeProtocolVersion;
   }) => OpencodeClient;
   readonly loadOpenCodeInventory: (
     client: OpencodeClient,
   ) => Effect.Effect<OpenCodeInventory, OpenCodeRuntimeError>;
 }
 
-function parseServerUrlFromOutput(output: string, expected: URL): string | null {
+function parseServerReadyFromOutput(
+  output: string,
+  expected: URL,
+): { readonly url: string; readonly protocol: OpenCodeProtocolVersion } | null {
   // Wait for the complete record: a URL prefix can become a different port,
   // path or query when the next native stdout chunk arrives.
-  for (const line of output.split("\n").slice(0, -1)) {
-    if (!line.startsWith(OPENCODE_SERVER_READY_PREFIX)) {
+  for (const rawLine of output.split("\n").slice(0, -1)) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const protocol: OpenCodeProtocolVersion | null = line.startsWith(
+      OPENCODE_V1_SERVER_READY_PREFIX,
+    )
+      ? "v1"
+      : line.startsWith(OPENCODE_V2_SERVER_READY_PREFIX)
+        ? "v2"
+        : null;
+    if (!protocol) {
       continue;
     }
     const match = line.match(/on\s+(https?:\/\/[^\s]+)/);
@@ -267,7 +350,7 @@ function parseServerUrlFromOutput(output: string, expected: URL): string | null 
         !url.search &&
         !url.hash
       )
-        return expected.origin;
+        return { url: expected.origin, protocol };
     } catch {
       // Ignore malformed output; it is never an alternate endpoint authority.
     }
@@ -290,17 +373,19 @@ export function makeOpenCodeStartupOutput(input: {
   const expected = new URL(`http://${hostname}:${input.port}`);
   let pending = "";
   let finished = false;
+  let observedProtocol: OpenCodeProtocolVersion | null = null;
   return {
     write(chunk: string): string | null {
       if (finished) return null;
       pending = (pending + chunk.slice(-OPENCODE_STARTUP_OUTPUT_MAX_CHARS)).slice(
         -OPENCODE_STARTUP_OUTPUT_MAX_CHARS,
       );
-      const candidate = parseServerUrlFromOutput(pending, expected);
+      const candidate = parseServerReadyFromOutput(pending, expected);
       if (!candidate) return null;
       finished = true;
+      observedProtocol = candidate.protocol;
       pending = "";
-      return expected.origin;
+      return candidate.url;
     },
     finish() {
       finished = true;
@@ -308,6 +393,9 @@ export function makeOpenCodeStartupOutput(input: {
     },
     get bufferedChars() {
       return pending.length;
+    },
+    get protocol(): OpenCodeProtocolVersion | null {
+      return observedProtocol;
     },
   };
 }
@@ -503,7 +591,14 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         input.managementMcp,
         input.globalMcpServers,
         environment.OPENCODE_CONFIG_CONTENT,
+        input.protocol,
       );
+      // OpenCode 2's `opencode serve` enforces HTTP Basic auth and reads
+      // `OPENCODE_PASSWORD` (OpenCode 1 ignores it). Mint a fresh private
+      // per-process password for Cafe-spawned servers so V2 launches are
+      // authenticated without parsing secrets from stdout.
+      const localV2Password =
+        input.protocol === "v1" ? undefined : randomBytes(24).toString("base64url");
 
       const serverCommand = yield* Effect.try({
         try: () =>
@@ -512,6 +607,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             env: {
               ...environment,
               OPENCODE_CONFIG_CONTENT: launch.content,
+              ...(localV2Password ? { OPENCODE_PASSWORD: localV2Password } : {}),
             },
           }),
         catch: (cause) =>
@@ -627,8 +723,13 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         });
       }
 
+      const detectedProtocol = startupOutput.protocol ?? input.protocol ?? "v1";
       return {
         url: readyOption.value,
+        protocol: detectedProtocol,
+        ...(detectedProtocol === "v2" && localV2Password
+          ? { serverPassword: localV2Password }
+          : {}),
         // Publish only IDs and revisions after this exact server starts.
         globalMcpSelection: launch.globalMcpSelection,
         exitCode: child.exitCode.pipe(
@@ -642,15 +743,39 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     const serverUrl = input.serverUrl?.trim();
     if (serverUrl) {
       // We don't own externally-configured servers — no scope interaction.
-      return Effect.succeed({
-        url: serverUrl,
-        exitCode: null,
-        external: true,
-      });
+      // Probe `/api/info` to distinguish OpenCode 2 from OpenCode 1 servers.
+      const serverPassword = input.serverPassword?.trim() || undefined;
+      const probeTimeoutMs = input.timeoutMs ?? DEFAULT_OPENCODE_SERVER_TIMEOUT_MS;
+      return runOpenCodeSdk("server.info", (signal) =>
+        probeOpenCodeServerProtocol({
+          baseUrl: serverUrl,
+          serverPassword,
+          signal,
+        }),
+      ).pipe(
+        Effect.timeoutOption(probeTimeoutMs),
+        Effect.flatMap((result) =>
+          Option.isSome(result)
+            ? Effect.succeed({
+                url: serverUrl,
+                protocol: result.value.protocol,
+                ...(result.value.version ? { serverVersion: result.value.version } : {}),
+                exitCode: null,
+                external: true,
+              } satisfies OpenCodeServerConnection)
+            : Effect.fail(
+                new OpenCodeRuntimeError({
+                  operation: "server.info",
+                  detail: `Timed out connecting to OpenCode server after ${probeTimeoutMs}ms.`,
+                }),
+              ),
+        ),
+      );
     }
 
     return startOpenCodeServerProcess({
       binaryPath: input.binaryPath,
+      ...(input.protocol ? { protocol: input.protocol } : {}),
       ...(input.managementMcp ? { managementMcp: input.managementMcp } : {}),
       ...(input.globalMcpServers ? { globalMcpServers: input.globalMcpServers } : {}),
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
@@ -660,6 +785,8 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     }).pipe(
       Effect.map((server) => ({
         url: server.url,
+        ...(server.protocol ? { protocol: server.protocol } : {}),
+        ...(server.serverPassword ? { serverPassword: server.serverPassword } : {}),
         exitCode: server.exitCode,
         external: false,
         ...(server.globalMcpSelection ? { globalMcpSelection: server.globalMcpSelection } : {}),
@@ -668,18 +795,24 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
   };
 
   const createOpenCodeSdkClient: OpenCodeRuntimeShape["createOpenCodeSdkClient"] = (input) =>
-    createOpencodeClient({
-      baseUrl: input.baseUrl,
-      directory: input.directory,
-      ...(input.serverPassword
-        ? {
-            headers: {
-              Authorization: `Basic ${Buffer.from(`opencode:${input.serverPassword}`, "utf8").toString("base64")}`,
-            },
-          }
-        : {}),
-      throwOnError: true,
-    });
+    input.protocol === "v2"
+      ? createOpenCodeV2Client({
+          baseUrl: input.baseUrl,
+          directory: input.directory,
+          ...(input.serverPassword ? { serverPassword: input.serverPassword } : {}),
+        })
+      : createOpencodeClient({
+          baseUrl: input.baseUrl,
+          directory: input.directory,
+          ...(input.serverPassword
+            ? {
+                headers: {
+                  Authorization: `Basic ${Buffer.from(`opencode:${input.serverPassword}`, "utf8").toString("base64")}`,
+                },
+              }
+            : {}),
+          throwOnError: true,
+        });
 
   const loadProviders = (client: OpencodeClient) =>
     runOpenCodeSdk("provider.list", (signal) => client.provider.list(undefined, { signal })).pipe(

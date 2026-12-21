@@ -78,6 +78,7 @@ import {
   toOpenCodeQuestionAnswers,
   type OpenCodeServerConnection,
 } from "../opencodeRuntime.ts";
+import type { OpenCodeProtocolVersion } from "../opencodeV2Client.ts";
 import * as Option from "effect/Option";
 import { makeOpenCodeUsage } from "../opencodeUsage.ts";
 
@@ -220,6 +221,7 @@ export interface OpenCodeAdapterLiveOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly nativeEventLogPath?: string;
   readonly nativeEventLogger?: EventNdjsonLogger;
+  readonly getProtocol?: () => OpenCodeProtocolVersion | undefined;
 }
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
@@ -289,7 +291,11 @@ const buildEventBase = (input: {
 
 function toToolLifecycleItemType(toolName: string): ToolLifecycleItemType {
   const normalized = toolName.toLowerCase();
-  if (normalized.includes("bash") || normalized.includes("command")) {
+  if (
+    normalized.includes("bash") ||
+    normalized.includes("shell") ||
+    normalized.includes("command")
+  ) {
     return "command_execution";
   }
   if (
@@ -1437,10 +1443,6 @@ export function makeOpenCodeAdapter(
       // shutdown) and cancels the in-flight `event.subscribe` fetch so
       // the async iterable unwinds cleanly.
       const eventsAbortController = new AbortController();
-      yield* Scope.addFinalizer(
-        context.sessionScope,
-        Effect.sync(() => eventsAbortController.abort()),
-      );
 
       // Fibers forked into `context.sessionScope` are interrupted
       // automatically when the scope closes — no bookkeeping required.
@@ -1478,6 +1480,14 @@ export function makeOpenCodeAdapter(
           }),
         ),
         Effect.forkIn(context.sessionScope),
+      );
+
+      // Register abort AFTER forking the pump fiber: Effect runs scope
+      // finalizers in LIFO order, so aborting first unblocks any pending SSE
+      // read before fiber interruption awaits iterator teardown.
+      yield* Scope.addFinalizer(
+        context.sessionScope,
+        Effect.sync(() => eventsAbortController.abort()),
       );
 
       if (!context.server.external && context.server.exitCode !== null) {
@@ -1571,6 +1581,7 @@ export function makeOpenCodeAdapter(
                     (bindings) => bindings.dispose,
                   )
                 : undefined;
+              const hintedProtocol = !serverUrl ? options?.getProtocol?.() : undefined;
               const server = yield* openCodeRuntime.connectToOpenCodeServer({
                 ...(management ? { managementMcp: management } : {}),
                 ...(globalMcpBindings && globalMcpBindings.servers.length > 0
@@ -1578,12 +1589,18 @@ export function makeOpenCodeAdapter(
                   : {}),
                 binaryPath,
                 serverUrl,
+                ...(serverUrl && serverPassword ? { serverPassword } : {}),
+                ...(hintedProtocol ? { protocol: hintedProtocol } : {}),
                 ...(options?.environment ? { environment: options.environment } : {}),
               });
+              const effectivePassword = server.external
+                ? serverPassword || undefined
+                : server.serverPassword;
               const client = openCodeRuntime.createOpenCodeSdkClient({
                 baseUrl: server.url,
                 directory,
-                ...(server.external && serverPassword ? { serverPassword } : {}),
+                ...(effectivePassword ? { serverPassword: effectivePassword } : {}),
+                ...(server.protocol ? { protocol: server.protocol } : {}),
               });
               // OpenCode persists native messages independently of its serve
               // process. Reopen the exact id with the pinned v2 compatibility

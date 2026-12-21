@@ -49,5 +49,15 @@ describe("OpenCode startup output", () => {
     expect(output.write("opencode server listening on http://127.0.0.1:4321\n")).toBe(
       "http://127.0.0.1:4321",
     );
+    expect(output.protocol).toBe("v1");
+  });
+
+  it("recognizes OpenCode 2 readiness output and rejects foreign V2 markers", () => {
+    const output = makeOpenCodeStartupOutput({ hostname: "127.0.0.1", port: 4321 });
+    expect(output.write("server listening on http://127.0.0.1:9999\r\n")).toBeNull();
+    expect(output.write("server list")).toBeNull();
+    expect(output.write("ening on http://127.0.0.1:4321\r\n")).toBe("http://127.0.0.1:4321");
+    expect(output.protocol).toBe("v2");
+    expect(output.bufferedChars).toBe(0);
   });
 });

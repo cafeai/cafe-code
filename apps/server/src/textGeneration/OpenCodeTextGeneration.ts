@@ -31,6 +31,7 @@ import {
   parseOpenCodeModelSlug,
   toOpenCodeFileParts,
 } from "../provider/opencodeRuntime.ts";
+import type { OpenCodeProtocolVersion } from "../provider/opencodeV2Client.ts";
 import { makeOpenCodeUsage } from "../provider/opencodeUsage.ts";
 import { AuxiliaryUsage } from "../usageStats/Services/AuxiliaryUsage.ts";
 
@@ -96,6 +97,7 @@ interface SharedOpenCodeTextGenerationServerState {
 export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration")(function* (
   openCodeSettings: OpenCodeSettings,
   environment: NodeJS.ProcessEnv = process.env,
+  options?: { readonly getProtocol?: () => OpenCodeProtocolVersion | undefined },
 ) {
   const serverConfig = yield* ServerConfig;
   const openCodeRuntime = yield* OpenCodeRuntime;
@@ -196,11 +198,13 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             const serverScope = yield* Scope.make();
+            const hintedProtocol = options?.getProtocol?.();
             const startedExit = yield* Effect.exit(
               restore(
                 openCodeRuntime
                   .startOpenCodeServerProcess({
                     binaryPath: input.binaryPath,
+                    ...(hintedProtocol ? { protocol: hintedProtocol } : {}),
                     environment,
                   })
                   .pipe(
@@ -285,15 +289,22 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
     });
 
     const observations: UsageAccountingSnapshot[] = [];
-    const runAgainstServer = (server: Pick<OpenCodeServerConnection, "url">) =>
+    const runAgainstServer = (
+      server: Pick<OpenCodeServerConnection, "url" | "protocol" | "serverPassword"> & {
+        readonly external?: boolean;
+      },
+    ) =>
       Effect.tryPromise({
         try: async () => {
+          const isExternal = server.external ?? openCodeSettings.serverUrl.length > 0;
+          const effectivePassword = isExternal
+            ? openCodeSettings.serverPassword || undefined
+            : server.serverPassword;
           const client = openCodeRuntime.createOpenCodeSdkClient({
             baseUrl: server.url,
             directory: input.cwd,
-            ...(openCodeSettings.serverUrl.length > 0 && openCodeSettings.serverPassword
-              ? { serverPassword: openCodeSettings.serverPassword }
-              : {}),
+            ...(effectivePassword ? { serverPassword: effectivePassword } : {}),
+            ...(server.protocol ? { protocol: server.protocol } : {}),
           });
           const session = await client.session.create({
             title: `Cafe Code ${input.operation}`,
@@ -348,7 +359,28 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
 
     const execution =
       openCodeSettings.serverUrl.length > 0
-        ? runAgainstServer({ url: openCodeSettings.serverUrl })
+        ? Effect.scoped(
+            openCodeRuntime
+              .connectToOpenCodeServer({
+                binaryPath: openCodeSettings.binaryPath,
+                serverUrl: openCodeSettings.serverUrl,
+                ...(openCodeSettings.serverPassword
+                  ? { serverPassword: openCodeSettings.serverPassword }
+                  : {}),
+                environment,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TextGenerationError({
+                      operation: input.operation,
+                      detail: openCodeRuntimeErrorDetail(cause),
+                      cause,
+                    }),
+                ),
+                Effect.flatMap(runAgainstServer),
+              ),
+          )
         : Effect.acquireUseRelease(
             acquireSharedServer({
               binaryPath: openCodeSettings.binaryPath,

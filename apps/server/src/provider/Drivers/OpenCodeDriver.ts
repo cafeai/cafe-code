@@ -37,6 +37,10 @@ import { ProviderEventLoggers } from "../Layers/ProviderEventLoggers.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { OpenCodeRuntime } from "../opencodeRuntime.ts";
 import {
+  parseOpenCodeMajorVersion,
+  resolveOpenCodeProtocolForVersion,
+} from "../opencodeV2Client.ts";
+import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
   type ProviderInstance,
@@ -45,9 +49,13 @@ import type { ServerProviderDraft } from "../providerSnapshot.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
+  makeManualOnlyProviderMaintenanceCapabilities,
   makePackageManagedProviderMaintenanceResolver,
   normalizeCommandPath,
   resolveProviderMaintenanceCapabilitiesEffect,
+  type ProviderMaintenanceCapabilities,
+  type ProviderMaintenanceCapabilitiesResolver,
+  type ProviderMaintenanceCapabilityResolutionOptions,
 } from "../providerMaintenance.ts";
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
@@ -57,6 +65,7 @@ const SNAPSHOT_REFRESH_INTERVAL = Duration.minutes(5);
 const OPENCODE_NATIVE_WINDOWS_PATH_PATTERN =
   /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/)(?:.+\/)?\.opencode\/bin\/opencode\.exe$/u;
 const OPENCODE_NATIVE_POSIX_PATH_PATTERN = /^\/(?:.+\/)?\.opencode\/bin\/opencode$/u;
+const OPENCODE_HOMEBREW_CELLAR_PATTERN = /\/cellar\/(opencode(?:-v2|-beta)?)\/([^/]+)\//u;
 
 function isOpenCodeNativeCommandPath(
   commandPath: string,
@@ -81,25 +90,116 @@ function isOpenCodeNativeCommandPath(
     : OPENCODE_NATIVE_POSIX_PATH_PATTERN.test(normalized);
 }
 
-const UPDATE = makePackageManagedProviderMaintenanceResolver({
+const OPENCODE_ENTRY_POINTS = [
+  "bin/opencode",
+  "bin/opencode.js",
+  "bin/opencode.mjs",
+  "bin/opencode.cjs",
+  "bin/opencode.exe",
+] as const;
+
+const OPENCODE_NATIVE_UPDATE = {
+  executable: "opencode",
+  args: ["upgrade"],
+  lockKey: "opencode-native",
+  isCommandPath: isOpenCodeNativeCommandPath,
+} as const;
+
+const UPDATE_V1 = makePackageManagedProviderMaintenanceResolver({
   provider: DRIVER_KIND,
   npmPackageName: "opencode-ai",
   binaryNames: ["opencode"],
-  packageEntryPoints: [
-    "bin/opencode",
-    "bin/opencode.js",
-    "bin/opencode.mjs",
-    "bin/opencode.cjs",
-    "bin/opencode.exe",
-  ],
+  packageEntryPoints: OPENCODE_ENTRY_POINTS,
   homebrewFormula: "anomalyco/tap/opencode",
-  nativeUpdate: {
-    executable: "opencode",
-    args: ["upgrade"],
-    lockKey: "opencode-native",
-    isCommandPath: isOpenCodeNativeCommandPath,
-  },
+  nativeUpdate: OPENCODE_NATIVE_UPDATE,
 });
+
+const UPDATE_V2 = makePackageManagedProviderMaintenanceResolver({
+  provider: DRIVER_KIND,
+  npmPackageName: "@opencode/cli",
+  binaryNames: ["opencode", "opencode2"],
+  packageEntryPoints: OPENCODE_ENTRY_POINTS,
+  homebrewFormula: "opencode",
+  nativeUpdate: OPENCODE_NATIVE_UPDATE,
+});
+
+const UPDATE_V2_BREW_TAP = makePackageManagedProviderMaintenanceResolver({
+  provider: DRIVER_KIND,
+  npmPackageName: "@opencode/cli",
+  binaryNames: ["opencode", "opencode2"],
+  packageEntryPoints: OPENCODE_ENTRY_POINTS,
+  homebrewFormula: "anomalyco/tap/opencode-v2",
+  nativeUpdate: OPENCODE_NATIVE_UPDATE,
+});
+
+const UPDATE_V2_BREW_BETA = makePackageManagedProviderMaintenanceResolver({
+  provider: DRIVER_KIND,
+  npmPackageName: "@opencode/cli",
+  binaryNames: ["opencode", "opencode2"],
+  packageEntryPoints: OPENCODE_ENTRY_POINTS,
+  homebrewFormula: "anomalyco/tap/opencode-beta",
+  nativeUpdate: OPENCODE_NATIVE_UPDATE,
+});
+
+function selectHomebrewCellarResolver(
+  options?: ProviderMaintenanceCapabilityResolutionOptions,
+  observedVersion?: string | null,
+): ProviderMaintenanceCapabilitiesResolver | null {
+  const candidates = [options?.realCommandPath, options?.binaryPath].filter(
+    (value): value is string => typeof value === "string" && value.length > 0,
+  );
+  for (const candidate of candidates) {
+    const match = OPENCODE_HOMEBREW_CELLAR_PATTERN.exec(normalizeCommandPath(candidate));
+    if (!match) continue;
+    const formula = match[1];
+    const cellarVersion = match[2];
+    if (formula === "opencode-v2") return UPDATE_V2_BREW_TAP;
+    if (formula === "opencode-beta") return UPDATE_V2_BREW_BETA;
+    const cellarMajor =
+      parseOpenCodeMajorVersion(cellarVersion?.replace(/_\d+$/u, "")) ??
+      parseOpenCodeMajorVersion(observedVersion);
+    if (cellarMajor !== null) {
+      return cellarMajor >= 2 ? UPDATE_V2 : UPDATE_V1;
+    }
+  }
+  return null;
+}
+
+export function resolveOpenCodeMaintenanceCapabilities(
+  options?: ProviderMaintenanceCapabilityResolutionOptions & {
+    readonly observedVersion?: string | null;
+  },
+): ProviderMaintenanceCapabilities {
+  const observedMajor = parseOpenCodeMajorVersion(options?.observedVersion);
+  const cellarResolver = selectHomebrewCellarResolver(options, options?.observedVersion);
+  if (cellarResolver) {
+    return cellarResolver.resolve(options);
+  }
+  const preferV2 = observedMajor !== null && observedMajor >= 2;
+  const primary = preferV2 ? UPDATE_V2 : UPDATE_V1;
+  const secondary = preferV2 ? UPDATE_V1 : UPDATE_V2;
+  const primaryResult = primary.resolve(options);
+  if (primaryResult.update !== null) {
+    return primaryResult;
+  }
+  const secondaryResult = secondary.resolve(options);
+  if (secondaryResult.update !== null) {
+    return secondaryResult;
+  }
+  return primaryResult;
+}
+
+function makeOpenCodeMaintenanceResolver(
+  observedVersion?: string | null,
+): ProviderMaintenanceCapabilitiesResolver {
+  return {
+    resolve: (options) =>
+      resolveOpenCodeMaintenanceCapabilities({
+        ...options,
+        ...(observedVersion !== undefined ? { observedVersion } : {}),
+      }),
+  };
+}
 
 export type OpenCodeDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
@@ -159,27 +259,70 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
         accentColor,
         continuationGroupKey: continuationIdentity.continuationKey,
       });
+      const fileSystem = yield* FileSystem.FileSystem;
       const effectiveConfig = { ...config, enabled } satisfies OpenCodeSettings;
-      const maintenanceCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
-        binaryPath: effectiveConfig.binaryPath,
-        env: processEnv,
-      });
+      const isExternalServer = effectiveConfig.serverUrl.trim().length > 0;
+      const resolveMaintenance = (observedVersion?: string | null) => {
+        if (isExternalServer) {
+          const major = parseOpenCodeMajorVersion(observedVersion);
+          return Effect.succeed(
+            makeManualOnlyProviderMaintenanceCapabilities({
+              provider: DRIVER_KIND,
+              packageName: major !== null && major >= 2 ? "@opencode/cli" : "opencode-ai",
+            }),
+          );
+        }
+        return resolveProviderMaintenanceCapabilitiesEffect(
+          makeOpenCodeMaintenanceResolver(observedVersion),
+          {
+            binaryPath: effectiveConfig.binaryPath,
+            env: processEnv,
+          },
+        ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+      };
+
+      let currentMaintenanceCapabilities = yield* resolveMaintenance();
+      let observedVersion: string | null = null;
+      let resolvedMajor: number | null = null;
 
       const adapter = yield* makeOpenCodeAdapter(effectiveConfig, {
         instanceId,
         environment: processEnv,
+        getProtocol: () =>
+          observedVersion ? resolveOpenCodeProtocolForVersion(observedVersion) : undefined,
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
       });
-      const textGeneration = yield* makeOpenCodeTextGeneration(effectiveConfig, processEnv);
+      const textGeneration = yield* makeOpenCodeTextGeneration(effectiveConfig, processEnv, {
+        getProtocol: () =>
+          observedVersion ? resolveOpenCodeProtocolForVersion(observedVersion) : undefined,
+      });
 
       const checkProvider = checkOpenCodeProviderStatus(
         effectiveConfig,
         serverConfig.cwd,
         processEnv,
-      ).pipe(Effect.map(stampIdentity), Effect.provideService(OpenCodeRuntime, openCodeRuntime));
+      ).pipe(
+        Effect.map(stampIdentity),
+        Effect.tap((checked) => {
+          observedVersion = checked.version;
+          const nextMajor = parseOpenCodeMajorVersion(checked.version);
+          if (nextMajor === null || nextMajor === resolvedMajor) {
+            return Effect.void;
+          }
+          return resolveMaintenance(checked.version).pipe(
+            Effect.tap((nextCapabilities) =>
+              Effect.sync(() => {
+                resolvedMajor = nextMajor;
+                currentMaintenanceCapabilities = nextCapabilities;
+              }),
+            ),
+          );
+        }),
+        Effect.provideService(OpenCodeRuntime, openCodeRuntime),
+      );
 
-      const snapshot = yield* makeManagedServerProvider<OpenCodeSettings>({
-        maintenanceCapabilities,
+      const baseSnapshot = yield* makeManagedServerProvider<OpenCodeSettings>({
+        maintenanceCapabilities: currentMaintenanceCapabilities,
         getSettings: Effect.succeed(effectiveConfig),
         streamSettings: Stream.never,
         haveSettingsChanged: () => false,
@@ -187,7 +330,7 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
           makePendingOpenCodeProvider(settings).pipe(Effect.map(stampIdentity)),
         checkProvider,
         enrichSnapshot: ({ snapshot, publishSnapshot }) =>
-          enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities).pipe(
+          enrichProviderSnapshotWithVersionAdvisory(snapshot, currentMaintenanceCapabilities).pipe(
             Effect.provideService(HttpClient.HttpClient, httpClient),
             Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
           ),
@@ -205,6 +348,12 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
             }),
         ),
       );
+      const snapshot = {
+        ...baseSnapshot,
+        get maintenanceCapabilities() {
+          return currentMaintenanceCapabilities;
+        },
+      };
 
       return {
         instanceId,
