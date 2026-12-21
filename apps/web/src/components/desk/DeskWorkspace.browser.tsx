@@ -22,6 +22,7 @@ import { SidebarProvider } from "../ui/sidebar";
 import { browserInputPoint as browserPoint } from "../nativeInput.browser.fixture";
 import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import DeskWorkspace from "./DeskWorkspace";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn<(options: { to: string; params?: Record<string, string> }) => Promise<void>>(),
@@ -33,6 +34,12 @@ const mocks = vi.hoisted(() => ({
   hardDelete: vi.fn(async () => undefined),
   duplicate: vi.fn(async (_ref: unknown) => undefined),
   confirm: vi.fn(async () => true),
+  previewDeletion: vi.fn(async (_input: unknown) => ({
+    enabled: true,
+    ticket: "reviewed-session",
+    providers: [{ name: "Work", count: 1, remote: false, descendants: false }],
+    unverified: 0,
+  })),
   palette: vi.fn(),
   macPlatform: false,
   showSidebarTrigger: false,
@@ -120,6 +127,15 @@ vi.mock("../../uiStateStore", () => ({
 }));
 vi.mock("../../commandPaletteStore", () => ({
   useCommandPaletteStore: { getState: () => ({ setOpen: mocks.palette }) },
+}));
+// The real transport reads authentication and tracing configuration. Keep
+// the Desk fixture disconnected and exercise its confirmation through the
+// same environment-scoped preview method used by the tab menu.
+vi.mock("../../environmentApi", () => ({
+  readEnvironmentApi: (id: string) =>
+    id === "workspace-fixture"
+      ? { orchestration: { previewThreadDeletion: mocks.previewDeletion } }
+      : undefined,
 }));
 vi.mock("../../localApi", () => ({
   readLocalApi: () => ({
@@ -301,6 +317,7 @@ beforeEach(async () => {
   mocks.hardDelete.mockClear();
   mocks.duplicate.mockReset().mockResolvedValue(undefined);
   mocks.confirm.mockClear();
+  mocks.previewDeletion.mockClear();
   mocks.palette.mockClear();
 });
 let restoreFixture: ReturnType<typeof createScopedBrowserRender> | undefined;
@@ -458,6 +475,53 @@ function expectUsablePanes(host: HTMLElement, count: number) {
 }
 
 describe("Desk workspace navigation chrome", () => {
+  it.for([true, false])(
+    "applies the reviewed provider history choice (%s) to the clicked chat",
+    async (include, context) => {
+      const fixture = createScopedBrowserRender(context);
+      restoreFixture = fixture;
+      for (const id of ["one", "two"])
+        useDeskStore.getState().dispatch({ type: "open", target: target(id) });
+      const screen = await fixture.render(
+        <SidebarProvider defaultOpen={false}>
+          <DeskWorkspace />
+          <ConfirmDialogHost />
+        </SidebarProvider>,
+      );
+      mocks.showMenu.mockResolvedValueOnce("delete-forever");
+      await fixture.run(() =>
+        screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" }),
+      );
+      const toggle = page.getByRole("switch", { name: "Also delete provider history" });
+      await expect.element(toggle).toBeChecked();
+      expect(mocks.previewDeletion).toHaveBeenCalledExactlyOnceWith({
+        threadId: "one",
+        trashCommandId: "fixture-command",
+      });
+      expect(mocks.delete).not.toHaveBeenCalled();
+      expect(mocks.hardDelete).not.toHaveBeenCalled();
+      if (!include) {
+        await fixture.run(() => toggle.click());
+        await expect.element(toggle).not.toBeChecked();
+      }
+      await fixture.run(() =>
+        page.getByRole("button", { name: "Delete permanently", exact: true }).click(),
+      );
+      const ref = { environmentId, threadId: "one" };
+      await expect.poll(() => mocks.hardDelete.mock.calls.length).toBe(1);
+      expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith(
+        ref,
+        include ? { confirm: false, historyTicket: "reviewed-session" } : { confirm: false },
+      );
+      if (include)
+        expect(mocks.delete).toHaveBeenCalledExactlyOnceWith(ref, {
+          trashCommandId: "fixture-command",
+        });
+      else expect(mocks.delete).toHaveBeenCalledExactlyOnceWith(ref);
+      expect(mocks.confirm).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([true, false])(
     "isolates an inactive pane and restores the exact split with tab bar %s",
     async (showDeskTabs) => {
