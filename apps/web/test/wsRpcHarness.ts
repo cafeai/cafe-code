@@ -12,8 +12,13 @@ type RpcServerInstance = RpcServer.RpcServer<any>;
 // makeNoSerialization publishes in-memory Exit/Cause values. Encode them with
 // Effect's wire codec before JSON serialization, just as the real RPC server
 // does; Cause.toJSON() is a diagnostic representation, not the RPC format.
+// This generic peer serves many different RPCs. Preserve in-memory fixture
+// values (including tagged errors and Options) through the Exit conversion.
+// Unknown now requires plain JSON before the socket serializer has called
+// toJSON. Use a pass-through here only. The real client still decodes every
+// response against the requested RPC's schema.
 const encodeExit = Schema.encodeSync(
-  Schema.toCodecJson(Schema.Exit(Schema.Unknown, Schema.Unknown, Schema.Defect())),
+  Schema.toCodecJson(Schema.Exit(Schema.Any, Schema.Any, Schema.Defect())),
 );
 
 type BrowserWsClient = {

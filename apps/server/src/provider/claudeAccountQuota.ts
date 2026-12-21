@@ -7,7 +7,6 @@ import type {
   ProviderSessionQuotaResult,
   ServerProviderAuth,
 } from "@cafecode/contracts";
-import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -200,7 +199,7 @@ type LoginObservation = Pick<ServerProviderAuth, "status" | "email" | "type">;
 /** Per-instance, shared single-flight cache includes unavailable and interrupted
  * exits for the full TTL. Cancelling/reopening a view or reconnecting cannot
  * launch another probe before that interval, even when its child was retired.
- * This depends on the pinned Effect cache's exit caching, qualified in tests. */
+ * The retry interval starts when the native attempt has settled. */
 export const makeClaudeAccountQuotaReader = Effect.fn("makeClaudeAccountQuotaReader")(function* (
   binaryPath: string,
   resolveEnvironment: Effect.Effect<NodeJS.ProcessEnv>,
@@ -250,38 +249,41 @@ export const makeClaudeAccountQuotaReader = Effect.fn("makeClaudeAccountQuotaRea
         observedLogin = { status: auth.status, email: auth.email, type: auth.type };
       }
     });
-  const cache = yield* Cache.make({
-    capacity: 1,
-    timeToLive: "60 seconds",
-    lookup: () =>
-      Effect.gen(function* () {
-        const selectingGeneration = generation;
-        const environment = yield* selectClaudeQuotaEnvironment(resolveEnvironment);
-        if (selectingGeneration !== generation)
-          return { generation: selectingGeneration, reading: NO_ACCOUNT_QUOTA };
+  // There is exactly one lookup per account. The keyed Cache now forks a
+  // separate worker and evicts interrupted entries. Keep the native operation
+  // in the first reader's scope so cancellation joins its child finalizer.
+  // Share the settled exit (including interruption) for a full minute. Other
+  // subscribers can stop waiting without cancelling the owner's probe.
+  const readCached = yield* Effect.cachedWithTTL(
+    Effect.gen(function* () {
+      const selectingGeneration = generation;
+      const environment = yield* selectClaudeQuotaEnvironment(resolveEnvironment);
+      if (selectingGeneration !== generation)
+        return { generation: selectingGeneration, reading: NO_ACCOUNT_QUOTA };
 
-        // An inconclusive selection may still display a prior observation from
-        // this instance. Only a successful selection authorizes native work.
-        if (environment) adoptEnvironment(environment);
-        const readingGeneration = generation;
-        const fresh = environment
-          ? yield* readClaudeAccountQuotaInEnvironment(binaryPath, environment)
-          : null;
-        // A sign-out or selected login change can occur while the native child
-        // is running. Neither its result nor the saved level can cross that fence.
-        if (readingGeneration !== generation)
-          return { generation: readingGeneration, reading: NO_ACCOUNT_QUOTA };
-        if (fresh) lastReport = fresh;
-        const reading = fresh ? bindReading(fresh, false) : readLastReport();
-        if (reading.report !== null) {
-          yield* PubSub.publish(updates, undefined);
-        }
-        return {
-          generation: readingGeneration,
-          reading,
-        };
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
-  });
+      // An inconclusive selection may still display a prior observation from
+      // this instance. Only a successful selection authorizes native work.
+      if (environment) adoptEnvironment(environment);
+      const readingGeneration = generation;
+      const fresh = environment
+        ? yield* readClaudeAccountQuotaInEnvironment(binaryPath, environment)
+        : null;
+      // A sign-out or selected login change can occur while the native child
+      // is running. Neither its result nor the saved level can cross that fence.
+      if (readingGeneration !== generation)
+        return { generation: readingGeneration, reading: NO_ACCOUNT_QUOTA };
+      if (fresh) lastReport = fresh;
+      const reading = fresh ? bindReading(fresh, false) : readLastReport();
+      if (reading.report !== null) {
+        yield* PubSub.publish(updates, undefined);
+      }
+      return {
+        generation: readingGeneration,
+        reading,
+      };
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    "60 seconds",
+  );
 
   return {
     observeEnvironment: (environment: NodeJS.ProcessEnv) =>
@@ -293,7 +295,7 @@ export const makeClaudeAccountQuotaReader = Effect.fn("makeClaudeAccountQuotaRea
     // Preserve the original shared retry floor even after the cached entry
     // loses its presentation authority. Only the next admitted read can renew it.
     read: Effect.uninterruptibleMask((restore) =>
-      restore(Cache.get(cache, "usage")).pipe(
+      restore(readCached).pipe(
         Effect.map((entry): ProviderAccountQuotaReading =>
           entry.generation === generation ? entry.reading : NO_ACCOUNT_QUOTA,
         ),

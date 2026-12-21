@@ -352,6 +352,13 @@ describe("Claude control-only account allowances", () => {
           concurrency: "unbounded",
         }).pipe(Effect.forkChild);
         yield* Deferred.await(reading);
+        // This subscriber joins an already admitted probe, then closes its view.
+        // Only cancellation of the owner may retire the underlying native child.
+        const waiter = yield* Effect.forkChild(reader, { startImmediately: true });
+        yield* Fiber.interrupt(waiter);
+        const waiterExit = yield* Fiber.await(waiter);
+        expect(Exit.isFailure(waiterExit) && Cause.hasInterruptsOnly(waiterExit.cause)).toBe(true);
+        expect(peer.kills).toEqual([]);
         expect(peer.commands).toHaveLength(1);
         yield* Deferred.succeed(release, undefined);
         const reports = yield* Fiber.join(consumers);
@@ -461,7 +468,7 @@ describe("Claude control-only account allowances", () => {
         yield* Deferred.await(reading);
         yield* Fiber.interrupt(fiber);
         expect(peer.kills).toEqual(["SIGTERM"]);
-        // Interrupted exits also retain the pinned Effect cache's TTL. Repeated
+        // Interrupted exits also retain the reader's retry interval. Repeated
         // subscribers may observe unavailable, but cannot restart the probe.
         yield* Effect.all(
           Array.from({ length: 12 }, () => Effect.exit(reader)),

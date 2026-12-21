@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { Fragment, useSyncExternalStore, type ReactNode } from "react";
 import {
   UI_DIRECTION,
@@ -25,6 +26,10 @@ const presentationSnapshots = new WeakMap<object, Map<UiLocale, unknown>>();
 
 function snapshotPresentation<T>(value: T, locale: UiLocale): T {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+  // Callable Effect schemas carry field definitions, defaults and annotations
+  // on the schema itself. They are data for the provider form, not translated
+  // display helpers. A forwarding function would lose that metadata.
+  if (Schema.isSchema(value)) return value;
   // The locale must be a real argument/key, not merely a manual useMemo
   // dependency: the React Compiler can otherwise cache the getter snapshot
   // against its unchanged source object. Each trusted object has at most three
