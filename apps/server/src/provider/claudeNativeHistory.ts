@@ -31,7 +31,7 @@ async function remove() {
  // Both the preflight and the SDK must refer to the original project.
  // A removed working directory is fine, a redirected one is not.
  const current=await realpath(cwd).catch(err=>{if(err.code==="ENOENT")return cwd;throw err});
- if(current!==cwd)return "changed";
+ if((process.platform==="darwin"?current.normalize("NFC"):current)!==cwd)return "changed";
  await deleteSession(id,{dir:cwd});
  try{await lstat(file)}catch(error){if(error.code==="ENOENT")return "removed"}
  return "unconfirmed";

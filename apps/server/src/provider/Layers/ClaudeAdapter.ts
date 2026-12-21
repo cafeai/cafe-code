@@ -4343,7 +4343,24 @@ export function claudeProjectDirectoryName(path: Pick<Path.Path, "resolve">, cwd
   return encodeClaudeProjectDirectoryName(path.resolve(cwd));
 }
 
-export function claudeCanonicalProjectPath(path: Pick<Path.Path, "resolve">, cwd: string): string {
+// SDK disk deletion uses fs.promises.realpath, which expands Windows 8.3
+// aliases and preserves on-disk casing. SessionStore below uses a different
+// resolver. Bind the native disk operation to its actual canonical spelling,
+// and mirror the SDK's Unicode normalization on macOS.
+export function claudeDiskHistoryCwd(path: Pick<Path.Path, "resolve">, cwd: string): string {
+  const resolved = path.resolve(cwd);
+  let canonical: string;
+  try {
+    canonical = realpathSync.native(resolved);
+  } catch {
+    // No native authority without a verified path. Still register the id as
+    // a reference, so it cannot be removed through another Cafe chat.
+    return "";
+  }
+  return process.platform === "darwin" ? canonical.normalize("NFC") : canonical;
+}
+
+function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: string): string {
   const resolvedCwd = path.resolve(cwd);
   let canonicalCwd = resolvedCwd;
   try {
@@ -4358,11 +4375,7 @@ export function claudeCanonicalProjectPath(path: Pick<Path.Path, "resolve">, cwd
     // resolved spelling when realpath fails, so history can still fail closed
     // against its supplied cwd without performing an all-project search.
   }
-  return canonicalCwd;
-}
-
-function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: string): string {
-  return encodeClaudeProjectDirectoryName(claudeCanonicalProjectPath(path, cwd));
+  return encodeClaudeProjectDirectoryName(canonicalCwd);
 }
 
 export function resolveClaudeConfigDirectory(path: Path.Path, env: NodeJS.ProcessEnv): string {
@@ -6749,13 +6762,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       // The SDK canonicalizes cwd again on delete. Freeze the resolved path
       // while admitting this query, never the alias a user can later move.
       // A separately named project cannot be selected by SDK deleteSession.
-      const cwd = claudeCanonicalProjectPath(path, context.session.cwd);
+      const cwd = claudeDiskHistoryCwd(path, context.session.cwd);
       const override = context.environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim();
       yield* options.nativeHistory.record({
         threadId: context.session.threadId,
-        cwd,
+        cwd: cwd || context.session.cwd,
         nativeId: nextThreadId,
         created:
+          !!cwd &&
           context.resumeSessionId === undefined &&
           (!override || override === encodeClaudeProjectDirectoryName(cwd)),
       });
@@ -12634,8 +12648,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           cutoff.retainedTurnCount > turnCount))
     )
       return yield* refusal();
-    const canonicalCwd = claudeCanonicalProjectPath(path, cwd);
-    const projectKey = encodeClaudeProjectDirectoryName(canonicalCwd);
+    const canonicalCwd = options?.nativeHistory ? claudeDiskHistoryCwd(path, cwd) : "";
+    const projectKey = claudeSessionStoreProjectKey(path, cwd);
     if (
       source.environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim() &&
       source.environment.CLAUDE_CODE_PROJECT_DIR_NAME.trim() !== projectKey
@@ -12784,9 +12798,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (options?.nativeHistory)
       yield* options.nativeHistory.record({
         threadId: input.targetThreadId,
-        cwd: canonicalCwd,
+        cwd: canonicalCwd || cwd,
         nativeId: forked.sessionId,
-        created: true,
+        // Never treat another project's disk file as this SessionStore fork.
+        created: !!canonicalCwd && encodeClaudeProjectDirectoryName(canonicalCwd) === projectKey,
       });
     // Any uncertain publication preserves its private candidate for recovery;
     // it never grants authority to delete or retry against the source.
@@ -13616,8 +13631,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     )
       return yield* refused();
 
-    const canonicalCwd = claudeCanonicalProjectPath(path, cwd);
-    const projectKey = encodeClaudeProjectDirectoryName(canonicalCwd);
+    const canonicalCwd = options?.nativeHistory ? claudeDiskHistoryCwd(path, cwd) : "";
+    const projectKey = claudeSessionStoreProjectKey(path, cwd);
     // The SDK disk-fork API derives its key from cwd. A separately configured
     // key has no public per-call override here; never read a different home
     // or silently fork the similarly named default transcript.
@@ -13827,9 +13842,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (options?.nativeHistory)
       yield* options.nativeHistory.record({
         threadId,
-        cwd: canonicalCwd,
+        cwd: canonicalCwd || cwd,
         nativeId: forked.sessionId,
-        created: true,
+        // Never treat another project's disk file as this SessionStore fork.
+        created: !!canonicalCwd && encodeClaudeProjectDirectoryName(canonicalCwd) === projectKey,
       });
     return {
       ...closedSession,
