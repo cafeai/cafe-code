@@ -8,11 +8,13 @@ import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { createModelCapabilities } from "@cafecode/shared/model";
 import { compareSemverVersions } from "@cafecode/shared/semver";
 import {
   buildServerProvider,
+  DEFAULT_TIMEOUT_MS,
   nonEmptyTrimmed,
   parseGenericCliVersion,
   providerModelsFromSettings,
@@ -31,6 +33,9 @@ const OPENCODE_PRESENTATION = {
   displayName: "OpenCode",
 } as const;
 const MINIMUM_OPENCODE_VERSION = "1.14.19";
+const OPENCODE_VERSION_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
+const OPENCODE_INVENTORY_TIMEOUT_MS = 8_000;
+const OPENCODE_SERVER_CHECK_TIMEOUT_MS = 15_000;
 
 class OpenCodeProbeError extends Data.TaggedError("OpenCodeProbeError")<{
   readonly cause: unknown;
@@ -373,6 +378,7 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
           environment,
         })
         .pipe(
+          Effect.timeoutOption(OPENCODE_VERSION_TIMEOUT_MS),
           Effect.mapError(
             (cause) => new OpenCodeProbeError({ cause, detail: openCodeRuntimeErrorDetail(cause) }),
           ),
@@ -381,7 +387,15 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     if (versionExit._tag === "Failure") {
       return fallback(Cause.squash(versionExit.cause));
     }
-    version = parseGenericCliVersion(versionExit.value.stdout) ?? null;
+    if (Option.isNone(versionExit.value)) {
+      return fallback(
+        new OpenCodeProbeError({
+          cause: undefined,
+          detail: "Timed out while checking OpenCode version.",
+        }),
+      );
+    }
+    version = parseGenericCliVersion(versionExit.value.value.stdout) ?? null;
 
     if (!version) {
       return fallback(
@@ -452,8 +466,31 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
               (cause) =>
                 new OpenCodeProbeError({ cause, detail: openCodeRuntimeErrorDetail(cause) }),
             ),
+            Effect.timeoutOrElse({
+              duration: OPENCODE_INVENTORY_TIMEOUT_MS,
+              orElse: () =>
+                Effect.fail(
+                  new OpenCodeProbeError({
+                    cause: undefined,
+                    detail: "Timed out while loading OpenCode provider inventory.",
+                  }),
+                ),
+            }),
           );
-      }),
+      }).pipe(
+        // Keep the server scope outside this ceiling so timeout interrupts the
+        // check and still joins local server termination before returning.
+        Effect.timeoutOrElse({
+          duration: OPENCODE_SERVER_CHECK_TIMEOUT_MS,
+          orElse: () =>
+            Effect.fail(
+              new OpenCodeProbeError({
+                cause: undefined,
+                detail: "Timed out while checking OpenCode provider status.",
+              }),
+            ),
+        }),
+      ),
     ),
   );
   const effectiveVersion = version ?? observedServerVersion;

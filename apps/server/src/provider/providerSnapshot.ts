@@ -24,6 +24,7 @@ import { createProviderVersionAdvisory } from "./providerMaintenance.ts";
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
 
 export const DEFAULT_TIMEOUT_MS = 4_000;
+export const DEFAULT_PROBE_TERMINATION_GRACE = Duration.millis(250);
 
 export interface CommandResult {
   readonly stdout: string;
@@ -109,13 +110,27 @@ export const spawnAndCollect = (
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const child = yield* spawner.spawn(command);
+    let exited = false;
     const collect = Effect.all(
-      [collectStreamAsString(child.stdout), collectStreamAsString(child.stderr), child.exitCode],
+      [
+        collectStreamAsString(child.stdout),
+        collectStreamAsString(child.stderr),
+        child.exitCode.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              exited = true;
+            }),
+          ),
+        ),
+      ],
       { concurrency: "unbounded" },
     );
-    const [stdout, stderr, brandedExitCode] = yield* options?.terminationGrace
-      ? collect.pipe(Effect.ensuring(terminateProbeChild(child, options.terminationGrace)))
-      : collect;
+    const grace = options?.terminationGrace ?? DEFAULT_PROBE_TERMINATION_GRACE;
+    const [stdout, stderr, brandedExitCode] = yield* collect.pipe(
+      Effect.ensuring(
+        Effect.suspend(() => (exited ? Effect.void : terminateProbeChild(child, grace))),
+      ),
+    );
     const exitCode = Number(brandedExitCode);
 
     const result: CommandResult = { stdout, stderr, code: exitCode };

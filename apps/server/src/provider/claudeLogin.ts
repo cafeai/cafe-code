@@ -3,10 +3,12 @@ import type {
   ServerProviderLoginMethod,
 } from "@cafecode/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import type { ChildProcessSpawner } from "effect/unstable/process";
@@ -29,6 +31,7 @@ export const CLAUDE_LOGIN_ERRORS = {
 } as const;
 
 const STARTUP_TIMEOUT_MS = 30_000;
+const HANDOVER_WAIT_TIMEOUT_MS = 5_000;
 const HUMAN_CODE_TIMEOUT_MS = 10 * 60_000;
 const EXCHANGE_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 32_768;
@@ -209,13 +212,62 @@ export const makeClaudeLogin = Effect.fn("makeClaudeLogin")(function* (options: 
   const retired = yield* Deferred.make<never, ProviderAdapterValidationError>();
   yield* Effect.addFinalizer(() => Deferred.fail(retired, invalid(CLAUDE_LOGIN_ERRORS.start)));
 
-  let pending = false;
+  interface ActiveLoginAttempt {
+    cancelling: boolean;
+    readonly done: Deferred.Deferred<void>;
+  }
+  let activeAttempt: ActiveLoginAttempt | undefined;
   let activeSubmission:
     | {
         readonly loginId: string;
         readonly submitted: Deferred.Deferred<string>;
       }
     | undefined;
+
+  const makeAttemptReleaser = (attempt: ActiveLoginAttempt) => () => {
+    attempt.cancelling = true;
+    if (activeAttempt === attempt) {
+      activeAttempt = undefined;
+    }
+    Deferred.doneUnsafe(attempt.done, Effect.void);
+  };
+
+  // An attempt that is already cancelling hands over once its exact child
+  // cleanup finishes; a genuinely active attempt is refused immediately.
+  const acquireAttempt = (
+    restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+    isCancelled?: () => boolean,
+  ): Effect.Effect<ActiveLoginAttempt, ProviderAdapterValidationError> =>
+    Effect.gen(function* () {
+      const deadline = (yield* Clock.currentTimeMillis) + HANDOVER_WAIT_TIMEOUT_MS;
+      while (true) {
+        if (isCancelled?.()) {
+          return yield* Effect.interrupt;
+        }
+        const current = activeAttempt;
+        if (!current) {
+          const next: ActiveLoginAttempt = {
+            cancelling: false,
+            done: Deferred.makeUnsafe<void>(),
+          };
+          activeAttempt = next;
+          return next;
+        }
+        if (!current.cancelling) {
+          return yield* invalid(CLAUDE_LOGIN_ERRORS.pending);
+        }
+        const remainingMs = deadline - (yield* Clock.currentTimeMillis);
+        if (remainingMs <= 0) {
+          return yield* invalid(CLAUDE_LOGIN_ERRORS.pending);
+        }
+        const handedOver = yield* restore(
+          Deferred.await(current.done).pipe(Effect.timeoutOption(remainingMs)),
+        );
+        if (Option.isNone(handedOver)) {
+          return yield* invalid(CLAUDE_LOGIN_ERRORS.pending);
+        }
+      }
+    });
 
   const assertIdle = <SessionError>(hasOwnedSessions: Effect.Effect<boolean, SessionError>) =>
     Effect.gen(function* () {
@@ -276,8 +328,8 @@ export const makeClaudeLogin = Effect.fn("makeClaudeLogin")(function* (options: 
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        if (pending) return yield* invalid(CLAUDE_LOGIN_ERRORS.pending);
-        pending = true;
+        const attempt = yield* acquireAttempt(restore);
+        const releaseAttempt = makeAttemptReleaser(attempt);
         const acknowledged = yield* Deferred.make<
           "authenticated" | "started",
           ProviderAdapterValidationError
@@ -329,19 +381,22 @@ export const makeClaudeLogin = Effect.fn("makeClaudeLogin")(function* (options: 
               }
               yield* options.onLoginSucceeded.pipe(Effect.ignore);
               yield* options.refresh.pipe(Effect.ignore);
-            }).pipe(Effect.ensuring(terminateProbeChild(child, "250 millis")));
+            }).pipe(
+              Effect.ensuring(
+                Effect.suspend(() => {
+                  attempt.cancelling = true;
+                  return terminateProbeChild(child, "250 millis");
+                }),
+              ),
+            );
           }).pipe(Effect.scoped);
 
           if (immediateAuthenticated) {
-            pending = false;
+            releaseAttempt();
             yield* Deferred.succeed(acknowledged, "authenticated");
           }
         }).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              pending = false;
-            }),
-          ),
+          Effect.ensuring(Effect.sync(releaseAttempt)),
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               const error = invalid(claudeLoginFailureMessage(Cause.squash(cause)));
@@ -354,7 +409,12 @@ export const makeClaudeLogin = Effect.fn("makeClaudeLogin")(function* (options: 
         const fiber = yield* Effect.forkIn(worker, instanceScope);
         return yield* restore(Deferred.await(acknowledged).pipe(Effect.timeout(60_000))).pipe(
           Effect.mapError((error) => invalid(claudeLoginFailureMessage(error))),
-          Effect.onError(() => Fiber.interrupt(fiber)),
+          Effect.onError(() =>
+            Effect.suspend(() => {
+              attempt.cancelling = true;
+              return Fiber.interrupt(fiber);
+            }),
+          ),
         );
       }),
     );
@@ -370,130 +430,145 @@ export const makeClaudeLogin = Effect.fn("makeClaudeLogin")(function* (options: 
       (queue) =>
         Effect.gen(function* () {
           const started = yield* Deferred.make<void>();
-          const worker = Effect.gen(function* () {
-            if (pending) return yield* invalid(CLAUDE_LOGIN_ERRORS.pending);
-            pending = true;
-            let authenticated = false;
-            yield* Effect.gen(function* () {
-              yield* assertIdle(hasOwnedSessions);
-              const child = yield* spawnLoginChild({
-                loginMethod: loginOptions?.loginMethod,
-                suppressBrowser: true,
-              });
+          let streamCancelled = false;
+          let ownAttempt: ActiveLoginAttempt | undefined;
+          const worker = Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const attempt = yield* acquireAttempt(restore, () => streamCancelled);
+              ownAttempt = attempt;
+              const releaseAttempt = makeAttemptReleaser(attempt);
+              let authenticated = false;
+              yield* restore(
+                Effect.gen(function* () {
+                  yield* assertIdle(hasOwnedSessions);
+                  const child = yield* spawnLoginChild({
+                    loginMethod: loginOptions?.loginMethod,
+                    suppressBrowser: true,
+                  });
 
-              yield* Effect.gen(function* () {
-                const output = yield* watchAuthOutput(child);
-                const codeDeferred = yield* Deferred.make<string>();
+                  yield* Effect.gen(function* () {
+                    const output = yield* watchAuthOutput(child);
+                    const codeDeferred = yield* Deferred.make<string>();
 
-                const initialOutcome = yield* output
-                  .awaitInitialOutcome()
-                  .pipe(Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.start)));
+                    const initialOutcome = yield* output
+                      .awaitInitialOutcome()
+                      .pipe(Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.start)));
 
-                const completeRefresh = Effect.gen(function* () {
-                  yield* options.onLoginSucceeded.pipe(Effect.ignore);
-                  const refreshed = yield* options.refresh.pipe(
-                    Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)),
-                  );
-                  if (refreshed.authenticated) {
-                    authenticated = true;
-                    return;
-                  }
-                  return yield* invalid(CLAUDE_LOGIN_ERRORS.failed);
-                });
+                    const completeRefresh = Effect.gen(function* () {
+                      yield* options.onLoginSucceeded.pipe(Effect.ignore);
+                      const refreshed = yield* options.refresh.pipe(
+                        Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)),
+                      );
+                      if (refreshed.authenticated) {
+                        authenticated = true;
+                        return;
+                      }
+                      return yield* invalid(CLAUDE_LOGIN_ERRORS.failed);
+                    });
 
-                if (initialOutcome._tag === "exited") {
-                  if (Number(initialOutcome.code) === 0) {
-                    yield* options.onLoginSucceeded.pipe(Effect.ignore);
-                    const refreshed = yield* options.refresh.pipe(
-                      Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.account)),
+                    if (initialOutcome._tag === "exited") {
+                      if (Number(initialOutcome.code) === 0) {
+                        yield* options.onLoginSucceeded.pipe(Effect.ignore);
+                        const refreshed = yield* options.refresh.pipe(
+                          Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.account)),
+                        );
+                        if (refreshed.authenticated) {
+                          authenticated = true;
+                          return;
+                        }
+                        return yield* invalid(CLAUDE_LOGIN_ERRORS.start);
+                      }
+                      return yield* invalid(
+                        output.hasHttpsOutput()
+                          ? CLAUDE_LOGIN_ERRORS.url
+                          : CLAUDE_LOGIN_ERRORS.start,
+                      );
+                    }
+
+                    const loginId = globalThis.crypto.randomUUID();
+                    const submission = { loginId, submitted: codeDeferred };
+                    activeSubmission = submission;
+
+                    const waitResult = yield* Effect.gen(function* () {
+                      yield* Deferred.succeed(started, undefined);
+                      yield* Queue.offer(queue, {
+                        type: "oauth-code",
+                        loginId,
+                        authorizationUrl: initialOutcome.url,
+                      });
+                      return yield* Effect.raceFirst(
+                        Deferred.await(codeDeferred).pipe(
+                          Effect.map((code) => ({ _tag: "code" as const, code })),
+                        ),
+                        child.exitCode.pipe(
+                          Effect.map((code) => ({ _tag: "exited" as const, code: Number(code) })),
+                        ),
+                      ).pipe(
+                        Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)),
+                        Effect.timeoutOrElse({
+                          duration: HUMAN_CODE_TIMEOUT_MS,
+                          orElse: () => Effect.fail(invalid(CLAUDE_LOGIN_ERRORS.timeout)),
+                        }),
+                      );
+                    }).pipe(
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          if (activeSubmission === submission) activeSubmission = undefined;
+                        }),
+                      ),
                     );
-                    if (refreshed.authenticated) {
-                      authenticated = true;
+
+                    if (waitResult._tag === "exited") {
+                      yield* output.joinOutput;
+                      if (waitResult.code !== 0) {
+                        return yield* invalid(CLAUDE_LOGIN_ERRORS.failed);
+                      }
+                      yield* completeRefresh;
                       return;
                     }
-                    return yield* invalid(CLAUDE_LOGIN_ERRORS.start);
-                  }
-                  return yield* invalid(
-                    output.hasHttpsOutput() ? CLAUDE_LOGIN_ERRORS.url : CLAUDE_LOGIN_ERRORS.start,
-                  );
-                }
 
-                const loginId = globalThis.crypto.randomUUID();
-                const submission = { loginId, submitted: codeDeferred };
-                activeSubmission = submission;
+                    yield* Stream.run(
+                      Stream.encodeText(Stream.make(`${waitResult.code}\n`)),
+                      child.stdin,
+                    ).pipe(Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)));
 
-                const waitResult = yield* Effect.gen(function* () {
-                  yield* Deferred.succeed(started, undefined);
-                  yield* Queue.offer(queue, {
-                    type: "oauth-code",
-                    loginId,
-                    authorizationUrl: initialOutcome.url,
-                  });
-                  return yield* Effect.raceFirst(
-                    Deferred.await(codeDeferred).pipe(
-                      Effect.map((code) => ({ _tag: "code" as const, code })),
+                    const exitCode = yield* child.exitCode.pipe(
+                      Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)),
+                      Effect.timeoutOrElse({
+                        duration: EXCHANGE_TIMEOUT_MS,
+                        orElse: () => Effect.fail(invalid(CLAUDE_LOGIN_ERRORS.timeout)),
+                      }),
+                    );
+                    yield* output.joinOutput;
+
+                    if (Number(exitCode) !== 0) {
+                      return yield* invalid(CLAUDE_LOGIN_ERRORS.failed);
+                    }
+                    yield* completeRefresh;
+                  }).pipe(
+                    Effect.ensuring(
+                      Effect.suspend(() => {
+                        attempt.cancelling = true;
+                        return terminateProbeChild(child, "250 millis");
+                      }),
                     ),
-                    child.exitCode.pipe(
-                      Effect.map((code) => ({ _tag: "exited" as const, code: Number(code) })),
-                    ),
-                  ).pipe(
-                    Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)),
-                    Effect.timeoutOrElse({
-                      duration: HUMAN_CODE_TIMEOUT_MS,
-                      orElse: () => Effect.fail(invalid(CLAUDE_LOGIN_ERRORS.timeout)),
-                    }),
                   );
-                }).pipe(
-                  Effect.ensuring(
-                    Effect.sync(() => {
-                      if (activeSubmission === submission) activeSubmission = undefined;
-                    }),
-                  ),
-                );
-
-                if (waitResult._tag === "exited") {
-                  yield* output.joinOutput;
-                  if (waitResult.code !== 0) {
-                    return yield* invalid(CLAUDE_LOGIN_ERRORS.failed);
-                  }
-                  yield* completeRefresh;
-                  return;
-                }
-
-                yield* Stream.run(
-                  Stream.encodeText(Stream.make(`${waitResult.code}\n`)),
-                  child.stdin,
-                ).pipe(Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)));
-
-                const exitCode = yield* child.exitCode.pipe(
-                  Effect.mapError(() => invalid(CLAUDE_LOGIN_ERRORS.failed)),
-                  Effect.timeoutOrElse({
-                    duration: EXCHANGE_TIMEOUT_MS,
-                    orElse: () => Effect.fail(invalid(CLAUDE_LOGIN_ERRORS.timeout)),
+                }).pipe(Effect.scoped),
+              ).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    activeSubmission = undefined;
+                    releaseAttempt();
                   }),
-                );
-                yield* output.joinOutput;
+                ),
+              );
 
-                if (Number(exitCode) !== 0) {
-                  return yield* invalid(CLAUDE_LOGIN_ERRORS.failed);
-                }
-                yield* completeRefresh;
-              }).pipe(Effect.ensuring(terminateProbeChild(child, "250 millis")));
-            }).pipe(
-              Effect.scoped,
-              Effect.ensuring(
-                Effect.sync(() => {
-                  pending = false;
-                  activeSubmission = undefined;
-                }),
-              ),
-            );
-
-            if (authenticated) {
-              yield* Deferred.succeed(started, undefined);
-              yield* Queue.offer(queue, { type: "authenticated" });
-            }
-          });
+              if (authenticated) {
+                yield* restore(Deferred.succeed(started, undefined));
+                yield* restore(Queue.offer(queue, { type: "authenticated" }));
+              }
+            }),
+          );
 
           const startupDeadline = Effect.sleep(STARTUP_TIMEOUT_MS).pipe(
             Effect.andThen(Deferred.isDone(started)),
@@ -512,7 +587,13 @@ export const makeClaudeLogin = Effect.fn("makeClaudeLogin")(function* (options: 
             ),
             instanceScope,
           );
-          yield* Effect.addFinalizer(() => Fiber.interrupt(fiber));
+          yield* Effect.addFinalizer(() =>
+            Effect.suspend(() => {
+              streamCancelled = true;
+              if (ownAttempt) ownAttempt.cancelling = true;
+              return Fiber.interrupt(fiber);
+            }),
+          );
         }).pipe(Effect.uninterruptible),
       { bufferSize: 2 },
     ).pipe(Stream.interruptWhen(Deferred.await(retired)));

@@ -366,4 +366,201 @@ describe("makeClaudeLogin", () => {
         ).toBe(CLAUDE_LOGIN_ERRORS.busy);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live(
+    "hands over method switches while the old login child is exiting, refuses concurrent active logins, and handles rapid switches and cancelled waiters",
+    () =>
+      Effect.gen(function* () {
+        const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fs = yield* FileSystem.FileSystem;
+
+        // Fake CLI that emits the method-specific OAuth URL and takes ~120ms to
+        // exit after receiving SIGTERM, matching a real CLI during shutdown.
+        const slowExitScript = `
+          const isConsole = process.argv.includes("--console");
+          const isSso = process.argv.includes("--sso");
+          const url = isConsole
+            ? process.env.CAFE_TEST_CONSOLE_URL
+            : isSso
+              ? process.env.CAFE_TEST_SSO_URL
+              : process.env.CAFE_TEST_CLAUDE_URL;
+          process.on("SIGTERM", () => {
+            setTimeout(() => process.exit(0), 120);
+          });
+          process.stdout.write("Visit:\\n" + url + "\\n");
+          setInterval(() => {}, 1000);
+        `;
+
+        const launches: Array<{
+          readonly args: ReadonlyArray<string>;
+          readonly exited: Deferred.Deferred<void>;
+          readonly killStarted: Deferred.Deferred<void>;
+        }> = [];
+        let activeChildren = 0;
+        let maxConcurrentChildren = 0;
+
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+            return native.spawn(command);
+          }
+          const exited = Deferred.makeUnsafe<void>();
+          const killStarted = Deferred.makeUnsafe<void>();
+          launches.push({ args: command.args, exited, killStarted });
+          return Effect.gen(function* () {
+            activeChildren += 1;
+            if (activeChildren > maxConcurrentChildren) {
+              maxConcurrentChildren = activeChildren;
+            }
+            const handle = yield* native.spawn(
+              ChildProcess.make(process.execPath, ["-e", slowExitScript, ...command.args], {
+                ...command.options,
+                env: {
+                  ...command.options.env,
+                  CAFE_TEST_CLAUDE_URL: VALID_CLAUDEAI_URL,
+                  CAFE_TEST_CONSOLE_URL: VALID_CONSOLE_URL,
+                  CAFE_TEST_SSO_URL: VALID_SSO_URL,
+                },
+              }),
+            );
+            yield* handle.exitCode.pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  activeChildren -= 1;
+                  Deferred.doneUnsafe(exited, Effect.void);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            return ChildProcessSpawner.makeHandle({
+              pid: handle.pid,
+              exitCode: handle.exitCode,
+              isRunning: handle.isRunning,
+              kill: (opts) =>
+                Effect.sync(() => {
+                  Deferred.doneUnsafe(killStarted, Effect.void);
+                }).pipe(Effect.andThen(handle.kill(opts))),
+              unref: handle.unref,
+              stdin: handle.stdin,
+              stdout: handle.stdout,
+              stderr: handle.stderr,
+              all: handle.all,
+              getInputFd: (fd) => handle.getInputFd(fd),
+              getOutputFd: (fd) => handle.getOutputFd(fd),
+            });
+          });
+        });
+
+        const claudeLogin = yield* makeClaudeLogin({
+          binaryPath: process.execPath,
+          resolveLoginEnvironment: Effect.succeed({ HOME: "/tmp/claude-switch" }),
+          spawner,
+          fs,
+          hasSessions: Effect.succeed(false),
+          onLoginSucceeded: Effect.void,
+          refresh: Effect.succeed({ authenticated: true }),
+        });
+
+        const startDeviceStream = (loginMethod: "claudeai" | "console" | "sso") =>
+          Effect.gen(function* () {
+            const gotUrl = yield* Deferred.make<string, unknown>();
+            const fiber = yield* claudeLogin
+              .loginDeviceCode(Effect.succeed(false), { loginMethod })
+              .pipe(
+                Stream.runForEach((event) =>
+                  event.type === "oauth-code"
+                    ? Deferred.succeed(gotUrl, event.authorizationUrl)
+                    : Effect.void,
+                ),
+                Effect.tapError((error) => Deferred.fail(gotUrl, error)),
+                Effect.forkChild,
+              );
+            return { fiber, gotUrl };
+          });
+
+        // 1. Start claudeai, then verify an active concurrent attempt is still refused at once.
+        const first = yield* startDeviceStream("claudeai");
+        expect(yield* Deferred.await(first.gotUrl)).toBe(VALID_CLAUDEAI_URL);
+        expect(launches).toHaveLength(1);
+
+        expect(
+          claudeLoginFailureMessage(
+            yield* claudeLogin
+              .loginDeviceCode(Effect.succeed(false), { loginMethod: "console" })
+              .pipe(Stream.runCollect, Effect.flip),
+          ),
+        ).toBe(CLAUDE_LOGIN_ERRORS.pending);
+        expect(
+          claudeLoginFailureMessage(
+            yield* claudeLogin
+              .login(Effect.succeed(false), { loginMethod: "console" })
+              .pipe(Effect.flip),
+          ),
+        ).toBe(CLAUDE_LOGIN_ERRORS.pending);
+        expect(launches).toHaveLength(1);
+
+        // 2. Switch immediately while the first child is still exiting after SIGTERM.
+        const firstInterrupt = yield* Effect.forkChild(Fiber.interrupt(first.fiber));
+        yield* Deferred.await(launches[0]!.killStarted);
+        expect(yield* Deferred.isDone(launches[0]!.exited)).toBe(false);
+
+        const second = yield* startDeviceStream("console");
+        expect(yield* Deferred.await(second.gotUrl)).toBe(VALID_CONSOLE_URL);
+        expect(yield* Deferred.isDone(launches[0]!.exited)).toBe(true);
+        expect(launches).toHaveLength(2);
+        expect(launches[1]!.args).toEqual(["auth", "login", "--console"]);
+        expect(maxConcurrentChildren).toBe(1);
+        yield* Fiber.join(firstInterrupt);
+
+        // 3. Three rapid switches while the second child is exiting: only the last one runs.
+        const secondInterrupt = yield* Effect.forkChild(Fiber.interrupt(second.fiber));
+        yield* Deferred.await(launches[1]!.killStarted);
+        expect(yield* Deferred.isDone(launches[1]!.exited)).toBe(false);
+
+        const rapid1 = yield* startDeviceStream("sso");
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(rapid1.fiber);
+
+        const rapid2 = yield* startDeviceStream("claudeai");
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(rapid2.fiber);
+
+        const rapid3 = yield* startDeviceStream("sso");
+        expect(yield* Deferred.await(rapid3.gotUrl)).toBe(VALID_SSO_URL);
+        expect(yield* Deferred.isDone(launches[1]!.exited)).toBe(true);
+        expect(launches).toHaveLength(3);
+        expect(launches[2]!.args).toEqual(["auth", "login", "--sso"]);
+        expect(maxConcurrentChildren).toBe(1);
+        yield* Fiber.join(secondInterrupt);
+
+        // 4. Cancelling a waiter during handover leaves no stuck state for a later sign-in.
+        const thirdInterrupt = yield* Effect.forkChild(Fiber.interrupt(rapid3.fiber));
+        yield* Deferred.await(launches[2]!.killStarted);
+        const cancelledWaiter = yield* startDeviceStream("console");
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(cancelledWaiter.fiber);
+        yield* Fiber.join(thirdInterrupt);
+
+        const afterCancelledWaiter = yield* startDeviceStream("claudeai");
+        expect(yield* Deferred.await(afterCancelledWaiter.gotUrl)).toBe(VALID_CLAUDEAI_URL);
+        expect(launches).toHaveLength(4);
+        expect(maxConcurrentChildren).toBe(1);
+
+        // 5. `login` also hands over cleanly when the prior attempt is cancelling.
+        const fourthInterrupt = yield* Effect.forkChild(
+          Fiber.interrupt(afterCancelledWaiter.fiber),
+        );
+        yield* Deferred.await(launches[3]!.killStarted);
+        expect(yield* Deferred.isDone(launches[3]!.exited)).toBe(false);
+
+        const browserOutcome = yield* claudeLogin.login(Effect.succeed(false), {
+          loginMethod: "console",
+        });
+        expect(browserOutcome).toBe("started");
+        expect(yield* Deferred.isDone(launches[3]!.exited)).toBe(true);
+        expect(launches).toHaveLength(5);
+        expect(launches[4]!.args).toEqual(["auth", "login", "--console"]);
+        expect(maxConcurrentChildren).toBe(1);
+        yield* Fiber.join(fourthInterrupt);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

@@ -1,11 +1,24 @@
-import { describe, expect, it } from "vitest";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
 import { ProviderDriverKind, type ModelCapabilities } from "@cafecode/contracts";
 import { createModelCapabilities } from "@cafecode/shared/model";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import {
   buildServerProvider,
   parseGenericCliVersion,
   providerModelsFromSettings,
+  spawnAndCollect,
 } from "./providerSnapshot.ts";
 import { supportsSubagentConcurrency } from "./Drivers/SubagentConcurrency.ts";
 
@@ -196,4 +209,109 @@ describe("buildServerProvider catalogue provenance", () => {
       ).not.toHaveProperty("codexModelCatalogSource");
     }
   });
+});
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+describe("spawnAndCollect", () => {
+  it.live("escalates to SIGKILL by default when a timed-out child ignores SIGTERM", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return;
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cafe-spawn-collect-"));
+      const pidFile = NodePath.join(tempDir, "child.pid");
+      const scriptPath = NodePath.join(tempDir, "ignore-sigterm.cjs");
+      NodeFS.writeFileSync(
+        scriptPath,
+        [
+          'const fs = require("node:fs");',
+          'process.on("SIGTERM", () => {});',
+          "fs.writeFileSync(process.argv[2], String(process.pid));",
+          // Safety exit so running this test against unpatched code fails quickly instead of hanging forever.
+          "setTimeout(() => process.exit(0), 4000);",
+        ].join("\n"),
+        "utf8",
+      );
+
+      let recordedPid: number | undefined;
+      yield* Effect.gen(function* () {
+        const startedAt = yield* Clock.currentTimeMillis;
+        const result = yield* spawnAndCollect(
+          process.execPath,
+          ChildProcess.make(process.execPath, [scriptPath, pidFile]),
+        ).pipe(Effect.timeoutOption("500 millis"));
+        const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt;
+
+        if (NodeFS.existsSync(pidFile)) {
+          recordedPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
+        }
+
+        expect(Option.isNone(result)).toBe(true);
+        expect(elapsedMs).toBeLessThan(2_500);
+        expect(Number.isInteger(recordedPid)).toBe(true);
+        if (recordedPid !== undefined) {
+          expect(isProcessAlive(recordedPid)).toBe(false);
+        }
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (recordedPid !== undefined && isProcessAlive(recordedPid)) {
+              try {
+                process.kill(recordedPid, "SIGKILL");
+              } catch {
+                // Ignore already-exited test child.
+              }
+            }
+            NodeFS.rmSync(tempDir, { recursive: true, force: true });
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("does not signal an already-exited child and preserves output and exit code", () =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      let killCalls = 0;
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(42),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            // Simulate a handle whose isRunning still reports true right as exitCode settles.
+            isRunning: Effect.succeed(true),
+            kill: () =>
+              Effect.sync(() => {
+                killCalls += 1;
+              }),
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.make(encoder.encode("2.1.300\n")),
+            stderr: Stream.make(encoder.encode("warn\n")),
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        ),
+      );
+
+      const result = yield* spawnAndCollect(
+        "/cafecode-fixture/claude",
+        ChildProcess.make("/cafecode-fixture/claude", ["--version"]),
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      expect(result).toEqual({
+        stdout: "2.1.300\n",
+        stderr: "warn\n",
+        code: 0,
+      });
+      expect(killCalls).toBe(0);
+    }),
+  );
 });

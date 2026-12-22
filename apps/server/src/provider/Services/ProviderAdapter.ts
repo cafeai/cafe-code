@@ -332,6 +332,14 @@ export interface ProviderAdapterShape<TError> {
   readonly hasSession: (threadId: ThreadId) => Effect.Effect<boolean>;
 
   /**
+   * Check whether this adapter retains an unretired session ownership fence
+   * (for example after an inconclusive native close) that stop, permanent
+   * delete, or account-switch cleanup must retry even though `hasSession`
+   * reports the session as unusable.
+   */
+  readonly hasRetainedSession?: (threadId: ThreadId) => Effect.Effect<boolean>;
+
+  /**
    * Read a provider thread snapshot.
    */
   readonly readThread: (threadId: ThreadId) => Effect.Effect<ProviderThreadSnapshot, TError>;

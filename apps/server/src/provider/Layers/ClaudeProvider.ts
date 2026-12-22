@@ -1,3 +1,10 @@
+// The capabilities probe creates and removes an empty temp directory as its cwd
+// so the SDK subprocess never inherits a repository working directory.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodeFsPromises from "node:fs/promises";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodeOS from "node:os";
+
 import {
   type ClaudeSettings,
   type ModelCapabilities,
@@ -565,53 +572,73 @@ const probeClaudeCapabilities = (
   const abort = new AbortController();
   const processObserver = makeClaudeQueryProcessObserver(() => {});
   let activeQuery: ReturnType<typeof claudeQuery> | undefined;
-  return Effect.gen(function* () {
-    const claudeEnvironment = yield* makeClaudeNonChatEnvironment(claudeSettings, environment);
-    return yield* Effect.tryPromise(async () => {
-      const q = claudeQuery({
-        // Never yield — we only need initialization data, not a conversation.
-        // This prevents any prompt from reaching the Anthropic API.
-        // oxlint-disable-next-line require-yield
-        prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
-          await waitForAbortSignal(abort.signal);
-        })(),
-        options: {
-          persistSession: false,
-          pathToClaudeCodeExecutable: claudeSettings.binaryPath,
-          abortController: abort,
-          settingSources: ["user", "project", "local"],
-          allowedTools: [],
-          env: claudeEnvironment,
-          stderr: () => {},
-          spawnClaudeCodeProcess: processObserver.spawnClaudeCodeProcess,
-        },
-      });
-      activeQuery = q;
-      const init = await q.initializationResult();
-      const account = init.account;
-      return {
-        email: account?.email,
-        subscriptionType: account?.subscriptionType,
-        tokenSource: account?.tokenSource,
-        apiKeySource: account?.apiKeySource,
-        apiProvider: account?.apiProvider,
-        slashCommands: parseClaudeInitializationCommands(init.commands),
-        models: normalizeClaudeNativeModels(init.models),
-      } satisfies ClaudeCapabilitiesProbe;
-    });
-  }).pipe(
-    Effect.ensuring(
-      Effect.gen(function* () {
-        if (!abort.signal.aborted) abort.abort();
-        yield* Effect.sync(() => {
-          activeQuery?.close();
-        }).pipe(Effect.ignore);
-        yield* Effect.tryPromise(() => processObserver.waitForSpawnedHandleExit()).pipe(
-          Effect.timeoutOption(CAPABILITIES_PROBE_RETIREMENT_TIMEOUT_MS),
-          Effect.ignore,
-        );
-      }),
-    ),
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const claudeEnvironment = yield* makeClaudeNonChatEnvironment(claudeSettings, environment);
+      const probeCwd = yield* Effect.acquireRelease(
+        Effect.tryPromise(() =>
+          NodeFsPromises.mkdtemp(path.join(NodeOS.tmpdir(), "cafecode-claude-probe-")),
+        ),
+        (dir) =>
+          Effect.tryPromise(() => NodeFsPromises.rm(dir, { recursive: true, force: true })).pipe(
+            Effect.ignore,
+          ),
+      );
+      return yield* Effect.tryPromise(async () => {
+        const q = claudeQuery({
+          // Never yield — we only need initialization data, not a conversation.
+          // This prevents any prompt from reaching the Anthropic API.
+          // oxlint-disable-next-line require-yield
+          prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
+            await waitForAbortSignal(abort.signal);
+          })(),
+          options: {
+            persistSession: false,
+            pathToClaudeCodeExecutable: claudeSettings.binaryPath,
+            abortController: abort,
+            cwd: probeCwd,
+            // Keep "user" so user-level auth (env / apiKeyHelper) and model
+            // settings remain active while never loading project/local settings.
+            settingSources: ["user"],
+            settings: { disableAllHooks: true },
+            settingsDelivery: "argv",
+            strictMcpConfig: true,
+            mcpServers: {},
+            allowedTools: [],
+            env: claudeEnvironment,
+            stderr: () => {},
+            spawnClaudeCodeProcess: processObserver.spawnClaudeCodeProcess,
+          },
+        });
+        activeQuery = q;
+        const init = await q.initializationResult();
+        const account = init.account;
+        return {
+          email: account?.email,
+          subscriptionType: account?.subscriptionType,
+          tokenSource: account?.tokenSource,
+          apiKeySource: account?.apiKeySource,
+          apiProvider: account?.apiProvider,
+          slashCommands: parseClaudeInitializationCommands(init.commands),
+          models: normalizeClaudeNativeModels(init.models),
+        } satisfies ClaudeCapabilitiesProbe;
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            if (!abort.signal.aborted) abort.abort();
+            yield* Effect.sync(() => {
+              activeQuery?.close();
+            }).pipe(Effect.ignore);
+            yield* Effect.tryPromise(() => processObserver.waitForSpawnedHandleExit()).pipe(
+              Effect.timeoutOption(CAPABILITIES_PROBE_RETIREMENT_TIMEOUT_MS),
+              Effect.ignore,
+            );
+          }),
+        ),
+      );
+    }),
+  ).pipe(
     Effect.timeoutOption(CAPABILITIES_PROBE_TIMEOUT_MS),
     Effect.result,
     Effect.map((result) => {

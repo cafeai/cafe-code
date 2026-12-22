@@ -37,7 +37,11 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { makeWindowsSafeCommand, WindowsCommandError } from "./windowsCommand.ts";
 
 import { isWindowsCommandNotFound } from "../processRunner.ts";
-import { collectStreamAsString } from "./providerSnapshot.ts";
+import {
+  collectStreamAsString,
+  DEFAULT_PROBE_TERMINATION_GRACE,
+  terminateProbeChild,
+} from "./providerSnapshot.ts";
 import {
   createOpenCodeV2Client,
   probeOpenCodeServerProtocol,
@@ -537,9 +541,26 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           }),
       });
       const child = yield* spawner.spawn(command);
+      let exited = false;
       const [stdout, stderr, code] = yield* Effect.all(
-        [collectStreamAsString(child.stdout), collectStreamAsString(child.stderr), child.exitCode],
+        [
+          collectStreamAsString(child.stdout),
+          collectStreamAsString(child.stderr),
+          child.exitCode.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                exited = true;
+              }),
+            ),
+          ),
+        ],
         { concurrency: "unbounded" },
+      ).pipe(
+        Effect.ensuring(
+          Effect.suspend(() =>
+            exited ? Effect.void : terminateProbeChild(child, DEFAULT_PROBE_TERMINATION_GRACE),
+          ),
+        ),
       );
       const exitCode = Number(code);
       if (isWindowsCommandNotFound(exitCode, stderr)) {

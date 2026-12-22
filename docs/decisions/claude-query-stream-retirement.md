@@ -26,8 +26,16 @@ budget. A public `close()` request alone is not proof of native process exit.
 Keep the exact reader handle and the uncertain-closure fence until retirement
 succeeds. A throwing close, deadline or interrupted join must not publish a
 successful session exit, remove the retained owner or admit a replacement.
-An explicit later stop can retry closure of that same retained query. Do not
-signal an inferred PID, start a competing query or replay a timed-out message.
+Do not signal an inferred PID, start a competing query or replay a timed-out
+message.
+
+A later stop, permanent delete, account switch or new session start for the same
+chat retries closure of that same retained query, even though the session no
+longer counts as live. Concurrent stops of one query join the first attempt. A
+failed chat has no Stop control, so the retry on start is what lets the next
+message continue the chat without restarting Cafe. If the retry fails, the new
+session, switch or delete is refused and the fence remains. A new session start
+never releases an owner reserved by an unresolved checkpoint rewind.
 
 ## Failure presentation
 

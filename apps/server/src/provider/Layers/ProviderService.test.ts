@@ -23,6 +23,7 @@ import type {
 } from "@cafecode/contracts";
 import {
   ApprovalRequestId,
+  ClaudeSettings,
   CommandId,
   EventId,
   GeminiSettings,
@@ -88,6 +89,7 @@ import { makeSqlitePersistenceLive } from "../../persistence/Layers/Sqlite.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
+import { makeClaudeAdapter, type ClaudeAdapterLiveOptions } from "./ClaudeAdapter.ts";
 import { makeGeminiAdapter } from "./GeminiAdapter.ts";
 import { geminiPrivateHomeScope } from "../acp/GeminiAcpRuntime.ts";
 import {
@@ -7911,5 +7913,284 @@ it.effect(
         assert.equal(leftoverCodexA?.provider, CODEX_DRIVER);
         assert.notDeepEqual(leftoverCodexA?.resumeCursor, { resume: CLAUDE_HISTORY_ROOT });
       }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const decodeClaudeSettings = ProviderJsonSchema.decodeSync(ClaudeSettings);
+
+type FakeClaudeRuntime = ReturnType<NonNullable<ClaudeAdapterLiveOptions["createQuery"]>>;
+
+function makeFakeCloseableClaudeQuery(): FakeClaudeRuntime & {
+  closeCalls: number;
+  closeFailure: Error | undefined;
+} {
+  let done = false;
+  let resolveNext: ((result: IteratorResult<never, void>) => void) | undefined;
+  const finish = () => {
+    done = true;
+    const waiter = resolveNext;
+    resolveNext = undefined;
+    waiter?.({ done: true, value: undefined });
+  };
+  const query: FakeClaudeRuntime & {
+    closeCalls: number;
+    closeFailure: Error | undefined;
+  } = {
+    closeCalls: 0,
+    closeFailure: undefined,
+    interrupt: async () => undefined,
+    setModel: async () => undefined,
+    applyFlagSettings: async () => undefined,
+    setPermissionMode: async () => undefined,
+    setMaxThinkingTokens: async () => undefined,
+    close: () => {
+      query.closeCalls += 1;
+      if (query.closeFailure) {
+        throw query.closeFailure;
+      }
+      finish();
+    },
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          if (done) return Promise.resolve({ done: true, value: undefined });
+          return new Promise<IteratorResult<never, void>>((resolve) => {
+            resolveNext = resolve;
+          });
+        },
+        return: () => {
+          finish();
+          return Promise.resolve({ done: true, value: undefined });
+        },
+      };
+    },
+  };
+  return query;
+}
+
+function makeRealClaudeProviderServiceLayer(instanceIds: ReadonlyArray<ProviderInstanceId>) {
+  const queriesByInstance = new Map<
+    ProviderInstanceId,
+    Array<ReturnType<typeof makeFakeCloseableClaudeQuery>>
+  >();
+  for (const instanceId of instanceIds) {
+    queriesByInstance.set(instanceId, []);
+  }
+  const claudeSettings = decodeClaudeSettings({});
+  const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+    Layer.provide(SqlitePersistenceTest),
+  );
+  const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
+  const serverConfigLayer = ServerConfig.layerTest("/tmp/provider-service-claude-fenced", {
+    prefix: "cafe-provider-service-claude-fenced-",
+  });
+  const registryLayer = Layer.effect(
+    ProviderAdapterRegistry,
+    Effect.gen(function* () {
+      const adapters: Record<string, ProviderAdapterShape<ProviderAdapterError>> = {};
+      for (const instanceId of instanceIds) {
+        adapters[instanceId] = yield* makeClaudeAdapter(claudeSettings, {
+          instanceId,
+          environment: {},
+          createQuery: () => {
+            const query = makeFakeCloseableClaudeQuery();
+            queriesByInstance.get(instanceId)!.push(query);
+            return query;
+          },
+        });
+      }
+      return makeAdapterRegistryMock(adapters);
+    }),
+  ).pipe(
+    Layer.provide(serverConfigLayer),
+    Layer.provide(defaultServerSettingsLayer),
+    Layer.provide(NodeServices.layer),
+  );
+  const layer = makeProviderServiceLive().pipe(
+    Layer.provide(registryLayer),
+    Layer.provideMerge(directoryLayer),
+    Layer.provide(defaultServerSettingsLayer),
+    Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+  );
+  return { layer, queriesByInstance };
+}
+
+it.effect(
+  "retries closing a fenced Claude session on Stop, publishes one session.exited, and allows restart",
+  () =>
+    Effect.gen(function* () {
+      const { layer, queriesByInstance } = makeRealClaudeProviderServiceLayer([
+        claudeAgentInstanceId,
+      ]);
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-claude-fenced-stop-retry");
+        const events: ProviderRuntimeEvent[] = [];
+        const eventsFiber = yield* Stream.runForEach(provider.streamEvents, (event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        ).pipe(Effect.forkChild);
+        yield* advanceTestClock(50);
+
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        const queries = queriesByInstance.get(claudeAgentInstanceId)!;
+        assert.lengthOf(queries, 1);
+        const firstQuery = queries[0]!;
+
+        // First Stop fails to close the native query and leaves the session fenced.
+        firstQuery.closeFailure = new Error("synthetic close failure");
+        yield* provider.stopSession({ threadId });
+        assert.equal(firstQuery.closeCalls, 1);
+
+        // Starting a new session retries the close and is refused while it fails.
+        const blockedFirst = yield* provider
+          .startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAgentInstanceId,
+            threadId,
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(blockedFirst));
+        assert.equal(firstQuery.closeCalls, 2);
+        assert.lengthOf(queries, 1);
+
+        // Second Stop while close still fails retries close and keeps the fence.
+        yield* provider.stopSession({ threadId });
+        assert.equal(firstQuery.closeCalls, 3);
+        const blockedSecond = yield* provider
+          .startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAgentInstanceId,
+            threadId,
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(blockedSecond));
+        assert.equal(firstQuery.closeCalls, 4);
+        assert.lengthOf(queries, 1);
+
+        // Once close can succeed, Stop retires the fenced session and emits one exit.
+        firstQuery.closeFailure = undefined;
+        yield* provider.stopSession({ threadId });
+        assert.equal(firstQuery.closeCalls, 5);
+        yield* advanceTestClock(50);
+        assert.equal(
+          events.filter((event) => event.threadId === threadId && event.type === "session.exited")
+            .length,
+          1,
+        );
+
+        // Starting a new session now succeeds normally.
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        assert.lengthOf(queries, 2);
+
+        yield* provider.stopSession({ threadId });
+        yield* Fiber.interrupt(eventsFiber);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "retries closing a fenced Claude session on permanent delete and refuses completion until closed",
+  () =>
+    Effect.gen(function* () {
+      const { layer, queriesByInstance } = makeRealClaudeProviderServiceLayer([
+        claudeAgentInstanceId,
+      ]);
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-claude-fenced-hard-delete");
+
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        const firstQuery = queriesByInstance.get(claudeAgentInstanceId)![0]!;
+        firstQuery.closeFailure = new Error("synthetic close failure");
+        yield* provider.stopSession({ threadId });
+        assert.equal(firstQuery.closeCalls, 1);
+
+        // Permanent delete retries the close and must fail if closure is still uncertain.
+        const failedDelete = yield* provider
+          .quiesceThreadForHardDelete({ threadId })
+          .pipe(Effect.exit);
+        assert.equal(firstQuery.closeCalls, 2);
+        assert.isTrue(Exit.isFailure(failedDelete));
+
+        // Once close succeeds, permanent delete retries and completes cleanly.
+        firstQuery.closeFailure = undefined;
+        yield* provider.quiesceThreadForHardDelete({ threadId });
+        assert.equal(firstQuery.closeCalls, 3);
+        assert.deepEqual(yield* provider.listSessions(), []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "retries closing a fenced Claude session on account switch and blocks a competing query until retired",
+  () =>
+    Effect.gen(function* () {
+      const claudeAccountB = ProviderInstanceId.make("claude-account-b");
+      const { layer, queriesByInstance } = makeRealClaudeProviderServiceLayer([
+        claudeAgentInstanceId,
+        claudeAccountB,
+      ]);
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-claude-fenced-account-switch");
+
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        const accountAQuery = queriesByInstance.get(claudeAgentInstanceId)![0]!;
+        const accountBQueries = queriesByInstance.get(claudeAccountB)!;
+
+        accountAQuery.closeFailure = new Error("synthetic close failure");
+        yield* provider.stopSession({ threadId });
+        assert.equal(accountAQuery.closeCalls, 1);
+
+        // Switching to another account retries account A and must not start B while fenced.
+        const blockedSwitch = yield* provider
+          .startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAccountB,
+            threadId,
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.exit);
+        assert.equal(accountAQuery.closeCalls, 2);
+        assert.isTrue(Exit.isFailure(blockedSwitch));
+        assert.lengthOf(accountBQueries, 0);
+
+        // Once account A can close, switching retires A and starts B cleanly.
+        accountAQuery.closeFailure = undefined;
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAccountB,
+          threadId,
+          runtimeMode: "full-access",
+        });
+        assert.equal(accountAQuery.closeCalls, 3);
+        assert.lengthOf(accountBQueries, 1);
+
+        yield* provider.stopSession({ threadId });
+      }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
