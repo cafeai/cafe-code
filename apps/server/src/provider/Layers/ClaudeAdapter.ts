@@ -1000,6 +1000,10 @@ interface ClaudeSessionContext {
   queryClosureUncertain: boolean;
   /** Exact native exit remains required during recovery from an inconclusive close. */
   exactNativeExitRequired: boolean;
+  /** Serializes concurrent stop attempts for this exact context without re-running cleanup. */
+  stopInFlight: Deferred.Deferred<void> | undefined;
+  /** One-time per-context resource disposals already ran before any close retry. */
+  resourcesDisposed?: boolean;
   /** At most one session.exited event may be published for this context. */
   sessionExitEmitted?: boolean;
   readonly promptQueue: Queue.Queue<PromptQueueItem>;
@@ -8747,7 +8751,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       message,
       foregroundCompletion === undefined ? undefined : { foregroundCompletion },
     );
-    if (authFailure) {
+    if (authFailure && !context.stopped) {
       yield* stopSessionInternal(context, {
         emitExitEvent: true,
         interruptStreamFiber: false,
@@ -11098,187 +11102,208 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       readonly exitKind?: "graceful" | "error";
     },
   ) {
+    const existingStop = context.stopInFlight;
+    if (existingStop) {
+      yield* Deferred.await(existingStop);
+      return;
+    }
     if (context.stopped && !options?.retirementReserved && !context.queryClosureUncertain) return;
 
-    // Inconclusive teardown deliberately retains an ownership-fenced context
-    // in sessions. Remove presentation metadata synchronously so that retained
-    // context cannot keep serving a stopped query's old quota level.
-    const hadQuotaReport = context.session.quotaReport !== undefined;
-    const { quotaReport: _stoppedQuota, ...stoppedSession } = context.session;
-    context.session = stoppedSession;
-    context.stopped = true;
-    context.activeStreamMessageUsage = undefined;
-    context.secretHooks?.retire();
-    context.secretRunner?.retire();
-    context.steerReceiptsByUuid.clear();
-    const credentialExpiryOwner = context.credentialExpiryOwner;
-    context.credentialExpiryOwner = undefined;
-    if (context.turnState) context.turnState.responseLimitError = undefined;
-    // A caller may already have requested native closure, but the exact
-    // reader is still owned until its required join completes. Keep the fence
-    // through cleanup and cancellation as well as a thrown close; otherwise a
-    // cancelled already-closed replacement could admit a competing query.
-    context.queryClosureUncertain = true;
+    const stopDeferred = Deferred.makeUnsafe<void>();
+    context.stopInFlight = stopDeferred;
 
-    // Revoke before any asynchronous provider teardown. Even an uncertain
-    // native close must not leave a stopped query able to schedule new work.
-    yield* context.managementBinding?.dispose ?? Effect.void;
-    yield* context.globalMcpBindings?.dispose ?? Effect.void;
-    yield* Effect.promise(() => context.secretRunner?.dispose() ?? Promise.resolve()).pipe(
-      Effect.catchCause(() =>
-        Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
-      ),
-    );
-    yield* Effect.promise(() => context.schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
-      Effect.catchCause(() => Effect.logWarning("Claude scheduling cleanup remains pending.")),
-    );
-    yield* disposeVisualizationSession(context.visualizationBinding);
-    // All advisory reads were already fenced synchronously above. Keep the
-    // original native capability-revocation order ahead of this publication.
-    yield* retireCredentialExpiryOwner(context, credentialExpiryOwner);
-    if (hadQuotaReport) {
-      // The coalesced publisher is stopped-fenced; explicitly invalidate this
-      // revoked level without waiting for provider close/exit acknowledgement.
-      const stamp = yield* makeEventStamp();
-      yield* offerRuntimeEvent(context, {
-        ...stamp,
-        type: "session.configured",
-        provider: PROVIDER,
-        threadId: context.session.threadId,
-        payload: { config: {}, quotaReportChanged: true },
-        providerRefs: {},
-      });
-    }
+    return yield* Effect.gen(function* () {
+      // Inconclusive teardown deliberately retains an ownership-fenced context
+      // in sessions. Remove presentation metadata synchronously so that retained
+      // context cannot keep serving a stopped query's old quota level.
+      const hadQuotaReport = context.session.quotaReport !== undefined;
+      const { quotaReport: _stoppedQuota, ...stoppedSession } = context.session;
+      context.session = stoppedSession;
+      context.stopped = true;
+      context.activeStreamMessageUsage = undefined;
+      context.secretHooks?.retire();
+      context.secretRunner?.retire();
+      context.steerReceiptsByUuid.clear();
+      const credentialExpiryOwner = context.credentialExpiryOwner;
+      context.credentialExpiryOwner = undefined;
+      if (context.turnState) context.turnState.responseLimitError = undefined;
+      // A caller may already have requested native closure, but the exact
+      // reader is still owned until its required join completes. Keep the fence
+      // through cleanup and cancellation as well as a thrown close; otherwise a
+      // cancelled already-closed replacement could admit a competing query.
+      context.queryClosureUncertain = true;
 
-    for (const [requestId, pending] of context.pendingApprovals) {
-      yield* Deferred.succeed(pending.decision, "cancel");
-      const stamp = yield* makeEventStamp();
-      yield* offerRuntimeEvent(context, {
-        type: "request.resolved",
-        eventId: stamp.eventId,
-        provider: PROVIDER,
-        createdAt: stamp.createdAt,
-        threadId: context.session.threadId,
-        ...(context.turnState ? { turnId: asCanonicalTurnId(context.turnState.turnId) } : {}),
-        requestId: asRuntimeRequestId(requestId),
-        payload: {
-          requestType: pending.requestType,
-          decision: "cancel",
-        },
-        providerRefs: nativeProviderRefs(context),
-      });
-    }
-    context.pendingApprovals.clear();
-    for (const pending of context.pendingUserInputs.values()) {
-      yield* Deferred.succeed(pending.answers, { __cafeInteraction: { action: "cancel" } });
-    }
-    context.pendingUserInputs.clear();
-    context.promptLifecycleByUuid.clear();
-
-    if (context.turnState) {
-      yield* completeTurn(
-        context,
-        options?.turnFailureReason ? "failed" : "interrupted",
-        options?.turnFailureReason ?? "Session stopped.",
-      );
-    }
-
-    yield* Queue.shutdown(context.promptQueue);
-
-    const streamFiber = context.streamFiber;
-    yield* Effect.gen(function* () {
-      // The SDK exposes its message async generator directly. Returning that
-      // generator while next() is waiting queues return() behind the pending
-      // read; only Query.close() starts the cleanup that releases that read.
-      // Request exact-query closure before joining the reader, otherwise Stop
-      // and cold replacement can wait forever before reaching close().
-      yield* Effect.tryPromise({
-        try: async () => {
-          if (options && "queryCloseError" in options) {
-            throw options.queryCloseError;
-          }
-          if (!options?.queryAlreadyClosed) context.query.close();
-          if (context.exactNativeExitRequired && !options?.nativeExitConfirmed) {
-            if (!context.query.waitForExit)
-              throw new Error("Claude runtime has no exit observation.");
-            await context.query.waitForExit();
-          }
-        },
-        catch: (cause) =>
-          new ProviderAdapterProcessError({
-            provider: PROVIDER,
-            threadId: context.session.threadId,
-            detail: toMessage(cause, "Failed to close Claude runtime query."),
-            cause,
-          }),
-      });
-      if (
-        options?.interruptStreamFiber !== false &&
-        streamFiber &&
-        streamFiber.pollUnsafe() === undefined
-      ) {
-        // The exact reader remains owned by this context if its finalizer is
-        // still pending at the existing deadline. Timeout retires this wait,
-        // not the ownership fence or a claim about the native process's exit.
-        yield* Fiber.interrupt(streamFiber).pipe(Effect.interruptible);
+      // Revoke before any asynchronous provider teardown. Even an uncertain
+      // native close must not leave a stopped query able to schedule new work.
+      if (!context.resourcesDisposed) {
+        yield* context.managementBinding?.dispose ?? Effect.void;
+        yield* context.globalMcpBindings?.dispose ?? Effect.void;
+        yield* Effect.promise(() => context.secretRunner?.dispose() ?? Promise.resolve()).pipe(
+          Effect.catchCause(() =>
+            Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
+          ),
+        );
+        yield* Effect.promise(() => context.schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
+          Effect.catchCause(() => Effect.logWarning("Claude scheduling cleanup remains pending.")),
+        );
+        yield* disposeVisualizationSession(context.visualizationBinding);
+        context.resourcesDisposed = true;
       }
-      if (context.streamFiber === streamFiber) context.streamFiber = undefined;
-      context.queryClosureUncertain = false;
-      context.exactNativeExitRequired = false;
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: 10_000,
-        orElse: () =>
-          Effect.fail(
+      // All advisory reads were already fenced synchronously above. Keep the
+      // original native capability-revocation order ahead of this publication.
+      yield* retireCredentialExpiryOwner(context, credentialExpiryOwner);
+      if (hadQuotaReport) {
+        // The coalesced publisher is stopped-fenced; explicitly invalidate this
+        // revoked level without waiting for provider close/exit acknowledgement.
+        const stamp = yield* makeEventStamp();
+        yield* offerRuntimeEvent(context, {
+          ...stamp,
+          type: "session.configured",
+          provider: PROVIDER,
+          threadId: context.session.threadId,
+          payload: { config: {}, quotaReportChanged: true },
+          providerRefs: {},
+        });
+      }
+
+      for (const [requestId, pending] of context.pendingApprovals) {
+        yield* Deferred.succeed(pending.decision, "cancel");
+        const stamp = yield* makeEventStamp();
+        yield* offerRuntimeEvent(context, {
+          type: "request.resolved",
+          eventId: stamp.eventId,
+          provider: PROVIDER,
+          createdAt: stamp.createdAt,
+          threadId: context.session.threadId,
+          ...(context.turnState ? { turnId: asCanonicalTurnId(context.turnState.turnId) } : {}),
+          requestId: asRuntimeRequestId(requestId),
+          payload: {
+            requestType: pending.requestType,
+            decision: "cancel",
+          },
+          providerRefs: nativeProviderRefs(context),
+        });
+      }
+      context.pendingApprovals.clear();
+      for (const pending of context.pendingUserInputs.values()) {
+        yield* Deferred.succeed(pending.answers, { __cafeInteraction: { action: "cancel" } });
+      }
+      context.pendingUserInputs.clear();
+      context.promptLifecycleByUuid.clear();
+
+      if (context.turnState) {
+        yield* completeTurn(
+          context,
+          options?.turnFailureReason ? "failed" : "interrupted",
+          options?.turnFailureReason ?? "Session stopped.",
+        );
+      }
+
+      yield* Queue.shutdown(context.promptQueue);
+
+      const streamFiber = context.streamFiber;
+      yield* Effect.gen(function* () {
+        // The SDK exposes its message async generator directly. Returning that
+        // generator while next() is waiting queues return() behind the pending
+        // read; only Query.close() starts the cleanup that releases that read.
+        // Request exact-query closure before joining the reader, otherwise Stop
+        // and cold replacement can wait forever before reaching close().
+        yield* Effect.tryPromise({
+          try: async () => {
+            if (options && "queryCloseError" in options) {
+              throw options.queryCloseError;
+            }
+            if (!options?.queryAlreadyClosed) context.query.close();
+            if (context.exactNativeExitRequired && !options?.nativeExitConfirmed) {
+              if (!context.query.waitForExit)
+                throw new Error("Claude runtime has no exit observation.");
+              await context.query.waitForExit();
+            }
+          },
+          catch: (cause) =>
             new ProviderAdapterProcessError({
               provider: PROVIDER,
               threadId: context.session.threadId,
-              detail: "Claude runtime exit could not be verified.",
+              detail: toMessage(cause, "Failed to close Claude runtime query."),
+              cause,
             }),
-          ),
-      }),
-      Effect.catch((cause) => {
-        context.queryClosureUncertain = true;
-        return emitRuntimeError(
-          context,
-          "Failed to close Claude runtime query.",
-          cause,
-          "claude/turn/failed",
-        );
-      }),
+        });
+        if (
+          options?.interruptStreamFiber !== false &&
+          streamFiber &&
+          streamFiber.pollUnsafe() === undefined
+        ) {
+          // The exact reader remains owned by this context if its finalizer is
+          // still pending at the existing deadline. Timeout retires this wait,
+          // not the ownership fence or a claim about the native process's exit.
+          yield* Fiber.interrupt(streamFiber).pipe(Effect.interruptible);
+        }
+        if (context.streamFiber === streamFiber) context.streamFiber = undefined;
+        context.queryClosureUncertain = false;
+        context.exactNativeExitRequired = false;
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () =>
+            Effect.fail(
+              new ProviderAdapterProcessError({
+                provider: PROVIDER,
+                threadId: context.session.threadId,
+                detail: "Claude runtime exit could not be verified.",
+              }),
+            ),
+        }),
+        Effect.catch((cause) => {
+          context.queryClosureUncertain = true;
+          return emitRuntimeError(
+            context,
+            "Failed to close Claude runtime query.",
+            cause,
+            "claude/turn/failed",
+          );
+        }),
+      );
+
+      const updatedAt = yield* nowIso;
+      context.session = {
+        ...context.session,
+        status: context.queryClosureUncertain ? "error" : "closed",
+        activeTurnId: undefined,
+        updatedAt,
+      };
+
+      if (
+        options?.emitExitEvent !== false &&
+        !context.queryClosureUncertain &&
+        !context.sessionExitEmitted
+      ) {
+        context.sessionExitEmitted = true;
+        const stamp = yield* makeEventStamp();
+        yield* offerRuntimeEvent(context, {
+          type: "session.exited",
+          eventId: stamp.eventId,
+          provider: PROVIDER,
+          createdAt: stamp.createdAt,
+          threadId: context.session.threadId,
+          payload: {
+            reason: options?.exitReason ?? "Session stopped",
+            exitKind: options?.exitKind ?? "graceful",
+            ...(options?.exitKind === "error" ? { recoverable: true } : {}),
+          },
+          providerRefs: {},
+        });
+      }
+
+      if (!context.queryClosureUncertain) sessions.delete(context.session.threadId);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (context.stopInFlight === stopDeferred) {
+            context.stopInFlight = undefined;
+          }
+        }).pipe(Effect.andThen(Deferred.succeed(stopDeferred, undefined).pipe(Effect.asVoid))),
+      ),
     );
-
-    const updatedAt = yield* nowIso;
-    context.session = {
-      ...context.session,
-      status: context.queryClosureUncertain ? "error" : "closed",
-      activeTurnId: undefined,
-      updatedAt,
-    };
-
-    if (
-      options?.emitExitEvent !== false &&
-      !context.queryClosureUncertain &&
-      !context.sessionExitEmitted
-    ) {
-      context.sessionExitEmitted = true;
-      const stamp = yield* makeEventStamp();
-      yield* offerRuntimeEvent(context, {
-        type: "session.exited",
-        eventId: stamp.eventId,
-        provider: PROVIDER,
-        createdAt: stamp.createdAt,
-        threadId: context.session.threadId,
-        payload: {
-          reason: options?.exitReason ?? "Session stopped",
-          exitKind: options?.exitKind ?? "graceful",
-          ...(options?.exitKind === "error" ? { recoverable: true } : {}),
-        },
-        providerRefs: {},
-      });
-    }
-
-    if (!context.queryClosureUncertain) sessions.delete(context.session.threadId);
   });
 
   const requireSession = (
@@ -12474,6 +12499,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         sdkResultRevision: 0,
         queryClosureUncertain: false,
         exactNativeExitRequired: false,
+        stopInFlight: undefined,
         promptQueue,
         query: queryRuntime,
         commandCatalogPushRevision: 0,
@@ -14126,6 +14152,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       return context !== undefined && !context.stopped;
     });
 
+  const hasRetainedSession: NonNullable<ClaudeAdapterShape["hasRetainedSession"]> = (threadId) =>
+    Effect.sync(() => {
+      const context = sessions.get(threadId);
+      return context !== undefined && context.queryClosureUncertain;
+    });
+
   const steerTurn: ClaudeAdapterShape["steerTurn"] = Effect.fn("steerTurn")(function* (
     input: ProviderSteerTurnInput,
   ) {
@@ -14488,6 +14520,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     listSessions,
     getSession,
     hasSession,
+    hasRetainedSession,
     stopAll,
     get streamEvents() {
       return Stream.fromQueue(runtimeEventQueue);

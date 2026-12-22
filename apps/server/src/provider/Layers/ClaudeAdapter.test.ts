@@ -8219,6 +8219,51 @@ describe("ClaudeAdapterLive", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
+  it.effect(
+    "deduplicates concurrent stopSession calls so cleanup and session.exited run once",
+    () => {
+      const harness = makeHarness({ environment: {} });
+      const reader = holdClaudeSdkReader(harness.query, true);
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const events: ProviderRuntimeEvent[] = [];
+        const collector = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        ).pipe(Effect.forkChild);
+        let firstStop: Fiber.Fiber<void, ProviderAdapterError> | undefined;
+        let secondStop: Fiber.Fiber<void, ProviderAdapterError> | undefined;
+        yield* Effect.gen(function* () {
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+          yield* Effect.promise(() => reader.nextEntered);
+          firstStop = yield* adapter.stopSession(THREAD_ID).pipe(Effect.forkChild);
+          assert.equal(yield* Effect.promise(() => reader.returnEntered), 1);
+          secondStop = yield* adapter.stopSession(THREAD_ID).pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          reader.release();
+          yield* Fiber.join(firstStop);
+          yield* Fiber.join(secondStop);
+          yield* Effect.yieldNow;
+          assert.equal(harness.query.closeCalls, 1);
+          assert.equal(events.filter((event) => event.type === "session.exited").length, 1);
+          assert.deepEqual(yield* adapter.listSessions(), []);
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              reader.release();
+              if (firstStop) yield* Fiber.await(firstStop);
+              if (secondStop) yield* Fiber.await(secondStop);
+              yield* Fiber.interrupt(collector);
+              if ((yield* adapter.listSessions()).length > 0)
+                yield* adapter.stopSession(THREAD_ID).pipe(Effect.orDie);
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
   it.effect("stopSession does not throw into the SDK prompt consumer", () => {
     // The SDK consumes user messages via `for await (... of prompt)`.
     // Stopping a session must end that loop cleanly — not throw an error.

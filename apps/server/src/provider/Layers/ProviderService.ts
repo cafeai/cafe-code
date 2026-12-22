@@ -85,6 +85,7 @@ import {
 } from "../../observability/Metrics.ts";
 import {
   ProviderAdapterProcessError,
+  ProviderAdapterRequestError,
   ProviderAdapterValidationError,
   ProviderAdapterRewindOutcomeUnknownError,
   ProviderSessionDirectoryPersistenceError,
@@ -1491,6 +1492,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       ),
     );
 
+  const adapterHasRetainedSession = (
+    adapter: ProviderAdapterShape<ProviderAdapterError>,
+    threadId: ThreadId,
+  ): Effect.Effect<boolean> =>
+    adapter.hasRetainedSession ? adapter.hasRetainedSession(threadId) : Effect.succeed(false);
+
   const quiesceThreadForHardDelete: ProviderServiceShape["quiesceThreadForHardDelete"] = Effect.fn(
     "quiesceThreadForHardDelete",
   )(function* (rawInput) {
@@ -1522,11 +1529,22 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           adapters,
           ([, adapter]) =>
             Effect.gen(function* () {
+              const hasActive = yield* adapter.hasSession(input.threadId);
+              const hasRetained =
+                !hasActive && (yield* adapterHasRetainedSession(adapter, input.threadId));
               if (
                 adapter.capabilities.codexPhasedFailedRootRecovery === true ||
-                (yield* adapter.hasSession(input.threadId))
+                hasActive ||
+                hasRetained
               ) {
                 yield* adapter.stopSession(input.threadId);
+                if (yield* adapterHasRetainedSession(adapter, input.threadId)) {
+                  return yield* new ProviderAdapterProcessError({
+                    provider: adapter.provider,
+                    threadId: input.threadId,
+                    detail: "The existing provider runtime could not be conclusively retired.",
+                  });
+                }
               }
             }).pipe(Effect.exit),
           // A stale session on one provider must not prevent Cafe from trying
@@ -1967,7 +1985,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           ? Effect.void
           : Effect.gen(function* () {
               const hasSession = yield* adapter.hasSession(input.threadId);
-              if (!hasSession && adapter.capabilities.codexPhasedFailedRootRecovery !== true) {
+              const hasRetained =
+                !hasSession && (yield* adapterHasRetainedSession(adapter, input.threadId));
+              if (
+                !hasSession &&
+                !hasRetained &&
+                adapter.capabilities.codexPhasedFailedRootRecovery !== true
+              ) {
                 return;
               }
 
@@ -1993,17 +2017,24 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       const retired = new Set<ProviderInstanceId>();
       const adapters = yield* getAdapterEntries;
       for (const [instanceId, adapter] of adapters) {
-        if (
-          instanceId === input.currentInstanceId ||
-          adapter.capabilities.codexPhasedFailedRootRecovery !== true ||
-          (yield* adapter.hasSession(input.threadId))
-        )
-          continue;
-        // A provider switch must revoke the old private preparation before the
-        // replacement opens, even in its no-runtime inventory gap. This is exact
-        // chat control, not a process scan or an instruction to stop other chats.
-        // Failure deliberately prevents a competing replacement constructor.
+        if (instanceId === input.currentInstanceId) continue;
+        if (yield* adapter.hasSession(input.threadId)) continue;
+        const hasRetained = yield* adapterHasRetainedSession(adapter, input.threadId);
+        if (!hasRetained && adapter.capabilities.codexPhasedFailedRootRecovery !== true) continue;
+        // A provider switch must revoke the old private preparation or fenced
+        // session before the replacement opens, even in its no-runtime inventory
+        // gap. This is exact chat control, not a process scan or an instruction
+        // to stop other chats. Failure deliberately prevents a competing
+        // replacement constructor.
         yield* adapter.stopSession(input.threadId);
+        if (hasRetained && (yield* adapterHasRetainedSession(adapter, input.threadId))) {
+          return yield* new ProviderAdapterRequestError({
+            provider: adapter.provider,
+            method: "session/reconfigure",
+            remoteErrorTag: "subagent-concurrency-retirement-uncertain",
+            detail: "The existing provider runtime could not be conclusively retired.",
+          });
+        }
         retired.add(instanceId);
       }
       return retired;
@@ -3388,7 +3419,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           "provider.kind": routed.adapter.provider,
           "provider.thread_id": input.threadId,
         });
-        if (routed.isActive || routed.adapter.capabilities.codexPhasedFailedRootRecovery === true) {
+        const hasRetained =
+          !routed.isActive && (yield* adapterHasRetainedSession(routed.adapter, routed.threadId));
+        if (
+          routed.isActive ||
+          hasRetained ||
+          routed.adapter.capabilities.codexPhasedFailedRootRecovery === true
+        ) {
           yield* routed.adapter.stopSession(routed.threadId);
         }
         yield* directory.upsert({
