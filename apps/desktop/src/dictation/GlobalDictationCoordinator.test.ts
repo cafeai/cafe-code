@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Electron from "electron";
+import { EventEmitter } from "node:events";
 import { vi } from "vitest";
 // Native fixture boundary: exercise actual filesystem and host-path identity semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -160,13 +161,31 @@ import { installGlobalDictationCoordinator } from "./GlobalDictationCoordinator.
 
 const rendererUrl = "http://127.0.0.1:5733/";
 
-function makeSender(url = rendererUrl) {
-  const mainFrame = { url };
-  return {
+interface FakeMainSender extends EventEmitter {
+  readonly mainFrame: { url: string; detached?: boolean };
+  readonly isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
+  markDestroyed: () => void;
+}
+
+function makeSender(url = rendererUrl): Electron.WebContents & FakeMainSender {
+  let destroyed = false;
+  const emitter = new EventEmitter();
+  const mainFrame: { url: string; detached?: boolean } = { url };
+  return Object.assign(emitter, {
     mainFrame,
-    isDestroyed: vi.fn(() => false),
-    once: vi.fn(),
-  } as unknown as Electron.WebContents;
+    isDestroyed: vi.fn(() => destroyed),
+    markDestroyed: () => {
+      destroyed = true;
+    },
+  }) as unknown as Electron.WebContents & FakeMainSender;
+}
+
+function composerListenerCounts(sender: EventEmitter) {
+  return {
+    didStartNavigation: sender.listenerCount("did-start-navigation"),
+    renderProcessGone: sender.listenerCount("render-process-gone"),
+    destroyed: sender.listenerCount("destroyed"),
+  };
 }
 
 function eventFor(sender: Electron.WebContents, senderFrame = sender.mainFrame) {
@@ -187,6 +206,7 @@ function handler(channel: string) {
 function coordinatorTestLayer(
   mainWebContents: Electron.WebContents,
   trustWebContents: () => Effect.Effect<void> = () => Effect.void,
+  getMainWindow?: () => Effect.Effect<Option.Option<Electron.BrowserWindow>>,
 ) {
   let settings: DesktopAppSettings.DesktopSettings = {
     ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
@@ -222,7 +242,7 @@ function coordinatorTestLayer(
       trustWebContents,
     } as unknown as DesktopIpc.DesktopIpcShape),
     Layer.succeed(ElectronWindow.ElectronWindow, {
-      main: Effect.succeed(Option.some(mainWindow)),
+      main: getMainWindow ? Effect.suspend(getMainWindow) : Effect.succeed(Option.some(mainWindow)),
     } as ElectronWindow.ElectronWindowShape),
   );
 }
@@ -834,5 +854,397 @@ describe("GlobalDictationCoordinator IPC admission", () => {
         }).pipe(Effect.provide(coordinatorTestLayer(main))),
       ),
     );
+  });
+
+  it("clears composer lease on render-process-gone and unblocks chat and global dictation", async () => {
+    debugServer.reset();
+    electronHarness.handlers.clear();
+    electronHarness.windows.length = 0;
+    electronHarness.registerShortcut.mockClear();
+    const main = makeSender();
+    electronHarness.fromWebContents.mockImplementation(() => ({ isDestroyed: () => false }));
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* installGlobalDictationCoordinator;
+          yield* Effect.promise(async () => {
+            const enable = handler(IpcChannels.SET_GLOBAL_DICTATION_ENABLED_CHANNEL);
+            const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+            const action = handler(IpcChannels.GLOBAL_DICTATION_ACTION_CHANNEL);
+            await enable(eventFor(main), true);
+            const shortcut = electronHarness.registerShortcut.mock.calls[0]![1];
+
+            const firstLease = await claim(eventFor(main));
+            assert.isString(firstLease);
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 1,
+              renderProcessGone: 1,
+              destroyed: 1,
+            });
+
+            // While the composer holds the lease, global dictation is blocked.
+            shortcut();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.equal(electronHarness.windows.length, 0);
+            assert.deepInclude(debugServer.buildCompactDebugSnapshot().globalDictationShortcut, {
+              lastToggleOutcome: "composer_busy",
+            });
+
+            // Renderer crashes while the BrowserWindow itself survives.
+            main.emit("render-process-gone", {}, { reason: "crashed" });
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 0,
+              renderProcessGone: 0,
+              destroyed: 0,
+            });
+
+            // Global dictation can now start.
+            shortcut();
+            await vi.waitFor(() => assert.equal(electronHarness.windows.length, 1));
+            const panel = electronHarness.windows[0]!;
+            const sessionId = new URL(panel.webContents.mainFrame.url).searchParams.get(
+              "sessionId",
+            );
+            await action(eventFor(panel.webContents as unknown as Electron.WebContents), {
+              action: "cancel",
+              sessionId,
+            });
+
+            // Composer dictation can also claim a fresh lease.
+            const secondLease = await claim(eventFor(main));
+            assert.isString(secondLease);
+            assert.notEqual(secondLease, firstLease);
+          });
+        }).pipe(Effect.provide(coordinatorTestLayer(main))),
+      ),
+    );
+    assert.deepEqual(composerListenerCounts(main), {
+      didStartNavigation: 0,
+      renderProcessGone: 0,
+      destroyed: 0,
+    });
+  });
+
+  it("clears composer lease on main-frame document navigation but keeps it across in-page or subframe navigation", async () => {
+    electronHarness.handlers.clear();
+    const main = makeSender();
+    electronHarness.fromWebContents.mockImplementation(() => ({ isDestroyed: () => false }));
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* installGlobalDictationCoordinator;
+          yield* Effect.promise(async () => {
+            const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+            const firstLease = await claim(eventFor(main));
+            assert.isString(firstLease);
+
+            // In-page navigation (SPA routing) must not end the lease.
+            main.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+            assert.isNull(await claim(eventFor(main)));
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 1,
+              renderProcessGone: 1,
+              destroyed: 1,
+            });
+
+            // Subframe navigation must not end the lease.
+            main.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
+            assert.isNull(await claim(eventFor(main)));
+
+            // Main-frame navigation / reload to a new document ends the lease.
+            main.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 0,
+              renderProcessGone: 0,
+              destroyed: 0,
+            });
+            const secondLease = await claim(eventFor(main));
+            assert.isString(secondLease);
+            assert.notEqual(secondLease, firstLease);
+          });
+        }).pipe(Effect.provide(coordinatorTestLayer(main))),
+      ),
+    );
+    assert.deepEqual(composerListenerCounts(main), {
+      didStartNavigation: 0,
+      renderProcessGone: 0,
+      destroyed: 0,
+    });
+  });
+
+  it("keeps listener counts flat across repeated claim/release cycles and removes listeners on dispose", async () => {
+    electronHarness.handlers.clear();
+    const main = makeSender();
+    electronHarness.fromWebContents.mockImplementation(() => ({ isDestroyed: () => false }));
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* installGlobalDictationCoordinator;
+          yield* Effect.promise(async () => {
+            const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+            const release = handler(IpcChannels.RELEASE_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+
+            for (let i = 0; i < 5; i += 1) {
+              const lease = await claim(eventFor(main));
+              assert.isString(lease);
+              assert.deepEqual(composerListenerCounts(main), {
+                didStartNavigation: 1,
+                renderProcessGone: 1,
+                destroyed: 1,
+              });
+              await release(eventFor(main), lease);
+              assert.deepEqual(composerListenerCounts(main), {
+                didStartNavigation: 0,
+                renderProcessGone: 0,
+                destroyed: 0,
+              });
+            }
+
+            // Leave a lease active to verify scope disposal removes its listeners too.
+            assert.isString(await claim(eventFor(main)));
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 1,
+              renderProcessGone: 1,
+              destroyed: 1,
+            });
+          });
+        }).pipe(Effect.provide(coordinatorTestLayer(main))),
+      ),
+    );
+
+    assert.deepEqual(composerListenerCounts(main), {
+      didStartNavigation: 0,
+      renderProcessGone: 0,
+      destroyed: 0,
+    });
+  });
+
+  it("prevents a late release from an old page from clearing a newer lease", async () => {
+    electronHarness.handlers.clear();
+    const main = makeSender();
+    const mainWindow = { webContents: main } as unknown as Electron.BrowserWindow;
+    electronHarness.fromWebContents.mockImplementation(() => ({ isDestroyed: () => false }));
+
+    let gateNextMainLookup = false;
+    let enteredGatedLookup!: () => void;
+    let releaseGatedLookup!: () => void;
+    const gatedLookupEntered = new Promise<void>((resolve) => {
+      enteredGatedLookup = resolve;
+    });
+    const gatedLookupReleased = new Promise<void>((resolve) => {
+      releaseGatedLookup = resolve;
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* installGlobalDictationCoordinator;
+          yield* Effect.promise(async () => {
+            const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+            const release = handler(IpcChannels.RELEASE_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+
+            const firstLease = await claim(eventFor(main));
+            assert.isString(firstLease);
+
+            // Start releasing the first lease and hold it inside admitMainSender.
+            gateNextMainLookup = true;
+            const staleRelease = release(eventFor(main), firstLease) as Promise<void>;
+            await gatedLookupEntered;
+
+            // Old page crashes and the reloaded page claims a newer lease.
+            main.emit("render-process-gone", {}, { reason: "crashed" });
+            const secondLease = await claim(eventFor(main));
+            assert.isString(secondLease);
+            assert.notEqual(secondLease, firstLease);
+
+            // Let the stale release finish its await; it must NOT clear secondLease.
+            releaseGatedLookup();
+            await staleRelease;
+
+            assert.isNull(await claim(eventFor(main)));
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 1,
+              renderProcessGone: 1,
+              destroyed: 1,
+            });
+
+            // Normal release of secondLease still works.
+            await release(eventFor(main), secondLease);
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 0,
+              renderProcessGone: 0,
+              destroyed: 0,
+            });
+          });
+        }).pipe(
+          Effect.provide(
+            coordinatorTestLayer(main, undefined, () => {
+              if (!gateNextMainLookup) return Effect.succeed(Option.some(mainWindow));
+              gateNextMainLookup = false;
+              enteredGatedLookup();
+              return Effect.promise(async () => {
+                await gatedLookupReleased;
+                return Option.some(mainWindow);
+              });
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
+  for (const departure of ["render-process-gone", "navigation", "destroyed", "dispose"] as const) {
+    it(`refuses a claim without leaking listeners when ${departure} happens during the admission await`, async () => {
+      electronHarness.handlers.clear();
+      const main = makeSender();
+      const mainWindow = { webContents: main } as unknown as Electron.BrowserWindow;
+      electronHarness.fromWebContents.mockImplementation(() => ({ isDestroyed: () => false }));
+
+      let gateNextMainLookup = false;
+      let enteredGatedLookup!: () => void;
+      let releaseGatedLookup!: () => void;
+      const gatedLookupEntered = new Promise<void>((resolve) => {
+        enteredGatedLookup = resolve;
+      });
+      const gatedLookupReleased = new Promise<void>((resolve) => {
+        releaseGatedLookup = resolve;
+      });
+
+      const layer = coordinatorTestLayer(main, undefined, () => {
+        if (!gateNextMainLookup) return Effect.succeed(Option.some(mainWindow));
+        gateNextMainLookup = false;
+        enteredGatedLookup();
+        return Effect.promise(async () => {
+          await gatedLookupReleased;
+          return Option.some(mainWindow);
+        });
+      });
+
+      if (departure === "dispose") {
+        let pendingClaim!: Promise<unknown>;
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* installGlobalDictationCoordinator;
+              yield* Effect.promise(async () => {
+                const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+                gateNextMainLookup = true;
+                pendingClaim = claim(eventFor(main)) as Promise<unknown>;
+                await gatedLookupEntered;
+              });
+            }).pipe(Effect.provide(layer)),
+          ),
+        );
+        releaseGatedLookup();
+        assert.isNull(await pendingClaim);
+        assert.deepEqual(composerListenerCounts(main), {
+          didStartNavigation: 0,
+          renderProcessGone: 0,
+          destroyed: 0,
+        });
+        return;
+      }
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* installGlobalDictationCoordinator;
+            yield* Effect.promise(async () => {
+              const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+              gateNextMainLookup = true;
+              const pendingClaim = claim(eventFor(main)) as Promise<unknown>;
+              await gatedLookupEntered;
+
+              if (departure === "render-process-gone") {
+                main.emit("render-process-gone", {}, { reason: "crashed" });
+              } else if (departure === "navigation") {
+                main.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+              } else {
+                main.markDestroyed();
+                main.emit("destroyed");
+              }
+
+              releaseGatedLookup();
+              assert.isNull(await pendingClaim);
+              assert.deepEqual(composerListenerCounts(main), {
+                didStartNavigation: 0,
+                renderProcessGone: 0,
+                destroyed: 0,
+              });
+
+              if (departure !== "destroyed") {
+                const nextLease = await claim(eventFor(main));
+                assert.isString(nextLease);
+              }
+            });
+          }).pipe(Effect.provide(layer)),
+        ),
+      );
+      assert.deepEqual(composerListenerCounts(main), {
+        didStartNavigation: 0,
+        renderProcessGone: 0,
+        destroyed: 0,
+      });
+    });
+  }
+
+  it("still grants a claim when only in-page navigation happens during the admission await", async () => {
+    electronHarness.handlers.clear();
+    const main = makeSender();
+    const mainWindow = { webContents: main } as unknown as Electron.BrowserWindow;
+    electronHarness.fromWebContents.mockImplementation(() => ({ isDestroyed: () => false }));
+
+    let gateNextMainLookup = false;
+    let enteredGatedLookup!: () => void;
+    let releaseGatedLookup!: () => void;
+    const gatedLookupEntered = new Promise<void>((resolve) => {
+      enteredGatedLookup = resolve;
+    });
+    const gatedLookupReleased = new Promise<void>((resolve) => {
+      releaseGatedLookup = resolve;
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* installGlobalDictationCoordinator;
+          yield* Effect.promise(async () => {
+            const claim = handler(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL);
+            gateNextMainLookup = true;
+            const pendingClaim = claim(eventFor(main)) as Promise<unknown>;
+            await gatedLookupEntered;
+            main.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+            releaseGatedLookup();
+            const lease = await pendingClaim;
+            assert.isString(lease);
+            assert.deepEqual(composerListenerCounts(main), {
+              didStartNavigation: 1,
+              renderProcessGone: 1,
+              destroyed: 1,
+            });
+          });
+        }).pipe(
+          Effect.provide(
+            coordinatorTestLayer(main, undefined, () => {
+              if (!gateNextMainLookup) return Effect.succeed(Option.some(mainWindow));
+              gateNextMainLookup = false;
+              enteredGatedLookup();
+              return Effect.promise(async () => {
+                await gatedLookupReleased;
+                return Option.some(mainWindow);
+              });
+            }),
+          ),
+        ),
+      ),
+    );
+    assert.deepEqual(composerListenerCounts(main), {
+      didStartNavigation: 0,
+      renderProcessGone: 0,
+      destroyed: 0,
+    });
   });
 });
