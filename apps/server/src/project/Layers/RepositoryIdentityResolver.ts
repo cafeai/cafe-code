@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import {
   detectSourceControlProviderKindFromRemoteUrl,
   normalizeGitRemoteUrl,
+  sanitizeGitRemoteUrl,
 } from "@cafecode/shared/sourceControl";
 
 import * as ProcessRunner from "../../processRunner.ts";
@@ -50,9 +51,12 @@ function buildRepositoryIdentity(input: {
   readonly remoteName: string;
   readonly remoteUrl: string;
   readonly rootPath: string;
-}): RepositoryIdentity {
-  const canonicalKey = normalizeGitRemoteUrl(input.remoteUrl);
-  const sourceControlProviderKind = detectSourceControlProviderKindFromRemoteUrl(input.remoteUrl);
+}): RepositoryIdentity | null {
+  const sanitizedRemoteUrl = sanitizeGitRemoteUrl(input.remoteUrl);
+  const canonicalKey = normalizeGitRemoteUrl(sanitizedRemoteUrl);
+  if (!sanitizedRemoteUrl || !canonicalKey) return null;
+  const sourceControlProviderKind =
+    detectSourceControlProviderKindFromRemoteUrl(sanitizedRemoteUrl);
   const repositoryPath = canonicalKey.split("/").slice(1).join("/");
   const repositoryPathSegments = repositoryPath.split("/").filter((segment) => segment.length > 0);
   const [owner] = repositoryPathSegments;
@@ -63,7 +67,7 @@ function buildRepositoryIdentity(input: {
     locator: {
       source: "git-remote",
       remoteName: input.remoteName,
-      remoteUrl: input.remoteUrl,
+      remoteUrl: sanitizedRemoteUrl,
     },
     rootPath: input.rootPath,
     ...(repositoryPath ? { displayName: repositoryPath } : {}),

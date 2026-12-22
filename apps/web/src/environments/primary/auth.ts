@@ -102,9 +102,23 @@ type ServerAuthGateState =
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
 let primarySessionRole: "owner" | "client" | null = null;
+let authGateGeneration = 0;
 const primarySessionRoleListeners = new Set<() => void>();
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
+
+function invalidateCachedServerAuthGateState(): void {
+  authGateGeneration += 1;
+  resolvedAuthenticatedGateState = null;
+  bootstrapPromise = null;
+  setPrimarySessionRole(null);
+}
+
+function invalidateOnUnauthorized(response: Response, startedGeneration: number): void {
+  if (response.status === 401 && startedGeneration === authGateGeneration) {
+    invalidateCachedServerAuthGateState();
+  }
+}
 
 function setPrimarySessionRole(role: "owner" | "client" | null): void {
   if (primarySessionRole === role) {
@@ -156,12 +170,18 @@ function getDesktopBootstrapCredential(): string | null {
     : null;
 }
 
-export async function fetchSessionState(): Promise<AuthSessionState> {
+async function fetchSessionStateInternal(options: {
+  readonly invalidateAuthGateOnUnauthenticated: boolean;
+}): Promise<AuthSessionState> {
+  const startedGeneration = authGateGeneration;
   return retryTransientBootstrap(async () => {
     const response = await fetchAppResource(resolvePrimaryEnvironmentHttpUrl("/api/auth/session"), {
       credentials: "include",
     });
     if (!response.ok) {
+      if (options.invalidateAuthGateOnUnauthenticated) {
+        invalidateOnUnauthorized(response, startedGeneration);
+      }
       throw new BootstrapHttpError({
         message: uiText("Failed to load server auth session state ({status}).", {
           status: response.status,
@@ -170,9 +190,21 @@ export async function fetchSessionState(): Promise<AuthSessionState> {
       });
     }
     const session = (await response.json()) as AuthSessionState;
-    setPrimarySessionRole(session.authenticated ? (session.role ?? null) : null);
+    if (startedGeneration === authGateGeneration) {
+      if (session.authenticated) {
+        setPrimarySessionRole(session.role ?? null);
+      } else if (options.invalidateAuthGateOnUnauthenticated) {
+        invalidateCachedServerAuthGateState();
+      } else {
+        setPrimarySessionRole(null);
+      }
+    }
     return session;
   });
+}
+
+export async function fetchSessionState(): Promise<AuthSessionState> {
+  return fetchSessionStateInternal({ invalidateAuthGateOnUnauthenticated: true });
 }
 
 async function readErrorMessage(response: Response, fallbackMessage: string): Promise<string> {
@@ -349,7 +381,9 @@ async function waitForAuthenticatedSessionAfterBootstrap(): Promise<AuthSessionS
   const startedAt = Date.now();
 
   while (true) {
-    const session = await fetchSessionState();
+    const session = await fetchSessionStateInternal({
+      invalidateAuthGateOnUnauthenticated: false,
+    });
     if (session.authenticated) {
       return session;
     }
@@ -405,7 +439,9 @@ function isTransientBootstrapError(error: unknown): boolean {
 
 async function bootstrapServerAuth(): Promise<ServerAuthGateState> {
   const bootstrapCredential = getDesktopBootstrapCredential();
-  const currentSession = await fetchSessionState();
+  const currentSession = await fetchSessionStateInternal({
+    invalidateAuthGateOnUnauthenticated: false,
+  });
   if (currentSession.authenticated) {
     return { status: "authenticated" };
   }
@@ -439,8 +475,12 @@ export async function submitServerAuthCredential(
     throw new Error(uiText("Enter a pairing token to continue."));
   }
 
+  authGateGeneration += 1;
   resolvedAuthenticatedGateState = null;
+  bootstrapPromise = null;
   await exchangeBootstrapCredential(trimmedCredential, secondFactor);
+  authGateGeneration += 1;
+  resolvedAuthenticatedGateState = null;
   bootstrapPromise = null;
   stripPairingTokenFromUrl();
 }
@@ -456,13 +496,27 @@ export async function submitServerPasswordCredential(input: {
     throw new Error(uiText("Enter the admin password to continue."));
   }
 
+  authGateGeneration += 1;
+  resolvedAuthenticatedGateState = null;
+  bootstrapPromise = null;
   await exchangePasswordCredential({
     ...(username ? { username } : {}),
     password,
     ...(input.secondFactor ? { secondFactor: input.secondFactor } : {}),
   });
   await waitForAuthenticatedSessionAfterBootstrap();
+  authGateGeneration += 1;
+  bootstrapPromise = null;
   resolvedAuthenticatedGateState = { status: "authenticated" };
+}
+
+// Login attempts and second-factor challenges have their own 401 handling.
+// Only already authenticated operations can invalidate an established gate.
+async function fetchAuthenticatedResource(...args: Parameters<typeof fetchAppResource>) {
+  const startedGeneration = authGateGeneration;
+  const response = await fetchAppResource(...args);
+  invalidateOnUnauthorized(response, startedGeneration);
+  return response;
 }
 
 export async function createServerPairingCredential(
@@ -474,7 +528,7 @@ export async function createServerPairingCredential(
     ...(trimmedLabel ? { label: trimmedLabel } : {}),
     ...(options?.role === "owner" ? { role: "owner" } : {}),
   };
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-token"),
     {
       body: JSON.stringify(payload),
@@ -499,7 +553,7 @@ export async function createServerPairingCredential(
 }
 
 export async function fetchServerAdminPasswordStatus(): Promise<AuthAdminPasswordStatus> {
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/admin-password"),
     {
       credentials: "include",
@@ -525,7 +579,7 @@ export async function setServerAdminPassword(password: string): Promise<AuthAdmi
   }
 
   const payload: AuthSetAdminPasswordInput = { password: trimmedPassword };
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/admin-password"),
     {
       body: JSON.stringify(payload),
@@ -550,7 +604,7 @@ export async function setServerAdminPassword(password: string): Promise<AuthAdmi
 }
 
 export async function clearServerAdminPassword(): Promise<AuthAdminPasswordStatus> {
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/admin-password/clear"),
     {
       credentials: "include",
@@ -571,7 +625,7 @@ export async function clearServerAdminPassword(): Promise<AuthAdminPasswordStatu
 }
 
 export async function listServerPairingLinks(): Promise<ReadonlyArray<ServerPairingLinkRecord>> {
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-links"),
     {
       credentials: "include",
@@ -592,7 +646,7 @@ export async function listServerPairingLinks(): Promise<ReadonlyArray<ServerPair
 
 export async function revokeServerPairingLink(id: string): Promise<void> {
   const payload: AuthRevokePairingLinkInput = { id };
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-links/revoke"),
     {
       body: JSON.stringify(payload),
@@ -617,9 +671,12 @@ export async function revokeServerPairingLink(id: string): Promise<void> {
 export async function listServerClientSessions(): Promise<
   ReadonlyArray<ServerClientSessionRecord>
 > {
-  const response = await fetchAppResource(resolvePrimaryEnvironmentHttpUrl("/api/auth/clients"), {
-    credentials: "include",
-  });
+  const response = await fetchAuthenticatedResource(
+    resolvePrimaryEnvironmentHttpUrl("/api/auth/clients"),
+    {
+      credentials: "include",
+    },
+  );
 
   if (!response.ok) {
     throw new Error(
@@ -635,7 +692,7 @@ export async function listServerClientSessions(): Promise<
 
 export async function revokeServerClientSession(sessionId: AuthSessionId): Promise<void> {
   const payload: AuthRevokeClientSessionInput = { sessionId };
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/revoke"),
     {
       body: JSON.stringify(payload),
@@ -658,7 +715,7 @@ export async function revokeServerClientSession(sessionId: AuthSessionId): Promi
 }
 
 export async function revokeOtherServerClientSessions(): Promise<number> {
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/revoke-others"),
     {
       credentials: "include",
@@ -689,7 +746,7 @@ export async function updateServerClientSessionRole(
   role: AuthSessionRole,
 ): Promise<UpdateServerClientSessionRoleResult> {
   const payload: AuthUpdateClientSessionRoleInput = { sessionId, role };
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/role"),
     {
       body: JSON.stringify(payload),
@@ -713,6 +770,44 @@ export async function updateServerClientSessionRole(
   return (await response.json()) as UpdateServerClientSessionRoleResult;
 }
 
+/** Revalidate a cached authenticated gate when entering `/pair` so a revoked
+ * or expired session reaches pairing without a full page reload, while offline
+ * or transient errors preserve the cached authenticated state. */
+export async function revalidateServerAuthGateForPairing(): Promise<ServerAuthGateState> {
+  if (resolvedAuthenticatedGateState?.status !== "authenticated") {
+    return resolveInitialServerAuthGateState();
+  }
+
+  const startedGeneration = authGateGeneration;
+  try {
+    const response = await fetchAppResource(resolvePrimaryEnvironmentHttpUrl("/api/auth/session"), {
+      credentials: "include",
+    });
+    if (response.status === 401) {
+      invalidateOnUnauthorized(response, startedGeneration);
+      return resolveInitialServerAuthGateState();
+    }
+    if (!response.ok) {
+      return resolveInitialServerAuthGateState();
+    }
+    const session = (await response.json()) as AuthSessionState;
+    if (startedGeneration !== authGateGeneration) {
+      return resolveInitialServerAuthGateState();
+    }
+    if (session.authenticated) {
+      setPrimarySessionRole(session.role ?? null);
+      return { status: "authenticated" };
+    }
+    invalidateCachedServerAuthGateState();
+    return {
+      status: "requires-auth",
+      auth: session.auth,
+    };
+  } catch {
+    return resolveInitialServerAuthGateState();
+  }
+}
+
 export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGateState> {
   if (resolvedAuthenticatedGateState?.status === "authenticated") {
     return resolvedAuthenticatedGateState;
@@ -722,10 +817,12 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
     return bootstrapPromise;
   }
 
-  const nextPromise = bootstrapServerAuth();
-  bootstrapPromise = nextPromise;
-  return nextPromise
+  const startedGeneration = authGateGeneration;
+  // Share the guarded result with every waiting route. A revoked or replaced
+  // session cannot redirect callers using a late result from the old request.
+  const nextPromise = bootstrapServerAuth()
     .then((result) => {
+      if (startedGeneration !== authGateGeneration) return resolveInitialServerAuthGateState();
       if (result.status === "authenticated") {
         resolvedAuthenticatedGateState = result;
       }
@@ -736,9 +833,12 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
         bootstrapPromise = null;
       }
     });
+  bootstrapPromise = nextPromise;
+  return nextPromise;
 }
 
 export function __resetServerAuthBootstrapForTests() {
+  authGateGeneration += 1;
   bootstrapPromise = null;
   resolvedAuthenticatedGateState = null;
   setPrimarySessionRole(null);

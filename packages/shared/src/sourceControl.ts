@@ -24,10 +24,47 @@ export function selectSourceControlCloneUrl(
 }
 
 /**
+ * Strip embedded credentials, query parameters, and fragments from a Git remote
+ * address while preserving clean HTTPS/SSH/SCP repository links and local paths.
+ */
+export function sanitizeGitRemoteUrl(value: string): string {
+  // Git's explicit transport syntax is <helper>::<address>. Only a
+  // recognizable URL is safe to project from a helper's opaque argument.
+  const explicit = /^[a-z][a-z0-9+.-]*::(.*)$/iu.exec(value.trim());
+  const remote = explicit?.[1] ?? value.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote)) {
+    let url: URL;
+    try {
+      url = new URL(remote);
+    } catch {
+      return "";
+    }
+    if (!url.hostname && url.protocol !== "file:") return "";
+    if (url.protocol !== "ssh:" || url.username !== "git" || url.password) {
+      url.username = "";
+      url.password = "";
+    }
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  }
+  if (explicit) return "";
+
+  // Treat a colon before the first slash as an SCP-style separator. Local
+  // paths may themselves contain '@', '?' and '#' and have no URL authority.
+  const prefix = remote.split("/", 1)[0] ?? "";
+  if (!prefix.includes(":") && !prefix.includes("@")) return remote;
+  if (/^[a-z]:[\\/]/iu.test(remote)) return remote;
+  const address = remote.split(/[?#]/u, 1)[0] ?? "";
+  const at = prefix.lastIndexOf("@");
+  return at < 0 || (address.startsWith("git@") && at === 3) ? address : address.slice(at + 1);
+}
+
+/**
  * Normalize a git remote URL into a stable comparison key.
  */
 export function normalizeGitRemoteUrl(value: string): string {
-  const normalized = value
+  const normalized = sanitizeGitRemoteUrl(value)
     .trim()
     .replace(/\/+$/g, "")
     .replace(/\.git$/i, "")
@@ -48,16 +85,19 @@ export function normalizeGitRemoteUrl(value: string): string {
     }
   }
 
-  const scpStyleHostAndPath = /^git@([^:/\s]+)[:/]([^/\s]+(?:\/[^/\s]+)+)$/i.exec(normalized);
-  if (scpStyleHostAndPath?.[1] && scpStyleHostAndPath[2]) {
-    return `${scpStyleHostAndPath[1]}/${scpStyleHostAndPath[2]}`;
+  const scpStyleHostAndPath = /^(?:git@([^:/\s]+)[:/]|([^:/\s]+):)([^/\s]+(?:\/[^/\s]+)+)$/i.exec(
+    normalized,
+  );
+  const scpHost = scpStyleHostAndPath?.[1] ?? scpStyleHostAndPath?.[2];
+  if (scpHost && scpStyleHostAndPath?.[3]) {
+    return `${scpHost}/${scpStyleHostAndPath[3]}`;
   }
 
   return normalized;
 }
 
 function parseRemoteHost(remoteUrl: string): string | null {
-  const trimmed = remoteUrl.trim();
+  const trimmed = sanitizeGitRemoteUrl(remoteUrl).trim();
   if (trimmed.length === 0) {
     return null;
   }
@@ -69,6 +109,13 @@ function parseRemoteHost(remoteUrl: string): string | null {
       return null;
     }
     return hostWithPath.slice(0, separatorIndex).toLowerCase();
+  }
+
+  if (!trimmed.includes("://")) {
+    const scpHostMatch = /^([^:/\s]+):[^/\s]+/.exec(trimmed);
+    if (scpHostMatch?.[1]) {
+      return scpHostMatch[1].toLowerCase();
+    }
   }
 
   try {

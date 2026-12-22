@@ -24,6 +24,7 @@ export {
   listServerPairingLinks,
   peekPairingTokenFromUrl,
   resolveInitialServerAuthGateState,
+  revalidateServerAuthGateForPairing,
   revokeOtherServerClientSessions,
   revokeServerClientSession,
   revokeServerPairingLink,

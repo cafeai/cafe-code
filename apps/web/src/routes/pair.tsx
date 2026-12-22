@@ -1,10 +1,14 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 
 import { PairingPendingSurface, PairingRouteSurface } from "../components/auth/PairingRouteSurface";
+import { revalidateServerAuthGateForPairing } from "../environments/primary";
 
 export const Route = createFileRoute("/pair")({
   beforeLoad: async ({ context }) => {
-    const { authGateState } = context;
+    const authGateState =
+      context.authGateState.status === "authenticated"
+        ? await revalidateServerAuthGateForPairing()
+        : context.authGateState;
     if (authGateState.status === "authenticated") {
       throw redirect({ to: "/", replace: true });
     }
