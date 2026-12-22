@@ -63,6 +63,10 @@ struct AnswerSdpPayload {
 struct IceCandidatePayload {
     candidate: String,
     sdp_mid: Option<String>,
+    // `camelCase` would derive `sdpMlineIndex`. The W3C name both peers use has
+    // a capital L, and `deny_unknown_fields` turns the mismatch into a closed
+    // peer in one direction and a rejected candidate in the other.
+    #[serde(rename = "sdpMLineIndex")]
     sdp_mline_index: Option<u16>,
 }
 
@@ -1046,6 +1050,20 @@ mod tests {
         let mut bad_header = [0u8; FRAME_HEADER_BYTES];
         bad_header[..4].copy_from_slice(&((MAX_FRAME_PAYLOAD + 1) as u32).to_be_bytes());
         assert!(decode_frame_header(&bad_header).is_err());
+    }
+
+    #[test]
+    fn ice_candidates_use_the_w3c_field_names_in_both_directions() {
+        // The exact JSON shape Node and the browser send and accept.
+        let wire = br#"{"candidate":"candidate:1 1 udp 1 192.0.2.1 9 typ host","sdpMid":"0","sdpMLineIndex":3}"#;
+        let parsed = validate_ice_payload(wire).expect("standard candidate");
+        assert_eq!(parsed.sdp_mline_index, Some(3));
+        let encoded = serde_json::to_value(&parsed).expect("encode candidate");
+        let expected: serde_json::Value = serde_json::from_slice(wire).expect("fixture json");
+        assert_eq!(encoded, expected);
+
+        let misspelled = br#"{"candidate":"","sdpMid":null,"sdpMlineIndex":0}"#;
+        assert!(validate_ice_payload(misspelled).is_err());
     }
 
     #[test]
