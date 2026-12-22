@@ -505,4 +505,378 @@ describe("resolveInitialServerAuthGateState", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("invalidates memoized auth gate state when fetchSessionState confirms auth loss and allows re-pairing without reload", async () => {
+    const authConfig = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial authenticated gate resolution
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "client",
+          expiresAt: "2026-04-05T00:00:00.000Z",
+        }),
+      )
+      // 2. Subsequent fetchSessionState observes revocation/expiry
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      )
+      // 3. Re-checking auth gate now queries the server and reports requires-auth
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      )
+      // 4. Fresh pairing credential exchange
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: true,
+          sessionMethod: "browser-session-cookie",
+          expiresAt: "2026-05-05T00:00:00.000Z",
+        }),
+      )
+      // 5. Auth gate confirms the fresh session after re-pairing
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "client",
+          expiresAt: "2026-05-05T00:00:00.000Z",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const {
+      fetchSessionState,
+      getPrimarySessionRole,
+      resolveInitialServerAuthGateState,
+      submitServerAuthCredential,
+    } = await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+    expect(getPrimarySessionRole()).toBe("client");
+
+    const revokedSession = await fetchSessionState();
+    expect(revokedSession.authenticated).toBe(false);
+    expect(getPrimarySessionRole()).toBeNull();
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "requires-auth",
+      auth: authConfig,
+    });
+
+    await expect(submitServerAuthCredential("fresh-pairing-token")).resolves.toBeUndefined();
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("invalidates memoized auth gate state on HTTP 401 from authenticated primary endpoints but not on HTTP 403 or 500", async () => {
+    const authConfig = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial authenticated gate resolution
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "client",
+          expiresAt: "2026-04-05T00:00:00.000Z",
+        }),
+      )
+      // 2. 403 Forbidden (client lacks owner role — still authenticated!)
+      .mockResolvedValueOnce(new Response("Owner role required.", { status: 403 }))
+      // 3. 500 server error on fetchSessionState (not confirmed auth loss!)
+      .mockResolvedValueOnce(new Response("Internal error", { status: 500 }))
+      // 4. 401 Unauthorized on authenticated endpoint (confirmed auth loss!)
+      .mockResolvedValueOnce(new Response("Session revoked.", { status: 401 }))
+      // 5. Re-checking auth gate now queries the server and sees requires-auth
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { fetchSessionState, listServerClientSessions, resolveInitialServerAuthGateState } =
+      await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+
+    await expect(listServerClientSessions()).rejects.toThrow("Owner role required.");
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+
+    await expect(fetchSessionState()).rejects.toThrow("500");
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+
+    await expect(listServerClientSessions()).rejects.toThrow("Session revoked.");
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "requires-auth",
+      auth: authConfig,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps memoized authenticated gate state when offline or experiencing transient network failures", async () => {
+    vi.useFakeTimers();
+    const authConfig = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "owner",
+          expiresAt: "2026-04-05T00:00:00.000Z",
+        }),
+      )
+      .mockRejectedValue(new TypeError("Failed to fetch"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { fetchSessionState, getPrimarySessionRole, resolveInitialServerAuthGateState } =
+      await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+
+    const offlineRead = fetchSessionState();
+    const handledRejection = offlineRead.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(await handledRejection).toBeInstanceOf(TypeError);
+
+    // Offline errors must not clear confirmed authenticated gate state or role.
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+    expect(getPrimarySessionRole()).toBe("owner");
+  });
+
+  it("fences stale in-flight bootstrap resolution against concurrent confirmed auth loss", async () => {
+    const authConfig = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    let resolveInitialFetch!: (response: Response) => void;
+    const initialFetchPromise = new Promise<Response>((resolve) => {
+      resolveInitialFetch = resolve;
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Slow initial bootstrap /api/auth/session
+      .mockReturnValueOnce(initialFetchPromise)
+      // 2. Newer fetchSessionState confirms auth loss while #1 is still in flight
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      )
+      // 3. Subsequent gate check must re-fetch and see requires-auth
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { fetchSessionState, resolveInitialServerAuthGateState } =
+      await import("./environments/primary");
+
+    const staleBootstrap = resolveInitialServerAuthGateState();
+    await expect(fetchSessionState()).resolves.toMatchObject({ authenticated: false });
+
+    resolveInitialFetch(
+      sessionResponse({
+        authenticated: true,
+        auth: authConfig,
+        sessionMethod: "browser-session-cookie",
+        role: "owner",
+        expiresAt: "2026-04-05T00:00:00.000Z",
+      }),
+    );
+    await staleBootstrap;
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "requires-auth",
+      auth: authConfig,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("fences stale in-flight unauthenticated fetchSessionState against a fresh sign-in", async () => {
+    const authConfig = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token", "admin-password"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    let resolveStaleSession!: (response: Response) => void;
+    const staleSessionPromise = new Promise<Response>((resolve) => {
+      resolveStaleSession = resolve;
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Slow pre-signin fetchSessionState that will return authenticated: false late
+      .mockReturnValueOnce(staleSessionPromise)
+      // 2. Fresh password sign-in POST /api/auth/bootstrap/password
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: true,
+          sessionMethod: "browser-session-cookie",
+          expiresAt: "2026-05-05T00:00:00.000Z",
+        }),
+      )
+      // 3. waitForAuthenticatedSessionAfterBootstrap confirms authenticated
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "owner",
+          expiresAt: "2026-05-05T00:00:00.000Z",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const {
+      fetchSessionState,
+      getPrimarySessionRole,
+      resolveInitialServerAuthGateState,
+      submitServerPasswordCredential,
+    } = await import("./environments/primary");
+
+    const staleRead = fetchSessionState();
+    await submitServerPasswordCredential({ password: "correct horse battery staple" });
+
+    // Now the stale pre-signin unauthenticated read arrives late.
+    resolveStaleSession(
+      sessionResponse({
+        authenticated: false,
+        auth: authConfig,
+      }),
+    );
+    await staleRead;
+
+    // Must not clear the fresh authenticated gate state or role.
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+    expect(getPrimarySessionRole()).toBe("owner");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("revalidates cached auth on /pair for revoked sessions while preserving valid and offline sessions", async () => {
+    const authConfig = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial authenticated gate resolution
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "client",
+          expiresAt: "2026-04-05T00:00:00.000Z",
+        }),
+      )
+      // 2. Valid session visiting /pair remains authenticated
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: true,
+          auth: authConfig,
+          sessionMethod: "browser-session-cookie",
+          role: "client",
+          expiresAt: "2026-04-05T00:00:00.000Z",
+        }),
+      )
+      // 3. Offline visit to /pair keeps cached authenticated state without retrying
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      // 4. Revoked session visiting /pair invalidates stale cache and returns requires-auth
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      )
+      // 5. Subsequent gate check also sees requires-auth instead of stale authenticated cache
+      .mockResolvedValueOnce(
+        sessionResponse({
+          authenticated: false,
+          auth: authConfig,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const {
+      getPrimarySessionRole,
+      resolveInitialServerAuthGateState,
+      revalidateServerAuthGateForPairing,
+    } = await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "authenticated",
+    });
+    await expect(revalidateServerAuthGateForPairing()).resolves.toEqual({
+      status: "authenticated",
+    });
+    await expect(revalidateServerAuthGateForPairing()).resolves.toEqual({
+      status: "authenticated",
+    });
+    expect(getPrimarySessionRole()).toBe("client");
+
+    await expect(revalidateServerAuthGateForPairing()).resolves.toEqual({
+      status: "requires-auth",
+      auth: authConfig,
+    });
+    expect(getPrimarySessionRole()).toBeNull();
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+      status: "requires-auth",
+      auth: authConfig,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
 });
