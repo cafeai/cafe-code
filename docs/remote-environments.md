@@ -6,7 +6,9 @@ the target server's Cafe admin password and does not require a username. Bare ho
 HTTPS; include an explicit scheme and port when needed.
 
 Password login calls `/api/auth/bootstrap/password/bearer` and grants the same
-owner role as the web login. Pairing grants a client session. Bootstrap secrets
+owner role as the web login. The server checks one password at a time per
+client and four in total, and each check counts toward the limit of five tries
+per five minutes before it starts, so parallel requests cannot buy extra tries. Pairing grants a client session. Bootstrap secrets
 are cleared on submission, method change and close. They are never persisted,
 automatically retried, or forwarded through redirects. Desktop saves only the
 resulting bearer encrypted with Electron safeStorage in its private registry.

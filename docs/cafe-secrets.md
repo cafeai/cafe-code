@@ -179,6 +179,10 @@ Runner requests are at most 64 KiB; file reads, expanded file/stdin/explicit
 environment data and each sanitized output stream are bounded to 1 MiB.
 Sanitized output reports truncation explicitly. Claude's observational
 transform retains its separate 2 MiB text and 100,000-node/64-depth bounds.
+Base64 raster images in tool results have their own 32 MiB budget and are still
+scanned in full. A result that exceeds a bound never reaches the model: Cafe
+ends that turn as failed with a fixed reason, closes the Claude session, and the
+next message starts a new one.
 Clear/remove preserve opaque history and stop future resolution. Permanent
 chat deletion clears values before purging local data; the owner API rechecks
 session/chat retirement around asynchronous operations.
