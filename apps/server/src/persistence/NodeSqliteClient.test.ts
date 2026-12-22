@@ -704,6 +704,37 @@ effectIt.effect("NodeSqliteClient closes file databases and reopens their data",
   }),
 );
 
+effectIt.effect("NodeSqliteClient keeps every typed reason that errcode proves", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE owned(id TEXT PRIMARY KEY, name TEXT UNIQUE, note TEXT NOT NULL)`;
+    yield* sql`CREATE TRIGGER owned_retired BEFORE INSERT ON owned WHEN NEW.id = 'retired'
+      BEGIN SELECT RAISE(ABORT, 'retired'); END`;
+    yield* sql`INSERT INTO owned VALUES ('first', 'taken', 'note')`;
+
+    const cases = [
+      // SQLITE_CONSTRAINT_TRIGGER, the permanent-deletion tombstone's result.
+      [sql`INSERT INTO owned VALUES ('retired', 'a', 'note')`, 1811, "ConstraintError"],
+      [sql`INSERT INTO owned VALUES ('first', 'b', 'note')`, 1555, "ConstraintError"],
+      [sql`INSERT INTO owned VALUES ('second', 'c', NULL)`, 1299, "ConstraintError"],
+      [sql`INSERT INTO owned VALUES ('second', 'taken', 'note')`, 2067, "UniqueViolation"],
+      // Not a storage-policy class: it must stay unknown and never retry.
+      [sql`SELECT * FROM missing_table`, 1, "UnknownError"],
+    ] as const;
+    for (const [statement, errcode, reason] of cases) {
+      const error = yield* Effect.flip(statement);
+      assert.equal(error.reason._tag, reason);
+      assert.equal(error.isRetryable, false);
+      const nativeCause = error.reason.cause as object;
+      assert.instanceOf(nativeCause, Error);
+      assert.equal(Reflect.get(nativeCause, "errcode"), errcode);
+      assert.equal(Reflect.has(nativeCause, "errno"), false);
+      if (error.reason._tag === "UniqueViolation")
+        assert.equal(error.reason.constraint, "owned.name");
+    }
+  }).pipe(Effect.provide(SqliteClient.layerMemory())),
+);
+
 effectIt.effect("NodeSqliteClient classifies a second writer lock as retryable SqlError", () =>
   Effect.gen(function* () {
     const directory = mkdtempSync(join(tmpdir(), "cafecode-node-sqlite-lock-"));
