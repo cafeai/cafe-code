@@ -76,6 +76,13 @@ export function scheduleRunIssuePresentation(
         ),
         action,
       };
+    case "secret-value":
+      return {
+        reason: uiText("The instructions hold a secret value, so this run was not submitted."),
+        action: uiText(
+          "Edit the schedule and use the saved secret's reference, or escape literal text with a backslash: \\[sec:VALUE].",
+        ),
+      };
     case "admission-rejected":
       return { reason: uiText("This run could not be admitted to the chat."), action };
     case "preparation-failed":

@@ -32,6 +32,7 @@ import {
   nextScheduleOccurrences,
   coalesceScheduledFollowupDue,
 } from "@cafecode/shared/scheduledFollowups";
+import { containsCafeSecrets } from "@cafecode/shared/cafeSecrets";
 import { parseScheduledFollowupResult } from "@cafecode/shared/scheduledFollowupResult";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -145,6 +146,16 @@ const publicBoundary = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 const decodeStatusInput = Schema.decodeUnknownEffect(ScheduledFollowupSetStatusInput);
+/**
+ * A definition is stored in plain SQLite, shown in Tasks and returned to the
+ * model by the scheduling tools, so it may name a saved secret's reference but
+ * never hold a value. The engine also refuses a raw marker before it writes a
+ * receipt, which this scheduler could only read as an unknown outcome.
+ */
+const holdsSecretValue = (draft: Pick<ScheduledFollowupDraft, "name" | "prompt">) =>
+  containsCafeSecrets(draft.name) || containsCafeSecrets(draft.prompt);
+const SECRET_VALUE_REFUSAL =
+  "A scheduled follow-up cannot store a Cafe Secret value. Use the saved secret's reference, or escape literal text as \\[sec:VALUE].";
 const decodeDraft = Schema.decodeUnknownEffect(Schema.fromJsonString(ScheduledFollowupDraft));
 // The SQL commitment stores the complete already-admitted command/draft, in its
 // original key order. Do not re-decode through a shape that could strip fields.
@@ -338,6 +349,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           const { threadId, id, expectedRevision, expectedInstanceId, ...draft } = input;
           if (authority && source !== "agent")
             return yield* failure("Agent scheduling requires owner approval in Tasks.");
+          if (holdsSecretValue(draft)) return yield* failure(SECRET_VALUE_REFUSAL);
           const timestamp = yield* nowIso;
           const next = yield* nextAt(draft, timestamp);
           if (!next)
@@ -420,6 +432,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
               let instanceId = row.authorized_instance_id;
               let ceiling = row.permission_ceiling;
               if (input.state === "active") {
+                if (holdsSecretValue(draft)) return yield* failure(SECRET_VALUE_REFUSAL);
                 const thread = yield* getThread(input.threadId);
                 if (
                   input.expectedInstanceId &&
@@ -561,6 +574,15 @@ export const makeScheduledFollowups = Effect.gen(function* () {
         yield* sql<ScheduleRow>`SELECT * FROM scheduled_followups WHERE id = ${run.schedule_id}`;
       if (!row || row.state !== "active" || row.revision !== run.revision) return;
       const draft = yield* decodeDraft(row.definition_json);
+      if (holdsSecretValue(draft)) {
+        // Saved before save() refused these. The engine can never admit it, so
+        // settle the run instead of retrying it every tick, and drop the extra
+        // copy of the value that an earlier tick may have frozen.
+        yield* attention(row, run, timestamp, "secret-value");
+        yield* sql`UPDATE scheduled_followup_runs SET command_json = NULL
+          WHERE id = ${run.id} AND state = 'failed' AND error_code = 'secret-value' AND attempt_at IS NULL`;
+        return;
+      }
       if (
         (draft.endAt !== null && timestamp > draft.endAt) ||
         (draft.maxRuns !== null && row.run_count >= draft.maxRuns)

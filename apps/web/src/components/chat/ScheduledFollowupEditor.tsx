@@ -1,4 +1,5 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
+import { containsCafeSecrets } from "@cafecode/shared/cafeSecrets";
 import { uiLabelList } from "@cafecode/shared/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
@@ -521,6 +522,18 @@ export function ScheduledFollowupEditor(props: {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (props.saving) return;
+    // The server refuses this too; checking here keeps the value off the wire.
+    if (containsCafeSecrets(name) || containsCafeSecrets(prompt)) {
+      setValidationError(
+        uiText(
+          "A schedule cannot store a secret value. Use the reference from this chat's Secrets menu, or escape literal text with a backslash: \\[sec:VALUE].",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+      );
+      return;
+    }
     try {
       if (!calendar.value || calendar.error) throw new Error("Invalid calendar");
       const draft = decodeDraft({

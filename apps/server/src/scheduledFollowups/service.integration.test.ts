@@ -970,6 +970,57 @@ describe("scheduled follow-up real-SQL service", () => {
     },
   );
 
+  it("refuses to store a Cafe Secret value but keeps escaped text and references", async () => {
+    const h = await harness();
+    const threadId = await h.createThread("thread-1");
+    for (const definition of [
+      { ...draft, prompt: "Deploy with [sec:synthetic-value]." },
+      // The engine treats an unfinished marker as a secret too.
+      { ...draft, prompt: "Deploy with [sec:synthetic-value" },
+      { ...draft, name: "Check [sec:synthetic-value]" },
+    ]) {
+      for (const source of ["owner", "agent"] as const) {
+        await expect(h.run(h.service.save({ ...definition, threadId }, source))).rejects.toThrow(
+          "cannot store a Cafe Secret value",
+        );
+      }
+    }
+    expect((await h.read(threadId)).schedules).toEqual([]);
+    const prompt = `Explain \\[sec:VALUE] and use [CAFE_SECRET_${"a".repeat(32)}].`;
+    const saved = await h.run(h.service.save({ ...draft, prompt, threadId }));
+    expect(saved).toMatchObject({ prompt, state: "active" });
+  });
+
+  it("stops a previously saved schedule holding a Cafe Secret value instead of waiting forever", async () => {
+    const h = await harness();
+    const threadId = await h.createThread("thread-1");
+    const schedule = await h.run(h.service.save({ ...draft, threadId }));
+    // Older builds accepted this definition and could freeze it into a command.
+    await h.run(h.sql`UPDATE scheduled_followups
+      SET definition_json = json_set(definition_json, '$.prompt', 'Deploy with [sec:synthetic-value].')
+      WHERE id = ${schedule.id}`);
+    h.setTime(FIVE_MINUTES);
+    await h.run(h.service.tick);
+    expect((await h.history(schedule)).runs).toMatchObject([
+      { state: "failed", errorCode: "secret-value", intentSequence: null },
+    ]);
+    const [stored] = await h.run(h.sql<{ command_json: string | null }>`
+      SELECT command_json FROM scheduled_followup_runs WHERE schedule_id = ${schedule.id}`);
+    expect(stored).toEqual({ command_json: null });
+    const [stopped] = (await h.read(threadId)).schedules;
+    expect(stopped).toMatchObject({ state: "needs_attention", nextRunAt: null });
+    await expect(
+      h.run(
+        h.service.setStatus({
+          threadId,
+          id: schedule.id,
+          expectedRevision: stopped!.revision,
+          state: "active",
+        }),
+      ),
+    ).rejects.toThrow("cannot store a Cafe Secret value");
+  });
+
   it("keeps agent proposals dormant until explicit owner approval and rejects stale edits", async () => {
     const h = await harness();
     const threadId = await h.createThread("thread-1");

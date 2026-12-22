@@ -628,6 +628,26 @@ describe("scheduled follow-ups Tasks UI", () => {
     }
   });
 
+  it("keeps a secret value out of the save request and explains the alternatives", async () => {
+    const api = installApi([makeSchedule()]);
+    const screen = await render(<ScheduledFollowups context={context} />);
+    try {
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const instructions = page.getByLabelText("Instructions", { exact: true });
+      await instructions.fill("Deploy with [sec:synthetic-value].");
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect.element(page.getByRole("alert")).toBeVisible();
+      expect(page.getByRole("alert").element().textContent).toContain("\\[sec:VALUE]");
+      expect(api.save).not.toHaveBeenCalled();
+      await instructions.fill("Explain \\[sec:VALUE].");
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await vi.waitFor(() => expect(api.save).toHaveBeenCalledTimes(1));
+      expect(api.save.mock.calls[0]?.[0]).toMatchObject({ prompt: "Explain \\[sec:VALUE]." });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("does not retry ambiguous writes and retains the editable draft", async () => {
     const api = installApi([makeSchedule()]);
     api.save.mockRejectedValue(new Error("transport lost"));

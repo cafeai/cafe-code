@@ -74,6 +74,14 @@ describe("schedule presentation", () => {
     });
   });
 
+  it("tells the owner how to fix a schedule stopped for holding a secret value", () => {
+    expect(scheduleRunIssuePresentation({ state: "failed", errorCode: "secret-value" })).toEqual({
+      reason: "The instructions hold a secret value, so this run was not submitted.",
+      action:
+        "Edit the schedule and use the saved secret's reference, or escape literal text with a backslash: \\[sec:VALUE].",
+    });
+  });
+
   it.each([
     null,
     "constructor",
