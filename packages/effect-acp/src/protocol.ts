@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -26,6 +27,7 @@ const isAcpError = Schema.is(AcpError.AcpError);
  */
 export const ACP_MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 export const ACP_MAX_PENDING_EXTENSION_REQUESTS = 1_024;
+export const ACP_MAX_PENDING_INBOUND_EXTENSION_REQUESTS = 32;
 const ACP_SERVER_QUEUE_CAPACITY = 256;
 const ACP_CLIENT_QUEUE_CAPACITY = 2_048;
 export const ACP_NOTIFICATION_REPLAY_CAPACITY = 2_048;
@@ -180,8 +182,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const nextRequestId = yield* Ref.make(1);
   const terminationHandled = yield* Ref.make(false);
   const terminalFailure = yield* Deferred.make<never, AcpError.AcpError>();
+  let closed = false;
   let terminatedError: AcpError.AcpError | undefined;
   const getTerminatedError = (): AcpError.AcpError | undefined => terminatedError;
+  const extRequestScope = yield* Scope.make("parallel");
+  const pendingInboundExtRequests = new Set<AcpError.AcpRequestId>();
   const extPending = yield* Ref.make(new Map<AcpError.AcpRequestId, AcpPendingRequest>());
   const inputRemainder = yield* Ref.make("");
 
@@ -204,6 +209,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     message: RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded,
     admission?: AcpRequestQueueAdmission,
   ) {
+    if (closed) {
+      return yield* getTerminatedError() ?? new AcpError.AcpInputStreamEndedError({});
+    }
     const preSendError = getTerminatedError();
     if (preSendError !== undefined) {
       return yield* preSendError;
@@ -235,6 +243,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         payload: typeof encoded === "string" ? encoded : new TextDecoder().decode(encoded),
       });
 
+      if (closed) {
+        return yield* getTerminatedError() ?? new AcpError.AcpInputStreamEndedError({});
+      }
       const currentError = getTerminatedError();
       if (currentError !== undefined) {
         return yield* currentError;
@@ -367,21 +378,100 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       },
     });
 
-  const handleExtRequest = (message: RpcMessage.RequestEncoded) => {
-    if (!options.onExtRequest) {
-      return respondWithError(message.id, AcpError.AcpRequestError.methodNotFound(message.tag));
-    }
-    return options.onExtRequest(message.tag, message.payload).pipe(
-      Effect.matchEffect({
-        onFailure: (error) =>
+  const sendInboundExtResponse = (
+    message: RpcMessage.RequestEncoded,
+    response: Effect.Effect<void, AcpError.AcpError>,
+  ): Effect.Effect<void> =>
+    response.pipe(
+      Effect.catchTag("AcpProtocolParseError", (error) =>
+        Effect.logWarning(error).pipe(
+          Effect.annotateLogs({
+            method: message.tag,
+            requestId: message.id,
+            operation: error.operation,
+          }),
+          Effect.andThen(
+            respondWithError(
+              message.id,
+              AcpError.AcpRequestError.fromExtensionResponseEncodingError(
+                message.tag,
+                message.id,
+                error,
+              ),
+            ),
+          ),
+        ),
+      ),
+      Effect.catch(() => Effect.void),
+      Effect.asVoid,
+    );
+
+  const dispatchInboundExtRequest = (message: RpcMessage.RequestEncoded): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (closed || getTerminatedError() !== undefined || extRequestScope.state._tag === "Closed") {
+        return Effect.void;
+      }
+      const onExtRequest = options.onExtRequest;
+      if (!onExtRequest) {
+        return sendInboundExtResponse(
+          message,
+          respondWithError(message.id, AcpError.AcpRequestError.methodNotFound(message.tag)),
+        );
+      }
+      if (pendingInboundExtRequests.size >= ACP_MAX_PENDING_INBOUND_EXTENSION_REQUESTS) {
+        return sendInboundExtResponse(
+          message,
           respondWithError(
             message.id,
-            AcpError.AcpRequestError.fromExtensionHandlerError(error, message.tag),
+            AcpError.AcpRequestError.overloaded("Too many pending inbound ACP extension requests."),
           ),
-        onSuccess: (value) => respondWithSuccess(message.id, value),
-      }),
-    );
-  };
+        );
+      }
+      // Run inbound extension handlers concurrently in the protocol's child
+      // scope so waiting user prompts never stall the sole stdin reader fiber.
+      // `startImmediately: true` lets synchronous registration complete before
+      // the next frame is read while keeping notifications strictly ordered.
+      pendingInboundExtRequests.add(message.id);
+      return onExtRequest(message.tag, message.payload).pipe(
+        Effect.matchCauseEffect({
+          onFailure: (cause) => {
+            if (Cause.hasInterruptsOnly(cause) || closed || getTerminatedError() !== undefined) {
+              return Effect.void;
+            }
+            const typedError = Cause.findErrorOption(cause);
+            const responseError =
+              typedError._tag === "Some"
+                ? AcpError.AcpRequestError.fromExtensionHandlerError(typedError.value, message.tag)
+                : AcpError.AcpRequestError.internalError(
+                    `ACP extension request handler failed for method '${message.tag}'`,
+                    undefined,
+                    {
+                      method: message.tag,
+                      operation: "handle-extension-request",
+                      cause: Cause.squash(cause),
+                    },
+                  );
+            return sendInboundExtResponse(message, respondWithError(message.id, responseError));
+          },
+          onSuccess: (value) =>
+            closed || getTerminatedError() !== undefined
+              ? Effect.void
+              : sendInboundExtResponse(message, respondWithSuccess(message.id, value)),
+        }),
+        Effect.ensuring(
+          Effect.sync(() => {
+            pendingInboundExtRequests.delete(message.id);
+          }),
+        ),
+        Effect.forkIn(extRequestScope, { startImmediately: true }),
+        Effect.onError(() =>
+          Effect.sync(() => {
+            pendingInboundExtRequests.delete(message.id);
+          }),
+        ),
+        Effect.asVoid,
+      );
+    });
 
   const handleRequestEncoded = (message: RpcMessage.RequestEncoded) => {
     if (message.id === "") {
@@ -433,28 +523,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }
 
     if (!options.serverRequestMethods.has(message.tag)) {
-      return handleExtRequest(message).pipe(
-        Effect.catchTag("AcpProtocolParseError", (error) =>
-          Effect.logWarning(error).pipe(
-            Effect.annotateLogs({
-              method: message.tag,
-              requestId: message.id,
-              operation: error.operation,
-            }),
-            Effect.andThen(
-              respondWithError(
-                message.id,
-                AcpError.AcpRequestError.fromExtensionResponseEncodingError(
-                  message.tag,
-                  message.id,
-                  error,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Effect.asVoid,
-      );
+      return dispatchInboundExtRequest(message);
     }
 
     return Queue.offer(serverQueue, message).pipe(Effect.asVoid);
@@ -669,6 +738,16 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       );
     }),
     Effect.forkScoped,
+  );
+
+  // Refuse new writes, then interrupt and join waiting handlers. The reader and
+  // writer end through their own scoped finalizers, which skip the calling fiber:
+  // a message handler may close this connection while running on the reader.
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      closed = true;
+      return Scope.close(extRequestScope, Exit.void);
+    }),
   );
 
   const clientProtocol = RpcClient.Protocol.of({

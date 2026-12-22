@@ -3,13 +3,17 @@ import * as PlatformError from "effect/PlatformError";
 import * as AcpError from "./errors.ts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { it, assert } from "@effect/vitest";
@@ -907,5 +911,404 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       const secondError = yield* transport.request("x/after-write-fail", {}).pipe(Effect.flip);
       assert.strictEqual(secondError, terminationError);
     }),
+  );
+
+  it.effect(
+    "keeps reading notifications and outgoing replies while an inbound extension request waits",
+    () =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const heldEntered = yield* Deferred.make<void>();
+        const heldAnswer = yield* Deferred.make<unknown>();
+        const notifications: Array<string> = [];
+        const bothNotifications = yield* Deferred.make<void>();
+
+        const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+          stdio,
+          serverRequestMethods: new Set(),
+          onNotification: (notification) =>
+            Effect.gen(function* () {
+              notifications.push(notification.method);
+              if (notifications.length === 2) {
+                yield* Deferred.succeed(bothNotifications, undefined);
+              }
+            }),
+          onExtRequest: (method) => {
+            if (method === "elicitation/create") {
+              return Deferred.succeed(heldEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(heldAnswer)),
+              );
+            }
+            if (method === "x/fail") {
+              return Effect.fail(AcpError.AcpRequestError.invalidParams("Rejected by handler"));
+            }
+            if (method === "x/unencodable") {
+              return Effect.succeed({ bad: 1n });
+            }
+            return Effect.succeed({ method });
+          },
+        });
+
+        return yield* Effect.gen(function* () {
+          // 1. Send an inbound extension request and hold it open.
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-hold-1",
+                method: "elicitation/create",
+                params: { sessionId: "session-1" },
+              })}\n`,
+            ),
+          );
+          yield* Deferred.await(heldEntered);
+
+          // 2. While held open, notifications (including $/cancel_request) arrive in order.
+          yield* Queue.offer(
+            input,
+            yield* encodeJsonl(SessionUpdateNotification, {
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "session-1",
+                update: {
+                  sessionUpdate: "plan",
+                  entries: [{ content: "Still flowing", priority: "high", status: "in_progress" }],
+                },
+              },
+            }),
+          );
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                method: "$/cancel_request",
+                params: { requestId: "ext-hold-1" },
+              })}\n`,
+            ),
+          );
+
+          const notifWait = yield* Deferred.await(bothNotifications).pipe(
+            Effect.timeoutOption("1 second"),
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust("1 second");
+          assert.isTrue(Option.isSome(yield* Fiber.join(notifWait)));
+          assert.deepEqual(notifications, ["session/update", "$/cancel_request"]);
+
+          // 3. While still held open, an outgoing request receives its reply.
+          const outgoing = yield* transport
+            .request("x/ping", { ok: true })
+            .pipe(Effect.timeoutOption("1 second"), Effect.forkChild);
+          const pingWire = JSON.parse(yield* Queue.take(output)) as { id: number; method: string };
+          assert.equal(pingWire.method, "x/ping");
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: pingWire.id,
+                result: { pong: true },
+              })}\n`,
+            ),
+          );
+          yield* TestClock.adjust("1 second");
+          const pingReply = yield* Fiber.join(outgoing);
+          assert.isTrue(Option.isSome(pingReply));
+          if (Option.isSome(pingReply)) {
+            assert.deepEqual(pingReply.value, { pong: true });
+          }
+
+          // 4. Concurrent failing and unencodable extension handlers each reply once with their exact ids.
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-fail-2",
+                method: "x/fail",
+                params: {},
+              })}\n${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-unencodable-3",
+                method: "x/unencodable",
+                params: {},
+              })}\n`,
+            ),
+          );
+          const concurrentReplies = [
+            JSON.parse(yield* Queue.take(output)) as {
+              id: string;
+              error?: { code: number; message: string };
+              result?: unknown;
+            },
+            JSON.parse(yield* Queue.take(output)) as {
+              id: string;
+              error?: { code: number; message: string };
+              result?: unknown;
+            },
+          ];
+          const failReply = concurrentReplies.find((reply) => reply.id === "ext-fail-2");
+          const unencodableReply = concurrentReplies.find(
+            (reply) => reply.id === "ext-unencodable-3",
+          );
+          assert.equal(failReply?.error?.code, -32602);
+          assert.isUndefined(failReply?.result);
+          assert.equal(unencodableReply?.error?.code, -32603);
+          assert.isUndefined(unencodableReply?.result);
+
+          // 5. Finally answer the held extension request and confirm exact-once delivery.
+          assert.equal(yield* Queue.size(output), 0);
+          yield* Deferred.succeed(heldAnswer, { action: "accept", content: { q1: "yes" } });
+          const heldReply = JSON.parse(yield* Queue.take(output)) as {
+            jsonrpc: string;
+            id: string;
+            result?: unknown;
+          };
+          assert.deepEqual(heldReply, {
+            jsonrpc: "2.0",
+            id: "ext-hold-1",
+            result: { action: "accept", content: { q1: "yes" } },
+          });
+          yield* Effect.yieldNow;
+          assert.equal(yield* Queue.size(output), 0);
+        }).pipe(
+          Effect.ensuring(Deferred.succeed(heldAnswer, { action: "cancel" }).pipe(Effect.asVoid)),
+        );
+      }),
+  );
+
+  it.effect(
+    "interrupts and joins pending inbound extension handlers on scope close without writing after close",
+    () =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const connScope = yield* Scope.make();
+        const entered = yield* Deferred.make<void>();
+        const uninterruptibleEntered = yield* Deferred.make<void>();
+        const interrupted = yield* Deferred.make<void>();
+        const cleanupGate = yield* Deferred.make<void>();
+        let cleanupCompleted = false;
+
+        yield* AcpProtocol.makeAcpPatchedProtocol({
+          stdio,
+          serverRequestMethods: new Set(),
+          onExtRequest: (method) => {
+            if (method === "x/uninterruptible") {
+              return Deferred.succeed(uninterruptibleEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(cleanupGate)),
+                Effect.as({ late: true }),
+                Effect.uninterruptible,
+              );
+            }
+            return Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() =>
+                Deferred.succeed(interrupted, undefined).pipe(
+                  Effect.andThen(Deferred.await(cleanupGate)),
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      cleanupCompleted = true;
+                    }),
+                  ),
+                ),
+              ),
+            );
+          },
+        }).pipe(Scope.provide(connScope));
+
+        return yield* Effect.gen(function* () {
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-close-1",
+                method: "elicitation/create",
+                params: {},
+              })}\n${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-close-2",
+                method: "x/uninterruptible",
+                params: {},
+              })}\n`,
+            ),
+          );
+          yield* Deferred.await(entered);
+          yield* Deferred.await(uninterruptibleEntered);
+
+          const closing = yield* Scope.close(connScope, Exit.void).pipe(Effect.forkChild);
+          yield* Deferred.await(interrupted);
+          yield* Effect.yieldNow;
+          // Scope.close must join pending extension handlers before completing.
+          assert.isUndefined(closing.pollUnsafe());
+          assert.isFalse(cleanupCompleted);
+
+          yield* Deferred.succeed(cleanupGate, undefined);
+          yield* Fiber.join(closing);
+          assert.isTrue(cleanupCompleted);
+          assert.equal(yield* Queue.size(output), 0);
+        }).pipe(
+          Effect.ensuring(
+            Deferred.succeed(cleanupGate, undefined).pipe(
+              Effect.andThen(Scope.close(connScope, Exit.void)),
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.effect("lets a notification handler close its own connection while a request waits", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const connScope = yield* Scope.make();
+      const closed = yield* Deferred.make<void>();
+      const handlerInterrupted = yield* Deferred.make<void>();
+
+      yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        onExtRequest: () =>
+          Effect.never.pipe(
+            Effect.onInterrupt(() => Deferred.succeed(handlerInterrupted, undefined)),
+          ),
+        // Notifications run on the reader itself, so closing here must not make
+        // the reader wait for its own exit.
+        onNotification: () =>
+          Scope.close(connScope, Exit.void).pipe(
+            Effect.andThen(Deferred.succeed(closed, undefined)),
+            Effect.asVoid,
+          ),
+      }).pipe(Scope.provide(connScope));
+
+      yield* Queue.offer(
+        input,
+        encoder.encode(
+          `${encodeUnknownJsonString({
+            jsonrpc: "2.0",
+            id: "waiting",
+            method: "elicitation/create",
+            params: {},
+          })}\n${encodeUnknownJsonString({
+            jsonrpc: "2.0",
+            method: "session/cancel",
+            params: { sessionId: "session-1" },
+          })}\n`,
+        ),
+      );
+      yield* Deferred.await(handlerInterrupted);
+      const outcome = yield* Deferred.await(closed).pipe(
+        Effect.timeoutOption("1 second"),
+        TestClock.withLive,
+      );
+      assert.isTrue(Option.isSome(outcome), "closing from the reader never finished");
+    }),
+  );
+
+  it.effect(
+    "bounds concurrent pending inbound extension requests and rejects excess with overloaded error",
+    () =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const limit = AcpProtocol.ACP_MAX_PENDING_INBOUND_EXTENSION_REQUESTS;
+        const releaseAll = yield* Deferred.make<void>();
+        const allEntered = yield* Deferred.make<void>();
+        let enteredCount = 0;
+
+        yield* AcpProtocol.makeAcpPatchedProtocol({
+          stdio,
+          serverRequestMethods: new Set(),
+          onExtRequest: (_method, params) =>
+            Effect.gen(function* () {
+              enteredCount += 1;
+              if (enteredCount === limit) {
+                yield* Deferred.succeed(allEntered, undefined);
+              }
+              yield* Deferred.await(releaseAll);
+              return params;
+            }),
+        });
+
+        return yield* Effect.gen(function* () {
+          const initialBatch = Array.from(
+            { length: limit },
+            (_, index) =>
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: `ext-slot-${index}`,
+                method: "elicitation/create",
+                params: { slot: index },
+              })}\n`,
+          ).join("");
+          yield* Queue.offer(input, encoder.encode(initialBatch));
+
+          const enteredWait = yield* Deferred.await(allEntered).pipe(
+            Effect.timeoutOption("1 second"),
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust("1 second");
+          assert.isTrue(Option.isSome(yield* Fiber.join(enteredWait)));
+          assert.equal(enteredCount, limit);
+
+          // One more request above the bound gets an immediate overloaded error.
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-overflow",
+                method: "elicitation/create",
+                params: { slot: limit },
+              })}\n`,
+            ),
+          );
+          const overflowReply = JSON.parse(yield* Queue.take(output)) as {
+            id: string;
+            error?: { code: number; message: string };
+            result?: unknown;
+          };
+          assert.equal(overflowReply.id, "ext-overflow");
+          assert.equal(overflowReply.error?.code, -32001);
+          assert.isUndefined(overflowReply.result);
+          assert.equal(enteredCount, limit);
+
+          // Releasing the pending requests answers all of them and frees capacity.
+          yield* Deferred.succeed(releaseAll, undefined);
+          const seenIds = new Set<string>();
+          for (let index = 0; index < limit; index += 1) {
+            const reply = JSON.parse(yield* Queue.take(output)) as {
+              id: string;
+              result?: { slot: number };
+            };
+            seenIds.add(reply.id);
+            assert.equal(reply.id, `ext-slot-${reply.result?.slot}`);
+          }
+          assert.equal(seenIds.size, limit);
+
+          yield* Queue.offer(
+            input,
+            encoder.encode(
+              `${encodeUnknownJsonString({
+                jsonrpc: "2.0",
+                id: "ext-after-release",
+                method: "elicitation/create",
+                params: { slot: 999 },
+              })}\n`,
+            ),
+          );
+          const afterReply = JSON.parse(yield* Queue.take(output)) as {
+            jsonrpc: string;
+            id: string;
+            result?: { slot: number };
+          };
+          assert.deepEqual(afterReply, {
+            jsonrpc: "2.0",
+            id: "ext-after-release",
+            result: { slot: 999 },
+          });
+        }).pipe(Effect.ensuring(Deferred.succeed(releaseAll, undefined).pipe(Effect.asVoid)));
+      }),
   );
 });
