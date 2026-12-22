@@ -827,7 +827,9 @@ function keybindingRowDraftReducer(
   return { ...state, ...patch };
 }
 
-function rowKeybindingTarget(row: KeybindingRow): ServerRemoveKeybindingInput {
+function rowKeybindingTarget(
+  row: KeybindingRow,
+): NonNullable<ServerUpsertKeybindingInput["replace"]> {
   return {
     command: row.command,
     key: row.key,
@@ -1346,71 +1348,43 @@ export function KeybindingsSettingsPanel() {
   );
 
   const removeKeybindingTarget = useCallback(
-    (target: ServerRemoveKeybindingInput) =>
-      hasDesktopLegacyOnlyStub
-        ? ensureWorkspaceApi().server.removeKeybinding(target)
-        : removeDeviceKeybinding(target),
-    [hasDesktopLegacyOnlyStub],
+    async (target: ServerRemoveKeybindingInput) => {
+      setSavingCommand(target.command);
+      try {
+        if (hasDesktopLegacyOnlyStub) {
+          await ensureWorkspaceApi().server.removeKeybinding(target);
+        } else {
+          await removeDeviceKeybinding(target);
+        }
+      } catch (error) {
+        toastManager.add({
+          title: uiText("Unable to remove keybinding", undefined, undefined, uiLocale),
+          description:
+            error instanceof Error
+              ? error.message
+              : uiText("The keybinding was not removed.", undefined, undefined, uiLocale),
+          type: "error",
+        });
+      } finally {
+        setSavingCommand(null);
+      }
+    },
+    [hasDesktopLegacyOnlyStub, uiLocale],
   );
 
   const removeKeybinding = useCallback(
     (row: KeybindingRow) => {
-      setSavingCommand(row.command);
-      void removeKeybindingTarget(rowKeybindingTarget(row))
-        .catch((error: unknown) => {
-          toastManager.add({
-            title: uiText("Unable to remove keybinding", undefined, undefined, uiLocale),
-            description:
-              error instanceof Error
-                ? error.message
-                : uiText("The keybinding was not removed.", undefined, undefined, uiLocale),
-            type: "error",
-          });
-        })
-        .finally(() => {
-          setSavingCommand(null);
-        });
+      void removeKeybindingTarget(rowKeybindingTarget(row));
     },
-    [removeKeybindingTarget, uiLocale],
+    [removeKeybindingTarget],
   );
 
   const resetKeybinding = useCallback(
     (row: KeybindingRow) => {
-      if (!row.defaultKey) return;
-      const targets: ServerRemoveKeybindingInput[] = [];
-      const seen = new Set<string>();
-      for (const candidate of allRows) {
-        if (candidate.command !== row.command) continue;
-        const target = rowKeybindingTarget(candidate);
-        const signature = `${target.command}\u0000${target.key}\u0000${target.when ?? ""}`;
-        if (seen.has(signature)) continue;
-        seen.add(signature);
-        targets.push(target);
-      }
-      if (targets.length === 0) {
-        targets.push(rowKeybindingTarget(row));
-      }
-      setSavingCommand(row.command);
-      void (async () => {
-        for (const target of targets) {
-          await removeKeybindingTarget(target);
-        }
-      })()
-        .catch((error: unknown) => {
-          toastManager.add({
-            title: uiText("Unable to remove keybinding", undefined, undefined, uiLocale),
-            description:
-              error instanceof Error
-                ? error.message
-                : uiText("The keybinding was not removed.", undefined, undefined, uiLocale),
-            type: "error",
-          });
-        })
-        .finally(() => {
-          setSavingCommand(null);
-        });
+      if (row.defaultKey)
+        void removeKeybindingTarget({ command: row.command, resetToDefault: true });
     },
-    [allRows, removeKeybindingTarget, uiLocale],
+    [removeKeybindingTarget],
   );
 
   const bindingsCount = (

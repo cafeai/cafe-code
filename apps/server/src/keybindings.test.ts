@@ -440,6 +440,30 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
+  it.effect("resets the entire command in one save, including equivalent shortcut spellings", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig;
+      const unrelated = { key: "mod+j", command: "commandPalette.toggle" } as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [
+        { key: "Alt+Mod+P", command: "chat.new" },
+        { key: "mod+alt+n", command: "chat.new", when: "composerFocused" },
+        unrelated,
+      ]);
+      const keybindings = yield* Keybindings;
+      const resolved = yield* keybindings.removeKeybindingRule({
+        command: "chat.new",
+        resetToDefault: true,
+      });
+      assert.deepEqual(
+        resolved.filter((rule) => rule.command === "chat.new"),
+        compileResolvedKeybindingsConfig(
+          DEFAULT_KEYBINDINGS.filter((rule) => rule.command === "chat.new"),
+        ),
+      );
+      assert.deepEqual(yield* readKeybindingsConfig(keybindingsConfigPath), [unrelated]);
+    }).pipe(Effect.provide(makeKeybindingsLayer())),
+  );
+
   it.effect("removes only the targeted custom keybinding", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath } = yield* ServerConfig;

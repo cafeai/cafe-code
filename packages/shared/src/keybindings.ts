@@ -348,6 +348,11 @@ export function applyRemoveKeybindingRule(
   existingRules: ReadonlyArray<KeybindingRule>,
   input: ServerRemoveKeybindingInput,
 ): ReadonlyArray<KeybindingRule> {
+  // Reset applies to the stored command, including aliases whose display
+  // spelling differs from the saved key and when expression.
+  if ("resetToDefault" in input) {
+    return existingRules.filter((entry) => entry.command !== input.command);
+  }
   const target: KeybindingRule =
     input.when === undefined
       ? { key: input.key, command: input.command }
