@@ -44,6 +44,7 @@ import {
   RemoteCertificateReviewError,
   remoteCertificatePreparationMessage,
 } from "../remote/certificate";
+import { PrimaryEnvironmentConflictError } from "../remote/primaryConflict";
 import {
   bootstrapRemoteBearerSession,
   bootstrapRemotePasswordBearerSession,
@@ -1656,6 +1657,21 @@ async function removeConnection(environmentId: EnvironmentId): Promise<boolean> 
   return true;
 }
 
+function readKnownPrimaryEnvironmentId(): EnvironmentId | null {
+  try {
+    return getPrimaryKnownEnvironment()?.environmentId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isPrimaryEnvironmentId(environmentId: EnvironmentId): boolean {
+  if (environmentConnections.get(environmentId)?.kind === "primary") {
+    return true;
+  }
+  return readKnownPrimaryEnvironmentId() === environmentId;
+}
+
 function createPrimaryEnvironmentConnection(): EnvironmentConnection {
   const knownEnvironment = getPrimaryKnownEnvironment();
   if (!knownEnvironment?.environmentId) {
@@ -1663,8 +1679,17 @@ function createPrimaryEnvironmentConnection(): EnvironmentConnection {
   }
 
   const existing = environmentConnections.get(knownEnvironment.environmentId);
-  if (existing) {
+  if (existing?.kind === "primary") {
     return existing;
+  }
+  if (existing?.kind === "saved") {
+    // Detach any saved connection that collided with the primary id before the
+    // primary descriptor resolved so it cannot take over primary's slot.
+    environmentConnections.delete(knownEnvironment.environmentId);
+    emitEnvironmentConnectionRegistryChange();
+    detachThreadDetailSubscriptionsForEnvironment(knownEnvironment.environmentId);
+    void existing.dispose().catch(() => undefined);
+    useSavedEnvironmentRuntimeStore.getState().clear(knownEnvironment.environmentId);
   }
 
   return registerConnection(
@@ -1695,6 +1720,9 @@ async function ensureSavedEnvironmentConnection(
     readonly serverConfig?: ServerConfig | null;
   },
 ): Promise<EnvironmentConnection> {
+  if (isPrimaryEnvironmentId(record.environmentId)) {
+    throw new PrimaryEnvironmentConflictError();
+  }
   const existing = environmentConnections.get(record.environmentId);
   if (existing) {
     return existing;
@@ -1936,6 +1964,9 @@ async function ensureSavedEnvironmentConnection(
           ) {
             throw new SavedEnvironmentConnectionCancelledError(activeRecord.environmentId);
           }
+          if (isPrimaryEnvironmentId(activeRecord.environmentId)) {
+            throw new PrimaryEnvironmentConflictError();
+          }
           registerConnection(connection);
           return connection;
         } catch (error) {
@@ -1968,7 +1999,8 @@ async function ensureSavedEnvironmentConnection(
 async function syncSavedEnvironmentConnections(
   records: ReadonlyArray<SavedEnvironmentRecord>,
 ): Promise<void> {
-  const expectedEnvironmentIds = new Set(records.map((record) => record.environmentId));
+  const remoteRecords = records.filter((record) => !isPrimaryEnvironmentId(record.environmentId));
+  const expectedEnvironmentIds = new Set(remoteRecords.map((record) => record.environmentId));
   const staleEnvironmentIds = [...environmentConnections.values()]
     .filter((connection) => connection.kind === "saved")
     .map((connection) => connection.environmentId)
@@ -1978,7 +2010,7 @@ async function syncSavedEnvironmentConnections(
     staleEnvironmentIds.map((environmentId) => disconnectSavedEnvironment(environmentId)),
   );
   await Promise.all(
-    records.map((record) => ensureSavedEnvironmentConnection(record).catch(() => undefined)),
+    remoteRecords.map((record) => ensureSavedEnvironmentConnection(record).catch(() => undefined)),
   );
 }
 
@@ -2092,7 +2124,9 @@ export async function disconnectSavedEnvironment(environmentId: EnvironmentId): 
   if (connection?.kind === "saved") {
     await removeConnection(environmentId).catch(() => false);
   }
-  setRuntimeDisconnected(environmentId);
+  if (!isPrimaryEnvironmentId(environmentId)) {
+    setRuntimeDisconnected(environmentId);
+  }
 }
 
 async function reconnectSavedEnvironmentTransport(record: SavedEnvironmentRecord): Promise<void> {
@@ -2137,6 +2171,9 @@ function needsSavedCertificateReview(
 
 /** Explicit UI action. Startup, background retries and sign-in renewal use the transport. */
 export async function reconnectSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
+  if (isPrimaryEnvironmentId(environmentId)) {
+    throw new PrimaryEnvironmentConflictError();
+  }
   const record = getSavedEnvironmentRecord(environmentId);
   if (!record) throw new Error(uiText("Saved environment not found."));
 
@@ -2177,6 +2214,9 @@ export async function reconnectSavedEnvironment(environmentId: EnvironmentId): P
 export async function reviewSavedEnvironmentCertificate(
   environmentId: EnvironmentId,
 ): Promise<void> {
+  if (isPrimaryEnvironmentId(environmentId)) {
+    throw new PrimaryEnvironmentConflictError();
+  }
   const record = getSavedEnvironmentRecord(environmentId);
   const prepare = window.desktopBridge?.prepareRemoteCertificate;
   if (
@@ -2233,13 +2273,20 @@ export async function reviewSavedEnvironmentCertificate(
 }
 
 export async function removeSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
+  const isPrimary = isPrimaryEnvironmentId(environmentId);
   await disconnectSavedEnvironment(environmentId);
-  disposeThreadDetailSubscriptionsForEnvironment(environmentId);
+  if (!isPrimary) {
+    disposeThreadDetailSubscriptionsForEnvironment(environmentId);
+  }
   await removeSavedEnvironmentBearerToken(environmentId);
-  retireComposerOutbox(environmentId);
+  if (!isPrimary) {
+    retireComposerOutbox(environmentId);
+  }
   useSavedEnvironmentRegistryStore.getState().remove(environmentId);
   useSavedEnvironmentRuntimeStore.getState().clear(environmentId);
-  useStore.getState().removeEnvironmentState(environmentId);
+  if (!isPrimary) {
+    useStore.getState().removeEnvironmentState(environmentId);
+  }
 }
 
 export async function updateSavedEnvironment(
@@ -2281,9 +2328,12 @@ export async function addSavedEnvironment(
         ...(input.requestSecondFactor ? { requestSecondFactor: input.requestSecondFactor } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       },
-      getPrimaryKnownEnvironment()?.environmentId,
+      readKnownPrimaryEnvironmentId() ?? undefined,
     );
     const environmentId = paired.record.environmentId;
+    if (isPrimaryEnvironmentId(environmentId)) {
+      throw new PrimaryEnvironmentConflictError();
+    }
     const registrySnapshot = snapshotSavedEnvironmentRegistry([environmentId]);
     const existing = getSavedEnvironmentRecord(environmentId);
     const record = {
@@ -2329,6 +2379,9 @@ export async function addSavedEnvironment(
     approveCertificate: true,
   });
   const environmentId = descriptor.environmentId;
+  if (isPrimaryEnvironmentId(environmentId)) {
+    throw new PrimaryEnvironmentConflictError();
+  }
   const registrySnapshot = snapshotSavedEnvironmentRegistry([environmentId]);
   const existingRecord = getSavedEnvironmentRecord(environmentId);
 

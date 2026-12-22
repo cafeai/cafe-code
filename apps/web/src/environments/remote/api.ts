@@ -13,6 +13,7 @@ import {
   RemoteCertificateReviewError,
   remoteCertificatePreparationMessage,
 } from "./certificate";
+import { PrimaryEnvironmentConflictError } from "./primaryConflict";
 
 class RemoteEnvironmentConnectionError extends Error {}
 class RemoteEnvironmentNetworkError extends RemoteEnvironmentConnectionError {}
@@ -20,7 +21,8 @@ class RemoteEnvironmentNetworkError extends RemoteEnvironmentConnectionError {}
 export function remoteEnvironmentErrorMessage(error: unknown, fallback: string): string {
   if (
     error instanceof RemoteEnvironmentCertificateError ||
-    error instanceof RemoteCertificateReviewError
+    error instanceof RemoteCertificateReviewError ||
+    error instanceof PrimaryEnvironmentConflictError
   )
     return error.message;
   if (error instanceof RemoteEnvironmentConnectionError) return error.message;

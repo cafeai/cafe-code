@@ -1,5 +1,6 @@
-import { EnvironmentId } from "@cafecode/contracts";
+import { EnvironmentId, ThreadId } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writePrimaryEnvironmentDescriptor } from "../primary";
 import { RemoteEnvironmentCertificateError } from "../remote/certificate";
 
 let mockSavedRecords: Array<Record<string, unknown>> = [];
@@ -150,6 +151,7 @@ await import("./service");
 
 describe("direct saved environments", () => {
   afterEach(async () => {
+    writePrimaryEnvironmentDescriptor(null);
     const { resetEnvironmentServiceForTests } = await import("./service");
     await resetEnvironmentServiceForTests();
   });
@@ -1075,4 +1077,177 @@ describe("direct saved environments", () => {
       }
     },
   );
+
+  it("refuses adding the primary server's own id over a direct pairing code before sending any credential", async () => {
+    const primaryId = EnvironmentId.make("primary-self-env");
+    writePrimaryEnvironmentDescriptor(makePrimaryDescriptor(primaryId, "This computer"));
+    mockResolveRemotePairingTarget.mockReturnValue({
+      httpBaseUrl: "http://192.168.1.50:3773/",
+      wsBaseUrl: "ws://192.168.1.50:3773/",
+      credential: "one-time-pairing-code",
+    });
+    mockFetchRemoteEnvironmentDescriptor.mockResolvedValue({
+      environmentId: primaryId,
+      label: "This computer",
+    });
+    mockWriteSavedEnvironmentBearerToken.mockResolvedValue(true);
+
+    const { addSavedEnvironment } = await import("./service");
+    await expect(
+      addSavedEnvironment({
+        label: "LAN alias for self",
+        host: "192.168.1.50:3773",
+        pairingCode: "one-time-pairing-code",
+      }),
+    ).rejects.toThrow("This server is already connected as your primary server.");
+
+    expect(mockFetchRemoteEnvironmentDescriptor).toHaveBeenCalledTimes(1);
+    expect(mockBootstrapRemoteBearerSession).not.toHaveBeenCalled();
+    expect(mockBootstrapRemotePasswordBearerSession).not.toHaveBeenCalled();
+    expect(mockPersistSavedEnvironmentRecord).not.toHaveBeenCalled();
+    expect(mockWriteSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses adding the primary server's own id with a password before sending the password", async () => {
+    const primaryId = EnvironmentId.make("primary-self-env-pw");
+    writePrimaryEnvironmentDescriptor(makePrimaryDescriptor(primaryId, "This computer"));
+    mockResolveRemoteServerTarget.mockReturnValue({
+      httpBaseUrl: "https://self.tailnet.ts.net/",
+      wsBaseUrl: "wss://self.tailnet.ts.net/",
+    });
+    mockFetchRemoteEnvironmentDescriptor.mockResolvedValue({
+      environmentId: primaryId,
+      label: "This computer",
+    });
+    mockWriteSavedEnvironmentBearerToken.mockResolvedValue(true);
+
+    const { addSavedEnvironment } = await import("./service");
+    await expect(
+      addSavedEnvironment({
+        label: "Tailnet alias for self",
+        host: "self.tailnet.ts.net",
+        password: "admin-password",
+      }),
+    ).rejects.toThrow("This server is already connected as your primary server.");
+
+    expect(mockFetchRemoteEnvironmentDescriptor).toHaveBeenCalledTimes(1);
+    expect(mockBootstrapRemotePasswordBearerSession).not.toHaveBeenCalled();
+    expect(mockBootstrapRemoteBearerSession).not.toHaveBeenCalled();
+    expect(mockPersistSavedEnvironmentRecord).not.toHaveBeenCalled();
+    expect(mockWriteSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+  });
+
+  it("removes a pre-existing bad saved entry matching primary without clearing primary state, subscriptions, or outbox", async () => {
+    const primaryId = EnvironmentId.make("primary-existing-bad");
+    const threadId = ThreadId.make("primary-thread-1");
+    writePrimaryEnvironmentDescriptor(makePrimaryDescriptor(primaryId, "Primary server"));
+    const unsubscribePrimaryThread = vi.fn();
+    const subscribePrimaryThread = vi.fn(() => unsubscribePrimaryThread);
+    mockCreateEnvironmentConnection.mockImplementationOnce(
+      (input: {
+        kind: "primary" | "saved";
+        knownEnvironment: { environmentId: EnvironmentId };
+        client: unknown;
+      }) => ({
+        kind: input.kind,
+        environmentId: input.knownEnvironment.environmentId,
+        knownEnvironment: input.knownEnvironment,
+        client: {
+          ...(input.client as Record<string, unknown>),
+          orchestration: {
+            subscribeThread: subscribePrimaryThread,
+            repairAssistantMessageFromProviderJournal: vi.fn(),
+            repairThreadAssistantMessages: vi.fn(),
+          },
+        },
+        ensureBootstrapped: async () => undefined,
+        reconnect: async () => undefined,
+        dispose: async () => undefined,
+      }),
+    );
+
+    const { useStore } = await import("~/store");
+    const removeEnvironmentStateSpy = vi.spyOn(useStore.getState(), "removeEnvironmentState");
+    const composerOutbox = await import("~/composerOutbox");
+    const retireOutboxSpy = vi.spyOn(composerOutbox, "retireComposerOutbox");
+    const {
+      getPrimaryEnvironmentConnection,
+      readEnvironmentConnection,
+      removeSavedEnvironment,
+      retainThreadDetailSubscription,
+    } = await import("./service");
+
+    const primaryConnection = getPrimaryEnvironmentConnection();
+    expect(primaryConnection.kind).toBe("primary");
+    const releaseDetail = retainThreadDetailSubscription(primaryId, threadId);
+    expect(subscribePrimaryThread).toHaveBeenCalledTimes(1);
+
+    mockSavedRecords = [
+      {
+        environmentId: primaryId,
+        label: "Accidental self entry",
+        httpBaseUrl: "http://127.0.0.1:3773/",
+        wsBaseUrl: "ws://127.0.0.1:3773/",
+        createdAt: "2026-04-14T00:00:00.000Z",
+        lastConnectedAt: null,
+      },
+    ];
+
+    try {
+      await removeSavedEnvironment(primaryId);
+
+      expect(mockRemove).toHaveBeenCalledExactlyOnceWith(primaryId);
+      expect(mockRemoveSavedEnvironmentBearerToken).toHaveBeenCalledExactlyOnceWith(primaryId);
+      expect(mockClearRuntime).toHaveBeenCalledExactlyOnceWith(primaryId);
+      expect(readEnvironmentConnection(primaryId)).toBe(primaryConnection);
+      expect(removeEnvironmentStateSpy).not.toHaveBeenCalled();
+      expect(retireOutboxSpy).not.toHaveBeenCalled();
+      expect(unsubscribePrimaryThread).not.toHaveBeenCalled();
+    } finally {
+      releaseDetail();
+      removeEnvironmentStateSpy.mockRestore();
+      retireOutboxSpy.mockRestore();
+    }
+  });
+
+  it("still adds and removes a normal remote environment as before", async () => {
+    const primaryId = EnvironmentId.make("primary-normal");
+    const remoteId = EnvironmentId.make("environment-1");
+    writePrimaryEnvironmentDescriptor(makePrimaryDescriptor(primaryId, "Primary server"));
+    mockWriteSavedEnvironmentBearerToken.mockResolvedValue(true);
+    const { useStore } = await import("~/store");
+    const removeEnvironmentStateSpy = vi.spyOn(useStore.getState(), "removeEnvironmentState");
+    const { addSavedEnvironment, readEnvironmentConnection, removeSavedEnvironment } =
+      await import("./service");
+
+    try {
+      const added = await addSavedEnvironment({
+        label: "Remote box",
+        host: "remote.example.com",
+        pairingCode: "valid-code",
+      });
+      expect(added.environmentId).toBe(remoteId);
+      expect(mockBootstrapRemoteBearerSession).toHaveBeenCalledTimes(1);
+      expect(readEnvironmentConnection(remoteId)?.kind).toBe("saved");
+
+      await removeSavedEnvironment(remoteId);
+      expect(readEnvironmentConnection(remoteId)).toBeNull();
+      expect(mockRemove).toHaveBeenCalledExactlyOnceWith(remoteId);
+      expect(mockRemoveSavedEnvironmentBearerToken).toHaveBeenCalledExactlyOnceWith(remoteId);
+      expect(removeEnvironmentStateSpy).toHaveBeenCalledExactlyOnceWith(remoteId);
+    } finally {
+      removeEnvironmentStateSpy.mockRestore();
+    }
+  });
 });
+
+function makePrimaryDescriptor(environmentId: EnvironmentId, label: string) {
+  return {
+    environmentId,
+    label,
+    platform: { os: "darwin" as const, arch: "arm64" as const },
+    serverVersion: "0.0.0",
+    capabilities: { repositoryIdentity: true },
+  };
+}

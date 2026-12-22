@@ -8,6 +8,7 @@ import { discoverNetwork, readBoundedResponse } from "@cafecode/relay/discovery"
 import { fetchRelayed } from "@cafecode/relay/http";
 import { RelayError } from "@cafecode/relay/errors";
 import { Lifetime, epochNow } from "@cafecode/relay/lifetime";
+import { PrimaryEnvironmentConflictError } from "../remote/primaryConflict";
 import { withSecondFactor, type SecondFactorContinuation } from "../remote/secondFactor";
 import {
   ActiveRelay,
@@ -26,8 +27,8 @@ export async function pairSavedRelay(
   const url = new URL(input.relayInvitation);
   if (url.protocol !== "https:") throw new RelayError("PROTOCOL_ERROR");
   const invitation = parseInvitationUrl(input.relayInvitation, new Set([url.origin]), epochNow());
-  if (invitation.environmentId === primaryEnvironmentId)
-    throw new RelayError("ENVIRONMENT_MISMATCH");
+  if (primaryEnvironmentId && invitation.environmentId === primaryEnvironmentId)
+    throw new PrimaryEnvironmentConflictError();
   const lifetime = new Lifetime();
   const retire = () => lifetime.retire();
   input.signal?.addEventListener("abort", retire, { once: true });

@@ -769,4 +769,39 @@ describe("useUpdateSettings primary rollback (S23-009)", () => {
     expect(errorLog).toHaveBeenCalledExactlyOnceWith("[CLIENT_SETTINGS] server update failed");
     expect(toastAdd).toHaveBeenCalledExactlyOnceWith(EXPECTED_TOAST);
   });
+
+  it("keeps primary settings writes on primary even if a bad saved entry exists with primary's id", async () => {
+    setServerConfigSnapshot(
+      createServerConfig(PRIMARY_ENV_ID, {
+        settings: { usageStatsEnabled: true },
+        clientSettings: { sidebarImageSource: "auto" },
+      }),
+    );
+    useSavedEnvironmentRegistryStore.setState({
+      byId: {
+        [PRIMARY_ENV_ID]: {
+          environmentId: PRIMARY_ENV_ID,
+          label: "Bad self saved entry",
+          wsBaseUrl: "ws://127.0.0.1:3773",
+          httpBaseUrl: "http://127.0.0.1:3773",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          lastConnectedAt: null,
+        },
+      },
+    });
+    selectWorkspaceEnvironment(PRIMARY_ENV_ID);
+
+    const updatePrimarySettings = vi.fn(async () => DEFAULT_SERVER_SETTINGS);
+    installPrimaryNativeApi({ updateSettings: updatePrimarySettings });
+
+    const updateSettings = readUpdateSettings({ environmentId: PRIMARY_ENV_ID });
+    updateSettings({ usageStatsEnabled: false });
+
+    // Primary lane updates serverConfigAtom optimistically (remote branch leaves it untouched).
+    expect(getServerConfig()?.settings.usageStatsEnabled).toBe(false);
+    await flushMicrotasks();
+
+    expect(updatePrimarySettings).toHaveBeenCalledTimes(1);
+    expect(remoteConnectionState.updateSettings).not.toHaveBeenCalled();
+  });
 });
