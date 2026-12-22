@@ -3081,6 +3081,131 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
   );
 
   it.effect(
+    "enforces symlink boundaries on /api/project-favicon and restricts client sessions to known workspaces",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const expectedCsp = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+        const outsideDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cafe-favicon-outside-",
+        });
+        const outsideSecret = path.join(outsideDir, "secret.svg");
+        yield* fileSystem.writeFileString(outsideSecret, "<svg>outside-secret</svg>");
+
+        const escapedLinkProject = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cafe-favicon-escaped-",
+        });
+        yield* fileSystem.symlink(outsideSecret, path.join(escapedLinkProject, "favicon.svg"));
+
+        const internalLinkProject = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cafe-favicon-internal-",
+        });
+        yield* fileSystem.makeDirectory(path.join(internalLinkProject, "assets"), {
+          recursive: true,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(internalLinkProject, "assets", "brand.svg"),
+          "<svg>internal-link-icon</svg>",
+        );
+        yield* fileSystem.symlink(
+          path.join(internalLinkProject, "assets", "brand.svg"),
+          path.join(internalLinkProject, "favicon.svg"),
+        );
+
+        const symlinkHolder = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cafe-favicon-holder-",
+        });
+        const linkedProjectPath = path.join(symlinkHolder, "linked-project");
+        yield* fileSystem.symlink(internalLinkProject, linkedProjectPath);
+
+        const unregisteredDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cafe-favicon-unregistered-",
+        });
+        yield* fileSystem.writeFileString(
+          path.join(unregisteredDir, "favicon.svg"),
+          "<svg>owner-only-unregistered</svg>",
+        );
+
+        const sql = yield* SqlClient.SqlClient;
+        yield* buildAppUnderTest({
+          config: { host: "0.0.0.0" },
+          layers: {
+            sqlClient: sql,
+          },
+        });
+
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id,
+            title,
+            workspace_root,
+            additional_workspace_roots_json,
+            scripts_json,
+            created_at,
+            updated_at
+          )
+          VALUES (
+            'proj-favicon-known',
+            'Known Project',
+            ${internalLinkProject},
+            '[]',
+            '[]',
+            '2026-10-03T00:00:00.000Z',
+            '2026-10-03T00:00:00.000Z'
+          )
+        `;
+
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const pairingResponse = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(pairingResponse.status, 200);
+        const pairingBody = (yield* pairingResponse.json) as { readonly credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(pairingBody.credential);
+
+        // Symlink pointing outside the project is refused even for an owner.
+        const escapedResp = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(escapedLinkProject)}`,
+          { headers: { cookie: ownerCookie } },
+        );
+        assert.equal(escapedResp.status, 200);
+        assert.include(yield* escapedResp.text, 'data-fallback="project-favicon"');
+        assert.equal(escapedResp.headers["content-security-policy"], expectedCsp);
+
+        // Symlink staying inside a known project works for a client, including via symlinked cwd.
+        const knownClientResp = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(linkedProjectPath)}`,
+          { headers: { cookie: clientCookie } },
+        );
+        assert.equal(knownClientResp.status, 200);
+        assert.equal(knownClientResp.headers["content-type"], "image/svg+xml");
+        assert.equal(knownClientResp.headers["content-security-policy"], expectedCsp);
+        assert.equal(yield* knownClientResp.text, "<svg>internal-link-icon</svg>");
+
+        // Unknown folder requested by a client returns the fallback icon without leaking existence.
+        const unknownClientResp = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(unregisteredDir)}`,
+          { headers: { cookie: clientCookie } },
+        );
+        assert.equal(unknownClientResp.status, 200);
+        assert.equal(unknownClientResp.headers["content-type"], "image/svg+xml");
+        assert.equal(unknownClientResp.headers["content-security-policy"], expectedCsp);
+        assert.include(yield* unknownClientResp.text, 'data-fallback="project-favicon"');
+
+        // The same unknown folder works for an owner session.
+        const unknownOwnerResp = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(unregisteredDir)}`,
+          { headers: { cookie: ownerCookie } },
+        );
+        assert.equal(unknownOwnerResp.status, 200);
+        assert.equal(unknownOwnerResp.headers["content-type"], "image/svg+xml");
+        assert.equal(yield* unknownOwnerResp.text, "<svg>owner-only-unregistered</svg>");
+      }).pipe(Effect.provide(Layer.merge(makeHttpServerTestLayer(), SqlitePersistenceTest))),
+  );
+
+  it.effect(
     "sandboxes project favicon responses, blocks non-image targets, and preserves image types",
     () =>
       Effect.gen(function* () {
