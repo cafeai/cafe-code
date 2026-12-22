@@ -3753,12 +3753,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         // the old session behind afterward. Never fail listing for unrelated
         // chats or enrich a mismatched session with the current binding's cursor.
         // Inventory is read many times a minute; report each stray once.
-        const mismatch = JSON.stringify([
+        const mismatch = [
           session.threadId,
           session.providerInstanceId,
-          session.subagentRuntimeId ?? null,
+          session.subagentRuntimeId ?? "",
           bindingInstanceId,
-        ]);
+        ].join("\0");
         if (!reportedBindingMismatches.has(mismatch)) {
           if (reportedBindingMismatches.size >= 256) reportedBindingMismatches.clear();
           reportedBindingMismatches.add(mismatch);
