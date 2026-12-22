@@ -710,12 +710,7 @@ describe("resolveInitialServerAuthGateState", () => {
         }),
       )
       // 3. Subsequent gate check must re-fetch and see requires-auth
-      .mockResolvedValueOnce(
-        sessionResponse({
-          authenticated: false,
-          auth: authConfig,
-        }),
-      );
+      .mockImplementation(async () => sessionResponse({ authenticated: false, auth: authConfig }));
     vi.stubGlobal("fetch", fetchMock);
 
     const { fetchSessionState, resolveInitialServerAuthGateState } =
@@ -733,13 +728,13 @@ describe("resolveInitialServerAuthGateState", () => {
         expiresAt: "2026-04-05T00:00:00.000Z",
       }),
     );
-    await staleBootstrap;
+    await expect(staleBootstrap).resolves.toEqual({ status: "requires-auth", auth: authConfig });
 
     await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
       status: "requires-auth",
       auth: authConfig,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("fences stale in-flight unauthenticated fetchSessionState against a fresh sign-in", async () => {
@@ -802,6 +797,37 @@ describe("resolveInitialServerAuthGateState", () => {
     });
     expect(getPrimarySessionRole()).toBe("owner");
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not redirect away from pairing when a late failed read follows confirmed revocation", async () => {
+    const auth = {
+      policy: "remote-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie"],
+      sessionCookieName: "t3_session",
+    };
+    let rejectRead!: (error: Error) => void;
+    const pending = new Promise<Response>((_, reject) => {
+      rejectRead = reject;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(sessionResponse({ authenticated: true, role: "client", auth }))
+        .mockReturnValueOnce(pending)
+        .mockImplementation(async () => sessionResponse({ authenticated: false, auth })),
+    );
+    const {
+      resolveInitialServerAuthGateState,
+      fetchSessionState,
+      revalidateServerAuthGateForPairing,
+    } = await import("./environments/primary");
+    await resolveInitialServerAuthGateState();
+    const pairing = revalidateServerAuthGateForPairing();
+    await fetchSessionState();
+    rejectRead(new TypeError("offline"));
+    await expect(pairing).resolves.toEqual({ status: "requires-auth", auth });
   });
 
   it("revalidates cached auth on /pair for revoked sessions while preserving valid and offline sessions", async () => {

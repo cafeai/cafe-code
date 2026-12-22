@@ -510,6 +510,15 @@ export async function submitServerPasswordCredential(input: {
   resolvedAuthenticatedGateState = { status: "authenticated" };
 }
 
+// Login attempts and second-factor challenges have their own 401 handling.
+// Only already authenticated operations can invalidate an established gate.
+async function fetchAuthenticatedResource(...args: Parameters<typeof fetchAppResource>) {
+  const startedGeneration = authGateGeneration;
+  const response = await fetchAppResource(...args);
+  invalidateOnUnauthorized(response, startedGeneration);
+  return response;
+}
+
 export async function createServerPairingCredential(
   label?: string,
   options?: { readonly role?: AuthSessionRole },
@@ -519,8 +528,7 @@ export async function createServerPairingCredential(
     ...(trimmedLabel ? { label: trimmedLabel } : {}),
     ...(options?.role === "owner" ? { role: "owner" } : {}),
   };
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-token"),
     {
       body: JSON.stringify(payload),
@@ -533,7 +541,6 @@ export async function createServerPairingCredential(
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readErrorMessage(
         response,
@@ -546,8 +553,7 @@ export async function createServerPairingCredential(
 }
 
 export async function fetchServerAdminPasswordStatus(): Promise<AuthAdminPasswordStatus> {
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/admin-password"),
     {
       credentials: "include",
@@ -555,7 +561,6 @@ export async function fetchServerAdminPasswordStatus(): Promise<AuthAdminPasswor
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readJsonErrorMessage(
         response,
@@ -574,8 +579,7 @@ export async function setServerAdminPassword(password: string): Promise<AuthAdmi
   }
 
   const payload: AuthSetAdminPasswordInput = { password: trimmedPassword };
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/admin-password"),
     {
       body: JSON.stringify(payload),
@@ -588,7 +592,6 @@ export async function setServerAdminPassword(password: string): Promise<AuthAdmi
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readJsonErrorMessage(
         response,
@@ -601,8 +604,7 @@ export async function setServerAdminPassword(password: string): Promise<AuthAdmi
 }
 
 export async function clearServerAdminPassword(): Promise<AuthAdminPasswordStatus> {
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/admin-password/clear"),
     {
       credentials: "include",
@@ -611,7 +613,6 @@ export async function clearServerAdminPassword(): Promise<AuthAdminPasswordStatu
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readJsonErrorMessage(
         response,
@@ -624,8 +625,7 @@ export async function clearServerAdminPassword(): Promise<AuthAdminPasswordStatu
 }
 
 export async function listServerPairingLinks(): Promise<ReadonlyArray<ServerPairingLinkRecord>> {
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-links"),
     {
       credentials: "include",
@@ -633,7 +633,6 @@ export async function listServerPairingLinks(): Promise<ReadonlyArray<ServerPair
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readErrorMessage(
         response,
@@ -647,8 +646,7 @@ export async function listServerPairingLinks(): Promise<ReadonlyArray<ServerPair
 
 export async function revokeServerPairingLink(id: string): Promise<void> {
   const payload: AuthRevokePairingLinkInput = { id };
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-links/revoke"),
     {
       body: JSON.stringify(payload),
@@ -661,7 +659,6 @@ export async function revokeServerPairingLink(id: string): Promise<void> {
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readErrorMessage(
         response,
@@ -674,13 +671,14 @@ export async function revokeServerPairingLink(id: string): Promise<void> {
 export async function listServerClientSessions(): Promise<
   ReadonlyArray<ServerClientSessionRecord>
 > {
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(resolvePrimaryEnvironmentHttpUrl("/api/auth/clients"), {
-    credentials: "include",
-  });
+  const response = await fetchAuthenticatedResource(
+    resolvePrimaryEnvironmentHttpUrl("/api/auth/clients"),
+    {
+      credentials: "include",
+    },
+  );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readErrorMessage(
         response,
@@ -694,8 +692,7 @@ export async function listServerClientSessions(): Promise<
 
 export async function revokeServerClientSession(sessionId: AuthSessionId): Promise<void> {
   const payload: AuthRevokeClientSessionInput = { sessionId };
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/revoke"),
     {
       body: JSON.stringify(payload),
@@ -708,7 +705,6 @@ export async function revokeServerClientSession(sessionId: AuthSessionId): Promi
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readErrorMessage(
         response,
@@ -719,8 +715,7 @@ export async function revokeServerClientSession(sessionId: AuthSessionId): Promi
 }
 
 export async function revokeOtherServerClientSessions(): Promise<number> {
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/revoke-others"),
     {
       credentials: "include",
@@ -729,7 +724,6 @@ export async function revokeOtherServerClientSessions(): Promise<number> {
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readErrorMessage(
         response,
@@ -752,8 +746,7 @@ export async function updateServerClientSessionRole(
   role: AuthSessionRole,
 ): Promise<UpdateServerClientSessionRoleResult> {
   const payload: AuthUpdateClientSessionRoleInput = { sessionId, role };
-  const startedGeneration = authGateGeneration;
-  const response = await fetchAppResource(
+  const response = await fetchAuthenticatedResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/role"),
     {
       body: JSON.stringify(payload),
@@ -766,7 +759,6 @@ export async function updateServerClientSessionRole(
   );
 
   if (!response.ok) {
-    invalidateOnUnauthorized(response, startedGeneration);
     throw new Error(
       await readJsonErrorMessage(
         response,
@@ -796,11 +788,11 @@ export async function revalidateServerAuthGateForPairing(): Promise<ServerAuthGa
       return resolveInitialServerAuthGateState();
     }
     if (!response.ok) {
-      return resolvedAuthenticatedGateState ?? { status: "authenticated" };
+      return resolveInitialServerAuthGateState();
     }
     const session = (await response.json()) as AuthSessionState;
     if (startedGeneration !== authGateGeneration) {
-      return resolvedAuthenticatedGateState ?? (await resolveInitialServerAuthGateState());
+      return resolveInitialServerAuthGateState();
     }
     if (session.authenticated) {
       setPrimarySessionRole(session.role ?? null);
@@ -812,7 +804,7 @@ export async function revalidateServerAuthGateForPairing(): Promise<ServerAuthGa
       auth: session.auth,
     };
   } catch {
-    return resolvedAuthenticatedGateState ?? { status: "authenticated" };
+    return resolveInitialServerAuthGateState();
   }
 }
 
@@ -826,11 +818,12 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
   }
 
   const startedGeneration = authGateGeneration;
-  const nextPromise = bootstrapServerAuth();
-  bootstrapPromise = nextPromise;
-  return nextPromise
+  // Share the guarded result with every waiting route. A revoked or replaced
+  // session cannot redirect callers using a late result from the old request.
+  const nextPromise = bootstrapServerAuth()
     .then((result) => {
-      if (result.status === "authenticated" && startedGeneration === authGateGeneration) {
+      if (startedGeneration !== authGateGeneration) return resolveInitialServerAuthGateState();
+      if (result.status === "authenticated") {
         resolvedAuthenticatedGateState = result;
       }
       return result;
@@ -840,6 +833,8 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
         bootstrapPromise = null;
       }
     });
+  bootstrapPromise = nextPromise;
+  return nextPromise;
 }
 
 export function __resetServerAuthBootstrapForTests() {
