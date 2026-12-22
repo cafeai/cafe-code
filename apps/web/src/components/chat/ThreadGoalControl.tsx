@@ -2,7 +2,7 @@ import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ProviderThreadGoal, ProviderThreadGoalStatus } from "@cafecode/contracts";
 import { CheckIcon, CirclePauseIcon, CirclePlayIcon, PencilIcon, Trash2Icon } from "lucide-react";
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
@@ -38,6 +38,60 @@ export interface ThreadGoalSetPatch {
   readonly status?: ProviderThreadGoalStatus;
   readonly tokenBudget?: number | null;
   readonly replaceExisting?: boolean;
+  readonly expectedUpdatedAt?: string | null;
+}
+
+interface GoalDraftConcurrencyState {
+  readonly baselineExists: boolean;
+  readonly baselineCreatedAt: string | null;
+  readonly baselineObjective: string | null;
+  readonly baselineTokenBudget: number | null;
+  readonly baselineUpdatedAt: string | null;
+  conflicted: boolean;
+  latestCompatibleUpdatedAt: string | null;
+}
+
+function createGoalDraftConcurrency(goal: ProviderThreadGoal | null): GoalDraftConcurrencyState {
+  return {
+    baselineExists: goal !== null,
+    baselineCreatedAt: goal?.createdAt ?? null,
+    baselineObjective: goal?.objective ?? null,
+    baselineTokenBudget: goal?.tokenBudget ?? null,
+    baselineUpdatedAt: goal?.updatedAt ?? null,
+    conflicted: false,
+    latestCompatibleUpdatedAt: goal?.updatedAt ?? null,
+  };
+}
+
+function observeGoalUpdateForDraft(
+  state: GoalDraftConcurrencyState,
+  goal: ProviderThreadGoal | null,
+): void {
+  if (state.conflicted) return;
+  if (!state.baselineExists) {
+    if (goal !== null) {
+      state.conflicted = true;
+    }
+    return;
+  }
+  if (
+    goal === null ||
+    goal.createdAt !== state.baselineCreatedAt ||
+    goal.objective !== state.baselineObjective ||
+    goal.tokenBudget !== state.baselineTokenBudget
+  ) {
+    state.conflicted = true;
+    return;
+  }
+  state.latestCompatibleUpdatedAt = goal.updatedAt;
+}
+
+function resolveExpectedUpdatedAt(
+  state: GoalDraftConcurrencyState,
+  goal: ProviderThreadGoal | null,
+): string | null {
+  observeGoalUpdateForDraft(state, goal);
+  return state.conflicted ? state.baselineUpdatedAt : state.latestCompatibleUpdatedAt;
 }
 
 export function threadGoalStatusLabel(status: ProviderThreadGoalStatus): string {
@@ -150,86 +204,146 @@ export const ThreadGoalDialog = memo(function ThreadGoalDialog(props: {
   const [mode, setMode] = useState<ThreadGoalDialogMode>(props.mode);
   const [objective, setObjective] = useState(props.seedObjective ?? props.goal?.objective ?? "");
   const [tokenBudgetText, setTokenBudgetText] = useState(
-    props.goal?.tokenBudget === null || props.goal?.tokenBudget === undefined
+    props.mode === "replace" ||
+      props.goal?.tokenBudget === null ||
+      props.goal?.tokenBudget === undefined
       ? ""
       : String(props.goal.tokenBudget),
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replaceConfirmOpen, setReplaceConfirmOpen] = useState(false);
+  const latestGoalRef = useRef(props.goal);
+  const draftConcurrencyRef = useRef<GoalDraftConcurrencyState>(
+    createGoalDraftConcurrency(props.goal),
+  );
+  const operationIdRef = useRef(0);
   const nowMs = useGoalClock(props.open && props.goal?.status === "active" && props.isTurnRunning);
 
   useEffect(() => {
-    if (!props.open) return;
+    latestGoalRef.current = props.goal;
+    if (props.open) {
+      observeGoalUpdateForDraft(draftConcurrencyRef.current, props.goal);
+    }
+  }, [props.goal, props.open]);
+
+  useEffect(() => {
+    if (!props.open) {
+      operationIdRef.current += 1;
+      setPending(false);
+      setReplaceConfirmOpen(false);
+      return;
+    }
+    const currentGoal = latestGoalRef.current;
     setMode(props.mode);
-    setObjective(props.seedObjective ?? props.goal?.objective ?? "");
+    setObjective(props.seedObjective ?? currentGoal?.objective ?? "");
     setTokenBudgetText(
       props.mode === "replace" ||
-        props.goal?.tokenBudget === null ||
-        props.goal?.tokenBudget === undefined
+        currentGoal?.tokenBudget === null ||
+        currentGoal?.tokenBudget === undefined
         ? ""
-        : String(props.goal.tokenBudget),
+        : String(currentGoal.tokenBudget),
     );
-    setPending(false);
     setError(null);
     setReplaceConfirmOpen(false);
-  }, [props.goal, props.mode, props.open, props.requestRevision, props.seedObjective]);
+    draftConcurrencyRef.current = createGoalDraftConcurrency(currentGoal);
+  }, [props.mode, props.open, props.requestRevision, props.seedObjective]);
 
+  const enterEditMode = useCallback(() => {
+    const currentGoal = latestGoalRef.current;
+    setMode("edit");
+    setObjective(currentGoal?.objective ?? "");
+    setTokenBudgetText(
+      currentGoal?.tokenBudget === null || currentGoal?.tokenBudget === undefined
+        ? ""
+        : String(currentGoal.tokenBudget),
+    );
+    setError(null);
+    draftConcurrencyRef.current = createGoalDraftConcurrency(currentGoal);
+  }, []);
+
+  const isReplacing = mode === "replace";
   const objectiveCodePoints = Array.from(objective.trim()).length;
   const parsedTokenBudget =
     tokenBudgetText.trim().length === 0 ? null : Number(tokenBudgetText.trim());
   const budgetIsValid =
+    isReplacing ||
     parsedTokenBudget === null ||
     (Number.isSafeInteger(parsedTokenBudget) && parsedTokenBudget > 0);
   const objectiveIsValid =
     objectiveCodePoints > 0 && objectiveCodePoints <= MAX_GOAL_OBJECTIVE_CODE_POINTS;
 
+  const { onOpenChange, onSetGoal } = props;
+
   const runOperation = useCallback(
     async (operation: () => Promise<void>) => {
+      const opId = operationIdRef.current + 1;
+      operationIdRef.current = opId;
       setPending(true);
       setError(null);
       try {
         await operation();
-        props.onOpenChange(false);
+        if (operationIdRef.current === opId) {
+          onOpenChange(false);
+        }
       } catch (cause) {
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : uiText("The goal operation could not be queued.", undefined, undefined, uiLocale),
-        );
+        if (operationIdRef.current === opId) {
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : uiText("The goal operation could not be queued.", undefined, undefined, uiLocale),
+          );
+        }
       } finally {
-        setPending(false);
+        if (operationIdRef.current === opId) {
+          setPending(false);
+        }
       }
     },
-    [props, uiLocale],
+    [onOpenChange, uiLocale],
   );
 
   const commitObjective = useCallback(() => {
     if (!objectiveIsValid || !budgetIsValid) return;
+    const expectedUpdatedAt = resolveExpectedUpdatedAt(
+      draftConcurrencyRef.current,
+      latestGoalRef.current,
+    );
     void runOperation(() =>
-      props.onSetGoal(
-        mode === "replace"
+      onSetGoal(
+        isReplacing
           ? {
               objective: objective.trim(),
               replaceExisting: true,
+              expectedUpdatedAt,
             }
           : {
               objective: objective.trim(),
               tokenBudget: parsedTokenBudget,
+              expectedUpdatedAt,
             },
       ),
     );
-  }, [budgetIsValid, objective, objectiveIsValid, parsedTokenBudget, props, runOperation, mode]);
+  }, [
+    budgetIsValid,
+    isReplacing,
+    objective,
+    objectiveIsValid,
+    onSetGoal,
+    parsedTokenBudget,
+    runOperation,
+  ]);
 
   const requestObjectiveCommit = useCallback(() => {
-    if (mode === "replace" && props.goal !== null && props.confirmReplacement) {
+    if (isReplacing && props.goal !== null && props.confirmReplacement) {
       setReplaceConfirmOpen(true);
       return;
     }
     commitObjective();
-  }, [commitObjective, mode, props.confirmReplacement, props.goal]);
+  }, [commitObjective, isReplacing, props.confirmReplacement, props.goal]);
 
   const isEditor = props.goal === null || mode === "edit" || mode === "replace";
+  const showTokenBudgetField = !isReplacing;
   const effectiveTime =
     props.goal === null
       ? 0
@@ -288,22 +402,24 @@ export const ThreadGoalDialog = memo(function ThreadGoalDialog(props: {
                   </span>
                 </label>
 
-                <label className="grid gap-1.5">
-                  <span className="font-medium text-sm">
-                    {uiText("Token budget", undefined, undefined, uiLocale)}
-                  </span>
-                  <Input
-                    nativeInput
-                    type="number"
-                    min={1}
-                    step={1}
-                    inputMode="numeric"
-                    placeholder={uiText("No limit", undefined, undefined, uiLocale)}
-                    value={tokenBudgetText}
-                    aria-invalid={!budgetIsValid ? "true" : undefined}
-                    onChange={(event) => setTokenBudgetText(event.currentTarget.value)}
-                  />
-                </label>
+                {showTokenBudgetField ? (
+                  <label className="grid gap-1.5">
+                    <span className="font-medium text-sm">
+                      {uiText("Token budget", undefined, undefined, uiLocale)}
+                    </span>
+                    <Input
+                      nativeInput
+                      type="number"
+                      min={1}
+                      step={1}
+                      inputMode="numeric"
+                      placeholder={uiText("No limit", undefined, undefined, uiLocale)}
+                      value={tokenBudgetText}
+                      aria-invalid={!budgetIsValid ? "true" : undefined}
+                      onChange={(event) => setTokenBudgetText(event.currentTarget.value)}
+                    />
+                  </label>
+                ) : null}
               </>
             ) : props.goal !== null ? (
               <>
@@ -359,7 +475,7 @@ export const ThreadGoalDialog = memo(function ThreadGoalDialog(props: {
                   <Trash2Icon />
                   {uiText("Clear", undefined, undefined, uiLocale)}
                 </Button>
-                <Button variant="outline" disabled={pending} onClick={() => setMode("edit")}>
+                <Button variant="outline" disabled={pending} onClick={enterEditMode}>
                   <PencilIcon />
                   {uiText("Edit", undefined, undefined, uiLocale)}
                 </Button>

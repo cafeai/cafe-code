@@ -3413,7 +3413,10 @@ export default function ChatView(props: ChatViewProps) {
         ...(patch.status !== undefined ? { status: patch.status } : {}),
         ...(patch.tokenBudget !== undefined ? { tokenBudget: patch.tokenBudget } : {}),
         ...(patch.replaceExisting !== undefined ? { replaceExisting: patch.replaceExisting } : {}),
-        expectedUpdatedAt: activeThread.goal?.updatedAt ?? null,
+        expectedUpdatedAt:
+          patch.expectedUpdatedAt !== undefined
+            ? patch.expectedUpdatedAt
+            : (activeThread.goal?.updatedAt ?? null),
         createdAt: new Date().toISOString(),
       });
     },
