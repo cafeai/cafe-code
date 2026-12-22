@@ -9,6 +9,7 @@ import {
   UsageStatsReportedCost,
 } from "@cafecode/contracts";
 import { USAGE_TOKEN_FIELDS } from "../../usageStats/tokenDelta.ts";
+import { withWriteTransaction } from "../sqliteTransaction.ts";
 
 import {
   isPersistenceError,
@@ -279,153 +280,152 @@ const makeUsageStatsRepository = Effect.gen(function* () {
   };
 
   const recordAccountingSnapshot: UsageStatsRepositoryShape["recordAccountingSnapshot"] = (input) =>
-    sql
-      .withTransaction(
-        Effect.gen(function* () {
-          // Validate again at the durable boundary: auxiliary callers are local,
-          // but a malformed provider frame must never poison an accounting cursor.
-          const snapshot = yield* decodeAccountingSnapshot(input.snapshot);
-          const rows = yield* sql<{ revision: number; snapshot_json: string }>`
+    withWriteTransaction(
+      sql,
+      Effect.gen(function* () {
+        // Validate again at the durable boundary: auxiliary callers are local,
+        // but a malformed provider frame must never poison an accounting cursor.
+        const snapshot = yield* decodeAccountingSnapshot(input.snapshot);
+        const rows = yield* sql<{ revision: number; snapshot_json: string }>`
         SELECT revision, snapshot_json FROM usage_accounting_checkpoints
         WHERE provider_driver = ${input.provider} AND scope_id = ${snapshot.scopeId}
       `;
-          const row = rows[0];
-          if (row && row.revision >= snapshot.revision) return [];
-          const previous = row ? yield* decodeAccountingCheckpoint(row.snapshot_json) : undefined;
-          const accepted = yield* Effect.try({
-            try: () => {
-              const previousModels = new Map(previous?.models.map((model) => [model.model, model]));
-              const names = new Set<string>();
-              const deltas: Array<typeof UsageStatsTokenBreakdownDayRow.Type> = [];
-              for (const model of snapshot.models) {
-                if (
-                  names.has(model.model) ||
-                  model.cachedInputTokens + model.cacheWriteInputTokens > model.inputTokens ||
-                  model.reasoningOutputTokens > model.outputTokens
-                ) {
-                  throw new Error("Invalid usage accounting model counters.");
-                }
-                names.add(model.model);
-                const prior = previousModels.get(model.model);
-                if (prior && USAGE_TOKEN_FIELDS.some((field) => model[field] < prior[field])) {
-                  throw new Error("Usage accounting counters regressed without a new scope.");
-                }
-                const delta = { ...model, day: input.day, provider: input.provider };
-                const cost =
-                  model.reportedCostMicrousd === undefined
-                    ? undefined
-                    : BigInt(model.reportedCostMicrousd);
-                const priorCost =
-                  prior?.reportedCostMicrousd === undefined
-                    ? undefined
-                    : BigInt(prior.reportedCostMicrousd);
-                if (priorCost !== undefined && (cost === undefined || cost < priorCost))
-                  throw new Error("Reported cost regressed.");
-                const covered =
-                  cost !== undefined
-                    ? model.inputTokens +
-                      model.outputTokens -
-                      (priorCost !== undefined ? prior!.inputTokens + prior!.outputTokens : 0)
-                    : undefined;
-                if (covered !== undefined && (!Number.isSafeInteger(covered) || covered < 0))
-                  throw new Error("Invalid reported cost coverage.");
-                for (const field of USAGE_TOKEN_FIELDS)
-                  delta[field] = model[field] - (prior?.[field] ?? 0);
-                const five = model.cacheWrite5mInputTokens ?? 0;
-                const hour = model.cacheWrite1hInputTokens ?? 0;
-                const previousFive = prior?.cacheWrite5mInputTokens ?? 0;
-                const previousHour = prior?.cacheWrite1hInputTokens ?? 0;
-                if (
-                  five < previousFive ||
-                  hour < previousHour ||
-                  five - previousFive > delta.cacheWriteInputTokens - (hour - previousHour)
-                )
-                  throw new Error("Usage accounting changed a settled cache duration.");
-                delta.cacheWrite5mInputTokens = five - previousFive;
-                delta.cacheWrite1hInputTokens = hour - previousHour;
-                // Fresh input and non-reasoning output are disjoint billed buckets
-                // too. Monotone parent/subset counters alone allow an old request's
-                // fresh tokens to be reclassified as cache on a later day, producing
-                // an impossible increment with cache > input and inflated costs.
-                if (
-                  delta.cachedInputTokens > delta.inputTokens - delta.cacheWriteInputTokens ||
-                  delta.reasoningOutputTokens > delta.outputTokens
-                ) {
-                  throw new Error("Usage accounting changed a previously settled token category.");
-                }
-                if (
-                  input.enabled &&
-                  (USAGE_TOKEN_FIELDS.some((field) => delta[field] > 0) || cost !== undefined)
-                )
-                  deltas.push({
-                    ...delta,
-                    ...(cost !== undefined
-                      ? {
-                          reportedCost: {
-                            microusd: String(cost - (priorCost ?? 0n)),
-                            tokens: covered!,
-                          },
-                        }
-                      : {}),
-                  });
+        const row = rows[0];
+        if (row && row.revision >= snapshot.revision) return [];
+        const previous = row ? yield* decodeAccountingCheckpoint(row.snapshot_json) : undefined;
+        const accepted = yield* Effect.try({
+          try: () => {
+            const previousModels = new Map(previous?.models.map((model) => [model.model, model]));
+            const names = new Set<string>();
+            const deltas: Array<typeof UsageStatsTokenBreakdownDayRow.Type> = [];
+            for (const model of snapshot.models) {
+              if (
+                names.has(model.model) ||
+                model.cachedInputTokens + model.cacheWriteInputTokens > model.inputTokens ||
+                model.reasoningOutputTokens > model.outputTokens
+              ) {
+                throw new Error("Invalid usage accounting model counters.");
               }
-              if (previous?.models.some((model) => !names.has(model.model))) {
-                throw new Error("Usage accounting snapshot omitted an existing model.");
+              names.add(model.model);
+              const prior = previousModels.get(model.model);
+              if (prior && USAGE_TOKEN_FIELDS.some((field) => model[field] < prior[field])) {
+                throw new Error("Usage accounting counters regressed without a new scope.");
               }
-              return deltas;
-            },
-            catch: toPersistenceDecodeCauseError(
-              "UsageStatsRepository.recordAccountingSnapshot:validate",
-            ),
-          });
-          const snapshotJson = yield* encodeAccountingCheckpoint(snapshot);
-          yield* sql`
+              const delta = { ...model, day: input.day, provider: input.provider };
+              const cost =
+                model.reportedCostMicrousd === undefined
+                  ? undefined
+                  : BigInt(model.reportedCostMicrousd);
+              const priorCost =
+                prior?.reportedCostMicrousd === undefined
+                  ? undefined
+                  : BigInt(prior.reportedCostMicrousd);
+              if (priorCost !== undefined && (cost === undefined || cost < priorCost))
+                throw new Error("Reported cost regressed.");
+              const covered =
+                cost !== undefined
+                  ? model.inputTokens +
+                    model.outputTokens -
+                    (priorCost !== undefined ? prior!.inputTokens + prior!.outputTokens : 0)
+                  : undefined;
+              if (covered !== undefined && (!Number.isSafeInteger(covered) || covered < 0))
+                throw new Error("Invalid reported cost coverage.");
+              for (const field of USAGE_TOKEN_FIELDS)
+                delta[field] = model[field] - (prior?.[field] ?? 0);
+              const five = model.cacheWrite5mInputTokens ?? 0;
+              const hour = model.cacheWrite1hInputTokens ?? 0;
+              const previousFive = prior?.cacheWrite5mInputTokens ?? 0;
+              const previousHour = prior?.cacheWrite1hInputTokens ?? 0;
+              if (
+                five < previousFive ||
+                hour < previousHour ||
+                five - previousFive > delta.cacheWriteInputTokens - (hour - previousHour)
+              )
+                throw new Error("Usage accounting changed a settled cache duration.");
+              delta.cacheWrite5mInputTokens = five - previousFive;
+              delta.cacheWrite1hInputTokens = hour - previousHour;
+              // Fresh input and non-reasoning output are disjoint billed buckets
+              // too. Monotone parent/subset counters alone allow an old request's
+              // fresh tokens to be reclassified as cache on a later day, producing
+              // an impossible increment with cache > input and inflated costs.
+              if (
+                delta.cachedInputTokens > delta.inputTokens - delta.cacheWriteInputTokens ||
+                delta.reasoningOutputTokens > delta.outputTokens
+              ) {
+                throw new Error("Usage accounting changed a previously settled token category.");
+              }
+              if (
+                input.enabled &&
+                (USAGE_TOKEN_FIELDS.some((field) => delta[field] > 0) || cost !== undefined)
+              )
+                deltas.push({
+                  ...delta,
+                  ...(cost !== undefined
+                    ? {
+                        reportedCost: {
+                          microusd: String(cost - (priorCost ?? 0n)),
+                          tokens: covered!,
+                        },
+                      }
+                    : {}),
+                });
+            }
+            if (previous?.models.some((model) => !names.has(model.model))) {
+              throw new Error("Usage accounting snapshot omitted an existing model.");
+            }
+            return deltas;
+          },
+          catch: toPersistenceDecodeCauseError(
+            "UsageStatsRepository.recordAccountingSnapshot:validate",
+          ),
+        });
+        const snapshotJson = yield* encodeAccountingCheckpoint(snapshot);
+        yield* sql`
         INSERT INTO usage_accounting_checkpoints (provider_driver, scope_id, revision, snapshot_json)
         VALUES (${input.provider}, ${snapshot.scopeId}, ${snapshot.revision}, ${snapshotJson})
         ON CONFLICT (provider_driver, scope_id) DO UPDATE SET
           revision = excluded.revision, snapshot_json = excluded.snapshot_json
       `;
-          // The checkpoint and its increments commit together. A repeated event
-          // after a lost acknowledgement, daemon overlap, or backend restart can
-          // therefore neither lose one side nor charge an observation twice.
-          for (const delta of accepted) {
-            yield* upsertUsageStatsDayDelta({ ...delta, generatingMs: 0, userMessages: 0 });
-            yield* upsertUsageStatsTokenBreakdownDelta(delta);
-            if (delta.reportedCost !== undefined) {
-              const rows = yield* sql<{
-                reported_cost_json: string | null;
-              }>`SELECT reported_cost_json FROM usage_stats_token_breakdown_days WHERE day = ${delta.day} AND provider_driver = ${delta.provider} AND model = ${delta.model}`;
-              const previous = rows[0]?.reported_cost_json
-                ? yield* Schema.decodeUnknownEffect(Schema.fromJsonString(UsageStatsReportedCost))(
-                    rows[0].reported_cost_json,
-                  ).pipe(
-                    Effect.mapError(
-                      toPersistenceDecodeCauseError("UsageStatsRepository:reportedCost"),
-                    ),
-                  )
-                : undefined;
-              const cost = yield* Schema.decodeUnknownEffect(UsageStatsReportedCost)({
-                microusd: String(
-                  BigInt(previous?.microusd ?? "0") + BigInt(delta.reportedCost.microusd),
-                ),
-                tokens: (previous?.tokens ?? 0) + delta.reportedCost.tokens,
-              }).pipe(
-                Effect.mapError(toPersistenceDecodeCauseError("UsageStatsRepository:reportedCost")),
-              );
-              yield* sql`UPDATE usage_stats_token_breakdown_days SET reported_cost_json = ${encodeReportedCost(cost)} WHERE day = ${delta.day} AND provider_driver = ${delta.provider} AND model = ${delta.model}`;
-            }
+        // The checkpoint and its increments commit together. A repeated event
+        // after a lost acknowledgement, daemon overlap, or backend restart can
+        // therefore neither lose one side nor charge an observation twice.
+        for (const delta of accepted) {
+          yield* upsertUsageStatsDayDelta({ ...delta, generatingMs: 0, userMessages: 0 });
+          yield* upsertUsageStatsTokenBreakdownDelta(delta);
+          if (delta.reportedCost !== undefined) {
+            const rows = yield* sql<{
+              reported_cost_json: string | null;
+            }>`SELECT reported_cost_json FROM usage_stats_token_breakdown_days WHERE day = ${delta.day} AND provider_driver = ${delta.provider} AND model = ${delta.model}`;
+            const previous = rows[0]?.reported_cost_json
+              ? yield* Schema.decodeUnknownEffect(Schema.fromJsonString(UsageStatsReportedCost))(
+                  rows[0].reported_cost_json,
+                ).pipe(
+                  Effect.mapError(
+                    toPersistenceDecodeCauseError("UsageStatsRepository:reportedCost"),
+                  ),
+                )
+              : undefined;
+            const cost = yield* Schema.decodeUnknownEffect(UsageStatsReportedCost)({
+              microusd: String(
+                BigInt(previous?.microusd ?? "0") + BigInt(delta.reportedCost.microusd),
+              ),
+              tokens: (previous?.tokens ?? 0) + delta.reportedCost.tokens,
+            }).pipe(
+              Effect.mapError(toPersistenceDecodeCauseError("UsageStatsRepository:reportedCost")),
+            );
+            yield* sql`UPDATE usage_stats_token_breakdown_days SET reported_cost_json = ${encodeReportedCost(cost)} WHERE day = ${delta.day} AND provider_driver = ${delta.provider} AND model = ${delta.model}`;
           }
-          return accepted;
-        }),
-      )
-      .pipe(
-        Effect.mapError(
-          toPersistenceSqlOrDecodeError(
-            "UsageStatsRepository.recordAccountingSnapshot:query",
-            "UsageStatsRepository.recordAccountingSnapshot:decode",
-          ),
+        }
+        return accepted;
+      }),
+    ).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "UsageStatsRepository.recordAccountingSnapshot:query",
+          "UsageStatsRepository.recordAccountingSnapshot:decode",
         ),
-      );
+      ),
+    );
 
   return {
     listDays,

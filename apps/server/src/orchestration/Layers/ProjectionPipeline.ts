@@ -26,6 +26,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { materializedSubagentLimitFields } from "../sessionSubagentLimits.ts";
 
 import { toPersistenceSqlError, type ProjectionRepositoryError } from "../../persistence/Errors.ts";
+import { withWriteTransaction } from "../../persistence/sqliteTransaction.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ProjectionPendingApprovalRepository } from "../../persistence/Services/ProjectionPendingApprovals.ts";
 import { ProjectionProjectRepository } from "../../persistence/Services/ProjectionProjects.ts";
@@ -3268,7 +3269,8 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
 
       const attachmentSideEffects = deferred ?? createEmptyAttachmentSideEffects();
 
-      yield* sql.withTransaction(
+      yield* withWriteTransaction(
+        sql,
         Effect.forEach(
           targetProjectors,
           (projector) => projector.apply(event, attachmentSideEffects),

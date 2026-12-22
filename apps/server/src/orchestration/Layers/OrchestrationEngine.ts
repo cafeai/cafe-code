@@ -32,6 +32,7 @@ import {
 } from "../../observability/Metrics.ts";
 import { haveSameAttachmentContent } from "../../attachmentContentCommitment.ts";
 import { toPersistenceSqlError } from "../../persistence/Errors.ts";
+import { withWriteTransaction } from "../../persistence/sqliteTransaction.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
 import {
@@ -1125,342 +1126,338 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         if (envelope.command.type === "thread.follow-up.enqueue") {
           yield* assertFollowUpMessageIdentityAvailable(envelope.command);
         }
-        const committedCommand = yield* sql
-          .withTransaction(
-            Effect.gen(function* () {
-              let decisionReadModel = commandReadModel;
-              if (questionResolutionCommand !== undefined) {
-                // Acquire the writer before reading the exact saved activity.
-                // Fresh handled indexes merge even across independent clients;
-                // a cache miss or stale cache is never question availability.
-                yield* sql`UPDATE projection_threads SET updated_at = updated_at
+        const committedCommand = yield* withWriteTransaction(
+          sql,
+          Effect.gen(function* () {
+            let decisionReadModel = commandReadModel;
+            if (questionResolutionCommand !== undefined) {
+              // Acquire the writer before reading the exact saved activity.
+              // Fresh handled indexes merge even across independent clients;
+              // a cache miss or stale cache is never question availability.
+              yield* sql`UPDATE projection_threads SET updated_at = updated_at
                   WHERE thread_id = ${questionResolutionCommand.threadId}`;
-                // Another backend connection may have changed the mode,
-                // model or availability after this engine populated its
-                // command cache. Reuse the existing bounded projection query
-                // under the writer rather than turning cached intent into
-                // present send authority.
-                const persistedThread = yield* projectionSnapshotQuery.getThreadShellById(
-                  questionResolutionCommand.threadId,
-                );
-                if (Option.isNone(persistedThread))
-                  return yield* new OrchestrationCommandInvariantError({
-                    commandType: questionResolutionCommand.type,
-                    detail: "This chat is no longer available for a question response.",
-                  });
-                const activity = yield* readPersistedQuestionActivity(
-                  sql,
-                  questionResolutionCommand,
-                );
-                decisionReadModel = {
-                  ...commandReadModel,
-                  threads: commandReadModel.threads.map((thread) =>
-                    thread.id === questionResolutionCommand.threadId
-                      ? {
-                          ...thread,
-                          ...persistedThread.value,
-                          activities: [
-                            ...thread.activities.filter(
-                              (entry) => entry.id !== questionResolutionCommand.activityId,
-                            ),
-                            ...(Option.isSome(activity) ? [activity.value] : []),
-                          ],
-                        }
-                      : thread,
-                  ),
-                };
-              }
-              if (nativeQuestionResponseCommand !== undefined) {
-                yield* sql`UPDATE projection_threads SET updated_at = updated_at
+              // Another backend connection may have changed the mode,
+              // model or availability after this engine populated its
+              // command cache. Reuse the existing bounded projection query
+              // under the writer rather than turning cached intent into
+              // present send authority.
+              const persistedThread = yield* projectionSnapshotQuery.getThreadShellById(
+                questionResolutionCommand.threadId,
+              );
+              if (Option.isNone(persistedThread))
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: questionResolutionCommand.type,
+                  detail: "This chat is no longer available for a question response.",
+                });
+              const activity = yield* readPersistedQuestionActivity(sql, questionResolutionCommand);
+              decisionReadModel = {
+                ...commandReadModel,
+                threads: commandReadModel.threads.map((thread) =>
+                  thread.id === questionResolutionCommand.threadId
+                    ? {
+                        ...thread,
+                        ...persistedThread.value,
+                        activities: [
+                          ...thread.activities.filter(
+                            (entry) => entry.id !== questionResolutionCommand.activityId,
+                          ),
+                          ...(Option.isSome(activity) ? [activity.value] : []),
+                        ],
+                      }
+                    : thread,
+                ),
+              };
+            }
+            if (nativeQuestionResponseCommand !== undefined) {
+              yield* sql`UPDATE projection_threads SET updated_at = updated_at
                   WHERE thread_id = ${nativeQuestionResponseCommand.threadId}`;
-                const persistedThread = yield* projectionSnapshotQuery.getThreadShellById(
-                  nativeQuestionResponseCommand.threadId,
-                );
-                if (Option.isNone(persistedThread))
-                  return yield* new OrchestrationCommandInvariantError({
-                    commandType: nativeQuestionResponseCommand.type,
-                    detail: "This chat is no longer available for a question response.",
-                  });
-                const activity = yield* readPersistedUserInputActivity(
-                  sql,
-                  nativeQuestionResponseCommand,
-                );
-                decisionReadModel = {
-                  ...decisionReadModel,
-                  threads: decisionReadModel.threads.map((thread) =>
-                    thread.id === nativeQuestionResponseCommand.threadId
-                      ? {
-                          ...thread,
-                          ...persistedThread.value,
-                          activities: [
-                            ...thread.activities.filter(
-                              (entry) =>
-                                !(
-                                  (entry.kind === "user-input.requested" ||
-                                    entry.kind === "user-input.resolved") &&
-                                  readRecord(entry.payload)?.requestId ===
-                                    nativeQuestionResponseCommand.requestId
-                                ),
-                            ),
-                            ...(Option.isSome(activity) ? [activity.value] : []),
-                          ],
-                        }
-                      : thread,
-                  ),
-                };
-              }
-              if (guardedForkCommand !== undefined) {
-                // Reserve the SQLite writer before reading exact source and
-                // project authority. This closes same-thread/project races
-                // across both queued commands and other database connections.
-                yield* sql`UPDATE projection_threads SET updated_at = updated_at
+              const persistedThread = yield* projectionSnapshotQuery.getThreadShellById(
+                nativeQuestionResponseCommand.threadId,
+              );
+              if (Option.isNone(persistedThread))
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: nativeQuestionResponseCommand.type,
+                  detail: "This chat is no longer available for a question response.",
+                });
+              const activity = yield* readPersistedUserInputActivity(
+                sql,
+                nativeQuestionResponseCommand,
+              );
+              decisionReadModel = {
+                ...decisionReadModel,
+                threads: decisionReadModel.threads.map((thread) =>
+                  thread.id === nativeQuestionResponseCommand.threadId
+                    ? {
+                        ...thread,
+                        ...persistedThread.value,
+                        activities: [
+                          ...thread.activities.filter(
+                            (entry) =>
+                              !(
+                                (entry.kind === "user-input.requested" ||
+                                  entry.kind === "user-input.resolved") &&
+                                readRecord(entry.payload)?.requestId ===
+                                  nativeQuestionResponseCommand.requestId
+                              ),
+                          ),
+                          ...(Option.isSome(activity) ? [activity.value] : []),
+                        ],
+                      }
+                    : thread,
+                ),
+              };
+            }
+            if (guardedForkCommand !== undefined) {
+              // Reserve the SQLite writer before reading exact source and
+              // project authority. This closes same-thread/project races
+              // across both queued commands and other database connections.
+              yield* sql`UPDATE projection_threads SET updated_at = updated_at
                   WHERE thread_id = ${guardedForkCommand.sourceThreadId}`;
+              if (
+                (yield* readThreadForkSourceVersion(sql, guardedForkCommand.sourceThreadId)) !==
+                guardedForkCommand.sourceVersion
+              ) {
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: guardedForkCommand.type,
+                  detail: "The source context changed during native fork preparation. Try again.",
+                });
+              }
+              if (guardedForkCommand.messageCutoff !== undefined) {
+                // Startup deliberately omits transcript/checkpoint bodies.
+                // Read only this bounded source under the same writer/CAS;
+                // an empty command cache is not evidence a message vanished.
+                const messageCount = yield* projectionSnapshotQuery.getThreadForkMessageCount(
+                  guardedForkCommand.sourceThreadId,
+                );
+                const source = yield* projectionSnapshotQuery.getThreadDetailById(
+                  guardedForkCommand.sourceThreadId,
+                );
                 if (
-                  (yield* readThreadForkSourceVersion(sql, guardedForkCommand.sourceThreadId)) !==
-                  guardedForkCommand.sourceVersion
+                  Option.isNone(source) ||
+                  messageCount > 2000 ||
+                  messageCount !== source.value.messages.length
                 ) {
                   return yield* new OrchestrationCommandInvariantError({
                     commandType: guardedForkCommand.type,
-                    detail: "The source context changed during native fork preparation. Try again.",
+                    detail: "The selected fork has no complete persisted source history.",
                   });
                 }
-                if (guardedForkCommand.messageCutoff !== undefined) {
-                  // Startup deliberately omits transcript/checkpoint bodies.
-                  // Read only this bounded source under the same writer/CAS;
-                  // an empty command cache is not evidence a message vanished.
-                  const messageCount = yield* projectionSnapshotQuery.getThreadForkMessageCount(
-                    guardedForkCommand.sourceThreadId,
-                  );
-                  const source = yield* projectionSnapshotQuery.getThreadDetailById(
-                    guardedForkCommand.sourceThreadId,
-                  );
-                  if (
-                    Option.isNone(source) ||
-                    messageCount > 2000 ||
-                    messageCount !== source.value.messages.length
-                  ) {
-                    return yield* new OrchestrationCommandInvariantError({
-                      commandType: guardedForkCommand.type,
-                      detail: "The selected fork has no complete persisted source history.",
-                    });
-                  }
-                  decisionReadModel = {
-                    ...commandReadModel,
-                    threads: commandReadModel.threads.map((thread) =>
-                      thread.id === guardedForkCommand.sourceThreadId ? source.value : thread,
-                    ),
-                  };
-                }
+                decisionReadModel = {
+                  ...commandReadModel,
+                  threads: commandReadModel.threads.map((thread) =>
+                    thread.id === guardedForkCommand.sourceThreadId ? source.value : thread,
+                  ),
+                };
               }
-              if (guardedRevertCommand !== undefined) {
-                // A deferred SQLite transaction is not yet a writer. Take the
-                // writer before reading authority so a second connection cannot
-                // accept a prompt, settings change or Stop between this read
-                // and publication of the destructive thread.reverted event.
-                // This leaves the indexing completeness boundary unchanged.
-                yield* sql`UPDATE orchestration_runtime_recovery_control_state
+            }
+            if (guardedRevertCommand !== undefined) {
+              // A deferred SQLite transaction is not yet a writer. Take the
+              // writer before reading authority so a second connection cannot
+              // accept a prompt, settings change or Stop between this read
+              // and publication of the destructive thread.reverted event.
+              // This leaves the indexing completeness boundary unchanged.
+              yield* sql`UPDATE orchestration_runtime_recovery_control_state
                   SET singleton = singleton WHERE singleton = 1`;
-                const [latestControl] = yield* sql<{ sequence: number }>`
+              const [latestControl] = yield* sql<{ sequence: number }>`
                   SELECT sequence FROM orchestration_runtime_recovery_controls
                     INDEXED BY idx_runtime_recovery_controls_thread_sequence
                   WHERE thread_id = ${guardedRevertCommand.threadId}
                   ORDER BY sequence DESC LIMIT 1
                 `;
-                // Missing authority is a refusal, including expected zero.
-                // Receipt replays were handled above and do not repeat this
-                // destructive transition after its own event changes the head.
-                if (latestControl?.sequence !== guardedRevertCommand.expectedControlSequence) {
-                  return yield* new OrchestrationCommandInvariantError({
-                    commandType: guardedRevertCommand.type,
-                    detail:
-                      "Conversation rewind completion was superseded by a newer thread control.",
-                  });
-                }
+              // Missing authority is a refusal, including expected zero.
+              // Receipt replays were handled above and do not repeat this
+              // destructive transition after its own event changes the head.
+              if (latestControl?.sequence !== guardedRevertCommand.expectedControlSequence) {
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: guardedRevertCommand.type,
+                  detail:
+                    "Conversation rewind completion was superseded by a newer thread control.",
+                });
               }
-              const eventBase =
-                ordinaryEventBase ??
-                (yield* decide(
-                  scheduledCommand !== undefined &&
-                    (yield* verifyScheduledFollowUpAdmission(scheduledCommand).pipe(
-                      Effect.provideService(SqlClient.SqlClient, sql),
-                    )),
-                  decisionReadModel,
-                  followUpDispatchCommand !== undefined &&
-                    (yield* verifyFollowUpQueueDispatchAdmission(followUpDispatchCommand).pipe(
-                      Effect.provideService(SqlClient.SqlClient, sql),
-                    )),
-                ));
-              const eventBases = Array.isArray(eventBase) ? eventBase : [eventBase];
-              if (
-                envelope.command.type === "thread.follow-up.dispatch" ||
-                envelope.command.type === "thread.follow-up.send-now"
-              ) {
-                const followUpThreadId = envelope.command.threadId;
-                const followUpCommandId = envelope.command.commandId;
-                const sentMessageEvent = eventBases.find(
-                  (
-                    event,
-                  ): event is Omit<
-                    Extract<OrchestrationEvent, { type: "thread.message-sent" }>,
-                    "sequence"
-                  > => event.type === "thread.message-sent",
+            }
+            const eventBase =
+              ordinaryEventBase ??
+              (yield* decide(
+                scheduledCommand !== undefined &&
+                  (yield* verifyScheduledFollowUpAdmission(scheduledCommand).pipe(
+                    Effect.provideService(SqlClient.SqlClient, sql),
+                  )),
+                decisionReadModel,
+                followUpDispatchCommand !== undefined &&
+                  (yield* verifyFollowUpQueueDispatchAdmission(followUpDispatchCommand).pipe(
+                    Effect.provideService(SqlClient.SqlClient, sql),
+                  )),
+              ));
+            const eventBases = Array.isArray(eventBase) ? eventBase : [eventBase];
+            if (
+              envelope.command.type === "thread.follow-up.dispatch" ||
+              envelope.command.type === "thread.follow-up.send-now"
+            ) {
+              const followUpThreadId = envelope.command.threadId;
+              const followUpCommandId = envelope.command.commandId;
+              const sentMessageEvent = eventBases.find(
+                (
+                  event,
+                ): event is Omit<
+                  Extract<OrchestrationEvent, { type: "thread.message-sent" }>,
+                  "sequence"
+                > => event.type === "thread.message-sent",
+              );
+              if (sentMessageEvent) {
+                const targetThread = decisionReadModel.threads.find(
+                  (thread) => thread.id === followUpThreadId,
                 );
-                if (sentMessageEvent) {
-                  const targetThread = decisionReadModel.threads.find(
-                    (thread) => thread.id === followUpThreadId,
-                  );
-                  yield* assertUserMessageIdentityAvailable({
-                    type: "thread.turn.start",
-                    commandId: followUpCommandId,
-                    threadId: sentMessageEvent.payload.threadId,
-                    message: {
-                      messageId: sentMessageEvent.payload.messageId,
-                      role: "user",
-                      text: sentMessageEvent.payload.text,
-                      attachments: sentMessageEvent.payload.attachments ?? [],
-                    },
-                    runtimeMode: targetThread?.runtimeMode ?? "full-access",
-                    interactionMode: targetThread?.interactionMode ?? "default",
-                    createdAt: sentMessageEvent.payload.createdAt,
-                  });
-                }
-              }
-              if (envelope.command.type === "thread.async-question.answer") {
-                const answerCommand = envelope.command;
-                // The management command expands into an ordinary message
-                // only after its exact saved question was re-read. Apply the
-                // same durable message identity/attachment/retry admission
-                // used by a direct user submission before appending any part
-                // of its atomic answer/handled/notice transaction.
-                const message = eventBases.find(
-                  (
-                    event,
-                  ): event is Omit<
-                    Extract<OrchestrationEvent, { type: "thread.message-sent" }>,
-                    "sequence"
-                  > => event.type === "thread.message-sent",
-                );
-                const target = decisionReadModel.threads.find(
-                  (thread) => thread.id === answerCommand.threadId,
-                );
-                if (
-                  !message ||
-                  message.type !== "thread.message-sent" ||
-                  message.payload.role !== "user" ||
-                  !target
-                )
-                  return yield* new OrchestrationCommandInvariantError({
-                    commandType: answerCommand.type,
-                    detail: "The question answer has no canonical user message.",
-                  });
                 yield* assertUserMessageIdentityAvailable({
                   type: "thread.turn.start",
-                  commandId: answerCommand.commandId,
-                  threadId: answerCommand.threadId,
+                  commandId: followUpCommandId,
+                  threadId: sentMessageEvent.payload.threadId,
                   message: {
-                    messageId: message.payload.messageId,
+                    messageId: sentMessageEvent.payload.messageId,
                     role: "user",
-                    text: message.payload.text,
-                    attachments: message.payload.attachments ?? [],
+                    text: sentMessageEvent.payload.text,
+                    attachments: sentMessageEvent.payload.attachments ?? [],
                   },
-                  runtimeMode: target.runtimeMode,
-                  interactionMode: target.interactionMode,
-                  createdAt: answerCommand.createdAt,
+                  runtimeMode: targetThread?.runtimeMode ?? "full-access",
+                  interactionMode: targetThread?.interactionMode ?? "default",
+                  createdAt: sentMessageEvent.payload.createdAt,
                 });
               }
-              const committedEvents: OrchestrationEvent[] = [];
-              let nextCommandReadModel = decisionReadModel;
-
-              for (const nextEvent of eventBases) {
-                const savedEvent = yield* eventStore.append(nextEvent);
-                nextCommandReadModel = yield* projectCommandReadModelEvent(
-                  nextCommandReadModel,
-                  savedEvent,
-                );
-                yield* projectionPipeline.projectEvent(savedEvent);
-                if (
-                  (savedEvent.type === "thread.turn-start-requested" ||
-                    savedEvent.type === "thread.turn-steer-requested") &&
-                  savedEvent.payload.scheduledFollowUp !== undefined
-                ) {
-                  yield* markScheduledFollowUpAdmitted(savedEvent).pipe(
-                    Effect.provideService(SqlClient.SqlClient, sql),
-                  );
-                }
-                committedEvents.push(savedEvent);
-              }
-              if (guardedForkCommand !== undefined && decisionReadModel !== commandReadModel) {
-                // The fork events affect only the target. Do not retain the
-                // temporary source body or expand every thread's startup cache.
-                nextCommandReadModel = {
-                  ...nextCommandReadModel,
-                  threads: nextCommandReadModel.threads.map((thread) =>
-                    thread.id === guardedForkCommand?.sourceThreadId
-                      ? commandReadModel.threads.find((source) => source.id === thread.id)!
-                      : thread,
-                  ),
-                };
-              }
-
-              const lastSavedEvent = committedEvents.at(-1) ?? null;
-              if (lastSavedEvent === null) {
-                const noopCmd = envelope.command;
-                if (
-                  noopCmd.type === "thread.follow-up.remove" ||
-                  noopCmd.type === "thread.follow-up.clear" ||
-                  noopCmd.type === "thread.follow-up.resume"
-                ) {
-                  const noopAcceptedAt =
-                    noopCmd.type === "thread.follow-up.remove"
-                      ? noopCmd.removedAt
-                      : noopCmd.type === "thread.follow-up.clear"
-                        ? noopCmd.clearedAt
-                        : noopCmd.resumedAt;
-                  yield* commandReceiptRepository.upsert({
-                    commandId: noopCmd.commandId,
-                    aggregateKind: "thread",
-                    aggregateId: noopCmd.threadId,
-                    acceptedAt: noopAcceptedAt,
-                    resultSequence: nextCommandReadModel.snapshotSequence,
-                    status: "accepted",
-                    error: null,
-                  });
-                  return {
-                    committedEvents: [],
-                    lastSequence: nextCommandReadModel.snapshotSequence,
-                    nextCommandReadModel,
-                  } as const;
-                }
+            }
+            if (envelope.command.type === "thread.async-question.answer") {
+              const answerCommand = envelope.command;
+              // The management command expands into an ordinary message
+              // only after its exact saved question was re-read. Apply the
+              // same durable message identity/attachment/retry admission
+              // used by a direct user submission before appending any part
+              // of its atomic answer/handled/notice transaction.
+              const message = eventBases.find(
+                (
+                  event,
+                ): event is Omit<
+                  Extract<OrchestrationEvent, { type: "thread.message-sent" }>,
+                  "sequence"
+                > => event.type === "thread.message-sent",
+              );
+              const target = decisionReadModel.threads.find(
+                (thread) => thread.id === answerCommand.threadId,
+              );
+              if (
+                !message ||
+                message.type !== "thread.message-sent" ||
+                message.payload.role !== "user" ||
+                !target
+              )
                 return yield* new OrchestrationCommandInvariantError({
-                  commandType: envelope.command.type,
-                  detail: "Command produced no events.",
+                  commandType: answerCommand.type,
+                  detail: "The question answer has no canonical user message.",
                 });
-              }
-
-              yield* commandReceiptRepository.upsert({
-                commandId: envelope.command.commandId,
-                aggregateKind: lastSavedEvent.aggregateKind,
-                aggregateId: lastSavedEvent.aggregateId,
-                acceptedAt: lastSavedEvent.occurredAt,
-                resultSequence: lastSavedEvent.sequence,
-                status: "accepted",
-                error: null,
+              yield* assertUserMessageIdentityAvailable({
+                type: "thread.turn.start",
+                commandId: answerCommand.commandId,
+                threadId: answerCommand.threadId,
+                message: {
+                  messageId: message.payload.messageId,
+                  role: "user",
+                  text: message.payload.text,
+                  attachments: message.payload.attachments ?? [],
+                },
+                runtimeMode: target.runtimeMode,
+                interactionMode: target.interactionMode,
+                createdAt: answerCommand.createdAt,
               });
+            }
+            const committedEvents: OrchestrationEvent[] = [];
+            let nextCommandReadModel = decisionReadModel;
 
-              return {
-                committedEvents,
-                lastSequence: lastSavedEvent.sequence,
+            for (const nextEvent of eventBases) {
+              const savedEvent = yield* eventStore.append(nextEvent);
+              nextCommandReadModel = yield* projectCommandReadModelEvent(
                 nextCommandReadModel,
-              } as const;
-            }),
-          )
-          .pipe(
-            Effect.catchTag("SqlError", (sqlError) =>
-              Effect.fail(
-                toPersistenceSqlError("OrchestrationEngine.processEnvelope:transaction")(sqlError),
-              ),
+                savedEvent,
+              );
+              yield* projectionPipeline.projectEvent(savedEvent);
+              if (
+                (savedEvent.type === "thread.turn-start-requested" ||
+                  savedEvent.type === "thread.turn-steer-requested") &&
+                savedEvent.payload.scheduledFollowUp !== undefined
+              ) {
+                yield* markScheduledFollowUpAdmitted(savedEvent).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                );
+              }
+              committedEvents.push(savedEvent);
+            }
+            if (guardedForkCommand !== undefined && decisionReadModel !== commandReadModel) {
+              // The fork events affect only the target. Do not retain the
+              // temporary source body or expand every thread's startup cache.
+              nextCommandReadModel = {
+                ...nextCommandReadModel,
+                threads: nextCommandReadModel.threads.map((thread) =>
+                  thread.id === guardedForkCommand?.sourceThreadId
+                    ? commandReadModel.threads.find((source) => source.id === thread.id)!
+                    : thread,
+                ),
+              };
+            }
+
+            const lastSavedEvent = committedEvents.at(-1) ?? null;
+            if (lastSavedEvent === null) {
+              const noopCmd = envelope.command;
+              if (
+                noopCmd.type === "thread.follow-up.remove" ||
+                noopCmd.type === "thread.follow-up.clear" ||
+                noopCmd.type === "thread.follow-up.resume"
+              ) {
+                const noopAcceptedAt =
+                  noopCmd.type === "thread.follow-up.remove"
+                    ? noopCmd.removedAt
+                    : noopCmd.type === "thread.follow-up.clear"
+                      ? noopCmd.clearedAt
+                      : noopCmd.resumedAt;
+                yield* commandReceiptRepository.upsert({
+                  commandId: noopCmd.commandId,
+                  aggregateKind: "thread",
+                  aggregateId: noopCmd.threadId,
+                  acceptedAt: noopAcceptedAt,
+                  resultSequence: nextCommandReadModel.snapshotSequence,
+                  status: "accepted",
+                  error: null,
+                });
+                return {
+                  committedEvents: [],
+                  lastSequence: nextCommandReadModel.snapshotSequence,
+                  nextCommandReadModel,
+                } as const;
+              }
+              return yield* new OrchestrationCommandInvariantError({
+                commandType: envelope.command.type,
+                detail: "Command produced no events.",
+              });
+            }
+
+            yield* commandReceiptRepository.upsert({
+              commandId: envelope.command.commandId,
+              aggregateKind: lastSavedEvent.aggregateKind,
+              aggregateId: lastSavedEvent.aggregateId,
+              acceptedAt: lastSavedEvent.occurredAt,
+              resultSequence: lastSavedEvent.sequence,
+              status: "accepted",
+              error: null,
+            });
+
+            return {
+              committedEvents,
+              lastSequence: lastSavedEvent.sequence,
+              nextCommandReadModel,
+            } as const;
+          }),
+        ).pipe(
+          Effect.catchTag("SqlError", (sqlError) =>
+            Effect.fail(
+              toPersistenceSqlError("OrchestrationEngine.processEnvelope:transaction")(sqlError),
             ),
-          );
+          ),
+        );
 
         commandReadModel = committedCommand.nextCommandReadModel;
         for (const [index, event] of committedCommand.committedEvents.entries()) {

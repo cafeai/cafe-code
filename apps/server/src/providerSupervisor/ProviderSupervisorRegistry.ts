@@ -21,6 +21,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
+
 interface ProviderSupervisorSessionRow {
   readonly sessionId: string;
   readonly supervisorId: string;
@@ -411,7 +413,8 @@ export const makeProviderSupervisorRegistry: Effect.Effect<
     );
 
   const adoptSession: ProviderSupervisorRegistryShape["adoptSession"] = (input) =>
-    sql.withTransaction(
+    withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         const previous = yield* readRequiredSession(input.sessionId);
         const now = DateTime.formatIso(yield* DateTime.now);
@@ -445,7 +448,8 @@ export const makeProviderSupervisorRegistry: Effect.Effect<
     );
 
   const detachSession: ProviderSupervisorRegistryShape["detachSession"] = (proof) =>
-    sql.withTransaction(
+    withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         yield* requireProof(proof);
         const now = DateTime.formatIso(yield* DateTime.now);
@@ -469,7 +473,8 @@ export const makeProviderSupervisorRegistry: Effect.Effect<
     state,
     detail,
   ) =>
-    sql.withTransaction(
+    withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         yield* requireProof(proof);
         const now = DateTime.formatIso(yield* DateTime.now);
@@ -499,7 +504,8 @@ export const makeProviderSupervisorRegistry: Effect.Effect<
     );
 
   const recordIoEvent: ProviderSupervisorRegistryShape["recordIoEvent"] = (proof, input) =>
-    sql.withTransaction(
+    withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         const cursorError = requirePositiveInt(input.byteLength, "byteLength", proof.sessionId);
         if (cursorError !== null) {
@@ -552,7 +558,8 @@ export const makeProviderSupervisorRegistry: Effect.Effect<
     proof,
     parserCursor,
   ) =>
-    sql.withTransaction(
+    withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         if (!Number.isFinite(parserCursor) || !Number.isInteger(parserCursor) || parserCursor < 0) {
           return yield* new ProviderSupervisorInvalidCursorError({

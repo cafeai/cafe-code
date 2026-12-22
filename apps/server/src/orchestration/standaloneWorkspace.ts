@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Data from "effect/Data";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 import {
   isStandaloneStableDevice,
   readStandaloneDeviceIdentity,
@@ -164,7 +165,8 @@ export const makeStandaloneWorkspaceStore = Effect.gen(function* () {
     const observed = yield* io((signal) =>
       inspectDirectory(root, create && !rows[0], rows[0], undefined, signal, true, retainRoot),
     );
-    yield* sql.withTransaction(
+    yield* withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         const previous = rows[0];
         if (previous && previous.directoryDevice !== observed.directoryDevice) {
@@ -406,7 +408,8 @@ export const makeStandaloneWorkspaceStore = Effect.gen(function* () {
   ) {
     // Serialize reference release with fork admission. Two concurrent deletes
     // cannot both see the other owner and leave an unowned directory behind.
-    const row = yield* sql.withTransaction(
+    const row = yield* withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         const [current] = yield* ownership(threadId);
         if (!current) return undefined;

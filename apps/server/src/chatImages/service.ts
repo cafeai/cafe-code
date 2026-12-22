@@ -9,6 +9,7 @@ import * as Struct from "effect/Struct";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeStandaloneWorkspaceStore } from "../orchestration/standaloneWorkspace.ts";
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 import { markdownImageSources, readWorkspaceImage } from "./source.ts";
 
 const decodeMetadata = Schema.decodeUnknownSync(ChatImageMetadata);
@@ -88,7 +89,8 @@ export const makeChatImages = Effect.gen(function* () {
             if (result._tag === "Failure") continue;
             const { bytes, ...metadata } = result.success;
             const digest = createHash("sha256").update(bytes).digest("hex");
-            yield* sql.withTransaction(
+            yield* withWriteTransaction(
+              sql,
               Effect.gen(function* () {
                 // Recheck ownership after file I/O in the transaction that
                 // binds the bytes. An append can change Markdown structure,

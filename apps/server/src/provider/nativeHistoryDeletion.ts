@@ -9,6 +9,7 @@ import type {
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 import type { ProviderInstance } from "./ProviderDriver.ts";
 import { historyDigest, type NativeHistory, type NativeHistoryTarget } from "./nativeHistory.ts";
 
@@ -181,7 +182,8 @@ export function makeNativeHistoryDeletion<OwnerError, SettingsError>(options: {
       // Do no provider I/O under SQLite's writer lock. Compare the exact set,
       // including cross-chat references, and reserve each row once. A failed
       // or uncertain purge never grants a second destructive attempt.
-      yield* sql.withTransaction(
+      yield* withWriteTransaction(
+        sql,
         Effect.gen(function* () {
           const [chat] = yield* sql<{
             id: string;

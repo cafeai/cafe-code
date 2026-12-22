@@ -13,6 +13,8 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
+
 export interface ThreadReadStateChange {
   readonly threadId: ThreadId;
   readonly lastReadAt: IsoDateTime;
@@ -83,10 +85,10 @@ export const makeThreadReadStateService = Effect.gen(function* () {
     // clock can never permanently hide future unread turns on that thread.
     const clampedIso = requestedMs !== null && requestedMs <= nowMs ? input.readAt : nowIso;
 
-    const result = yield* sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const existsRows = yield* sql<{ readonly present: number }>`
+    const result = yield* withWriteTransaction(
+      sql,
+      Effect.gen(function* () {
+        const existsRows = yield* sql<{ readonly present: number }>`
             SELECT 1 AS "present"
             FROM projection_threads
             WHERE thread_id = ${input.threadId}
@@ -95,50 +97,49 @@ export const makeThreadReadStateService = Effect.gen(function* () {
               )
             LIMIT 1
           `;
-          if (existsRows.length === 0) {
-            return {
-              found: false as const,
-              lastReadAt: clampedIso,
-              changed: false,
-            };
-          }
+        if (existsRows.length === 0) {
+          return {
+            found: false as const,
+            lastReadAt: clampedIso,
+            changed: false,
+          };
+        }
 
-          const existingRows = yield* sql<{ readonly lastReadAt: string }>`
+        const existingRows = yield* sql<{ readonly lastReadAt: string }>`
             SELECT last_read_at AS "lastReadAt"
             FROM projection_thread_read_state
             WHERE thread_id = ${input.threadId}
             LIMIT 1
           `;
-          const previous = existingRows[0]?.lastReadAt ?? null;
-          const nextLastReadAt = maxReadAtIso(previous, clampedIso);
-          const changed = previous === null || nextLastReadAt !== previous;
+        const previous = existingRows[0]?.lastReadAt ?? null;
+        const nextLastReadAt = maxReadAtIso(previous, clampedIso);
+        const changed = previous === null || nextLastReadAt !== previous;
 
-          if (changed) {
-            yield* sql`
+        if (changed) {
+          yield* sql`
               INSERT INTO projection_thread_read_state (thread_id, last_read_at, updated_at)
               VALUES (${input.threadId}, ${nextLastReadAt}, ${nowIso})
               ON CONFLICT (thread_id) DO UPDATE SET
                 last_read_at = excluded.last_read_at,
                 updated_at = excluded.updated_at
             `;
-          }
+        }
 
-          return {
-            found: true as const,
-            lastReadAt: nextLastReadAt,
-            changed,
-          };
-        }),
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new NotificationError({
-              message: "Failed to persist thread read state.",
-              cause,
-            }),
-        ),
-      );
+        return {
+          found: true as const,
+          lastReadAt: nextLastReadAt,
+          changed,
+        };
+      }),
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new NotificationError({
+            message: "Failed to persist thread read state.",
+            cause,
+          }),
+      ),
+    );
 
     if (!result.found) {
       return yield* new NotificationError({

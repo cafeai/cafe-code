@@ -19,6 +19,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/Services/ServerAuth.ts";
 import { SessionCredentialService } from "../auth/Services/SessionCredentialService.ts";
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 
 export interface StoredNativePushSubscription {
   readonly id: string;
@@ -112,25 +113,25 @@ export const makeNativePushRegistry = Effect.gen(function* () {
     const notifyOnUserInput = device.notifyOnUserInput === false ? 0 : 1;
     const uiLocale = device.uiLocale ?? "en";
 
-    yield* sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const existing = yield* sql<{ readonly sessionId: string }>`
+    yield* withWriteTransaction(
+      sql,
+      Effect.gen(function* () {
+        const existing = yield* sql<{ readonly sessionId: string }>`
             SELECT session_id AS "sessionId"
             FROM native_push_subscriptions
             WHERE token = ${device.token}
             LIMIT 1
           `;
-          if (existing.length === 0) {
-            const countRows = yield* sql<{ readonly total: number }>`
+        if (existing.length === 0) {
+          const countRows = yield* sql<{ readonly total: number }>`
               SELECT COUNT(*) AS "total" FROM native_push_subscriptions
             `;
-            if ((countRows[0]?.total ?? 0) >= MAX_NATIVE_PUSH_SUBSCRIPTIONS) {
-              return yield* new NotificationError({
-                message: "Native push subscription limit reached.",
-              });
-            }
-            yield* sql`
+          if ((countRows[0]?.total ?? 0) >= MAX_NATIVE_PUSH_SUBSCRIPTIONS) {
+            return yield* new NotificationError({
+              message: "Native push subscription limit reached.",
+            });
+          }
+          yield* sql`
               INSERT INTO native_push_subscriptions (
                 id, session_id, platform, token,
                 notify_on_completion, notify_on_user_input, ui_locale,
@@ -141,12 +142,12 @@ export const makeNativePushRegistry = Effect.gen(function* () {
                 ${nowIso}, ${nowIso}
               )
             `;
-            return;
-          }
+          return;
+        }
 
-          // Rebind an existing device token to the new authenticated session on
-          // the same physical phone (e.g., after re-pairing or cookie rotation).
-          yield* sql`
+        // Rebind an existing device token to the new authenticated session on
+        // the same physical phone (e.g., after re-pairing or cookie rotation).
+        yield* sql`
             UPDATE native_push_subscriptions
             SET
               session_id = ${owner.sessionId},
@@ -157,18 +158,17 @@ export const makeNativePushRegistry = Effect.gen(function* () {
               updated_at = ${nowIso}
             WHERE token = ${device.token}
           `;
-        }),
-      )
-      .pipe(
-        Effect.mapError((cause) =>
-          isNotificationError(cause)
-            ? cause
-            : new NotificationError({
-                message: "Failed to register native push device.",
-                cause,
-              }),
-        ),
-      );
+      }),
+    ).pipe(
+      Effect.mapError((cause) =>
+        isNotificationError(cause)
+          ? cause
+          : new NotificationError({
+              message: "Failed to register native push device.",
+              cause,
+            }),
+      ),
+    );
   });
 
   const unregister: NativePushRegistryShape["unregister"] = Effect.fn(

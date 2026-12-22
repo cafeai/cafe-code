@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { makeConversationRewindStore } from "./ConversationRewinds.ts";
 import { makeTaskControlJournal } from "../TaskControlJournal.ts";
+import { withWriteTransaction } from "../sqliteTransaction.ts";
 import { normalizeClaudeSubagentHistoryRoot } from "../../provider/claudeSubagentHistoryRoot.ts";
 
 import {
@@ -634,84 +635,83 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
         "ProviderSessionRuntimeRepository.upsertSubagentHistoryBinding:encodeRequest",
       );
 
-      return sql
-        .withTransaction(
-          Effect.gen(function* () {
-            if (claudeHistoryRoot !== undefined) {
-              const previous = Option.getOrUndefined(
-                yield* getSubagentHistoryRootRow({
-                  threadId: binding.threadId,
-                  turnId: binding.turnId,
-                }).pipe(Effect.mapError(mapUpsertError)),
-              );
-              const previousClaudeRoot =
-                previous?.providerName === "claudeAgent"
-                  ? normalizeClaudeSubagentHistoryRoot(previous.resumeCursor)
-                  : undefined;
-              if (
-                previous !== undefined &&
-                previous.providerInstanceId === binding.providerInstanceId &&
-                previous.cwd === binding.cwd &&
-                previousClaudeRoot?.resume === claudeHistoryRoot.resume
-              ) {
-                // Older valid roots retained the whole resumable checkpoint.
-                // Its counter/maps may change without changing native history
-                // ownership. Preserve those exact stored bytes while allowing
-                // only the same verified UUID/account/cwd to add child tuples.
-                // Incomplete/null legacy roots never enter this equivalence
-                // branch; SQL's unchanged immutable predicate refuses upgrades.
-                root.resumeCursor = previous.resumeCursor;
-              }
-            }
-            const persistedRoot = yield* upsertSubagentHistoryRootRow(root).pipe(
-              Effect.mapError(mapUpsertError),
+      return withWriteTransaction(
+        sql,
+        Effect.gen(function* () {
+          if (claudeHistoryRoot !== undefined) {
+            const previous = Option.getOrUndefined(
+              yield* getSubagentHistoryRootRow({
+                threadId: binding.threadId,
+                turnId: binding.turnId,
+              }).pipe(Effect.mapError(mapUpsertError)),
             );
-            if (Option.isNone(persistedRoot)) {
-              // The SQL conflict predicate intentionally returns no row when any
-              // immutable provenance field differs. Surface only a typed,
-              // redacted signal; never embed cursor/cwd/provider-native values.
-              return yield* new ProviderSubagentHistoryBindingConflictError({
-                operation: "ProviderSessionRuntimeRepository.upsertSubagentHistoryBinding",
-                issue: "immutable-provenance-conflict",
-              });
-            }
-
-            yield* upsertSubagentHistoryChildRow(child).pipe(Effect.mapError(mapUpsertError));
-            yield* pruneSubagentHistoryBindings({ threadId: binding.threadId }).pipe(
-              Effect.mapError(mapUpsertError),
-            );
-            // Removing child rows can orphan roots; prune those before applying
-            // the private-byte budget so every retained byte authorizes at least
-            // one exact child tuple.
-            yield* deleteOrphanedSubagentHistoryRoots({ threadId: binding.threadId }).pipe(
-              Effect.mapError(mapUpsertError),
-            );
-            yield* pruneSubagentHistoryRoots({ threadId: binding.threadId }).pipe(
-              Effect.mapError(mapUpsertError),
-            );
-            // SQLite deployments should enforce both foreign keys, but this
-            // explicit cleanup keeps the invariant fail-closed if a legacy
-            // connection temporarily has foreign_keys disabled.
-            yield* deleteSubagentBindingsWithoutRoots({ threadId: binding.threadId }).pipe(
-              Effect.mapError(mapUpsertError),
-            );
-          }),
-        )
-        .pipe(
-          Effect.mapError((cause): ProviderSessionRuntimeRepositoryError => {
+            const previousClaudeRoot =
+              previous?.providerName === "claudeAgent"
+                ? normalizeClaudeSubagentHistoryRoot(previous.resumeCursor)
+                : undefined;
             if (
-              isPersistenceSqlError(cause) ||
-              isPersistenceDecodeError(cause) ||
-              isProviderSubagentHistoryBindingConflictError(cause)
+              previous !== undefined &&
+              previous.providerInstanceId === binding.providerInstanceId &&
+              previous.cwd === binding.cwd &&
+              previousClaudeRoot?.resume === claudeHistoryRoot.resume
             ) {
-              return cause;
+              // Older valid roots retained the whole resumable checkpoint.
+              // Its counter/maps may change without changing native history
+              // ownership. Preserve those exact stored bytes while allowing
+              // only the same verified UUID/account/cwd to add child tuples.
+              // Incomplete/null legacy roots never enter this equivalence
+              // branch; SQL's unchanged immutable predicate refuses upgrades.
+              root.resumeCursor = previous.resumeCursor;
             }
-            return toPersistenceSqlError(
-              "ProviderSessionRuntimeRepository.upsertSubagentHistoryBinding:transaction",
-            )(cause);
-          }),
-          Effect.asVoid,
-        );
+          }
+          const persistedRoot = yield* upsertSubagentHistoryRootRow(root).pipe(
+            Effect.mapError(mapUpsertError),
+          );
+          if (Option.isNone(persistedRoot)) {
+            // The SQL conflict predicate intentionally returns no row when any
+            // immutable provenance field differs. Surface only a typed,
+            // redacted signal; never embed cursor/cwd/provider-native values.
+            return yield* new ProviderSubagentHistoryBindingConflictError({
+              operation: "ProviderSessionRuntimeRepository.upsertSubagentHistoryBinding",
+              issue: "immutable-provenance-conflict",
+            });
+          }
+
+          yield* upsertSubagentHistoryChildRow(child).pipe(Effect.mapError(mapUpsertError));
+          yield* pruneSubagentHistoryBindings({ threadId: binding.threadId }).pipe(
+            Effect.mapError(mapUpsertError),
+          );
+          // Removing child rows can orphan roots; prune those before applying
+          // the private-byte budget so every retained byte authorizes at least
+          // one exact child tuple.
+          yield* deleteOrphanedSubagentHistoryRoots({ threadId: binding.threadId }).pipe(
+            Effect.mapError(mapUpsertError),
+          );
+          yield* pruneSubagentHistoryRoots({ threadId: binding.threadId }).pipe(
+            Effect.mapError(mapUpsertError),
+          );
+          // SQLite deployments should enforce both foreign keys, but this
+          // explicit cleanup keeps the invariant fail-closed if a legacy
+          // connection temporarily has foreign_keys disabled.
+          yield* deleteSubagentBindingsWithoutRoots({ threadId: binding.threadId }).pipe(
+            Effect.mapError(mapUpsertError),
+          );
+        }),
+      ).pipe(
+        Effect.mapError((cause): ProviderSessionRuntimeRepositoryError => {
+          if (
+            isPersistenceSqlError(cause) ||
+            isPersistenceDecodeError(cause) ||
+            isProviderSubagentHistoryBindingConflictError(cause)
+          ) {
+            return cause;
+          }
+          return toPersistenceSqlError(
+            "ProviderSessionRuntimeRepository.upsertSubagentHistoryBinding:transaction",
+          )(cause);
+        }),
+        Effect.asVoid,
+      );
     };
 
   const getSubagentHistoryBinding: ProviderSessionRuntimeRepositoryShape["getSubagentHistoryBinding"] =

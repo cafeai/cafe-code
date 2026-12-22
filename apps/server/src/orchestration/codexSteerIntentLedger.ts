@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import type * as SqlError from "effect/unstable/sql/SqlError";
 
+import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 import { buildCodexSteerClientCorrelationId } from "../provider/codexSteerCorrelation.ts";
 
 /**
@@ -650,7 +651,8 @@ export function hydrateLegacyUnsettledCodexSteerIntentsForThread(
       }
     }
 
-    yield* sql.withTransaction(
+    yield* withWriteTransaction(
+      sql,
       Effect.gen(function* () {
         const [tombstone] = yield* sql<TombstoneRow>`
           SELECT 1 AS retired

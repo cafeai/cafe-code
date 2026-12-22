@@ -46,6 +46,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type * as SqlError from "effect/unstable/sql/SqlError";
 
+import { withWriteTransaction } from "./persistence/sqliteTransaction.ts";
 import { ServerClientSettingsService } from "./serverClientSettings.ts";
 
 const WorkspaceDeskStateJson = Schema.fromJsonString(WorkspaceDeskState);
@@ -177,7 +178,8 @@ export const WorkspaceStateLive = Layer.effect(
         : null;
       const timestamp = nowIso();
 
-      yield* sql.withTransaction(
+      yield* withWriteTransaction(
+        sql,
         Effect.gen(function* () {
           const check = yield* sql<{
             readonly singleton: number;
@@ -435,21 +437,20 @@ export const WorkspaceStateLive = Layer.effect(
         yield* seedFromLegacyIfEmpty.pipe(
           Effect.mapError((cause) => toWorkspaceError(`Failed to ${operation}.`, cause)),
         );
-        const snapshot = yield* sql
-          .withTransaction(
-            Effect.gen(function* () {
-              yield* body;
-              yield* bumpRevision();
-              return yield* readSnapshotUnlocked;
-            }),
-          )
-          .pipe(
-            Effect.mapError((cause) =>
-              isWorkspaceStateError(cause)
-                ? cause
-                : toWorkspaceError(`Failed to ${operation}.`, cause),
-            ),
-          );
+        const snapshot = yield* withWriteTransaction(
+          sql,
+          Effect.gen(function* () {
+            yield* body;
+            yield* bumpRevision();
+            return yield* readSnapshotUnlocked;
+          }),
+        ).pipe(
+          Effect.mapError((cause) =>
+            isWorkspaceStateError(cause)
+              ? cause
+              : toWorkspaceError(`Failed to ${operation}.`, cause),
+          ),
+        );
         yield* PubSub.publish(changesPubSub, snapshot);
         return snapshot;
       });
