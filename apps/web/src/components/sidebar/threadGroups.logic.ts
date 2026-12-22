@@ -219,6 +219,44 @@ export function collectSidebarGroupDescendants(
   return result;
 }
 
+/**
+ * Expand top-level sidebar rows with every unarchived chat nested beneath their
+ * owned groups (including multi-level nested groups), preserving order and
+ * deduplicating by scoped thread key. Used for collapsed and overflow status
+ * summaries so nested group members are neither dropped nor double-counted.
+ */
+export function collectSidebarThreadsWithGroupDescendants(
+  index: SidebarThreadGroupIndex,
+  roots: readonly SidebarThreadSummary[],
+): SidebarThreadSummary[] {
+  const result: SidebarThreadSummary[] = [];
+  const seen = new Set<string>();
+  const visitNode = (node: SidebarThreadGroupNode, depth: number) => {
+    if (depth > MAX_THREAD_GROUP_DEPTH) return;
+    for (const member of node.members) {
+      if (member.archivedAt !== null) continue;
+      const key = threadKeyOf(member);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(member);
+      for (const child of index.groupsByOwnerKey.get(key) ?? []) {
+        visitNode(child, depth + 1);
+      }
+    }
+  };
+  for (const root of roots) {
+    if (root.archivedAt !== null) continue;
+    const key = threadKeyOf(root);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(root);
+    for (const node of index.groupsByOwnerKey.get(key) ?? []) {
+      visitNode(node, 1);
+    }
+  }
+  return result;
+}
+
 /** Group keys on the path to the routed chat, so it is never hidden. */
 export function sidebarGroupKeysContaining(
   index: SidebarThreadGroupIndex,

@@ -813,3 +813,44 @@ describe("explicit poisoned-history continuation", () => {
     expect(mocks.dispatch).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("unarchiveThread and restoreThread environment API availability (U073-07)", () => {
+  it("rejects instead of silently resolving when the environment API is unavailable and succeeds when connected", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      mocks.readApi.mockReturnValue(undefined);
+
+      await expect(fixture.run(() => actions.unarchiveThread(target))).rejects.toThrow(
+        "Environment API not found for environment fixture",
+      );
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      expect(mocks.refreshArchived).not.toHaveBeenCalled();
+
+      await expect(fixture.run(() => actions.restoreThread(target))).rejects.toThrow(
+        "Environment API not found for environment fixture",
+      );
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      expect(mocks.refreshDeleted).not.toHaveBeenCalled();
+
+      // Connected environment succeeds for both actions and triggers history refresh.
+      mocks.readApi.mockReturnValue({
+        orchestration: { dispatchCommand: mocks.dispatch },
+      });
+
+      await fixture.run(() => actions.unarchiveThread(target));
+      expect(mocks.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "thread.unarchive", threadId: target.threadId }),
+      );
+      expect(mocks.refreshArchived).toHaveBeenCalledExactlyOnceWith(target.environmentId);
+
+      await fixture.run(() => actions.restoreThread(target));
+      expect(mocks.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "thread.restore", threadId: target.threadId }),
+      );
+      expect(mocks.refreshDeleted).toHaveBeenCalledExactlyOnceWith(target.environmentId);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+});

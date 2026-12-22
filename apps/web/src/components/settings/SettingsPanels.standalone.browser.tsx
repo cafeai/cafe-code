@@ -16,6 +16,8 @@ import {
 } from "@tanstack/react-router";
 import { page } from "vitest/browser";
 import { ArchivedThreadsPanel, RecentlyDeletedThreadsPanel } from "./SettingsPanels";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
+import { toastManager } from "../ui/toast";
 import { useStore } from "../../store";
 import { writePrimaryEnvironmentDescriptor } from "../../environments/primary";
 import {
@@ -101,13 +103,16 @@ function registerSecondaryEnvironment(environmentId: EnvironmentId, connected: b
     .patch(environmentId, { connectionState: connected ? "connected" : "disconnected" });
 }
 // History navigation uses the same router context as the real Settings page.
-function render(children: ReactNode) {
+function render(
+  children: ReactNode,
+  mount: (view: ReactNode) => ReturnType<typeof renderReact> = renderReact,
+) {
   const root = createRootRoute({ component: () => children });
   const router = createRouter({
     routeTree: root,
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-  return renderReact(<RouterProvider router={router} />);
+  return mount(<RouterProvider router={router} />);
 }
 function snapshot(title: string): OrchestrationShellSnapshot {
   // Shell-only history fixture: there is deliberately no project or detail.
@@ -126,9 +131,11 @@ function snapshot(title: string): OrchestrationShellSnapshot {
     ],
   } as unknown as OrchestrationShellSnapshot;
 }
-beforeEach(async () => {
-  await page.viewport(1100, 800);
-  await __resetLocalApiForTests();
+let fixture: ReturnType<typeof createScopedBrowserRender>;
+beforeEach(async (context) => {
+  fixture = createScopedBrowserRender(context);
+  await fixture.run(() => page.viewport(1100, 800));
+  await fixture.run(() => __resetLocalApiForTests());
   resetWorkspaceEnvironmentForTests();
   useSavedEnvironmentRegistryStore.setState({ byId: {} });
   useSavedEnvironmentRuntimeStore.setState({ byId: {} });
@@ -164,6 +171,7 @@ beforeEach(async () => {
   mocks.confirm.mockResolvedValue(true);
 });
 afterEach(async () => {
+  await fixture.cleanup();
   delete window.nativeApi;
   useStore.setState({ environmentStateById: {} });
   writePrimaryEnvironmentDescriptor(null);
@@ -347,4 +355,44 @@ describe("standalone history settings", () => {
       await screen.unmount();
     }
   });
+
+  for (const { button, Panel, action, refresh, title } of [
+    {
+      button: "Unarchive",
+      Panel: ArchivedThreadsPanel,
+      action: mocks.unarchive,
+      refresh: mocks.refreshArchived,
+      title: "Could not unarchive chat",
+    },
+    {
+      button: "Restore",
+      Panel: RecentlyDeletedThreadsPanel,
+      action: mocks.restore,
+      refresh: mocks.refreshDeleted,
+      title: "Could not restore chat",
+    },
+  ]) {
+    it(`reports a disconnected ${button} action without refreshing history`, async () => {
+      const toastAdd = vi.spyOn(toastManager, "add").mockReturnValue("toast-err");
+      const owner = fixture;
+      try {
+        action.mockRejectedValueOnce(
+          new Error("Environment API not found for environment history-primary-fixture"),
+        );
+        const screen = await render(<Panel />, owner.render);
+        await owner.run(() => screen.getByRole("button", { name: button, exact: true }).click());
+        await owner.run(() =>
+          vi.waitFor(() =>
+            expect(toastAdd).toHaveBeenCalledWith(
+              expect.objectContaining({ type: "error", title }),
+            ),
+          ),
+        );
+        expect(refresh).not.toHaveBeenCalled();
+      } finally {
+        await owner.cleanup();
+        toastAdd.mockRestore();
+      }
+    });
+  }
 });

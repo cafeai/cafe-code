@@ -254,6 +254,7 @@ import {
 } from "./sidebar/expandedThreadListsStore";
 import {
   buildSidebarThreadGroupIndex,
+  collectSidebarThreadsWithGroupDescendants,
   collectVisibleThreadsFromRoots,
   sidebarRootThreadKey,
   type SidebarThreadGroupIndex,
@@ -1188,8 +1189,12 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
     [entries, expanded, previewCount, sectionExpanded],
   );
   const summarizedThreads = useMemo(
-    () => summarizedEntries.map((entry) => entry.thread),
-    [summarizedEntries],
+    () =>
+      collectSidebarThreadsWithGroupDescendants(
+        threadGroupIndex,
+        summarizedEntries.map((entry) => entry.thread),
+      ),
+    [summarizedEntries, threadGroupIndex],
   );
   // Visible rows resolve their own status; only the summarized rows are read.
   const hiddenSummary = useHiddenThreadStatusSummary(
@@ -1959,13 +1964,30 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     };
   }, [projectThreads, threadSortOrder]);
 
+  const collapsedProjectThreads = useMemo(
+    () =>
+      projectExpanded
+        ? EMPTY_SIDEBAR_THREADS
+        : collectSidebarThreadsWithGroupDescendants(threadGroupIndex, visibleProjectThreads),
+    [projectExpanded, threadGroupIndex, visibleProjectThreads],
+  );
+  const collapsedProjectThreadKeys = useMemo(
+    () =>
+      collapsedProjectThreads.map((thread) =>
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+      ),
+    [collapsedProjectThreads],
+  );
+  const collapsedProjectLastVisitedAtByThreadKey = useLastVisitedAtByThreadKeys(
+    collapsedProjectThreadKeys,
+  );
   const projectStatus = useMemo(() => {
     if (projectExpanded) {
       return null;
     }
     return resolveProjectStatusIndicator(
-      visibleProjectThreads.map((thread) => {
-        const lastVisitedAt = lastVisitedAtByThreadKey.get(
+      collapsedProjectThreads.map((thread) => {
+        const lastVisitedAt = collapsedProjectLastVisitedAtByThreadKey.get(
           scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
         );
         return resolveThreadStatusPill({
@@ -1981,7 +2003,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         });
       }),
     );
-  }, [lastVisitedAtByThreadKey, projectExpanded, scheduledPresence, visibleProjectThreads]);
+  }, [
+    collapsedProjectLastVisitedAtByThreadKey,
+    collapsedProjectThreads,
+    projectExpanded,
+    scheduledPresence,
+  ]);
 
   const pinnedCollapsedThread = useMemo(() => {
     // A chat open inside a group pins its top-level parent instead.
@@ -2024,39 +2051,27 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     visibleProjectThreads,
   ]);
 
-  const hiddenThreadSummary = useMemo(() => {
-    if (!projectExpanded || !hasOverflowingThreads || isThreadListExpanded) {
-      return null;
-    }
-    const hiddenThreads = visibleProjectThreads.slice(sidebarThreadPreviewCount);
-    return uiPresentation.summarizeHiddenThreadStatuses(
-      hiddenThreads.map((thread) => {
-        const lastVisitedAt = lastVisitedAtByThreadKey.get(
-          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-        );
-        return resolveThreadStatusPill({
-          thread: {
-            ...thread,
-            ...(lastVisitedAt !== null && lastVisitedAt !== undefined ? { lastVisitedAt } : {}),
-            scheduledFollowUpAt: readScheduledFollowUpAtFrom(
-              scheduledPresence,
-              thread.environmentId,
-              thread.id,
-            ),
-          },
-        });
-      }),
-    );
-  }, [
-    hasOverflowingThreads,
-    isThreadListExpanded,
-    lastVisitedAtByThreadKey,
-    projectExpanded,
-    scheduledPresence,
-    sidebarThreadPreviewCount,
-    uiPresentation,
-    visibleProjectThreads,
-  ]);
+  const overflowProjectThreads = useMemo(
+    () =>
+      !projectExpanded || !hasOverflowingThreads || isThreadListExpanded
+        ? EMPTY_SIDEBAR_THREADS
+        : collectSidebarThreadsWithGroupDescendants(
+            threadGroupIndex,
+            visibleProjectThreads.slice(sidebarThreadPreviewCount),
+          ),
+    [
+      hasOverflowingThreads,
+      isThreadListExpanded,
+      projectExpanded,
+      sidebarThreadPreviewCount,
+      threadGroupIndex,
+      visibleProjectThreads,
+    ],
+  );
+  const hiddenThreadSummary = useHiddenThreadStatusSummary(
+    overflowProjectThreads,
+    overflowProjectThreads.length > 0,
+  );
 
   const handleProjectButtonClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -2147,14 +2162,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const removeProject = useCallback(
     async (member: SidebarProjectGroupMember, options: { force?: boolean } = {}): Promise<void> => {
-      const memberProjectRef = scopeProjectRef(member.environmentId, member.id);
-      const draftStore = useComposerDraftStore.getState();
-      const projectDraftThread = draftStore.getDraftThreadByProjectRef(memberProjectRef);
-      if (projectDraftThread) {
-        draftStore.clearDraftThread(projectDraftThread.draftId);
-      }
-      draftStore.clearProjectDraftThreadId(memberProjectRef);
-
       const projectApi = readEnvironmentApi(member.environmentId);
       if (!projectApi) {
         throw new Error("Project API unavailable.");
@@ -2166,6 +2173,14 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         projectId: member.id,
         ...(options.force === true ? { force: true } : {}),
       });
+
+      const memberProjectRef = scopeProjectRef(member.environmentId, member.id);
+      const draftStore = useComposerDraftStore.getState();
+      const projectDraftThread = draftStore.getDraftThreadByProjectRef(memberProjectRef);
+      if (projectDraftThread) {
+        draftStore.clearProjectDraftThreadById(memberProjectRef, projectDraftThread.draftId);
+      }
+      draftStore.clearProjectDraftThreadId(memberProjectRef);
     },
     [],
   );
@@ -4773,12 +4788,19 @@ export default function Sidebar() {
   }, []);
   const hiddenProjectThreads = useMemo(
     () =>
-      hiddenProjects.flatMap((project) =>
-        (threadsByProjectKey.get(project.projectKey) ?? []).filter(
-          (thread) => thread.archivedAt === null,
+      collectSidebarThreadsWithGroupDescendants(
+        threadGroupIndex,
+        hiddenProjects.flatMap((project) =>
+          (threadsByProjectKey.get(project.projectKey) ?? []).filter(
+            (thread) =>
+              thread.archivedAt === null &&
+              !threadGroupIndex.nestedThreadKeys.has(
+                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+              ),
+          ),
         ),
       ),
-    [hiddenProjects, threadsByProjectKey],
+    [hiddenProjects, threadGroupIndex, threadsByProjectKey],
   );
   // A collapsed Projects section shows only the open chat's project, shown or
   // hidden, like the collapsed Chats section keeps its open chat.
@@ -4797,18 +4819,26 @@ export default function Sidebar() {
     () =>
       projectsSectionExpanded
         ? EMPTY_SIDEBAR_THREADS
-        : [...shownProjects, ...hiddenProjects]
-            .filter((project) => project.projectKey !== activeRouteProjectKey)
-            .flatMap((project) =>
-              (threadsByProjectKey.get(project.projectKey) ?? []).filter(
-                (thread) => thread.archivedAt === null,
+        : collectSidebarThreadsWithGroupDescendants(
+            threadGroupIndex,
+            [...shownProjects, ...hiddenProjects]
+              .filter((project) => project.projectKey !== activeRouteProjectKey)
+              .flatMap((project) =>
+                (threadsByProjectKey.get(project.projectKey) ?? []).filter(
+                  (thread) =>
+                    thread.archivedAt === null &&
+                    !threadGroupIndex.nestedThreadKeys.has(
+                      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+                    ),
+                ),
               ),
-            ),
+          ),
     [
       activeRouteProjectKey,
       hiddenProjects,
       projectsSectionExpanded,
       shownProjects,
+      threadGroupIndex,
       threadsByProjectKey,
     ],
   );
@@ -5176,7 +5206,7 @@ export default function Sidebar() {
   useEffect(() => {
     const onMouseDown = (event: globalThis.MouseEvent) => {
       if (!useThreadSelectionStore.getState().hasSelection()) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
+      const target = event.target instanceof Node ? event.target : null;
       if (!shouldClearThreadSelectionOnMouseDown(target)) return;
       clearSelection();
     };

@@ -84,6 +84,7 @@ import {
   type PrimaryOptimisticWriteHandle,
 } from "./primarySettingsOptimisticState";
 import {
+  __resetWorkspaceOptimisticStateForTests,
   dispatchAtomicWorkspacePatch,
   projectWorkspaceStateIntoClientSettings,
 } from "./useWorkspaceState";
@@ -567,6 +568,7 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
 export function __resetClientSettingsPersistenceForTests(): void {
   primaryServerSettingsLane.reset();
   primaryClientSettingsLane.reset();
+  __resetWorkspaceOptimisticStateForTests();
   resetClientSettingsPersistenceStateForTests();
   __resetMachineSettingsForTests();
   __resetDevicePreferencesForTests();

@@ -210,6 +210,27 @@ describe("shouldClearThreadSelectionOnMouseDown", () => {
 
     expect(shouldClearThreadSelectionOnMouseDown(unrelated)).toBe(true);
   });
+
+  it("preserves selection for non-HTML SVG elements and nested text nodes inside safe targets", () => {
+    const svgIcon = {
+      closest: (selector: string) =>
+        selector.includes("[data-thread-item]") ? ({} as Element) : null,
+    } as unknown as SVGElement;
+    const textNode = {
+      parentElement: {
+        closest: (selector: string) =>
+          selector.includes("[data-thread-selection-safe]") ? ({} as Element) : null,
+      },
+    } as unknown as Text;
+    const outsideSvg = {
+      closest: () => null,
+    } as unknown as SVGElement;
+
+    expect(shouldClearThreadSelectionOnMouseDown(svgIcon)).toBe(false);
+    expect(shouldClearThreadSelectionOnMouseDown(textNode)).toBe(false);
+    expect(shouldClearThreadSelectionOnMouseDown(outsideSvg)).toBe(true);
+    expect(shouldClearThreadSelectionOnMouseDown(null)).toBe(true);
+  });
 });
 
 describe("orderItemsByPreferredIds", () => {
