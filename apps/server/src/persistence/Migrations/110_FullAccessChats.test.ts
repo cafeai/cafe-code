@@ -223,3 +223,151 @@ it.effect(
       expect(yield* runMigrations({ toMigrationInclusive: 114 })).toEqual([]);
     }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
 );
+
+it.effect(
+  "110..latest: upgrades surviving chats while skipping interrupted hard-deleted chats across all remaining migrations",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 109 });
+      const now = "2026-11-25T00:00:00.000Z";
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "fixture",
+      };
+
+      const seedChat = (
+        id: string,
+        runtimeMode: "approval-required" | "auto-accept-edits" | "full-access",
+        interactionMode: string,
+        withUnnumberedTurn = false,
+      ) =>
+        Effect.gen(function* () {
+          const threadId = ThreadId.make(id);
+          yield* sql`INSERT INTO projection_threads
+            (thread_id, title, model_selection_json, runtime_mode, interaction_mode, created_at, updated_at)
+            VALUES (${threadId}, ${id}, ${encodeModelSelection(modelSelection)}, ${runtimeMode},
+              ${interactionMode}, ${now}, ${now})`;
+          yield* seedScheduledFollowUp(sql, {
+            threadId,
+            modelSelection,
+            runtimeMode,
+            createdAt: now,
+          });
+          if (withUnnumberedTurn) {
+            yield* sql`INSERT INTO projection_turns
+              (thread_id, turn_id, state, requested_at, checkpoint_files_json)
+              VALUES (${threadId}, 'turn-1', 'completed', ${now}, '[]')`;
+          }
+        });
+
+      yield* seedChat("retired-restricted", "approval-required", "default", true);
+      yield* seedChat("retired-auto", "full-access", "auto", true);
+      yield* seedChat("retired-plan", "full-access", "plan", false);
+      yield* seedChat("surviving-restricted", "approval-required", "default", true);
+      yield* seedChat("surviving-auto", "full-access", "auto", false);
+      yield* seedChat("surviving-plan", "full-access", "plan", false);
+
+      // Simulate an interrupted permanent delete: tombstones exist while residual
+      // projection/schedule/turn rows are still present.
+      for (const retiredId of ["retired-restricted", "retired-auto", "retired-plan"]) {
+        yield* sql`INSERT INTO hard_deleted_threads (thread_id, deleted_at) VALUES (${retiredId}, ${now})`;
+      }
+
+      // Run ALL remaining migrations to the end, not only 110.
+      const executed = yield* runMigrations();
+      expect(executed.map(([id]) => id)).toContain(110);
+      expect(executed.map(([id]) => id)).toContain(111);
+      expect(executed.map(([id]) => id)).toContain(116);
+      expect(executed.map(([id]) => id)).toContain(121);
+      expect(executed.map(([id]) => id)).toContain(126);
+
+      // Surviving chats are converted to full-access/default; retired chats are untouched.
+      assert.deepEqual(
+        yield* sql`SELECT thread_id, runtime_mode, interaction_mode
+          FROM projection_threads ORDER BY thread_id`,
+        [
+          {
+            thread_id: "retired-auto",
+            runtime_mode: "full-access",
+            interaction_mode: "auto",
+          },
+          {
+            thread_id: "retired-plan",
+            runtime_mode: "full-access",
+            interaction_mode: "plan",
+          },
+          {
+            thread_id: "retired-restricted",
+            runtime_mode: "approval-required",
+            interaction_mode: "default",
+          },
+          {
+            thread_id: "surviving-auto",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+          },
+          {
+            thread_id: "surviving-plan",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+          },
+          {
+            thread_id: "surviving-restricted",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+          },
+        ],
+      );
+
+      // Surviving schedules require fresh approval and waiting runs are skipped;
+      // retired chats' residual schedule/run rows are left untouched.
+      assert.deepEqual(
+        yield* sql`SELECT thread_id, state, revision FROM scheduled_followups ORDER BY thread_id`,
+        [
+          { thread_id: "retired-auto", state: "active", revision: 1 },
+          { thread_id: "retired-plan", state: "active", revision: 1 },
+          { thread_id: "retired-restricted", state: "active", revision: 1 },
+          { thread_id: "surviving-auto", state: "needs_attention", revision: 2 },
+          { thread_id: "surviving-plan", state: "needs_attention", revision: 2 },
+          { thread_id: "surviving-restricted", state: "needs_attention", revision: 2 },
+        ],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT thread_id, state, error_code FROM scheduled_followup_runs ORDER BY thread_id`,
+        [
+          { thread_id: "retired-auto", state: "waiting", error_code: null },
+          { thread_id: "retired-plan", state: "waiting", error_code: null },
+          { thread_id: "retired-restricted", state: "waiting", error_code: null },
+          { thread_id: "surviving-auto", state: "skipped", error_code: "settings-changed" },
+          { thread_id: "surviving-plan", state: "skipped", error_code: "settings-changed" },
+          { thread_id: "surviving-restricted", state: "skipped", error_code: "settings-changed" },
+        ],
+      );
+
+      // Migration 116 read-state backfill skips retired threads; 121 skips retired turns.
+      assert.deepEqual(
+        yield* sql`SELECT thread_id FROM projection_thread_read_state ORDER BY thread_id`,
+        [
+          { thread_id: "surviving-auto" },
+          { thread_id: "surviving-plan" },
+          { thread_id: "surviving-restricted" },
+        ],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT thread_id, checkpoint_turn_count FROM projection_turns ORDER BY thread_id`,
+        [
+          { thread_id: "retired-auto", checkpoint_turn_count: null },
+          { thread_id: "retired-restricted", checkpoint_turn_count: null },
+          { thread_id: "surviving-restricted", checkpoint_turn_count: 1 },
+        ],
+      );
+
+      // The 065 hard-delete trigger must remain fully intact.
+      const blocked = yield* Effect.exit(
+        sql`UPDATE projection_threads SET runtime_mode = 'full-access'
+          WHERE thread_id = 'retired-restricted'`,
+      );
+      expect(blocked._tag).toBe("Failure");
+    }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);
