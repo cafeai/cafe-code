@@ -11773,3 +11773,257 @@ it.effect(
     }).pipe(Effect.provide(makeConcurrencyTestLayer(factory)));
   },
 );
+
+it.effect(
+  "reapIdleSession reaps an idle session after consumed or retired recovery without discarding tombstones",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    return Effect.gen(function* () {
+      const { adapter, oldRuntime } = yield* fixture.prepare;
+      oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
+      const request: ProviderSendTurnInput = {
+        threadId: fixture.threadId,
+        input: "Continue exact history before idle reap.",
+        allowActiveTurnSteerFallback: false,
+        expectedFailedRoot: fixture.expectedFailedRoot,
+      };
+      const attemptId = "consumed-recovery-then-idle-reap";
+      const lookup = {
+        threadId: fixture.threadId,
+        attemptId,
+        requestCommitment: codexFailedRootPreparationCommitment(attemptId, request),
+      };
+      yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
+      const prepared = yield* awaitRecoveryPreparation(adapter, request, attemptId, "prepared");
+      assert.equal(prepared.state, "prepared");
+      if (prepared.state !== "prepared") return;
+      const paid: ProviderSendTurnInput = {
+        ...request,
+        preparedFailedRootRecovery: {
+          attemptId,
+          preparationSequence: 0,
+          requestCommitment: prepared.requestCommitment,
+          permit: prepared.permit,
+        },
+      };
+      yield* adapter.sendTurn(paid);
+      assert.equal((yield* adapter.readFailedRootRecovery!(lookup)).state, "consumed");
+
+      const replacement = fixture.factory.runtimes[1]!;
+      const replacementGen = fixture.generations[1]!;
+      const wrongGen = fixture.generations[0]!;
+
+      // Ordinary runtime-id and busy checks still apply after consumed recovery.
+      assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, wrongGen), false);
+      assert.equal(replacement.closeIfIdleImpl.mock.calls.length, 0);
+
+      replacement.closeIfIdleImpl.mockResolvedValueOnce(false);
+      assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, replacementGen), false);
+      assert.equal(replacement.closeIfIdleImpl.mock.calls.length, 1);
+      assert.equal(yield* adapter.hasSession(fixture.threadId), true);
+
+      replacement.closeIfIdleImpl.mockResolvedValueOnce(true);
+      assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, replacementGen), true);
+      assert.equal(replacement.closeIfIdleImpl.mock.calls.length, 2);
+      assert.equal(yield* adapter.hasSession(fixture.threadId), false);
+      assert.equal(replacement.closeImpl.mock.calls.length, 1);
+
+      // Tombstone stays intact so stale reads and replayed permits still refuse.
+      assert.equal((yield* adapter.readFailedRootRecovery!(lookup)).state, "consumed");
+      assert.equal(Exit.isFailure(yield* Effect.exit(adapter.sendTurn(paid))), true);
+
+      // A later manual session after a retired recovery is also reapable when idle.
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("codex"),
+        threadId: fixture.threadId,
+        runtimeMode: "full-access",
+      });
+      const manual = fixture.factory.runtimes[2]!;
+      const manualGen = fixture.generations[2]!;
+      manual.closeIfIdleImpl.mockResolvedValueOnce(true);
+      assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, manualGen), true);
+      assert.equal(yield* adapter.hasSession(fixture.threadId), false);
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);
+
+it.effect(
+  "reapIdleSession blocks while recovery is in progress or has an unknown acknowledgement",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    return Effect.gen(function* () {
+      const { adapter, oldRuntime } = yield* fixture.prepare;
+      oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
+      const openingEntered = yield* Deferred.make<void>();
+      const openingRelease = yield* Deferred.make<void>();
+      const paidEntered = yield* Deferred.make<void>();
+      let resolvePaid!: (value: ProviderTurnStartResult) => void;
+      const paidReply = new Promise<ProviderTurnStartResult>((resolve) => {
+        resolvePaid = resolve;
+      });
+      let paidReleased = false;
+      const releasePaid = () => {
+        if (paidReleased) return;
+        paidReleased = true;
+        resolvePaid({
+          threadId: fixture.threadId,
+          turnId: asTurnId("paid-turn-after-unknown-ack-window"),
+        });
+      };
+      const releaseAll = Deferred.succeed(openingRelease, undefined).pipe(
+        Effect.andThen(Effect.sync(releasePaid)),
+        Effect.asVoid,
+      );
+      yield* Effect.addFinalizer(() => releaseAll);
+
+      return yield* Effect.gen(function* () {
+        const originalFactory = fixture.factory.factory.getMockImplementation()!;
+        fixture.factory.factory.mockImplementation((options) =>
+          originalFactory(options).pipe(
+            Effect.tap((runtime) =>
+              Effect.sync(() => {
+                if (fixture.factory.runtimes.length === 2) {
+                  const originalStart = runtime.start;
+                  runtime.start = () =>
+                    Deferred.succeed(openingEntered, undefined).pipe(
+                      Effect.andThen(Deferred.await(openingRelease)),
+                      Effect.andThen(originalStart()),
+                    );
+                  runtime.sendTurnImpl.mockImplementation(() => {
+                    Deferred.doneUnsafe(paidEntered, Effect.void);
+                    return paidReply;
+                  });
+                }
+              }),
+            ),
+          ),
+        );
+
+        const request: ProviderSendTurnInput = {
+          threadId: fixture.threadId,
+          input: "Continue exact history with guarded reap.",
+          allowActiveTurnSteerFallback: false,
+          expectedFailedRoot: fixture.expectedFailedRoot,
+        };
+        const attemptId = "in-progress-and-unknown-ack-blocks-reap";
+        const lookup = {
+          threadId: fixture.threadId,
+          attemptId,
+          requestCommitment: codexFailedRootPreparationCommitment(attemptId, request),
+        };
+
+        // 1. In-progress preparation ("preparing") blocks reap.
+        yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
+        yield* Deferred.await(openingEntered);
+        assert.equal((yield* adapter.readFailedRootRecovery!(lookup)).state, "preparing");
+        assert.equal(
+          yield* adapter.reapIdleSession!(fixture.threadId, fixture.generations[0]!),
+          false,
+        );
+        assert.equal(
+          yield* adapter.reapIdleSession!(fixture.threadId, fixture.generations[1]!),
+          false,
+        );
+
+        // 2. Prepared permit waiting for paid submission ("prepared") blocks reap even though idle.
+        yield* Deferred.succeed(openingRelease, undefined);
+        const prepared = yield* awaitRecoveryPreparation(adapter, request, attemptId, "prepared");
+        assert.equal(prepared.state, "prepared");
+        if (prepared.state !== "prepared") return;
+        const replacement = fixture.factory.runtimes[1]!;
+        const replacementGen = fixture.generations[1]!;
+        replacement.closeIfIdleImpl.mockResolvedValue(true);
+        assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, replacementGen), false);
+        assert.equal(replacement.closeIfIdleImpl.mock.calls.length, 0);
+        assert.equal(yield* adapter.hasSession(fixture.threadId), true);
+
+        // 3. Unknown paid ACK (permit consumed, sendTurn still in flight -> pending === true) blocks reap.
+        const paid: ProviderSendTurnInput = {
+          ...request,
+          preparedFailedRootRecovery: {
+            attemptId,
+            preparationSequence: 0,
+            requestCommitment: prepared.requestCommitment,
+            permit: prepared.permit,
+          },
+        };
+        const paying = yield* adapter.sendTurn(paid).pipe(Effect.forkChild);
+        yield* Deferred.await(paidEntered);
+        assert.equal((yield* adapter.readFailedRootRecovery!(lookup)).state, "consumed");
+        assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, replacementGen), false);
+        assert.equal(replacement.closeIfIdleImpl.mock.calls.length, 0);
+        assert.equal(yield* adapter.hasSession(fixture.threadId), true);
+
+        // Once the paid ACK resolves and the session is idle, reap succeeds.
+        releasePaid();
+        yield* Fiber.join(paying);
+        assert.equal(yield* adapter.reapIdleSession!(fixture.threadId, replacementGen), true);
+        assert.equal(replacement.closeIfIdleImpl.mock.calls.length, 1);
+        assert.equal(yield* adapter.hasSession(fixture.threadId), false);
+      }).pipe(Effect.ensuring(releaseAll));
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);
+
+it.effect(
+  "reapIdleSession refuses to reap while a recovery preparation is uncertain and keeps state uncertain",
+  () => {
+    const fixture = makeFailedRootRecoveryFixture();
+    return Effect.gen(function* () {
+      const { adapter, oldRuntime } = yield* fixture.prepare;
+      const retirementEntered = yield* Deferred.make<void>();
+      let resolveRetirement!: (value: {
+        readonly retired: false;
+        readonly reason: "notifications-pending";
+      }) => void;
+      const retirementReply = new Promise<{
+        readonly retired: false;
+        readonly reason: "notifications-pending";
+      }>((resolve) => {
+        resolveRetirement = resolve;
+      });
+      let retirementReleased = false;
+      const releaseRetirement = () => {
+        if (retirementReleased) return;
+        retirementReleased = true;
+        resolveRetirement({ retired: false, reason: "notifications-pending" });
+      };
+      yield* Effect.addFinalizer(() => Effect.sync(releaseRetirement));
+      oldRuntime.closeIfFailedRootImpl.mockImplementation(() => {
+        Deferred.doneUnsafe(retirementEntered, Effect.void);
+        return retirementReply;
+      });
+      return yield* Effect.gen(function* () {
+        const request: ProviderSendTurnInput = {
+          threadId: fixture.threadId,
+          input: "Continue after uncertain preparation.",
+          allowActiveTurnSteerFallback: false,
+          expectedFailedRoot: fixture.expectedFailedRoot,
+        };
+        const attemptId = "uncertain-recovery-blocks-reap";
+        const lookup = {
+          threadId: fixture.threadId,
+          attemptId,
+          requestCommitment: codexFailedRootPreparationCommitment(attemptId, request),
+        };
+        yield* adapter.prepareFailedRootRecovery!({ attemptId, preparationSequence: 0, request });
+        yield* Deferred.await(retirementEntered);
+        yield* TestClock.adjust("61 seconds");
+        const uncertain = yield* awaitRecoveryPreparation(adapter, request, attemptId, "uncertain");
+        assert.equal(uncertain.state, "uncertain");
+
+        // The live session is still registered and claims idle, yet uncertain
+        // recovery blocks reaping without probing closeIfIdle or clearing state.
+        oldRuntime.closeIfIdleImpl.mockResolvedValue(true);
+        assert.equal(yield* adapter.hasSession(fixture.threadId), true);
+        assert.equal(
+          yield* adapter.reapIdleSession!(fixture.threadId, fixture.generations[0]!),
+          false,
+        );
+        assert.equal(oldRuntime.closeIfIdleImpl.mock.calls.length, 0);
+        assert.equal((yield* adapter.readFailedRootRecovery!(lookup)).state, "uncertain");
+        releaseRetirement();
+      }).pipe(Effect.ensuring(Effect.sync(releaseRetirement)));
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);

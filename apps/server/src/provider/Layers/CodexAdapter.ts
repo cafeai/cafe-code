@@ -8039,12 +8039,47 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       yield* stopSessionInternal(session);
     });
 
+  // A finished preparation tombstone stays in `recoveryPreparations` until
+  // bounded pruning so stale reads and replayed permits still fail closed, but
+  // only an unfinished, pending, or uncertain recovery may block idle reaping.
+  const isRecoveryPreparationFinished = (
+    reservation: CodexFailedRootPreparationReservation,
+  ): boolean => {
+    if (
+      (reservation.preparedContext?.retirementStarted === true &&
+        !reservation.preparedContext.retirementCleanupJoined) ||
+      (reservation.preparedContext === undefined &&
+        reservation.openingScopeOwned &&
+        !reservation.openingScopeCleanupJoined) ||
+      reservation.pending ||
+      reservation.cancellationPending
+    ) {
+      return false;
+    }
+    if (reservation.result.state === "consumed") {
+      return mayPruneCodexFailedRootPreparation({
+        oldRetired: reservation.oldRetired,
+        oldCleanupJoined: reservation.oldCleanupJoined,
+        pending: reservation.pending,
+        state: reservation.result.state,
+      });
+    }
+    if (reservation.result.state === "retired") {
+      return !reservation.oldRetired || reservation.oldCleanupJoined;
+    }
+    return false;
+  };
+
   const reapIdleSession: NonNullable<CodexAdapterShape["reapIdleSession"]> = (
     threadId,
     expectedRuntimeId,
   ) =>
     Effect.gen(function* () {
-      if (recoveryPreparations.has(threadId)) {
+      const blocksIdleReap = () => {
+        const recovery = recoveryPreparations.get(threadId);
+        return recovery !== undefined && !isRecoveryPreparationFinished(recovery);
+      };
+      if (blocksIdleReap()) {
         return false;
       }
       const session = sessions.get(threadId);
@@ -8059,7 +8094,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         return false;
       }
       const snapshot = yield* session.runtime.getSession;
-      if (snapshot.subagentRuntimeId !== expectedRuntimeId) {
+      if (
+        blocksIdleReap() ||
+        sessions.get(threadId) !== session ||
+        session.stopped ||
+        session.retirementStarted ||
+        snapshot.subagentRuntimeId !== expectedRuntimeId
+      ) {
         return false;
       }
       if (!(yield* session.runtime.closeIfIdle)) {
