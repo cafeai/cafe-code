@@ -362,9 +362,10 @@ const resolveCodexLoginPlan = Effect.fn("ProviderLoginLauncher.resolveCodex")(fu
   // location before status checks. Launching login against that same source
   // keeps the button equivalent to the manual `codex login` repair path while
   // explicit shadow-only instances still log into their isolated shadow home.
-  yield* materializeCodexShadowHome(homeLayout, { authSource }).pipe(
-    Effect.mapError((cause) => loginError(input.instanceId, cause.message, cause)),
-  );
+  yield* materializeCodexShadowHome(homeLayout, {
+    authSource,
+    cafeOwnedHome: layoutConfig !== codexSettings,
+  }).pipe(Effect.mapError((cause) => loginError(input.instanceId, cause.message, cause)));
   const authHomePath = codexLoginHomePath(homeLayout, authSource);
 
   return {

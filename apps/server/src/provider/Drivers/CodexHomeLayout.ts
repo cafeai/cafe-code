@@ -2,10 +2,12 @@
 import * as NodeOS from "node:os";
 import {
   chmod as chmodFile,
+  constants as fsConstants,
   copyFile,
   link as createHardLink,
   lstat,
   readFile,
+  realpath,
   rename,
   rm,
   stat as statFile,
@@ -75,6 +77,17 @@ const KNOWN_SHARED_FILES = [
 ] as const;
 
 const KNOWN_SHARED_DIRECTORY_NAMES = new Set<string>(KNOWN_SHARED_DIRECTORIES);
+/**
+ * Files a person writes. In a shadow home the user chose, a local copy is that
+ * account's own configuration, so it is neither shared nor replaced. Codex
+ * generates every other shared file, and in a home Cafe created it is also the
+ * only writer of these.
+ */
+const USER_AUTHORED_SHARED_FILES = new Set<string>([
+  "AGENTS.md",
+  "config.toml",
+  "managed_config.toml",
+]);
 const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "models_cache.json"]);
 const SHADOW_LOCAL_ENTRY_NAMES = new Set([".tmp", "log", "memories", "tmp"]);
 const KNOWN_SHARED_ENTRY_NAMES = new Set<string>([
@@ -354,12 +367,120 @@ const ensureWindowsDirectoryJunction = Effect.fn("CodexHomeLayout.ensureWindowsD
   },
 );
 
+const lstatOrNull = (filePath: string) =>
+  lstat(filePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+
+/** Backend and provider daemon prepare the same home, so losing a race is fine. */
+const ignoreFsErrors =
+  (...codes: ReadonlyArray<string>) =>
+  (error: NodeJS.ErrnoException) => {
+    if (error.code === undefined || !codes.includes(error.code)) throw error;
+  };
+
+/**
+ * Codex writes a shared file into the shadow home when the shared home did not
+ * have one to link yet. Move it to the shared home, where the link would have
+ * put it, before Codex elsewhere creates a second, competing copy there.
+ *
+ * A hard link keeps the same inode, so a running Codex process loses no writes,
+ * and like the exclusive copy fallback it never replaces an existing file.
+ */
+const adoptShadowFile = Effect.fn("CodexHomeLayout.adoptShadowFile")(function* (
+  shadowFile: string,
+  sharedFile: string,
+) {
+  return yield* runNodeFs(async () => {
+    const local = await lstatOrNull(shadowFile);
+    if (local === null || !local.isFile()) return false;
+    try {
+      await createHardLink(shadowFile, sharedFile);
+    } catch (cause) {
+      const { code } = cause as NodeJS.ErrnoException;
+      if (code === "ENOENT") return false;
+      if (code !== "EEXIST") {
+        // Another filesystem, or one without hard links.
+        await copyFile(shadowFile, sharedFile, fsConstants.COPYFILE_EXCL).catch(
+          ignoreFsErrors("EEXIST"),
+        );
+      }
+    }
+    return true;
+  });
+});
+
+/**
+ * Replace a real shadow file with a link to its shared counterpart. A copy that
+ * differs is renamed next to it, never deleted. This used to be a hard failure,
+ * which kept the whole account unusable until someone moved the file by hand.
+ */
+const replaceLocalFileWithLink = Effect.fn("CodexHomeLayout.replaceLocalFileWithLink")(
+  function* (input: {
+    readonly target: string;
+    readonly link: string;
+    readonly entryName: string;
+  }) {
+    const outcome = yield* runNodeFs(async () => {
+      const [local, shared] = await Promise.all([
+        lstatOrNull(input.link),
+        // A dangling or unreadable shared entry is no replacement for a real file.
+        statFile(input.target).catch(() => null),
+      ]);
+      if (local !== null && !local.isFile()) return "not-a-file" as const;
+      if (local === null || shared === null || !shared.isFile()) return "kept" as const;
+      // The shared entry can itself be a link into this home. Linking back would
+      // form a loop and drop the only real copy.
+      const [localPath, sharedPath] = await Promise.all([
+        // Gone already: another process is replacing this file right now.
+        realpath(input.link).catch(ignoreFsErrors("ENOENT")),
+        realpath(input.target),
+      ]);
+      if (localPath === sharedPath) return "kept" as const;
+      const identical = async () => {
+        const [localBytes, sharedBytes] = await Promise.all([
+          readFile(input.link),
+          readFile(input.target),
+        ]);
+        return localBytes.equals(sharedBytes);
+      };
+      const redundant =
+        isSameFile(local, shared) ||
+        (local.size === shared.size &&
+          (await identical().catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return false;
+            throw error;
+          })));
+      const aside = `${input.link}.cafe-backup-${randomUUID()}`;
+      await rename(input.link, aside).catch(ignoreFsErrors("ENOENT"));
+      await createNodeSymlink(input.target, input.link).catch(ignoreFsErrors("EEXIST"));
+      // Another Cafe process may have finished first. Then nothing was moved, or
+      // what was moved is its new link rather than anyone's data.
+      const moved = await lstatOrNull(aside);
+      if (moved === null) return "linked" as const;
+      if (!redundant && !moved.isSymbolicLink()) return "set-aside" as const;
+      await rm(aside, { force: true });
+      return "linked" as const;
+    });
+    if (outcome === "not-a-file") {
+      return yield* new CodexShadowHomeError({
+        detail: `Cannot create Codex shadow home because '${input.link}' already exists and is not a file.`,
+      });
+    }
+    if (outcome === "set-aside") {
+      yield* Effect.logWarning("codex.home.local-file-set-aside", { entryName: input.entryName });
+    }
+  },
+);
+
 const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (input: {
   readonly fileSystem: FileSystem.FileSystem;
   readonly shadowPath: string;
   readonly sharedPath: string;
   readonly entryName: string;
   readonly entryType: "directory" | "file";
+  readonly keepLocalFile: boolean;
 }): Effect.fn.Return<void, CodexShadowHomeError, Path.Path> {
   const path = yield* Path.Path;
   const target = path.join(input.sharedPath, input.entryName);
@@ -381,13 +502,32 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
   }
 
   if (state._tag === "NotSymlink") {
+    if (input.entryType === "file") {
+      if (input.keepLocalFile) return;
+      return yield* replaceLocalFileWithLink({ target, link, entryName: input.entryName });
+    }
     return yield* new CodexShadowHomeError({
       detail: `Cannot create Codex shadow home because '${link}' already exists and is not a symlink.`,
     });
   }
 
   if (state._tag === "Missing") {
-    return yield* normalizeShadowHomeError(input.fileSystem.symlink(target, link));
+    return yield* input.fileSystem.symlink(target, link).pipe(
+      Effect.catch((error) =>
+        // The backend and the provider daemon prepare one home at the same time.
+        // Losing that race is fine as long as the winner made this same link.
+        error.reason._tag === "AlreadyExists"
+          ? readLinkState(input.fileSystem, link).pipe(
+              Effect.flatMap((current) =>
+                current._tag === "Symlink" &&
+                areSameResolvedPath(path, resolveLinkTarget(path, link, current.target), target)
+                  ? Effect.void
+                  : Effect.fail(toShadowHomeError(error)),
+              ),
+            )
+          : Effect.fail(toShadowHomeError(error)),
+      ),
+    );
   }
 
   const resolvedExisting = path.resolve(path.dirname(link), state.target);
@@ -512,6 +652,8 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
   layout: CodexHomeLayout,
   options?: {
     readonly authSource?: CodexShadowHomeAuthSource;
+    /** True only for the per-instance home Cafe creates itself, never a path the user set. */
+    readonly cafeOwnedHome?: boolean;
   },
 ) {
   if (layout.mode !== "authOverlay") return;
@@ -550,6 +692,16 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
       entries.add(entryName);
     }
   }
+  const keepLocalFile = (entryName: string) =>
+    options?.cafeOwnedHome !== true && USER_AUTHORED_SHARED_FILES.has(entryName);
+  for (const entryName of KNOWN_SHARED_FILES) {
+    if (entries.has(entryName) || keepLocalFile(entryName)) continue;
+    const adopted = yield* adoptShadowFile(
+      path.join(effectiveHomePath, entryName),
+      path.join(layout.sharedHomePath, entryName),
+    );
+    if (adopted) entries.add(entryName);
+  }
 
   yield* Effect.forEach(
     sharedEntryNames,
@@ -578,6 +730,7 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
         sharedPath: layout.sharedHomePath,
         entryName,
         entryType: KNOWN_SHARED_DIRECTORY_NAMES.has(entryName) ? "directory" : "file",
+        keepLocalFile: keepLocalFile(entryName),
       });
     },
     { discard: true },

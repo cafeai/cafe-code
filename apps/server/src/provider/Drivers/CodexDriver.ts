@@ -219,6 +219,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         config.homePath.trim().length === 0 && config.shadowHomePath.trim().length > 0
           ? "shadow"
           : "shared";
+      const shadowHomeOptions = { authSource, cafeOwnedHome: layoutConfig !== config } as const;
       const continuationIdentity = codexContinuationIdentity(homeLayout);
       let observedCliVersion: string | null = null;
       const stampInstanceIdentity = withInstanceIdentity({
@@ -240,7 +241,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         };
       };
       if (enabled) {
-        yield* materializeCodexShadowHome(homeLayout, { authSource }).pipe(
+        yield* materializeCodexShadowHome(homeLayout, shadowHomeOptions).pipe(
           Effect.mapError(
             (cause) =>
               new ProviderDriverError({
@@ -285,7 +286,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
               binaryPath: effectiveConfig.binaryPath,
               env: effectiveEnvironment,
             });
-      const refreshCodexShadowHome = materializeCodexShadowHome(homeLayout, { authSource }).pipe(
+      const refreshCodexShadowHome = materializeCodexShadowHome(homeLayout, shadowHomeOptions).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       );

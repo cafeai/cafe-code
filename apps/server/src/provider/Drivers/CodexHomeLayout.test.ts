@@ -564,8 +564,147 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           return;
         }
 
-        const error = yield* materializeCodexShadowHome(layout).pipe(Effect.flip);
-        expect(error.detail).toContain("already exists and is not a symlink");
+        // A home the user chose keeps the configuration they put in it.
+        yield* materializeCodexShadowHome(layout);
+        expect(yield* fileSystem.readFileString(path.join(shadowHome, "config.toml"))).toBe(
+          'model = "local"\n',
+        );
+
+        // The same file in a home Cafe created came from Codex: use the shared
+        // one, but leave the replaced copy where it can be recovered.
+        yield* materializeCodexShadowHome(layout, { cafeOwnedHome: true });
+        expect(yield* fileSystem.readLink(path.join(shadowHome, "config.toml"))).toBe(
+          path.join(sharedHome, "config.toml"),
+        );
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, "config.toml"))).toBe(
+          'model = "gpt-5-codex"\n',
+        );
+        const backups = (yield* fileSystem.readDirectory(shadowHome)).filter((name) =>
+          name.startsWith("config.toml.cafe-backup-"),
+        );
+        expect(backups).toHaveLength(1);
+        expect(yield* fileSystem.readFileString(path.join(shadowHome, backups[0]!))).toBe(
+          'model = "local"\n',
+        );
+      }),
+    );
+
+    it.effect("shares files Codex creates in the shadow home before the shared home has them", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+        );
+        yield* materializeCodexShadowHome(layout);
+        yield* writeTextFile(path.join(shadowHome, "installation_id"), "synthetic-id");
+        yield* writeTextFile(path.join(shadowHome, "history.jsonl"), "first\n");
+        yield* writeTextFile(path.join(shadowHome, "config.toml"), 'model = "local"\n');
+
+        yield* materializeCodexShadowHome(layout);
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, "installation_id"))).toBe(
+          "synthetic-id",
+        );
+        // Both homes now name one file, so neither side can start a second copy.
+        yield* writeTextFile(path.join(shadowHome, "history.jsonl"), "first\nsecond\n");
+        if (process.platform !== "win32") {
+          expect(yield* fileSystem.readFileString(path.join(sharedHome, "history.jsonl"))).toBe(
+            "first\nsecond\n",
+          );
+        }
+        // Configuration in a user-chosen home is never copied into the shared one.
+        expect(yield* fileSystem.exists(path.join(sharedHome, "config.toml"))).toBe(false);
+        yield* materializeCodexShadowHome(layout);
+        expect(
+          (yield* fileSystem.readDirectory(shadowHome)).filter((name) => name.includes("backup")),
+        ).toEqual([]);
+      }),
+    );
+
+    it.effect("recovers when both homes already have their own copy of a Codex file", () =>
+      Effect.gen(function* () {
+        if (process.platform === "win32") return;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        yield* writeTextFile(path.join(sharedHome, "installation_id"), "terminal-id");
+        yield* writeTextFile(path.join(shadowHome, "installation_id"), "cafe-id");
+        yield* writeTextFile(path.join(sharedHome, "version.json"), "{}\n");
+        yield* writeTextFile(path.join(shadowHome, "version.json"), "{}\n");
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+        );
+
+        // The backend and the provider daemon can prepare one home together.
+        yield* Effect.all(
+          [materializeCodexShadowHome(layout), materializeCodexShadowHome(layout)],
+          {
+            concurrency: "unbounded",
+          },
+        );
+        for (const name of ["installation_id", "version.json"]) {
+          expect(yield* fileSystem.readLink(path.join(shadowHome, name))).toBe(
+            path.join(sharedHome, name),
+          );
+        }
+        expect(yield* fileSystem.readFileString(path.join(sharedHome, "installation_id"))).toBe(
+          "terminal-id",
+        );
+        const backups = (yield* fileSystem.readDirectory(shadowHome)).filter((name) =>
+          name.includes(".cafe-backup-"),
+        );
+        // An identical copy is not worth keeping; a different one always is.
+        expect(backups).toHaveLength(1);
+        expect(backups[0]).toMatch(/^installation_id\.cafe-backup-/);
+        expect(yield* fileSystem.readFileString(path.join(shadowHome, backups[0]!))).toBe(
+          "cafe-id",
+        );
+      }),
+    );
+
+    it.effect("keeps the only copy when the shared entry points into the shadow home", () =>
+      Effect.gen(function* () {
+        if (process.platform === "win32") return;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        const history = path.join(shadowHome, "history.jsonl");
+        yield* writeTextFile(history, "only copy\n");
+        yield* fileSystem.symlink(history, path.join(sharedHome, "history.jsonl"));
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+        );
+        yield* materializeCodexShadowHome(layout, { cafeOwnedHome: true });
+        for (const home of [sharedHome, shadowHome]) {
+          expect(yield* fileSystem.readFileString(path.join(home, "history.jsonl"))).toBe(
+            "only copy\n",
+          );
+        }
+      }),
+    );
+
+    it.effect("still refuses a real directory where a shared directory belongs", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        yield* fileSystem.makeDirectory(path.join(shadowHome, "sessions"), { recursive: true });
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+        );
+        const error = yield* materializeCodexShadowHome(layout, { cafeOwnedHome: true }).pipe(
+          Effect.flip,
+        );
+        expect(error.detail).toContain("already exists and is not a");
       }),
     );
   });
