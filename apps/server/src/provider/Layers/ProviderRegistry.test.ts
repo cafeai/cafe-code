@@ -103,6 +103,37 @@ const mockCodexBinaryPath =
 // lightweight status fixture; explicit homes below contain synthetic auth only.
 const isolatedCodexProbeEnvironment: NodeJS.ProcessEnv = {};
 
+const makeStubRegistryInstance = (
+  snapshot: () => ServerProvider,
+  options?: {
+    readonly refreshAccountUsage?: Effect.Effect<ServerProvider>;
+  },
+): ProviderInstance => {
+  const current = snapshot();
+  return {
+    instanceId: current.instanceId,
+    driverKind: current.driver,
+    continuationIdentity: {
+      driverKind: current.driver,
+      continuationKey: current.continuation?.groupKey ?? current.instanceId,
+    },
+    displayName: undefined,
+    enabled: current.enabled,
+    snapshot: {
+      maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
+        provider: current.driver,
+        packageName: null,
+      }),
+      getSnapshot: Effect.sync(snapshot),
+      refresh: Effect.sync(snapshot),
+      ...(options?.refreshAccountUsage ? { refreshAccountUsage: options.refreshAccountUsage } : {}),
+      streamChanges: Stream.empty,
+    },
+    adapter: {} as ProviderInstance["adapter"],
+    textGeneration: {} as ProviderInstance["textGeneration"],
+  };
+};
+
 const catalogModel = (slug: string): ServerProvider["models"][number] => ({
   slug,
   name: slug,
@@ -1935,40 +1966,282 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         );
       });
 
-      it.each(["grok", "gemini"])("withdraws unavailable quota for the %s login", (provider) => {
+      it.each(["grok", "gemini", "axiom"])(
+        "withdraws unavailable quota for the %s login",
+        (provider) => {
+          const previousProvider = {
+            instanceId: ProviderInstanceId.make(provider),
+            driver: ProviderDriverKind.make(provider),
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: {
+              status: "authenticated",
+              ...(provider === "grok"
+                ? { type: "cached-token" }
+                : provider === "axiom"
+                  ? { type: "native", label: "Alice" }
+                  : {}),
+            },
+            checkedAt: "2026-08-16T00:00:00.000Z",
+            version: "1.0.4",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            accountRateLimits: {
+              rateLimits: {
+                limitId: provider,
+                primary: { usedPercent: 1, windowDurationMins: 10_080 },
+              },
+              checkedAt: "2026-08-16T00:00:00.000Z",
+            },
+          } as const satisfies ServerProvider;
+          const { accountRateLimits: _omitted, ...withoutRateLimits } = previousProvider;
+          const refreshedProvider = {
+            ...withoutRateLimits,
+            checkedAt: "2026-08-16T00:05:00.000Z",
+          } satisfies ServerProvider;
+
+          assert.strictEqual(
+            mergeProviderSnapshot(previousProvider, refreshedProvider).accountRateLimits,
+            undefined,
+          );
+          // Sign-out and account switch must also clear Axiom/Grok/Gemini quota.
+          assert.strictEqual(
+            mergeProviderSnapshot(previousProvider, {
+              ...refreshedProvider,
+              status: "warning",
+              auth: { status: "unauthenticated" },
+            }).accountRateLimits,
+            undefined,
+          );
+        },
+      );
+
+      it.effect(
+        "retires stale Claude and Axiom accountRateLimits across owner replacement and explicit Axiom clearing",
+        () =>
+          Effect.gen(function* () {
+            const claudeDriver = ProviderDriverKind.make("claudeAgent");
+            const claudeId = ProviderInstanceId.make("claudeAgent");
+            const axiomDriver = ProviderDriverKind.make("axiom");
+            const axiomId = ProviderInstanceId.make("axiom");
+            const baseClaude: ServerProvider = {
+              instanceId: claudeId,
+              driver: claudeDriver,
+              status: "ready",
+              enabled: true,
+              installed: true,
+              version: "2.1.301",
+              auth: { status: "authenticated", type: "apiKey" },
+              continuation: { groupKey: "claude:home:/tmp/owner-a" },
+              checkedAt: "2026-08-16T00:00:00.000Z",
+              models: [],
+              slashCommands: [],
+              skills: [],
+            };
+            let axiomSnapshot: ServerProvider = {
+              instanceId: axiomId,
+              driver: axiomDriver,
+              status: "ready",
+              enabled: true,
+              installed: true,
+              version: "1.0.0",
+              auth: { status: "authenticated", type: "native", label: "Alice" },
+              checkedAt: "2026-08-16T00:00:00.000Z",
+              models: [],
+              slashCommands: [],
+              skills: [],
+              accountRateLimits: {
+                rateLimits: { limitId: "axiom", primary: { usedPercent: 55 } },
+                checkedAt: "2026-08-16T00:00:00.000Z",
+              },
+            };
+            let currentClaude = makeStubRegistryInstance(() => baseClaude);
+            const currentAxiom = makeStubRegistryInstance(() => axiomSnapshot, {
+              refreshAccountUsage: Effect.sync(() => {
+                const { accountRateLimits: _cleared, ...withoutLimits } = axiomSnapshot;
+                axiomSnapshot = {
+                  ...withoutLimits,
+                  checkedAt: "2026-08-16T00:01:00.000Z",
+                };
+                return axiomSnapshot;
+              }),
+            });
+            const changes = yield* PubSub.unbounded<void>();
+            const instanceRegistryLayer = Layer.succeed(ProviderInstanceRegistry, {
+              getInstance: (id) =>
+                Effect.sync(() =>
+                  id === claudeId ? currentClaude : id === axiomId ? currentAxiom : undefined,
+                ),
+              listInstances: Effect.sync(() => [currentClaude, currentAxiom]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.fromPubSub(changes),
+              subscribeChanges: PubSub.subscribe(changes),
+            });
+            const scope = yield* Scope.make();
+            yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+            const runtime = yield* Layer.build(
+              ProviderRegistryLive.pipe(
+                Layer.provideMerge(instanceRegistryLayer),
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), {
+                    prefix: "cafe-quota-retire-",
+                  }),
+                ),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            ).pipe(Scope.provide(scope));
+
+            yield* Effect.gen(function* () {
+              const registry = yield* ProviderRegistry;
+              // Record event-sourced Claude rate limits on owner A.
+              yield* registry.updateProviderAccountRateLimits({
+                instanceId: claudeId,
+                slot: "primary",
+                window: { usedPercent: 33, windowDurationMins: 300 },
+                checkedAt: "2026-08-16T00:00:30.000Z",
+              });
+              const before = yield* registry.getProviders;
+              assert.strictEqual(
+                before.find((p) => p.instanceId === claudeId)?.accountRateLimits?.rateLimits.primary
+                  ?.usedPercent,
+                33,
+              );
+              assert.strictEqual(
+                before.find((p) => p.instanceId === axiomId)?.accountRateLimits?.rateLimits.primary
+                  ?.usedPercent,
+                55,
+              );
+
+              // Explicit Axiom usage clearing must not be resurrected by mergeProviderSnapshot.
+              const afterAxiomClear = yield* registry.refreshInstanceAccountUsage(axiomId);
+              assert.strictEqual(
+                afterAxiomClear.find((p) => p.instanceId === axiomId)?.accountRateLimits,
+                undefined,
+              );
+
+              // Replacing the Claude owner (even with identical auth shape and same
+              // groupKey) must retire the previous owner's event-sourced limits.
+              const replacementClaudeSnapshot: ServerProvider = {
+                ...baseClaude,
+                checkedAt: "2026-08-16T00:02:00.000Z",
+              };
+              currentClaude = makeStubRegistryInstance(() => replacementClaudeSnapshot);
+              yield* PubSub.publish(changes, undefined);
+              yield* registry.awaitInstanceInitialRefresh!(claudeId);
+              const afterReplace = yield* registry.getProviders;
+              assert.strictEqual(
+                afterReplace.find((p) => p.instanceId === claudeId)?.accountRateLimits,
+                undefined,
+              );
+            }).pipe(Effect.provide(runtime));
+          }).pipe(Effect.provide(NodeServices.layer)),
+      );
+
+      it("preserves Claude event-sourced account rate limits only for the same authenticated owner and clears on sign-out, disable, or account switch", () => {
         const previousProvider = {
-          instanceId: ProviderInstanceId.make(provider),
-          driver: ProviderDriverKind.make(provider),
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          driver: ProviderDriverKind.make("claudeAgent"),
           status: "ready",
           enabled: true,
           installed: true,
           auth: {
             status: "authenticated",
-            ...(provider === "grok" ? { type: "cached-token" } : {}),
+            type: "claudeai",
+            email: "alice@example.test",
           },
+          continuation: { groupKey: "claude:home:/tmp/alice" },
           checkedAt: "2026-08-16T00:00:00.000Z",
-          version: "1.0.4",
+          version: "2.1.301",
           models: [],
           slashCommands: [],
           skills: [],
           accountRateLimits: {
-            rateLimits: {
-              limitId: provider,
-              primary: { usedPercent: 1, windowDurationMins: 10_080 },
-            },
+            rateLimits: { primary: { usedPercent: 42, windowDurationMins: 300 } },
             checkedAt: "2026-08-16T00:00:00.000Z",
           },
         } as const satisfies ServerProvider;
         const { accountRateLimits: _omitted, ...withoutRateLimits } = previousProvider;
-        const refreshedProvider = {
-          ...withoutRateLimits,
-          checkedAt: "2026-08-16T00:05:00.000Z",
-        } satisfies ServerProvider;
 
-        assert.strictEqual(
-          mergeProviderSnapshot(previousProvider, refreshedProvider).accountRateLimits,
-          undefined,
+        // Same authenticated owner continues to retain event-sourced limits.
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(previousProvider, {
+            ...withoutRateLimits,
+            checkedAt: "2026-08-16T00:05:00.000Z",
+          }).accountRateLimits,
+          previousProvider.accountRateLimits,
         );
+
+        // Bounded inconclusive probe retains conclusive owner state including limits.
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(previousProvider, {
+            ...withoutRateLimits,
+            status: "warning",
+            auth: { status: "unknown" },
+            checkedAt: "2026-08-16T00:05:00.000Z",
+            probeDiagnostics: {
+              attemptCount: 1,
+              consecutiveInconclusiveCount: 1,
+              lastOutcome: "inconclusive",
+              lastStartedAt: "2026-08-16T00:05:00.000Z",
+              lastFinishedAt: "2026-08-16T00:05:01.000Z",
+              lastDurationMs: 1_000,
+              periodicIntervalMs: 300_000,
+              periodicPhaseOffsetMs: 0,
+              nextScheduledAt: "2026-08-16T00:10:00.000Z",
+            },
+          }).accountRateLimits,
+          previousProvider.accountRateLimits,
+        );
+
+        // Different email, different auth type, different home scope, sign-out,
+        // disable, or conclusive unknown auth must all clear stale limits.
+        for (const rejected of [
+          {
+            ...withoutRateLimits,
+            auth: {
+              status: "authenticated" as const,
+              type: "claudeai",
+              email: "bob@example.test",
+            },
+          },
+          {
+            ...withoutRateLimits,
+            auth: {
+              status: "authenticated" as const,
+              type: "apiKey",
+            },
+          },
+          {
+            ...withoutRateLimits,
+            continuation: { groupKey: "claude:home:/tmp/other" },
+          },
+          {
+            ...withoutRateLimits,
+            status: "error" as const,
+            auth: { status: "unauthenticated" as const },
+          },
+          {
+            ...withoutRateLimits,
+            enabled: false,
+            status: "disabled" as const,
+            auth: { status: "unknown" as const },
+          },
+          {
+            ...withoutRateLimits,
+            status: "warning" as const,
+            auth: { status: "unknown" as const },
+          },
+        ]) {
+          assert.strictEqual(
+            mergeProviderSnapshot(previousProvider, {
+              ...rejected,
+              checkedAt: "2026-08-16T00:05:00.000Z",
+            }).accountRateLimits,
+            undefined,
+          );
+        }
       });
 
       it("preserves live Codex rate limits across a transient same-account probe omission", () => {
