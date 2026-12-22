@@ -846,6 +846,16 @@ function makeLeaseId(): string {
   return crypto.randomBytes(16).toString("hex");
 }
 
+function isResponseClosed(response: http.ServerResponse): boolean {
+  return (
+    response.destroyed ||
+    response.closed ||
+    response.socket === null ||
+    response.socket.destroyed ||
+    !response.socket.writable
+  );
+}
+
 function writeJson(response: http.ServerResponse, statusCode: number, body: unknown): void {
   const payload = `${JSON.stringify(body)}\n`;
   response.writeHead(statusCode, {
@@ -1676,8 +1686,11 @@ const runProviderDaemonServerInternal = (
         ? `${mode}:${options.daemonId}`
         : mode;
     let retirementReserved = false;
+    let retirementReservation: symbol | null = null;
     let retirementAcknowledged = false;
     let drainingReserved = false;
+    let drainAcknowledged = false;
+    const pendingDrainReservations = new Set<symbol>();
     let runningRpcCount = 0;
     let drainStartedAtMs: number | undefined;
     let hasSyncedEventStreamSinceDrain = false;
@@ -1927,7 +1940,11 @@ const runProviderDaemonServerInternal = (
     const drainMonitorLoop = Effect.gen(function* () {
       let drainedQuietSinceMs: number | undefined;
       let lastQuietJournalCursor = -1;
-      while (!retirementReserved) {
+      while (!retirementAcknowledged) {
+        if (retirementReserved) {
+          yield* Effect.sleep(Duration.millis(drainPollIntervalMs));
+          continue;
+        }
         const nowMs = performance.now();
         const readAllLiveSessions =
           providerService.listAllLiveSessions ?? providerService.listSessions;
@@ -1966,7 +1983,7 @@ const runProviderDaemonServerInternal = (
           }
         }
         for (const target of reapTargets) {
-          if (retirementReserved) return;
+          if (retirementReserved) break;
           if (providerService.reapIdleSessionForDrain !== undefined) {
             yield* providerService.reapIdleSessionForDrain(target).pipe(Effect.ignore);
           } else if (
@@ -1975,6 +1992,10 @@ const runProviderDaemonServerInternal = (
           ) {
             // Legacy/test fixtures without reapIdleSessionForDrain leave sessions until stopped.
           }
+        }
+        if (retirementReserved) {
+          yield* Effect.sleep(Duration.millis(drainPollIntervalMs));
+          continue;
         }
 
         const remainingSessions = reapTargets.length > 0 ? yield* readAllLiveSessions() : sessions;
@@ -1999,6 +2020,7 @@ const runProviderDaemonServerInternal = (
             if (postReapNowMs - drainedQuietSinceMs >= drainExitGraceMs) {
               if (!retirementReserved) {
                 retirementReserved = true;
+                retirementReservation = null;
                 retirementAcknowledged = true;
                 yield* Effect.logInfo("provider daemon finished draining and is exiting", {
                   ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
@@ -2011,6 +2033,7 @@ const runProviderDaemonServerInternal = (
           } else if (postReapNowMs - (drainStartedAtMs ?? postReapNowMs) >= drainNoClientExitMs) {
             if (!retirementReserved) {
               retirementReserved = true;
+              retirementReservation = null;
               retirementAcknowledged = true;
               yield* Effect.logInfo(
                 "provider daemon finished draining without active stream and is exiting",
@@ -2043,6 +2066,7 @@ const runProviderDaemonServerInternal = (
       void (async () => {
         if (url.pathname === PROVIDER_DAEMON_DRAIN_PATH) {
           const refuse = () => {
+            if (isResponseClosed(response) || response.headersSent) return;
             response.setHeader("connection", "close");
             response.once("finish", () => request.destroy());
             writeJson(response, 403, { error: "Provider daemon drain refused." });
@@ -2072,23 +2096,61 @@ const runProviderDaemonServerInternal = (
               refuse();
               return;
             }
+            if (isResponseClosed(response)) {
+              return;
+            }
             const alreadyDraining = drainingReserved;
+            const reservation = Symbol("drain");
+            pendingDrainReservations.add(reservation);
             drainingReserved = true;
             if (!alreadyDraining) {
               drainStartedAtMs = performance.now();
             }
-            response.setHeader("connection", "close");
-            response.once("finish", () => {
-              request.destroy();
-              if (!alreadyDraining) {
-                Deferred.doneUnsafe(drainRequested, Effect.void);
+            // Exactly one of finish (acknowledged) or close/error (undone)
+            // settles this request. If another request saw alreadyDraining and
+            // finishes while this one drops, finish still starts the monitor.
+            let settled = false;
+            const cleanup = () => {
+              response.off("finish", onFinish);
+              response.off("close", onClose);
+              response.off("error", onClose);
+            };
+            const onFinish = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              pendingDrainReservations.delete(reservation);
+              drainAcknowledged = true;
+              drainingReserved = true;
+              if (drainStartedAtMs === undefined) {
+                drainStartedAtMs = performance.now();
               }
-            });
-            writeJson(response, 200, {
-              accepted: true,
-              ...input,
-              ...(alreadyDraining ? { alreadyDraining: true } : {}),
-            });
+              request.destroy();
+              Deferred.doneUnsafe(drainRequested, Effect.void);
+            };
+            const onClose = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              pendingDrainReservations.delete(reservation);
+              if (!drainAcknowledged && pendingDrainReservations.size === 0) {
+                drainingReserved = false;
+                drainStartedAtMs = undefined;
+              }
+            };
+            response.setHeader("connection", "close");
+            response.once("finish", onFinish);
+            response.once("close", onClose);
+            response.once("error", onClose);
+            try {
+              writeJson(response, 200, {
+                accepted: true,
+                ...input,
+                ...(alreadyDraining ? { alreadyDraining: true } : {}),
+              });
+            } catch {
+              onClose();
+            }
           } catch {
             refuse();
           }
@@ -2096,6 +2158,7 @@ const runProviderDaemonServerInternal = (
         }
         if (url.pathname === PROVIDER_DAEMON_RETIRE_PATH) {
           const refuse = () => {
+            if (isResponseClosed(response) || response.headersSent) return;
             // Do not echo credentials, input, decoder causes, or identity
             // mismatches. Closing follows the fixed response, never precedes it.
             response.setHeader("connection", "close");
@@ -2128,16 +2191,47 @@ const runProviderDaemonServerInternal = (
               refuse();
               return;
             }
+            if (isResponseClosed(response)) {
+              return;
+            }
             // No await separates final admission from this one-use reserve.
             // The response's native finish event, not handler entry or end(),
-            // grants the enclosing lifecycle permission to begin finalization.
+            // grants the enclosing lifecycle permission to begin finalization;
+            // a disconnect before finish rolls back only this reservation.
+            const reservation = Symbol("retire");
+            retirementReservation = reservation;
             retirementReserved = true;
-            response.setHeader("connection", "close");
-            response.once("finish", () => {
+            let settled = false;
+            const cleanup = () => {
+              response.off("finish", onFinish);
+              response.off("close", onClose);
+              response.off("error", onClose);
+            };
+            const onFinish = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
               retirementAcknowledged = true;
               requestRetirement?.();
-            });
-            writeJson(response, 200, { accepted: true, ...input });
+            };
+            const onClose = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              if (!retirementAcknowledged && retirementReservation === reservation) {
+                retirementReservation = null;
+                retirementReserved = false;
+              }
+            };
+            response.setHeader("connection", "close");
+            response.once("finish", onFinish);
+            response.once("close", onClose);
+            response.once("error", onClose);
+            try {
+              writeJson(response, 200, { accepted: true, ...input });
+            } catch {
+              onClose();
+            }
           } catch {
             refuse();
           }

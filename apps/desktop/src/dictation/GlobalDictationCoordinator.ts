@@ -24,8 +24,10 @@ import {
   Notification,
   powerMonitor,
   screen,
+  type Event as ElectronEvent,
   type IpcMainInvokeEvent,
   type WebContents,
+  type WebContentsDidStartNavigationEventParams,
 } from "electron";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -62,6 +64,12 @@ const reviewHeight = 510;
 const panelReadyTimeoutMs = 10_000;
 
 type PanelPhase = "recording" | "finalizing" | "review";
+
+interface ComposerCaptureLease {
+  readonly webContents: WebContents;
+  readonly leaseId: string;
+  readonly releaseListeners: () => void;
+}
 
 interface PanelSession {
   readonly id: string;
@@ -214,7 +222,18 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
       let latestCaptureId: string | null = null;
       let registeredShortcut: string | null = null;
       let registrationError: RegistrationFeedback | null = null;
-      let composerOwner: { webContents: WebContents; leaseId: string } | null = null;
+      let composerOwner: ComposerCaptureLease | null = null;
+      const clearComposerOwner = (expectedLeaseId?: string): void => {
+        const current = composerOwner;
+        if (!current) return;
+        if (expectedLeaseId !== undefined && current.leaseId !== expectedLeaseId) return;
+        composerOwner = null;
+        current.releaseListeners();
+      };
+      const activeComposerOwner = (): ComposerCaptureLease | null => {
+        if (composerOwner?.webContents.isDestroyed()) clearComposerOwner();
+        return composerOwner;
+      };
       let disposed = false;
       const unsubscribeLocale = subscribeUiLocale(() => {
         const target = active?.window ?? pendingStartupWindow;
@@ -677,7 +696,7 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
           noteToggle("already_starting");
           return;
         }
-        if (composerOwner && !composerOwner.webContents.isDestroyed()) {
+        if (activeComposerOwner()) {
           notifyComposerBusy();
           noteToggle("composer_busy");
           return;
@@ -711,7 +730,7 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
           lastInsertAt = null;
           lastInsertDurationMs = null;
           publishShortcutDebug();
-          if (disposed || active || (composerOwner && !composerOwner.webContents.isDestroyed())) {
+          if (disposed || active || activeComposerOwner()) {
             target.dispose();
             noteToggle("superseded");
             return;
@@ -937,14 +956,66 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
             : readSettingsState(),
       );
       ipcMain.handle(IpcChannels.CLAIM_COMPOSER_DICTATION_CAPTURE_CHANNEL, async (event) => {
-        if (!(await admitMainSender(event)) || active || starting) return null;
-        if (composerOwner && !composerOwner.webContents.isDestroyed()) return null;
-        const leaseId = randomUUID();
-        composerOwner = { webContents: event.sender, leaseId };
-        event.sender.once("destroyed", () => {
-          if (composerOwner?.leaseId === leaseId) composerOwner = null;
-        });
-        return leaseId;
+        if (disposed || active || starting || activeComposerOwner()) return null;
+        const sender = event.sender;
+        if (sender.isDestroyed()) return null;
+
+        // Track document/renderer loss across the admission await so a crash,
+        // reload, or cross-document navigation before storage never leaves an
+        // orphaned microphone lease.
+        let leaseId: string | null = null;
+        let departed = false;
+        let detached = false;
+        const detachListeners = (): void => {
+          if (detached) return;
+          detached = true;
+          sender.removeListener("did-start-navigation", onNavigation);
+          sender.removeListener("render-process-gone", onDepart);
+          sender.removeListener("destroyed", onDepart);
+        };
+        const onDepart = (): void => {
+          departed = true;
+          if (leaseId !== null) {
+            clearComposerOwner(leaseId);
+          } else {
+            detachListeners();
+          }
+        };
+        const onNavigation = (
+          details?: ElectronEvent<WebContentsDidStartNavigationEventParams>,
+        ): void => {
+          if (details?.isMainFrame === true && details.isSameDocument !== true) onDepart();
+        };
+        sender.on("did-start-navigation", onNavigation);
+        sender.on("render-process-gone", onDepart);
+        sender.on("destroyed", onDepart);
+
+        let stored = false;
+        try {
+          if (!(await admitMainSender(event))) return null;
+          if (
+            disposed ||
+            departed ||
+            active ||
+            starting ||
+            sender.isDestroyed() ||
+            event.senderFrame?.detached === true ||
+            activeComposerOwner()
+          ) {
+            return null;
+          }
+          const nextLeaseId = randomUUID();
+          leaseId = nextLeaseId;
+          composerOwner = {
+            webContents: sender,
+            leaseId: nextLeaseId,
+            releaseListeners: detachListeners,
+          };
+          stored = true;
+          return nextLeaseId;
+        } finally {
+          if (!stored) detachListeners();
+        }
       });
       ipcMain.handle(
         IpcChannels.RELEASE_COMPOSER_DICTATION_CAPTURE_CHANNEL,
@@ -954,8 +1025,9 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
             composerOwner?.webContents === event.sender &&
             composerOwner.leaseId === leaseId &&
             (await admitMainSender(event))
-          )
-            composerOwner = null;
+          ) {
+            clearComposerOwner(leaseId);
+          }
         },
       );
       ipcMain.handle(IpcChannels.GLOBAL_DICTATION_ACTION_CHANNEL, panelAction);
@@ -996,7 +1068,7 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
         registeredShortcut = null;
         shortcutEnabled = false;
         noteRegistration("disabled");
-        composerOwner = null;
+        clearComposerOwner();
         powerMonitor.removeListener("suspend", stopForLock);
         powerMonitor.removeListener("lock-screen", stopForLock);
         app.removeListener("before-quit", stopForLock);

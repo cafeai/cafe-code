@@ -46,6 +46,8 @@ import { EventEmitter } from "node:events";
 // Native transport fixture: retain actual loopback socket, request and close ownership qualification.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as http from "node:http";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as net from "node:net";
 import type { Socket } from "node:net";
 
 import { ProviderAdapterRegistry } from "../provider/Services/ProviderAdapterRegistry.ts";
@@ -114,6 +116,9 @@ const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(
 const TEST_TOKEN = "provider-daemon-test-token-000000000000000000000000";
 
 const decodeProviderDaemonHealth = Schema.decodeUnknownSync(ProviderDaemonHealth);
+const decodeProviderDaemonDrainResponseJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(ProviderDaemonDrainResponse),
+);
 const decodeProviderDaemonLiveness = Schema.decodeUnknownSync(ProviderDaemonLiveness);
 const decodeProviderDaemonStartupReadiness = Schema.decodeUnknownSync(
   ProviderDaemonStartupReadiness,
@@ -348,6 +353,66 @@ const makeProviderDaemonServerTestLayer = (providerService: ProviderServiceShape
     mockServerSettingsLayer,
     ProviderSupervisorRegistryLive,
   ).pipe(Layer.provideMerge(SqlitePersistenceTest));
+
+const makeControlledInventoryLayer = (
+  providerService: ProviderServiceShape,
+  snapshot: Effect.Effect<{ readonly configuredInstanceCount: number }>,
+) =>
+  Layer.mergeAll(
+    Layer.succeed(ProviderService, providerService),
+    Layer.succeed(ProviderRuntimeInventory, { snapshot }),
+    mockServerSettingsLayer,
+    ProviderSupervisorRegistryLive,
+  ).pipe(Layer.provideMerge(SqlitePersistenceTest), Layer.provideMerge(retirementProfileLayer));
+
+const sendRawPostOverSocket = (port: number, route: string, token: string, body: string) =>
+  Effect.acquireRelease(
+    Effect.promise(
+      () =>
+        new Promise<{
+          readonly socket: net.Socket;
+          readonly closed: Promise<void>;
+        }>((resolve, reject) => {
+          const socket = net.connect(port, "127.0.0.1");
+          const closed = new Promise<void>((done) => {
+            socket.once("close", () => done());
+          });
+          socket.on("error", () => undefined);
+          socket.once("connect", () => {
+            const payload = Buffer.from(body, "utf8");
+            socket.write(
+              `POST ${route} HTTP/1.1\r\n` +
+                `Host: 127.0.0.1:${port}\r\n` +
+                `Authorization: Bearer ${token}\r\n` +
+                `Content-Type: application/json\r\n` +
+                `Content-Length: ${payload.byteLength}\r\n` +
+                `Connection: close\r\n\r\n`,
+            );
+            socket.write(payload);
+            resolve({ socket, closed });
+          });
+          socket.once("error", reject);
+        }),
+    ),
+    ({ socket, closed }) =>
+      Effect.promise(async () => {
+        if (!socket.destroyed) socket.destroy();
+        await closed;
+      }),
+  );
+
+const makeStartSessionService = (): ProviderServiceShape => ({
+  ...mockProviderService,
+  startSession: (threadId, input) =>
+    Effect.succeed({
+      provider: input.provider ?? ProviderDriverKind.make("codex"),
+      status: "ready",
+      runtimeMode: input.runtimeMode,
+      threadId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    }),
+});
 
 const providerDaemonServerTestLayer = makeProviderDaemonServerTestLayer(mockProviderService);
 
@@ -4708,5 +4773,507 @@ describe("ProviderDaemonServer", () => {
         assert.equal(getterReads, 0);
       }).pipe(Effect.scoped, Effect.provide(makeProviderDaemonServerTestLayer(providerService)));
     },
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "undoes /drain when the client disconnects during the await and accepts normal work and a later drain",
+    () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let gateNextSnapshot = false;
+        const layer = makeControlledInventoryLayer(
+          makeStartSessionService(),
+          Effect.gen(function* () {
+            if (gateNextSnapshot) {
+              gateNextSnapshot = false;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            }
+            return { configuredInstanceCount: 1 };
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Deferred.succeed(release, undefined).pipe(Effect.asVoid),
+          );
+          const config = yield* ServerConfig;
+          const daemonId = "2233445566778899";
+          const daemon = yield* startRetirementDaemon({
+            daemonId,
+            drainPollIntervalMs: 15,
+            drainIdleSessionGraceMs: 10,
+            drainExitGraceMs: 15,
+            drainNoClientExitMs: 30,
+          });
+          const healthInitial = decodeProviderDaemonHealth(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          const drainPayload = {
+            protocolVersion: 1 as const,
+            pid: healthInitial.pid,
+            startedAt: healthInitial.startedAt,
+            runtimeBuildId: "a".repeat(64),
+            daemonId,
+            dataProfile: "debug" as const,
+            dataProfileId: dataProfileIdentity("debug", config.baseDir),
+            nonce: "1".repeat(64),
+          };
+
+          gateNextSnapshot = true;
+          const client = yield* sendRawPostOverSocket(
+            daemon.port,
+            PROVIDER_DAEMON_DRAIN_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString(drainPayload),
+          );
+          yield* Deferred.await(entered);
+          client.socket.resetAndDestroy();
+          yield* Effect.promise(() => client.closed);
+          // Round-trip through the server's I/O loop so the server observes the closed socket.
+          const livenessDuring = decodeProviderDaemonLiveness(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_LIVENESS_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          assert.equal(livenessDuring.draining, false);
+
+          yield* Deferred.succeed(release, undefined);
+
+          // Normal service remains available and draining was never reserved.
+          const livenessAfter = decodeProviderDaemonLiveness(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_LIVENESS_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          assert.equal(livenessAfter.draining, false);
+          assert.equal(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_STARTUP_READINESS_PATH, TEST_TOKEN))
+              .status,
+            200,
+          );
+          const normalRpc = decodeProviderDaemonRpcEnvelopeJson(
+            (yield* retirementHttp(
+              daemon.port,
+              "/api/provider-daemon/rpc",
+              TEST_TOKEN,
+              encodeProviderDaemonRpcRequestJson({
+                method: "startSession",
+                commandId: "cmd-drain-await-disconnect-normal",
+                payload: {
+                  provider: ProviderDriverKind.make("codex"),
+                  threadId: ThreadId.make("thread-drain-await-disconnect"),
+                  runtimeMode: "full-access",
+                },
+              }),
+            )).text,
+          );
+          assert.equal(normalRpc.ok, true);
+          assert.isFalse(yield* Deferred.isDone(daemon.closed));
+
+          // A subsequent valid /drain starts from scratch (alreadyDraining unset) and exits cleanly.
+          const retry = yield* retirementHttp(
+            daemon.port,
+            PROVIDER_DAEMON_DRAIN_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString({ ...drainPayload, nonce: "2".repeat(64) }),
+          );
+          assert.equal(retry.status, 200);
+          const retryDecoded = decodeProviderDaemonDrainResponseJson(retry.text);
+          assert.equal(retryDecoded.alreadyDraining, undefined);
+
+          yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
+          yield* Fiber.join(daemon.fiber);
+        }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
+      }),
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "undoes /retire when the client disconnects during the await and accepts normal work and a later retire",
+    () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let gateNextSnapshot = false;
+        const layer = makeControlledInventoryLayer(
+          makeStartSessionService(),
+          Effect.gen(function* () {
+            if (gateNextSnapshot) {
+              gateNextSnapshot = false;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            }
+            return { configuredInstanceCount: 1 };
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Deferred.succeed(release, undefined).pipe(Effect.asVoid),
+          );
+          const config = yield* ServerConfig;
+          const daemon = yield* startRetirementDaemon({ daemonId: "33445566778899aa" });
+          const healthInitial = decodeProviderDaemonHealth(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          const retirePayload = {
+            protocolVersion: 1 as const,
+            pid: healthInitial.pid,
+            startedAt: healthInitial.startedAt,
+            runtimeBuildId: "a".repeat(64),
+            dataProfile: "debug" as const,
+            dataProfileId: dataProfileIdentity("debug", config.baseDir),
+            nonce: "3".repeat(64),
+          };
+
+          gateNextSnapshot = true;
+          const client = yield* sendRawPostOverSocket(
+            daemon.port,
+            PROVIDER_DAEMON_RETIRE_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString(retirePayload),
+          );
+          yield* Deferred.await(entered);
+          client.socket.resetAndDestroy();
+          yield* Effect.promise(() => client.closed);
+          assert.equal(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_LIVENESS_PATH, TEST_TOKEN)).status,
+            200,
+          );
+
+          yield* Deferred.succeed(release, undefined);
+
+          assert.equal(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_STARTUP_READINESS_PATH, TEST_TOKEN))
+              .status,
+            200,
+          );
+          const normalRpc = decodeProviderDaemonRpcEnvelopeJson(
+            (yield* retirementHttp(
+              daemon.port,
+              "/api/provider-daemon/rpc",
+              TEST_TOKEN,
+              encodeProviderDaemonRpcRequestJson({
+                method: "startSession",
+                commandId: "cmd-retire-await-disconnect-normal",
+                payload: {
+                  provider: ProviderDriverKind.make("codex"),
+                  threadId: ThreadId.make("thread-retire-await-disconnect"),
+                  runtimeMode: "full-access",
+                },
+              }),
+            )).text,
+          );
+          assert.equal(normalRpc.ok, true);
+          assert.isFalse(yield* Deferred.isDone(daemon.closed));
+
+          const retry = yield* retirementHttp(
+            daemon.port,
+            PROVIDER_DAEMON_RETIRE_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString({ ...retirePayload, nonce: "4".repeat(64) }),
+          );
+          assert.equal(retry.status, 200);
+          yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
+          yield* Fiber.join(daemon.fiber);
+        }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
+      }),
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "undoes /drain when the client disconnects before the response is flushed",
+    () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let gateNextSnapshot = false;
+        const layer = makeControlledInventoryLayer(
+          makeStartSessionService(),
+          Effect.gen(function* () {
+            if (gateNextSnapshot) {
+              gateNextSnapshot = false;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            }
+            return { configuredInstanceCount: 1 };
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Deferred.succeed(release, undefined).pipe(Effect.asVoid),
+          );
+          const config = yield* ServerConfig;
+          const daemonId = "445566778899aabb";
+          const daemon = yield* startRetirementDaemon({
+            daemonId,
+            drainPollIntervalMs: 15,
+            drainIdleSessionGraceMs: 10,
+            drainExitGraceMs: 15,
+            drainNoClientExitMs: 30,
+          });
+          const healthInitial = decodeProviderDaemonHealth(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          const drainPayload = {
+            protocolVersion: 1 as const,
+            pid: healthInitial.pid,
+            startedAt: healthInitial.startedAt,
+            runtimeBuildId: "a".repeat(64),
+            daemonId,
+            dataProfile: "debug" as const,
+            dataProfileId: dataProfileIdentity("debug", config.baseDir),
+            nonce: "5".repeat(64),
+          };
+
+          gateNextSnapshot = true;
+          const client = yield* sendRawPostOverSocket(
+            daemon.port,
+            PROVIDER_DAEMON_DRAIN_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString(drainPayload),
+          );
+          yield* Deferred.await(entered);
+          // Queue RST and release in the same turn so the handler passes its
+          // pre-write check, reserves draining, writes the 200, and then sees
+          // socket close before finish fires.
+          client.socket.resetAndDestroy();
+          Deferred.doneUnsafe(release, Effect.void);
+          yield* Effect.promise(() => client.closed);
+
+          const livenessAfter = decodeProviderDaemonLiveness(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_LIVENESS_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          assert.equal(livenessAfter.draining, false);
+          assert.equal(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_STARTUP_READINESS_PATH, TEST_TOKEN))
+              .status,
+            200,
+          );
+          const normalRpc = decodeProviderDaemonRpcEnvelopeJson(
+            (yield* retirementHttp(
+              daemon.port,
+              "/api/provider-daemon/rpc",
+              TEST_TOKEN,
+              encodeProviderDaemonRpcRequestJson({
+                method: "startSession",
+                commandId: "cmd-drain-flush-disconnect-normal",
+                payload: {
+                  provider: ProviderDriverKind.make("codex"),
+                  threadId: ThreadId.make("thread-drain-flush-disconnect"),
+                  runtimeMode: "full-access",
+                },
+              }),
+            )).text,
+          );
+          assert.equal(normalRpc.ok, true);
+          assert.isFalse(yield* Deferred.isDone(daemon.closed));
+
+          const retry = yield* retirementHttp(
+            daemon.port,
+            PROVIDER_DAEMON_DRAIN_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString({ ...drainPayload, nonce: "6".repeat(64) }),
+          );
+          assert.equal(retry.status, 200);
+          const retryDecoded = decodeProviderDaemonDrainResponseJson(retry.text);
+          assert.equal(retryDecoded.alreadyDraining, undefined);
+
+          yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
+          yield* Fiber.join(daemon.fiber);
+        }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
+      }),
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "undoes /retire when the client disconnects before the response is flushed",
+    () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let gateNextSnapshot = false;
+        const layer = makeControlledInventoryLayer(
+          makeStartSessionService(),
+          Effect.gen(function* () {
+            if (gateNextSnapshot) {
+              gateNextSnapshot = false;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            }
+            return { configuredInstanceCount: 1 };
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Deferred.succeed(release, undefined).pipe(Effect.asVoid),
+          );
+          const config = yield* ServerConfig;
+          const daemon = yield* startRetirementDaemon({ daemonId: "5566778899aabbcc" });
+          const healthInitial = decodeProviderDaemonHealth(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          const retirePayload = {
+            protocolVersion: 1 as const,
+            pid: healthInitial.pid,
+            startedAt: healthInitial.startedAt,
+            runtimeBuildId: "a".repeat(64),
+            dataProfile: "debug" as const,
+            dataProfileId: dataProfileIdentity("debug", config.baseDir),
+            nonce: "7".repeat(64),
+          };
+
+          gateNextSnapshot = true;
+          const client = yield* sendRawPostOverSocket(
+            daemon.port,
+            PROVIDER_DAEMON_RETIRE_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString(retirePayload),
+          );
+          yield* Deferred.await(entered);
+          client.socket.resetAndDestroy();
+          Deferred.doneUnsafe(release, Effect.void);
+          yield* Effect.promise(() => client.closed);
+
+          assert.equal(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_STARTUP_READINESS_PATH, TEST_TOKEN))
+              .status,
+            200,
+          );
+          const normalRpc = decodeProviderDaemonRpcEnvelopeJson(
+            (yield* retirementHttp(
+              daemon.port,
+              "/api/provider-daemon/rpc",
+              TEST_TOKEN,
+              encodeProviderDaemonRpcRequestJson({
+                method: "startSession",
+                commandId: "cmd-retire-flush-disconnect-normal",
+                payload: {
+                  provider: ProviderDriverKind.make("codex"),
+                  threadId: ThreadId.make("thread-retire-flush-disconnect"),
+                  runtimeMode: "full-access",
+                },
+              }),
+            )).text,
+          );
+          assert.equal(normalRpc.ok, true);
+          assert.isFalse(yield* Deferred.isDone(daemon.closed));
+
+          const retry = yield* retirementHttp(
+            daemon.port,
+            PROVIDER_DAEMON_RETIRE_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString({ ...retirePayload, nonce: "8".repeat(64) }),
+          );
+          assert.equal(retry.status, 200);
+          yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
+          yield* Fiber.join(daemon.fiber);
+        }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
+      }),
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "starts draining when the first /drain disconnects before flush and a concurrent alreadyDraining request is acknowledged",
+    () =>
+      Effect.gen(function* () {
+        const enteredFirst = yield* Deferred.make<void>();
+        const releaseFirst = yield* Deferred.make<void>();
+        const enteredSecond = yield* Deferred.make<void>();
+        const releaseSecond = yield* Deferred.make<void>();
+        let gatedCall = 0;
+        const layer = makeControlledInventoryLayer(
+          makeStartSessionService(),
+          Effect.gen(function* () {
+            if (gatedCall === 1) {
+              gatedCall = 2;
+              yield* Deferred.succeed(enteredFirst, undefined);
+              yield* Deferred.await(releaseFirst);
+            } else if (gatedCall === 2) {
+              gatedCall = 0;
+              yield* Deferred.succeed(enteredSecond, undefined);
+              yield* Deferred.await(releaseSecond);
+            }
+            return { configuredInstanceCount: 1 };
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Effect.all([
+              Deferred.succeed(releaseFirst, undefined),
+              Deferred.succeed(releaseSecond, undefined),
+            ]).pipe(Effect.asVoid),
+          );
+          const config = yield* ServerConfig;
+          const daemonId = "66778899aabbccdd";
+          const daemon = yield* startRetirementDaemon({
+            daemonId,
+            drainPollIntervalMs: 15,
+            drainIdleSessionGraceMs: 10,
+            drainExitGraceMs: 15,
+            drainNoClientExitMs: 30,
+          });
+          const healthInitial = decodeProviderDaemonHealth(
+            decodeProviderJsonString(
+              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
+            ),
+          );
+          const drainPayload = {
+            protocolVersion: 1 as const,
+            pid: healthInitial.pid,
+            startedAt: healthInitial.startedAt,
+            runtimeBuildId: "a".repeat(64),
+            daemonId,
+            dataProfile: "debug" as const,
+            dataProfileId: dataProfileIdentity("debug", config.baseDir),
+            nonce: "9".repeat(64),
+          };
+
+          gatedCall = 1;
+          const firstClient = yield* sendRawPostOverSocket(
+            daemon.port,
+            PROVIDER_DAEMON_DRAIN_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString(drainPayload),
+          );
+          yield* Deferred.await(enteredFirst);
+
+          const secondFiber = yield* retirementHttp(
+            daemon.port,
+            PROVIDER_DAEMON_DRAIN_PATH,
+            TEST_TOKEN,
+            encodeProviderJsonString({ ...drainPayload, nonce: "a".repeat(64) }),
+          ).pipe(Effect.forkScoped);
+          yield* Deferred.await(enteredSecond);
+
+          // Queue RST on the first socket and release both continuations in the
+          // same turn so request 1 reserves and starts writing before request 2
+          // runs and observes alreadyDraining, while only request 2 finishes.
+          firstClient.socket.resetAndDestroy();
+          Deferred.doneUnsafe(releaseFirst, Effect.void);
+          Deferred.doneUnsafe(releaseSecond, Effect.void);
+          yield* Effect.promise(() => firstClient.closed);
+
+          const secondReply = yield* Fiber.join(secondFiber);
+          assert.equal(secondReply.status, 200);
+          const secondDecoded = decodeProviderDaemonDrainResponseJson(secondReply.text);
+          assert.equal(secondDecoded.alreadyDraining, true);
+
+          // Drain monitor must actually start and exit the daemon cleanly.
+          yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
+          yield* Fiber.join(daemon.fiber);
+        }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
+      }),
   );
 });

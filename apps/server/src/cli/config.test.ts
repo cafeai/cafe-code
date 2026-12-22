@@ -1,14 +1,20 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import { execFileSync, spawn } from "node:child_process";
+import * as NFS from "node:fs";
 import NodeOS from "node:os";
 import { openBootstrapFixture } from "./bootstrapFd.fixture.ts";
 
 import { assert, expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   DesktopBackendBootstrap,
@@ -184,6 +190,154 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         expect(encodeFixtureJson(error)).not.toContain("desktop-bootstrap-token");
         expect(yield* fs.exists(baseDir)).toBe(false);
       }),
+  );
+
+  it.effect(
+    "refuses a closed bootstrap descriptor without opening or creating anything in home",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixtureFile = yield* fs.makeTempFileScoped({ prefix: "t3-bootstrap-closed-" });
+        const closedFd = NFS.openSync(fixtureFile, "r");
+        NFS.closeSync(closedFd);
+        const tempHomeParent = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-bootstrap-closed-home-",
+        });
+        const homeDir = path.join(tempHomeParent, "must-remain-unopened");
+        const cwdDir = path.join(tempHomeParent, "must-not-create-cwd");
+
+        for (const delivery of [
+          {
+            flags: {
+              ...readinessServerFlags,
+              bootstrapFd: Option.some(closedFd),
+              cwd: Option.some(cwdDir),
+            },
+            env: { CAFE_CODE_HOME: homeDir },
+          },
+          {
+            flags: { ...readinessServerFlags, cwd: Option.some(cwdDir) },
+            env: { CAFE_CODE_HOME: homeDir, CAFE_CODE_BOOTSTRAP_FD: String(closedFd) },
+          },
+        ]) {
+          const error = yield* Effect.flip(
+            resolveServerConfig(delivery.flags, Option.none()).pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  ConfigProvider.layer(ConfigProvider.fromEnv({ env: delivery.env })),
+                  NetService.layer,
+                ),
+              ),
+            ),
+          );
+          expect(error._tag).toBe("DataProfileSelectionError");
+          expect(error.message).toBe(
+            "Desktop backend private bootstrap is invalid or unavailable. No profile was opened.",
+          );
+          expect(yield* fs.exists(homeDir)).toBe(false);
+          expect(yield* fs.exists(cwdDir)).toBe(false);
+          expect(yield* fs.readDirectory(tempHomeParent)).toEqual([]);
+        }
+      }),
+  );
+
+  it.effect(
+    "refuses an empty bootstrap descriptor without opening or creating anything in home",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const emptyFile = yield* fs.makeTempFileScoped({ prefix: "t3-bootstrap-empty-" });
+        const fd = yield* openBootstrapFixture(emptyFile);
+        const tempHomeParent = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-bootstrap-empty-home-",
+        });
+        const homeDir = path.join(tempHomeParent, "must-remain-unopened");
+        const cwdDir = path.join(tempHomeParent, "must-not-create-cwd");
+
+        const error = yield* Effect.flip(
+          resolveServerConfig(
+            { ...readinessServerFlags, bootstrapFd: Option.some(fd), cwd: Option.some(cwdDir) },
+            Option.none(),
+          ).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: { CAFE_CODE_HOME: homeDir } })),
+                NetService.layer,
+              ),
+            ),
+          ),
+        );
+        expect(error._tag).toBe("DataProfileSelectionError");
+        expect(error.message).toBe(
+          "Desktop backend private bootstrap is invalid or unavailable. No profile was opened.",
+        );
+        expect(yield* fs.exists(homeDir)).toBe(false);
+        expect(yield* fs.exists(cwdDir)).toBe(false);
+        expect(yield* fs.readDirectory(tempHomeParent)).toEqual([]);
+      }),
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a silent bootstrap descriptor after timeout without opening or creating anything in home",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fifoDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bootstrap-silent-fifo-" });
+        const fifoPath = path.join(fifoDir, "bootstrap.pipe");
+        yield* Effect.sync(() => execFileSync("mkfifo", [fifoPath]));
+
+        const _writer = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            spawn("sh", ["-c", 'exec 3>"$1"; sleep 60', "sh", fifoPath], {
+              stdio: ["ignore", "ignore", "ignore"],
+            }),
+          ),
+          (writer) =>
+            Effect.sync(() => {
+              writer.kill("SIGKILL");
+            }),
+        );
+
+        const fd = yield* Effect.acquireRelease(
+          Effect.sync(() => NFS.openSync(fifoPath, "r")),
+          (openedFd) => Effect.sync(() => NFS.closeSync(openedFd)),
+        );
+
+        const tempHomeParent = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-bootstrap-silent-home-",
+        });
+        const homeDir = path.join(tempHomeParent, "must-remain-unopened");
+        const cwdDir = path.join(tempHomeParent, "must-not-create-cwd");
+
+        const fiber = yield* Effect.flip(
+          resolveServerConfig(
+            { ...readinessServerFlags, bootstrapFd: Option.some(fd), cwd: Option.some(cwdDir) },
+            Option.none(),
+          ).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: { CAFE_CODE_HOME: homeDir } })),
+                NetService.layer,
+              ),
+            ),
+          ),
+        ).pipe(Effect.forkScoped);
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(Duration.millis(1000));
+
+        const error = yield* Fiber.join(fiber);
+        expect(error._tag).toBe("DataProfileSelectionError");
+        expect(error.message).toBe(
+          "Desktop backend private bootstrap is invalid or unavailable. No profile was opened.",
+        );
+        expect(yield* fs.exists(homeDir)).toBe(false);
+        expect(yield* fs.exists(cwdDir)).toBe(false);
+        expect(yield* fs.readDirectory(tempHomeParent)).toEqual([]);
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("defaults Cafe Code home to ~/.cafe-code", () =>

@@ -294,6 +294,15 @@ export const resolveServerConfig = (
           )
         : Option.none();
     const bootstrap = Option.getOrUndefined(bootstrapEnvelope);
+    // An explicit bootstrap descriptor is a desktop-managed launch; an absent,
+    // empty, or timed-out envelope must fail closed rather than falling back to
+    // standalone defaults and opening the wrong data profile.
+    if (bootstrapFd !== undefined && bootstrap === undefined) {
+      return yield* new DataProfileSelectionError({
+        message:
+          "Desktop backend private bootstrap is invalid or unavailable. No profile was opened.",
+      });
+    }
     const admittedBootstrap =
       bootstrap === undefined
         ? undefined
