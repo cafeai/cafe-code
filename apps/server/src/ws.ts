@@ -448,6 +448,10 @@ const makeWsRpcLayer = (
 ) =>
   WsRpcGroup.toLayer(
     Effect.gen(function* () {
+      // History review constructs an owner guard while the socket is being
+      // wired. Bind its service first. The guard still reads live credentials
+      // on every use, including after the connection has been established.
+      const sessions = yield* SessionCredentialService;
       const currentSessionId = currentSession.sessionId;
       const sameMachineTransport = sameMachineVisualizationTransport;
       const requireActiveSession = <E>(onInvalid: () => E): Effect.Effect<void, E> =>
@@ -623,7 +627,6 @@ const makeWsRpcLayer = (
       const sourceControlDiscovery = yield* SourceControlDiscoveryLayer.SourceControlDiscovery;
       const sourceControlRepositories = yield* SourceControlRepositoryService;
       const bootstrapCredentials = yield* BootstrapCredentialService;
-      const sessions = yield* SessionCredentialService;
       // Ordinary server seams need not construct a renderer host/store. Missing
       // capability refuses only these methods; production provides the actual
       // single shared private artifact service, never a successful substitute.
