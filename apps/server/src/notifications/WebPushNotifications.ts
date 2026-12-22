@@ -26,6 +26,7 @@ import {
   readPrivatePushState,
   writePrivatePushState,
 } from "./privateState.ts";
+import { serverThreadNotificationTag } from "./notificationTag.ts";
 import { ThreadId, TurnId } from "@cafecode/contracts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
 import * as Cause from "effect/Cause";
@@ -549,7 +550,7 @@ const initializeWebPushNotifications = Effect.gen(function* () {
               kind === "user-input"
                 ? webPushUserInputBody(subscription.uiLocale)
                 : webPushCompletionBody(subscription.uiLocale),
-            tag: `cafe-code-thread-${threadId}`,
+            tag: serverThreadNotificationTag(descriptor.environmentId, threadId),
             threadPath: `/${descriptor.environmentId}/${threadId}`,
             icon: webAppIconUrl(branding, "app-192"),
             badge: webAppIconUrl(branding, "badge-96"),
