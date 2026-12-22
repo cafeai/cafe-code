@@ -135,7 +135,8 @@ const runtimeMock = {
     sessionCreateUrls: [] as string[],
     authHeaders: [] as Array<string | null>,
     abortCalls: [] as string[],
-    onAbort: null as (() => Promise<void>) | null,
+    abortSignals: [] as Array<AbortSignal | undefined>,
+    onAbort: null as ((signal?: AbortSignal) => Promise<void>) | null,
     closeCalls: [] as string[],
     revertCalls: [] as Array<{ sessionID: string; messageID?: string }>,
     promptCalls: [] as Array<unknown>,
@@ -175,6 +176,7 @@ const runtimeMock = {
     this.state.sessionCreateUrls.length = 0;
     this.state.authHeaders.length = 0;
     this.state.abortCalls.length = 0;
+    this.state.abortSignals.length = 0;
     this.state.onAbort = null;
     this.state.closeCalls.length = 0;
     this.state.revertCalls.length = 0;
@@ -286,9 +288,10 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
           runtimeMock.state.nativeSessions.set(data.id, data);
           return { data };
         },
-        abort: async ({ sessionID }: { sessionID: string }) => {
+        abort: async ({ sessionID }: { sessionID: string }, options?: { signal?: AbortSignal }) => {
           runtimeMock.state.abortCalls.push(sessionID);
-          await runtimeMock.state.onAbort?.();
+          runtimeMock.state.abortSignals.push(options?.signal);
+          await runtimeMock.state.onAbort?.(options?.signal);
         },
         summarize: (input: unknown, options?: { signal?: AbortSignal }) => {
           runtimeMock.state.summarizeCalls.push(input);
@@ -1363,6 +1366,166 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
         const terminal = events.find((event) => event.type === "turn.completed");
         assert.equal(terminal?.type === "turn.completed" && terminal.payload.state, "completed");
         assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
+      }),
+  );
+
+  it.effect(
+    "stopSession aborts and times out a hung courtesy session.abort before closing the session scope",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        const threadId = asThreadId("thread-opencode-hung-close-abort");
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+        const entered = yield* Deferred.make<void>();
+        const neverInTest = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => neverInTest.resolve()));
+        runtimeMock.state.onAbort = () => {
+          Effect.runSync(Deferred.succeed(entered, undefined));
+          return neverInTest.promise;
+        };
+
+        return yield* Effect.gen(function* () {
+          const stopping = yield* adapter.stopSession(threadId).pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          assert.equal(runtimeMock.state.abortCalls.length, 1);
+          const signal = runtimeMock.state.abortSignals[0];
+          assert.ok(signal instanceof AbortSignal);
+          assert.equal(signal.aborted, false);
+          assert.equal(runtimeMock.state.closeCalls.length, 0);
+
+          yield* TestClock.adjust("5 seconds");
+          yield* Effect.yieldNow;
+          const settled = stopping.pollUnsafe();
+          assert.ok(settled !== undefined);
+          assert.equal(Exit.isSuccess(settled), true);
+          assert.equal(signal.aborted, true);
+          assert.equal(runtimeMock.state.closeCalls.length, 1);
+          assert.equal(yield* adapter.hasSession(threadId), false);
+        }).pipe(Effect.ensuring(Effect.sync(() => neverInTest.resolve())));
+      }),
+  );
+
+  it.effect(
+    "interruptTurn times out a hung session.abort truthfully without settling active or newer turns",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        const threadId = asThreadId("thread-opencode-hung-interrupt-abort");
+        const sessionID = "http://127.0.0.1:9999/session";
+        const feed = makeLiveEventFeed();
+        runtimeMock.state.liveEvents = feed;
+        const events: ProviderRuntimeEvent[] = [];
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.threadId === threadId),
+          Stream.runForEach((event) => Effect.sync(() => events.push(event))),
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          threadId,
+          runtimeMode: "full-access",
+          modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+        });
+
+        const firstGate = Promise.withResolvers<void>();
+        const secondGate = Promise.withResolvers<void>();
+        const releaseAll = Effect.sync(() => {
+          runtimeMock.state.onAbort = null;
+          firstGate.resolve();
+          secondGate.resolve();
+        });
+        yield* Effect.addFinalizer(() => releaseAll);
+
+        return yield* Effect.gen(function* () {
+          // 1. Hung abort with no native cancellation -> times out, aborts signal,
+          // fails truthfully, and leaves the active turn running.
+          const first = yield* adapter.sendTurn({ threadId, input: "Hung abort turn" });
+          const firstEntered = yield* Deferred.make<void>();
+          runtimeMock.state.onAbort = () => {
+            Effect.runSync(Deferred.succeed(firstEntered, undefined));
+            return firstGate.promise;
+          };
+          const firstInterrupt = yield* adapter
+            .interruptTurn(threadId, first.turnId)
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(firstEntered);
+          const firstSignal = runtimeMock.state.abortSignals[0];
+          assert.ok(firstSignal instanceof AbortSignal);
+          assert.equal(firstSignal.aborted, false);
+
+          yield* TestClock.adjust("10 seconds");
+          yield* Effect.yieldNow;
+          const firstResult = firstInterrupt.pollUnsafe();
+          assert.ok(firstResult !== undefined);
+          assert.equal(Exit.isSuccess(firstResult) && Exit.isFailure(firstResult.value), true);
+          assert.equal(firstSignal.aborted, true);
+          assert.equal(
+            events.some(
+              (event) => event.type === "turn.aborted" || event.type === "turn.completed",
+            ),
+            false,
+          );
+          assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, first.turnId);
+          assert.equal((yield* adapter.listSessions())[0]?.status, "running");
+
+          // Natural SSE completion still settles the running turn afterwards.
+          feed.push({
+            type: "session.status",
+            properties: { sessionID, status: { type: "idle" } },
+          });
+          yield* drainOpenCodeEvents(feed);
+          assert.equal(
+            events.some(
+              (event) =>
+                event.type === "turn.completed" &&
+                event.turnId === first.turnId &&
+                event.payload.state === "completed",
+            ),
+            true,
+          );
+
+          // 2. If native SSE aborts the turn and a newer turn starts before the
+          // hung HTTP abort times out, the timeout must not disturb the newer turn.
+          const second = yield* adapter.sendTurn({ threadId, input: "Turn aborted via SSE" });
+          const secondEntered = yield* Deferred.make<void>();
+          runtimeMock.state.onAbort = () => {
+            Effect.runSync(Deferred.succeed(secondEntered, undefined));
+            return secondGate.promise;
+          };
+          const secondInterrupt = yield* adapter
+            .interruptTurn(threadId, second.turnId)
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(secondEntered);
+          feed.push(
+            {
+              type: "session.error",
+              properties: {
+                sessionID,
+                error: { name: "MessageAbortedError", data: { message: "Aborted" } },
+              },
+            },
+            { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+          );
+          yield* drainOpenCodeEvents(feed);
+          const third = yield* adapter.sendTurn({ threadId, input: "Newer turn" });
+          feed.push({
+            type: "session.status",
+            properties: { sessionID, status: { type: "busy" } },
+          });
+          yield* drainOpenCodeEvents(feed);
+
+          yield* TestClock.adjust("10 seconds");
+          yield* Effect.yieldNow;
+          const secondResult = secondInterrupt.pollUnsafe();
+          assert.ok(secondResult !== undefined);
+          assert.equal(Exit.isSuccess(secondResult) && Exit.isFailure(secondResult.value), true);
+          assert.equal(runtimeMock.state.abortSignals[1]?.aborted, true);
+          assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, third.turnId);
+          assert.equal((yield* adapter.listSessions())[0]?.status, "running");
+          assert.equal(
+            events.some((event) => event.type === "turn.aborted" && event.turnId === third.turnId),
+            false,
+          );
+        }).pipe(Effect.ensuring(releaseAll));
       }),
   );
 

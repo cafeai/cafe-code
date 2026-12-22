@@ -22,6 +22,7 @@ import {
 } from "@cafecode/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -540,17 +541,40 @@ function updateProviderSession(
   });
 }
 
+const OPENCODE_CLOSE_ABORT_TIMEOUT = "5 seconds" as const;
+const OPENCODE_INTERRUPT_ABORT_TIMEOUT = "10 seconds" as const;
+
+const runOpenCodeAbort = (
+  context: OpenCodeSessionContext,
+  timeout: Duration.Input,
+): Effect.Effect<void, OpenCodeRuntimeError> =>
+  runOpenCodeSdk("session.abort", (signal) =>
+    context.client.session.abort({ sessionID: context.openCodeSessionId }, { signal }),
+  ).pipe(
+    Effect.asVoid,
+    Effect.timeoutOrElse({
+      duration: timeout,
+      orElse: () =>
+        Effect.fail(
+          new OpenCodeRuntimeError({
+            operation: "session.abort",
+            detail:
+              "OpenCode did not acknowledge the abort request in time. The turn may still be running on the server.",
+          }),
+        ),
+    }),
+  );
+
 const closeOpenCodeContext = (context: OpenCodeSessionContext) =>
   Effect.gen(function* () {
     context.claimedQuestionResponses.clear();
     context.manualCompaction?.controller.abort();
 
-    // Best-effort remote abort. The scope close below tears down the local
-    // handles (event-pump fiber, server-exit fiber, event-subscribe fetch),
-    // but we still want to tell OpenCode that this session is done.
-    yield* runOpenCodeSdk("session.abort", () =>
-      context.client.session.abort({ sessionID: context.openCodeSessionId }),
-    ).pipe(Effect.ignore({ log: true }));
+    // Best-effort remote abort bounded by a short deadline with a real
+    // AbortSignal so a hung server cannot stall scope teardown and child exit.
+    yield* runOpenCodeAbort(context, OPENCODE_CLOSE_ABORT_TIMEOUT).pipe(
+      Effect.ignore({ log: true }),
+    );
 
     // Closing the session scope interrupts every fiber forked into it and
     // runs each finalizer we registered — the `AbortController.abort()` call,
@@ -2111,22 +2135,18 @@ export function makeOpenCodeAdapter(
           nativeIdleObserved: false,
         };
         context.interruption = interruption;
-        yield* runOpenCodeSdk("session.abort", (signal) =>
-          context.client.session.abort({ sessionID: context.openCodeSessionId }, { signal }),
-        ).pipe(
+        const clearPendingInterruption = Effect.sync(() => {
+          // A rejected, timed-out, or interrupted request alone proves no
+          // cancellation. Native evidence that already settled this turn must
+          // retain its echo fence.
+          if (context.interruption === interruption && context.activeTurnId === interruptedTurnId) {
+            delete context.interruption;
+          }
+        });
+        yield* runOpenCodeAbort(context, OPENCODE_INTERRUPT_ABORT_TIMEOUT).pipe(
           Effect.mapError(toRequestError),
-          Effect.tapError(() =>
-            Effect.sync(() => {
-              // A rejected request alone proves no cancellation. Native evidence
-              // that already settled this turn must retain its echo fence.
-              if (
-                context.interruption === interruption &&
-                context.activeTurnId === interruptedTurnId
-              ) {
-                delete context.interruption;
-              }
-            }),
-          ),
+          Effect.tapError(() => clearPendingInterruption),
+          Effect.onInterrupt(() => clearPendingInterruption),
         );
         // Native cancellation/idle or replacement may already have settled it.
         yield* settleInterruptedTurn(context, interruptedTurnId);
