@@ -205,7 +205,10 @@ interface GrokPublicThought {
 
 interface GrokSessionContext {
   readonly threadId: ThreadId;
+  /** Native ACP identity. A restart-resume reuses it in a fresh process. */
   readonly acpSessionId: string;
+  /** Exact process generation that stamps every event this context emits. */
+  readonly runtimeId: SubagentRuntimeId;
   session: ProviderSession;
   readonly scope: Scope.Closeable;
   readonly acp: AcpSessionRuntime.AcpSessionRuntime["Service"];
@@ -687,10 +690,17 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
     const randomUUIDv4 = nextUUIDv4;
     const nextEventId = Effect.map(randomUUIDv4, (id) => EventId.make(id));
     const makeEventStamp = () => Effect.all({ eventId: nextEventId, createdAt: nowIso });
-    const offerRuntimeEvent = (event: ProviderRuntimeEvent) =>
+    // The generation is a required argument, taken from the context that
+    // produced the event rather than from whichever session is current. Durable
+    // lifecycle and ingestion both discard events without the generation their
+    // session recorded, so an unstamped completion leaves a chat running
+    // forever, and a stamp borrowed from a replacement would let a retired
+    // process settle the new one.
+    const offerRuntimeEvent = (runtimeId: SubagentRuntimeId, event: ProviderRuntimeEvent) =>
       PubSub.publish(runtimeEventPubSub, {
         ...event,
         providerInstanceId: boundInstanceId,
+        subagentRuntimeId: runtimeId,
       }).pipe(Effect.asVoid);
 
     const publishThought = (
@@ -710,7 +720,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           return;
         block.publishedText = text;
         block.publishedTruncated = block.truncated;
-        yield* offerRuntimeEvent({
+        yield* offerRuntimeEvent(ctx.runtimeId, {
           ...(yield* makeEventStamp()),
           createdAt: block.startedAt,
           provider: PROVIDER,
@@ -835,7 +845,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
     const settlePromptInFlight = (
       threadId: ThreadId,
       turnId: TurnId,
-      expectedAcpSessionId: string,
+      owner: Pick<GrokSessionContext, "acpSessionId" | "runtimeId">,
       options?: {
         readonly errorMessage?: string;
         readonly completedStopReason?: EffectAcpSchema.StopReason | null;
@@ -851,7 +861,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         }
         const settlementBelongsToLiveContext = grokPromptSettlementBelongsToContext({
           liveAcpSessionId: liveCtx.acpSessionId,
-          expectedAcpSessionId,
+          expectedAcpSessionId: owner.acpSessionId,
           liveActiveTurnId: liveCtx.activeTurnId,
           liveSessionActiveTurnId: liveCtx.session.activeTurnId,
           turnId,
@@ -861,14 +871,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // late prompt result must neither emit a second terminal event nor
           // consume a slot belonging to a newer turn on the same ACP session.
           if (
-            liveCtx.acpSessionId !== expectedAcpSessionId ||
+            liveCtx.acpSessionId !== owner.acpSessionId ||
             liveCtx.interruptedTurnIds.has(turnId)
           ) {
             return;
           }
           if (options?.emitTurnCompletion !== false) {
             if (options?.errorMessage !== undefined) {
-              yield* offerRuntimeEvent({
+              yield* offerRuntimeEvent(owner.runtimeId, {
                 type: "turn.completed",
                 ...(yield* makeEventStamp()),
                 provider: PROVIDER,
@@ -880,7 +890,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 },
               });
             } else if (options?.completedStopReason !== undefined) {
-              yield* offerRuntimeEvent({
+              yield* offerRuntimeEvent(owner.runtimeId, {
                 type: "turn.completed",
                 ...(yield* makeEventStamp()),
                 provider: PROVIDER,
@@ -951,7 +961,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           return;
         }
         if (shouldEmitFailedTurn) {
-          yield* offerRuntimeEvent({
+          yield* offerRuntimeEvent(liveCtx.runtimeId, {
             type: "turn.completed",
             ...(yield* makeEventStamp()),
             provider: PROVIDER,
@@ -963,7 +973,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             },
           });
         } else if (shouldEmitCompletedTurn) {
-          yield* offerRuntimeEvent({
+          yield* offerRuntimeEvent(liveCtx.runtimeId, {
             type: "turn.completed",
             ...(yield* makeEventStamp()),
             provider: PROVIDER,
@@ -1027,6 +1037,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         }
         ctx.lastPlanFingerprint = fingerprint;
         yield* offerRuntimeEvent(
+          ctx.runtimeId,
           makeAcpPlanUpdatedEvent({
             stamp,
             provider: PROVIDER,
@@ -1067,6 +1078,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
     const emitGoalState = (ctx: GrokSessionContext, goal: ProviderThreadGoal | null) =>
       Effect.gen(function* () {
         yield* offerRuntimeEvent(
+          ctx.runtimeId,
           goal
             ? {
                 type: "thread.goal.updated",
@@ -1325,7 +1337,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           },
         };
         if (contextCompacted) {
-          yield* offerRuntimeEvent({
+          yield* offerRuntimeEvent(ctx.runtimeId, {
             type: "thread.state.changed",
             ...(yield* makeEventStamp()),
             provider: PROVIDER,
@@ -1341,7 +1353,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             },
           });
         }
-        yield* offerRuntimeEvent({
+        yield* offerRuntimeEvent(ctx.runtimeId, {
           type: "thread.token-usage.updated",
           ...(yield* makeEventStamp()),
           provider: PROVIDER,
@@ -1426,7 +1438,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // application teardown, where no user-initiated interrupt RPC may
           // have survived long enough to reach the adapter.
           ctx.interruptedTurnIds.add(activeTurnId);
-          yield* settlePromptInFlight(ctx.threadId, activeTurnId, ctx.acpSessionId, {
+          yield* settlePromptInFlight(ctx.threadId, activeTurnId, ctx, {
             ...(options?.exitKind === "error"
               ? {
                   errorMessage:
@@ -1456,7 +1468,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         if (options?.replaced === true || options?.suppressExitEvent === true) {
           return;
         }
-        yield* offerRuntimeEvent({
+        yield* offerRuntimeEvent(ctx.runtimeId, {
           type: "session.exited",
           ...(yield* makeEventStamp()),
           provider: PROVIDER,
@@ -1702,6 +1714,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   ]
                 : []),
             ];
+            // Native callbacks can arrive before the context below exists, so the
+            // generation is fixed before the process can emit anything.
+            const subagentRuntimeId = SubagentRuntimeId.make(yield* randomUUIDv4);
             const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
               grokSettings,
               ...(options?.environment ? { environment: options.environment } : {}),
@@ -1755,7 +1770,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         const resolution = yield* Deferred.make<PendingUserInputResolution>();
                         const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
                         pendingUserInputs.set(requestId, { resolution });
-                        yield* offerRuntimeEvent({
+                        yield* offerRuntimeEvent(subagentRuntimeId, {
                           type: "user-input.requested",
                           ...(yield* makeEventStamp()),
                           provider: PROVIDER,
@@ -1773,7 +1788,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         pendingUserInputs.delete(requestId);
                         const resolvedAnswers =
                           resolved._tag === "answered" ? resolved.answers : {};
-                        yield* offerRuntimeEvent({
+                        yield* offerRuntimeEvent(subagentRuntimeId, {
                           type: "user-input.resolved",
                           ...(yield* makeEventStamp()),
                           provider: PROVIDER,
@@ -1813,7 +1828,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         pendingApprovals.set(requestId, { decision });
                         const planMarkdown = params.planContent?.trim();
                         if (planMarkdown) {
-                          yield* offerRuntimeEvent({
+                          yield* offerRuntimeEvent(subagentRuntimeId, {
                             type: "turn.proposed.completed",
                             ...(yield* makeEventStamp()),
                             provider: PROVIDER,
@@ -1822,7 +1837,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                             payload: { planMarkdown },
                           });
                         }
-                        yield* offerRuntimeEvent({
+                        yield* offerRuntimeEvent(subagentRuntimeId, {
                           type: "request.opened",
                           ...(yield* makeEventStamp()),
                           provider: PROVIDER,
@@ -1841,7 +1856,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         });
                         const resolved = yield* Deferred.await(decision);
                         pendingApprovals.delete(requestId);
-                        yield* offerRuntimeEvent({
+                        yield* offerRuntimeEvent(subagentRuntimeId, {
                           type: "request.resolved",
                           ...(yield* makeEventStamp()),
                           provider: PROVIDER,
@@ -1894,6 +1909,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
                     pendingApprovals.set(requestId, { decision });
                     yield* offerRuntimeEvent(
+                      subagentRuntimeId,
                       makeAcpRequestOpenedEvent({
                         stamp: yield* makeEventStamp(),
                         provider: PROVIDER,
@@ -1919,6 +1935,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     const resolved = yield* Deferred.await(decision);
                     pendingApprovals.delete(requestId);
                     yield* offerRuntimeEvent(
+                      subagentRuntimeId,
                       makeAcpRequestResolvedEvent({
                         stamp: yield* makeEventStamp(),
                         provider: PROVIDER,
@@ -2008,7 +2025,6 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               "state.json",
             );
             const unifiedLogPath = path.join(grokHome, "logs", "unified.jsonl");
-            const subagentRuntimeId = SubagentRuntimeId.make(yield* randomUUIDv4);
             const session: ProviderSession = {
               globalMcpSelection: globalMcpSelection(
                 globalMcpBindings.servers.filter(
@@ -2054,6 +2070,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             const ctx: GrokSessionContext = {
               threadId: input.threadId,
               acpSessionId: started.sessionId,
+              runtimeId: subagentRuntimeId,
               session,
               scope: sessionScope,
               acp,
@@ -2138,7 +2155,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       });
                       ctx.lastContextTokens = usedTokens;
                       if (contextCompacted) {
-                        yield* offerRuntimeEvent({
+                        yield* offerRuntimeEvent(ctx.runtimeId, {
                           type: "thread.state.changed",
                           ...(yield* makeEventStamp()),
                           provider: PROVIDER,
@@ -2154,7 +2171,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                           },
                         });
                       }
-                      yield* offerRuntimeEvent({
+                      yield* offerRuntimeEvent(ctx.runtimeId, {
                         type: "thread.token-usage.updated",
                         ...stamp,
                         provider: PROVIDER,
@@ -2177,6 +2194,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     case "AssistantItemStarted":
                       yield* finishThought(ctx, notificationTurnId, "completed");
                       yield* offerRuntimeEvent(
+                        ctx.runtimeId,
                         makeAcpAssistantItemEvent({
                           stamp,
                           provider: PROVIDER,
@@ -2189,6 +2207,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       return;
                     case "AssistantItemCompleted":
                       yield* offerRuntimeEvent(
+                        ctx.runtimeId,
                         makeAcpAssistantItemEvent({
                           stamp,
                           provider: PROVIDER,
@@ -2212,6 +2231,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     case "ToolCallUpdated":
                       yield* finishThought(ctx, notificationTurnId, "completed");
                       yield* offerRuntimeEvent(
+                        ctx.runtimeId,
                         makeAcpToolCallEvent({
                           stamp,
                           provider: PROVIDER,
@@ -2241,6 +2261,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         yield* finishThought(ctx, notificationTurnId, "completed");
                       }
                       yield* offerRuntimeEvent(
+                        ctx.runtimeId,
                         makeAcpContentDeltaEvent({
                           stamp,
                           provider: PROVIDER,
@@ -2287,7 +2308,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             }
             sessions.set(input.threadId, ctx);
 
-            yield* offerRuntimeEvent({
+            yield* offerRuntimeEvent(ctx.runtimeId, {
               type: "session.started",
               ...(yield* makeEventStamp()),
               provider: PROVIDER,
@@ -2302,14 +2323,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 },
               },
             });
-            yield* offerRuntimeEvent({
+            yield* offerRuntimeEvent(ctx.runtimeId, {
               type: "session.state.changed",
               ...(yield* makeEventStamp()),
               provider: PROVIDER,
               threadId: input.threadId,
               payload: { state: "ready", reason: "Grok ACP session ready" },
             });
-            yield* offerRuntimeEvent({
+            yield* offerRuntimeEvent(ctx.runtimeId, {
               type: "thread.started",
               ...(yield* makeEventStamp()),
               provider: PROVIDER,
@@ -2561,7 +2582,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 yield* Effect.yieldNow;
               }
               if (ctx.interruptedTurnIds.has(turnId)) {
-                yield* settlePromptInFlight(input.threadId, turnId, ctx.acpSessionId, {
+                yield* settlePromptInFlight(input.threadId, turnId, ctx, {
                   completedStopReason: "cancelled",
                   emitTurnCompletion: false,
                   settleAllPrompts: true,
@@ -2601,7 +2622,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 },
               };
 
-              yield* offerRuntimeEvent({
+              yield* offerRuntimeEvent(ctx.runtimeId, {
                 type: "turn.started",
                 ...(yield* makeEventStamp()),
                 provider: PROVIDER,
@@ -2613,6 +2634,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               return {
                 acp: ctx.acp,
                 acpSessionId: ctx.acpSessionId,
+                runtimeId: ctx.runtimeId,
                 displayModel,
                 promptParts,
                 resumeCursor: ctx.session.resumeCursor,
@@ -2626,7 +2648,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   if (!liveCtx) {
                     return;
                   }
-                  yield* settlePromptInFlight(input.threadId, turnId, liveCtx.acpSessionId, {
+                  yield* settlePromptInFlight(input.threadId, turnId, liveCtx, {
                     errorMessage: "Grok prompt preparation failed.",
                     emitTurnCompletion: false,
                   });
@@ -2659,15 +2681,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               Effect.gen(function* () {
                 const ctx = yield* requireSession(input.threadId);
                 if (ctx.acpSessionId !== prepared.acpSessionId) {
-                  yield* settlePromptInFlight(
-                    input.threadId,
-                    prepared.turnId,
-                    prepared.acpSessionId,
-                    {
-                      errorMessage: "Grok session changed before the turn completed.",
-                      settleAllPrompts: true,
-                    },
-                  );
+                  yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared, {
+                    errorMessage: "Grok session changed before the turn completed.",
+                    settleAllPrompts: true,
+                  });
                   return;
                 }
                 if (ctx.interruptedTurnIds.has(prepared.turnId)) {
@@ -2681,14 +2698,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   return;
                 }
                 appendPromptResultToTurn(ctx, prepared.turnId, prepared.promptParts, promptResult);
-                yield* settlePromptInFlight(
-                  input.threadId,
-                  prepared.turnId,
-                  prepared.acpSessionId,
-                  {
-                    completedStopReason: completedStopReasonFromPromptResponse(promptResult),
-                  },
-                );
+                yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared, {
+                  completedStopReason: completedStopReasonFromPromptResponse(promptResult),
+                });
               }),
             );
             return;
@@ -2714,7 +2726,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 });
                 return liveCtx;
               }
-              yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared.acpSessionId, {
+              yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared, {
                 errorMessage: errorMessage ?? "Grok prompt request failed.",
               });
               return undefined;
@@ -2760,15 +2772,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             Effect.gen(function* () {
               const ctx = yield* requireSession(input.threadId);
               if (ctx.acpSessionId !== prepared.acpSessionId) {
-                yield* settlePromptInFlight(
-                  input.threadId,
-                  prepared.turnId,
-                  prepared.acpSessionId,
-                  {
-                    errorMessage: "Grok session changed before the turn completed.",
-                    settleAllPrompts: true,
-                  },
-                );
+                yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared, {
+                  errorMessage: "Grok session changed before the turn completed.",
+                  settleAllPrompts: true,
+                });
                 yield* Ref.set(promptSettled, true);
                 return yield* new ProviderAdapterRequestError({
                   provider: PROVIDER,
@@ -2858,7 +2865,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   ...(prepared.displayModel ? { model: prepared.displayModel } : {}),
                 };
                 const completedStopReason = completedStopReasonFromPromptResponse(result);
-                yield* offerRuntimeEvent({
+                yield* offerRuntimeEvent(ctx.runtimeId, {
                   type: "turn.completed",
                   ...(yield* makeEventStamp()),
                   provider: PROVIDER,
@@ -3061,7 +3068,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             );
             if (interruptedTurnId) {
               ctx.interruptedTurnIds.add(interruptedTurnId);
-              yield* settlePromptInFlight(threadId, interruptedTurnId, ctx.acpSessionId, {
+              yield* settlePromptInFlight(threadId, interruptedTurnId, ctx, {
                 completedStopReason: "cancelled",
                 settleAllPrompts: true,
               });

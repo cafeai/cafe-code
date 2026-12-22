@@ -171,6 +171,8 @@ interface OpenCodeReasoningBlock {
 }
 
 interface OpenCodeSessionContext {
+  /** Exact runtime generation that stamps every event this context emits. */
+  readonly runtimeId: SubagentRuntimeId;
   session: ProviderSession;
   readonly client: OpencodeClient;
   readonly server: OpenCodeServerConnection;
@@ -642,8 +644,17 @@ export function makeOpenCodeAdapter(
       }).pipe(Effect.ensuring(Queue.shutdown(runtimeEvents))),
     );
 
-    const emit = (event: ProviderRuntimeEvent) =>
-      Queue.offer(runtimeEvents, event).pipe(Effect.asVoid);
+    // Stamp from the context that produced the event, never from whichever
+    // session is current: durable lifecycle and ingestion discard events that
+    // lack their session's recorded generation, so an unstamped completion
+    // would leave the chat running and queue every later message forever.
+    const emit = (
+      context: Pick<OpenCodeSessionContext, "runtimeId">,
+      event: ProviderRuntimeEvent,
+    ) =>
+      Queue.offer(runtimeEvents, { ...event, subagentRuntimeId: context.runtimeId }).pipe(
+        Effect.asVoid,
+      );
 
     const retireReasoningPart = (context: OpenCodeSessionContext, partId: string) => {
       const retired = context.retiredReasoningPartIds;
@@ -685,7 +696,7 @@ export function makeOpenCodeAdapter(
       if (block.displayText.length === 0) return;
       block.publishedText = block.displayText;
       block.publishedTruncated = block.truncated;
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({
           threadId: context.session.threadId,
           turnId: block.turnId,
@@ -824,7 +835,7 @@ export function makeOpenCodeAdapter(
         { status: "ready", ...(message ? { lastError: message } : {}) },
         { clearActiveTurnId: true },
       );
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({
           threadId: context.session.threadId,
           turnId: operation.turnId,
@@ -843,7 +854,7 @@ export function makeOpenCodeAdapter(
                 : "Compaction failed",
         },
       });
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({
           threadId: context.session.threadId,
           turnId: operation.turnId,
@@ -882,7 +893,7 @@ export function makeOpenCodeAdapter(
         { clearActiveTurnId: true, clearLastError: true },
       );
       yield* settleReasoningBlocks(context, "failed");
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({ threadId: context.session.threadId, turnId })),
         type: "turn.aborted",
         payload: { reason: "OpenCode generation was interrupted." },
@@ -922,7 +933,7 @@ export function makeOpenCodeAdapter(
       // run this inside a fiber forked via `Effect.forkIn(context.sessionScope)`;
       // closing that scope triggers the fiber-interrupt finalizer, so any
       // subsequent yield point would unwind and silently drop these emits.
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({
           threadId: context.session.threadId,
           turnId,
@@ -933,7 +944,7 @@ export function makeOpenCodeAdapter(
           class: "transport_error",
         },
       }).pipe(Effect.ignore);
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({
           threadId: context.session.threadId,
           turnId,
@@ -983,7 +994,7 @@ export function makeOpenCodeAdapter(
         );
       }
       if (deltaToEmit.length > 0) {
-        yield* emit({
+        yield* emit(context, {
           ...(yield* buildEventBase({
             threadId: context.session.threadId,
             turnId,
@@ -1012,7 +1023,7 @@ export function makeOpenCodeAdapter(
         !context.completedAssistantPartIds.has(part.id)
       ) {
         context.completedAssistantPartIds.add(part.id);
-        yield* emit({
+        yield* emit(context, {
           ...(yield* buildEventBase({
             threadId: context.session.threadId,
             turnId,
@@ -1037,7 +1048,7 @@ export function makeOpenCodeAdapter(
     ) =>
       buildEventBase({ threadId: context.session.threadId, turnId: context.activeTurnId }).pipe(
         Effect.flatMap((base) =>
-          emit({
+          emit(context, {
             ...base,
             type: "thread.usage-accounting.updated",
             payload: snapshot,
@@ -1048,7 +1059,7 @@ export function makeOpenCodeAdapter(
     const emitContextUsage = (context: OpenCodeSessionContext, usage: ThreadTokenUsageSnapshot) =>
       buildEventBase({ threadId: context.session.threadId, turnId: context.activeTurnId }).pipe(
         Effect.flatMap((base) =>
-          emit({
+          emit(context, {
             ...base,
             type: "thread.token-usage.updated",
             payload: { usage },
@@ -1152,7 +1163,7 @@ export function makeOpenCodeAdapter(
               turnId,
             );
           }
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
               turnId,
@@ -1216,14 +1227,14 @@ export function makeOpenCodeAdapter(
                     : "item.updated",
               payload,
             };
-            yield* emit(runtimeEvent);
+            yield* emit(context, runtimeEvent);
           }
           break;
         }
 
         case "permission.asked": {
           context.pendingPermissions.set(event.properties.id, event.properties);
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
               turnId,
@@ -1245,7 +1256,7 @@ export function makeOpenCodeAdapter(
 
         case "permission.replied": {
           context.pendingPermissions.delete(event.properties.requestID);
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
               turnId,
@@ -1263,7 +1274,7 @@ export function makeOpenCodeAdapter(
 
         case "question.asked": {
           context.pendingQuestions.set(event.properties.id, event.properties);
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
               turnId,
@@ -1290,7 +1301,7 @@ export function makeOpenCodeAdapter(
                 : [...(event.properties.answers[index] ?? [])],
             ]),
           );
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
               turnId,
@@ -1306,7 +1317,7 @@ export function makeOpenCodeAdapter(
         case "question.rejected": {
           context.pendingQuestions.delete(event.properties.requestID);
           context.claimedQuestionResponses.delete(event.properties.requestID);
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
               turnId,
@@ -1340,7 +1351,7 @@ export function makeOpenCodeAdapter(
           }
 
           if (event.properties.status.type === "retry") {
-            yield* emit({
+            yield* emit(context, {
               ...(yield* buildEventBase({
                 threadId: context.session.threadId,
                 turnId,
@@ -1365,7 +1376,7 @@ export function makeOpenCodeAdapter(
             context.activeTurnId = undefined;
             yield* settleReasoningBlocks(context, "completed");
             yield* updateProviderSession(context, { status: "ready" }, { clearActiveTurnId: true });
-            yield* emit({
+            yield* emit(context, {
               ...(yield* buildEventBase({
                 threadId: context.session.threadId,
                 turnId,
@@ -1408,7 +1419,7 @@ export function makeOpenCodeAdapter(
             { clearActiveTurnId: true },
           );
           if (activeTurnId) {
-            yield* emit({
+            yield* emit(context, {
               ...(yield* buildEventBase({
                 threadId: context.session.threadId,
                 turnId: activeTurnId,
@@ -1420,7 +1431,7 @@ export function makeOpenCodeAdapter(
               },
             });
           }
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({
               threadId: context.session.threadId,
             })),
@@ -1736,6 +1747,7 @@ export function makeOpenCodeAdapter(
         };
 
         const context: OpenCodeSessionContext = {
+          runtimeId: subagentRuntimeId,
           session,
           client: started.client,
           server: started.server,
@@ -1788,14 +1800,14 @@ export function makeOpenCodeAdapter(
           Effect.forkIn(context.sessionScope),
         );
 
-        yield* emit({
+        yield* emit(context, {
           ...(yield* buildEventBase({ threadId: input.threadId })),
           type: "session.started",
           payload: {
             message: "OpenCode session started",
           },
         });
-        yield* emit({
+        yield* emit(context, {
           ...(yield* buildEventBase({ threadId: input.threadId })),
           type: "thread.started",
           payload: {
@@ -1935,7 +1947,7 @@ export function makeOpenCodeAdapter(
         { clearLastError: true },
       );
 
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({ threadId: input.threadId, turnId })),
         type: "turn.started",
         payload: {
@@ -1976,7 +1988,7 @@ export function makeOpenCodeAdapter(
               },
               { clearActiveTurnId: true },
             );
-            yield* emit({
+            yield* emit(context, {
               ...(yield* buildEventBase({
                 threadId: input.threadId,
                 turnId,
@@ -2037,12 +2049,12 @@ export function makeOpenCodeAdapter(
         { status: "running", activeTurnId: operation.turnId },
         { clearLastError: true },
       );
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({ threadId, turnId: operation.turnId })),
         type: "turn.started",
         payload: { model: context.session.model },
       });
-      yield* emit({
+      yield* emit(context, {
         ...(yield* buildEventBase({
           threadId,
           turnId: operation.turnId,
@@ -2201,7 +2213,7 @@ export function makeOpenCodeAdapter(
         yield* stopOpenCodeContext(
           context,
           Effect.gen(function* () {
-            yield* emit({
+            yield* emit(context, {
               ...(yield* buildEventBase({ threadId })),
               type: "session.exited",
               payload: {
@@ -2237,7 +2249,7 @@ export function makeOpenCodeAdapter(
       const stoppedHere = yield* stopOpenCodeContext(
         context,
         Effect.gen(function* () {
-          yield* emit({
+          yield* emit(context, {
             ...(yield* buildEventBase({ threadId })),
             type: "session.exited",
             payload: {

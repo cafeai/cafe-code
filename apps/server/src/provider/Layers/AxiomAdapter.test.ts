@@ -1022,7 +1022,7 @@ describe("Axiom scoped ACP adapter", () => {
   );
   it.effect("resumes the account-bound native session and refuses foreign security reads", () =>
     Effect.gen(function* () {
-      const { adapter, complete } = yield* setup;
+      const { adapter, complete, events } = yield* setup;
       yield* adapter.sendTurn({ threadId, input: "normal prompt" });
       yield* Deferred.await(complete);
       const old = (yield* adapter.listSessions())[0]!;
@@ -1051,6 +1051,17 @@ describe("Axiom scoped ACP adapter", () => {
       });
       expect(resumed.resumeCursor).toMatchObject(old.resumeCursor as object);
       expect(resumed.subagentRuntimeId).not.toBe(old.subagentRuntimeId);
+      // The retiring session has already left the adapter when its exit is
+      // published. The exit must still carry its own generation, never none and
+      // never the replacement's, or ingestion cannot settle the old session.
+      const exit = events.findIndex((event) => event.type === "session.exited");
+      expect(exit).toBeGreaterThan(0);
+      expect(new Set(events.slice(0, exit + 1).map((event) => event.subagentRuntimeId))).toEqual(
+        new Set([old.subagentRuntimeId]),
+      );
+      expect(new Set(events.slice(exit + 1).map((event) => event.subagentRuntimeId))).toEqual(
+        new Set([resumed.subagentRuntimeId]),
+      );
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
   it("never guesses a prefix grant or an unavailable session choice", () => {

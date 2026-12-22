@@ -1703,6 +1703,15 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       assert.isTrue(yield* Deferred.await(spawns[0]!.killed));
       assert.isFalse(yield* Deferred.isDone(spawns[1]!.killed));
       assert.isFalse(runtimeEvents.some((event) => event.type === "session.exited"));
+      // Both processes share one native session id. Only the generation tells
+      // a retired process from its replacement.
+      assert.deepEqual(
+        runtimeEvents
+          .filter((event) => event.type === "session.started")
+          .map((event) => event.subagentRuntimeId),
+        [initial.subagentRuntimeId, replacement.subagentRuntimeId],
+      );
+      assert.notEqual(initial.subagentRuntimeId, replacement.subagentRuntimeId);
 
       yield* Fiber.interrupt(eventsFiber);
       yield* adapter.stopSession(threadId);
@@ -1836,7 +1845,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         }),
       ).pipe(Effect.forkChild);
 
-      yield* adapter.startSession({
+      const session = yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
         cwd: process.cwd(),
@@ -1861,6 +1870,15 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         runtimeEvents.findIndex((event) => event === terminalEvents[0]),
         runtimeEvents.findIndex((event) => event.type === "session.exited"),
       );
+      // Ingestion discards lifecycle evidence that lacks its session's exact
+      // generation, so a missing stamp leaves the chat running forever.
+      assert.isDefined(session.subagentRuntimeId);
+      assert.deepEqual(
+        runtimeEvents
+          .filter((event) => event.subagentRuntimeId !== session.subagentRuntimeId)
+          .map((event) => event.type),
+        [],
+      );
       assert.isFalse(yield* adapter.hasSession(threadId));
 
       yield* Fiber.interrupt(runtimeEventsFiber);
@@ -1874,15 +1892,17 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       const requestOpened =
         yield* Deferred.make<Extract<ProviderRuntimeEvent, { type: "request.opened" }>>();
       const turnCompleted = yield* Deferred.make<void>();
-      const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        event.type === "request.opened"
+      const runtimeEvents: ProviderRuntimeEvent[] = [];
+      const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) => {
+        runtimeEvents.push(event);
+        return event.type === "request.opened"
           ? Deferred.succeed(requestOpened, event).pipe(Effect.ignore)
           : event.type === "turn.completed" && String(event.threadId) === String(threadId)
             ? Deferred.succeed(turnCompleted, undefined).pipe(Effect.ignore)
-            : Effect.void,
-      ).pipe(Effect.forkChild);
+            : Effect.void;
+      }).pipe(Effect.forkChild);
 
-      yield* adapter.startSession({
+      const session = yield* adapter.startSession({
         threadId,
         provider: ProviderDriverKind.make("grok"),
         cwd: process.cwd(),
@@ -1912,6 +1932,15 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       const readySession = readySessions.find((session) => session.threadId === threadId);
       assert.equal(readySession?.status, "ready");
       assert.isUndefined(readySession?.activeTurnId);
+      // Approval callbacks are registered before the session context exists and
+      // must still carry its generation, as must tool, text and completion rows.
+      assert.isTrue(runtimeEvents.some((event) => event.type === "request.resolved"));
+      assert.deepEqual(
+        runtimeEvents
+          .filter((event) => event.subagentRuntimeId !== session.subagentRuntimeId)
+          .map((event) => event.type),
+        [],
+      );
 
       yield* Fiber.interrupt(eventsFiber);
       yield* adapter.stopSession(threadId);

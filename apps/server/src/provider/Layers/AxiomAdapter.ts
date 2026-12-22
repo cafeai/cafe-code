@@ -343,14 +343,17 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
   const stamp = Effect.gen(function* () {
     return { eventId: EventId.make(randomUUID()), createdAt: yield* now };
   });
-  const emit = (event: ProviderRuntimeEvent) => {
-    const subagentRuntimeId = sessions.get(event.threadId)?.session.subagentRuntimeId;
-    const boundEvent = { ...event, providerInstanceId: instanceId };
-    // Only an observed generation may override the event's existing binding.
-    return PubSub.publish(
-      events,
-      subagentRuntimeId ? { ...boundEvent, subagentRuntimeId } : boundEvent,
-    ).pipe(Effect.asVoid);
+  // Stamp from the context that produced the event. Looking the session up by
+  // chat loses the generation once a retiring context leaves the map, which is
+  // exactly when its exit must still be recognised, and would hand a retired
+  // process its replacement's generation.
+  const emit = (owner: SessionContext, event: ProviderRuntimeEvent) => {
+    const { subagentRuntimeId } = owner.session;
+    return PubSub.publish(events, {
+      ...event,
+      providerInstanceId: instanceId,
+      ...(subagentRuntimeId ? { subagentRuntimeId } : {}),
+    }).pipe(Effect.asVoid);
   };
   const lock = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
@@ -389,7 +392,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
     effect.pipe(Effect.mapError((error) => mapAxiomAcpError(ctx.session.threadId, method, error)));
   const metadataChanged = (ctx: SessionContext) =>
     Effect.gen(function* () {
-      yield* emit({
+      yield* emit(ctx, {
         type: "session.configured",
         ...(yield* stamp),
         provider: PROVIDER,
@@ -446,7 +449,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         activeTurnId: undefined,
         updatedAt: yield* now,
       };
-      yield* emit({
+      yield* emit(ctx, {
         type: "turn.completed",
         ...(yield* stamp),
         provider: PROVIDER,
@@ -479,7 +482,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
       ctx.session = { ...ctx.session, status: "closed", updatedAt: yield* now };
       yield* Scope.close(ctx.scope, Exit.void);
       if (sessions.get(ctx.session.threadId) === ctx) sessions.delete(ctx.session.threadId);
-      yield* emit({
+      yield* emit(ctx, {
         type: "session.exited",
         ...(yield* stamp),
         provider: PROVIDER,
@@ -497,7 +500,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
       const snapshot = axiomUsageAccounting(ctx.identity.accountKey, ctx.nativeId, usage);
       if (!snapshot || ctx.settledCosts.has(snapshot.scopeId)) return;
       const occurredAt = axiomUsageTimestamp(usage);
-      yield* emit({
+      yield* emit(ctx, {
         type: "thread.usage-accounting.updated",
         ...(yield* stamp),
         ...(occurredAt ? { createdAt: occurredAt } : {}),
@@ -935,6 +938,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                 ...(request.toolCall.title ? { detail: request.toolCall.title } : {}),
               };
               yield* emit(
+                owner,
                 makeAcpRequestOpenedEvent({
                   stamp: yield* stamp,
                   provider: PROVIDER,
@@ -955,6 +959,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                 const decision = yield* Deferred.await(deferred);
                 if (!decision || decision === "cancel" || owner.closed || owner.turn !== turn) {
                   yield* emit(
+                    owner,
                     makeAcpRequestResolvedEvent({
                       stamp: yield* stamp,
                       provider: PROVIDER,
@@ -970,6 +975,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                 const optionId = selectAxiomPermissionOption(request, decision);
                 if (!optionId) return { outcome: { outcome: "cancelled" as const } };
                 yield* emit(
+                  owner,
                   makeAcpRequestResolvedEvent({
                     stamp: yield* stamp,
                     provider: PROVIDER,
@@ -1028,7 +1034,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                 }));
                 const deferred = yield* Deferred.make<AxiomQuestionResult>();
                 owner.questions.set(requestId, { deferred, request });
-                yield* emit({
+                yield* emit(owner, {
                   type: "user-input.requested",
                   ...(yield* stamp),
                   provider: PROVIDER,
@@ -1040,7 +1046,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                 return yield* Deferred.await(deferred).pipe(
                   Effect.tap((response) =>
                     Effect.gen(function* () {
-                      yield* emit({
+                      yield* emit(owner, {
                         type: "user-input.resolved",
                         ...(yield* stamp),
                         provider: PROVIDER,
@@ -1133,7 +1139,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                   !Number.isSafeInteger(usage.inputTokens + usage.outputTokens)
                 )
                   return;
-                yield* emit({
+                yield* emit(ctx, {
                   type: "thread.token-usage.updated",
                   ...(yield* stamp),
                   provider: PROVIDER,
@@ -1356,7 +1362,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                     ? catalog.value
                     : { status: "unavailable", commands: [] },
                 };
-                yield* emit({
+                yield* emit(owner, {
                   type: "session.configured",
                   ...(yield* stamp),
                   provider: PROVIDER,
@@ -1380,6 +1386,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                 case "AssistantItemCompleted":
                   if (!owner.admittedItems.has(event.itemId)) break;
                   yield* emit(
+                    owner,
                     makeAcpAssistantItemEvent({
                       ...base,
                       itemId: event.itemId,
@@ -1403,6 +1410,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                     owner.pendingItems.delete(event.itemId);
                     owner.admittedItems.add(event.itemId);
                     yield* emit(
+                      owner,
                       makeAcpAssistantItemEvent({
                         ...base,
                         itemId: event.itemId,
@@ -1410,11 +1418,12 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                       }),
                     );
                   }
-                  yield* emit(makeAcpContentDeltaEvent({ ...base, ...event }));
+                  yield* emit(owner, makeAcpContentDeltaEvent({ ...base, ...event }));
                   break;
                 }
                 case "ToolCallUpdated":
                   yield* emit(
+                    owner,
                     makeAcpToolCallEvent({
                       ...base,
                       ...event,
@@ -1428,6 +1437,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                   break;
                 case "PlanUpdated":
                   yield* emit(
+                    owner,
                     makeAcpPlanUpdatedEvent({
                       ...base,
                       ...event,
@@ -1441,21 +1451,21 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               }
             }),
           ).pipe(Effect.forkIn(scope));
-          yield* emit({
+          yield* emit(owner, {
             type: "session.started",
             ...(yield* stamp),
             provider: PROVIDER,
             threadId: input.threadId,
             payload: { resume: { resumed: resume !== undefined } },
           });
-          yield* emit({
+          yield* emit(owner, {
             type: "thread.started",
             ...(yield* stamp),
             provider: PROVIDER,
             threadId: input.threadId,
             payload: { providerThreadId: started.sessionId },
           });
-          yield* emit({
+          yield* emit(owner, {
             type: "session.state.changed",
             ...(yield* stamp),
             provider: PROVIDER,
@@ -1499,7 +1509,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                     owner.session = { ...owner.session, status: "error", updatedAt: yield* now };
                     yield* Scope.close(scope, Exit.void);
                     if (sessions.get(input.threadId) === owner) sessions.delete(input.threadId);
-                    yield* emit({
+                    yield* emit(owner, {
                       type: "session.exited",
                       ...(yield* stamp),
                       provider: PROVIDER,
@@ -1719,7 +1729,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               : {}),
             reply: { state: "verifying", turnId: turn, modelId },
           });
-          yield* emit({
+          yield* emit(ctx, {
             type: "turn.started",
             ...(yield* stamp),
             provider: PROVIDER,
@@ -1964,7 +1974,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               ),
             ),
           );
-          yield* emit({
+          yield* emit(ctx, {
             type: "thread.state.changed",
             ...(yield* stamp),
             provider: PROVIDER,

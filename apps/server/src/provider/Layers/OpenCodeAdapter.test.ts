@@ -1084,6 +1084,12 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       assert.equal(runtimeMock.state.sessionCreateUrls.length, 1);
       assert.equal(runtimeMock.state.abortCalls.length, 1);
       assert.equal(received.filter((event) => event.type === "session.exited").length, 1);
+      assert.deepEqual(
+        received
+          .filter((event) => event.subagentRuntimeId !== initial.subagentRuntimeId)
+          .map((event) => event.type),
+        [],
+      );
       assert.equal(
         received.some(
           (event) =>
@@ -1737,7 +1743,7 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
         Effect.forkChild,
       );
 
-      yield* adapter.startSession({
+      const session = yield* adapter.startSession({
         provider: ProviderDriverKind.make("opencode"),
         threadId,
         runtimeMode: "full-access",
@@ -1745,9 +1751,14 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       yield* adapter.stopSession(threadId);
 
       const events = Array.from(yield* Fiber.join(eventsFiber).pipe(Effect.timeout("1 second")));
+      assert.notEqual(session.subagentRuntimeId, undefined);
       assert.deepEqual(
-        events.map((event) => event.type),
-        ["session.started", "thread.started", "session.exited"],
+        events.map((event) => [event.type, event.subagentRuntimeId]),
+        [
+          ["session.started", session.subagentRuntimeId],
+          ["thread.started", session.subagentRuntimeId],
+          ["session.exited", session.subagentRuntimeId],
+        ],
       );
     }),
   );
