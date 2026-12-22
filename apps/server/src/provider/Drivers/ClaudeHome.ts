@@ -126,7 +126,7 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
     setPlatformEnvValue(
       env,
       "CLAUDE_CONFIG_DIR",
-      resolvePathForPlatform(path, configuredConfigDir, platform),
+      resolvePathForPlatform(path, expandHomePath(configuredConfigDir), platform),
       platform,
     );
   } else if (platform === "darwin" && config.homePath.trim().length === 0) {
@@ -177,7 +177,11 @@ export const makeClaudeContinuationGroupKey = Effect.fn("makeClaudeContinuationG
       ? readPlatformEnvValue(baseEnv, "CLAUDE_CONFIG_DIR", platform)?.trim()
       : undefined;
     if (configuredConfigDir) {
-      const resolvedConfigDir = resolvePathForPlatform(path, configuredConfigDir, platform);
+      const resolvedConfigDir = resolvePathForPlatform(
+        path,
+        expandHomePath(configuredConfigDir),
+        platform,
+      );
       const defaultConfigDir = joinPathForPlatform(path, resolvedHomePath, ".claude", platform);
       const matchesDefault =
         platform === "win32"
