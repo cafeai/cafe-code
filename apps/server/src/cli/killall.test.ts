@@ -157,4 +157,156 @@ describe("killall process matching", () => {
       ],
     );
   });
+
+  it("matches every real Cafe Code process shape across platforms and launch modes", () => {
+    const expectedMatches: ReadonlyArray<readonly [string, string]> = [
+      // Packaged macOS main & helpers
+      ["/Applications/Cafe Code.app/Contents/MacOS/Cafe Code", "desktop-client"],
+      [
+        "/Applications/Cafe Code (Alpha).app/Contents/MacOS/Cafe Code (Alpha) --cafe-debug",
+        "desktop-client",
+      ],
+      [
+        "/Applications/Cafe Code (Nightly).app/Contents/Frameworks/Cafe Code (Nightly) Helper (Renderer).app/Contents/MacOS/Cafe Code (Nightly) Helper (Renderer) --type=renderer --lang=en-US",
+        "desktop-client",
+      ],
+      [
+        "/Applications/Cafe Code.app/Contents/Frameworks/Cafe Code Helper (GPU).app/Contents/MacOS/Cafe Code Helper (GPU) --type=gpu-process",
+        "desktop-client",
+      ],
+      // Packaged Linux main, helpers, and AppImage
+      ["/opt/Cafe Code/cafe-code", "desktop-client"],
+      ["/opt/Cafe Code/cafe-code --type=renderer --lang=en-US", "desktop-client"],
+      ["/home/alice/.local/bin/Cafe-Code-0.2.5-x86_64.AppImage", "desktop-client"],
+      ["/tmp/.mount_Cafe-CAbc123/cafe-code --type=gpu-process", "desktop-client"],
+      // Packaged Windows main & helpers (quoted and unquoted with spaces)
+      ['"C:\\Users\\alice\\AppData\\Local\\Programs\\Cafe Code\\Cafe Code.exe"', "desktop-client"],
+      [
+        "C:\\Program Files\\Cafe Code (Alpha)\\Cafe Code (Alpha).exe --type=renderer",
+        "desktop-client",
+      ],
+      [
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Cafe Code (Nightly)\\Cafe Code (Nightly).exe",
+        "desktop-client",
+      ],
+      // Source Debug macOS LaunchServices native host, Electron main, and helpers
+      [
+        "/Users/alice/Library/Application Support/Cafe Code Source Hosts/v2-arm64/Cafe Code (Debug).app/Contents/MacOS/Cafe Code (Debug) --cafe-source-runtime /Users/alice/work/cafe-code/apps/desktop/.electron-runtime/debug-runtime-v2/Cafe Code (Debug).app --cafe-source-entry /Users/alice/work/cafe-code/apps/desktop/dist-electron/main.cjs",
+        "desktop-client",
+      ],
+      [
+        "/Users/alice/work/my-checkout/apps/desktop/.electron-runtime/debug-runtime-v2/Cafe Code (Debug).app/Contents/MacOS/Electron /Users/alice/work/my-checkout/apps/desktop/dist-electron/main.cjs",
+        "desktop-client",
+      ],
+      [
+        "/Users/alice/work/my-checkout/apps/desktop/.electron-runtime/debug-runtime-v2/Cafe Code (Debug).app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) --type=renderer",
+        "desktop-client",
+      ],
+      // Source Linux/Windows copied Electron runtime and dev launcher Electron
+      [
+        "/home/alice/work/checkout/apps/desktop/.electron-runtime/reduced-v1/linux-x64-0123456789abcdef/electron dist-electron/main.cjs",
+        "desktop-client",
+      ],
+      [
+        "/home/alice/work/checkout/apps/desktop/.electron-runtime/reduced-v1/linux-x64-0123456789abcdef/electron --type=gpu-process",
+        "desktop-client",
+      ],
+      [
+        "/home/alice/work/checkout/apps/desktop/node_modules/electron/dist/electron --cafecode-dev-root=/home/alice/work/checkout/apps/desktop dist-electron/main.cjs",
+        "desktop-client",
+      ],
+      // Backend child (packaged macOS, source Debug macOS, packaged Windows)
+      [
+        "/Applications/Cafe Code.app/Contents/MacOS/Cafe Code /Applications/Cafe Code.app/Contents/Resources/app.asar/apps/server/dist/bin.mjs --bootstrap-fd 3",
+        "server",
+      ],
+      [
+        "/Users/alice/work/my-checkout/apps/desktop/.electron-runtime/debug-runtime-v2/Cafe Code (Debug).app/Contents/MacOS/Electron /Users/alice/work/my-checkout/apps/server/dist/bin.mjs --bootstrap-fd 3",
+        "server",
+      ],
+      [
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Cafe Code\\Cafe Code.exe C:\\Users\\alice\\AppData\\Local\\Programs\\Cafe Code\\resources\\app.asar\\apps\\server\\dist\\bin.mjs --bootstrap-fd 3",
+        "server",
+      ],
+      // Provider daemon and provider supervisor
+      [
+        "/Applications/Cafe Code (Alpha).app/Contents/MacOS/Cafe Code (Alpha) /Applications/Cafe Code (Alpha).app/Contents/Resources/app.asar/apps/server/dist/bin.mjs provider-daemon --bootstrap-fd 3",
+        "provider-runtime",
+      ],
+      [
+        "/Users/alice/work/my-checkout/apps/desktop/.electron-runtime/debug-runtime-v2/Cafe Code (Debug).app/Contents/MacOS/Electron /Users/alice/work/my-checkout/apps/server/dist/bin.mjs provider-daemon --bootstrap-fd 3",
+        "provider-runtime",
+      ],
+      [
+        '"C:\\Users\\alice\\AppData\\Local\\Programs\\Cafe Code\\Cafe Code.exe" "C:\\Users\\alice\\AppData\\Local\\Programs\\Cafe Code\\resources\\app.asar\\apps\\server\\dist\\bin.mjs" provider-supervisor --bootstrap-fd 3',
+        "provider-runtime",
+      ],
+      [
+        "/usr/bin/node /repo/cafe-code/apps/server/dist/bin.mjs provider-supervisor --bootstrap-fd 3",
+        "provider-runtime",
+      ],
+      // Direct Node / CLI server invocations
+      ["node apps/server/src/bin.ts serve", "server"],
+      ["node apps/server/dist/bin.mjs serve", "server"],
+      ["/usr/bin/node --enable-source-maps /repo/cafe-code/apps/server/src/bin.ts serve", "server"],
+      ["/usr/local/bin/cafe-code-server serve", "server"],
+      ["node /usr/local/bin/cafe-code-server serve", "server"],
+      [
+        "node C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\@cafeai\\cafe-code\\dist\\bin.mjs serve",
+        "server",
+      ],
+      // CLI and source launchers
+      ["/usr/local/bin/cafe-code", "launcher"],
+      ["node /usr/local/lib/node_modules/@cafeai/cafe-code/dist/launcher.mjs", "launcher"],
+      ["node /repo/cafe-code/apps/server/src/launcher.ts", "launcher"],
+      ["/usr/bin/node /repo/cafe-code/apps/desktop/scripts/start-electron.mjs", "launcher"],
+      [
+        "/usr/bin/node /repo/cafe-code/apps/desktop/scripts/start-electron-launchservices.mjs",
+        "launcher",
+      ],
+      ["/usr/bin/node /repo/cafe-code/apps/desktop/scripts/dev-electron.mjs", "launcher"],
+      ["/usr/bin/node /repo/cafe-code/apps/desktop/scripts/dev.mjs", "launcher"],
+      [
+        "/usr/bin/node /usr/local/lib/node_modules/@cafeai/cafe-code/dist/apps/desktop/scripts/start-electron.mjs",
+        "launcher",
+      ],
+    ];
+
+    for (const [command, expectedRole] of expectedMatches) {
+      assert.equal(
+        classifyCafeKillallProcess(processSnapshot(command)),
+        expectedRole,
+        `expected ${expectedRole} for: ${command}`,
+      );
+    }
+  });
+
+  it("rejects unrelated apps, editors, tools, and trailing Cafe path arguments", () => {
+    const nonMatches = [
+      "electron dist-electron/main.cjs",
+      "/Users/alice/other-app/node_modules/electron/dist/electron dist-electron/main.cjs",
+      "/Applications/Cafe Notes.app/Contents/MacOS/Cafe Notes",
+      "/Users/alice/my-cafe-pos/node_modules/electron/dist/electron dist-electron/main.cjs",
+      "/Applications/Visual Studio Code.app/Contents/MacOS/Electron /Users/alice/work/cafe-code",
+      "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/node_modules/typescript/lib/tsserver.js --project /Users/alice/work/cafe-code",
+      "node tool --cwd /x/cafe-code",
+      "node /Users/alice/other/tool.mjs /Users/alice/cafe-code/apps/server/dist/bin.mjs",
+      "vim /Users/alice/work/cafe-code/apps/server/src/bin.ts",
+      "/usr/bin/vim /Applications/Cafe Code.app/Contents/MacOS/Cafe Code",
+      "grep -rn cafe-code /Users/alice/work/cafe-code",
+      "tail -f /Users/alice/.cafe-code/.debug/restart-logs/source-launch.stdout.log",
+      "git -C /Users/alice/work/cafe-code status",
+      "/usr/bin/open -a /Applications/Cafe Code.app/Contents/MacOS/Cafe Code",
+      "node -e \"console.log('/repo/cafe-code/apps/server/dist/bin.mjs')\"",
+      "electron /Users/alice/other-app/dist-electron/main.cjs --cwd /Users/alice/work/cafe-code",
+    ];
+
+    for (const command of nonMatches) {
+      assert.equal(
+        classifyCafeKillallProcess(processSnapshot(command)),
+        null,
+        `expected null for: ${command}`,
+      );
+    }
+  });
 });
