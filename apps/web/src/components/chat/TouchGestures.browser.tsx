@@ -221,6 +221,155 @@ describe("Touch gestures and mobile sheets", () => {
     }
   });
 
+  it("keeps two-button SwipeableRow trays open with both buttons clickable, ignores closing drags, and requires a deliberate outward swipe past rest to commit", async () => {
+    const onLeftPrimary = vi.fn();
+    const onLeftSecondary = vi.fn();
+    const onRightPrimary = vi.fn();
+    const onRightSecondary = vi.fn();
+    const onSinglePrimary = vi.fn();
+
+    const view = await render(
+      <div className="w-[390px] space-y-2 p-4">
+        <SwipeableRow
+          forceEnable
+          leftAction={{
+            label: "Archive left",
+            icon: ArchiveIcon,
+            onTrigger: onLeftPrimary,
+            secondaryAction: {
+              label: "Rename left",
+              icon: InfoIcon,
+              onTrigger: onLeftSecondary,
+            },
+          }}
+        >
+          <div className="h-10 bg-card px-3 leading-10">Two-button left row</div>
+        </SwipeableRow>
+        <SwipeableRow
+          forceEnable
+          rightAction={{
+            label: "Archive right",
+            icon: ArchiveIcon,
+            onTrigger: onRightPrimary,
+            secondaryAction: {
+              label: "Rename right",
+              icon: InfoIcon,
+              onTrigger: onRightSecondary,
+            },
+          }}
+        >
+          <div className="h-10 bg-card px-3 leading-10">Two-button right row</div>
+        </SwipeableRow>
+        <SwipeableRow
+          forceEnable
+          rightAction={{
+            label: "Single delete",
+            icon: Trash2Icon,
+            tone: "destructive",
+            onTrigger: onSinglePrimary,
+          }}
+        >
+          <div className="h-10 bg-card px-3 leading-10">Single-button row</div>
+        </SwipeableRow>
+      </div>,
+    );
+
+    try {
+      const rightRow = page.getByText("Two-button right row", { exact: true }).element();
+      const leftRow = page.getByText("Two-button left row", { exact: true }).element();
+      const singleRow = page.getByText("Single-button row", { exact: true }).element();
+
+      // Open right-side two-button tray with a 60px outward swipe (must open, not commit).
+      dispatchTouch(rightRow, "touchstart", 240, 80);
+      dispatchTouch(rightRow, "touchmove", 180, 80);
+      dispatchTouch(rightRow, "touchend", 180, 80);
+      expect(onRightPrimary).not.toHaveBeenCalled();
+
+      // Resting open tray must show both buttons and allow tapping the secondary button.
+      await expect
+        .element(page.getByRole("button", { name: "Archive right", exact: true }))
+        .toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Rename right", exact: true }))
+        .toBeVisible();
+
+      // Small closing drag from -128px to -110px (dx = +18) must NOT run the main action.
+      dispatchTouch(rightRow, "touchstart", 120, 80);
+      dispatchTouch(rightRow, "touchmove", 138, 80);
+      dispatchTouch(rightRow, "touchend", 138, 80);
+      expect(onRightPrimary).not.toHaveBeenCalled();
+      expect(onRightSecondary).not.toHaveBeenCalled();
+
+      // Tapping secondary button works and closes the tray.
+      await page.getByRole("button", { name: "Rename right", exact: true }).click();
+      expect(onRightSecondary).toHaveBeenCalledTimes(1);
+      expect(onRightPrimary).not.toHaveBeenCalled();
+
+      // Dragging outward past commit threshold then pulling back toward closed must not commit.
+      dispatchTouch(rightRow, "touchstart", 260, 80);
+      dispatchTouch(rightRow, "touchmove", 80, 80);
+      dispatchTouch(rightRow, "touchmove", 95, 80);
+      dispatchTouch(rightRow, "touchend", 95, 80);
+      expect(onRightPrimary).not.toHaveBeenCalled();
+
+      // Close tray, then full deliberate outward swipe past the resting two-button tray commits primary once.
+      dispatchTouch(rightRow, "touchstart", 100, 80);
+      dispatchTouch(rightRow, "touchmove", 240, 80);
+      dispatchTouch(rightRow, "touchend", 240, 80);
+      dispatchTouch(rightRow, "touchstart", 260, 80);
+      dispatchTouch(rightRow, "touchmove", 80, 80);
+      dispatchTouch(rightRow, "touchend", 80, 80);
+      expect(onRightPrimary).toHaveBeenCalledTimes(1);
+
+      // Mirror behavior on left-side two-button tray.
+      dispatchTouch(leftRow, "touchstart", 40, 40);
+      dispatchTouch(leftRow, "touchmove", 100, 40);
+      dispatchTouch(leftRow, "touchend", 100, 40);
+      expect(onLeftPrimary).not.toHaveBeenCalled();
+      await expect
+        .element(page.getByRole("button", { name: "Archive left", exact: true }))
+        .toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Rename left", exact: true }))
+        .toBeVisible();
+
+      // Small closing drag from +128px to +110px (dx = -18) runs nothing.
+      dispatchTouch(leftRow, "touchstart", 180, 40);
+      dispatchTouch(leftRow, "touchmove", 162, 40);
+      dispatchTouch(leftRow, "touchend", 162, 40);
+      expect(onLeftPrimary).not.toHaveBeenCalled();
+
+      // Further outward swipe from open tray (+128px -> +180px) commits primary once.
+      dispatchTouch(leftRow, "touchstart", 140, 40);
+      dispatchTouch(leftRow, "touchmove", 192, 40);
+      dispatchTouch(leftRow, "touchend", 192, 40);
+      expect(onLeftPrimary).toHaveBeenCalledTimes(1);
+
+      // Re-open left tray and tap primary button directly.
+      dispatchTouch(leftRow, "touchstart", 40, 40);
+      dispatchTouch(leftRow, "touchmove", 100, 40);
+      dispatchTouch(leftRow, "touchend", 100, 40);
+      await page.getByRole("button", { name: "Archive left", exact: true }).click();
+      expect(onLeftPrimary).toHaveBeenCalledTimes(2);
+
+      // One-button row keeps existing reveal and 108px commit behavior.
+      dispatchTouch(singleRow, "touchstart", 240, 120);
+      dispatchTouch(singleRow, "touchmove", 206, 120);
+      dispatchTouch(singleRow, "touchend", 206, 120);
+      expect(onSinglePrimary).not.toHaveBeenCalled();
+      await expect
+        .element(page.getByRole("button", { name: "Single delete", exact: true }))
+        .toBeVisible();
+
+      dispatchTouch(singleRow, "touchstart", 240, 120);
+      dispatchTouch(singleRow, "touchmove", 125, 120);
+      dispatchTouch(singleRow, "touchend", 125, 120);
+      expect(onSinglePrimary).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("drills into MobileContextMenuDrawer submenus and unwinds via Android Back", async () => {
     await page.viewport(390, 800);
     const originalMatchMedia = window.matchMedia.bind(window);

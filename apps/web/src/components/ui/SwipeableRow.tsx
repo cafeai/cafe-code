@@ -34,10 +34,14 @@ interface SwipeableRowProps {
 }
 
 const REVEAL_THRESHOLD_PX = 28;
-const COMMIT_THRESHOLD_PX = 108;
+const SINGLE_COMMIT_THRESHOLD_PX = 108;
+const DOUBLE_COMMIT_THRESHOLD_PX = 168;
 const COMMIT_VELOCITY_PX_PER_MS = 0.55;
+const DIRECTION_REVERSAL_HYSTERESIS_PX = 8;
 const SINGLE_ACTION_WIDTH_PX = 68;
 const DOUBLE_ACTION_WIDTH_PX = 128;
+const SINGLE_MAX_OFFSET_PX = 156;
+const DOUBLE_MAX_OFFSET_PX = 216;
 
 function toneClassName(tone: SwipeRowActionTone | undefined): string {
   switch (tone) {
@@ -58,6 +62,47 @@ function trayWidthForAction(config: SwipeRowActionConfig | undefined): number {
   return config.secondaryAction ? DOUBLE_ACTION_WIDTH_PX : SINGLE_ACTION_WIDTH_PX;
 }
 
+function commitThresholdForAction(config: SwipeRowActionConfig | undefined): number {
+  if (!config) return SINGLE_COMMIT_THRESHOLD_PX;
+  return config.secondaryAction ? DOUBLE_COMMIT_THRESHOLD_PX : SINGLE_COMMIT_THRESHOLD_PX;
+}
+
+function maxOffsetForAction(config: SwipeRowActionConfig | undefined): number {
+  if (!config) return 0;
+  return config.secondaryAction ? DOUBLE_MAX_OFFSET_PX : SINGLE_MAX_OFFSET_PX;
+}
+
+function isOutwardCommitEligible(
+  side: "left" | "right",
+  action: SwipeRowActionConfig | undefined,
+  baseOffset: number,
+  dx: number,
+  offset: number,
+  velocity?: number,
+): boolean {
+  if (!action || action.disabled) return false;
+  const sign = side === "left" ? 1 : -1;
+  const signedOffset = offset * sign;
+  const signedBase = baseOffset * sign;
+  const outwardDx = dx * sign;
+  if (signedOffset <= 0 || signedBase < 0 || outwardDx <= 0) {
+    return false;
+  }
+  if (signedOffset >= commitThresholdForAction(action)) {
+    return true;
+  }
+  if (
+    !action.secondaryAction &&
+    velocity !== undefined &&
+    signedOffset >= 40 &&
+    outwardDx > 40 &&
+    velocity >= COMMIT_VELOCITY_PX_PER_MS
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function SwipeableRow({
   leftAction,
   rightAction,
@@ -74,6 +119,7 @@ export function SwipeableRow({
   const [offsetX, setOffsetX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [revealedSide, setRevealedSide] = useState<"left" | "right" | null>(null);
+  const [commitPreviewSide, setCommitPreviewSide] = useState<"left" | "right" | null>(null);
 
   const offsetRef = useRef(0);
   const revealedSideRef = useRef<"left" | "right" | null>(null);
@@ -93,6 +139,7 @@ export function SwipeableRow({
   const closeTray = useCallback(() => {
     revealedSideRef.current = null;
     setRevealedSide(null);
+    setCommitPreviewSide(null);
     setOffset(0);
   }, [setOffset]);
 
@@ -139,6 +186,8 @@ export function SwipeableRow({
       const startTime = Date.now();
       let lockState: "pending" | "locked" | "yielded" = "pending";
       let thresholdHapticFired = false;
+      let movingDirection: -1 | 0 | 1 = 0;
+      let reversalAnchorX = startX;
 
       const detach = () => {
         window.removeEventListener("touchmove", onWindowTouchMove, { capture: true });
@@ -155,9 +204,35 @@ export function SwipeableRow({
         let clamped = rawOffset;
         if (clamped > 0 && !allowRightSwipe) clamped = 0;
         if (clamped < 0 && !allowLeftSwipe) clamped = 0;
-        const maxRight = leftActionRef.current ? 156 : 0;
-        const maxLeft = rightActionRef.current ? -156 : 0;
+        const maxRight = maxOffsetForAction(leftActionRef.current);
+        const maxLeft = -maxOffsetForAction(rightActionRef.current);
         return Math.max(maxLeft, Math.min(maxRight, clamped));
+      };
+
+      const updateMovingDirection = (clientX: number) => {
+        if (movingDirection === 0) {
+          const delta = clientX - startX;
+          if (Math.abs(delta) >= DIRECTION_REVERSAL_HYSTERESIS_PX) {
+            movingDirection = delta > 0 ? 1 : -1;
+            reversalAnchorX = clientX;
+          }
+          return;
+        }
+        if (movingDirection === 1) {
+          if (clientX > reversalAnchorX) {
+            reversalAnchorX = clientX;
+          } else if (reversalAnchorX - clientX >= DIRECTION_REVERSAL_HYSTERESIS_PX) {
+            movingDirection = -1;
+            reversalAnchorX = clientX;
+          }
+        } else {
+          if (clientX < reversalAnchorX) {
+            reversalAnchorX = clientX;
+          } else if (clientX - reversalAnchorX >= DIRECTION_REVERSAL_HYSTERESIS_PX) {
+            movingDirection = 1;
+            reversalAnchorX = clientX;
+          }
+        }
       };
 
       const onWindowTouchMove = (moveEvent: TouchEvent) => {
@@ -165,6 +240,7 @@ export function SwipeableRow({
         if (moveEvent.touches.length !== 1) {
           lockState = "yielded";
           setDragging(false);
+          setCommitPreviewSide(null);
           setOffset(
             revealedSideRef.current === "left"
               ? trayWidthForAction(leftActionRef.current)
@@ -209,19 +285,27 @@ export function SwipeableRow({
           moveEvent.preventDefault();
         }
 
+        updateMovingDirection(moveTouch.clientX);
         const nextOffset = clampRowOffset(baseOffset + dx);
         setOffset(nextOffset);
 
-        const activeConfig = nextOffset > 0 ? leftActionRef.current : rightActionRef.current;
-        if (
-          activeConfig &&
-          !activeConfig.disabled &&
-          Math.abs(nextOffset) >= COMMIT_THRESHOLD_PX &&
-          !thresholdHapticFired
-        ) {
+        const activeSide: "left" | "right" | null =
+          nextOffset > 0 ? "left" : nextOffset < 0 ? "right" : null;
+        const activeConfig =
+          activeSide === "left"
+            ? leftActionRef.current
+            : activeSide === "right"
+              ? rightActionRef.current
+              : undefined;
+        const commitArmed =
+          activeSide !== null &&
+          movingDirection === (activeSide === "left" ? 1 : -1) &&
+          isOutwardCommitEligible(activeSide, activeConfig, baseOffset, dx, nextOffset);
+        setCommitPreviewSide(commitArmed ? activeSide : null);
+        if (commitArmed && !thresholdHapticFired) {
           thresholdHapticFired = true;
           triggerHaptic("gestureThreshold");
-        } else if (Math.abs(nextOffset) < COMMIT_THRESHOLD_PX) {
+        } else if (!commitArmed) {
           thresholdHapticFired = false;
         }
       };
@@ -230,6 +314,7 @@ export function SwipeableRow({
         detach();
         if (lockState !== "locked") return;
         setDragging(false);
+        setCommitPreviewSide(null);
 
         if (cancelled) {
           closeTray();
@@ -237,38 +322,29 @@ export function SwipeableRow({
         }
 
         const endTouch = endEvent.changedTouches.item(0);
+        if (endTouch) {
+          updateMovingDirection(endTouch.clientX);
+        }
         const dx = endTouch ? endTouch.clientX - startX : 0;
         const duration = Math.max(1, Date.now() - startTime);
         const velocity = Math.abs(dx) / duration;
         const finalOffset = offsetRef.current;
 
-        if (finalOffset > 0 && leftActionRef.current) {
-          const action = leftActionRef.current;
-          if (
-            !action.disabled &&
-            baseOffset >= 0 &&
-            (finalOffset >= COMMIT_THRESHOLD_PX ||
-              (finalOffset >= 40 && dx > 40 && velocity >= COMMIT_VELOCITY_PX_PER_MS))
-          ) {
-            if (!thresholdHapticFired) triggerHaptic("gestureThreshold");
-            closeTray();
-            action.onTrigger();
-            return;
-          }
-          if (finalOffset >= REVEAL_THRESHOLD_PX) {
-            revealedSideRef.current = "left";
-            setRevealedSide("left");
-            setOffset(trayWidthForAction(action));
-            return;
-          }
-        } else if (finalOffset < 0 && rightActionRef.current) {
-          const action = rightActionRef.current;
+        const side: "left" | "right" | null =
+          finalOffset > 0 ? "left" : finalOffset < 0 ? "right" : null;
+        const action =
+          side === "left"
+            ? leftActionRef.current
+            : side === "right"
+              ? rightActionRef.current
+              : undefined;
+
+        if (side && action) {
+          const sign = side === "left" ? 1 : -1;
           const absFinal = Math.abs(finalOffset);
           if (
-            !action.disabled &&
-            baseOffset <= 0 &&
-            (absFinal >= COMMIT_THRESHOLD_PX ||
-              (absFinal >= 40 && dx < -40 && velocity >= COMMIT_VELOCITY_PX_PER_MS))
+            movingDirection === sign &&
+            isOutwardCommitEligible(side, action, baseOffset, dx, finalOffset, velocity)
           ) {
             if (!thresholdHapticFired) triggerHaptic("gestureThreshold");
             closeTray();
@@ -276,9 +352,9 @@ export function SwipeableRow({
             return;
           }
           if (absFinal >= REVEAL_THRESHOLD_PX) {
-            revealedSideRef.current = "right";
-            setRevealedSide("right");
-            setOffset(-trayWidthForAction(action));
+            revealedSideRef.current = side;
+            setRevealedSide(side);
+            setOffset(sign * trayWidthForAction(action));
             return;
           }
         }
@@ -299,21 +375,23 @@ export function SwipeableRow({
 
   const handleClickCapture = useCallback<React.MouseEventHandler<HTMLDivElement>>(
     (event) => {
+      const target = event.target;
+      const clickedTrayAction =
+        target instanceof Element && Boolean(target.closest("[data-swipe-row-actions]"));
       if (suppressNextClickRef.current) {
         suppressNextClickRef.current = false;
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (revealedSideRef.current !== null) {
-        // Tapping row content while actions are revealed closes the tray
-        // unless the user tapped directly on one of the tray buttons.
-        const target = event.target;
-        if (!(target instanceof Element && target.closest("[data-swipe-row-actions]"))) {
+        if (!clickedTrayAction) {
           event.preventDefault();
           event.stopPropagation();
-          closeTray();
+          return;
         }
+      }
+      if (revealedSideRef.current !== null && !clickedTrayAction) {
+        // Tapping row content while actions are revealed closes the tray
+        // unless the user tapped directly on one of the tray buttons.
+        event.preventDefault();
+        event.stopPropagation();
+        closeTray();
       }
     },
     [closeTray],
@@ -325,9 +403,8 @@ export function SwipeableRow({
 
   const showLeftTray = Boolean(leftAction) && (offsetX > 2 || revealedSide === "left");
   const showRightTray = Boolean(rightAction) && (offsetX < -2 || revealedSide === "right");
-  const isCommittedPreview =
-    (offsetX >= COMMIT_THRESHOLD_PX && leftAction && !leftAction.disabled) ||
-    (offsetX <= -COMMIT_THRESHOLD_PX && rightAction && !rightAction.disabled);
+  const isLeftCommittedPreview = dragging && commitPreviewSide === "left";
+  const isRightCommittedPreview = dragging && commitPreviewSide === "right";
 
   const renderTrayAction = (spec: SwipeRowButtonSpec, grow: boolean) => {
     const Icon = spec.icon;
@@ -370,7 +447,7 @@ export function SwipeableRow({
           className="absolute inset-y-0 left-0 flex items-stretch overflow-hidden"
           style={{ width: Math.max(0, offsetX) }}
         >
-          {leftAction.secondaryAction && !isCommittedPreview
+          {leftAction.secondaryAction && !isLeftCommittedPreview
             ? renderTrayAction(leftAction.secondaryAction, false)
             : null}
           {renderTrayAction(leftAction, true)}
@@ -383,7 +460,7 @@ export function SwipeableRow({
           className="absolute inset-y-0 right-0 flex items-stretch overflow-hidden"
           style={{ width: Math.max(0, -offsetX) }}
         >
-          {rightAction.secondaryAction && !isCommittedPreview
+          {rightAction.secondaryAction && !isRightCommittedPreview
             ? renderTrayAction(rightAction.secondaryAction, false)
             : null}
           {renderTrayAction(rightAction, true)}
