@@ -342,4 +342,139 @@ describe("DictationSettings", () => {
     await vi.waitFor(() => expect(setShortcut).toHaveBeenCalledWith("CommandOrControl+Shift+D"));
     await expect.element(page.getByText("⌘ ⇧ D")).toBeVisible();
   });
+
+  it("allows disabling Mac global dictation after removing the OpenAI API key, then keeps it disabled until a key is set", async () => {
+    dictationHarness.reset({ configured: true, canManage: true });
+    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
+    let settings: GlobalDictationSettingsState = {
+      enabled: true,
+      shortcut: "CommandOrControl+Shift+,",
+      registered: true,
+      error: null,
+    };
+    const setEnabled = vi.fn(async (enabled: boolean) => {
+      settings = { ...settings, enabled, registered: enabled };
+      return settings;
+    });
+    window.desktopBridge = {
+      getGlobalDictationSettings: async () => settings,
+      setGlobalDictationEnabled: setEnabled,
+      setGlobalDictationShortcut: vi.fn(async (shortcut: string) => {
+        settings = { ...settings, shortcut };
+        return settings;
+      }),
+    } as unknown as DesktopBridge;
+
+    await renderSettings();
+    const globalSwitch = page.getByRole("switch", { name: "Enable Mac global dictation" });
+    await expect.element(globalSwitch).toBeChecked();
+    await expect.element(globalSwitch).toBeEnabled();
+
+    await page.getByRole("button", { name: "Remove key" }).click();
+    await expect.element(page.getByRole("alertdialog")).toBeVisible();
+    getAlertDialogButton("Remove key").click();
+    await expect.element(page.getByText("Not configured", { exact: true })).toBeVisible();
+
+    // Still enabled while on so the user can unregister global dictation without adding a key.
+    await expect.element(globalSwitch).toBeChecked();
+    await expect.element(globalSwitch).toBeEnabled();
+
+    await globalSwitch.click();
+    await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(false));
+    await expect.element(globalSwitch).not.toBeChecked();
+    // Once turned off with no key configured, turning it back on stays disabled.
+    await expect.element(globalSwitch).toBeDisabled();
+  });
+
+  it("cancels shortcut capture when Mac global dictation is turned off and does not resume capture on re-enable", async () => {
+    dictationHarness.reset({ configured: true, canManage: true });
+    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
+    let settings: GlobalDictationSettingsState = {
+      enabled: true,
+      shortcut: "CommandOrControl+Shift+,",
+      registered: true,
+      error: null,
+    };
+    const setEnabled = vi.fn(async (enabled: boolean) => {
+      settings = { ...settings, enabled, registered: enabled };
+      return settings;
+    });
+    const setShortcut = vi.fn(async (shortcut: string) => {
+      settings = { ...settings, shortcut };
+      return settings;
+    });
+    window.desktopBridge = {
+      getGlobalDictationSettings: async () => settings,
+      setGlobalDictationEnabled: setEnabled,
+      setGlobalDictationShortcut: setShortcut,
+    } as unknown as DesktopBridge;
+
+    await renderSettings();
+    const globalSwitch = page.getByRole("switch", { name: "Enable Mac global dictation" });
+    await expect.element(globalSwitch).toBeChecked();
+
+    await page.getByRole("button", { name: "Change", exact: true }).click();
+    await expect
+      .element(page.getByText("⌘⇧ + one key · Esc cancels", { exact: true }))
+      .toBeVisible();
+
+    // While capturing, an invalid key is swallowed and sets a hint.
+    const swallowedEvent = new KeyboardEvent("keydown", {
+      code: "KeyA",
+      key: "a",
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(swallowedEvent);
+    expect(swallowedEvent.defaultPrevented).toBe(true);
+    await expect
+      .element(page.getByText("Press ⌘ ⇧ with a letter, number, or punctuation key."))
+      .toBeVisible();
+
+    // Turn global dictation off mid-capture.
+    await globalSwitch.click();
+    await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(false));
+    await expect.element(globalSwitch).not.toBeChecked();
+
+    // Global keydown events must no longer be swallowed.
+    let receivedAfterDisable = false;
+    const onAfterDisable = () => {
+      receivedAfterDisable = true;
+    };
+    window.addEventListener("keydown", onAfterDisable);
+    try {
+      const normalEvent = new KeyboardEvent("keydown", {
+        code: "KeyA",
+        key: "a",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(normalEvent);
+      expect(normalEvent.defaultPrevented).toBe(false);
+      expect(receivedAfterDisable).toBe(true);
+    } finally {
+      window.removeEventListener("keydown", onAfterDisable);
+    }
+
+    // Re-enabling global dictation must not leave a hidden capture active or stale hint.
+    await globalSwitch.click();
+    await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
+    await expect.element(globalSwitch).toBeChecked();
+    await expect.element(page.getByRole("button", { name: "Change", exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText("Press ⌘ ⇧ with a letter, number, or punctuation key."))
+      .not.toBeInTheDocument();
+
+    const postReenableEvent = new KeyboardEvent("keydown", {
+      code: "KeyD",
+      key: "D",
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(postReenableEvent);
+    expect(postReenableEvent.defaultPrevented).toBe(false);
+    expect(setShortcut).not.toHaveBeenCalled();
+  });
 });
