@@ -13,7 +13,7 @@
   },
   " (pending)": {
     "message": " (pending)",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1645"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1646"]
   },
   " (required)": {
     "message": " (required)",
@@ -83,14 +83,14 @@
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:130",
       "apps/web/src/attachments/providerImagePolicy.ts:144",
-      "apps/web/src/components/chat/ChatComposer.tsx:3411"
+      "apps/web/src/components/chat/ChatComposer.tsx:3412"
     ]
   },
   "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.": {
     "message": "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:119",
-      "apps/web/src/components/chat/ChatComposer.tsx:3401"
+      "apps/web/src/components/chat/ChatComposer.tsx:3402"
     ]
   },
   "(optional)": {
@@ -111,15 +111,15 @@
   },
   "/compact": {
     "message": "/compact",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2105"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2106"]
   },
   "/goal": {
     "message": "/goal",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2121"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2122"]
   },
   "/model": {
     "message": "/model",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2094"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2095"]
   },
   "1 follow-up requeued": {
     "message": "1 follow-up requeued",
@@ -235,11 +235,11 @@
   },
   "<strong>Android:</strong> Settings → Security → install a certificate → CA certificate.": {
     "message": "<strong>Android:</strong> Settings → Security → install a certificate → CA certificate.",
-    "locations": ["apps/server/src/http.ts:321"]
+    "locations": ["apps/server/src/http.ts:322"]
   },
   "<strong>iOS:</strong> open the downloaded profile, then enable it in Settings → General → VPN & Device Management, and turn it on under Certificate Trust Settings.": {
     "message": "<strong>iOS:</strong> open the downloaded profile, then enable it in Settings → General → VPN & Device Management, and turn it on under Certificate Trust Settings.",
-    "locations": ["apps/server/src/http.ts:313"]
+    "locations": ["apps/server/src/http.ts:314"]
   },
   "A Cafe Secret in this message could not be prepared or is no longer available in this chat, so the message was not sent. If this is literal text, escape it with a backslash.": {
     "message": "A Cafe Secret in this message could not be prepared or is no longer available in this chat, so the message was not sent. If this is literal text, escape it with a backslash.",
@@ -1158,7 +1158,7 @@
   },
   "Approve or decline to continue": {
     "message": "Approve or decline to continue",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4544"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4545"]
   },
   "Approximate active CPU time for the Cafe Code server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.": {
     "message": "Approximate active CPU time for the Cafe Code server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.",
@@ -1234,19 +1234,19 @@
   },
   "Ask anything · $ skills · / commands": {
     "message": "Ask anything · $ skills · / commands",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4563"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4564"]
   },
   "Ask anything · / commands": {
     "message": "Ask anything · / commands",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4569"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4570"]
   },
   "Ask anything…": {
     "message": "Ask anything…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4235"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4236"]
   },
   "Ask for follow-up changes…": {
     "message": "Ask for follow-up changes…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4561"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4562"]
   },
   "Ask permissions": {
     "message": "Ask permissions",
@@ -1275,7 +1275,7 @@
   },
   "Attach files after answering plan questions.": {
     "message": "Attach files after answering plan questions.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3519"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3520"]
   },
   "Attach files or images": {
     "message": "Attach files or images",
@@ -1356,7 +1356,7 @@
       "apps/web/src/components/settings/TwoFactorManagementRow.tsx:64",
       "apps/web/src/environments/primary/auth.ts:223",
       "apps/web/src/environments/relay/entry.tsx:630",
-      "apps/web/src/environments/remote/api.ts:29"
+      "apps/web/src/environments/remote/api.ts:31"
     ]
   },
   "Authenticator or recovery code": {
@@ -1889,14 +1889,14 @@
   },
   "Cafe Code — secure connection required": {
     "message": "Cafe Code — secure connection required",
-    "locations": ["apps/server/src/http.ts:345"]
+    "locations": ["apps/server/src/http.ts:346"]
   },
   "Cafe Dictation": {
     "message": "Cafe Dictation",
     "locations": [
-      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:180",
-      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:311",
-      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:313",
+      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:188",
+      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:330",
+      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:332",
       "apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:361",
       "apps/web/src/globalDictation/entry.tsx:116",
       "apps/web/src/globalDictation/entry.tsx:487"
@@ -1950,11 +1950,11 @@
   },
   "Cafe could not save the dictation setting.": {
     "message": "Cafe could not save the dictation setting.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:116"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:124"]
   },
   "Cafe could not save the shortcut.": {
     "message": "Cafe could not save the shortcut.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:120"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:128"]
   },
   "Cafe could not start dictation.": {
     "message": "Cafe could not start dictation.",
@@ -2085,7 +2085,7 @@
   },
   "Cancel editing": {
     "message": "Cancel editing",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4381"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4382"]
   },
   "Cancel new keybinding": {
     "message": "Cancel new keybinding",
@@ -2136,7 +2136,7 @@
   },
   "Certificate review is available only for saved HTTPS servers in the desktop app.": {
     "message": "Certificate review is available only for saved HTTPS servers in the desktop app.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2189"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2229"]
   },
   "Change": {
     "message": "Change",
@@ -2561,7 +2561,7 @@
   },
   "Choose one remote sign-in method.": {
     "message": "Choose one remote sign-in method.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2315"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2365"]
   },
   "Choose question": {
     "message": "Choose question",
@@ -2585,11 +2585,11 @@
   },
   "Claude commands load once this chat connects.": {
     "message": "Claude commands load once this chat connects.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4327"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4328"]
   },
   "Claude commands unavailable. Reopen to retry, or type one.": {
     "message": "Claude commands unavailable. Reopen to retry, or type one.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4336"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4337"]
   },
   "Claude configuration needs attention": {
     "message": "Claude configuration needs attention",
@@ -3027,21 +3027,21 @@
     "message": "Combined attachments exceed the 80MB limit.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:172",
-      "apps/web/src/components/chat/ChatComposer.tsx:3449"
+      "apps/web/src/components/chat/ChatComposer.tsx:3450"
     ]
   },
   "Combined attachments exceed this provider's {limit} limit.": {
     "message": "Combined attachments exceed this provider's {limit} limit.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:174",
-      "apps/web/src/components/chat/ChatComposer.tsx:3450"
+      "apps/web/src/components/chat/ChatComposer.tsx:3451"
     ]
   },
   "Combined images exceed this provider's {limit} limit.": {
     "message": "Combined images exceed this provider's {limit} limit.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:161",
-      "apps/web/src/components/chat/ChatComposer.tsx:3438"
+      "apps/web/src/components/chat/ChatComposer.tsx:3439"
     ]
   },
   "Command": {
@@ -3120,7 +3120,7 @@
   },
   "Compact conversation context (between turns)": {
     "message": "Compact conversation context (between turns)",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2106"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2107"]
   },
   "Compacted": {
     "message": "Compacted",
@@ -3152,7 +3152,7 @@
   },
   "Compaction limit…": {
     "message": "Compaction limit…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1778"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1779"]
   },
   "Compaction mode": {
     "message": "Compaction mode",
@@ -3253,7 +3253,7 @@
   },
   "Composer tools": {
     "message": "Composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3930"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3931"]
   },
   "Composer: Steer Active Turn": {
     "message": "Composer: Steer Active Turn",
@@ -3564,7 +3564,7 @@
   },
   "Context window…": {
     "message": "Context window…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1774"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1775"]
   },
   "Continue": {
     "message": "Continue",
@@ -3586,7 +3586,7 @@
   },
   "Continue to secure site →": {
     "message": "Continue to secure site →",
-    "locations": ["apps/server/src/http.ts:369"]
+    "locations": ["apps/server/src/http.ts:370"]
   },
   "Continues automatically in {seconds}s": {
     "message": "Continues automatically in {seconds}s",
@@ -4155,7 +4155,7 @@
   },
   "Could not reach the remote Cafe Code server. Check the address, network access, and HTTPS certificate trust.": {
     "message": "Could not reach the remote Cafe Code server. Check the address, network access, and HTTPS certificate trust.",
-    "locations": ["apps/web/src/environments/remote/api.ts:151"]
+    "locations": ["apps/web/src/environments/remote/api.ts:153"]
   },
   "Could not reach this repository. Check the URL and your connection.": {
     "message": "Could not reach this repository. Check the URL and your connection.",
@@ -5307,11 +5307,11 @@
   },
   "Discard": {
     "message": "Discard",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:612"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:631"]
   },
   "Discard dictation draft?": {
     "message": "Discard dictation draft?",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:610"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:629"]
   },
   "Discard draft": {
     "message": "Discard draft",
@@ -5319,7 +5319,7 @@
   },
   "Discard the editable draft? It has not been saved automatically.": {
     "message": "Discard the editable draft? It has not been saved automatically.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:611"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:630"]
   },
   "Discard this draft? It hasn''t been inserted or saved.": {
     "message": "Discard this draft? It hasn''t been inserted or saved.",
@@ -5459,7 +5459,7 @@
   "Download certificate": {
     "message": "Download certificate",
     "locations": [
-      "apps/server/src/http.ts:368",
+      "apps/server/src/http.ts:369",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:2171"
     ]
   },
@@ -5485,11 +5485,11 @@
   },
   "Draft attachment could not be saved locally and may be lost on navigation.": {
     "message": "Draft attachment could not be saved locally and may be lost on navigation.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4497"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4498"]
   },
   "Draft attachment may not persist": {
     "message": "Draft attachment may not persist",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4481"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4482"]
   },
   "Drag to resize sidebar": {
     "message": "Drag to resize sidebar",
@@ -5621,7 +5621,7 @@
   },
   "Editing queued message. Your draft is saved.": {
     "message": "Editing queued message. Your draft is saved.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4355"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4356"]
   },
   "Editor: Open Favorite": {
     "message": "Editor: Open Favorite",
@@ -5687,7 +5687,7 @@
   },
   "Enable and sign in to this Codex account to discover skills.": {
     "message": "Enable and sign in to this Codex account to discover skills.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2284"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2285"]
   },
   "Enable chat completion notifications": {
     "message": "Enable chat completion notifications",
@@ -5965,7 +5965,7 @@
   },
   "Enter the server admin password.": {
     "message": "Enter the server admin password.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2309"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2359"]
   },
   "Enter up to {limit} addresses.": {
     "message": "Enter up to {limit} addresses.",
@@ -6129,11 +6129,11 @@
   },
   "Expand composer": {
     "message": "Expand composer",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4230"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4231"]
   },
   "Expand composer tools": {
     "message": "Expand composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3931"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3932"]
   },
   "Expand diagram": {
     "message": "Expand diagram",
@@ -6340,7 +6340,7 @@
   },
   "Failed to fetch remote environment.": {
     "message": "Failed to fetch remote environment.",
-    "locations": ["apps/web/src/environments/remote/api.ts:277"]
+    "locations": ["apps/web/src/environments/remote/api.ts:279"]
   },
   "Failed to force remove \"{value0}\"": {
     "message": "Failed to force remove \"{value0}\"",
@@ -6674,7 +6674,7 @@
   },
   "Finish the dictation in Cafe before starting global dictation.": {
     "message": "Finish the dictation in Cafe before starting global dictation.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:181"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:189"]
   },
   "Finish the other dictation before starting this one.": {
     "message": "Finish the other dictation before starting this one.",
@@ -6691,9 +6691,9 @@
     "message": "Finished running",
     "locations": [
       "apps/server/src/notifications/FcmPushTransport.ts:140",
-      "apps/server/src/notifications/WebPushNotifications.ts:129",
+      "apps/server/src/notifications/WebPushNotifications.ts:130",
       "apps/web/src/components/DesktopNotificationWatcher.tsx:60",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:688"
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:742"
     ]
   },
   "Finished schedules ({value0})": {
@@ -6784,7 +6784,7 @@
   },
   "For a secure connection, install Cafe Code''s certificate on this device, then open the secure site.": {
     "message": "For a secure connection, install Cafe Code''s certificate on this device, then open the secure site.",
-    "locations": ["apps/server/src/http.ts:367"]
+    "locations": ["apps/server/src/http.ts:368"]
   },
   "For example: concise, warm, with short sentences": {
     "message": "For example: concise, warm, with short sentences",
@@ -6971,7 +6971,7 @@
   },
   "Global dictation is currently available on macOS only.": {
     "message": "Global dictation is currently available on macOS only.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:383"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:402"]
   },
   "Go to Settings → Connections, turn on Relay, then create a relay invitation.": {
     "message": "Go to Settings → Connections, turn on Relay, then create a relay invitation.",
@@ -7485,7 +7485,7 @@
   "Insert is unavailable for this field. You can still Copy or Save your draft.": {
     "message": "Insert is unavailable for this field. You can still Copy or Save your draft.",
     "locations": [
-      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:103",
+      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:111",
       "apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:148"
     ]
   },
@@ -7720,7 +7720,7 @@
   },
   "Keep editing": {
     "message": "Keep editing",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:612"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:631"]
   },
   "Keep edits": {
     "message": "Keep edits",
@@ -8394,7 +8394,7 @@
   },
   "Minimize composer tools": {
     "message": "Minimize composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3932"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3933"]
   },
   "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.": {
     "message": "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.",
@@ -9052,7 +9052,7 @@
   "No matching command.": {
     "message": "No matching command.",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:2297",
+      "apps/web/src/components/chat/ChatComposer.tsx:2298",
       "apps/web/src/components/chat/ComposerCommandMenu.tsx:195"
     ]
   },
@@ -9170,7 +9170,7 @@
   "No skills found. Try / to browse provider commands.": {
     "message": "No skills found. Try / to browse provider commands.",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:2290",
+      "apps/web/src/components/chat/ChatComposer.tsx:2291",
       "apps/web/src/components/chat/ComposerCommandMenu.tsx:184"
     ]
   },
@@ -9231,7 +9231,7 @@
   },
   "No websocket client registered for environment {environmentId}.": {
     "message": "No websocket client registered for environment {environmentId}.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2071"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2103"]
   },
   "No workspace directory is available.": {
     "message": "No workspace directory is available.",
@@ -10429,7 +10429,7 @@
   "Preview {value0}": {
     "message": "Preview {value0}",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4452",
+      "apps/web/src/components/chat/ChatComposer.tsx:4453",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2470"
     ]
   },
@@ -11267,7 +11267,7 @@
   },
   "Refreshing Claude commands…": {
     "message": "Refreshing Claude commands…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4334"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4335"]
   },
   "Rejected": {
     "message": "Rejected",
@@ -11369,13 +11369,13 @@
   },
   "Remote WebSocket URLs cannot contain embedded credentials.": {
     "message": "Remote WebSocket URLs cannot contain embedded credentials.",
-    "locations": ["apps/web/src/environments/remote/api.ts:302"]
+    "locations": ["apps/web/src/environments/remote/api.ts:304"]
   },
   "Remote WebSocket URLs must use WS or WSS.": {
     "message": "Remote WebSocket URLs must use WS or WSS.",
     "locations": [
-      "apps/web/src/environments/remote/api.ts:299",
-      "apps/web/src/environments/runtime/service.ts:1456"
+      "apps/web/src/environments/remote/api.ts:301",
+      "apps/web/src/environments/runtime/service.ts:1457"
     ]
   },
   "Remote access": {
@@ -11388,7 +11388,7 @@
   },
   "Remote auth request failed ({status}).": {
     "message": "Remote auth request failed ({status}).",
-    "locations": ["apps/web/src/environments/remote/api.ts:159"]
+    "locations": ["apps/web/src/environments/remote/api.ts:161"]
   },
   "Remote server URLs cannot contain embedded credentials.": {
     "message": "Remote server URLs cannot contain embedded credentials.",
@@ -11514,7 +11514,7 @@
     "message": "Remove {value0}",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:3330",
-      "apps/web/src/components/chat/ChatComposer.tsx:4511",
+      "apps/web/src/components/chat/ChatComposer.tsx:4512",
       "apps/web/src/components/chat/FileAttachmentPill.tsx:116",
       "apps/web/src/components/chat/FileAttachmentPill.tsx:216",
       "apps/web/src/components/settings/ProviderModelsSection.tsx:424"
@@ -12148,11 +12148,11 @@
   },
   "Run provider command": {
     "message": "Run provider command",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2151"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2152"]
   },
   "Run provider skill": {
     "message": "Run provider skill",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2172"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2173"]
   },
   "Run requested. Cafe will steer the active turn when available.": {
     "message": "Run requested. Cafe will steer the active turn when available.",
@@ -12225,7 +12225,7 @@
   },
   "Runtime support is unconfirmed. You can save a subagent limit; chats continue with the current provider policy if it cannot be applied.": {
     "message": "Runtime support is unconfirmed. You can save a subagent limit; chats continue with the current provider policy if it cannot be applied.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1634"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1635"]
   },
   "Runtime warning": {
     "message": "Runtime warning",
@@ -12300,7 +12300,7 @@
   },
   "Save dictation text": {
     "message": "Save dictation text",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:846"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:865"]
   },
   "Save image": {
     "message": "Save image",
@@ -12328,7 +12328,7 @@
   },
   "Save to queue": {
     "message": "Save to queue",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4372"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4373"]
   },
   "Save to workspace": {
     "message": "Save to workspace",
@@ -12371,28 +12371,28 @@
   },
   "Saved environment connection closed unexpectedly.": {
     "message": "Saved environment connection closed unexpectedly.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1533"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1534"]
   },
   "Saved environment connection failed.": {
     "message": "Saved environment connection failed.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1084",
-      "apps/web/src/environments/runtime/service.ts:1520"
+      "apps/web/src/environments/runtime/service.ts:1085",
+      "apps/web/src/environments/runtime/service.ts:1521"
     ]
   },
   "Saved environment connection heartbeat timed out.": {
     "message": "Saved environment connection heartbeat timed out.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1544"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1545"]
   },
   "Saved environment credential is missing or expired. Add it again to sign in.": {
     "message": "Saved environment credential is missing or expired. Add it again to sign in.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1083"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1084"]
   },
   "Saved environment not found.": {
     "message": "Saved environment not found.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:2141",
-      "apps/web/src/environments/runtime/service.ts:2250"
+      "apps/web/src/environments/runtime/service.ts:2178",
+      "apps/web/src/environments/runtime/service.ts:2297"
     ]
   },
   "Saved environment order": {
@@ -12401,13 +12401,13 @@
   },
   "Saved environment {environmentId} connection was cancelled.": {
     "message": "Saved environment {environmentId} connection was cancelled.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:140"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:141"]
   },
   "Saved environment {environmentId} not found.": {
     "message": "Saved environment {environmentId} not found.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1448",
-      "apps/web/src/environments/runtime/service.ts:1567"
+      "apps/web/src/environments/runtime/service.ts:1449",
+      "apps/web/src/environments/runtime/service.ts:1568"
     ]
   },
   "Saved follow-up queue data is invalid or exceeds its safety limit. Existing data was left untouched.": {
@@ -13415,11 +13415,11 @@
   },
   "Skills are available once this chat's workspace has been created.": {
     "message": "Skills are available once this chat's workspace has been created.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2270"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2271"]
   },
   "Skills unavailable. Close and reopen the picker to retry.": {
     "message": "Skills unavailable. Close and reopen the picker to retry.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2277"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2278"]
   },
   "Skip": {
     "message": "Skip",
@@ -13674,7 +13674,7 @@
   },
   "Starting {value0}...": {
     "message": "Starting {value0}...",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1967"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1968"]
   },
   "Starting…": {
     "message": "Starting…",
@@ -13762,7 +13762,7 @@
   "Stop": {
     "message": "Stop",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4288",
+      "apps/web/src/components/chat/ChatComposer.tsx:4289",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:160",
       "apps/web/src/components/chat/SessionRail.tsx:156",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:837",
@@ -13792,7 +13792,7 @@
   "Stop generation": {
     "message": "Stop generation",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4289",
+      "apps/web/src/components/chat/ChatComposer.tsx:4290",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:161"
     ]
   },
@@ -13803,7 +13803,7 @@
   "Stop recovery": {
     "message": "Stop recovery",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4286",
+      "apps/web/src/components/chat/ChatComposer.tsx:4287",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:158"
     ]
   },
@@ -13912,7 +13912,7 @@
   },
   "Subagent limit…": {
     "message": "Subagent limit…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1644"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1645"]
   },
   "Subagent pages for {value0}": {
     "message": "Subagent pages for {value0}",
@@ -13968,7 +13968,7 @@
   },
   "Submitting prompt...": {
     "message": "Submitting prompt...",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1965"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1966"]
   },
   "Submitting…": {
     "message": "Submitting…",
@@ -14031,7 +14031,7 @@
   },
   "Switch the model for this chat": {
     "message": "Switch the model for this chat",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2095"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2096"]
   },
   "Switched from {from} to {to}{hasModel, select, yes { · {model}} other {}}": {
     "message": "Switched from {from} to {to}{hasModel, select, yes { · {model}} other {}}",
@@ -14211,7 +14211,7 @@
   },
   "Text": {
     "message": "Text",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:848"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:867"]
   },
   "That code was not accepted. Enter a new authenticator code or an unused recovery code.": {
     "message": "That code was not accepted. Enter a new authenticator code or an unused recovery code.",
@@ -14242,7 +14242,7 @@
   },
   "That shortcut is already in use. Choose another shortcut.": {
     "message": "That shortcut is already in use. Choose another shortcut.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:114"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:122"]
   },
   "That text field doesn''t accept inserted text. Nothing was inserted.": {
     "message": "That text field doesn''t accept inserted text. Nothing was inserted.",
@@ -14368,7 +14368,7 @@
   },
   "The dictation window did not open. Restart Cafe Code and try again.": {
     "message": "The dictation window did not open. Restart Cafe Code and try again.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:307"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:326"]
   },
   "The draft is empty or too long to rewrite. Edit it and try again.": {
     "message": "The draft is empty or too long to rewrite. Edit it and try again.",
@@ -14562,7 +14562,7 @@
   },
   "The relay host identity could not be verified. Pair this host again.": {
     "message": "The relay host identity could not be verified. Pair this host again.",
-    "locations": ["apps/web/src/environments/remote/api.ts:129"]
+    "locations": ["apps/web/src/environments/remote/api.ts:131"]
   },
   "The relay host identity did not match this invitation. Create a fresh invitation in Cafe on your computer.": {
     "message": "The relay host identity did not match this invitation. Create a fresh invitation in Cafe on your computer.",
@@ -14570,15 +14570,15 @@
   },
   "The remote Cafe Code server returned an invalid response. Check the server address and port.": {
     "message": "The remote Cafe Code server returned an invalid response. Check the server address and port.",
-    "locations": ["apps/web/src/environments/remote/api.ts:173"]
+    "locations": ["apps/web/src/environments/remote/api.ts:175"]
   },
   "The remote server could not complete this request. Try again shortly.": {
     "message": "The remote server could not complete this request. Try again shortly.",
-    "locations": ["apps/web/src/environments/remote/api.ts:42"]
+    "locations": ["apps/web/src/environments/remote/api.ts:44"]
   },
   "The remote server returned an invalid socket token.": {
     "message": "The remote server returned an invalid socket token.",
-    "locations": ["apps/web/src/environments/remote/api.ts:315"]
+    "locations": ["apps/web/src/environments/remote/api.ts:317"]
   },
   "The repair request failed.": {
     "message": "The repair request failed.",
@@ -14622,11 +14622,11 @@
   },
   "The saved relay session was rejected. Pair this host again.": {
     "message": "The saved relay session was rejected. Pair this host again.",
-    "locations": ["apps/web/src/environments/remote/api.ts:117"]
+    "locations": ["apps/web/src/environments/remote/api.ts:119"]
   },
   "The saved server changed during certificate review. Review its current address before reconnecting.": {
     "message": "The saved server changed during certificate review. Review its current address before reconnecting.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2198"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2238"]
   },
   "The secret could not be copied. Try again.": {
     "message": "The secret could not be copied. Try again.",
@@ -14681,7 +14681,7 @@
   },
   "The server rejected the sign-in credential. Check the password, pairing credential, and authentication code, then try again.": {
     "message": "The server rejected the sign-in credential. Check the password, pairing credential, and authentication code, then try again.",
-    "locations": ["apps/web/src/environments/remote/api.ts:31"]
+    "locations": ["apps/web/src/environments/remote/api.ts:33"]
   },
   "The server returned an invalid attachment. Please retry the upload.": {
     "message": "The server returned an invalid attachment. Please retry the upload.",
@@ -14796,7 +14796,7 @@
   },
   "Then open <code>{origin}</code>": {
     "message": "Then open <code>{origin}</code>",
-    "locations": ["apps/server/src/http.ts:329"]
+    "locations": ["apps/server/src/http.ts:330"]
   },
   "There are no future runs. Check the date and calendar settings.": {
     "message": "There are no future runs. Check the date and calendar settings.",
@@ -14812,7 +14812,7 @@
   },
   "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.": {
     "message": "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4428"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4429"]
   },
   "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. Axiom and external OpenCode servers do not support this connection.": {
     "message": "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. Axiom and external OpenCode servers do not support this connection.",
@@ -14880,7 +14880,7 @@
   },
   "This address now belongs to a different Cafe Code server. Add it separately to sign in.": {
     "message": "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2216"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2256"]
   },
   "This attachment is unavailable. Remove it and attach the file again.": {
     "message": "This attachment is unavailable. Remove it and attach the file again.",
@@ -15186,7 +15186,11 @@
   },
   "This server does not support this sign-in method. Update Cafe Code on the server or use a pairing code.": {
     "message": "This server does not support this sign-in method. Update Cafe Code on the server or use a pairing code.",
-    "locations": ["apps/web/src/environments/remote/api.ts:36"]
+    "locations": ["apps/web/src/environments/remote/api.ts:38"]
+  },
+  "This server is already connected as your primary server.": {
+    "message": "This server is already connected as your primary server.",
+    "locations": ["apps/web/src/environments/remote/primaryConflict.ts:5"]
   },
   "This server is disconnected. Schedule controls return when it reconnects.": {
     "message": "This server is disconnected. Schedule controls return when it reconnects.",
@@ -15202,7 +15206,7 @@
   },
   "This server uses HTTPS": {
     "message": "This server uses HTTPS",
-    "locations": ["apps/server/src/http.ts:366"]
+    "locations": ["apps/server/src/http.ts:367"]
   },
   "This server uses a private HTTPS certificate authority.": {
     "message": "This server uses a private HTTPS certificate authority.",
@@ -15336,7 +15340,7 @@
   "To enable Insert, allow Cafe Code Accessibility in macOS System Settings. You can still Copy or Save.": {
     "message": "To enable Insert, allow Cafe Code Accessibility in macOS System Settings. You can still Copy or Save.",
     "locations": [
-      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:99",
+      "apps/desktop/src/dictation/GlobalDictationCoordinator.ts:107",
       "apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:142"
     ]
   },
@@ -15408,7 +15412,7 @@
   },
   "Too many sign-in attempts. Wait a moment, then try again.": {
     "message": "Too many sign-in attempts. Wait a moment, then try again.",
-    "locations": ["apps/web/src/environments/remote/api.ts:41"]
+    "locations": ["apps/web/src/environments/remote/api.ts:43"]
   },
   "Tool": {
     "message": "Tool",
@@ -15687,8 +15691,8 @@
   "Unable to persist saved environment credentials.": {
     "message": "Unable to persist saved environment credentials.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:2298",
-      "apps/web/src/environments/runtime/service.ts:2373"
+      "apps/web/src/environments/runtime/service.ts:2348",
+      "apps/web/src/environments/runtime/service.ts:2426"
     ]
   },
   "Unable to remove keybinding": {
@@ -15705,11 +15709,11 @@
   },
   "Unable to resolve the primary environment.": {
     "message": "Unable to resolve the primary environment.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1662"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1678"]
   },
   "Unable to resolve websocket URL for {value1}.": {
     "message": "Unable to resolve websocket URL for {value1}.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1415"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1416"]
   },
   "Unable to reveal file.": {
     "message": "Unable to reveal file.",
@@ -15768,7 +15772,7 @@
   },
   "Unavailable in this window.": {
     "message": "Unavailable in this window.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:922"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:941"]
   },
   "Unavailable timezone": {
     "message": "Unavailable timezone",
@@ -16122,7 +16126,7 @@
   },
   "Upload failed. Retry, or remove this file before sending.": {
     "message": "Upload failed. Retry, or remove this file before sending.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3364"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3365"]
   },
   "Upload not completed. Remove this file and select it again.": {
     "message": "Upload not completed. Remove this file and select it again.",
@@ -16130,11 +16134,11 @@
   },
   "Uploaded file copies": {
     "message": "Uploaded file copies",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4389"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4390"]
   },
   "Uploaded to another destination. Remove and select again.": {
     "message": "Uploaded to another destination. Remove and select again.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4409"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4410"]
   },
   "Uploading copy…": {
     "message": "Uploading copy…",
@@ -16228,7 +16232,7 @@
   },
   "Use Command–Shift with one supported key.": {
     "message": "Use Command–Shift with one supported key.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:118"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:126"]
   },
   "Use Grok without sandbox?": {
     "message": "Use Grok without sandbox?",
@@ -16481,7 +16485,7 @@
   },
   "View or update the Codex goal": {
     "message": "View or update the Codex goal",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2122"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2123"]
   },
   "View usage": {
     "message": "View usage",
@@ -16566,7 +16570,7 @@
   },
   "Wait for the current submission before adding more files.": {
     "message": "Wait for the current submission before adding more files.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3507"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3508"]
   },
   "Wait for the current turn to finish before compacting.": {
     "message": "Wait for the current turn to finish before compacting.",
@@ -16713,9 +16717,9 @@
     "message": "Waiting for your input",
     "locations": [
       "apps/server/src/notifications/FcmPushTransport.ts:136",
-      "apps/server/src/notifications/WebPushNotifications.ts:133",
+      "apps/server/src/notifications/WebPushNotifications.ts:134",
       "apps/web/src/components/DesktopNotificationWatcher.tsx:56",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:687"
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:741"
     ]
   },
   "Waiting for {count, plural, one {# agent} other {# agents}}…": {
@@ -16935,8 +16939,8 @@
   "Write custom answer": {
     "message": "Write custom answer",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4184",
-      "apps/web/src/components/chat/ChatComposer.tsx:4187"
+      "apps/web/src/components/chat/ChatComposer.tsx:4185",
+      "apps/web/src/components/chat/ChatComposer.tsx:4188"
     ]
   },
   "Write custom instructions applied to sessions on this server…": {
@@ -16968,7 +16972,7 @@
     "message": "You can attach up to {limit} files or images per message.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:109",
-      "apps/web/src/components/chat/ChatComposer.tsx:3423"
+      "apps/web/src/components/chat/ChatComposer.tsx:3424"
     ]
   },
   "You can install it with <slot1></slot1>": {
@@ -18083,11 +18087,11 @@
   },
   "{count, plural, one {# attachment} other {# attachments}}": {
     "message": "{count, plural, one {# attachment} other {# attachments}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4256"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4257"]
   },
   "{count, plural, one {# attachment} other {# attachments}} attached — expand composer": {
     "message": "{count, plural, one {# attachment} other {# attachments}} attached — expand composer",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4246"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4247"]
   },
   "{count, plural, one {# attempt} other {# attempts}}": {
     "message": "{count, plural, one {# attempt} other {# attempts}}",
@@ -18635,7 +18639,7 @@
   },
   "{state, select, connecting {{environment} is connecting} other {{environment} is disconnected}}": {
     "message": "{state, select, connecting {{environment} is connecting} other {{environment} is disconnected}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4548"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4549"]
   },
   "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Could not archive Cafe Code thread}}": {
     "message": "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Could not archive Cafe Code thread}}",
@@ -19092,7 +19096,7 @@
   },
   "{value0} skill": {
     "message": "{value0} skill",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2171"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2172"]
   },
   "{value0} tab actions": {
     "message": "{value0} tab actions",

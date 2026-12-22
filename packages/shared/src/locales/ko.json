@@ -3232,6 +3232,7 @@
   "This server does not support Cafe Secrets. Update the server to use them.": "이 서버는 Cafe Secrets를 지원하지 않습니다. 사용하려면 서버를 업데이트하세요.",
   "This server does not support standalone chats yet.": "이 서버는 아직 독립 대화를 지원하지 않습니다.",
   "This server does not support this sign-in method. Update Cafe Code on the server or use a pairing code.": "이 서버는 이 로그인 방식을 지원하지 않습니다. 서버의 Cafe Code를 업데이트하거나 페어링 코드를 사용하세요.",
+  "This server is already connected as your primary server.": "이 서버는 이미 주 서버로 연결되어 있습니다.",
   "This server is disconnected. Schedule controls return when it reconnects.": "이 서버의 연결이 끊겼습니다. 다시 연결되면 예약 제어가 돌아옵니다.",
   "This server refused the request. Sign in again as an owner.": "이 서버가 요청을 거부했습니다. 소유자로 다시 로그인하세요.",
   "This server requires two-factor authentication. Enter an authenticator code or an unused recovery code.": "이 서버는 2단계 인증이 필요합니다. 인증 코드 또는 사용하지 않은 복구 코드를 입력하세요.",

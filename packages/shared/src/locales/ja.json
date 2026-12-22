@@ -3232,6 +3232,7 @@
   "This server does not support Cafe Secrets. Update the server to use them.": "このサーバーはCafe Secretsに対応していません。使用するにはサーバーを更新してください。",
   "This server does not support standalone chats yet.": "このサーバーは単独のチャットにまだ対応していません。",
   "This server does not support this sign-in method. Update Cafe Code on the server or use a pairing code.": "このサーバーはこのサインイン方法に対応していません。サーバー側のCafe Codeを更新するか、ペアリングコードを使用してください。",
+  "This server is already connected as your primary server.": "このサーバーは、すでにメインサーバーとして接続されています。",
   "This server is disconnected. Schedule controls return when it reconnects.": "このサーバーは切断されています。再接続するとスケジュールの操作を利用できるようになります。",
   "This server refused the request. Sign in again as an owner.": "このサーバーがリクエストを拒否しました。所有者として再度サインインしてください。",
   "This server requires two-factor authentication. Enter an authenticator code or an unused recovery code.": "このサーバーでは二要素認証が必要です。認証コードまたは未使用のリカバリーコードを入力してください。",
