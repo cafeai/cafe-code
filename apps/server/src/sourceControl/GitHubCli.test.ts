@@ -84,4 +84,37 @@ describe("GitHubCli.layer", () => {
       assert.equal(error.message.includes("not authenticated"), true);
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect("separates option-like repository names with -- after flags", () =>
+    Effect.gen(function* () {
+      mockRun.mockReturnValueOnce(
+        Effect.succeed(
+          processOutput(
+            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            JSON.stringify({
+              nameWithOwner: "octocat/--web",
+              url: "https://github.com/octocat/--web",
+              sshUrl: "git@github.com:octocat/--web.git",
+            }),
+          ),
+        ),
+      );
+
+      const gh = yield* GitHubCli.GitHubCli;
+      yield* gh.getRepositoryCloneUrls({
+        cwd: "/repo",
+        repository: "--web",
+      });
+
+      assert.strictEqual(mockRun.mock.calls.length, 1);
+      assert.deepStrictEqual(mockRun.mock.calls[0]?.[0].args, [
+        "repo",
+        "view",
+        "--json",
+        "nameWithOwner,url,sshUrl",
+        "--",
+        "--web",
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
 });

@@ -159,7 +159,7 @@ export const make = Effect.fn("makeAzureDevOpsCli")(function* () {
     getRepositoryCloneUrls: (input) =>
       executeJson({
         cwd: input.cwd,
-        args: ["repos", "show", "--detect", "true", "--repository", input.repository],
+        args: ["repos", "show", "--detect", "true", `--repository=${input.repository}`],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>

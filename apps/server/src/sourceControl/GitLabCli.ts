@@ -152,7 +152,7 @@ export const make = Effect.fn("makeGitLabCli")(function* () {
     getRepositoryCloneUrls: (input) =>
       execute({
         cwd: input.cwd,
-        args: ["api", `projects/${encodeURIComponent(input.repository)}`],
+        args: ["api", "--", `projects/${encodeURIComponent(input.repository)}`],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>

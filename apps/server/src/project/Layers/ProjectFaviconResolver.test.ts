@@ -15,9 +15,10 @@ const TestLayer = Layer.empty.pipe(
 
 const makeTempDir = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.makeTempDirectoryScoped({
+  const dir = yield* fileSystem.makeTempDirectoryScoped({
     prefix: "t3code-project-favicon-",
   });
+  return yield* fileSystem.realPath(dir);
 });
 
 const writeTextFile = Effect.fn("writeTextFile")(function* (
@@ -284,6 +285,78 @@ it.layer(TestLayer)("ProjectFaviconResolverLive", (it) => {
 
         expect(elapsedMs).toBeLessThan(1000);
       }),
+    );
+
+    it.effect("refuses symlinks escaping the project root for both icons and source files", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+
+        const outsideDir = yield* makeTempDir;
+        const outsideSecretIcon = path.join(outsideDir, "secret.svg");
+        const outsideIndex = path.join(outsideDir, "outside-index.html");
+        yield* fileSystem.writeFileString(outsideSecretIcon, "<svg>secret</svg>");
+        yield* fileSystem.writeFileString(
+          outsideIndex,
+          '<link rel="icon" href="/inside-icon.svg">',
+        );
+
+        // Direct favicon symlink escaping the project root must be refused.
+        const directLinkDir = yield* makeTempDir;
+        yield* fileSystem.symlink(outsideSecretIcon, path.join(directLinkDir, "favicon.svg"));
+        expect(yield* resolver.resolvePath(directLinkDir)).toBeNull();
+
+        // Directory symlink escaping the project root must be refused.
+        const dirLinkProject = yield* makeTempDir;
+        yield* fileSystem.symlink(outsideDir, path.join(dirLinkProject, "public"));
+        yield* writeTextFile(dirLinkProject, "index.html", '<link rel="icon" href="/secret.svg">');
+        expect(yield* resolver.resolvePath(dirLinkProject)).toBeNull();
+
+        // Source file symlink escaping the project root must not be read.
+        const sourceLinkProject = yield* makeTempDir;
+        yield* writeTextFile(sourceLinkProject, "public/inside-icon.svg", "<svg>inside</svg>");
+        yield* fileSystem.symlink(outsideIndex, path.join(sourceLinkProject, "index.html"));
+        expect(yield* resolver.resolvePath(sourceLinkProject)).toBeNull();
+      }),
+    );
+
+    it.effect(
+      "allows symlinks staying inside the project root and projects reached through a symlink",
+      () =>
+        Effect.gen(function* () {
+          const resolver = yield* ProjectFaviconResolver;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+
+          // Internal symlink to a regular file inside the project resolves to its real path.
+          const internalDir = yield* makeTempDir;
+          yield* writeTextFile(internalDir, "assets/real-icon.svg", "<svg>internal</svg>");
+          yield* fileSystem.symlink(
+            path.join(internalDir, "assets", "real-icon.svg"),
+            path.join(internalDir, "favicon.svg"),
+          );
+          const expectedInternalReal = yield* fileSystem.realPath(
+            path.join(internalDir, "assets", "real-icon.svg"),
+          );
+          expect(yield* resolver.resolvePath(internalDir)).toBe(expectedInternalReal);
+
+          // Project directory reached through an outer symlink still resolves inside real root.
+          const realProjectDir = yield* makeTempDir;
+          const linkHolderDir = yield* makeTempDir;
+          yield* writeTextFile(realProjectDir, "public/favicon.svg", "<svg>via-link</svg>");
+          const projectSymlink = path.join(linkHolderDir, "linked-project");
+          yield* fileSystem.symlink(realProjectDir, projectSymlink);
+          const expectedLinkedReal = yield* fileSystem.realPath(
+            path.join(realProjectDir, "public", "favicon.svg"),
+          );
+          expect(yield* resolver.resolvePath(projectSymlink)).toBe(expectedLinkedReal);
+
+          // A directory named favicon.svg is not a regular file and must not be returned.
+          const nonRegularDir = yield* makeTempDir;
+          yield* fileSystem.makeDirectory(path.join(nonRegularDir, "favicon.svg"));
+          expect(yield* resolver.resolvePath(nonRegularDir)).toBeNull();
+        }),
     );
   });
 });

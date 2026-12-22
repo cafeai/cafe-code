@@ -142,7 +142,7 @@ export const make = Effect.fn("makeGitHubCli")(function* () {
     getRepositoryCloneUrls: (input) =>
       execute({
         cwd: input.cwd,
-        args: ["repo", "view", input.repository, "--json", "nameWithOwner,url,sshUrl"],
+        args: ["repo", "view", "--json", "nameWithOwner,url,sshUrl", "--", input.repository],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>

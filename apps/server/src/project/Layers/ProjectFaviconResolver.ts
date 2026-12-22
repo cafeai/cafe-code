@@ -116,24 +116,42 @@ export const makeProjectFaviconResolver = Effect.gen(function* () {
     return [path.join(projectCwd, "public", clean), path.join(projectCwd, clean)];
   };
 
-  const isPathWithinProject = (projectCwd: string, candidatePath: string): boolean => {
-    const relative = path.relative(path.resolve(projectCwd), path.resolve(candidatePath));
-    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  const isStrictDescendant = (rootRealPath: string, candidatePath: string): boolean => {
+    const relative = path.relative(rootRealPath, candidatePath);
+    return (
+      relative.length > 0 &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
   };
 
+  const resolveRegularFileWithinRoot = Effect.fn(
+    "ProjectFaviconResolver.resolveRegularFileWithinRoot",
+  )(function* (rootRealPath: string, candidatePath: string): Effect.fn.Return<string | null> {
+    if (!isStrictDescendant(rootRealPath, path.resolve(candidatePath))) {
+      return null;
+    }
+    const candidateRealPath = yield* fileSystem
+      .realPath(candidatePath)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (candidateRealPath === null || !isStrictDescendant(rootRealPath, candidateRealPath)) {
+      return null;
+    }
+    const stats = yield* fileSystem
+      .stat(candidateRealPath)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    return stats?.type === "File" ? candidateRealPath : null;
+  });
+
   const findExistingFile = Effect.fn("ProjectFaviconResolver.findExistingFile")(function* (
-    projectCwd: string,
+    rootRealPath: string,
     candidates: ReadonlyArray<string>,
   ): Effect.fn.Return<string | null> {
     for (const candidate of candidates) {
-      if (!isPathWithinProject(projectCwd, candidate)) {
-        continue;
-      }
-      const stats = yield* fileSystem
-        .stat(candidate)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      if (stats?.type === "File") {
-        return candidate;
+      const resolved = yield* resolveRegularFileWithinRoot(rootRealPath, candidate);
+      if (resolved !== null) {
+        return resolved;
       }
     }
     return null;
@@ -165,16 +183,35 @@ export const makeProjectFaviconResolver = Effect.gen(function* () {
   const resolvePath: ProjectFaviconResolverShape["resolvePath"] = Effect.fn(
     "ProjectFaviconResolver.resolvePath",
   )(function* (cwd: string): Effect.fn.Return<string | null> {
+    const projectRealPath = yield* fileSystem
+      .realPath(cwd)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (projectRealPath === null) {
+      return null;
+    }
+    const projectStats = yield* fileSystem
+      .stat(projectRealPath)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (projectStats?.type !== "Directory") {
+      return null;
+    }
+
     for (const candidate of FAVICON_CANDIDATES) {
-      const resolved = path.join(cwd, candidate);
-      const existing = yield* findExistingFile(cwd, [resolved]);
+      const resolved = path.join(projectRealPath, candidate);
+      const existing = yield* findExistingFile(projectRealPath, [resolved]);
       if (existing) {
         return existing;
       }
     }
 
     for (const sourceFile of ICON_SOURCE_FILES) {
-      const sourcePath = path.join(cwd, sourceFile);
+      const sourcePath = yield* resolveRegularFileWithinRoot(
+        projectRealPath,
+        path.join(projectRealPath, sourceFile),
+      );
+      if (!sourcePath) {
+        continue;
+      }
       const source = yield* readSourcePrefix(sourcePath);
       if (!source) {
         continue;
@@ -183,7 +220,10 @@ export const makeProjectFaviconResolver = Effect.gen(function* () {
       if (!href) {
         continue;
       }
-      const existing = yield* findExistingFile(cwd, resolveIconHref(cwd, href));
+      const existing = yield* findExistingFile(
+        projectRealPath,
+        resolveIconHref(projectRealPath, href),
+      );
       if (existing) {
         return existing;
       }

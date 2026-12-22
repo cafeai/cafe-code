@@ -50,6 +50,7 @@ import {
   ServerProviderLoginError,
   ServerProviderUpdateError,
   ServerSystemPromptFileError,
+  SourceControlRepositoryError,
   WorkspaceStateError,
   DictationError,
   ProviderInteractionError,
@@ -143,6 +144,7 @@ import {
 import { WorkspaceEntries } from "./workspace/Services/WorkspaceEntries.ts";
 import { WorkspaceFileSystem } from "./workspace/Services/WorkspaceFileSystem.ts";
 import { WorkspacePathOutsideRootError } from "./workspace/Services/WorkspacePaths.ts";
+import { isKnownWorkspaceFolder } from "./workspace/knownWorkspaces.ts";
 import { RepositoryIdentityResolver } from "./project/Services/RepositoryIdentityResolver.ts";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment.ts";
 import { ServerAuth } from "./auth/Services/ServerAuth.ts";
@@ -3293,7 +3295,14 @@ const makeWsRpcLayer = (
         [WS_METHODS.sourceControlLookupRepository]: (input) =>
           observeRpcEffect(
             WS_METHODS.sourceControlLookupRepository,
-            sourceControlRepositories.lookupRepository(input),
+            requireActiveSession(
+              () =>
+                new SourceControlRepositoryError({
+                  provider: input.provider,
+                  operation: "lookupRepository",
+                  detail: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(sourceControlRepositories.lookupRepository(input))),
             {
               "rpc.aggregate": "source-control",
             },
@@ -3301,7 +3310,14 @@ const makeWsRpcLayer = (
         [WS_METHODS.sourceControlCloneRepository]: (input) =>
           observeRpcEffect(
             WS_METHODS.sourceControlCloneRepository,
-            sourceControlRepositories.cloneRepository(input),
+            requireActiveSession(
+              () =>
+                new SourceControlRepositoryError({
+                  provider: input.provider ?? "unknown",
+                  operation: "cloneRepository",
+                  detail: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(sourceControlRepositories.cloneRepository(input))),
             {
               "rpc.aggregate": "source-control",
             },
@@ -3309,26 +3325,33 @@ const makeWsRpcLayer = (
         [WS_METHODS.projectsWriteFile]: (input) =>
           observeRpcEffect(
             WS_METHODS.projectsWriteFile,
-            requireActiveSession(
-              () =>
-                new ProjectWriteFileError({
-                  message: "The authenticated session is no longer active.",
-                }),
-            ).pipe(
-              Effect.andThen(
-                workspaceFileSystem.writeFile(input).pipe(
-                  Effect.mapError((cause) => {
-                    const message = isWorkspacePathOutsideRootError(cause)
-                      ? "Workspace file path must stay within the project root."
-                      : "Failed to write workspace file";
-                    return new ProjectWriteFileError({
-                      message,
-                      cause,
-                    });
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new ProjectWriteFileError({
+                    message: "The authenticated session is no longer active.",
                   }),
-                ),
-              ),
-            ),
+              );
+              if (currentSession.role !== "owner") {
+                const allowed = yield* isKnownWorkspaceFolder(input.cwd);
+                if (!allowed) {
+                  return yield* new ProjectWriteFileError({
+                    message: "Workspace directory is not recognized.",
+                  });
+                }
+              }
+              return yield* workspaceFileSystem.writeFile(input).pipe(
+                Effect.mapError((cause) => {
+                  const message = isWorkspacePathOutsideRootError(cause)
+                    ? "Workspace file path must stay within the project root."
+                    : "Failed to write workspace file";
+                  return new ProjectWriteFileError({
+                    message,
+                    cause,
+                  });
+                }),
+              );
+            }),
             { "rpc.aggregate": "workspace" },
           ),
         [WS_METHODS.shellOpenInEditor]: (input) =>
@@ -3369,13 +3392,22 @@ const makeWsRpcLayer = (
         [WS_METHODS.filesystemBrowse]: (input) =>
           observeRpcEffect(
             WS_METHODS.filesystemBrowse,
-            workspaceEntries.browse(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new FilesystemBrowseError({
-                    message: cause.detail,
-                    cause,
-                  }),
+            requireActiveSession(
+              () =>
+                new FilesystemBrowseError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                workspaceEntries.browse(input).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new FilesystemBrowseError({
+                        message: cause.detail,
+                        cause,
+                      }),
+                  ),
+                ),
               ),
             ),
             { "rpc.aggregate": "workspace" },

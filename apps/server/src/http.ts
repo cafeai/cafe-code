@@ -60,6 +60,7 @@ import {
 } from "./notifications/WebPushNotifications.ts";
 import { NativePushRegistry } from "./notifications/NativePushRegistry.ts";
 import { ProjectFaviconResolver } from "./project/Services/ProjectFaviconResolver.ts";
+import { isKnownWorkspaceFolder } from "./workspace/knownWorkspaces.ts";
 import { ServerAuth } from "./auth/Services/ServerAuth.ts";
 import { respondToAuthError } from "./auth/http.ts";
 import { BrandingImageError, BrandingImageStore } from "./branding/BrandingImageStore.ts";
@@ -1093,11 +1094,21 @@ export const attachmentsRouteLayer = HttpRouter.add(
   }).pipe(Effect.catchTag("AuthError", respondToAuthError)),
 );
 
+function fallbackProjectFaviconResponse() {
+  return HttpServerResponse.text(FALLBACK_PROJECT_FAVICON_SVG, {
+    status: 200,
+    contentType: "image/svg+xml",
+    headers: {
+      "Cache-Control": PROJECT_FAVICON_CACHE_CONTROL,
+    },
+  });
+}
+
 export const projectFaviconRouteLayer = HttpRouter.add(
   "GET",
   "/api/project-favicon",
   Effect.gen(function* () {
-    yield* requireAuthenticatedRequest;
+    const session = yield* requireAuthenticatedRequest;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = HttpServerRequest.toURL(request);
     if (Option.isNone(url)) {
@@ -1109,18 +1120,16 @@ export const projectFaviconRouteLayer = HttpRouter.add(
       return HttpServerResponse.text("Missing cwd parameter", { status: 400 });
     }
 
+    if (session.role !== "owner" && !(yield* isKnownWorkspaceFolder(projectCwd))) {
+      return fallbackProjectFaviconResponse();
+    }
+
     const faviconResolver = yield* ProjectFaviconResolver;
     const faviconFilePath = yield* faviconResolver.resolvePath(projectCwd);
     const contentType =
       faviconFilePath === null ? null : resolveProjectFaviconContentType(faviconFilePath);
     if (!faviconFilePath || !contentType) {
-      return HttpServerResponse.text(FALLBACK_PROJECT_FAVICON_SVG, {
-        status: 200,
-        contentType: "image/svg+xml",
-        headers: {
-          "Cache-Control": PROJECT_FAVICON_CACHE_CONTROL,
-        },
-      });
+      return fallbackProjectFaviconResponse();
     }
 
     return yield* HttpServerResponse.file(faviconFilePath, {
