@@ -1,6 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
@@ -15,10 +17,20 @@ import { totpAtStep } from "../totp.ts";
 import type { ServerConfigShape } from "../../config.ts";
 import { ServerConfig } from "../../config.ts";
 import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
+import {
+  AdminPasswordError,
+  AdminPasswordService,
+  type AdminPasswordServiceShape,
+} from "../Services/AdminPasswordService.ts";
 import { BootstrapCredentialError } from "../Services/BootstrapCredentialService.ts";
-import { ServerAuth, type ServerAuthShape } from "../Services/ServerAuth.ts";
-import { ServerAuthLive, toBootstrapExchangeAuthError } from "./ServerAuth.ts";
+import { AuthError, ServerAuth, type ServerAuthShape } from "../Services/ServerAuth.ts";
+import { AuthControlPlaneLive } from "./AuthControlPlane.ts";
+import { BootstrapCredentialServiceLive } from "./BootstrapCredentialService.ts";
+import { makeServerAuth, ServerAuthLive, toBootstrapExchangeAuthError } from "./ServerAuth.ts";
+import { ServerAuthPolicyLive } from "./ServerAuthPolicy.ts";
 import { ServerSecretStoreLive } from "./ServerSecretStore.ts";
+import { SessionCredentialServiceLive } from "./SessionCredentialService.ts";
+import { TwoFactorServiceLive } from "./TwoFactorService.ts";
 import { readProviderMcpCredentialIssuer } from "../ProviderMcpCredentialBroker.ts";
 
 const makeServerConfigLayer = (overrides?: Partial<ServerConfigShape>) =>
@@ -35,6 +47,26 @@ const makeServerConfigLayer = (overrides?: Partial<ServerConfigShape>) =>
 
 const makeServerAuthLayer = (overrides?: Partial<ServerConfigShape>) =>
   ServerAuthLive.pipe(
+    Layer.provide(SqlitePersistenceTest),
+    Layer.provide(ServerSecretStoreLive),
+    Layer.provide(makeServerConfigLayer(overrides)),
+  );
+
+const makeServerAuthLayerWithAdminPassword = (
+  adminPassword: AdminPasswordServiceShape,
+  overrides?: Partial<ServerConfigShape>,
+) =>
+  Layer.effect(ServerAuth, makeServerAuth).pipe(
+    Layer.provideMerge(AuthControlPlaneLive),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        BootstrapCredentialServiceLive,
+        SessionCredentialServiceLive,
+        Layer.succeed(AdminPasswordService, adminPassword),
+        TwoFactorServiceLive,
+      ),
+    ),
+    Layer.provideMerge(ServerAuthPolicyLive),
     Layer.provide(SqlitePersistenceTest),
     Layer.provide(ServerSecretStoreLive),
     Layer.provide(makeServerConfigLayer(overrides)),
@@ -726,5 +758,274 @@ it.layer(NodeServices.layer)("ServerAuthLive", (it) => {
         }),
       ),
     ),
+  );
+
+  it.effect(
+    "bounds parallel wrong password verifications atomically without locking out other clients",
+    () =>
+      Effect.gen(function* () {
+        const firstWrongStarted = yield* Deferred.make<void>();
+        const releaseWrong = yield* Deferred.make<void>();
+        let wrongVerifyCalls = 0;
+        let activeWrongCalls = 0;
+        let maxActiveWrongCalls = 0;
+        let totalVerifyCalls = 0;
+
+        const adminPassword: AdminPasswordServiceShape = {
+          isConfigured: Effect.succeed(true),
+          setPassword: () => Effect.void,
+          clearPassword: Effect.void,
+          verifyPassword: (password) =>
+            Effect.gen(function* () {
+              totalVerifyCalls += 1;
+              if (password === "correct-admin-password") {
+                return true;
+              }
+              wrongVerifyCalls += 1;
+              activeWrongCalls += 1;
+              maxActiveWrongCalls = Math.max(maxActiveWrongCalls, activeWrongCalls);
+              yield* Deferred.succeed(firstWrongStarted, undefined);
+              return yield* Deferred.await(releaseWrong).pipe(
+                Effect.as(false),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    activeWrongCalls -= 1;
+                  }),
+                ),
+              );
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const auth = yield* ServerAuth;
+          const clientA = { ...requestMetadata, ipAddress: "192.168.1.50" };
+          const clientB = { ...requestMetadata, ipAddress: "192.168.1.99" };
+
+          const burstFiber = yield* Effect.all(
+            Array.from({ length: 50 }, (_, index) => {
+              const attempt: Effect.Effect<unknown, AuthError> =
+                index % 2 === 0
+                  ? auth.exchangePasswordCredential({ password: `wrong-${index}` }, clientA)
+                  : auth.exchangePasswordCredentialForBearerSession(
+                      { password: `wrong-${index}` },
+                      clientA,
+                    );
+              return attempt.pipe(
+                Effect.match({
+                  onFailure: (error) => ({ ok: false as const, status: error.status }),
+                  onSuccess: () => ({ ok: true as const, status: 200 }),
+                }),
+              );
+            }),
+            { concurrency: "unbounded" },
+          ).pipe(Effect.forkChild);
+
+          yield* Deferred.await(firstWrongStarted);
+
+          // A parallel burst from client A must not lock out client B.
+          const clientBLogin = yield* auth.exchangePasswordCredential(
+            { password: "correct-admin-password" },
+            clientB,
+          );
+          expect(clientBLogin.response.authenticated).toBe(true);
+
+          yield* Deferred.succeed(releaseWrong, undefined);
+          const burstResults = yield* Fiber.join(burstFiber);
+          expect(burstResults).toHaveLength(50);
+          expect(burstResults.every((result) => !result.ok && result.status === 401)).toBe(true);
+          expect(wrongVerifyCalls).toBeGreaterThanOrEqual(1);
+          expect(wrongVerifyCalls).toBeLessThanOrEqual(5);
+          expect(maxActiveWrongCalls).toBeLessThanOrEqual(1);
+
+          // Remaining budget (if any) behaves strictly up to the 5-attempt limit,
+          // after which even a correct password is refused until the window expires.
+          for (let attempt = wrongVerifyCalls; attempt < 5; attempt++) {
+            const rejected = yield* Effect.flip(
+              auth.exchangePasswordCredential({ password: `followup-wrong-${attempt}` }, clientA),
+            );
+            expect(rejected.status).toBe(401);
+          }
+
+          const callsBeforeLockoutCheck = totalVerifyCalls;
+          const lockedOut = yield* Effect.flip(
+            auth.exchangePasswordCredential({ password: "correct-admin-password" }, clientA),
+          );
+          expect(lockedOut.status).toBe(401);
+          expect(lockedOut.message).toBe("Too many password attempts. Try again later.");
+          expect(totalVerifyCalls).toBe(callsBeforeLockoutCheck);
+
+          // Window expiry restores access.
+          yield* TestClock.adjust("5 minutes");
+          const recovered = yield* auth.exchangePasswordCredential(
+            { password: "correct-admin-password" },
+            clientA,
+          );
+          expect(recovered.response.authenticated).toBe(true);
+        }).pipe(
+          Effect.provide(
+            Layer.merge(makeServerAuthLayerWithAdminPassword(adminPassword), TestClock.layer()),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "preserves sequential password attempt limits and handles interrupted and 500 verifications",
+    () =>
+      Effect.gen(function* () {
+        let verifyCalls = 0;
+        let nextStarted: Deferred.Deferred<void> | null = null;
+        let failWith500 = false;
+        let hangVerification = false;
+
+        const adminPassword: AdminPasswordServiceShape = {
+          isConfigured: Effect.succeed(true),
+          setPassword: () => Effect.void,
+          clearPassword: Effect.void,
+          verifyPassword: (password) =>
+            Effect.gen(function* () {
+              verifyCalls += 1;
+              if (nextStarted !== null) {
+                yield* Deferred.succeed(nextStarted, undefined);
+              }
+              if (hangVerification) {
+                return yield* Effect.never;
+              }
+              if (failWith500) {
+                return yield* new AdminPasswordError({
+                  message: "Stored verifier unreadable.",
+                  status: 500,
+                });
+              }
+              return password === "correct-admin-password";
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const auth = yield* ServerAuth;
+
+          // Sequential behaviour: 4 failures + 1 success clears failures, so another 4 + 1 succeeds.
+          const sequentialClient = { ...requestMetadata, ipAddress: "192.168.1.61" };
+          for (let round = 0; round < 2; round++) {
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const failed = yield* Effect.flip(
+                auth.exchangePasswordCredential({ password: "wrong" }, sequentialClient),
+              );
+              expect(failed.status).toBe(401);
+              expect(failed.message).toBe("Invalid password credential.");
+            }
+            const ok = yield* auth.exchangePasswordCredentialForBearerSession(
+              { password: "correct-admin-password" },
+              sequentialClient,
+            );
+            expect(ok.authenticated).toBe(true);
+          }
+
+          // 5 sequential failures block the 6th attempt even with the right password.
+          for (let attempt = 0; attempt < 5; attempt++) {
+            expect(
+              (yield* Effect.flip(
+                auth.exchangePasswordCredential({ password: "wrong" }, sequentialClient),
+              )).status,
+            ).toBe(401);
+          }
+          const callsAtLimit = verifyCalls;
+          const blocked = yield* Effect.flip(
+            auth.exchangePasswordCredentialForBearerSession(
+              { password: "correct-admin-password" },
+              sequentialClient,
+            ),
+          );
+          expect(blocked.status).toBe(401);
+          expect(blocked.message).toBe("Too many password attempts. Try again later.");
+          expect(verifyCalls).toBe(callsAtLimit);
+
+          // An interrupted verification releases its concurrency reservation so the client
+          // is not permanently stuck, but still counts against the attempt budget.
+          const interruptedClient = { ...requestMetadata, ipAddress: "192.168.1.62" };
+          hangVerification = true;
+          nextStarted = yield* Deferred.make<void>();
+          const singleInterrupted = yield* auth
+            .exchangePasswordCredential({ password: "wrong" }, interruptedClient)
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(nextStarted);
+          yield* Fiber.interrupt(singleInterrupted);
+          hangVerification = false;
+          nextStarted = null;
+
+          expect(
+            (yield* auth.exchangePasswordCredential(
+              { password: "correct-admin-password" },
+              interruptedClient,
+            )).response.authenticated,
+          ).toBe(true);
+
+          // 5 interrupted attempts cannot be used as free guesses.
+          const interruptedAbuseClient = { ...requestMetadata, ipAddress: "192.168.1.63" };
+          hangVerification = true;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            nextStarted = yield* Deferred.make<void>();
+            const fiber = yield* auth
+              .exchangePasswordCredential({ password: `guess-${attempt}` }, interruptedAbuseClient)
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(nextStarted);
+            yield* Fiber.interrupt(fiber);
+          }
+          hangVerification = false;
+          nextStarted = null;
+
+          const callsBeforeInterruptedBlock = verifyCalls;
+          const interruptedBlocked = yield* Effect.flip(
+            auth.exchangePasswordCredential(
+              { password: "correct-admin-password" },
+              interruptedAbuseClient,
+            ),
+          );
+          expect(interruptedBlocked.status).toBe(401);
+          expect(interruptedBlocked.message).toBe("Too many password attempts. Try again later.");
+          expect(verifyCalls).toBe(callsBeforeInterruptedBlock);
+
+          // A 500 verifier error releases the in-flight reservation and counts against the budget.
+          const errorClient = { ...requestMetadata, ipAddress: "192.168.1.64" };
+          failWith500 = true;
+          expect(
+            (yield* Effect.flip(
+              auth.exchangePasswordCredential({ password: "wrong" }, errorClient),
+            )).status,
+          ).toBe(500);
+          failWith500 = false;
+          expect(
+            (yield* auth.exchangePasswordCredential(
+              { password: "correct-admin-password" },
+              errorClient,
+            )).response.authenticated,
+          ).toBe(true);
+
+          const errorAbuseClient = { ...requestMetadata, ipAddress: "192.168.1.65" };
+          failWith500 = true;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            expect(
+              (yield* Effect.flip(
+                auth.exchangePasswordCredential({ password: "wrong" }, errorAbuseClient),
+              )).status,
+            ).toBe(500);
+          }
+          failWith500 = false;
+          const callsBeforeErrorBlock = verifyCalls;
+          const errorBlocked = yield* Effect.flip(
+            auth.exchangePasswordCredential(
+              { password: "correct-admin-password" },
+              errorAbuseClient,
+            ),
+          );
+          expect(errorBlocked.status).toBe(401);
+          expect(errorBlocked.message).toBe("Too many password attempts. Try again later.");
+          expect(verifyCalls).toBe(callsBeforeErrorBlock);
+        }).pipe(
+          Effect.provide(
+            Layer.merge(makeServerAuthLayerWithAdminPassword(adminPassword), TestClock.layer()),
+          ),
+        );
+      }),
   );
 });

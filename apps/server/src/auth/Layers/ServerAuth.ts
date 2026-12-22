@@ -13,6 +13,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -49,7 +50,25 @@ const AUTHORIZATION_PREFIX = "Bearer ";
 const WEBSOCKET_TOKEN_QUERY_PARAM = "wsToken";
 const PASSWORD_FAILURE_WINDOW_MS = 5 * 60 * 1000;
 const PASSWORD_FAILURE_LIMIT = 5;
+const MAX_IN_FLIGHT_PASSWORD_VERIFICATIONS_PER_CLIENT = 1;
+const MAX_GLOBAL_IN_FLIGHT_PASSWORD_VERIFICATIONS = 4;
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+interface PasswordThrottleEntry {
+  readonly count: number;
+  readonly resetAt: number;
+  readonly inFlight: number;
+}
+
+interface PasswordThrottleState {
+  readonly globalInFlight: number;
+  readonly clients: ReadonlyMap<string, PasswordThrottleEntry>;
+}
+
+interface PasswordAttemptReservation {
+  readonly key: string;
+  readonly resetAt: number;
+}
 
 function parseExactHttpOrigin(rawOrigin: string): string | null {
   const trimmed = rawOrigin.trim();
@@ -142,9 +161,10 @@ export const makeServerAuth = Effect.gen(function* () {
   const sessions = yield* SessionCredentialService;
   const twoFactor = yield* TwoFactorService;
   const baseDescriptor = yield* policy.getDescriptor();
-  const passwordFailuresRef = yield* Ref.make(
-    new Map<string, { readonly count: number; readonly resetAt: number }>(),
-  );
+  const passwordThrottleRef = yield* Ref.make<PasswordThrottleState>({
+    globalInFlight: 0,
+    clients: new Map(),
+  });
 
   const getDescriptor = (): Effect.Effect<ServerAuthDescriptor> =>
     adminPassword.isConfigured.pipe(
@@ -186,54 +206,153 @@ export const makeServerAuth = Effect.gen(function* () {
       },
     });
 
-  const assertPasswordAttemptAllowed = (
+  const acquirePasswordAttempt = (
     metadata: Parameters<ServerAuthShape["exchangePasswordCredential"]>[1],
-  ) =>
+  ): Effect.Effect<PasswordAttemptReservation, AuthError> =>
     Effect.gen(function* () {
       const key = passwordThrottleKey(metadata);
       const now = yield* Clock.currentTimeMillis;
-      const blocked = yield* Ref.get(passwordFailuresRef).pipe(
-        Effect.map((failures) => {
-          const entry = failures.get(key);
-          return (
-            entry !== undefined && entry.resetAt > now && entry.count >= PASSWORD_FAILURE_LIMIT
-          );
-        }),
-      );
-      if (blocked) {
+      const reservation = yield* Ref.modify(passwordThrottleRef, (state) => {
+        const existing = state.clients.get(key);
+        const existingInFlight = existing?.inFlight ?? 0;
+        const activeWindow = existing !== undefined && existing.resetAt > now;
+        const activeCount = activeWindow ? existing.count : 0;
+        if (
+          activeCount >= PASSWORD_FAILURE_LIMIT ||
+          existingInFlight >= MAX_IN_FLIGHT_PASSWORD_VERIFICATIONS_PER_CLIENT ||
+          state.globalInFlight >= MAX_GLOBAL_IN_FLIGHT_PASSWORD_VERIFICATIONS
+        ) {
+          return [null, state] as const;
+        }
+
+        const resetAt = activeWindow ? existing.resetAt : now + PASSWORD_FAILURE_WINDOW_MS;
+        const nextClients = new Map<string, PasswordThrottleEntry>();
+        for (const [entryKey, entry] of state.clients) {
+          if (entryKey === key || entry.inFlight > 0 || entry.resetAt > now) {
+            nextClients.set(entryKey, entry);
+          }
+        }
+        nextClients.set(key, {
+          count: activeCount + 1,
+          resetAt,
+          inFlight: existingInFlight + 1,
+        });
+        return [
+          { key, resetAt } satisfies PasswordAttemptReservation,
+          {
+            globalInFlight: state.globalInFlight + 1,
+            clients: nextClients,
+          },
+        ] as const;
+      });
+      if (reservation === null) {
         return yield* new AuthError({
           message: "Too many password attempts. Try again later.",
           status: 401,
         });
       }
+      return reservation;
     });
 
-  const recordPasswordFailure = (
-    metadata: Parameters<ServerAuthShape["exchangePasswordCredential"]>[1],
+  const releasePasswordAttempt = (
+    reservation: PasswordAttemptReservation,
+    options: { readonly refundAttempt: boolean },
   ) =>
-    Clock.currentTimeMillis.pipe(
-      Effect.flatMap((now) =>
-        Ref.update(passwordFailuresRef, (failures) => {
-          const key = passwordThrottleKey(metadata);
-          const existing = failures.get(key);
-          const next = new Map(failures);
-          if (!existing || existing.resetAt <= now) {
-            next.set(key, { count: 1, resetAt: now + PASSWORD_FAILURE_WINDOW_MS });
-          } else {
-            next.set(key, { count: existing.count + 1, resetAt: existing.resetAt });
-          }
-          return next;
-        }),
-      ),
-    );
+    Ref.update(passwordThrottleRef, (state) => {
+      const nextGlobalInFlight = Math.max(0, state.globalInFlight - 1);
+      const existing = state.clients.get(reservation.key);
+      if (existing === undefined) {
+        return {
+          globalInFlight: nextGlobalInFlight,
+          clients: state.clients,
+        };
+      }
+      const nextInFlight = Math.max(0, existing.inFlight - 1);
+      const nextCount =
+        options.refundAttempt && existing.resetAt === reservation.resetAt
+          ? Math.max(0, existing.count - 1)
+          : existing.count;
+      const nextClients = new Map(state.clients);
+      if (nextCount === 0 && nextInFlight === 0) {
+        nextClients.delete(reservation.key);
+      } else {
+        nextClients.set(reservation.key, {
+          count: nextCount,
+          resetAt: existing.resetAt,
+          inFlight: nextInFlight,
+        });
+      }
+      return {
+        globalInFlight: nextGlobalInFlight,
+        clients: nextClients,
+      };
+    });
 
   const clearPasswordFailures = (
     metadata: Parameters<ServerAuthShape["exchangePasswordCredential"]>[1],
   ) =>
-    Ref.update(passwordFailuresRef, (failures) => {
-      const next = new Map(failures);
-      next.delete(passwordThrottleKey(metadata));
-      return next;
+    Ref.update(passwordThrottleRef, (state) => {
+      const key = passwordThrottleKey(metadata);
+      const existing = state.clients.get(key);
+      if (existing === undefined) {
+        return state;
+      }
+      const nextClients = new Map(state.clients);
+      if (existing.inFlight === 0) {
+        nextClients.delete(key);
+      } else {
+        nextClients.set(key, {
+          count: existing.inFlight,
+          resetAt: existing.resetAt,
+          inFlight: existing.inFlight,
+        });
+      }
+      return {
+        ...state,
+        clients: nextClients,
+      };
+    });
+
+  // Reserve the client's attempt budget and concurrency slot atomically before
+  // scrypt starts. Interrupted or 500 verifications always release the concurrency
+  // slot while keeping the attempt counted so neither becomes a free guess.
+  const verifyPasswordCredential = (
+    input: AuthPasswordBootstrapInput,
+    requestMetadata: Parameters<ServerAuthShape["exchangePasswordCredential"]>[1],
+  ) =>
+    Effect.gen(function* () {
+      const verified = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const reservation = yield* acquirePasswordAttempt(requestMetadata);
+          return yield* restore(
+            adminPassword.verifyPassword(input.password).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AuthError({
+                    message: "Failed to validate password credential.",
+                    status: cause.status === 500 ? 500 : 401,
+                    cause,
+                  }),
+              ),
+            ),
+          ).pipe(
+            Effect.onExit((exit) =>
+              releasePasswordAttempt(reservation, {
+                refundAttempt: Exit.isSuccess(exit) && exit.value === true,
+              }),
+            ),
+          );
+        }),
+      );
+      if (!verified) {
+        return yield* new AuthError({
+          message: "Invalid password credential.",
+          status: 401,
+        });
+      }
+
+      yield* twoFactor.verify(input.secondFactor);
+      yield* clearPasswordFailures(requestMetadata);
     });
 
   const authenticateToken = (token: string): Effect.Effect<AuthenticatedSession, AuthError> =>
@@ -435,27 +554,7 @@ export const makeServerAuth = Effect.gen(function* () {
     requestMetadata,
   ) =>
     Effect.gen(function* () {
-      yield* assertPasswordAttemptAllowed(requestMetadata);
-      const verified = yield* adminPassword.verifyPassword(input.password).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AuthError({
-              message: "Failed to validate password credential.",
-              status: cause.status === 500 ? 500 : 401,
-              cause,
-            }),
-        ),
-      );
-      if (!verified) {
-        yield* recordPasswordFailure(requestMetadata);
-        return yield* new AuthError({
-          message: "Invalid password credential.",
-          status: 401,
-        });
-      }
-
-      yield* twoFactor.verify(input.secondFactor);
-      yield* clearPasswordFailures(requestMetadata);
+      yield* verifyPasswordCredential(input, requestMetadata);
       const session = yield* issuePasswordSession(
         "browser-session-cookie",
         input,
@@ -485,27 +584,7 @@ export const makeServerAuth = Effect.gen(function* () {
   const exchangePasswordCredentialForBearerSession: ServerAuthShape["exchangePasswordCredentialForBearerSession"] =
     (input, requestMetadata) =>
       Effect.gen(function* () {
-        yield* assertPasswordAttemptAllowed(requestMetadata);
-        const verified = yield* adminPassword.verifyPassword(input.password).pipe(
-          Effect.mapError(
-            (cause) =>
-              new AuthError({
-                message: "Failed to validate password credential.",
-                status: cause.status === 500 ? 500 : 401,
-                cause,
-              }),
-          ),
-        );
-        if (!verified) {
-          yield* recordPasswordFailure(requestMetadata);
-          return yield* new AuthError({
-            message: "Invalid password credential.",
-            status: 401,
-          });
-        }
-
-        yield* twoFactor.verify(input.secondFactor);
-        yield* clearPasswordFailures(requestMetadata);
+        yield* verifyPasswordCredential(input, requestMetadata);
         const session = yield* issuePasswordSession(
           "bearer-session-token",
           input,
