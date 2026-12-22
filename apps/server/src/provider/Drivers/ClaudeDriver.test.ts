@@ -9,19 +9,41 @@ import {
   type ProviderInstanceConfig,
   type ServerSettings,
 } from "@cafecode/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 import { ServerConfig } from "../../config.ts";
 import { claudeCommandsConfigurationKey } from "../claudeCommands.ts";
 import { readBoundProviderCommands } from "../providerCommandsSubscription.ts";
+import { deterministicProviderProbePhaseOffsetMs } from "../providerProbePolicy.ts";
 import { NoOpProviderEventLoggers, ProviderEventLoggers } from "../Layers/ProviderEventLoggers.ts";
 import { deriveProviderInstanceConfigMap } from "../Layers/ProviderInstanceRegistryHydration.ts";
 import { makeProviderInstanceRegistry } from "../Layers/ProviderInstanceRegistryLive.ts";
 import { ClaudeDriver } from "./ClaudeDriver.ts";
+
+type ProbeClaudeCapabilitiesFn =
+  (typeof import("../Layers/ClaudeProvider.ts"))["probeClaudeCapabilities"];
+let probeCapabilitiesOverride: ProbeClaudeCapabilitiesFn | undefined;
+
+vi.mock("../Layers/ClaudeProvider.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../Layers/ClaudeProvider.ts")>();
+  return {
+    ...actual,
+    probeClaudeCapabilities: ((settings, environment) =>
+      probeCapabilitiesOverride
+        ? probeCapabilitiesOverride(settings, environment)
+        : actual.probeClaudeCapabilities(settings, environment)) as ProbeClaudeCapabilitiesFn,
+  };
+});
 
 vi.mock("../Layers/ClaudeAdapter.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../Layers/ClaudeAdapter.ts")>();
@@ -355,5 +377,154 @@ describe("ClaudeDriver continuation group key", () => {
         expect(snapA.continuation?.groupKey).not.toContain("secret-canary");
         expect(snapB.continuation?.groupKey).not.toContain("secret-canary");
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("ClaudeDriver periodic capabilities probe TTL", () => {
+  it.effect(
+    "refreshes capabilities on every 5-minute periodic tick and recovers from a timed-out probe on the next tick",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-ttl-" });
+        const customHome = path.join(tmpDir, "claude-home");
+        const mockBinary = path.join(tmpDir, "mock-claude");
+        const instanceId = ProviderInstanceId.make("claude_periodic_ttl_test");
+        const refreshIntervalMs = 5 * 60_000;
+        const phaseOffsetMs = deterministicProviderProbePhaseOffsetMs(
+          instanceId,
+          refreshIntervalMs,
+        );
+        const encoder = new TextEncoder();
+
+        const spawner = ChildProcessSpawner.make(() =>
+          Effect.gen(function* () {
+            yield* Effect.sleep(Duration.millis(50));
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              stdin: Sink.drain,
+              stdout: Stream.make(encoder.encode("2.1.301 (Claude Code)\n")),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              unref: Effect.succeed(Effect.void),
+            });
+          }),
+        );
+
+        let probeCalls = 0;
+        const scriptedProbes: ReadonlyArray<{
+          readonly durationMs: number;
+          readonly email?: string;
+        }> = [
+          { durationMs: 1_000, email: "initial@example.test" },
+          { durationMs: 8_000 }, // timed-out capabilities probe -> returns undefined
+          { durationMs: 1_000, email: "recovered@example.test" },
+          { durationMs: 1_000, email: "refreshed@example.test" },
+          { durationMs: 1_000, email: "manual@example.test" },
+        ];
+        probeCapabilitiesOverride = (() =>
+          Effect.gen(function* () {
+            const index = probeCalls++;
+            const step = scriptedProbes[index] ?? {
+              durationMs: 1_000,
+              email: `extra-${index}@example.test`,
+            };
+            yield* Effect.sleep(Duration.millis(step.durationMs));
+            if (step.email === undefined) {
+              return undefined;
+            }
+            return {
+              email: step.email,
+              subscriptionType: "max",
+              tokenSource: "oauth",
+              slashCommands: [],
+            };
+          })) as ProbeClaudeCapabilitiesFn;
+
+        const claude = yield* ClaudeDriver.create({
+          instanceId,
+          displayName: "Claude",
+          enabled: true,
+          environment: [],
+          config: {
+            ...ClaudeDriver.defaultConfig(),
+            binaryPath: mockBinary,
+            homePath: customHome,
+          },
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(tmpDir, tmpDir),
+              Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers),
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              TestHttpClientLive,
+            ),
+          ),
+        );
+
+        // External initial refresh policy: nothing runs until refresh is admitted.
+        expect(probeCalls).toBe(0);
+
+        // Initial refresh runs Call 1 (50ms --version + 1000ms capabilities probe).
+        const initialFiber = yield* claude.snapshot.refresh.pipe(Effect.forkChild);
+        yield* TestClock.adjust(Duration.millis(1_050));
+        const initial = yield* Fiber.join(initialFiber);
+        expect(probeCalls).toBe(1);
+        expect(initial.status).toBe("ready");
+        expect(initial.auth.email).toBe("initial@example.test");
+
+        // Periodic tick 1 fires at 5m + deterministic phase offset after initial refresh.
+        yield* TestClock.adjust(Duration.millis(refreshIntervalMs + phaseOffsetMs - 1_000));
+        expect(probeCalls).toBe(1);
+        yield* TestClock.adjust(Duration.millis(1_000 + 50 + 8_000));
+        expect(probeCalls).toBe(2);
+        const afterTimeout = yield* claude.snapshot.getCurrentSnapshot!;
+        expect(afterTimeout.status).toBe("warning");
+        expect(afterTimeout.auth.status).toBe("unknown");
+
+        // Periodic tick 2 fires 5 minutes after tick 1's fixed grid start.
+        // Because tick 1 spent 8_050ms probing, tick 2 arrives 291_950ms later;
+        // it must miss the cache and recover immediately on the 5-minute cadence.
+        yield* TestClock.adjust(Duration.millis(refreshIntervalMs - 8_050 + 1_050));
+        expect(probeCalls).toBe(3);
+        const afterRecovery = yield* claude.snapshot.getCurrentSnapshot!;
+        expect(afterRecovery.status).toBe("ready");
+        expect(afterRecovery.auth.email).toBe("recovered@example.test");
+
+        // Periodic tick 3 fires 5 minutes after tick 2's fixed grid start and refreshes again.
+        yield* TestClock.adjust(Duration.millis(refreshIntervalMs - 1_050 + 1_050));
+        expect(probeCalls).toBe(4);
+        const afterThirdTick = yield* claude.snapshot.getCurrentSnapshot!;
+        expect(afterThirdTick.status).toBe("ready");
+        expect(afterThirdTick.auth.email).toBe("refreshed@example.test");
+
+        // Manual refresh 30 seconds before tick 4 invalidates the cache immediately.
+        yield* TestClock.adjust(Duration.millis(refreshIntervalMs - 1_050 - 30_000));
+        const manualFiber = yield* claude.snapshot.refresh.pipe(Effect.forkChild);
+        yield* TestClock.adjust(Duration.millis(1_050));
+        const afterManual = yield* Fiber.join(manualFiber);
+        expect(probeCalls).toBe(5);
+        expect(afterManual.auth.email).toBe("manual@example.test");
+
+        // Tick 4 arrives ~29 seconds after the manual refresh and reuses its bounded cache entry.
+        yield* TestClock.adjust(Duration.millis(30_000));
+        expect(probeCalls).toBe(5);
+        const afterCoalescedTick = yield* claude.snapshot.getCurrentSnapshot!;
+        expect(afterCoalescedTick.auth.email).toBe("manual@example.test");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            probeCapabilitiesOverride = undefined;
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+      ),
   );
 });

@@ -76,7 +76,15 @@ const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 const SNAPSHOT_REFRESH_INTERVAL = Duration.minutes(5);
-const CAPABILITIES_PROBE_TTL = Duration.minutes(5);
+// Keep the capabilities cache strictly shorter than one fixed-grid periodic
+// refresh interval minus the bounded probe timeout envelope (auth-env checks,
+// `--version`, and SDK capabilities probe + retirement) so a periodic tick
+// never hits the previous tick's entry even after a timed-out probe.
+const CAPABILITIES_PROBE_TTL_HEADROOM = Duration.minutes(1);
+const CAPABILITIES_PROBE_TTL = Duration.subtract(
+  SNAPSHOT_REFRESH_INTERVAL,
+  CAPABILITIES_PROBE_TTL_HEADROOM,
+);
 
 const UPDATE_DEFINITION = CLAUDE_PROVIDER_MAINTENANCE;
 const UPDATE = makePackageManagedProviderMaintenanceResolver(UPDATE_DEFINITION);
