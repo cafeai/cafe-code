@@ -7,7 +7,7 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderDriverKind, ProviderInstanceId, ThreadId, TurnId } from "@cafecode/contracts";
-import { it, assert } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { assertSome } from "@effect/vitest/utils";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -32,94 +32,108 @@ function makeDirectoryLayer<E, R>(persistenceLayer: Layer.Layer<SqlClient.SqlCli
   const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
     Layer.provide(persistenceLayer),
   );
-  return Layer.mergeAll(
-    runtimeRepositoryLayer,
-    ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer)),
-    NodeServices.layer,
+  return ProviderSessionDirectoryLive.pipe(
+    Layer.provideMerge(runtimeRepositoryLayer),
+    // Several cases seed and inspect rows the public services never expose.
+    Layer.provideMerge(persistenceLayer),
+    Layer.provideMerge(NodeServices.layer),
   );
 }
 
-it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLive", (it) => {
-  it("retires unknown complete-observation compaction proof but preserves partial heartbeats", () =>
-    Effect.gen(function* () {
-      const directory = yield* ProviderSessionDirectory;
-      const threadId = ThreadId.make("compaction-request-owner");
-      const owner = {
-        threadId,
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: ProviderInstanceId.make("request-owner"),
-      };
-      yield* directory.upsert({
-        ...owner,
-        runtimePayload: {
-          subagentRuntimeId: "00000000-0000-4000-8000-000000000061",
-          codexContextWindowOverride: 800_000,
-          codexAutoCompactTokenLimit: 800_000,
-          unrelated: "retained",
-        },
-      });
-      yield* directory.upsert({
-        ...owner,
-        runtimePayload: {
-          activeTurnId: "root",
-          subagentRuntimeId: "00000000-0000-4000-8000-000000000061",
-        },
-      });
-      assert.equal(
-        (
-          Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
-            string,
-            unknown
-          >
-        ).codexAutoCompactTokenLimit,
-        800_000,
-      );
-      yield* directory.upsert({
-        ...owner,
-        runtimePayload: {
-          subagentRuntimeId: "00000000-0000-4000-8000-000000000062",
-          codexContextWindowOverride: 800_000,
-        },
-      });
-      let payload = Option.getOrThrow(yield* directory.getBinding(threadId))
-        .runtimePayload as Record<string, unknown>;
-      assert.equal(Object.hasOwn(payload, "codexAutoCompactTokenLimit"), false);
-      assert.equal(payload.unrelated, "retained");
-      yield* directory.upsert({
-        ...owner,
-        runtimePayload: { codexAutoCompactTokenLimit: 800_000 },
-      });
-      yield* directory.upsert({
-        ...owner,
-        nativeSessionObservation: true,
-        runtimePayload: {
-          subagentRuntimeId: "00000000-0000-4000-8000-000000000062",
-        },
-      });
-      payload = Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
-        string,
-        unknown
-      >;
-      assert.equal(Object.hasOwn(payload, "codexAutoCompactTokenLimit"), false);
-      assert.equal(Object.hasOwn(payload, "nativeSessionObservation"), false);
-      yield* directory.upsert({ ...owner, runtimePayload: { codexAutoCompactTokenLimit: null } });
-      payload = Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
-        string,
-        unknown
-      >;
-      assert.equal(payload.codexAutoCompactTokenLimit, null);
-      yield* directory.upsert({
-        ...owner,
-        providerInstanceId: ProviderInstanceId.make("different-request-owner"),
-        runtimePayload: {},
-      });
-      payload = Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
-        string,
-        unknown
-      >;
-      assert.equal(Object.hasOwn(payload, "codexAutoCompactTokenLimit"), false);
-    }));
-  it("upserts and reads thread bindings", () =>
+/** Every case lists or counts whole tables, so each one owns a fresh database. */
+const effect = <A, E>(
+  name: string,
+  body: () => Effect.Effect<
+    A,
+    E,
+    ProviderSessionDirectory | ProviderSessionRuntimeRepository | SqlClient.SqlClient
+  >,
+) => it.effect(name, () => body().pipe(Effect.provide(makeDirectoryLayer(SqlitePersistenceTest))));
+
+describe("ProviderSessionDirectoryLive", () => {
+  effect(
+    "retires unknown complete-observation compaction proof but preserves partial heartbeats",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = ThreadId.make("compaction-request-owner");
+        const owner = {
+          threadId,
+          provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("request-owner"),
+        };
+        yield* directory.upsert({
+          ...owner,
+          runtimePayload: {
+            subagentRuntimeId: "00000000-0000-4000-8000-000000000061",
+            codexContextWindowOverride: 800_000,
+            codexAutoCompactTokenLimit: 800_000,
+            unrelated: "retained",
+          },
+        });
+        yield* directory.upsert({
+          ...owner,
+          runtimePayload: {
+            activeTurnId: "root",
+            subagentRuntimeId: "00000000-0000-4000-8000-000000000061",
+          },
+        });
+        assert.equal(
+          (
+            Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
+              string,
+              unknown
+            >
+          ).codexAutoCompactTokenLimit,
+          800_000,
+        );
+        yield* directory.upsert({
+          ...owner,
+          runtimePayload: {
+            subagentRuntimeId: "00000000-0000-4000-8000-000000000062",
+            codexContextWindowOverride: 800_000,
+          },
+        });
+        let payload = Option.getOrThrow(yield* directory.getBinding(threadId))
+          .runtimePayload as Record<string, unknown>;
+        assert.equal(Object.hasOwn(payload, "codexAutoCompactTokenLimit"), false);
+        assert.equal(payload.unrelated, "retained");
+        yield* directory.upsert({
+          ...owner,
+          runtimePayload: { codexAutoCompactTokenLimit: 800_000 },
+        });
+        yield* directory.upsert({
+          ...owner,
+          nativeSessionObservation: true,
+          runtimePayload: {
+            subagentRuntimeId: "00000000-0000-4000-8000-000000000062",
+          },
+        });
+        payload = Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
+          string,
+          unknown
+        >;
+        assert.equal(Object.hasOwn(payload, "codexAutoCompactTokenLimit"), false);
+        assert.equal(Object.hasOwn(payload, "nativeSessionObservation"), false);
+        yield* directory.upsert({ ...owner, runtimePayload: { codexAutoCompactTokenLimit: null } });
+        payload = Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
+          string,
+          unknown
+        >;
+        assert.equal(payload.codexAutoCompactTokenLimit, null);
+        yield* directory.upsert({
+          ...owner,
+          providerInstanceId: ProviderInstanceId.make("different-request-owner"),
+          runtimePayload: {},
+        });
+        payload = Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as Record<
+          string,
+          unknown
+        >;
+        assert.equal(Object.hasOwn(payload, "codexAutoCompactTokenLimit"), false);
+      }),
+  );
+  effect("upserts and reads thread bindings", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const runtimeRepository = yield* ProviderSessionRuntimeRepository;
@@ -128,24 +142,24 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
 
       yield* directory.upsert({
         provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
         threadId: initialThreadId,
       });
 
       const provider = yield* directory.getProvider(initialThreadId);
       assert.equal(provider, "codex");
       const resolvedBinding = yield* directory.getBinding(initialThreadId);
-      assertSome(resolvedBinding, {
+      assert.deepInclude(Option.getOrThrow(resolvedBinding), {
         threadId: initialThreadId,
         provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
       });
-      if (Option.isSome(resolvedBinding)) {
-        assert.equal(resolvedBinding.value.threadId, initialThreadId);
-      }
 
       const nextThreadId = ThreadId.make("thread-2");
 
       yield* directory.upsert({
         provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
         threadId: nextThreadId,
       });
       const updatedBinding = yield* directory.getBinding(nextThreadId);
@@ -163,10 +177,23 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
       }
 
       const threadIds = yield* directory.listThreadIds();
-      assert.deepEqual(threadIds, [nextThreadId]);
-    }));
+      assert.sameMembers([...threadIds], [initialThreadId, nextThreadId]);
+    }),
+  );
 
-  it("persists runtime fields and merges payload updates", () =>
+  effect("refuses a new binding that does not name its account", () =>
+    Effect.gen(function* () {
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = ThreadId.make("thread-without-account");
+      const refused = yield* directory
+        .upsert({ threadId, provider: ProviderDriverKind.make("codex") })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "ProviderValidationError");
+      assert.equal(Option.isNone(yield* directory.getBinding(threadId)), true);
+    }),
+  );
+
+  effect("persists runtime fields and merges payload updates", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const runtimeRepository = yield* ProviderSessionRuntimeRepository;
@@ -175,6 +202,7 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
 
       yield* directory.upsert({
         provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
         threadId,
         status: "starting",
         resumeCursor: {
@@ -209,9 +237,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
           activeTurnId: "turn-1",
         });
       }
-    }));
+    }),
+  );
 
-  it("keeps process-limit evidence only for the exact driver/account owner", () =>
+  effect("keeps process-limit evidence only for the exact driver/account owner", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const threadId = ThreadId.make("thread-policy-owner");
@@ -290,9 +319,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         runtimePayload: { maxConcurrentSubagents: 4 },
       });
       assert.propertyVal(yield* readPayload(), "maxConcurrentSubagents", 4);
-    }));
+    }),
+  );
 
-  it("preserves a legacy null-instance policy only for its promoted default account", () =>
+  effect("preserves a legacy null-instance policy only for its promoted default account", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const repository = yield* ProviderSessionRuntimeRepository;
@@ -325,9 +355,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
       assert.deepEqual(Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload, {
         cwd: "synthetic-legacy-root",
       });
-    }));
+    }),
+  );
 
-  it("keeps nested-agent history provenance immutable across provider replacement", () =>
+  effect("keeps nested-agent history provenance immutable across provider replacement", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const sql = yield* SqlClient.SqlClient;
@@ -437,9 +468,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         ),
         true,
       );
-    }));
+    }),
+  );
 
-  it("stores one private history root for every exact child tuple in a turn", () =>
+  effect("stores one private history root for every exact child tuple in a turn", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const sql = yield* SqlClient.SqlClient;
@@ -522,9 +554,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
           },
         );
       }
-    }));
+    }),
+  );
 
-  it("preserves valid legacy Claude roots while accepting only the same native UUID", () =>
+  effect("preserves valid legacy Claude roots while accepting only the same native UUID", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const sql = yield* SqlClient.SqlClient;
@@ -624,9 +657,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         WHERE thread_id = ${threadId} AND turn_id = ${turnId}
       `;
       assert.deepEqual(rawRoot, [{ resumeCursor: encodeProviderJsonString(legacyCursor) }]);
-    }));
+    }),
+  );
 
-  it("never upgrades incomplete Claude roots or weakens other providers' cursor equality", () =>
+  effect("never upgrades incomplete Claude roots or weakens other providers' cursor equality", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const sql = yield* SqlClient.SqlClient;
@@ -689,9 +723,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
           resumeCursor,
         );
       }
-    }));
+    }),
+  );
 
-  it("prunes private history roots to the aggregate per-thread byte budget", () =>
+  effect("prunes private history roots to the aggregate per-thread byte budget", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const sql = yield* SqlClient.SqlClient;
@@ -767,9 +802,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         (retained[0]?.privateBytes ?? Number.POSITIVE_INFINITY) <=
           MAX_SUBAGENT_HISTORY_ROOT_BYTES_PER_THREAD,
       );
-    }));
+    }),
+  );
 
-  it("lists persisted bindings with metadata in oldest-first order", () =>
+  effect("lists persisted bindings with metadata in oldest-first order", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const runtimeRepository = yield* ProviderSessionRuntimeRepository;
@@ -815,6 +851,7 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         {
           threadId: olderThreadId,
           provider: ProviderDriverKind.make("claudeAgent"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
           adapterKey: "claudeAgent",
           runtimeMode: "approval-required",
           status: "starting",
@@ -829,6 +866,7 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         {
           threadId: newerThreadId,
           provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
           adapterKey: "codex",
           runtimeMode: "full-access",
           status: "running",
@@ -841,40 +879,45 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
           },
         },
       ]);
-    }));
+    }),
+  );
 
-  it("resets adapterKey to the new provider when provider changes without an explicit adapter key", () =>
-    Effect.gen(function* () {
-      const directory = yield* ProviderSessionDirectory;
-      const runtimeRepository = yield* ProviderSessionRuntimeRepository;
-      const threadId = ThreadId.make("thread-provider-change");
+  effect(
+    "resets adapterKey to the new provider when provider changes without an explicit adapter key",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* ProviderSessionDirectory;
+        const runtimeRepository = yield* ProviderSessionRuntimeRepository;
+        const threadId = ThreadId.make("thread-provider-change");
 
-      yield* runtimeRepository.upsert({
-        threadId,
-        providerName: "claudeAgent",
-        providerInstanceId: null,
-        adapterKey: "claudeAgent",
-        runtimeMode: "full-access",
-        status: "running",
-        lastSeenAt: "2026-01-01T00:00:00.000Z",
-        resumeCursor: null,
-        runtimePayload: null,
-      });
+        yield* runtimeRepository.upsert({
+          threadId,
+          providerName: "claudeAgent",
+          providerInstanceId: null,
+          adapterKey: "claudeAgent",
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: "2026-01-01T00:00:00.000Z",
+          resumeCursor: null,
+          runtimePayload: null,
+        });
 
-      yield* directory.upsert({
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-      });
+        yield* directory.upsert({
+          provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          threadId,
+        });
 
-      const runtime = yield* runtimeRepository.getByThreadId({ threadId });
-      assert.equal(Option.isSome(runtime), true);
-      if (Option.isSome(runtime)) {
-        assert.equal(runtime.value.providerName, "codex");
-        assert.equal(runtime.value.adapterKey, "codex");
-      }
-    }));
+        const runtime = yield* runtimeRepository.getByThreadId({ threadId });
+        assert.equal(Option.isSome(runtime), true);
+        if (Option.isSome(runtime)) {
+          assert.equal(runtime.value.providerName, "codex");
+          assert.equal(runtime.value.adapterKey, "codex");
+        }
+      }),
+  );
 
-  it("rehydrates persisted mappings across layer restart", () =>
+  effect("rehydrates persisted mappings across layer restart", () =>
     Effect.gen(function* () {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-directory-"));
       const dbPath = path.join(tempDir, "orchestration.sqlite");
@@ -886,6 +929,7 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         const directory = yield* ProviderSessionDirectory;
         yield* directory.upsert({
           provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
           threadId,
         });
       }).pipe(Effect.provide(directoryLayer));
@@ -897,13 +941,11 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         assert.equal(provider, "codex");
 
         const resolvedBinding = yield* directory.getBinding(threadId);
-        assertSome(resolvedBinding, {
+        assert.deepInclude(Option.getOrThrow(resolvedBinding), {
           threadId,
           provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
         });
-        if (Option.isSome(resolvedBinding)) {
-          assert.equal(resolvedBinding.value.threadId, threadId);
-        }
 
         const legacyTableRows = yield* sql<{ readonly name: string }>`
           SELECT name
@@ -914,9 +956,10 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
       }).pipe(Effect.provide(directoryLayer));
 
       fs.rmSync(tempDir, { recursive: true, force: true });
-    }));
+    }),
+  );
 
-  it("listActiveBindings returns only non-stopped sessions", () =>
+  effect("listActiveBindings returns only non-stopped sessions", () =>
     Effect.gen(function* () {
       const directory = yield* ProviderSessionDirectory;
       const stoppedThread = ThreadId.make("thread-stopped-row");
@@ -925,16 +968,19 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
 
       yield* directory.upsert({
         provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
         threadId: stoppedThread,
         status: "stopped",
       });
       yield* directory.upsert({
         provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
         threadId: startingThread,
         status: "starting",
       });
       yield* directory.upsert({
         provider: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
         threadId: runningThread,
         status: "running",
       });
@@ -951,85 +997,89 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         activeBindings.some((binding) => binding.status === "stopped"),
         false,
       );
-    }));
+    }),
+  );
 
-  it("retains continuationKey across same-owner partial writes and clears it on owner change", () =>
-    Effect.gen(function* () {
-      const directory = yield* ProviderSessionDirectory;
-      const threadId = ThreadId.make("thread-continuation-key-owner");
-      const codex = ProviderDriverKind.make("codex");
-      const gemini = ProviderDriverKind.make("gemini");
-      const codexAccountA = ProviderInstanceId.make("codex-a");
-      const codexAccountB = ProviderInstanceId.make("codex-b");
-      const geminiAccount = ProviderInstanceId.make("gemini");
-      const readPayload = () =>
-        directory
-          .getBinding(threadId)
-          .pipe(Effect.map((binding) => Option.getOrThrow(binding).runtimePayload));
+  effect(
+    "retains continuationKey across same-owner partial writes and clears it on owner change",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = ThreadId.make("thread-continuation-key-owner");
+        const codex = ProviderDriverKind.make("codex");
+        const gemini = ProviderDriverKind.make("gemini");
+        const codexAccountA = ProviderInstanceId.make("codex-a");
+        const codexAccountB = ProviderInstanceId.make("codex-b");
+        const geminiAccount = ProviderInstanceId.make("gemini");
+        const readPayload = () =>
+          directory
+            .getBinding(threadId)
+            .pipe(Effect.map((binding) => Option.getOrThrow(binding).runtimePayload));
 
-      yield* directory.upsert({
-        threadId,
-        provider: codex,
-        providerInstanceId: codexAccountA,
-        runtimePayload: {
+        yield* directory.upsert({
+          threadId,
+          provider: codex,
+          providerInstanceId: codexAccountA,
+          runtimePayload: {
+            cwd: "synthetic-root",
+            continuationKey: "codex:home:/private-a",
+          },
+        });
+        yield* directory.upsert({
+          threadId,
+          provider: codex,
+          providerInstanceId: codexAccountA,
+          status: "stopped",
+          runtimePayload: { activeTurnId: null },
+        });
+        assert.deepEqual(yield* readPayload(), {
           cwd: "synthetic-root",
           continuationKey: "codex:home:/private-a",
-        },
-      });
-      yield* directory.upsert({
-        threadId,
-        provider: codex,
-        providerInstanceId: codexAccountA,
-        status: "stopped",
-        runtimePayload: { activeTurnId: null },
-      });
-      assert.deepEqual(yield* readPayload(), {
-        cwd: "synthetic-root",
-        continuationKey: "codex:home:/private-a",
-        activeTurnId: null,
-      });
+          activeTurnId: null,
+        });
 
-      yield* directory.upsert({
-        threadId,
-        provider: codex,
-        providerInstanceId: codexAccountA,
-        runtimePayload: { continuationKey: "codex:home:/shared" },
-      });
-      assert.deepEqual(yield* readPayload(), {
-        cwd: "synthetic-root",
-        continuationKey: "codex:home:/shared",
-        activeTurnId: null,
-      });
+        yield* directory.upsert({
+          threadId,
+          provider: codex,
+          providerInstanceId: codexAccountA,
+          runtimePayload: { continuationKey: "codex:home:/shared" },
+        });
+        assert.deepEqual(yield* readPayload(), {
+          cwd: "synthetic-root",
+          continuationKey: "codex:home:/shared",
+          activeTurnId: null,
+        });
 
-      // Same-driver owner change clears old continuationKey even when maxConcurrentSubagents is supplied.
-      yield* directory.upsert({
-        threadId,
-        provider: codex,
-        providerInstanceId: codexAccountB,
-        runtimePayload: { maxConcurrentSubagents: 4 },
-      });
-      assert.deepEqual(yield* readPayload(), {
-        cwd: "synthetic-root",
-        activeTurnId: null,
-        maxConcurrentSubagents: 4,
-      });
+        // Same-driver owner change clears old continuationKey even when maxConcurrentSubagents is supplied.
+        yield* directory.upsert({
+          threadId,
+          provider: codex,
+          providerInstanceId: codexAccountB,
+          runtimePayload: { maxConcurrentSubagents: 4 },
+        });
+        assert.deepEqual(yield* readPayload(), {
+          cwd: "synthetic-root",
+          activeTurnId: null,
+          maxConcurrentSubagents: 4,
+        });
 
-      // Restore continuationKey then switch driver without supplying continuationKey.
-      yield* directory.upsert({
-        threadId,
-        provider: codex,
-        providerInstanceId: codexAccountB,
-        runtimePayload: { continuationKey: "codex:home:/private-b" },
-      });
-      yield* directory.upsert({
-        threadId,
-        provider: gemini,
-        providerInstanceId: geminiAccount,
-        runtimePayload: { activeTurnId: null },
-      });
-      assert.deepEqual(yield* readPayload(), {
-        cwd: "synthetic-root",
-        activeTurnId: null,
-      });
-    }));
+        // Restore continuationKey then switch driver without supplying continuationKey.
+        yield* directory.upsert({
+          threadId,
+          provider: codex,
+          providerInstanceId: codexAccountB,
+          runtimePayload: { continuationKey: "codex:home:/private-b" },
+        });
+        yield* directory.upsert({
+          threadId,
+          provider: gemini,
+          providerInstanceId: geminiAccount,
+          runtimePayload: { activeTurnId: null },
+        });
+        assert.deepEqual(yield* readPayload(), {
+          cwd: "synthetic-root",
+          activeTurnId: null,
+        });
+      }),
+  );
 });
