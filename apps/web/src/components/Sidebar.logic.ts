@@ -354,9 +354,22 @@ export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
   return completedAt > lastReadAtMs;
 }
 
-export function shouldClearThreadSelectionOnMouseDown(target: HTMLElement | null): boolean {
-  if (target === null) return true;
-  return !target.closest(THREAD_SELECTION_SAFE_SELECTOR);
+function resolveSelectionMouseDownElement(target: EventTarget | null): Element | null {
+  if (target === null || typeof target !== "object") return null;
+  if (typeof (target as { closest?: unknown }).closest === "function") {
+    return target as Element;
+  }
+  const parent = (target as { parentElement?: unknown }).parentElement;
+  if (parent && typeof (parent as { closest?: unknown }).closest === "function") {
+    return parent as Element;
+  }
+  return null;
+}
+
+export function shouldClearThreadSelectionOnMouseDown(target: EventTarget | null): boolean {
+  const element = resolveSelectionMouseDownElement(target);
+  if (element === null) return true;
+  return !element.closest(THREAD_SELECTION_SAFE_SELECTOR);
 }
 
 export function orderItemsByPreferredIds<TItem, TId>(input: {

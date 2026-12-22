@@ -791,3 +791,108 @@ describe("Sidebar nested thread-group status summaries (U086-05)", () => {
     await expect.element(projectsSectionStatus).toHaveTextContent("1 needs approval");
   });
 });
+
+describe("Sidebar multi-selection SVG and nested target handling (U086-04)", () => {
+  it("preserves multi-selection when pressing or right-clicking SVG icons inside thread rows, group rows, and overflow toggles, while clearing on outside SVG and HTML clicks", async (context) => {
+    const fixture = createSidebarFixture(context);
+    mocks.settingsOverrides = { sidebarThreadPreviewCount: 2 };
+    const groupId = ThreadGroupId.make("group-svg-select");
+    const t1 = makeShellThread("svg-thread-1", {
+      projectId: PROJECT_A_ID,
+      latestUserMessageAt: "2026-10-01T12:05:00.000Z",
+      ownedGroups: [{ id: groupId, title: "SVG workers", createdAt: NOW_ISO }],
+    });
+    const t1Child = makeShellThread("svg-thread-1-child", {
+      projectId: PROJECT_A_ID,
+      groupId,
+      latestUserMessageAt: "2026-10-01T12:04:00.000Z",
+    });
+    const t2 = makeShellThread("svg-thread-2", {
+      projectId: PROJECT_A_ID,
+      latestUserMessageAt: "2026-10-01T12:03:00.000Z",
+    });
+    const t3 = makeShellThread("svg-thread-3", {
+      projectId: PROJECT_A_ID,
+      latestUserMessageAt: "2026-10-01T12:01:00.000Z",
+    });
+    seedShellSnapshot([t1, t1Child, t2, t3]);
+
+    const key1 = scopedThreadKey(scopeThreadRef(ENV_ID, t1.id));
+    const key2 = scopedThreadKey(scopeThreadRef(ENV_ID, t2.id));
+    useThreadSelectionStore.getState().toggleThread(key1);
+    useThreadSelectionStore.getState().toggleThread(key2);
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    const { host } = await fixture.mount();
+
+    const rowSvg = host.querySelector<SVGElement>(`[data-testid="thread-row-${t1.id}"] svg`);
+    const rowPath = rowSvg?.querySelector("path") ?? rowSvg;
+    const groupSvg = host.querySelector<SVGElement>(
+      `[data-testid="thread-group-row-${groupId}"] svg`,
+    );
+    const groupPath = groupSvg?.querySelector("path") ?? groupSvg;
+    const overflowSvg = host.querySelector<SVGElement>(
+      '[data-testid="sidebar-thread-overflow-toggle"] svg',
+    );
+    const overflowPath = overflowSvg?.querySelector("path") ?? overflowSvg;
+    const outsideSvg = host.querySelector<SVGElement>(
+      '[data-testid="command-palette-trigger"] svg',
+    );
+
+    expect(rowSvg).not.toBeNull();
+    expect(groupSvg).not.toBeNull();
+    expect(overflowSvg).not.toBeNull();
+    expect(outsideSvg).not.toBeNull();
+    expect(rowSvg instanceof HTMLElement).toBe(false);
+    expect(rowPath instanceof Element).toBe(true);
+
+    // Left- and right-button mousedown on SVG / nested <path> inside a selected thread row.
+    rowSvg!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    rowPath!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    // Left- and right-button mousedown on SVG / nested <path> inside a thread-group row.
+    groupSvg!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    groupPath!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    // Left- and right-button mousedown on SVG / nested <path> inside an overflow toggle.
+    overflowSvg!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    overflowPath!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    // Text node inside a thread row also preserves selection.
+    const rowText = host.querySelector(`[data-testid="thread-row-${t1.id}"] span`)?.firstChild;
+    expect(rowText).not.toBeNull();
+    rowText!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    // Real click on the group chevron SVG expands the group without clearing selection.
+    await fixture.input(() => page.elementLocator(groupSvg!).click());
+    expect(host.querySelector(`[data-testid="thread-row-${t1Child.id}"]`)).not.toBeNull();
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    // Real click on the overflow toggle SVG expands overflow without clearing selection.
+    await fixture.input(() => page.elementLocator(overflowSvg!).click());
+    expect(host.querySelector(`[data-testid="thread-row-${t3.id}"]`)).not.toBeNull();
+    expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual(
+      [key1, key2].toSorted(),
+    );
+
+    // Clicking an outside SVG icon still clears multi-selection.
+    outsideSvg!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(useThreadSelectionStore.getState().hasSelection()).toBe(false);
+  });
+});
