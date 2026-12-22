@@ -80,6 +80,9 @@ const encodeProviderDaemonMarkerJson = Schema.encodeSync(
 const encodeProviderDaemonLeaseResponseJson = Schema.encodeSync(
   Schema.fromJsonString(ProviderDaemonLeaseResponse),
 );
+const decodeProviderDaemonBootstrapJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ProviderDaemonBootstrap),
+);
 
 // The confirmation dialog transports this exact surfaced owner capability.
 // Never derive it from a snapshot PID, error text or a later failed attempt.
@@ -317,6 +320,237 @@ function makeManagerLayer(
     Layer.provideMerge(outputLogLayer),
   );
 }
+
+const setupFailedDrainScenario = (options: {
+  readonly prefix: string;
+  readonly confirmExitOnForceStop: boolean;
+}) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fixtureScope = yield* Effect.scope;
+    const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+      directory: "/tmp",
+      prefix: options.prefix,
+    });
+    const ipcDir = `${baseDir}/provider-daemon-ipc`;
+    const markerPath = `${baseDir}/provider-daemon.json`;
+    const credentialPath = `${baseDir}/provider-daemon-token.bin`;
+    const backendEntryPath = `${baseDir}/backend.mjs`;
+    const bundle = "// failed drain recovery fixture\n";
+    yield* writeSyntheticBackend(fileSystem, backendEntryPath, bundle);
+    const greenBuildId = makeRuntimeBuildId({
+      appVersion: "0.0.0-test",
+      backendEntryPath,
+      backendBundle: bundle,
+    });
+    const oldBuildId = "e".repeat(64);
+    const blueDaemonId = "445566778899aabb";
+    const blueSocketPath = `${ipcDir}/d-${blueDaemonId}.sock`;
+    const bluePid = 2_456_795;
+    let blueAlive = true;
+    let drainCalls = 0;
+    let forceCalls = 0;
+    let spawns = 0;
+
+    yield* Effect.promise(async () => {
+      await fs.mkdir(ipcDir, { recursive: true, mode: 0o700 });
+      await fs.writeFile(credentialPath, TEST_TOKEN, { mode: 0o600 });
+      await fs.writeFile(
+        markerPath,
+        `${encodeProviderDaemonMarkerJson({
+          version: 2,
+          mode: "provider-daemon",
+          daemonId: blueDaemonId,
+          dataProfile: "production",
+          dataProfileId: dataProfileIdentity("production", baseDir),
+          protocolVersion: 1,
+          pid: bluePid,
+          ppid: process.pid,
+          transport: "ipc",
+          httpBaseUrl: "http://provider-daemon.local",
+          socketPath: blueSocketPath,
+          credentialPath,
+          credentialEncrypted: true,
+          createdAt: "1970-01-01T00:00:00.000Z",
+          updatedAt: "1970-01-01T00:00:00.000Z",
+          appVersion: "0.0.0-test",
+          runtimeBuildId: oldBuildId,
+        })}\n`,
+        { mode: 0o600 },
+      );
+    });
+
+    const blueServer = http.createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        if (request.url === PROVIDER_DAEMON_DRAIN_PATH) {
+          drainCalls += 1;
+          response.destroy();
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          encodeProviderDaemonHealthJson({
+            ok: true,
+            mode: "provider-daemon",
+            daemonId: blueDaemonId,
+            draining: false,
+            dataProfile: "production",
+            dataProfileId: dataProfileIdentity("production", baseDir),
+            protocolVersion: 1,
+            pid: bluePid,
+            ppid: process.pid,
+            version: "0.0.0-test",
+            runtimeBuildId: oldBuildId,
+            retirementProtocol: 1,
+            drainProtocol: 1,
+            startedAt: "1970-01-01T00:00:00.000Z",
+            activeSessionCount: 1,
+            configuredInstanceCount: 1,
+            eventCursor: 1,
+            transport: "ipc",
+          }),
+        );
+      });
+    });
+    const closeBlueServer = () =>
+      new Promise<void>((resolve) => {
+        if (!blueServer.listening) {
+          resolve();
+          return;
+        }
+        blueServer.closeAllConnections();
+        blueServer.close(() => resolve());
+      });
+    yield* Scope.addFinalizer(fixtureScope, Effect.promise(closeBlueServer));
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          blueServer.once("error", reject);
+          blueServer.listen(blueSocketPath, resolve);
+        }),
+    );
+
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals | 0) => {
+      if (pid === bluePid && signal === 0) {
+        if (blueAlive) return true;
+        const esrch = new Error("No such process");
+        Object.assign(esrch, { code: "ESRCH" });
+        throw esrch;
+      }
+      return realKill(pid, signal as NodeJS.Signals);
+    }) as typeof process.kill);
+
+    const nativeControl: Context.Service.Shape<
+      typeof DesktopProviderDaemonNativeControl.DesktopProviderDaemonNativeControl
+    > = {
+      capture: () =>
+        Effect.sync(() => ({
+          forceStop: Effect.promise(async () => {
+            forceCalls += 1;
+            if (options.confirmExitOnForceStop) {
+              blueAlive = false;
+              await closeBlueServer();
+            }
+          }),
+          close: Effect.void,
+        })),
+    };
+
+    const replacementSpawner: TestProcessSpawner = {
+      ...spawner,
+      spawn: (command) =>
+        Effect.gen(function* () {
+          spawns += 1;
+          if (command._tag !== "StandardCommand") {
+            return yield* Effect.die(new FakeProviderDaemonError({ cause: "std cmd" }));
+          }
+          const fd3 = command.options.additionalFds?.fd3;
+          if (fd3?.type !== "input" || !fd3.stream) {
+            return yield* Effect.die(new FakeProviderDaemonError({ cause: "fd3" }));
+          }
+          const bootstrap = yield* decodeProviderDaemonBootstrapJson(
+            yield* fd3.stream.pipe(Stream.decodeText(), Stream.mkString),
+          ).pipe(Effect.orDie);
+          const greenPid = 2_456_796;
+          const greenServer = http.createServer((request, response) => {
+            response.writeHead(200, { "content-type": "application/json" });
+            if (request.url === PROVIDER_DAEMON_LEASES_PATH) {
+              response.end(
+                encodeProviderDaemonLeaseResponseJson({
+                  leaseId: "lease-green-after-drain-fail",
+                  token: TEST_LEASE_TOKEN,
+                  capabilities: ["health", "events", "rpc"],
+                  issuedAt: "1970-01-01T00:00:00.000Z",
+                }),
+              );
+              return;
+            }
+            response.end(
+              encodeProviderDaemonStartupReadinessJson({
+                readinessProtocol: 1,
+                journalState: "ready",
+                ok: true,
+                mode: "provider-daemon",
+                daemonId: bootstrap.daemonId,
+                dataProfile: "production",
+                dataProfileId: dataProfileIdentity("production", baseDir),
+                pid: greenPid,
+                ppid: process.pid,
+                version: "0.0.0-test",
+                protocolVersion: 1,
+                runtimeBuildId: greenBuildId,
+                startedAt: "1970-01-01T00:00:00.000Z",
+                transport: "ipc",
+              }),
+            );
+          });
+          yield* Scope.addFinalizer(
+            fixtureScope,
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  greenServer.closeAllConnections();
+                  greenServer.close(() => resolve());
+                }),
+            ),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                greenServer.once("error", reject);
+                greenServer.listen(bootstrap.socketPath!, resolve);
+              }),
+          );
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(greenPid),
+            stdout: Stream.empty,
+            stderr: Stream.empty,
+            all: Stream.empty,
+            exitCode: Effect.never,
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          });
+        }),
+    };
+
+    const layer = makeManagerLayer(baseDir, markerPath, backendEntryPath, undefined, {
+      fileSystem,
+      spawner: replacementSpawner,
+      nativeControl,
+    });
+    return {
+      layer,
+      blueDaemonId,
+      counts: () => ({ drainCalls, forceCalls, spawns }),
+    };
+  });
 
 describe("DesktopProviderDaemonManager", () => {
   afterEach(() => {
@@ -2972,6 +3206,77 @@ describe("DesktopProviderDaemonManager", () => {
             }),
           ),
         );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  posixDrain(
+    "spawns exactly one replacement daemon when Restart confirms exit after a failed drain",
+    () =>
+      Effect.gen(function* () {
+        const scenario = yield* setupFailedDrainScenario({
+          prefix: "cafe-drain-fail-restart-",
+          confirmExitOnForceStop: true,
+        });
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+          const initial = yield* manager.ensureRunning.pipe(Effect.exit);
+          const recoveryId = startupRecoveryId(initial);
+          assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 0, spawns: 0 });
+
+          const endpoint = yield* manager.restartForStartup!(recoveryId);
+          assert.notEqual(endpoint.daemonId, scenario.blueDaemonId);
+          assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 1, spawns: 1 });
+
+          // Subsequent ensureRunning reuses the running replacement without spawning again.
+          const reused = yield* manager.ensureRunning;
+          assert.equal(reused.daemonId, endpoint.daemonId);
+          assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 1, spawns: 1 });
+        }).pipe(Effect.provide(scenario.layer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  posixDrain("refuses spawn when Restart cannot confirm old daemon exit after a failed drain", () =>
+    Effect.gen(function* () {
+      const scenario = yield* setupFailedDrainScenario({
+        prefix: "cafe-drain-fail-unconfirmed-",
+        confirmExitOnForceStop: false,
+      });
+      yield* Effect.gen(function* () {
+        const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+        const initial = yield* manager.ensureRunning.pipe(Effect.exit);
+        const recoveryId = startupRecoveryId(initial);
+        assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 0, spawns: 0 });
+
+        const restarted = yield* manager.restartForStartup!(recoveryId).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(restarted));
+        assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 1, spawns: 0 });
+
+        const retried = yield* manager.ensureRunning.pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(retried));
+        assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 1, spawns: 0 });
+      }).pipe(Effect.provide(scenario.layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  posixDrain(
+    "refuses spawn and never sends a second drain on plain Retry while old daemon is alive after a failed drain",
+    () =>
+      Effect.gen(function* () {
+        const scenario = yield* setupFailedDrainScenario({
+          prefix: "cafe-drain-fail-retry-",
+          confirmExitOnForceStop: true,
+        });
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+          const initial = yield* manager.ensureRunning.pipe(Effect.exit);
+          const recoveryId = startupRecoveryId(initial);
+          assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 0, spawns: 0 });
+
+          const retried = yield* manager.ensureRunning.pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(retried));
+          assert.equal(startupRecoveryId(retried), recoveryId);
+          assert.deepEqual(scenario.counts(), { drainCalls: 1, forceCalls: 0, spawns: 0 });
+        }).pipe(Effect.provide(scenario.layer));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

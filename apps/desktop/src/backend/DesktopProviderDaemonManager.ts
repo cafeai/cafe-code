@@ -809,6 +809,14 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
   let retirementReservation: string | undefined;
   let drainReservation: string | undefined;
   let drainCompletedForSpawn = false;
+  const clearDrainReservation = (): void => {
+    drainReservation = undefined;
+    drainCompletedForSpawn = false;
+  };
+  const hasUnresolvedStartupReservation = (): boolean =>
+    retiredNamespace === undefined &&
+    (retirementReservation !== undefined ||
+      (drainReservation !== undefined && !drainCompletedForSpawn));
   const drainingDir =
     environment.providerDaemonDrainingDir ??
     path.join(path.dirname(environment.providerDaemonMarkerPath), "provider-daemon-draining");
@@ -1282,8 +1290,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         }
         if (observeProviderDaemonProcess(marker.pid) === "exited") {
           yield* removeMarker(environment.providerDaemonMarkerPath);
-          drainReservation = undefined;
-          drainCompletedForSpawn = false;
+          clearDrainReservation();
           if (pendingStartupRecovery === pending) {
             yield* closePendingNative(pending);
             pendingStartupRecovery = undefined;
@@ -1468,10 +1475,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       const spawnStartedAtMs = performance.now();
       const daemonId = crypto.randomBytes(8).toString("hex");
       const socketPath = path.join(environment.providerDaemonIpcDir, `d-${daemonId}.sock`);
-      if (
-        (retirementReservation !== undefined && retiredNamespace === undefined) ||
-        (drainReservation !== undefined && !drainCompletedForSpawn)
-      ) {
+      if (hasUnresolvedStartupReservation()) {
         return yield* Effect.die(
           new ProviderDaemonStartupRecoveryRequiredError({
             phase: "compatibility",
@@ -1677,8 +1681,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           yield* writeMarker({ markerPath: environment.providerDaemonMarkerPath, marker });
           yield* closeRetirementEvidence;
           retirementReservation = undefined;
-          drainReservation = undefined;
-          drainCompletedForSpawn = false;
+          clearDrainReservation();
           if (pendingStartupRecovery !== undefined)
             yield* closePendingNative(pendingStartupRecovery);
           pendingStartupRecovery = undefined;
@@ -1804,13 +1807,11 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       return current.endpoint.value;
     }
 
-    if (
-      (retirementReservation !== undefined && retiredNamespace === undefined) ||
-      (drainReservation !== undefined && !drainCompletedForSpawn)
-    ) {
-      // An uncertain/lost retirement ACK remains consumed in this controller.
-      // Even a later ESRCH or missing marker must not enter ordinary stale-file
-      // cleanup and bypass the acknowledgement/namespace verification gates.
+    if (hasUnresolvedStartupReservation()) {
+      // An uncertain/lost retirement or drain ACK remains consumed in this
+      // controller until an explicit verified exit or completed drain replaces
+      // it. Even a later ESRCH or missing marker must not enter ordinary
+      // stale-file cleanup and bypass those verification gates.
       return yield* Effect.die(
         new ProviderDaemonStartupRecoveryRequiredError({
           phase: "compatibility",
@@ -1846,7 +1847,8 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         !pending.confirmationInFlight &&
         !pending.retirementAttempted &&
         !pending.nativeForceAttempted &&
-        retirementReservation === undefined
+        retirementReservation === undefined &&
+        drainReservation === undefined
       ) {
         yield* closePendingNative(pending);
         pendingStartupRecovery = undefined;
