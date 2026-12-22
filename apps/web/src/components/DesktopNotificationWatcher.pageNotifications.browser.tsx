@@ -258,6 +258,8 @@ describe("browser page notification dismissal and reference lifecycle", () => {
     const [notifA1, notifA2] = fixture.createdNotifications;
     expect(notifA1).toBeDefined();
     expect(notifA2).toBeDefined();
+    // The shared tag already replaces the first one; closing it would re-alert.
+    expect(notifA1!.close).not.toHaveBeenCalled();
 
     notifA1!.onclose?.call(notifA1 as unknown as Notification, new Event("close"));
 

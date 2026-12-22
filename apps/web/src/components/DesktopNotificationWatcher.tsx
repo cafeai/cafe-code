@@ -116,7 +116,6 @@ async function deliverDeviceNotification(input: {
   }
   if (typeof Notification !== "undefined" && Notification.permission === "granted") {
     try {
-      const previous = input.pageNotifications.get(input.tag);
       const notification = new Notification(input.title, {
         body: input.body,
         tag: input.tag,
@@ -126,16 +125,10 @@ async function deliverDeviceNotification(input: {
           input.pageNotifications.delete(input.tag);
         }
       };
-      // Store the newer instance before closing any previous one so the old
-      // instance's close event cannot drop the newer reference.
+      // The browser silently replaces a shown notification with the same tag.
+      // Closing the old one here would make every update alert again. Its late
+      // close event is ignored because `release` checks the exact instance.
       input.pageNotifications.set(input.tag, notification);
-      if (previous && previous !== notification) {
-        try {
-          previous.close();
-        } catch {
-          // Ignore close errors on an already-replaced browser notification.
-        }
-      }
       notification.onclose = release;
       notification.onerror = release;
       notification.onclick = () => {
