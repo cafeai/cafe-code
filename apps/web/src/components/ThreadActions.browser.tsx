@@ -815,18 +815,19 @@ describe("explicit poisoned-history continuation", () => {
 });
 
 describe("unarchiveThread and restoreThread environment API availability (U073-07)", () => {
-  it("rejects instead of silently resolving when the environment API is unavailable and succeeds when connected", async () => {
-    const { actions, screen } = await mountActions();
+  it("rejects instead of silently resolving when the environment API is unavailable and succeeds when connected", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
     try {
       mocks.readApi.mockReturnValue(undefined);
 
-      await expect(actions.unarchiveThread(target)).rejects.toThrow(
+      await expect(fixture.run(() => actions.unarchiveThread(target))).rejects.toThrow(
         "Environment API not found for environment fixture",
       );
       expect(mocks.dispatch).not.toHaveBeenCalled();
       expect(mocks.refreshArchived).not.toHaveBeenCalled();
 
-      await expect(actions.restoreThread(target)).rejects.toThrow(
+      await expect(fixture.run(() => actions.restoreThread(target))).rejects.toThrow(
         "Environment API not found for environment fixture",
       );
       expect(mocks.dispatch).not.toHaveBeenCalled();
@@ -837,19 +838,19 @@ describe("unarchiveThread and restoreThread environment API availability (U073-0
         orchestration: { dispatchCommand: mocks.dispatch },
       });
 
-      await actions.unarchiveThread(target);
+      await fixture.run(() => actions.unarchiveThread(target));
       expect(mocks.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "thread.unarchive", threadId: target.threadId }),
       );
       expect(mocks.refreshArchived).toHaveBeenCalledExactlyOnceWith(target.environmentId);
 
-      await actions.restoreThread(target);
+      await fixture.run(() => actions.restoreThread(target));
       expect(mocks.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "thread.restore", threadId: target.threadId }),
       );
       expect(mocks.refreshDeleted).toHaveBeenCalledExactlyOnceWith(target.environmentId);
     } finally {
-      await screen.unmount();
+      await fixture.cleanup();
     }
   });
 });

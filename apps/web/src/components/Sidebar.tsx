@@ -5206,7 +5206,8 @@ export default function Sidebar() {
   useEffect(() => {
     const onMouseDown = (event: globalThis.MouseEvent) => {
       if (!useThreadSelectionStore.getState().hasSelection()) return;
-      if (!shouldClearThreadSelectionOnMouseDown(event.target)) return;
+      const target = event.target instanceof Node ? event.target : null;
+      if (!shouldClearThreadSelectionOnMouseDown(target)) return;
       clearSelection();
     };
 

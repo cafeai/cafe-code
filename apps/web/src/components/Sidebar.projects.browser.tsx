@@ -12,7 +12,8 @@ import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@cafecode/clie
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
-import { render } from "vitest-browser-react";
+import type { render } from "vitest-browser-react";
+import { createScopedBrowserRender } from "./scopedRender.browser.fixture";
 
 import {
   DraftId,
@@ -217,46 +218,13 @@ function seedShellSnapshot(extraThreads: OrchestrationShellSnapshot["threads"] =
   useStore.getState().syncServerShellSnapshot(snapshot, ENV_ID);
 }
 
-let activeCleanup: (() => Promise<void>) | null = null;
-
+let activeFixture: ReturnType<typeof createSidebarFixture>;
 function createSidebarFixture(context: TestContext) {
-  let retired = false;
-  let rendering:
-    | Promise<{
-        screen: Awaited<ReturnType<typeof render>>;
-        host: HTMLDivElement;
-        queryClient: QueryClient;
-      }>
-    | undefined;
-  let completion: Promise<void> | undefined;
-  const pending = new Set<Promise<unknown>>();
-
-  const cleanup = () => {
-    retired = true;
-    return (completion ??= Promise.resolve().then(async () => {
-      await Promise.allSettled(pending);
-      const mounted = await rendering?.catch(() => null);
-      await mounted?.screen.unmount();
-      mounted?.queryClient.clear();
-      mounted?.host.remove();
-      context.signal.removeEventListener("abort", retire);
-    }));
-  };
-  const retire = () => {
-    void cleanup();
-  };
-  context.signal.addEventListener("abort", retire, { once: true });
-  context.onTestFinished(cleanup);
-  activeCleanup = cleanup;
-  if (context.signal.aborted) retire();
-
+  const owner = createScopedBrowserRender(context);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return {
     async mount() {
-      if (retired) throw new Error("Sidebar fixture retired");
-      const host = document.createElement("div");
-      document.body.append(host);
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      rendering = render(
+      const screen = await owner.render(
         <QueryClientProvider client={queryClient}>
           <CommandDialog open={false}>
             <SidebarProvider defaultOpen>
@@ -266,30 +234,20 @@ function createSidebarFixture(context: TestContext) {
             </SidebarProvider>
           </CommandDialog>
         </QueryClientProvider>,
-        { container: host },
-      ).then((screen) => ({ screen, host, queryClient }));
-      const mounted = await rendering;
-      if (retired) {
-        await cleanup();
-        throw new Error("Sidebar fixture retired");
-      }
-      return mounted;
+      );
+      return { screen, host: screen.container };
     },
-    async input<T>(operation: () => Promise<T>): Promise<T> {
-      if (retired) throw new Error("Sidebar fixture retired");
-      const promise = operation();
-      pending.add(promise);
-      try {
-        return await promise;
-      } finally {
-        pending.delete(promise);
-      }
+    input: owner.run,
+    async cleanup() {
+      await owner.cleanup();
+      queryClient.clear();
     },
   };
 }
 
-beforeEach(async () => {
-  await page.viewport(1280, 900);
+beforeEach(async (context) => {
+  activeFixture = createSidebarFixture(context);
+  await activeFixture.input(() => page.viewport(1280, 900));
   mocks.showMenu.mockReset();
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.dispatchCommand.mockReset().mockResolvedValue({ sequence: 2 });
@@ -325,8 +283,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await activeCleanup?.();
-  activeCleanup = null;
+  await activeFixture.cleanup();
   useThreadSelectionStore.getState().clearSelection();
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
@@ -353,8 +310,8 @@ async function triggerRemoveAlphaProject(
 }
 
 describe("Sidebar removeProject draft preservation (U086-02)", () => {
-  it("preserves project draft, attachments, and model selection when environment API is unavailable", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("preserves project draft, attachments, and model selection when environment API is unavailable", async () => {
+    const fixture = activeFixture;
     const projectARef = scopeProjectRef(ENV_ID, PROJECT_A_ID);
     const draftId = DraftId.make("draft-alpha-offline");
     const attachment = makeAttachment("att-offline");
@@ -389,8 +346,8 @@ describe("Sidebar removeProject draft preservation (U086-02)", () => {
     ).toMatchObject(modelSelection);
   });
 
-  it("preserves project draft and attachments while project.delete is pending and after rejection", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("preserves project draft and attachments while project.delete is pending and after rejection", async () => {
+    const fixture = activeFixture;
     const projectARef = scopeProjectRef(ENV_ID, PROJECT_A_ID);
     const draftId = DraftId.make("draft-alpha-rejected");
     const attachment = makeAttachment("att-rejected");
@@ -432,8 +389,8 @@ describe("Sidebar removeProject draft preservation (U086-02)", () => {
     expect(after.draftsByThreadKey[draftId]?.images).toHaveLength(1);
   });
 
-  it("preserves a draft retargeted to another project while project.delete is in flight", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("preserves a draft retargeted to another project while project.delete is in flight", async () => {
+    const fixture = activeFixture;
     const projectARef = scopeProjectRef(ENV_ID, PROJECT_A_ID);
     const projectBRef = scopeProjectRef(ENV_ID, PROJECT_B_ID);
     const draftId = DraftId.make("draft-moved-mid-delete");
@@ -475,8 +432,8 @@ describe("Sidebar removeProject draft preservation (U086-02)", () => {
     expect(after.draftsByThreadKey[draftId]?.images).toHaveLength(1);
   });
 
-  it("clears the deleted project's draft and attachments only after project.delete succeeds while keeping other projects' drafts", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("clears the deleted project's draft and attachments only after project.delete succeeds while keeping other projects' drafts", async () => {
+    const fixture = activeFixture;
     const projectARef = scopeProjectRef(ENV_ID, PROJECT_A_ID);
     const projectBRef = scopeProjectRef(ENV_ID, PROJECT_B_ID);
     const otherEnvProjectARef = scopeProjectRef(OTHER_ENV_ID, PROJECT_A_ID);
@@ -566,8 +523,8 @@ function makeShellThread(
 }
 
 describe("Sidebar nested thread-group status summaries (U086-05)", () => {
-  it("shows nested thread-group approval status on a collapsed project and respects descendant visit cursors", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("shows nested thread-group approval status on a collapsed project and respects descendant visit cursors", async () => {
+    const fixture = activeFixture;
     const group1Id = ThreadGroupId.make("group-alpha-1");
     const group2Id = ThreadGroupId.make("group-alpha-2");
     const groupBetaId = ThreadGroupId.make("group-beta-1");
@@ -636,8 +593,8 @@ describe("Sidebar nested thread-group status summaries (U086-05)", () => {
     expect(statuses).toEqual(["Pending Approval"]);
   });
 
-  it("summarizes nested group members in project N more overflow without leaking visible rows' children or inflating count", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("summarizes nested group members in project N more overflow without leaking visible rows' children or inflating count", async () => {
+    const fixture = activeFixture;
     mocks.settingsOverrides = { sidebarThreadPreviewCount: 1 };
     const visibleGroupId = ThreadGroupId.make("group-visible-row");
     const overflowGroup1Id = ThreadGroupId.make("group-overflow-1");
@@ -693,8 +650,8 @@ describe("Sidebar nested thread-group status summaries (U086-05)", () => {
     await expect.element(summary).toHaveTextContent("1 needs input");
   });
 
-  it("summarizes nested group members in collapsed Chats section and Chats N more overflow without duplicates", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("summarizes nested group members in collapsed Chats section and Chats N more overflow without duplicates", async () => {
+    const fixture = activeFixture;
     mocks.settingsOverrides = { sidebarThreadPreviewCount: 1 };
     const s1GroupId = ThreadGroupId.make("group-standalone-1");
     const s1NestedGroupId = ThreadGroupId.make("group-standalone-1-nested");
@@ -746,8 +703,8 @@ describe("Sidebar nested thread-group status summaries (U086-05)", () => {
     await expect.element(overflowSummary).toHaveTextContent("1 needs approval");
   });
 
-  it("attributes cross-project and standalone nested descendants to their owning hidden or collapsed project without duplicates", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("attributes cross-project and standalone nested descendants to their owning hidden or collapsed project without duplicates", async () => {
+    const fixture = activeFixture;
     mocks.settingsOverrides = {
       hiddenSidebarProjectKeys: [`${ENV_ID}:/tmp/alpha`],
     };
@@ -793,8 +750,8 @@ describe("Sidebar nested thread-group status summaries (U086-05)", () => {
 });
 
 describe("Sidebar multi-selection SVG and nested target handling (U086-04)", () => {
-  it("preserves multi-selection when pressing or right-clicking SVG icons inside thread rows, group rows, and overflow toggles, while clearing on outside SVG and HTML clicks", async (context) => {
-    const fixture = createSidebarFixture(context);
+  it("preserves multi-selection when pressing or right-clicking SVG icons inside thread rows, group rows, and overflow toggles, while clearing on outside SVG and HTML clicks", async () => {
+    const fixture = activeFixture;
     mocks.settingsOverrides = { sidebarThreadPreviewCount: 2 };
     const groupId = ThreadGroupId.make("group-svg-select");
     const t1 = makeShellThread("svg-thread-1", {
