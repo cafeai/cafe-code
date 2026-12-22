@@ -4,9 +4,11 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  ThreadGroupId,
+  ThreadId,
   type OrchestrationShellSnapshot,
 } from "@cafecode/contracts";
-import { scopeProjectRef } from "@cafecode/client-runtime";
+import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
@@ -36,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   toastAdd: vi.fn(),
   toastClose: vi.fn(),
+  settingsOverrides: {} as Record<string, unknown>,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -87,13 +90,19 @@ vi.mock("../environmentApi", async (importOriginal) => ({
 
 vi.mock("../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
-  const settings = { ...DEFAULT_UNIFIED_SETTINGS, onboardingCompleted: true };
+  const readSettings = () => ({
+    ...DEFAULT_UNIFIED_SETTINGS,
+    onboardingCompleted: true,
+    ...mocks.settingsOverrides,
+  });
   return {
-    getClientSettings: () => settings,
+    getClientSettings: () => readSettings(),
     useClientSettingsHydrated: () => true,
     __resetClientSettingsPersistenceForTests: vi.fn(),
-    useSettings: (selector?: (s: typeof settings) => unknown) =>
-      selector ? selector(settings) : settings,
+    useSettings: (selector?: (s: ReturnType<typeof readSettings>) => unknown) => {
+      const current = readSettings();
+      return selector ? selector(current) : current;
+    },
     useUpdateSettings: () => ({ updateSettings: vi.fn(), resetSettings: vi.fn() }),
   };
 });
@@ -117,9 +126,9 @@ vi.mock("../hooks/useHandleNewThread", () => ({
 
 vi.mock("./chat/scheduledFollowupPresence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chat/scheduledFollowupPresence")>()),
-  readScheduledFollowUpAtFrom: () => null,
-  readScheduledFollowUpAt: () => null,
-  useScheduledFollowUpAt: () => null,
+  readScheduledFollowUpAtFrom: () => undefined,
+  readScheduledFollowUpAt: () => undefined,
+  useScheduledFollowUpAt: () => undefined,
   useScheduledFollowupPresenceByEnvironment: () => ({}),
   useScheduledFollowupPresence: () => ({}),
 }));
@@ -288,6 +297,7 @@ beforeEach(async () => {
   mocks.navigate.mockReset();
   mocks.toastAdd.mockReset().mockReturnValue("toast-1");
   mocks.toastClose.mockReset();
+  mocks.settingsOverrides = {};
 
   resetWorkspaceEnvironmentForTests();
   writePrimaryEnvironmentDescriptor({
@@ -513,5 +523,271 @@ describe("Sidebar removeProject draft preservation (U086-02)", () => {
     expect(after.draftsByThreadKey[draftB]?.prompt).toBe("Beta draft must remain");
     expect(after.getDraftThreadByProjectRef(otherEnvProjectARef)?.draftId).toBe(draftOtherEnv);
     expect(after.draftsByThreadKey[draftOtherEnv]?.prompt).toBe("Other env draft must remain");
+  });
+});
+
+function makeShellThread(
+  id: string,
+  overrides: Partial<OrchestrationShellSnapshot["threads"][number]> = {},
+): OrchestrationShellSnapshot["threads"][number] {
+  const threadId = ThreadId.make(id);
+  return {
+    id: threadId,
+    projectId: PROJECT_A_ID,
+    title: id,
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    latestTurn: null,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    archivedAt: null,
+    deletedAt: null,
+    session: {
+      threadId,
+      status: "ready",
+      providerName: "codex",
+      runtimeMode: "full-access",
+      activeTurnId: null,
+      lastError: null,
+      updatedAt: NOW_ISO,
+    },
+    latestUserMessageAt: NOW_ISO,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    ...overrides,
+  };
+}
+
+describe("Sidebar nested thread-group status summaries (U086-05)", () => {
+  it("shows nested thread-group approval status on a collapsed project and respects descendant visit cursors", async (context) => {
+    const fixture = createSidebarFixture(context);
+    const group1Id = ThreadGroupId.make("group-alpha-1");
+    const group2Id = ThreadGroupId.make("group-alpha-2");
+    const groupBetaId = ThreadGroupId.make("group-beta-1");
+    const betaChildId = ThreadId.make("beta-child");
+
+    seedShellSnapshot([
+      makeShellThread("alpha-parent", {
+        projectId: PROJECT_A_ID,
+        ownedGroups: [{ id: group1Id, title: "Alpha workers", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("alpha-child", {
+        projectId: PROJECT_A_ID,
+        groupId: group1Id,
+        ownedGroups: [{ id: group2Id, title: "Nested workers", createdAt: NOW_ISO }],
+        session: {
+          threadId: ThreadId.make("alpha-child"),
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: NOW_ISO,
+        },
+      }),
+      makeShellThread("alpha-grandchild", {
+        projectId: PROJECT_A_ID,
+        groupId: group2Id,
+        hasPendingApprovals: true,
+      }),
+      makeShellThread("beta-parent", {
+        projectId: PROJECT_B_ID,
+        ownedGroups: [{ id: groupBetaId, title: "Beta workers", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("beta-child", {
+        projectId: PROJECT_B_ID,
+        groupId: groupBetaId,
+        latestTurn: {
+          turnId: "turn-beta-1" as never,
+          state: "completed",
+          assistantMessageId: null,
+          requestedAt: "2026-10-01T11:00:00.000Z",
+          startedAt: "2026-10-01T11:00:00.000Z",
+          completedAt: "2026-10-01T11:05:00.000Z",
+        },
+      }),
+    ]);
+
+    useUiStateStore.setState({
+      projectExpandedById: {
+        [`${ENV_ID}:/tmp/alpha`]: false,
+        [`${ENV_ID}:/tmp/beta`]: false,
+      },
+      threadLastVisitedAtById: {
+        [scopedThreadKey(scopeThreadRef(ENV_ID, betaChildId))]: "2026-10-01T11:10:00.000Z",
+      },
+    });
+
+    const { host } = await fixture.mount();
+    const alphaButton = host.querySelector<HTMLButtonElement>('button[data-sidebar="menu-button"]');
+    expect(alphaButton).not.toBeNull();
+    const statuses = [...host.querySelectorAll<HTMLElement>("[data-project-status]")].map((el) =>
+      el.getAttribute("data-project-status"),
+    );
+    // Alpha surfaces Pending Approval from its depth-2 nested descendant; Beta's
+    // visited nested completion stays cleared instead of showing stale Completed.
+    expect(statuses).toEqual(["Pending Approval"]);
+  });
+
+  it("summarizes nested group members in project N more overflow without leaking visible rows' children or inflating count", async (context) => {
+    const fixture = createSidebarFixture(context);
+    mocks.settingsOverrides = { sidebarThreadPreviewCount: 1 };
+    const visibleGroupId = ThreadGroupId.make("group-visible-row");
+    const overflowGroup1Id = ThreadGroupId.make("group-overflow-1");
+    const overflowGroup2Id = ThreadGroupId.make("group-overflow-2");
+
+    seedShellSnapshot([
+      // Newest top-level row (visible within previewCount = 1); its nested child
+      // needs approval but MUST NOT leak into the "1 more" overflow summary.
+      makeShellThread("alpha-visible", {
+        projectId: PROJECT_A_ID,
+        latestUserMessageAt: "2026-10-01T12:05:00.000Z",
+        ownedGroups: [{ id: visibleGroupId, title: "Visible group", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("alpha-visible-child", {
+        projectId: PROJECT_A_ID,
+        groupId: visibleGroupId,
+        hasPendingApprovals: true,
+      }),
+      // Older top-level row (overflowed behind "1 more"); its nested descendants
+      // have Working + Awaiting Input -> highest priority is Awaiting Input (1).
+      makeShellThread("alpha-overflow", {
+        projectId: PROJECT_A_ID,
+        latestUserMessageAt: "2026-10-01T12:01:00.000Z",
+        ownedGroups: [{ id: overflowGroup1Id, title: "Overflow group", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("alpha-overflow-child", {
+        projectId: PROJECT_A_ID,
+        groupId: overflowGroup1Id,
+        ownedGroups: [{ id: overflowGroup2Id, title: "Overflow nested", createdAt: NOW_ISO }],
+        session: {
+          threadId: ThreadId.make("alpha-overflow-child"),
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: NOW_ISO,
+        },
+      }),
+      makeShellThread("alpha-overflow-grandchild", {
+        projectId: PROJECT_A_ID,
+        groupId: overflowGroup2Id,
+        hasPendingUserInput: true,
+      }),
+    ]);
+
+    const { screen } = await fixture.mount();
+    await expect
+      .element(screen.getByTestId("sidebar-thread-overflow-label"))
+      .toHaveTextContent("1 more");
+    const summary = screen.getByTestId("sidebar-thread-overflow-summary");
+    await expect.element(summary).toHaveAttribute("data-status", "Awaiting Input");
+    await expect.element(summary).toHaveTextContent("1 needs input");
+  });
+
+  it("summarizes nested group members in collapsed Chats section and Chats N more overflow without duplicates", async (context) => {
+    const fixture = createSidebarFixture(context);
+    mocks.settingsOverrides = { sidebarThreadPreviewCount: 1 };
+    const s1GroupId = ThreadGroupId.make("group-standalone-1");
+    const s1NestedGroupId = ThreadGroupId.make("group-standalone-1-nested");
+    const s2GroupId = ThreadGroupId.make("group-standalone-2");
+
+    seedShellSnapshot([
+      makeShellThread("standalone-1", {
+        projectId: null,
+        latestUserMessageAt: "2026-10-01T12:05:00.000Z",
+        ownedGroups: [{ id: s1GroupId, title: "Standalone workers", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("standalone-1-child", {
+        projectId: null,
+        groupId: s1GroupId,
+        hasPendingApprovals: true,
+        ownedGroups: [{ id: s1NestedGroupId, title: "Deep workers", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("standalone-1-grandchild", {
+        projectId: null,
+        groupId: s1NestedGroupId,
+        hasPendingApprovals: true,
+      }),
+      makeShellThread("standalone-2", {
+        projectId: null,
+        latestUserMessageAt: "2026-10-01T12:01:00.000Z",
+        ownedGroups: [{ id: s2GroupId, title: "Overflow standalone", createdAt: NOW_ISO }],
+      }),
+      makeShellThread("standalone-2-child", {
+        projectId: null,
+        groupId: s2GroupId,
+        hasPendingApprovals: true,
+      }),
+    ]);
+
+    // 1. Collapsed Chats section summarizes all 3 nested pending-approval descendants once.
+    useUiStateStore.setState({ standaloneChatsExpanded: false });
+    const { screen } = await fixture.mount();
+    const chatsSectionStatus = screen.getByTestId("sidebar-chats-section-status");
+    await expect.element(chatsSectionStatus).toHaveAttribute("data-status", "Pending Approval");
+    await expect.element(chatsSectionStatus).toHaveTextContent("3 need approval");
+
+    // 2. Expanding Chats shows standalone-1 + "1 more" whose summary includes standalone-2-child.
+    await fixture.input(() => screen.getByTestId("sidebar-chats-section-toggle").click());
+    await expect
+      .element(screen.getByTestId("sidebar-thread-overflow-label"))
+      .toHaveTextContent("1 more");
+    const overflowSummary = screen.getByTestId("sidebar-thread-overflow-summary");
+    await expect.element(overflowSummary).toHaveAttribute("data-status", "Pending Approval");
+    await expect.element(overflowSummary).toHaveTextContent("1 needs approval");
+  });
+
+  it("attributes cross-project and standalone nested descendants to their owning hidden or collapsed project without duplicates", async (context) => {
+    const fixture = createSidebarFixture(context);
+    mocks.settingsOverrides = {
+      hiddenSidebarProjectKeys: [`${ENV_ID}:/tmp/alpha`],
+    };
+    const alphaGroupId = ThreadGroupId.make("group-hidden-alpha");
+    const betaGroupId = ThreadGroupId.make("group-shown-beta");
+
+    seedShellSnapshot([
+      makeShellThread("hidden-alpha-parent", {
+        projectId: PROJECT_A_ID,
+        ownedGroups: [{ id: alphaGroupId, title: "Hidden alpha workers", createdAt: NOW_ISO }],
+      }),
+      // Standalone chat nested inside hidden Alpha Project.
+      makeShellThread("hidden-alpha-standalone-child", {
+        projectId: null,
+        groupId: alphaGroupId,
+        hasPendingApprovals: true,
+      }),
+      makeShellThread("shown-beta-parent", {
+        projectId: PROJECT_B_ID,
+        ownedGroups: [{ id: betaGroupId, title: "Shown beta workers", createdAt: NOW_ISO }],
+      }),
+      // Chat with projectId=PROJECT_A_ID but nested under visible Beta Project:
+      // must NOT be attributed to Hidden projects when Alpha is hidden.
+      makeShellThread("shown-beta-alpha-child", {
+        projectId: PROJECT_A_ID,
+        groupId: betaGroupId,
+        hasPendingUserInput: true,
+      }),
+    ]);
+
+    const { screen } = await fixture.mount();
+    const hiddenSummary = screen.getByTestId("sidebar-hidden-projects-summary");
+    await expect.element(hiddenSummary).toHaveAttribute("data-status", "Pending Approval");
+    await expect.element(hiddenSummary).toHaveTextContent("1 needs approval");
+
+    // Collapsing the Projects section summarizes both hidden and shown projects'
+    // nested descendants once (Pending Approval beats Awaiting Input).
+    await fixture.input(() => screen.getByTestId("sidebar-projects-section-toggle").click());
+    const projectsSectionStatus = screen.getByTestId("sidebar-projects-section-status");
+    await expect.element(projectsSectionStatus).toHaveAttribute("data-status", "Pending Approval");
+    await expect.element(projectsSectionStatus).toHaveTextContent("1 needs approval");
   });
 });

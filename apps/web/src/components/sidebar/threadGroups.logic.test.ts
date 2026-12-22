@@ -6,6 +6,7 @@ import type { SidebarThreadSummary } from "../../types";
 import {
   buildSidebarThreadGroupIndex,
   collectSidebarGroupDescendants,
+  collectSidebarThreadsWithGroupDescendants,
   collectVisibleThreadsFromRoots,
   layoutSidebarThreadGroupRows,
   sidebarCollapsedGroupVisibleMembers,
@@ -350,6 +351,27 @@ describe("sidebar thread group index", () => {
         environmentId: null,
       });
       expect(missingEnv.size).toBe(0);
+    });
+
+    it("expands top-level roots with nested group descendants in order without duplicates", () => {
+      const archived = summary("archived-root", { archivedAt: "2026-09-02T00:00:00Z" });
+      const index = buildSidebarThreadGroupIndex([coordinator, a, b, c, unrelated, archived]);
+
+      const expanded = collectSidebarThreadsWithGroupDescendants(index, [
+        coordinator,
+        coordinator,
+        b,
+        unrelated,
+        archived,
+      ]);
+
+      expect(expanded.map((thread) => thread.id)).toEqual([
+        "coordinator",
+        "a",
+        "bb",
+        "c",
+        "unrelated",
+      ]);
     });
   });
 });
