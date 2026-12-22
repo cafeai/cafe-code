@@ -39,6 +39,7 @@ const hangPromptForever = process.env.CAFE_CODE_ACP_HANG_PROMPT_FOREVER === "1";
 const hangFirstPromptForever = process.env.CAFE_CODE_ACP_HANG_FIRST_PROMPT_FOREVER === "1";
 const hangUsageForever = process.env.CAFE_CODE_ACP_HANG_USAGE_FOREVER === "1";
 const hangRewindForever = process.env.CAFE_CODE_ACP_HANG_REWIND_FOREVER === "1";
+const hangRewindExecuteForever = process.env.CAFE_CODE_ACP_HANG_REWIND_EXECUTE_FOREVER === "1";
 const omitXAiPromptCompleteStopReason =
   process.env.CAFE_CODE_ACP_OMIT_XAI_PROMPT_COMPLETE_STOP_REASON === "1";
 const failLoadSession = process.env.CAFE_CODE_ACP_FAIL_LOAD_SESSION === "1";
@@ -1176,6 +1177,9 @@ const program = Effect.gen(function* () {
 
     if (method === "_x.ai/rewind/execute" || method === "x.ai/rewind/execute") {
       logRequest(method, params);
+      if (hangRewindExecuteForever) {
+        return Effect.never;
+      }
       const targetPromptIndex =
         typeof params === "object" &&
         params !== null &&

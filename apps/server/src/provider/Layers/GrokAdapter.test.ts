@@ -43,6 +43,7 @@ import {
 } from "../../mcp/sessionRuntime.ts";
 import { installSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
 import type { AcpSessionRuntime } from "../acp/AcpSessionRuntime.ts";
+import { isProviderRewindOutcomeUnknown } from "../Errors.ts";
 import type { GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import {
   GROK_TEST_CHILD_PID_LOG_PATH_ENV,
@@ -4050,6 +4051,102 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
           assert.equal(rewindExit._tag, "Failure");
         }).pipe(Effect.scoped);
       }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "holds messages sent while a finished turn is settling instead of interjecting into it",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-settling-turn-")),
+        );
+        const requestLogPath = NodePath.join(tempDir, "requests.jsonl");
+        const wrapper = yield* Effect.promise(() =>
+          makeMockGrokWrapper({
+            CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+            CAFE_CODE_ACP_HANG_USAGE_FOREVER: "1",
+          }),
+        );
+        const adapter = yield* makeTestAdapter(
+          wrapper,
+          { optionalUsageTimeout: "400 millis" },
+          { homePath: NodePath.join(tempDir, "grok-home") },
+        );
+        const threadId = ThreadId.make("grok-settling-turn");
+        yield* adapter.startSession({ threadId, cwd: tempDir, runtimeMode: "full-access" });
+        const first = yield* adapter.sendTurn({ threadId, input: "first" });
+        // Grok has answered the prompt; only the optional usage read is pending.
+        yield* waitForFileContent(requestLogPath, 80, "session/usage");
+
+        const steered = yield* adapter
+          .steerTurn({ threadId, expectedTurnId: first.turnId, input: "late guidance" })
+          .pipe(Effect.result);
+        assert.equal(steered._tag, "Failure");
+        if (steered._tag === "Failure") {
+          assert.include(steered.failure.message, "no active turn to steer");
+        }
+
+        const second = yield* adapter.sendTurn({ threadId, input: "second" });
+        assert.notEqual(second.turnId, first.turnId);
+        // Grok answers this prompt immediately too, so the next message arrives in
+        // the same gap and must start its own turn rather than being refused.
+        yield* Effect.sleep("100 millis");
+        const third = yield* adapter.sendTurn({ threadId, input: "third" });
+        assert.notEqual(third.turnId, second.turnId);
+        const requests = yield* waitForFileContent(requestLogPath, 80);
+        assert.notInclude(requests, "x.ai/interject");
+        assert.notInclude(requests, "late guidance");
+        yield* adapter.stopSession(threadId);
+      }).pipe(Effect.scoped, TestClock.withLive),
+  );
+
+  it.effect("reports an unanswered rewind as unverified instead of unchanged", () =>
+    Effect.gen(function* () {
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-unanswered-rewind-")),
+      );
+      const runRewind = (end: "timeout" | "stop", hang: "points" | "execute") =>
+        Effect.gen(function* () {
+          const requestLogPath = NodePath.join(tempDir, `requests-${end}-${hang}.jsonl`);
+          const wrapper = yield* Effect.promise(() =>
+            makeMockGrokWrapper({
+              CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+              ...(hang === "points"
+                ? { CAFE_CODE_ACP_HANG_REWIND_FOREVER: "1" }
+                : { CAFE_CODE_ACP_HANG_REWIND_EXECUTE_FOREVER: "1" }),
+            }),
+          );
+          const adapter = yield* makeTestAdapter(
+            wrapper,
+            end === "timeout" ? { rewindRequestTimeout: "250 millis" } : undefined,
+            { homePath: NodePath.join(tempDir, "grok-home") },
+          );
+          const threadId = ThreadId.make(`grok-unanswered-rewind-${end}-${hang}`);
+          yield* adapter.startSession({ threadId, cwd: tempDir, runtimeMode: "full-access" });
+          yield* adapter.sendTurn({ threadId, input: "turn to remove" });
+          yield* awaitSessionReadyLive(adapter, threadId);
+          const rewinding = yield* adapter
+            .rollbackThread(threadId, 1)
+            .pipe(Effect.result, Effect.forkChild);
+          yield* waitForFileContent(requestLogPath, 80, `rewind/${hang}`);
+          if (end === "stop") yield* adapter.stopSession(threadId);
+          const result = yield* Fiber.join(rewinding);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            // Only an execute that was already sent can have removed messages.
+            assert.equal(isProviderRewindOutcomeUnknown(result.failure), hang === "execute");
+          }
+          if (end === "timeout") {
+            // The chat stays usable; the reservation ended with the attempt.
+            const next = yield* adapter.sendTurn({ threadId, input: "after rewind" });
+            assert.ok(next.turnId);
+            yield* adapter.stopSession(threadId);
+          }
+        }).pipe(Effect.scoped);
+      yield* runRewind("timeout", "points");
+      yield* runRewind("timeout", "execute");
+      yield* runRewind("stop", "execute");
+    }).pipe(TestClock.withLive),
   );
 
   it.effect("cancels timed-out session/usage requests so no pending ACP entry leaks", () =>

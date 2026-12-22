@@ -69,8 +69,10 @@ import {
 import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
+  ProviderAdapterRewindOutcomeUnknownError,
   ProviderAdapterSessionNotFoundError,
   ProviderAdapterValidationError,
+  type ProviderAdapterError,
 } from "../Errors.ts";
 import { mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
 import type * as AcpSessionRuntime from "../acp/AcpSessionRuntime.ts";
@@ -252,6 +254,9 @@ interface GrokSessionContext {
   readonly stopSignal: Deferred.Deferred<void>;
   /** True while an out-of-lock rewind RPC is in flight on this session. */
   rewinding: boolean;
+  /** Set once Grok has answered the prompt but Cafe has not settled the turn yet.
+   * New messages wait for it; Stop and interrupt deliberately do not. */
+  promptSettlement: Deferred.Deferred<void> | undefined;
   stopped: boolean;
 }
 
@@ -2156,6 +2161,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               lastContextTokens: resumeCursor?.lastContextTokens,
               stopSignal: yield* Deferred.make<void>(),
               rewinding: false,
+              promptSettlement: undefined,
               stopped: false,
             };
             candidateContext = ctx;
@@ -2449,8 +2455,19 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         );
       });
 
+    // The optional usage and goal reads run outside the thread lock, after Grok
+    // has finished the prompt. A message accepted in that gap would be sent as
+    // an interjection to a turn that no longer runs and could be lost, so wait
+    // for the turn to settle first. The reads are bounded, so this wait is too.
+    const awaitPromptSettlement = (threadId: ThreadId) =>
+      Effect.suspend(() => {
+        const pending = sessions.get(threadId)?.promptSettlement;
+        return pending ? Deferred.await(pending) : Effect.void;
+      });
+
     const sendTurn: GrokAdapterShape["sendTurn"] = (input) =>
       Effect.gen(function* () {
+        yield* awaitPromptSettlement(input.threadId);
         // Older Grok CLIs (e.g. 1.0.4) do not expose `reasoning_effort` as a
         // live ACP session config option and require a restart-resume with
         // `--reasoning-effort`. Detect that before claiming the turn slot so
@@ -2728,6 +2745,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           }),
         );
         const promptSettled = yield* Ref.make(false);
+        const promptSettlement = yield* Deferred.make<void>();
         const promptRpcSucceeded = yield* Ref.make(false);
         const promptResultRef = yield* Ref.make<EffectAcpSchema.PromptResponse | undefined>(
           undefined,
@@ -2839,6 +2857,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 mapAcpToAdapterError(PROVIDER, input.threadId, "session/prompt", error),
               ),
             );
+
+          const answeredContext = sessions.get(input.threadId);
+          if (answeredContext?.runtimeId === prepared.runtimeId) {
+            answeredContext.promptSettlement = promptSettlement;
+          }
 
           const fetchedUsage = yield* fetchOptionalTurnUsage({
             acp: prepared.acp,
@@ -2987,6 +3010,15 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // genuine interruption avoids waiting on that same lock; normal ACP
           // success and failure exits still reconcile the turn exactly once.
           Effect.onExit((exit) => (Exit.hasInterrupts(exit) ? Effect.void : settlePromptAfterExit)),
+          Effect.ensuring(
+            Effect.suspend(() => {
+              const settledContext = sessions.get(input.threadId);
+              if (settledContext?.promptSettlement === promptSettlement) {
+                settledContext.promptSettlement = undefined;
+              }
+              return Deferred.succeed(promptSettlement, undefined);
+            }),
+          ),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.void
@@ -3017,6 +3049,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
     const steerTurn: GrokAdapterShape["steerTurn"] = (input) =>
       Effect.gen(function* () {
+        yield* awaitPromptSettlement(input.threadId);
         const prepared = yield* withThreadLock(
           input.threadId,
           Effect.gen(function* () {
@@ -3461,36 +3494,40 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           }),
         );
 
+        // Reading the rewind points changes nothing, so an unanswered read is an
+        // ordinary failure. An unanswered execute may still have removed the
+        // messages, so it must never be reported as "history unchanged".
         const runBoundedRewindRequest = (
           method: "rewind/points" | "rewind/execute",
           params: unknown,
-        ) =>
-          Effect.raceFirst(
+        ) => {
+          const unanswered = (detail: string): ProviderAdapterError =>
+            method === "rewind/execute"
+              ? new ProviderAdapterRewindOutcomeUnknownError({})
+              : new ProviderAdapterRequestError({
+                  provider: PROVIDER,
+                  method: `x.ai/${method}`,
+                  detail,
+                });
+          return Effect.raceFirst(
             requestGrokExtension(prepared.acp, method, params).pipe(
+              Effect.mapError((cause) =>
+                isAcpTerminalTransportError(cause)
+                  ? unanswered("The Grok process exited while rewinding.")
+                  : mapAcpToAdapterError(PROVIDER, threadId, `x.ai/${method}`, cause),
+              ),
               Effect.timeoutOrElse({
                 duration: rewindRequestTimeout,
-                orElse: () =>
-                  Effect.fail(
-                    EffectAcpErrors.AcpRequestError.internalError(
-                      `Grok ${method} request timed out.`,
-                    ),
-                  ),
+                orElse: () => Effect.fail(unanswered("Grok did not answer the rewind request.")),
               }),
             ),
             Deferred.await(prepared.stopSignal).pipe(
               Effect.andThen(
-                Effect.fail(
-                  EffectAcpErrors.AcpRequestError.internalError(
-                    "Grok session stopped while rewinding.",
-                  ),
-                ),
+                Effect.fail(unanswered("The Grok session was stopped while rewinding.")),
               ),
             ),
-          ).pipe(
-            Effect.mapError((cause) =>
-              mapAcpToAdapterError(PROVIDER, threadId, `x.ai/${method}`, cause),
-            ),
           );
+        };
 
         return yield* Effect.gen(function* () {
           const pointsRaw = yield* runBoundedRewindRequest("rewind/points", {
