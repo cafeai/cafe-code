@@ -268,6 +268,127 @@ describe("normalizeChatMarkdownMath", () => {
     );
   });
 
+  it("preserves standalone one-line display math containing pipe characters", () => {
+    const cases = [
+      { input: "$$ |x| = 1 $$", expectedBody: "|x| = 1" },
+      { input: "\\[P(A|B) = 1\\]", expectedBody: "P(A|B) = 1" },
+      {
+        input: "$$ \\|x\\|_2 = \\sqrt{x_1^2 + x_2^2} $$",
+        expectedBody: "\\|x\\|_2 = \\sqrt{x_1^2 + x_2^2}",
+      },
+      {
+        input: "\\[ P(A|B) = \\frac{P(A \\cap B)}{P(B)} \\]",
+        expectedBody: "P(A|B) = \\frac{P(A \\cap B)}{P(B)}",
+      },
+      {
+        input: "$$ \\left| x \\right| \\le 1 $$",
+        expectedBody: "\\left| x \\right| \\le 1",
+      },
+    ];
+
+    for (const { input, expectedBody } of cases) {
+      const normalized = normalizeChatMarkdownMath(input);
+      expect(normalized).not.toContain("$$\n$");
+      expect(normalized.trim().startsWith("$$\n")).toBe(true);
+      expect(normalized.trim().endsWith("\n$$")).toBe(true);
+      const body = normalized.trim().slice(3, -3).trim();
+      expect(body).toBe(expectedBody);
+      expect(() =>
+        katex.renderToString(body, { displayMode: true, throwOnError: true, trust: false }),
+      ).not.toThrow();
+    }
+  });
+
+  it("preserves consecutive pipe-containing display math lines and normalizes a following real GFM table", () => {
+    const markdown = [
+      "$$ |x| = 1 $$",
+      "\\[P(A|B) = 1\\]",
+      "$$ \\|v\\|_2 = 1 $$",
+      "$$ \\left| x \\right| = 1 $$",
+      "| Case | Expression |",
+      "|---|---|",
+      "| Header | $$x^2 + 1$$ |",
+    ].join("\n");
+
+    const normalized = normalizeChatMarkdownMath(markdown);
+    expect(normalized).toBe(
+      [
+        "$$",
+        " |x| = 1 ",
+        "$$",
+        "$$",
+        "P(A|B) = 1",
+        "$$",
+        "$$",
+        " \\|v\\|_2 = 1 ",
+        "$$",
+        "$$",
+        " \\left| x \\right| = 1 ",
+        "$$",
+        "| Case | Expression |",
+        "|---|---|",
+        "| Header | $x^2 + 1$ |",
+      ].join("\n"),
+    );
+  });
+
+  it("normalizes display math in pipe-optional, header, list, and blockquote GFM tables while preserving code", () => {
+    expect(
+      normalizeChatMarkdownMath(
+        [
+          "Case | $$a + b$$",
+          "--- | ---",
+          "Row | \\[x = 1\\]",
+          "Code | `$$literal$$` and $$y = 2$$",
+        ].join("\n"),
+      ),
+    ).toBe(
+      ["Case | $a + b$", "--- | ---", "Row | $x = 1$", "Code | `$$literal$$` and $y = 2$"].join(
+        "\n",
+      ),
+    );
+
+    expect(
+      normalizeChatMarkdownMath(
+        [
+          "- | Case | $$h = 1$$ |",
+          "  |---|---|",
+          "  | Row | $$x = 1$$ |",
+          "",
+          "> | Case | Expression |",
+          "> |---|---|",
+          "> | Row | \\[y = 2\\] |",
+        ].join("\n"),
+      ),
+    ).toBe(
+      [
+        "- | Case | $h = 1$ |",
+        "  |---|---|",
+        "  | Row | $x = 1$ |",
+        "",
+        "> | Case | Expression |",
+        "> |---|---|",
+        "> | Row | $y = 2$ |",
+      ].join("\n"),
+    );
+  });
+
+  it("does not produce broken nested math while a streaming table header awaits its delimiter row", () => {
+    const outerPipeHeader = "| Case | $$x = 1$$ |";
+    expect(normalizeChatMarkdownMath(outerPipeHeader)).toBe(outerPipeHeader);
+
+    const pipeOptionalHeader = "a | $$x = 1$$ | b";
+    expect(normalizeChatMarkdownMath(pipeOptionalHeader)).toBe(pipeOptionalHeader);
+
+    const slashHeader = "| Case | \\[x = 1\\] |";
+    const normalizedSlashHeader = normalizeChatMarkdownMath(slashHeader);
+    expect(normalizedSlashHeader).not.toContain("$$\n$");
+    expect(normalizedSlashHeader).toContain("$$\nx = 1\n$$");
+
+    const unclosedHeader = "| Case | $$x = 1";
+    expect(normalizeChatMarkdownMath(unclosedHeader)).toBe(unclosedHeader);
+  });
+
   it("does not rewrite display math delimiters inside non-math code fences", () => {
     const markdown = ["```text", "| Literal | $$x=1$$ |", "```"].join("\n");
     expect(normalizeChatMarkdownMath(markdown)).toBe(markdown);

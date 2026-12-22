@@ -696,16 +696,60 @@ function normalizeLatexDelimiters(text: string, markerPrefix: string | null): st
   return normalizeInlineSlashMathDelimiters(displayNormalized, markerPrefix);
 }
 
+const GFM_DELIMITER_ROW_CANDIDATE = /^[ \t>]*[|:-][ \t|:-]*\r?$/m;
+
+function collectGfmTableRowLines(text: string): ReadonlySet<number> {
+  const tree = markdownCodeParser.parse(text);
+  const pending: Array<typeof tree | (typeof tree.children)[number]> = [tree];
+  const rowLines = new Set<number>();
+
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node) continue;
+
+    if (node.type === "tableRow") {
+      const startLine = node.position?.start.line;
+      const endLine = node.position?.end.line;
+      if (startLine !== undefined && endLine !== undefined) {
+        for (let line = startLine; line <= endLine; line += 1) {
+          rowLines.add(line);
+        }
+      }
+      continue;
+    }
+
+    if ("children" in node && Array.isArray(node.children)) {
+      for (const child of node.children) {
+        pending.push(child);
+      }
+    }
+  }
+
+  return rowLines;
+}
+
 function normalizeTableRowMathDelimiters(text: string, markerPrefix: string | null): string {
-  if (!text.includes("|") || (!text.includes("$$") && !text.includes("\\["))) {
+  if (
+    !text.includes("|") ||
+    (!text.includes("$$") && !text.includes("\\[")) ||
+    // Parsing repeats for each streamed update, so do it only once a line that
+    // could be a table's delimiter row has arrived.
+    !GFM_DELIMITER_ROW_CANDIDATE.test(text)
+  ) {
+    return text;
+  }
+
+  const tableRowLines = collectGfmTableRowLines(text);
+  if (tableRowLines.size === 0) {
     return text;
   }
 
   const lines = text.split("\n");
   const output: string[] = [];
 
-  for (const line of lines) {
-    if (!line.includes("|") || (!line.includes("$$") && !line.includes("\\["))) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!;
+    if (!tableRowLines.has(lineIndex + 1) || (!line.includes("$$") && !line.includes("\\["))) {
       output.push(line);
       continue;
     }
@@ -2225,6 +2269,7 @@ function isStandaloneMathLine(line: string): boolean {
   const trimmed = line.trim();
   if (trimmed.length === 0) return true;
   if (trimmed.includes("`")) return false;
+  if (findNextUnescapedDelimiter(trimmed, "$", 0, trimmed.length) >= 0) return false;
   if (MARKDOWN_STRUCTURAL_LINE_PATTERN.test(trimmed)) return false;
   if (looksLikeWindowsFilesystemPath(trimmed)) return false;
   const isCompactColon = isStandaloneCompactTexColonLine(trimmed);
