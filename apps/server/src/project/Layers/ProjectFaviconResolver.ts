@@ -44,18 +44,67 @@ const ICON_SOURCE_FILES = [
   "src/index.html",
 ] as const;
 
-// Matches <link ...> tags or object-like icon metadata where rel/href can appear in any order.
-const LINK_ICON_HTML_RE =
-  /<link\b(?=[^>]*\brel=["'](?:icon|shortcut icon)["'])(?=[^>]*\bhref=["']([^"'?]+))[^>]*>/i;
-const LINK_ICON_OBJ_RE =
-  /(?=[^}]*\brel\s*:\s*["'](?:icon|shortcut icon)["'])(?=[^}]*\bhref\s*:\s*["']([^"'?]+))[^}]*/i;
+// Bound how much of each candidate source file we read through its file handle.
+// 256 KiB covers normal HTML/TSX head declarations while preventing multi-megabyte
+// bundles or inline data URIs from being read into memory.
+const MAX_ICON_SOURCE_BYTES = 256 * 1024;
+const textDecoder = new TextDecoder("utf-8");
+
+const HTML_REL_ICON_RE =
+  /(?:^|[\s/])rel\s{0,16}=\s{0,16}(?:"(?:icon|shortcut icon)"|'(?:icon|shortcut icon)')/i;
+const HTML_HREF_RE = /(?:^|[\s/])href\s{0,16}=\s{0,16}["']([^"'?]+)/i;
+const OBJ_REL_ICON_RE =
+  /\brel\s{0,16}:\s{0,16}(?:"(?:icon|shortcut icon)"|'(?:icon|shortcut icon)')/i;
+const OBJ_HREF_RE = /\bhref\s{0,16}:\s{0,16}["']([^"'?]+)/i;
+
+// Visit each <link ...> once. Caching the next '>' keeps a run of unclosed
+// '<link' openers linear instead of rescanning to the same '>' for each one.
+function extractHtmlLinkIconHref(source: string): string | null {
+  let nextGt = -1;
+  for (const match of source.matchAll(/<link\b/gi)) {
+    const bodyStart = match.index + match[0].length;
+    if (nextGt < bodyStart) {
+      nextGt = source.indexOf(">", bodyStart);
+      if (nextGt < 0) {
+        return null;
+      }
+    }
+    // An unclosed tag followed by another one does not own that tag's attributes.
+    const nextLt = source.indexOf("<", bodyStart);
+    if (nextLt >= 0 && nextLt < nextGt) {
+      continue;
+    }
+    const tagBody = source.slice(bodyStart, nextGt);
+    const href = HTML_REL_ICON_RE.test(tagBody) ? HTML_HREF_RE.exec(tagBody)?.[1] : undefined;
+    if (href) {
+      return href;
+    }
+  }
+  return null;
+}
+
+function objectIconHref(text: string): string | null {
+  return OBJ_REL_ICON_RE.test(text) ? (OBJ_HREF_RE.exec(text)?.[1] ?? null) : null;
+}
+
+// Object-like icon metadata, for example route head links. Each piece of text up
+// to a '}' is read at most twice, so the scan stays linear.
+function extractObjectIconHref(source: string): string | null {
+  for (const segment of source.split("}")) {
+    // Prefer the innermost object, so rel and href come from the same entry. Fall
+    // back to the whole piece for an entry with a nested object or template after
+    // them, such as { rel: "icon", href: "/a.svg", attrs: { ... } }.
+    const href = objectIconHref(segment.slice(segment.lastIndexOf("{") + 1));
+    const found = href ?? objectIconHref(segment);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
 
 function extractIconHref(source: string): string | null {
-  const htmlMatch = source.match(LINK_ICON_HTML_RE);
-  if (htmlMatch?.[1]) return htmlMatch[1];
-  const objMatch = source.match(LINK_ICON_OBJ_RE);
-  if (objMatch?.[1]) return objMatch[1];
-  return null;
+  return extractHtmlLinkIconHref(source) ?? extractObjectIconHref(source);
 }
 
 export const makeProjectFaviconResolver = Effect.gen(function* () {
@@ -90,6 +139,29 @@ export const makeProjectFaviconResolver = Effect.gen(function* () {
     return null;
   });
 
+  const readSourcePrefix = Effect.fn("ProjectFaviconResolver.readSourcePrefix")(function* (
+    sourcePath: string,
+  ): Effect.fn.Return<string | null> {
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fileSystem.open(sourcePath, { flag: "r" });
+        const buffer = new Uint8Array(MAX_ICON_SOURCE_BYTES);
+        let totalRead = 0;
+        while (totalRead < MAX_ICON_SOURCE_BYTES) {
+          const bytesRead = Number(yield* file.read(buffer.subarray(totalRead)));
+          if (bytesRead <= 0) {
+            break;
+          }
+          totalRead += bytesRead;
+        }
+        if (totalRead === 0) {
+          return null;
+        }
+        return textDecoder.decode(buffer.subarray(0, totalRead));
+      }),
+    ).pipe(Effect.catch(() => Effect.succeed(null)));
+  });
+
   const resolvePath: ProjectFaviconResolverShape["resolvePath"] = Effect.fn(
     "ProjectFaviconResolver.resolvePath",
   )(function* (cwd: string): Effect.fn.Return<string | null> {
@@ -103,9 +175,7 @@ export const makeProjectFaviconResolver = Effect.gen(function* () {
 
     for (const sourceFile of ICON_SOURCE_FILES) {
       const sourcePath = path.join(cwd, sourceFile);
-      const source = yield* fileSystem
-        .readFileString(sourcePath)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const source = yield* readSourcePrefix(sourcePath);
       if (!source) {
         continue;
       }
