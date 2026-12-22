@@ -2552,7 +2552,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               providerService: {
                 loginProvider: () =>
                   Effect.die("Login must not refresh the daemon's separate snapshot"),
-                listSessions: () =>
+                // A stray session left on this account by a provider switch is
+                // omitted here, so the sign-in guard may not rely on it.
+                listSessions: () => Effect.die("Login must read every live session"),
+                listAllLiveSessions: () =>
                   Effect.sync(() => {
                     inventoryReads++;
                     return [];

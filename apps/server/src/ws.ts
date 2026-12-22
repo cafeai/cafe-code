@@ -2340,7 +2340,7 @@ const makeWsRpcLayer = (
               ? { expiresAt: DateTime.toEpochMillis(currentSession.expiresAt) }
               : {}),
             ownedLoginIds: ownedProviderLoginIds,
-            listSessions: providerService.listSessions(),
+            listSessions: (providerService.listAllLiveSessions ?? providerService.listSessions)(),
             ...(providerRegistry.loginProviderDeviceCode
               ? {
                   login: (inventory) => providerRegistry.loginProviderDeviceCode!(input, inventory),
@@ -2399,7 +2399,10 @@ const makeWsRpcLayer = (
                   reason: "Native account sign-in is unavailable on this server.",
                 });
               return yield* providerRegistry
-                .loginProvider(input, providerService.listSessions())
+                .loginProvider(
+                  input,
+                  (providerService.listAllLiveSessions ?? providerService.listSessions)(),
+                )
                 .pipe(
                   Effect.mapError(
                     (error) =>

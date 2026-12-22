@@ -868,6 +868,10 @@ export const ProviderDaemonRpcRequest = Schema.Union([
     payload: Schema.Struct({}),
   }),
   Schema.Struct({
+    method: Schema.Literal("listAllLiveSessions"),
+    payload: Schema.Struct({}),
+  }),
+  Schema.Struct({
     method: Schema.Literal("getSession"),
     payload: Schema.Struct({
       threadId: ThreadId,
@@ -954,6 +958,7 @@ export const ProviderDaemonRpcResultByMethod = {
   quiesceThreadForHardDelete: Schema.Void,
   restartProviderRuntime: ProviderDaemonRuntimeRestartResult,
   listSessions: Schema.Array(ProviderSession),
+  listAllLiveSessions: Schema.Array(ProviderSession),
   getSession: Schema.NullOr(ProviderSession),
   getCapabilities: ProviderDaemonAdapterCapabilities,
   getInstanceInfo: ProviderDaemonInstanceRoutingInfo,

@@ -3724,43 +3724,61 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       )
       .pipe(Effect.asVoid);
 
+  const reportedBindingMismatches = new Set<string>();
   const enrichSessionWithBinding = (
     operation: string,
     session: ProviderSession,
     binding: ProviderRuntimeBinding | undefined,
-  ): Effect.Effect<ProviderSession> =>
+  ): Effect.Effect<Option.Option<ProviderSession>> =>
     Effect.gen(function* () {
       if (!binding) {
-        return session;
+        return Option.some(session);
       }
 
+      const bindingInstanceId = dieOnMissingBindingInstanceId(operation, binding);
+      if (
+        binding.provider !== session.provider ||
+        bindingInstanceId !== session.providerInstanceId
+      ) {
+        // A chat switching providers briefly has both old and new adapter
+        // sessions alive before the binding updates, and a failed stop leaves
+        // the old session behind afterward. Never fail listing for unrelated
+        // chats or enrich a mismatched session with the current binding's cursor.
+        // Inventory is read many times a minute; report each stray once.
+        const mismatch = JSON.stringify([
+          session.threadId,
+          session.providerInstanceId,
+          session.subagentRuntimeId ?? null,
+          bindingInstanceId,
+        ]);
+        if (!reportedBindingMismatches.has(mismatch)) {
+          if (reportedBindingMismatches.size >= 256) reportedBindingMismatches.clear();
+          reportedBindingMismatches.add(mismatch);
+          yield* Effect.logWarning("provider.session.binding-mismatch", {
+            operation,
+            threadId: session.threadId,
+            sessionProvider: session.provider,
+            sessionInstanceId: session.providerInstanceId,
+            bindingProvider: binding.provider,
+            bindingInstanceId,
+          });
+        }
+        return Option.none();
+      }
       const overrides: {
         resumeCursor?: ProviderSession["resumeCursor"];
         runtimeMode?: ProviderSession["runtimeMode"];
         providerInstanceId?: ProviderSession["providerInstanceId"];
-      } = {};
-      overrides.providerInstanceId = dieOnMissingBindingInstanceId(operation, binding);
-      if (binding.provider !== session.provider) {
-        return yield* Effect.die(
-          new Error(
-            `${operation}: thread '${session.threadId}' is active on provider '${session.provider}' but persisted binding names provider '${binding.provider}'.`,
-          ),
-        );
-      }
-      if (overrides.providerInstanceId !== session.providerInstanceId) {
-        return yield* Effect.die(
-          new Error(
-            `${operation}: thread '${session.threadId}' is active on provider instance '${session.providerInstanceId}' but persisted binding names '${overrides.providerInstanceId}'.`,
-          ),
-        );
-      }
+      } = {
+        providerInstanceId: bindingInstanceId,
+      };
       if (session.resumeCursor === undefined && binding.resumeCursor !== undefined) {
         overrides.resumeCursor = binding.resumeCursor;
       }
       if (binding.runtimeMode !== undefined) {
         overrides.runtimeMode = binding.runtimeMode;
       }
-      return Object.assign({}, session, overrides);
+      return Option.some(Object.assign({}, session, overrides));
     });
 
   const readBindingsForThreadIds = (threadIds: ReadonlyArray<ThreadId>) =>
@@ -3804,46 +3822,75 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
       const sessions: ProviderSession[] = [];
       for (const session of activeSessions) {
-        sessions.push(
-          yield* enrichSessionWithBinding(
-            "ProviderService.listSessions",
-            session,
-            bindingsByThreadId.get(session.threadId),
-          ),
+        const enriched = yield* enrichSessionWithBinding(
+          "ProviderService.listSessions",
+          session,
+          bindingsByThreadId.get(session.threadId),
         );
+        if (Option.isSome(enriched)) {
+          sessions.push(enriched.value);
+        }
       }
       yield* refreshRuntimeOwnerHeartbeats(sessions, adapters);
       return sessions;
     },
   );
 
+  const listAllLiveSessions: NonNullable<ProviderServiceShape["listAllLiveSessions"]> = Effect.fn(
+    "listAllLiveSessions",
+  )(function* () {
+    const { sessions } = yield* readAdapterSessions;
+    return sessions;
+  });
+
   const getSession: NonNullable<ProviderServiceShape["getSession"]> = Effect.fn("getSession")(
     function* (threadId: ThreadId) {
       const currentAdapters = yield* getAdapterEntries;
-      let activeSession: ProviderSession | undefined;
-      for (const [instanceId, adapter] of currentAdapters) {
-        const candidate = adapter.getSession
-          ? Option.getOrUndefined(yield* adapter.getSession(threadId))
-          : (yield* adapter.listSessions()).find((session) => session.threadId === threadId);
-        if (candidate) {
-          activeSession = {
-            ...candidate,
-            providerInstanceId: instanceId,
-          };
-          break;
-        }
-      }
-      if (!activeSession) {
-        return Option.none<ProviderSession>();
-      }
       const binding = Option.getOrUndefined(
         yield* directory
           .getBinding(threadId)
           .pipe(Effect.orElseSucceed(() => Option.none<ProviderRuntimeBinding>())),
       );
-      return Option.some(
-        yield* enrichSessionWithBinding("ProviderService.getSession", activeSession, binding),
-      );
+      if (binding) {
+        const bindingInstanceId = dieOnMissingBindingInstanceId(
+          "ProviderService.getSession",
+          binding,
+        );
+        const ownerEntry = currentAdapters.find(
+          ([instanceId, adapter]) =>
+            instanceId === bindingInstanceId && adapter.provider === binding.provider,
+        );
+        if (!ownerEntry) {
+          return Option.none<ProviderSession>();
+        }
+        const [instanceId, adapter] = ownerEntry;
+        const candidate = adapter.getSession
+          ? Option.getOrUndefined(yield* adapter.getSession(threadId))
+          : (yield* adapter.listSessions()).find((session) => session.threadId === threadId);
+        if (!candidate) {
+          return Option.none<ProviderSession>();
+        }
+        return yield* enrichSessionWithBinding(
+          "ProviderService.getSession",
+          {
+            ...candidate,
+            providerInstanceId: instanceId,
+          },
+          binding,
+        );
+      }
+      for (const [instanceId, adapter] of currentAdapters) {
+        const candidate = adapter.getSession
+          ? Option.getOrUndefined(yield* adapter.getSession(threadId))
+          : (yield* adapter.listSessions()).find((session) => session.threadId === threadId);
+        if (candidate) {
+          return Option.some({
+            ...candidate,
+            providerInstanceId: instanceId,
+          });
+        }
+      }
+      return Option.none<ProviderSession>();
     },
   );
 
@@ -4741,6 +4788,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     quiesceThreadForHardDelete,
     restartProviderRuntime,
     listSessions,
+    listAllLiveSessions,
     getSession,
     getCapabilities,
     getInstanceInfo,

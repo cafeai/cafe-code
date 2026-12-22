@@ -1583,6 +1583,52 @@ const makeRemoteProviderService = Effect.gen(function* () {
     });
 
   const getSessionSupport = new WeakMap<ProviderDaemonClientConfig, "confirmed" | "unsupported">();
+  const listAllLiveSessionsSupport = new WeakMap<
+    ProviderDaemonClientConfig,
+    "confirmed" | "unsupported"
+  >();
+
+  const queryAllLiveSessionsOnConfig = (config: ProviderDaemonClientConfig) => {
+    const fallbackOnConfig = () => guardedRpcOn(config, { method: "listSessions", payload: {} });
+    if (listAllLiveSessionsSupport.get(config) === "unsupported") {
+      return fallbackOnConfig();
+    }
+    return guardedRpcOn(config, { method: "listAllLiveSessions", payload: {} }).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          listAllLiveSessionsSupport.set(config, "confirmed");
+        }),
+      ),
+      Effect.catch((error) => {
+        if (
+          listAllLiveSessionsSupport.get(config) !== "confirmed" &&
+          isUnsupportedRemoteMethodError(error)
+        ) {
+          listAllLiveSessionsSupport.set(config, "unsupported");
+          return fallbackOnConfig();
+        }
+        return Effect.fail(error);
+      }),
+    );
+  };
+
+  const listAllLiveSessions: NonNullable<ProviderServiceShape["listAllLiveSessions"]> = () =>
+    Effect.gen(function* () {
+      const allSessions: ProviderSession[] = [];
+      for (const handle of drainingHandles) {
+        if (handle.retired) continue;
+        const result = yield* queryAllLiveSessionsOnConfig(handle.config).pipe(Effect.result);
+        if (result._tag === "Failure") {
+          if (yield* retireMissingDrain(handle, result)) continue;
+          return yield* result.failure;
+        }
+        if (handle.retired) continue;
+        allSessions.push(...result.success);
+      }
+      const primarySessions = yield* queryAllLiveSessionsOnConfig(daemonConfig);
+      allSessions.push(...primarySessions);
+      return allSessions;
+    }).pipe(recoverRemoteSessionInventory);
 
   const listSessions: ProviderServiceShape["listSessions"] = () =>
     Effect.gen(function* () {
@@ -1854,6 +1900,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
         };
       }),
     listSessions,
+    listAllLiveSessions,
     isSessionDraining: (threadId) => targetHandleForThread(threadId) !== undefined,
     getSession: (threadId) => {
       if (hardDeleteRetiredThreadIds.has(String(threadId))) {

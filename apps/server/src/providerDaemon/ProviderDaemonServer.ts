@@ -1219,6 +1219,8 @@ const executeRpcRequest = (
       return providerService.restartProviderRuntime(request.payload);
     case "listSessions":
       return providerService.listSessions();
+    case "listAllLiveSessions":
+      return (providerService.listAllLiveSessions ?? providerService.listSessions)();
     case "getSession":
       return providerService.getSession
         ? providerService.getSession(request.payload.threadId).pipe(Effect.map(Option.getOrNull))
@@ -1927,7 +1929,9 @@ const runProviderDaemonServerInternal = (
       let lastQuietJournalCursor = -1;
       while (!retirementReserved) {
         const nowMs = performance.now();
-        const sessions = yield* providerService.listSessions();
+        const readAllLiveSessions =
+          providerService.listAllLiveSessions ?? providerService.listSessions;
+        const sessions = yield* readAllLiveSessions();
         const liveSessionKeys = new Set<string>();
         const reapTargets: Array<{
           readonly threadId: ThreadId;
@@ -1973,8 +1977,7 @@ const runProviderDaemonServerInternal = (
           }
         }
 
-        const remainingSessions =
-          reapTargets.length > 0 ? yield* providerService.listSessions() : sessions;
+        const remainingSessions = reapTargets.length > 0 ? yield* readAllLiveSessions() : sessions;
         if (
           remainingSessions.length === 0 &&
           runningRpcCount === 0 &&
@@ -2331,7 +2334,7 @@ const runProviderDaemonServerInternal = (
           const health = await runProviderEffect(
             Effect.gen(function* () {
               const [sessions, inventorySnapshot] = yield* Effect.all([
-                providerService.listSessions(),
+                (providerService.listAllLiveSessions ?? providerService.listSessions)(),
                 runtimeInventory.snapshot,
               ]);
               const journalSnapshot = yield* journal.snapshot;

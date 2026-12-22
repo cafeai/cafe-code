@@ -55,6 +55,7 @@ export function providerDaemonRequestThreadIds(
     case "loginProvider":
     case "restartProviderRuntime":
     case "listSessions":
+    case "listAllLiveSessions":
     case "getCapabilities":
     case "getInstanceInfo":
       return [];

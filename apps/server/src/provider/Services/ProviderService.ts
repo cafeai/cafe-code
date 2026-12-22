@@ -249,6 +249,14 @@ export interface ProviderServiceShape {
   readonly listSessions: () => Effect.Effect<ReadonlyArray<ProviderSession>>;
 
   /**
+   * List every live adapter session across all registered adapters without
+   * omitting sessions whose persisted thread binding currently points elsewhere
+   * (e.g. mid-switch or after a failed stale-session stop). Used by daemon
+   * draining and account-login guards so leftover live sessions stay visible.
+   */
+  readonly listAllLiveSessions?: () => Effect.Effect<ReadonlyArray<ProviderSession>>;
+
+  /**
    * Read the active provider session for a single thread, if any.
    * Optional so narrow test doubles fall back to `listSessions`.
    */

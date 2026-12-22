@@ -5259,8 +5259,8 @@ routing.layer("ProviderServiceLive routing", (it) => {
       });
 
       remainingBindingReads = 1;
-      const exit = yield* Effect.exit(provider.listSessions());
-      assert.equal(Exit.hasDies(exit), true);
+      const conflictingSessions = yield* provider.listSessions();
+      assert.deepEqual(conflictingSessions, []);
       yield* directory.upsert({
         threadId,
         provider: ProviderDriverKind.make("codex"),
@@ -7635,6 +7635,239 @@ it.effect(
           readPersistedBindingContinuationKey(refreshed.runtimePayload),
           "claude:home:/shared",
         );
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "listSessions and getSession keep other chats healthy while one chat is mid-switch across providers",
+  () =>
+    Effect.gen(function* () {
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+      const stopEntered = yield* Deferred.make<void>();
+      const releaseStop = yield* Deferred.make<void>();
+      const originalCodexStop = codex.adapter.stopSession;
+
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: {
+          ...codex.adapter,
+          stopSession: (threadId) =>
+            Deferred.succeed(stopEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseStop)),
+              Effect.andThen(originalCodexStop(threadId)),
+            ),
+        },
+        [CLAUDE_AGENT_DRIVER]: claude.adapter,
+      });
+
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provideMerge(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadA = asThreadId("thread-switch-a");
+        const threadB = asThreadId("thread-other-b");
+
+        yield* provider.startSession(threadA, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId: threadA,
+          cwd: "/tmp/project-a",
+          runtimeMode: "full-access",
+        });
+        yield* provider.startSession(threadB, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId: threadB,
+          cwd: "/tmp/project-b",
+          runtimeMode: "full-access",
+        });
+
+        // Start switching chat A from Codex to Claude; pause inside Codex's
+        // stopSession so both the old Codex session and new Claude session
+        // exist simultaneously while A's persisted binding still points to Codex.
+        const switchFiber = yield* provider
+          .startSession(threadA, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAgentInstanceId,
+            threadId: threadA,
+            cwd: "/tmp/project-a",
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(stopEntered);
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const midSwitchSessions = yield* provider.listSessions();
+            const midSwitchB = midSwitchSessions.find((session) => session.threadId === threadB);
+            assert.isDefined(midSwitchB);
+            assert.equal(midSwitchB?.provider, CLAUDE_AGENT_DRIVER);
+            assert.equal(midSwitchB?.providerInstanceId, claudeAgentInstanceId);
+
+            const midSwitchAEntries = midSwitchSessions.filter(
+              (session) => session.threadId === threadA,
+            );
+            assert.lengthOf(midSwitchAEntries, 1);
+            assert.equal(midSwitchAEntries[0]?.provider, CODEX_DRIVER);
+            assert.equal(midSwitchAEntries[0]?.providerInstanceId, codexInstanceId);
+
+            const midSwitchGetA = yield* provider.getSession!(threadA);
+            assert.equal(Option.isSome(midSwitchGetA), true);
+            if (Option.isSome(midSwitchGetA)) {
+              assert.equal(midSwitchGetA.value.provider, CODEX_DRIVER);
+              assert.equal(midSwitchGetA.value.providerInstanceId, codexInstanceId);
+            }
+
+            // Raw live adapter inventory still sees both A's old and new sessions plus B.
+            const midSwitchAllLive = yield* provider.listAllLiveSessions!();
+            assert.lengthOf(
+              midSwitchAllLive.filter((session) => session.threadId === threadA),
+              2,
+            );
+            assert.isDefined(midSwitchAllLive.find((session) => session.threadId === threadB));
+          }),
+          Deferred.succeed(releaseStop, undefined),
+        );
+
+        // Release old Codex stop so the switch finishes and updates A's binding to Claude.
+        yield* Fiber.join(switchFiber);
+
+        const postSwitchSessions = yield* provider.listSessions();
+        const postSwitchB = postSwitchSessions.find((session) => session.threadId === threadB);
+        assert.isDefined(postSwitchB);
+        assert.equal(postSwitchB?.provider, CLAUDE_AGENT_DRIVER);
+
+        const postSwitchAEntries = postSwitchSessions.filter(
+          (session) => session.threadId === threadA,
+        );
+        assert.lengthOf(postSwitchAEntries, 1);
+        assert.equal(postSwitchAEntries[0]?.provider, CLAUDE_AGENT_DRIVER);
+        assert.equal(postSwitchAEntries[0]?.providerInstanceId, claudeAgentInstanceId);
+
+        const postSwitchGetA = yield* provider.getSession!(threadA);
+        assert.equal(Option.isSome(postSwitchGetA), true);
+        if (Option.isSome(postSwitchGetA)) {
+          assert.equal(postSwitchGetA.value.provider, CLAUDE_AGENT_DRIVER);
+          assert.equal(postSwitchGetA.value.providerInstanceId, claudeAgentInstanceId);
+        }
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "listSessions and getSession stay truthful when stopping the old provider fails during a switch",
+  () =>
+    Effect.gen(function* () {
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: {
+          ...codex.adapter,
+          stopSession: () =>
+            Effect.fail(
+              new ProviderAdapterRequestError({
+                provider: CODEX_DRIVER,
+                method: "stopSession",
+                detail: "simulated stop failure",
+              }),
+            ),
+        },
+        [CLAUDE_AGENT_DRIVER]: claude.adapter,
+      });
+
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provideMerge(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadA = asThreadId("thread-failed-stop-a");
+        const threadB = asThreadId("thread-healthy-b");
+
+        yield* provider.startSession(threadA, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId: threadA,
+          cwd: "/tmp/project-a",
+          runtimeMode: "full-access",
+        });
+        yield* provider.startSession(threadB, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId: threadB,
+          cwd: "/tmp/project-b",
+          runtimeMode: "full-access",
+        });
+
+        // Switch chat A from Codex to Claude; Codex stopSession fails so the
+        // stale Codex session remains live in the Codex adapter even after
+        // A's persisted binding moves to Claude.
+        yield* provider.startSession(threadA, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId: threadA,
+          cwd: "/tmp/project-a",
+          runtimeMode: "full-access",
+        });
+
+        const sessions = yield* provider.listSessions();
+        const sessionB = sessions.find((session) => session.threadId === threadB);
+        assert.isDefined(sessionB);
+        assert.equal(sessionB?.provider, CLAUDE_AGENT_DRIVER);
+
+        const entriesA = sessions.filter((session) => session.threadId === threadA);
+        assert.lengthOf(entriesA, 1);
+        assert.equal(entriesA[0]?.provider, CLAUDE_AGENT_DRIVER);
+        assert.equal(entriesA[0]?.providerInstanceId, claudeAgentInstanceId);
+
+        // getSession must return the binding-owned Claude session rather than
+        // breaking early on the stale Codex session that comes first in adapter order.
+        const getA = yield* provider.getSession!(threadA);
+        assert.equal(Option.isSome(getA), true);
+        if (Option.isSome(getA)) {
+          assert.equal(getA.value.provider, CLAUDE_AGENT_DRIVER);
+          assert.equal(getA.value.providerInstanceId, claudeAgentInstanceId);
+        }
+
+        // Stopping the new Claude session leaves only the failed-to-stop stale
+        // Codex session behind; it must never be reported as chat A's owner.
+        yield* provider.stopSession({ threadId: threadA });
+        const afterStopSessions = yield* provider.listSessions();
+        assert.isUndefined(afterStopSessions.find((session) => session.threadId === threadA));
+        assert.isDefined(afterStopSessions.find((session) => session.threadId === threadB));
+        assert.equal(Option.isNone(yield* provider.getSession!(threadA)), true);
+
+        // Daemon draining and account-login checks still see the leftover live
+        // Codex session without giving it Claude's resume cursor.
+        const leftoverAllLive = yield* provider.listAllLiveSessions!();
+        const leftoverCodexA = leftoverAllLive.find(
+          (session) =>
+            session.threadId === threadA && session.providerInstanceId === codexInstanceId,
+        );
+        assert.isDefined(leftoverCodexA);
+        assert.equal(leftoverCodexA?.provider, CODEX_DRIVER);
+        assert.notDeepEqual(leftoverCodexA?.resumeCursor, { resume: CLAUDE_HISTORY_ROOT });
       }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
