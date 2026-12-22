@@ -10,7 +10,12 @@
  *
  * @module OrchestrationEngineService
  */
-import type { OrchestrationCommand, OrchestrationEvent, ThreadId } from "@cafecode/contracts";
+import type {
+  IsoDateTime,
+  OrchestrationCommand,
+  OrchestrationEvent,
+  ThreadId,
+} from "@cafecode/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Stream from "effect/Stream";
@@ -49,12 +54,28 @@ export interface OrchestrationEngineShape {
   ) => Effect.Effect<{ sequence: number }, OrchestrationDispatchError, never>;
 
   /**
+   * Commit to one permanent deletion before anything irreversible happens.
+   * Providers and ingestion are fenced for the whole process lifetime before
+   * the durable tombstone exists, so a restore accepted in between would bring
+   * back a chat that can never run again. Once this resolves, the engine
+   * refuses to restore the thread until its purge finishes. It fails without
+   * reserving anything when `expectedDeletedAt` no longer matches.
+   *
+   * Optional so narrow test doubles need not model permanent deletion.
+   */
+  readonly reserveThreadForHardDelete?: (input: {
+    readonly threadId: ThreadId;
+    readonly expectedDeletedAt?: IsoDateTime | undefined;
+  }) => Effect.Effect<void, OrchestrationThreadHardDeleteError, never>;
+
+  /**
    * Serialize a permanent thread-identity fence behind all commands already
    * accepted by this engine. Once this resolves, later commands observe the
    * thread as absent and the database rejects stale cross-process writes.
    */
   readonly retireThreadForHardDelete: (input: {
     readonly threadId: ThreadId;
+    readonly expectedDeletedAt?: IsoDateTime | undefined;
   }) => Effect.Effect<void, OrchestrationThreadHardDeleteError, never>;
 
   /**

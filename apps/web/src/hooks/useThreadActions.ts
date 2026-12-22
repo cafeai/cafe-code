@@ -7,6 +7,7 @@ import {
   scopeThreadRef,
 } from "@cafecode/client-runtime";
 import {
+  type IsoDateTime,
   type ScopedThreadRef,
   ThreadId,
   type ThreadGroupId,
@@ -469,12 +470,17 @@ export function useThreadActions() {
       opts: {
         readonly confirm?: boolean;
         readonly refresh?: boolean;
+        readonly expectedDeletedAt?: IsoDateTime | undefined;
         readonly historyTicket?: string | undefined;
         readonly collectHistory?: (
           history: import("@cafecode/contracts").ThreadHistoryOutcome,
         ) => void;
       } = {},
-    ) => {
+    ): Promise<
+      | { readonly deleted: true }
+      | { readonly deleted: false; readonly skippedReason: "restored" }
+      | undefined
+    > => {
       const api = readEnvironmentApi(target.environmentId);
       // An unavailable exact environment is a refused action, never a completed
       // purge. Callers must retain their view/recovery state on this failure.
@@ -493,7 +499,7 @@ export function useThreadActions() {
       let historyTicket = opts.historyTicket;
       if (opts.confirm !== false) {
         const localApi = readLocalApi();
-        if (!localApi) return;
+        if (!localApi) return undefined;
         const tickets = await reviewPermanentDeletion(
           [target],
           [
@@ -508,7 +514,7 @@ export function useThreadActions() {
           uiLocale,
           localApi.dialogs.confirm,
         );
-        if (!tickets) return;
+        if (!tickets) return undefined;
         historyTicket = tickets.get(scopedThreadKey(target));
       }
 
@@ -516,8 +522,17 @@ export function useThreadActions() {
       const result = await api.orchestration.hardDeleteThread({
         threadId: target.threadId,
         ...(historyTicket ? { historyTicket } : {}),
+        ...(opts.expectedDeletedAt !== undefined
+          ? { expectedDeletedAt: opts.expectedDeletedAt }
+          : {}),
       });
       if (!result.deleted) {
+        if (result.skippedReason === "restored") {
+          if (opts.refresh !== false) {
+            refreshDeletedThreadsForEnvironment(target.environmentId);
+          }
+          return { deleted: false, skippedReason: "restored" } as const;
+        }
         throw new Error(
           uiText("Permanent deletion was not confirmed.", undefined, undefined, uiLocale),
         );
@@ -531,6 +546,7 @@ export function useThreadActions() {
       if (opts.refresh !== false) {
         refreshDeletedThreadsForEnvironment(target.environmentId);
       }
+      return { deleted: true } as const;
     },
     [clearComposerDraftForThread, uiLocale],
   );

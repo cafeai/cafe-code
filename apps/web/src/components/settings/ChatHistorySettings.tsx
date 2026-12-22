@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
-import { type ScopedThreadRef } from "@cafecode/contracts";
+import { type IsoDateTime, type ScopedThreadRef } from "@cafecode/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { useBusyKeys } from "../../hooks/useBusyKeys";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
@@ -41,7 +41,7 @@ import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   buildEmptyRecycleBinConfirmationMessage,
-  collectRecentlyDeletedThreadRefs,
+  collectRecentlyDeletedThreadTargets,
 } from "./SettingsPanels.logic";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -474,9 +474,13 @@ export function ArchivedThreadsPanel() {
  */
 function DeletedThreadGroupsSection({
   entries,
+  disabled,
+  onBusyChange,
   onChanged,
 }: {
   entries: readonly DeletedThreadGroupEntry[];
+  disabled: boolean;
+  onBusyChange: (busy: boolean) => void;
   onChanged: () => void;
 }) {
   const uiLocale = useUiLocale();
@@ -484,9 +488,12 @@ function DeletedThreadGroupsSection({
   const { restoreThreadGroup, hardDeleteThread } = useThreadActions();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   if (entries.length === 0) return null;
+  const actionsDisabled = disabled || busyKey !== null;
 
   const restore = async (entry: DeletedThreadGroupEntry) => {
+    if (actionsDisabled) return;
     setBusyKey(entry.group.id);
+    onBusyChange(true);
     try {
       await restoreThreadGroup(entry.environmentId, entry.group.id);
       onChanged();
@@ -497,10 +504,12 @@ function DeletedThreadGroupsSection({
       );
     } finally {
       setBusyKey(null);
+      onBusyChange(false);
     }
   };
 
   const deleteForever = async (entry: DeletedThreadGroupEntry) => {
+    if (actionsDisabled) return;
     const api = readWorkspaceApi();
     if (!api) return;
     const tickets = await reviewPermanentDeletion(
@@ -517,12 +526,14 @@ function DeletedThreadGroupsSection({
     if (!tickets) return;
     const outcomes: ThreadHistoryOutcome[] = [];
     setBusyKey(entry.group.id);
+    onBusyChange(true);
     let deleted = 0;
     try {
       for (const threadId of entry.threadIds) {
         const ref = scopeThreadRef(entry.environmentId, threadId);
         const historyTicket = tickets.get(scopedThreadKey(ref));
-        await hardDeleteThread(ref, {
+        const result = await hardDeleteThread(ref, {
+          expectedDeletedAt: entry.group.deletedAt,
           ...(historyTicket
             ? {
                 historyTicket,
@@ -532,6 +543,9 @@ function DeletedThreadGroupsSection({
           confirm: false,
           refresh: false,
         });
+        if (result?.deleted === false && result.skippedReason === "restored") {
+          continue;
+        }
         deleted += 1;
       }
     } catch {
@@ -553,6 +567,7 @@ function DeletedThreadGroupsSection({
     } finally {
       reportHistoryDeletion(outcomes, uiLocale);
       setBusyKey(null);
+      onBusyChange(false);
       onChanged();
     }
   };
@@ -565,7 +580,7 @@ function DeletedThreadGroupsSection({
       {entries.map((entry) => (
         <SwipeableRow
           key={`${entry.environmentId}:${entry.group.id}`}
-          disabled={busyKey !== null}
+          disabled={actionsDisabled}
           leftAction={{
             label: uiText("Restore", undefined, undefined, uiLocale),
             icon: ArchiveRestoreIcon,
@@ -597,7 +612,7 @@ function DeletedThreadGroupsSection({
                   type="button"
                   variant="outline"
                   size="xs"
-                  disabled={busyKey !== null}
+                  disabled={actionsDisabled}
                   onClick={() => void restore(entry)}
                 >
                   {uiText("Restore group", undefined, undefined, uiLocale)}
@@ -605,7 +620,7 @@ function DeletedThreadGroupsSection({
                 <RowIconAction
                   label={uiText("Delete group forever", undefined, undefined, uiLocale)}
                   icon={Trash2Icon}
-                  disabled={busyKey !== null}
+                  disabled={actionsDisabled}
                   destructive
                   onClick={() => void deleteForever(entry)}
                 />
@@ -629,6 +644,7 @@ export function RecentlyDeletedThreadsPanel() {
   const { restoreThread, hardDeleteThread } = useThreadActions();
   const { busyKeys, run } = useBusyKeys<string>();
   const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
+  const [isGroupActionBusy, setIsGroupActionBusy] = useState(false);
   const {
     snapshots: deletedSnapshots,
     error: deletedError,
@@ -666,8 +682,8 @@ export function RecentlyDeletedThreadsPanel() {
     }
     return titles;
   }, [deletedSnapshots]);
-  const deletedThreadRefs = useMemo(
-    () => collectRecentlyDeletedThreadRefs(deletedGroups),
+  const deletedThreadTargets = useMemo(
+    () => collectRecentlyDeletedThreadTargets(deletedGroups),
     [deletedGroups],
   );
   const showDeletedSkeleton = useDelayedFlag(isLoadingDeleted && deletedGroups.length === 0);
@@ -690,10 +706,13 @@ export function RecentlyDeletedThreadsPanel() {
   // Permanent deletion keeps its explicit confirmation (hardDeleteThread asks
   // by default): it is the one removal that cannot be undone.
   const deleteForever = useCallback(
-    (threadRef: ScopedThreadRef) =>
+    (threadRef: ScopedThreadRef, expectedDeletedAt: IsoDateTime | null) =>
       run(scopedThreadKey(threadRef), async () => {
         try {
-          await hardDeleteThread(threadRef);
+          await hardDeleteThread(
+            threadRef,
+            expectedDeletedAt !== null ? { expectedDeletedAt } : undefined,
+          );
           refreshDeletedThreads();
         } catch {
           showHistoryErrorToast(
@@ -706,7 +725,12 @@ export function RecentlyDeletedThreadsPanel() {
   );
 
   const handleDeletedThreadContextMenu = useCallback(
-    async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
+    async (
+      threadRef: ScopedThreadRef,
+      expectedDeletedAt: IsoDateTime | null,
+      position: { x: number; y: number },
+    ) => {
+      if (isEmptyingTrash || isGroupActionBusy) return;
       const api = readWorkspaceApi();
       if (!api) return;
       const clicked = await api.contextMenu.show(
@@ -721,12 +745,12 @@ export function RecentlyDeletedThreadsPanel() {
         position,
       );
       if (clicked === "restore") await restore(threadRef);
-      else if (clicked === "delete-forever") await deleteForever(threadRef);
+      else if (clicked === "delete-forever") await deleteForever(threadRef, expectedDeletedAt);
     },
-    [deleteForever, restore, uiLocale],
+    [deleteForever, isEmptyingTrash, isGroupActionBusy, restore, uiLocale],
   );
   const handleEmptyTrash = useCallback(async () => {
-    if (deletedThreadRefs.length === 0 || isEmptyingTrash) {
+    if (deletedThreadTargets.length === 0 || isEmptyingTrash || isGroupActionBusy) {
       return;
     }
 
@@ -734,8 +758,8 @@ export function RecentlyDeletedThreadsPanel() {
     if (!api) return;
 
     const tickets = await reviewPermanentDeletion(
-      deletedThreadRefs,
-      uiPresentation.buildEmptyRecycleBinConfirmationMessage(deletedThreadRefs.length),
+      deletedThreadTargets.map((entry) => entry.ref),
+      uiPresentation.buildEmptyRecycleBinConfirmationMessage(deletedThreadTargets.length),
       uiLocale,
       api.dialogs.confirm,
     );
@@ -745,12 +769,13 @@ export function RecentlyDeletedThreadsPanel() {
     let failedCount = 0;
     let deletedCount = 0;
     try {
-      for (const threadRef of deletedThreadRefs) {
+      for (const { ref: threadRef, deletedAt } of deletedThreadTargets) {
         try {
           const historyTicket = tickets.get(scopedThreadKey(threadRef));
-          await hardDeleteThread(threadRef, {
+          const result = await hardDeleteThread(threadRef, {
             confirm: false,
             refresh: false,
+            ...(deletedAt !== null ? { expectedDeletedAt: deletedAt } : {}),
             ...(historyTicket
               ? {
                   historyTicket,
@@ -758,6 +783,9 @@ export function RecentlyDeletedThreadsPanel() {
                 }
               : {}),
           });
+          if (result?.deleted === false && result.skippedReason === "restored") {
+            continue;
+          }
           deletedCount += 1;
         } catch {
           failedCount += 1;
@@ -771,7 +799,7 @@ export function RecentlyDeletedThreadsPanel() {
             title: uiText("Could not empty Trash", undefined, undefined, uiLocale),
             description: uiText(
               "Deleted {deleted} of {count} {count, plural, one {chat} other {chats}}. Check the connection and try again.",
-              { deleted: deletedCount, count: deletedThreadRefs.length },
+              { deleted: deletedCount, count: deletedThreadTargets.length },
               undefined,
               uiLocale,
             ),
@@ -780,38 +808,41 @@ export function RecentlyDeletedThreadsPanel() {
         );
         return;
       }
-      toastManager.add(
-        stackedThreadToast({
-          type: "success",
-          title: uiText("Trash emptied", undefined, undefined, uiLocale),
-          description: uiText(
-            "Deleted {count} {count, plural, one {chat} other {chats}} forever.",
-            { count: deletedCount },
-            undefined,
-            uiLocale,
-          ),
-        }),
-      );
+      if (deletedCount > 0) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: uiText("Trash emptied", undefined, undefined, uiLocale),
+            description: uiText(
+              "Deleted {count} {count, plural, one {chat} other {chats}} forever.",
+              { count: deletedCount },
+              undefined,
+              uiLocale,
+            ),
+          }),
+        );
+      }
     } finally {
       reportHistoryDeletion(outcomes, uiLocale);
       setIsEmptyingTrash(false);
     }
   }, [
-    deletedThreadRefs,
+    deletedThreadTargets,
     hardDeleteThread,
     isEmptyingTrash,
+    isGroupActionBusy,
     refreshDeletedThreads,
     uiLocale,
     uiPresentation,
   ]);
   const emptyTrashAction =
-    deletedThreadRefs.length > 0 ? (
+    deletedThreadTargets.length > 0 ? (
       <Button
         type="button"
         variant="destructive-outline"
         size="xs"
         className="gap-1.5"
-        disabled={isLoadingDeleted || isEmptyingTrash}
+        disabled={isLoadingDeleted || isEmptyingTrash || isGroupActionBusy}
         aria-busy={isEmptyingTrash || undefined}
         onClick={() => void handleEmptyTrash()}
       >
@@ -847,6 +878,8 @@ export function RecentlyDeletedThreadsPanel() {
         <ProviderHistorySetting />
         <DeletedThreadGroupsSection
           entries={deletedThreadGroupEntries}
+          disabled={isEmptyingTrash}
+          onBusyChange={setIsGroupActionBusy}
           onChanged={refreshDeletedThreads}
         />
         {deletedGroups.length === 0 ? (
@@ -879,7 +912,8 @@ export function RecentlyDeletedThreadsPanel() {
             >
               {projectThreads.map((thread) => {
                 const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-                const busy = isEmptyingTrash || busyKeys.has(scopedThreadKey(threadRef));
+                const busy =
+                  isEmptyingTrash || isGroupActionBusy || busyKeys.has(scopedThreadKey(threadRef));
                 const groupTitle = thread.groupId
                   ? deletedGroupTitleByKey.get(`${thread.environmentId}:${thread.groupId}`)
                   : undefined;
@@ -900,13 +934,14 @@ export function RecentlyDeletedThreadsPanel() {
                       label: uiText("Delete", undefined, undefined, uiLocale),
                       icon: Trash2Icon,
                       tone: "destructive",
-                      onTrigger: () => void deleteForever(threadRef),
+                      onTrigger: () => void deleteForever(threadRef, thread.deletedAt),
                     }}
                   >
                     <SettingsRow
                       onContextMenu={(event) => {
                         event.preventDefault();
-                        void handleDeletedThreadContextMenu(threadRef, {
+                        if (busy) return;
+                        void handleDeletedThreadContextMenu(threadRef, thread.deletedAt, {
                           x: event.clientX,
                           y: event.clientY,
                         });
@@ -939,7 +974,7 @@ export function RecentlyDeletedThreadsPanel() {
                             icon={Trash2Icon}
                             disabled={busy}
                             destructive
-                            onClick={() => void deleteForever(threadRef)}
+                            onClick={() => void deleteForever(threadRef, thread.deletedAt)}
                           />
                         </div>
                       }

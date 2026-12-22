@@ -1,6 +1,7 @@
 import { uiText } from "@cafecode/shared/i18n";
 import type {
   EnvironmentId,
+  IsoDateTime,
   ProviderDriverKind,
   ProviderInstanceConfig,
   ProviderInstanceId,
@@ -108,19 +109,27 @@ export type RecentlyDeletedThreadGroupForBulkAction = {
   readonly threads: ReadonlyArray<{
     readonly id: ThreadId;
     readonly environmentId?: EnvironmentId | undefined;
+    readonly deletedAt?: IsoDateTime | null | undefined;
   }>;
 };
 
-export function collectRecentlyDeletedThreadRefs(
+export interface RecentlyDeletedThreadTarget {
+  readonly ref: ScopedThreadRef;
+  readonly deletedAt: IsoDateTime | null;
+}
+
+export function collectRecentlyDeletedThreadTargets(
   groups: ReadonlyArray<RecentlyDeletedThreadGroupForBulkAction>,
-): ReadonlyArray<ScopedThreadRef> {
+): ReadonlyArray<RecentlyDeletedThreadTarget> {
   return groups.flatMap((group) =>
     group.threads.flatMap((thread) => {
       const environmentId =
         thread.environmentId ?? group.environmentId ?? group.project?.environmentId;
       // A projectless group must carry its real environment, never inherit an
       // arbitrary currently connected server for destructive bulk actions.
-      return environmentId ? [{ environmentId, threadId: thread.id }] : [];
+      return environmentId
+        ? [{ ref: { environmentId, threadId: thread.id }, deletedAt: thread.deletedAt ?? null }]
+        : [];
     }),
   );
 }

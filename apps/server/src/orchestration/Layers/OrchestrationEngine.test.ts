@@ -14,9 +14,11 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
   FollowUpQueueItemId,
+  IsoDateTime,
   MessageId,
   type OrchestrationCommand,
   ProjectId,
+  ThreadGroupId,
   ThreadId,
   TurnId,
   type OrchestrationEvent,
@@ -5862,5 +5864,295 @@ describe("OrchestrationEngine", () => {
     );
     expect(reenqueueAfterDispatchError._tag).toBe("OrchestrationCommandInvariantError");
     expect(reenqueueAfterDispatchError.message).toContain("already exists");
+  });
+
+  it("refuses to restore a chat, alone or with its group, once its permanent delete is reserved", async () => {
+    const system = await createOrchestrationSystem();
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const createThread = (id: string, groupId?: ThreadGroupId) =>
+      system.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`cmd-reserve-create-${id}`),
+        threadId: ThreadId.make(id),
+        projectId: null,
+        title: id,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.3-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        ...(groupId ? { groupId } : {}),
+        createdAt,
+      });
+    const restore = (id: string, tag: string) =>
+      system.run(
+        Effect.exit(
+          system.engine.dispatch({
+            type: "thread.restore",
+            commandId: CommandId.make(`cmd-reserve-restore-${tag}`),
+            threadId: ThreadId.make(id),
+          }),
+        ),
+      );
+    const deletedAt = async (id: string) =>
+      (
+        await system.run(
+          system.sql<{ readonly deletedAt: IsoDateTime | null }>`
+            SELECT deleted_at AS "deletedAt" FROM projection_threads WHERE thread_id = ${id}
+          `,
+        )
+      )[0]?.deletedAt;
+    const groupId = ThreadGroupId.make("group-reserve");
+
+    await system.run(createThread("owner"));
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.group.create",
+        commandId: CommandId.make("cmd-reserve-group"),
+        groupId,
+        ownerThreadId: ThreadId.make("owner"),
+        title: "Workers",
+        provenance: {
+          creationPath: "mcp-launch",
+          attribution: "launch-claim",
+          launchThreadId: ThreadId.make("owner"),
+          recordedAt: createdAt,
+        },
+        createdAt,
+      }),
+    );
+    await system.run(createThread("worker-a", groupId));
+    await system.run(createThread("worker-b", groupId));
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.group.delete",
+        commandId: CommandId.make("cmd-reserve-group-delete"),
+        groupId,
+      }),
+    );
+    const expectedDeletedAt = (await deletedAt("worker-a"))!;
+    expect(expectedDeletedAt).toBeTruthy();
+
+    // A stale expectation reserves nothing.
+    const stale = await system.run(
+      Effect.exit(
+        system.engine.reserveThreadForHardDelete!({
+          threadId: ThreadId.make("worker-a"),
+          expectedDeletedAt: IsoDateTime.make("2025-01-01T00:00:00.000Z"),
+        }),
+      ),
+    );
+    expect(stale._tag).toBe("Failure");
+
+    await system.run(
+      system.engine.reserveThreadForHardDelete!({
+        threadId: ThreadId.make("worker-a"),
+        expectedDeletedAt,
+      }),
+    );
+    expect((await restore("worker-a", "alone"))._tag).toBe("Failure");
+    const groupRestore = (tag: string) =>
+      system.run(
+        Effect.exit(
+          system.engine.dispatch({
+            type: "thread.group.restore",
+            commandId: CommandId.make(`cmd-reserve-group-restore-${tag}`),
+            groupId,
+          }),
+        ),
+      );
+    expect((await groupRestore("reserved"))._tag).toBe("Failure");
+    expect(await deletedAt("worker-a")).toBe(expectedDeletedAt);
+    expect(await deletedAt("worker-b")).toBe(expectedDeletedAt);
+
+    // Finishing the delete frees the rest of the group.
+    await system.run(
+      system.engine.retireThreadForHardDelete({
+        threadId: ThreadId.make("worker-a"),
+        expectedDeletedAt,
+      }),
+    );
+    await system.run(system.engine.purgeHardDeletedThread({ threadId: ThreadId.make("worker-a") }));
+    expect((await groupRestore("after"))._tag).toBe("Success");
+    expect(await deletedAt("worker-b")).toBeNull();
+    expect(await deletedAt("worker-a")).toBeUndefined();
+  });
+
+  it("refuses expectedDeletedAt hard delete when a restore lands before retirement, refuses stale re-delete expectations, and allows unconditional active deletes", async () => {
+    const system = await createOrchestrationSystem();
+    const projectId = asProjectId("project-trash-race");
+    const restoredThreadId = ThreadId.make("thread-trash-restored");
+    const redeletedThreadId = ThreadId.make("thread-trash-redeleted");
+    const activeThreadId = ThreadId.make("thread-active-unconditional");
+    const instanceId = ProviderInstanceId.make("codex");
+
+    await system.run(
+      system.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-trash-project-create"),
+        projectId,
+        title: "Trash Race Project",
+        workspaceRoot: "/tmp/trash-race",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+
+    const createThreadWithMessage = async (threadId: ThreadId, tag: string) => {
+      await system.run(
+        system.engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`cmd-create-${tag}`),
+          threadId,
+          projectId,
+          title: `Chat ${tag}`,
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-01-01T00:00:01.000Z",
+        }),
+      );
+      await system.run(
+        system.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-msg-${tag}`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${tag}`),
+            role: "user",
+            text: `Keep me ${tag}`,
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: "2026-01-01T00:00:02.000Z",
+        }),
+      );
+    };
+
+    // Case 1: Delete -> restore lands ahead of retireThreadForHardDelete -> chat & messages survive.
+    await createThreadWithMessage(restoredThreadId, "restored");
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("cmd-delete-restored"),
+        threadId: restoredThreadId,
+      }),
+    );
+    const [deletedRow1] = await system.run(
+      system.sql<{ readonly deletedAt: string | null }>`
+        SELECT deleted_at AS "deletedAt" FROM projection_threads WHERE thread_id = ${restoredThreadId}
+      `,
+    );
+    expect(deletedRow1?.deletedAt).toBeTruthy();
+
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.restore",
+        commandId: CommandId.make("cmd-restore-before-retire"),
+        threadId: restoredThreadId,
+      }),
+    );
+
+    const restoredExit = await system.run(
+      Effect.exit(
+        system.engine.retireThreadForHardDelete({
+          threadId: restoredThreadId,
+          expectedDeletedAt: IsoDateTime.make(deletedRow1!.deletedAt!),
+        }),
+      ),
+    );
+    expect(restoredExit._tag).toBe("Failure");
+    const [survivingRow] = await system.run(
+      system.sql<{ readonly deletedAt: string | null }>`
+        SELECT deleted_at AS "deletedAt" FROM projection_threads WHERE thread_id = ${restoredThreadId}
+      `,
+    );
+    expect(survivingRow).toEqual({ deletedAt: null });
+    const survivingMessages = await system.run(
+      system.sql<{ readonly text: string }>`
+        SELECT text FROM projection_thread_messages WHERE thread_id = ${restoredThreadId}
+      `,
+    );
+    expect(survivingMessages).toEqual([{ text: "Keep me restored" }]);
+    const tombstonesAfterRestore = await system.run(
+      system.sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${restoredThreadId}`,
+    );
+    expect(tombstonesAfterRestore).toHaveLength(0);
+
+    // Case 2: Delete -> restore -> delete again; old expectation is refused, current succeeds.
+    await createThreadWithMessage(redeletedThreadId, "redeleted");
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("cmd-delete-redeleted-1"),
+        threadId: redeletedThreadId,
+      }),
+    );
+    const staleDeletedAt = "2026-01-01T00:00:05.000Z";
+    await system.run(
+      system.sql`UPDATE projection_threads SET deleted_at = ${staleDeletedAt} WHERE thread_id = ${redeletedThreadId}`,
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.restore",
+        commandId: CommandId.make("cmd-restore-redeleted"),
+        threadId: redeletedThreadId,
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("cmd-delete-redeleted-2"),
+        threadId: redeletedThreadId,
+      }),
+    );
+    const [deletedRow2] = await system.run(
+      system.sql<{ readonly deletedAt: string | null }>`
+        SELECT deleted_at AS "deletedAt" FROM projection_threads WHERE thread_id = ${redeletedThreadId}
+      `,
+    );
+    expect(deletedRow2?.deletedAt).toBeTruthy();
+    expect(deletedRow2?.deletedAt).not.toBe(staleDeletedAt);
+
+    const staleExpectationExit = await system.run(
+      Effect.exit(
+        system.engine.retireThreadForHardDelete({
+          threadId: redeletedThreadId,
+          expectedDeletedAt: IsoDateTime.make(staleDeletedAt),
+        }),
+      ),
+    );
+    expect(staleExpectationExit._tag).toBe("Failure");
+    const survivingRedeletedMessages = await system.run(
+      system.sql<{ readonly text: string }>`
+        SELECT text FROM projection_thread_messages WHERE thread_id = ${redeletedThreadId}
+      `,
+    );
+    expect(survivingRedeletedMessages).toEqual([{ text: "Keep me redeleted" }]);
+
+    await system.run(
+      system.engine.retireThreadForHardDelete({
+        threadId: redeletedThreadId,
+        expectedDeletedAt: IsoDateTime.make(deletedRow2!.deletedAt!),
+      }),
+    );
+    const currentExpectationResult = await system.run(
+      system.engine.purgeHardDeletedThread({ threadId: redeletedThreadId }),
+    );
+    expect(currentExpectationResult).toEqual({ deleted: true });
+
+    // Case 3: No expectation still permanently deletes an active non-Trash chat.
+    await createThreadWithMessage(activeThreadId, "active");
+    await system.run(system.engine.retireThreadForHardDelete({ threadId: activeThreadId }));
+    const activeDeleteResult = await system.run(
+      system.engine.purgeHardDeletedThread({ threadId: activeThreadId }),
+    );
+    expect(activeDeleteResult).toEqual({ deleted: true });
+    const activeRows = await system.run(
+      system.sql`SELECT 1 FROM projection_threads WHERE thread_id = ${activeThreadId}`,
+    );
+    expect(activeRows).toHaveLength(0);
   });
 });

@@ -1,4 +1,4 @@
-import { CommandId, EnvironmentId, ThreadId } from "@cafecode/contracts";
+import { CommandId, EnvironmentId, IsoDateTime, ThreadId } from "@cafecode/contracts";
 import { CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE } from "@cafecode/shared/codexHistorySafety";
 import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
@@ -28,7 +28,13 @@ const mocks = vi.hoisted(() => ({
   newThread: vi.fn<(projectRef: unknown) => Promise<void>>(),
   newStandaloneChat: vi.fn<() => Promise<void>>(),
   readApi: vi.fn(),
-  hardDelete: vi.fn<(input: { threadId: string }) => Promise<{ deleted: boolean }>>(),
+  hardDelete:
+    vi.fn<
+      (input: {
+        threadId: string;
+        expectedDeletedAt?: string;
+      }) => Promise<{ deleted: boolean; skippedReason?: "restored" }>
+    >(),
   project: null as { id: string; environmentId: string; cwd: string } | null,
   workspace: { environmentId: "fixture" },
   desk: { revision: 0 },
@@ -423,6 +429,19 @@ describe("delete action acknowledgement boundaries", () => {
         fixture.run(() => actions.hardDeleteThread(target, { confirm: false })),
       ).rejects.toThrow();
       expect(mocks.clear).not.toHaveBeenCalled();
+      mocks.hardDelete.mockResolvedValueOnce({ deleted: false, skippedReason: "restored" });
+      const restoredResult = await fixture.run(() =>
+        actions.hardDeleteThread(target, {
+          confirm: false,
+          expectedDeletedAt: IsoDateTime.make("2026-09-03T00:00:00.000Z"),
+        }),
+      );
+      expect(restoredResult).toEqual({ deleted: false, skippedReason: "restored" });
+      expect(mocks.hardDelete).toHaveBeenLastCalledWith({
+        threadId: target.threadId,
+        expectedDeletedAt: "2026-09-03T00:00:00.000Z",
+      });
+      expect(mocks.clear).not.toHaveBeenCalled();
       await fixture.run(() => actions.hardDeleteThread(target, { confirm: false }));
       expect(mocks.clear).toHaveBeenCalledExactlyOnceWith(target);
     } finally {
@@ -474,14 +493,16 @@ describe("delete action acknowledgement boundaries", () => {
         );
 
         await expect(
-          fixture.run(() =>
-            action === "trash batch"
-              ? actions.moveThreadsToTrash([
-                  { environmentId: EnvironmentId.make("other"), threadId: target.threadId },
-                  target,
-                ])
-              : actions.hardDeleteThread(target, { confirm: false }),
-          ),
+          fixture.run(async () => {
+            if (action === "trash batch") {
+              await actions.moveThreadsToTrash([
+                { environmentId: EnvironmentId.make("other"), threadId: target.threadId },
+                target,
+              ]);
+            } else {
+              await actions.hardDeleteThread(target, { confirm: false });
+            }
+          }),
         ).rejects.toThrow();
         expect(mocks.dispatch).not.toHaveBeenCalled();
         expect(mocks.hardDelete).not.toHaveBeenCalled();

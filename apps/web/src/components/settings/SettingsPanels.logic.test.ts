@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildEmptyRecycleBinConfirmationMessage,
   buildProviderInstanceUpdatePatch,
-  collectRecentlyDeletedThreadRefs,
+  collectRecentlyDeletedThreadTargets,
   formatDiagnosticsDescription,
 } from "./SettingsPanels.logic";
 
@@ -107,39 +107,43 @@ describe("buildProviderInstanceUpdatePatch", () => {
   });
 });
 
-describe("collectRecentlyDeletedThreadRefs", () => {
+describe("collectRecentlyDeletedThreadTargets", () => {
   it("binds projectless bulk deletion to its explicit environment and skips missing authority", () => {
     const local = EnvironmentId.make("local");
     const remote = EnvironmentId.make("remote");
     const id = ThreadId.make("same-id");
     expect(
-      collectRecentlyDeletedThreadRefs([
+      collectRecentlyDeletedThreadTargets([
         { project: null, environmentId: local, threads: [{ id }] },
         { project: null, environmentId: local, threads: [{ id, environmentId: remote }] },
         { project: null, threads: [{ id: ThreadId.make("unscoped") }] },
       ]),
     ).toEqual([
-      { environmentId: local, threadId: id },
-      { environmentId: remote, threadId: id },
+      { ref: { environmentId: local, threadId: id }, deletedAt: null },
+      { ref: { environmentId: remote, threadId: id }, deletedAt: null },
     ]);
   });
-  it("flattens deleted thread groups into scoped thread refs", () => {
+  it("flattens deleted thread groups into scoped threads with their deletion time", () => {
+    const deletedAt = "2026-01-01T00:00:00.000Z";
     const environmentOne = EnvironmentId.make("env-one");
     const environmentTwo = EnvironmentId.make("env-two");
 
     expect(
-      collectRecentlyDeletedThreadRefs([
+      collectRecentlyDeletedThreadTargets([
         {
           project: { environmentId: environmentOne },
           threads: [
-            { id: ThreadId.make("thread-a") },
+            { id: ThreadId.make("thread-a"), deletedAt },
             { id: ThreadId.make("thread-b"), environmentId: environmentTwo },
           ],
         },
       ]),
     ).toEqual([
-      { environmentId: environmentOne, threadId: ThreadId.make("thread-a") },
-      { environmentId: environmentTwo, threadId: ThreadId.make("thread-b") },
+      { ref: { environmentId: environmentOne, threadId: ThreadId.make("thread-a") }, deletedAt },
+      {
+        ref: { environmentId: environmentTwo, threadId: ThreadId.make("thread-b") },
+        deletedAt: null,
+      },
     ]);
   });
 });

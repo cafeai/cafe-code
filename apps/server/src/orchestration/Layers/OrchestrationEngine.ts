@@ -1,4 +1,9 @@
-import type { OrchestrationEvent, OrchestrationReadModel, ProjectId } from "@cafecode/contracts";
+import type {
+  IsoDateTime,
+  OrchestrationEvent,
+  OrchestrationReadModel,
+  ProjectId,
+} from "@cafecode/contracts";
 import { containsCafeSecrets, mapCafeSecretAnswerTexts } from "@cafecode/shared/cafeSecrets";
 import {
   MessageId,
@@ -367,9 +372,17 @@ function readMatchingRetryAttachmentPairs(
       }>);
 }
 
+interface ReserveThreadForHardDeleteEnvelope {
+  readonly kind: "reserve-thread-for-hard-delete";
+  readonly threadId: ThreadId;
+  readonly expectedDeletedAt?: IsoDateTime | undefined;
+  readonly result: Deferred.Deferred<void, OrchestrationThreadHardDeleteError>;
+}
+
 interface RetireThreadForHardDeleteEnvelope {
   readonly kind: "retire-thread-for-hard-delete";
   readonly threadId: ThreadId;
+  readonly expectedDeletedAt?: IsoDateTime | undefined;
   readonly result: Deferred.Deferred<void, OrchestrationThreadHardDeleteError>;
 }
 
@@ -384,6 +397,7 @@ interface PurgeHardDeletedThreadEnvelope {
 
 type EngineEnvelope =
   | CommandEnvelope
+  | ReserveThreadForHardDeleteEnvelope
   | RetireThreadForHardDeleteEnvelope
   | PurgeHardDeletedThreadEnvelope;
 
@@ -604,6 +618,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   // projections set prevents receipt replay from reporting an old accepted
   // command after the retirement envelope has linearized.
   const hardDeleteRetiringThreadIds = new Set<string>();
+  // Deletions already committed to, whose provider and ingestion fences may be
+  // in place before the tombstone. Those fences last for the process lifetime,
+  // so a failed deletion keeps its reservation: the chat stays in Trash, where
+  // it can be deleted again, instead of coming back unable to run.
+  const hardDeleteReservedThreadIds = new Set<string>();
   const commandCounters = yield* Ref.make({
     acceptedCommandCount: 0,
     rejectedCommandCount: 0,
@@ -1366,6 +1385,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 createdAt: answerCommand.createdAt,
               });
             }
+            // Checked on the decided events rather than the command, because a
+            // group restore also brings back every chat deleted with the group.
+            if (
+              eventBases.some(
+                (event) =>
+                  event.type === "thread.restored" &&
+                  hardDeleteReservedThreadIds.has(String(event.payload.threadId)),
+              )
+            ) {
+              return yield* new OrchestrationCommandInvariantError({
+                commandType: envelope.command.type,
+                detail: "This chat is being permanently deleted.",
+              });
+            }
             const committedEvents: OrchestrationEvent[] = [];
             let nextCommandReadModel = decisionReadModel;
 
@@ -1560,17 +1593,79 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     );
   };
 
+  /**
+   * Refuse a Trash deletion whose chat was restored, or restored and deleted
+   * again, since the owner confirmed it. Runs on the engine worker, so every
+   * earlier restore has already been projected.
+   */
+  const requireExpectedDeletion = (
+    operation: "reserve" | "retire",
+    input: { readonly threadId: ThreadId; readonly expectedDeletedAt?: IsoDateTime | undefined },
+  ) =>
+    Effect.gen(function* () {
+      if (input.expectedDeletedAt === undefined) return;
+      const rows = yield* sql<{ readonly deletedAt: string | null }>`
+        SELECT deleted_at AS "deletedAt"
+        FROM projection_threads
+        WHERE thread_id = ${input.threadId}
+        LIMIT 1
+      `;
+      if (rows[0]?.deletedAt !== input.expectedDeletedAt) {
+        return yield* new OrchestrationThreadHardDeleteError({
+          operation,
+          detail: "hard-delete-expectation-mismatch",
+        });
+      }
+    });
+
+  const settleHardDeleteFence = (
+    operation: "reserve" | "retire",
+    result: Deferred.Deferred<void, OrchestrationThreadHardDeleteError>,
+    exit: Exit.Exit<void, unknown>,
+  ): Effect.Effect<void> => {
+    if (Exit.isSuccess(exit)) return Deferred.succeed(result, undefined).pipe(Effect.asVoid);
+    const failure = Cause.findErrorOption(exit.cause);
+    return Deferred.fail(
+      result,
+      Option.isSome(failure) && failure.value instanceof OrchestrationThreadHardDeleteError
+        ? failure.value
+        : new OrchestrationThreadHardDeleteError({
+            operation,
+            detail: "hard-delete-persistence-failed",
+          }),
+    ).pipe(Effect.asVoid);
+  };
+
+  const processReserveThreadForHardDeleteEnvelope = (
+    envelope: ReserveThreadForHardDeleteEnvelope,
+  ): Effect.Effect<void> =>
+    requireExpectedDeletion("reserve", envelope).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          hardDeleteReservedThreadIds.add(String(envelope.threadId));
+        }),
+      ),
+      Effect.exit,
+      Effect.flatMap((exit) => settleHardDeleteFence("reserve", envelope.result, exit)),
+    );
+
   const processRetireThreadForHardDeleteEnvelope = (
     envelope: RetireThreadForHardDeleteEnvelope,
   ): Effect.Effect<void> =>
     Effect.exit(
       Effect.gen(function* () {
         const deletedAt = yield* nowIso;
-        yield* sql`
-          INSERT INTO hard_deleted_threads (thread_id, deleted_at)
-          VALUES (${envelope.threadId}, ${deletedAt})
-          ON CONFLICT (thread_id) DO NOTHING
-        `;
+        yield* withWriteTransaction(
+          sql,
+          Effect.gen(function* () {
+            yield* requireExpectedDeletion("retire", envelope);
+            yield* sql`
+              INSERT INTO hard_deleted_threads (thread_id, deleted_at)
+              VALUES (${envelope.threadId}, ${deletedAt})
+              ON CONFLICT (thread_id) DO NOTHING
+            `;
+          }),
+        );
         hardDeleteRetiringThreadIds.add(String(envelope.threadId));
 
         // This mutation is deliberately performed by the same single worker
@@ -1585,20 +1680,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           new Set([String(envelope.threadId)]),
         );
       }),
-    ).pipe(
-      Effect.flatMap((exit) => {
-        if (Exit.isSuccess(exit)) {
-          return Deferred.succeed(envelope.result, undefined).pipe(Effect.asVoid);
-        }
-        return Deferred.fail(
-          envelope.result,
-          new OrchestrationThreadHardDeleteError({
-            operation: "retire",
-            detail: "hard-delete-persistence-failed",
-          }),
-        ).pipe(Effect.asVoid);
-      }),
-    );
+    ).pipe(Effect.flatMap((exit) => settleHardDeleteFence("retire", envelope.result, exit)));
 
   const processPurgeHardDeletedThreadEnvelope = (
     envelope: PurgeHardDeletedThreadEnvelope,
@@ -1611,6 +1693,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       Effect.flatMap((exit) => {
         if (Exit.isSuccess(exit)) {
           hardDeleteRetiringThreadIds.delete(String(envelope.threadId));
+          hardDeleteReservedThreadIds.delete(String(envelope.threadId));
           return Deferred.succeed(envelope.result, exit.value).pipe(Effect.asVoid);
         }
         return Deferred.fail(
@@ -1627,6 +1710,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     switch (envelope.kind) {
       case "command":
         return processEnvelope(envelope);
+      case "reserve-thread-for-hard-delete":
+        return processReserveThreadForHardDeleteEnvelope(envelope);
       case "retire-thread-for-hard-delete":
         return processRetireThreadForHardDeleteEnvelope(envelope);
       case "purge-hard-deleted-thread":
@@ -1713,18 +1798,28 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       return yield* Deferred.await(result);
     });
 
-  const retireThreadForHardDelete: OrchestrationEngineShape["retireThreadForHardDelete"] = (
-    input,
+  const enqueueHardDeleteFence = (
+    kind: "reserve-thread-for-hard-delete" | "retire-thread-for-hard-delete",
+    input: { readonly threadId: ThreadId; readonly expectedDeletedAt?: IsoDateTime | undefined },
   ) =>
     Effect.gen(function* () {
       const result = yield* Deferred.make<void, OrchestrationThreadHardDeleteError>();
       yield* Queue.offer(commandQueue, {
-        kind: "retire-thread-for-hard-delete",
+        kind,
         threadId: input.threadId,
+        expectedDeletedAt: input.expectedDeletedAt,
         result,
       });
       return yield* Deferred.await(result);
     });
+
+  const reserveThreadForHardDelete: NonNullable<
+    OrchestrationEngineShape["reserveThreadForHardDelete"]
+  > = (input) => enqueueHardDeleteFence("reserve-thread-for-hard-delete", input);
+
+  const retireThreadForHardDelete: OrchestrationEngineShape["retireThreadForHardDelete"] = (
+    input,
+  ) => enqueueHardDeleteFence("retire-thread-for-hard-delete", input);
 
   const purgeHardDeletedThread: OrchestrationEngineShape["purgeHardDeletedThread"] = (input) =>
     Effect.gen(function* () {
@@ -1755,6 +1850,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   return {
     readEvents,
     dispatch,
+    reserveThreadForHardDelete,
     retireThreadForHardDelete,
     purgeHardDeletedThread,
     diagnosticsSnapshot,

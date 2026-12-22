@@ -3031,11 +3031,15 @@ export const ThreadHardDeleteInput = Schema.Struct({
   threadId: ThreadId,
   // Absence is always local-only, including legacy clients.
   historyTicket: Schema.optionalKey(HistoryTicket),
+  // When sent by Trash purges, the server refuses before stopping or deleting
+  // if the chat is no longer in Trash with this exact deletion timestamp.
+  expectedDeletedAt: Schema.optionalKey(IsoDateTime),
 });
 export type ThreadHardDeleteInput = typeof ThreadHardDeleteInput.Type;
 
 export const ThreadHardDeleteResult = Schema.Struct({
   deleted: Schema.Boolean,
+  skippedReason: Schema.optionalKey(Schema.Literals(["restored"])),
   history: Schema.optionalKey(ThreadHistoryOutcome),
 });
 export type ThreadHardDeleteResult = typeof ThreadHardDeleteResult.Type;

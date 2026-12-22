@@ -202,7 +202,7 @@ describe("standalone history settings", () => {
       await vi.waitFor(() =>
         expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith(
           { environmentId: primary, threadId },
-          { confirm: false, refresh: false },
+          { confirm: false, refresh: false, expectedDeletedAt: "2026-09-03T00:00:00Z" },
         ),
       );
     } finally {
@@ -271,6 +271,78 @@ describe("standalone history settings", () => {
       await screen.getByRole("button", { name: "Empty Trash", exact: true }).click();
       expect(mocks.hardDelete).not.toHaveBeenCalled();
       expect(mocks.refreshDeleted).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+  it("passes expectedDeletedAt during Empty Trash, disables conflicting actions while emptying, and treats restored refusals as skipped", async () => {
+    const groupDeletedAt = "2026-09-03T00:00:00Z";
+    mocks.deleted = [
+      {
+        environmentId: primary,
+        snapshot: {
+          projects: [],
+          deletedThreadGroups: [
+            {
+              id: "group-1",
+              ownerThreadId: ThreadId.make("owner-1"),
+              title: "Group One",
+              createdAt: "2026-09-01T00:00:00Z",
+              updatedAt: groupDeletedAt,
+              deletedAt: groupDeletedAt,
+            },
+          ],
+          threads: [
+            {
+              id: threadId,
+              projectId: null,
+              groupId: "group-1",
+              title: "Deleted standalone",
+              createdAt: "2026-09-01T00:00:00Z",
+              updatedAt: "2026-09-04T00:00:00Z",
+              archivedAt: "2026-09-02T00:00:00Z",
+              deletedAt: groupDeletedAt,
+            },
+          ],
+        } as unknown as OrchestrationShellSnapshot,
+      },
+    ];
+    let finishFirstDelete!: (value: { deleted: false; skippedReason: "restored" }) => void;
+    mocks.hardDelete.mockImplementation(
+      () =>
+        new Promise<{ deleted: false; skippedReason: "restored" }>((resolve) => {
+          finishFirstDelete = resolve;
+        }),
+    );
+    const screen = await render(<RecentlyDeletedThreadsPanel />);
+    try {
+      await screen.getByRole("button", { name: "Empty Trash", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith(
+          { environmentId: primary, threadId },
+          {
+            confirm: false,
+            refresh: false,
+            expectedDeletedAt: groupDeletedAt,
+          },
+        ),
+      );
+      // Group actions and row context menu must be disabled while Trash is emptying.
+      await expect
+        .element(screen.getByRole("button", { name: "Restore group", exact: true }))
+        .toBeDisabled();
+      await expect
+        .element(screen.getByRole("button", { name: "Delete group forever", exact: true }))
+        .toBeDisabled();
+      screen
+        .getByRole("heading", { name: "Deleted standalone", exact: true })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY: 50 }));
+      expect(mocks.contextMenu).not.toHaveBeenCalled();
+
+      finishFirstDelete({ deleted: false, skippedReason: "restored" });
+      await vi.waitFor(() => expect(mocks.refreshDeleted).toHaveBeenCalled());
+      expect(mocks.restore).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
     }

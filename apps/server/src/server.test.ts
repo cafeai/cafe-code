@@ -72,6 +72,7 @@ import {
   EventId,
   ExternalLauncherError,
   FollowUpQueueItemId,
+  IsoDateTime,
   KeybindingRule,
   MessageId,
   type OrchestrationThreadShell,
@@ -879,6 +880,7 @@ const buildAppUnderTest = (options?: {
             Layer.mock(OrchestrationEngineService)({
               readEvents: () => Stream.empty,
               dispatch: () => Effect.succeed({ sequence: 0 }),
+              reserveThreadForHardDelete: () => Effect.void,
               retireThreadForHardDelete: () => Effect.void,
               purgeHardDeletedThread: () => Effect.succeed({ deleted: true as const }),
               streamDomainEvents: Stream.empty,
@@ -5767,6 +5769,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               }),
           },
           orchestrationEngine: {
+            reserveThreadForHardDelete: () =>
+              Effect.sync(() => {
+                calls.push("engine-reserved");
+              }),
             retireThreadForHardDelete: () =>
               Effect.sync(() => {
                 calls.push("engine-tombstoned");
@@ -5791,6 +5797,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
       assert.deepEqual(result, { deleted: true });
       assert.deepEqual(calls, [
+        "engine-reserved",
         "provider-quiesced",
         "ingestion-retired-and-drained",
         "engine-tombstoned",
@@ -5798,6 +5805,222 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         "ingestion-confirmed",
       ]);
     }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "refuses hardDeleteThread with expectedDeletedAt before stopping if already restored and when restore races mid-request",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const tempBaseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cafecode-hard-delete-race-",
+        });
+        const derivedPaths = yield* deriveServerPaths(tempBaseDir, undefined);
+        const testConfigLayer = ServerConfig.layerTest(process.cwd(), tempBaseDir);
+        const infraDeps = Layer.mergeAll(
+          RepositoryIdentityResolverLive,
+          OrchestrationCommandReceiptRepositoryLive,
+          OrchestrationEventStoreLive,
+        ).pipe(
+          Layer.provideMerge(Layer.succeed(SqlClient.SqlClient, sql)),
+          Layer.provideMerge(testConfigLayer),
+          Layer.provideMerge(NodeServices.layer),
+        );
+        const projectionInfra = OrchestrationProjectionSnapshotQueryLive.pipe(
+          Layer.provideMerge(OrchestrationProjectionPipelineLive),
+          Layer.provideMerge(infraDeps),
+        );
+        const engineAndProjection = OrchestrationEngineLive.pipe(
+          Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+          Layer.provide(OrchestrationProjectionPipelineLive),
+          Layer.provideMerge(projectionInfra),
+        );
+        const orchestrationCtx = yield* Layer.build(engineAndProjection);
+        const orchestrationEngine = yield* Effect.service(OrchestrationEngineService).pipe(
+          Effect.provide(orchestrationCtx),
+        );
+        const projectionSnapshotQuery = yield* Effect.service(ProjectionSnapshotQuery).pipe(
+          Effect.provide(orchestrationCtx),
+        );
+
+        const projectId = ProjectId.make("project-ws-trash-race");
+        const midRaceThreadId = ThreadId.make("thread-ws-mid-race");
+        const lateRestoreThreadId = ThreadId.make("thread-ws-late-restore");
+        const preRestoredThreadId = ThreadId.make("thread-ws-pre-restored");
+        const instanceId = ProviderInstanceId.make("codex");
+        const quiescedThreads: ThreadId[] = [];
+        let completedCount = 0;
+        let restoreDuringFence: string | undefined;
+
+        yield* orchestrationEngine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("cmd-ws-trash-project"),
+          projectId,
+          title: "WS Trash Race",
+          workspaceRoot: tempBaseDir,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+
+        const seedTrashThread = (threadId: ThreadId, tag: string) =>
+          Effect.gen(function* () {
+            yield* orchestrationEngine.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`cmd-ws-create-${tag}`),
+              threadId,
+              projectId,
+              title: `Chat ${tag}`,
+              modelSelection: { instanceId, model: "gpt-5.3-codex" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdAt: "2026-01-01T00:00:01.000Z",
+            });
+            yield* orchestrationEngine.dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.make(`cmd-ws-msg-${tag}`),
+              threadId,
+              message: {
+                messageId: MessageId.make(`msg-ws-${tag}`),
+                role: "user",
+                text: `Survive ${tag}`,
+                attachments: [],
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdAt: "2026-01-01T00:00:02.000Z",
+            });
+            yield* orchestrationEngine.dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make(`cmd-ws-del-${tag}`),
+              threadId,
+            });
+            const [row] = yield* sql<{ readonly deletedAt: string | null }>`
+              SELECT deleted_at AS "deletedAt" FROM projection_threads WHERE thread_id = ${threadId}
+            `;
+            return IsoDateTime.make(row!.deletedAt!);
+          });
+
+        const midRaceDeletedAt = yield* seedTrashThread(midRaceThreadId, "mid-race");
+        const lateRestoreDeletedAt = yield* seedTrashThread(lateRestoreThreadId, "late-restore");
+        const preRestoredDeletedAt = yield* seedTrashThread(preRestoredThreadId, "pre-restored");
+
+        // Restore preRestoredThreadId before the WS request arrives.
+        yield* orchestrationEngine.dispatch({
+          type: "thread.restore",
+          commandId: CommandId.make("cmd-ws-restore-pre"),
+          threadId: preRestoredThreadId,
+        });
+
+        yield* buildAppUnderTest({
+          config: { baseDir: tempBaseDir, ...derivedPaths },
+          layers: {
+            sqlClient: sql,
+            orchestrationEngine: {
+              ...orchestrationEngine,
+              reserveThreadForHardDelete: (input) =>
+                Effect.gen(function* () {
+                  if (input.threadId === midRaceThreadId) {
+                    // Lands after the request's own pre-check passed but ahead
+                    // of the engine's serialized reservation.
+                    yield* orchestrationEngine
+                      .dispatch({
+                        type: "thread.restore",
+                        commandId: CommandId.make("cmd-ws-restore-mid-race"),
+                        threadId: midRaceThreadId,
+                      })
+                      .pipe(Effect.orDie);
+                  }
+                  yield* orchestrationEngine.reserveThreadForHardDelete!(input);
+                }),
+            },
+            projectionSnapshotQuery,
+            providerService: {
+              quiesceThreadForHardDelete: ({ threadId }) =>
+                Effect.gen(function* () {
+                  quiescedThreads.push(threadId);
+                  if (threadId === lateRestoreThreadId) {
+                    // The provider fence is permanent for this process, so a
+                    // restore from here on would bring back a dead chat.
+                    const exit = yield* Effect.exit(
+                      orchestrationEngine.dispatch({
+                        type: "thread.restore",
+                        commandId: CommandId.make("cmd-ws-restore-late"),
+                        threadId: lateRestoreThreadId,
+                      }),
+                    );
+                    restoreDuringFence = exit._tag;
+                  }
+                }),
+            },
+            providerRuntimeIngestion: {
+              retireThreadForHardDelete: () => Effect.void,
+              completeThreadHardDelete: () =>
+                Effect.sync(() => {
+                  completedCount += 1;
+                }),
+            },
+          },
+        });
+
+        const wsUrl = yield* getWsServerUrl("/ws");
+        yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.gen(function* () {
+              // Pre-check refuses before quiescing when already restored.
+              const preResult = yield* client[ORCHESTRATION_WS_METHODS.hardDeleteThread]({
+                threadId: preRestoredThreadId,
+                expectedDeletedAt: preRestoredDeletedAt,
+              });
+              assert.deepEqual(preResult, { deleted: false, skippedReason: "restored" });
+              assert.deepEqual(quiescedThreads, []);
+
+              // A restore ahead of the reservation wins, and nothing was fenced.
+              const midResult = yield* client[ORCHESTRATION_WS_METHODS.hardDeleteThread]({
+                threadId: midRaceThreadId,
+                expectedDeletedAt: midRaceDeletedAt,
+              });
+              assert.deepEqual(midResult, { deleted: false, skippedReason: "restored" });
+              assert.deepEqual(quiescedThreads, []);
+              assert.equal(completedCount, 0);
+
+              // A restore after the reservation loses, and the deletion finishes.
+              const lateResult = yield* client[ORCHESTRATION_WS_METHODS.hardDeleteThread]({
+                threadId: lateRestoreThreadId,
+                expectedDeletedAt: lateRestoreDeletedAt,
+              });
+              assert.deepEqual(lateResult, { deleted: true });
+              assert.equal(restoreDuringFence, "Failure");
+              assert.deepEqual(quiescedThreads, [lateRestoreThreadId]);
+              assert.equal(completedCount, 1);
+            }),
+          ),
+        );
+
+        // Both restored chats and their messages survive with no tombstone.
+        for (const [id, expectedText] of [
+          [preRestoredThreadId, "Survive pre-restored"],
+          [midRaceThreadId, "Survive mid-race"],
+        ] as const) {
+          const [row] = yield* sql<{ readonly deletedAt: string | null }>`
+            SELECT deleted_at AS "deletedAt" FROM projection_threads WHERE thread_id = ${id}
+          `;
+          assert.deepEqual(row, { deletedAt: null });
+          const messages = yield* sql<{ readonly text: string }>`
+            SELECT text FROM projection_thread_messages WHERE thread_id = ${id}
+          `;
+          assert.deepEqual(messages, [{ text: expectedText }]);
+          const tombstones = yield* sql`
+            SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${id}
+          `;
+          assert.lengthOf(tombstones, 0);
+        }
+      }).pipe(
+        Effect.provide(
+          SqlitePersistenceTest.pipe(Layer.provideMerge(makeProductionHttpServerTestLayer())),
+        ),
+      ),
   );
 
   it.effect(

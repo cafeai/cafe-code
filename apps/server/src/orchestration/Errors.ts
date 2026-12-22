@@ -65,8 +65,8 @@ export class OrchestrationListenerCallbackError extends Schema.TaggedErrorClass<
 export class OrchestrationThreadHardDeleteError extends Schema.TaggedErrorClass<OrchestrationThreadHardDeleteError>()(
   "OrchestrationThreadHardDeleteError",
   {
-    operation: Schema.Literals(["retire", "purge"]),
-    detail: Schema.Literal("hard-delete-persistence-failed"),
+    operation: Schema.Literals(["reserve", "retire", "purge"]),
+    detail: Schema.Literals(["hard-delete-persistence-failed", "hard-delete-expectation-mismatch"]),
   },
 ) {
   override get message(): string {

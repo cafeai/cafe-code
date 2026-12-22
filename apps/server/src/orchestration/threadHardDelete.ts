@@ -5,7 +5,7 @@ import {
   collectAttachmentProtection,
 } from "../persistence/attachmentReferences.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import type { ThreadId } from "@cafecode/contracts";
+import type { IsoDateTime, ThreadId } from "@cafecode/contracts";
 
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import {
@@ -415,6 +415,7 @@ export const purgeHardDeletedThreadPersistence = Effect.fn("purgeHardDeletedThre
  */
 export const hardDeleteThreadLocalData = Effect.fn("hardDeleteThreadLocalData")(function* (input: {
   readonly threadId: ThreadId;
+  readonly expectedDeletedAt?: IsoDateTime | undefined;
 }) {
   const orchestrationEngine = yield* OrchestrationEngineService;
 
