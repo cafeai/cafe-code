@@ -1,6 +1,12 @@
 import "../../index.css";
 
-import { EnvironmentId, ThreadId, TurnId } from "@cafecode/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ThreadId,
+  TurnId,
+  type EnvironmentApi,
+} from "@cafecode/contracts";
 import { ArchiveIcon, InfoIcon, Trash2Icon } from "lucide-react";
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +14,12 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { showContextMenu } from "~/contextMenuView";
+import {
+  __resetEnvironmentApiOverridesForTests,
+  __setEnvironmentApiOverrideForTests,
+} from "~/environmentApi";
 import { handleAndroidBackPress } from "~/environments/android/backHandler";
+import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { SegmentedControl } from "../ui/segmented-control";
 import { SwipeableRow } from "../ui/SwipeableRow";
 import { ComposerBannerStack } from "./ComposerBannerStack";
@@ -43,6 +54,7 @@ function dispatchTouch(
 
 describe("Touch gestures and mobile sheets", () => {
   afterEach(async () => {
+    __resetEnvironmentApiOverridesForTests();
     await showContextMenu([]);
     await page.viewport(DEFAULT_BROWSER_VIEWPORT.width, DEFAULT_BROWSER_VIEWPORT.height);
   });
@@ -457,4 +469,236 @@ describe("Touch gestures and mobile sheets", () => {
       await view.unmount();
     }
   });
+
+  it("keeps SwipeableRow mounted with state intact when touch media queries flip in both directions", async () => {
+    const media = installControllableMatchMedia({
+      "(hover: none) and (pointer: coarse)": true,
+      "(max-width: 767px)": true,
+    });
+
+    const swipeView = await render(<StatefulRowHarness />);
+    try {
+      await page.getByRole("button", { name: "Parent count: 0", exact: true }).click();
+      await page.getByRole("button", { name: "Row count: 0", exact: true }).click();
+      await expect
+        .element(page.getByRole("button", { name: "Row count: 1", exact: true }))
+        .toBeVisible();
+      expect(document.querySelector('[data-swipeable-row="true"]')).not.toBeNull();
+
+      // Phone width + pointer flips true -> false -> true: stays swipeable and preserves child state.
+      await media.set("(hover: none) and (pointer: coarse)", false);
+      await expect
+        .element(page.getByRole("button", { name: "Row count: 1", exact: true }))
+        .toBeVisible();
+      expect(document.querySelector('[data-swipeable-row="true"]')).not.toBeNull();
+
+      await media.set("(hover: none) and (pointer: coarse)", true);
+      await expect
+        .element(page.getByRole("button", { name: "Row count: 1", exact: true }))
+        .toBeVisible();
+
+      // Tablet width + mouse attached/detached: toggles swipe wrapper without crashing or losing host state.
+      await media.set("(max-width: 767px)", false);
+      await media.set("(hover: none) and (pointer: coarse)", false);
+      expect(document.querySelector('[data-swipeable-row="true"]')).toBeNull();
+      await expect
+        .element(page.getByRole("button", { name: "Parent count: 1", exact: true }))
+        .toBeVisible();
+
+      await media.set("(hover: none) and (pointer: coarse)", true);
+      expect(document.querySelector('[data-swipeable-row="true"]')).not.toBeNull();
+      await expect
+        .element(page.getByRole("button", { name: "Parent count: 1", exact: true }))
+        .toBeVisible();
+    } finally {
+      await swipeView.unmount();
+      media.restore();
+    }
+  });
+
+  it("keeps DialogPopup mounted with state intact when touch media queries flip in both directions", async () => {
+    const media = installControllableMatchMedia({
+      "(hover: none) and (pointer: coarse)": false,
+      "(max-width: 767px)": false,
+    });
+
+    const dialogView = await render(
+      <Dialog open>
+        <DialogPopup>
+          <DialogTitle>Media flip dialog</DialogTitle>
+          <StatefulDialogCounter />
+        </DialogPopup>
+      </Dialog>,
+    );
+    try {
+      await page.getByRole("button", { name: "Dialog count: 0", exact: true }).click();
+      await expect
+        .element(page.getByRole("button", { name: "Dialog count: 1", exact: true }))
+        .toBeVisible();
+
+      await media.set("(hover: none) and (pointer: coarse)", true);
+      await expect
+        .element(page.getByRole("button", { name: "Dialog count: 1", exact: true }))
+        .toBeVisible();
+
+      await media.set("(hover: none) and (pointer: coarse)", false);
+      await expect
+        .element(page.getByRole("button", { name: "Dialog count: 1", exact: true }))
+        .toBeVisible();
+    } finally {
+      await dialogView.unmount();
+      media.restore();
+    }
+  });
+
+  it("keeps SubagentDetailView mounted with loaded state intact when touch media queries flip in both directions", async () => {
+    const media = installControllableMatchMedia({
+      "(hover: none) and (pointer: coarse)": true,
+      "(max-width: 767px)": false,
+    });
+
+    const envId = EnvironmentId.make("env-media-flip");
+    const threadId = ThreadId.make("thread-media-flip");
+    const readSubagentDetail = vi.fn(async () => ({
+      provider: ProviderDriverKind.make("codex"),
+      messages: [{ key: "msg-1", role: "assistant" as const, text: "Subagent detail survived" }],
+      gaps: [],
+      truncated: false,
+    }));
+    __setEnvironmentApiOverrideForTests(envId, {
+      orchestration: { getThreadTurnSubagentDetail: readSubagentDetail },
+    } as unknown as EnvironmentApi);
+
+    const subagentView = await render(
+      <div className="h-[600px] w-[420px]">
+        <SubagentDetailView
+          selection={{
+            environmentId: envId,
+            threadId,
+            rowId: "work-subagent-flip",
+            turnId: TurnId.make("turn-media-flip"),
+            workEntry: {
+              id: "work-subagent-flip",
+              turnId: TurnId.make("turn-media-flip"),
+              createdAt: "2026-09-01T12:00:00.000Z",
+              label: "Media agent",
+              tone: "info",
+              subagent: {
+                id: "subagent-flip",
+                label: "Media agent",
+                status: "completed",
+                startedAt: "2026-09-01T12:00:00.000Z",
+                completedAt: "2026-09-01T12:01:00.000Z",
+              },
+            },
+          }}
+          environmentId={envId}
+          threadId={threadId}
+          markdownCwd={undefined}
+          additionalWorkspaceRoots={[]}
+          skills={[]}
+          backButtonRef={createRef<HTMLButtonElement | null>()}
+          onBack={vi.fn()}
+        />
+      </div>,
+    );
+    try {
+      await expect.element(page.getByText("Subagent detail survived")).toBeVisible();
+      expect(readSubagentDetail).toHaveBeenCalledTimes(1);
+
+      await media.set("(hover: none) and (pointer: coarse)", false);
+      await expect.element(page.getByText("Subagent detail survived")).toBeVisible();
+      expect(readSubagentDetail).toHaveBeenCalledTimes(1);
+
+      await media.set("(hover: none) and (pointer: coarse)", true);
+      await expect.element(page.getByText("Subagent detail survived")).toBeVisible();
+      expect(readSubagentDetail).toHaveBeenCalledTimes(1);
+    } finally {
+      await subagentView.unmount();
+      media.restore();
+    }
+  });
 });
+
+function StatefulRowHarness() {
+  const [parentCount, setParentCount] = useState(0);
+  const [childCount, setChildCount] = useState(0);
+  return (
+    <div className="w-[360px] p-4">
+      <button type="button" onClick={() => setParentCount((c) => c + 1)}>
+        {`Parent count: ${parentCount}`}
+      </button>
+      <SwipeableRow
+        leftAction={{
+          label: "Archive",
+          icon: ArchiveIcon,
+          onTrigger: () => {},
+        }}
+      >
+        <button type="button" onClick={() => setChildCount((c) => c + 1)}>
+          {`Row count: ${childCount}`}
+        </button>
+      </SwipeableRow>
+    </div>
+  );
+}
+
+function StatefulDialogCounter() {
+  const [count, setCount] = useState(0);
+  return (
+    <button type="button" onClick={() => setCount((c) => c + 1)}>
+      {`Dialog count: ${count}`}
+    </button>
+  );
+}
+
+function installControllableMatchMedia(initialMatches: Record<string, boolean>) {
+  const matchesByQuery = new Map<string, boolean>(Object.entries(initialMatches));
+  const listenersByQuery = new Map<string, Set<EventListenerOrEventListenerObject>>(
+    Object.keys(initialMatches).map((query) => [query, new Set()]),
+  );
+  const originalMatchMedia = window.matchMedia.bind(window);
+  const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => {
+    if (!matchesByQuery.has(query)) {
+      return originalMatchMedia(query);
+    }
+    const listeners = listenersByQuery.get(query)!;
+    const mql = {
+      get matches() {
+        return matchesByQuery.get(query) ?? false;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && listener) listeners.add(listener);
+      },
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && listener) listeners.delete(listener);
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    };
+    return mql as unknown as MediaQueryList;
+  });
+
+  return {
+    async set(query: string, matches: boolean) {
+      matchesByQuery.set(query, matches);
+      const event = new MediaQueryListEvent("change", { media: query, matches });
+      for (const listener of Array.from(listenersByQuery.get(query) ?? [])) {
+        if (typeof listener === "function") {
+          listener(event);
+        } else {
+          listener.handleEvent(event);
+        }
+      }
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    },
+    restore() {
+      matchMediaSpy.mockRestore();
+    },
+  };
+}

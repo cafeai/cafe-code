@@ -97,6 +97,17 @@ export function useHasOnScreenKeyboard(): boolean {
   return useMediaQuery(ON_SCREEN_KEYBOARD_MEDIA_QUERY);
 }
 
+/**
+ * True when the viewport is either a touch-only device or mobile-sized.
+ * Evaluates both media query hooks unconditionally so pointer/viewport
+ * transitions never change the hook count while mounted.
+ */
+export function useIsTouchOrMobile(): boolean {
+  const hasOnScreenKeyboard = useHasOnScreenKeyboard();
+  const isMobile = useIsMobile();
+  return hasOnScreenKeyboard || isMobile;
+}
+
 /** Non-reactive variant of useHasOnScreenKeyboard for use in event handlers. */
 export function hasOnScreenKeyboard(): boolean {
   return typeof window !== "undefined" && window.matchMedia(ON_SCREEN_KEYBOARD_MEDIA_QUERY).matches;
