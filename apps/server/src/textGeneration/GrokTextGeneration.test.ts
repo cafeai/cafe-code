@@ -9,6 +9,7 @@ import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import { createModelSelection } from "@cafecode/shared/model";
 import { expect } from "vitest";
 import { GrokSettings, ProviderInstanceId } from "@cafecode/contracts";
@@ -165,6 +166,86 @@ it.layer(GrokTextGenerationTestLayer)("GrokTextGeneration", (it) => {
           expect(error._tag).toBe("TextGenerationError");
           expect(error.detail).toContain("Grok ACP base model");
         }),
+    ),
+  );
+
+  it.effect("expands ~/... homePath in the text-generation child environment and arguments", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tempHome = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "cafecode-grok-tg-home-"),
+        );
+        const tempBin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cafecode-grok-tg-bin-"));
+        const previousHome = process.env.HOME;
+        process.env.HOME = tempHome;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previousHome === undefined) {
+              delete process.env.HOME;
+            } else {
+              process.env.HOME = previousHome;
+            }
+            NodeFS.rmSync(tempHome, { recursive: true, force: true });
+            NodeFS.rmSync(tempBin, { recursive: true, force: true });
+          }),
+        );
+
+        const binaryPath = yield* Effect.promise(() =>
+          makeAcpGrokWrapper(tempBin, {
+            CAFE_CODE_ACP_PROMPT_RESPONSE_TEXT: JSON.stringify({
+              title: "Expanded home title",
+            }),
+          }),
+        );
+        const spawned: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+          readonly grokHome: string | undefined;
+        }> = [];
+        const textGeneration = yield* provideGrokTestProcessSpawner(
+          binaryPath,
+          Effect.gen(function* () {
+            const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const capturingSpawner = ChildProcessSpawner.make((command) => {
+              if (command._tag === "StandardCommand") {
+                spawned.push({
+                  command: command.command,
+                  args: command.args,
+                  grokHome: command.options.env?.GROK_HOME,
+                });
+              }
+              return baseSpawner.spawn(command);
+            });
+            return yield* makeGrokTextGeneration(
+              decodeGrokSettings({ binaryPath, homePath: "~/grok-text" }),
+              { PATH: process.env.PATH },
+            ).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capturingSpawner),
+            );
+          }),
+        );
+
+        const generated = yield* textGeneration.generateThreadTitle({
+          cwd: tempHome,
+          message: "Check expanded GROK_HOME",
+          modelSelection: createModelSelection(ProviderInstanceId.make("grok"), "grok-mock-alt"),
+        });
+
+        expect(generated).toEqual({ title: "Expanded home title" });
+        expect(spawned).toHaveLength(1);
+        expect(spawned[0]?.command).toBe(binaryPath);
+        expect(spawned[0]?.args).toEqual([
+          "--no-auto-update",
+          "--sandbox",
+          "read-only",
+          "--permission-mode",
+          "default",
+          "agent",
+          "--no-leader",
+          "stdio",
+        ]);
+        expect(spawned[0]?.grokHome).toBe(NodePath.join(tempHome, "grok-text"));
+      }),
     ),
   );
 });

@@ -181,4 +181,66 @@ describe("makeGrokLogin", () => {
       }),
     ),
   );
+
+  it.effect("expands ~/... homePath and account GROK_HOME in the login child environment", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const previousHome = process.env.HOME;
+        const tempHome = "/tmp/cafe-grok-login-home";
+        process.env.HOME = tempHome;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previousHome === undefined) {
+              delete process.env.HOME;
+            } else {
+              process.env.HOME = previousHome;
+            }
+          }),
+        );
+
+        const spawned: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+          readonly env: Record<string, string | undefined> | undefined;
+        }> = [];
+        const capturingSpawner = ChildProcessSpawner.make((command) => {
+          if (command._tag === "StandardCommand") {
+            spawned.push({
+              command: command.command,
+              args: command.args,
+              env: command.options.env,
+            });
+          }
+          return loginSpawner(Effect.succeed(0), false).spawn(command);
+        });
+
+        const loginFromConfig = yield* makeGrokLogin({
+          binaryPath: "grok",
+          homePath: "~/grok-login",
+          environment: { GROK_HOME: "~/grok-env" },
+          spawner: capturingSpawner,
+          hasSessions: Effect.succeed(false),
+          refresh: Effect.succeed(ready),
+        });
+        yield* Stream.runDrain(loginFromConfig.loginDeviceCode(Effect.succeed(false)));
+
+        const loginFromEnv = yield* makeGrokLogin({
+          binaryPath: "grok",
+          homePath: "",
+          environment: { GROK_HOME: "~/grok-env" },
+          spawner: capturingSpawner,
+          hasSessions: Effect.succeed(false),
+          refresh: Effect.succeed(ready),
+        });
+        yield* Stream.runDrain(loginFromEnv.loginDeviceCode(Effect.succeed(false)));
+
+        expect(spawned).toHaveLength(2);
+        expect(spawned[0]?.command).toBe("grok");
+        expect(spawned[0]?.args).toEqual(["--no-auto-update", "login", "--device-auth"]);
+        expect(spawned[0]?.env?.GROK_HOME).toBe(`${tempHome}/grok-login`);
+        expect(spawned[1]?.args).toEqual(["--no-auto-update", "login", "--device-auth"]);
+        expect(spawned[1]?.env?.GROK_HOME).toBe(`${tempHome}/grok-env`);
+      }),
+    ),
+  );
 });

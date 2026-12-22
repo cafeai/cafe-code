@@ -16,6 +16,7 @@ import {
   readGrokAcpModelMetadata,
   resolveGrokAuthMethodId,
   resolveGrokAcpBaseModelId,
+  resolveGrokHome,
 } from "./GrokAcpSupport.ts";
 
 describe("resolveGrokAcpBaseModelId", () => {
@@ -101,6 +102,57 @@ describe("buildGrokAcpSpawnInput", () => {
     expect(
       buildGrokAcpSpawnInput({ binaryPath: "grok", homePath: "" }, "/tmp", {}).env,
     ).not.toHaveProperty("GROK_HOME");
+  });
+
+  it("expands ~/... in configured homePath and account GROK_HOME with the configured home taking precedence", () => {
+    const previousHome = process.env.HOME;
+    const tempHome = "/tmp/cafe-grok-home-unit";
+    process.env.HOME = tempHome;
+    try {
+      const fromConfig = buildGrokAcpSpawnInput(
+        { binaryPath: "grok", homePath: "~/grok-work" },
+        "/tmp/project",
+        { GROK_HOME: "~/grok-env" },
+        GrokSandboxProfile.ReadOnly,
+      );
+      expect(fromConfig.env?.GROK_HOME).toBe(`${tempHome}/grok-work`);
+
+      const fromEnv = buildGrokAcpSpawnInput(
+        { binaryPath: "grok", homePath: "" },
+        "/tmp/project",
+        { GROK_HOME: "~/grok-env" },
+        GrokSandboxProfile.ReadOnly,
+      );
+      expect(fromEnv.env?.GROK_HOME).toBe(`${tempHome}/grok-env`);
+
+      expect(
+        resolveGrokHome({
+          homePath: "",
+          environment: {},
+          fallbackEnvironment: { GROK_HOME: "~/grok-server" },
+        }),
+      ).toEqual({
+        envOverride: `${tempHome}/grok-server`,
+        effectiveHome: `${tempHome}/grok-server`,
+      });
+
+      expect(
+        resolveGrokHome({
+          homePath: "",
+          environment: {},
+          fallbackEnvironment: {},
+        }),
+      ).toEqual({
+        envOverride: undefined,
+        effectiveHome: `${tempHome}/.grok`,
+      });
+    } finally {
+      if (previousHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = previousHome;
+      }
+    }
   });
 });
 

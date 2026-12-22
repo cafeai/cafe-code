@@ -8,6 +8,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, type ChildProcessSpawner } from "effect/unstable/process";
 
 import { ProviderAdapterValidationError } from "./Errors.ts";
+import { resolveGrokHome } from "./acp/GrokAcpSupport.ts";
 import { terminateProbeChild } from "./providerSnapshot.ts";
 
 export const GROK_LOGIN_ERRORS = {
@@ -149,14 +150,17 @@ export const makeGrokLogin = Effect.fn("makeGrokLogin")(function* (options: {
               yield* assertIdle;
 
               const command = options.binaryPath.trim() || "grok";
-              const homePath = options.homePath?.trim();
+              const { envOverride } = resolveGrokHome({
+                homePath: options.homePath,
+                environment: options.environment,
+              });
               const child = yield* options.spawner
                 .spawn(
                   ChildProcess.make(command, ["--no-auto-update", "login", "--device-auth"], {
                     env: {
                       ...options.environment,
                       GROK_OAUTH2_REFERRER: "cafe-code",
-                      ...(homePath ? { GROK_HOME: homePath } : {}),
+                      ...(envOverride ? { GROK_HOME: envOverride } : {}),
                     },
                     extendEnv: true,
                     shell: false,

@@ -161,6 +161,11 @@ describe("Debug provider profile admission", () => {
     expect(
       admission("grok", {}, [{ name: "grok_home", value: "outside", sensitive: false }]).kind,
     ).toBe("refused");
+    expect(admission("grok", { homePath: "~/external-grok" }).kind).toBe("refused");
+    expect(
+      admission("grok", {}, [{ name: "GROK_HOME", value: "~/external-grok", sensitive: false }])
+        .kind,
+    ).toBe("refused");
     expect(
       admission("codex", {}, [{ name: "CODEX_AUTH_JSON", value: "outside.json", sensitive: true }])
         .kind,

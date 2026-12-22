@@ -7,6 +7,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 import { normalizeModelSlug } from "@cafecode/shared/model";
 
+import { expandHomePath } from "../../pathExpansion.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import { makeXAiPromptCompletionRuntime } from "./XAiAcpExtension.ts";
 
@@ -352,6 +353,44 @@ export function requestGrokExtension(
     );
 }
 
+export interface ResolvedGrokHome {
+  /** Expanded `GROK_HOME` override to pass to child processes, or `undefined`
+   * when neither configured `homePath` nor the supplied environments set one. */
+  readonly envOverride: string | undefined;
+  /** Effective Grok home directory following exact precedence: configured
+   * `homePath`, then `environment.GROK_HOME`, then `fallbackEnvironment.GROK_HOME`,
+   * then `~/.grok`. */
+  readonly effectiveHome: string;
+}
+
+/**
+ * Resolve a Grok account's home directory with `~/` expansion so every spawned
+ * child process (`GROK_HOME`) and host-side file reader (`auth.json`, goal
+ * state, unified log, continuation key) agree on the exact same directory.
+ */
+export function resolveGrokHome(input: {
+  readonly homePath?: string | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly fallbackEnvironment?: NodeJS.ProcessEnv | undefined;
+}): ResolvedGrokHome {
+  const configuredHome = input.homePath?.trim();
+  const accountEnvHome = input.environment?.GROK_HOME?.trim();
+  const serverEnvHome = input.fallbackEnvironment?.GROK_HOME?.trim();
+
+  const envOverride = configuredHome
+    ? expandHomePath(configuredHome)
+    : accountEnvHome
+      ? expandHomePath(accountEnvHome)
+      : serverEnvHome
+        ? expandHomePath(serverEnvHome)
+        : undefined;
+
+  return {
+    envOverride,
+    effectiveHome: envOverride ?? expandHomePath("~/.grok"),
+  };
+}
+
 export function buildGrokAcpSpawnInput(
   grokSettings: GrokAcpRuntimeGrokSettings | null | undefined,
   cwd: string,
@@ -361,7 +400,11 @@ export function buildGrokAcpSpawnInput(
   reasoningEffort?: string,
   additionalDirectories?: ReadonlyArray<string>,
 ): AcpSessionRuntime.AcpSpawnInput {
-  const homePath = grokSettings?.homePath?.trim();
+  const { envOverride } = resolveGrokHome({
+    homePath: grokSettings?.homePath,
+    environment,
+    ...(environment === undefined ? { fallbackEnvironment: process.env } : {}),
+  });
   const selectedReasoningEffort = reasoningEffort?.trim();
   const normalizedDirs = (additionalDirectories ?? [])
     .map((dir) => dir.trim())
@@ -386,7 +429,7 @@ export function buildGrokAcpSpawnInput(
     env: {
       ...environment,
       [GROK_OAUTH2_REFERRER_ENV]: CAFE_CODE_OAUTH_REFERRER,
-      ...(homePath ? { GROK_HOME: homePath } : {}),
+      ...(envOverride ? { GROK_HOME: envOverride } : {}),
     },
   };
 }

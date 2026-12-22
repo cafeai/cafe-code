@@ -43,6 +43,7 @@ import {
 } from "../../mcp/sessionRuntime.ts";
 import { installSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
 import type { AcpSessionRuntime } from "../acp/AcpSessionRuntime.ts";
+import { isProviderRewindOutcomeUnknown } from "../Errors.ts";
 import type { GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import {
   GROK_TEST_CHILD_PID_LOG_PATH_ENV,
@@ -182,6 +183,31 @@ function waitForSessionReady(
   // ACP mock traffic uses real subprocess I/O, so polling must not wait on the
   // virtual test clock while that process is still producing its response.
   return poll(attempts).pipe(TestClock.withLive);
+}
+
+function awaitSessionReadyLive(
+  adapter: Pick<GrokAdapterShape, "listSessions">,
+  threadId: ThreadId,
+  attempts = 200,
+): Effect.Effect<ProviderSession> {
+  return Effect.gen(function* () {
+    for (let remaining = attempts; remaining > 0; remaining -= 1) {
+      const session = (yield* adapter.listSessions()).find(
+        (candidate) => String(candidate.threadId) === String(threadId),
+      );
+      if (session?.status === "ready" && session.activeTurnId === undefined) {
+        return session;
+      }
+      yield* Effect.sleep("25 millis");
+    }
+    return yield* Effect.die(
+      new Error(`Timed out waiting for Grok session '${threadId}' to become ready.`),
+    );
+  });
+}
+
+function unexpectedSyntheticAcpOperation() {
+  return Effect.die(new Error("Unexpected synthetic ACP operation."));
 }
 
 const grokAdapterTestLayer = ServerConfig.layerTest(process.cwd(), {
@@ -3814,5 +3840,502 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         assert.isTrue(scopeClosed);
         assert.deepEqual(yield* adapter.listSessions(), []);
       }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "does not block stopSession, interruptTurn, or stopAll while optional session/usage hangs, and still finishes turns once with last known usage",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-hanging-usage-")),
+        );
+        const grokHome = NodePath.join(tempDir, "grok-home");
+        const runHungUsageScenario = (
+          action: "stopSession" | "interruptTurn" | "stopAll" | "settle",
+        ) =>
+          Effect.gen(function* () {
+            const requestLogPath = NodePath.join(tempDir, `requests-${action}.jsonl`);
+            const wrapper = yield* Effect.promise(() =>
+              makeMockGrokWrapper({
+                CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+                CAFE_CODE_ACP_HANG_USAGE_FOREVER: "1",
+              }),
+            );
+            const adapter = yield* makeTestAdapter(
+              wrapper,
+              action === "settle" ? { optionalUsageTimeout: "150 millis" } : undefined,
+              { homePath: grokHome },
+            );
+            const threadId = ThreadId.make(`grok-hang-usage-${action}`);
+            const completedEvents: Array<
+              Extract<ProviderRuntimeEvent, { readonly type: "turn.completed" }>
+            > = [];
+            const collector = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+              Effect.sync(() => {
+                if (event.threadId === threadId && event.type === "turn.completed") {
+                  completedEvents.push(event);
+                }
+              }),
+            ).pipe(Effect.forkScoped);
+
+            yield* adapter.startSession({
+              threadId,
+              cwd: tempDir,
+              runtimeMode: "full-access",
+              resumeCursor: {
+                schemaVersion: 1,
+                sessionId: "mock-session-1",
+                sandboxProfile: "off",
+                usage: {
+                  totalTokens: 77,
+                  inputTokens: 50,
+                  outputTokens: 27,
+                  cachedInputTokens: 5,
+                  cacheWriteInputTokens: 2,
+                  reasoningOutputTokens: 4,
+                  durationMs: 120,
+                },
+              },
+            });
+            const sent = yield* adapter.sendTurn({
+              threadId,
+              input: `prompt-${action}`,
+            });
+
+            // Wait until the child has actually received the hanging session/usage RPC.
+            yield* waitForFileContent(requestLogPath, 80, "session/usage");
+
+            if (action === "stopSession") {
+              yield* adapter.stopSession(threadId).pipe(
+                Effect.timeoutOrElse({
+                  duration: "2 seconds",
+                  orElse: () => Effect.die(new Error("stopSession timed out during hung usage")),
+                }),
+              );
+              assert.isFalse(yield* adapter.hasSession(threadId));
+            } else if (action === "interruptTurn") {
+              yield* adapter.interruptTurn(threadId, sent.turnId).pipe(
+                Effect.timeoutOrElse({
+                  duration: "2 seconds",
+                  orElse: () => Effect.die(new Error("interruptTurn timed out during hung usage")),
+                }),
+              );
+              assert.isFalse(yield* adapter.hasSession(threadId));
+            } else if (action === "stopAll") {
+              yield* adapter.stopAll().pipe(
+                Effect.timeoutOrElse({
+                  duration: "2 seconds",
+                  orElse: () => Effect.die(new Error("stopAll timed out during hung usage")),
+                }),
+              );
+              assert.deepEqual(yield* adapter.listSessions(), []);
+            } else {
+              // Without Stop, the timed-out optional usage request still allows the
+              // turn to finish cleanly with its last known usage.
+              const readySession = yield* awaitSessionReadyLive(adapter, threadId);
+              assert.equal(readySession.status, "ready");
+              assert.isUndefined(readySession.activeTurnId);
+              assert.deepEqual(
+                (readySession.resumeCursor as { readonly usage?: unknown } | undefined)?.usage,
+                {
+                  totalTokens: 77,
+                  inputTokens: 50,
+                  outputTokens: 27,
+                  cachedInputTokens: 5,
+                  cacheWriteInputTokens: 2,
+                  reasoningOutputTokens: 4,
+                  durationMs: 120,
+                },
+              );
+              yield* adapter.stopSession(threadId).pipe(
+                Effect.timeoutOrElse({
+                  duration: "2 seconds",
+                  orElse: () => Effect.die(new Error("stopSession timed out after settle")),
+                }),
+              );
+            }
+
+            yield* Effect.sleep("50 millis");
+            yield* Fiber.interrupt(collector);
+            assert.equal(
+              completedEvents.length,
+              1,
+              `expected exactly one terminal event for ${action}`,
+            );
+            assert.equal(completedEvents[0]?.turnId, sent.turnId);
+          }).pipe(Effect.scoped);
+
+        yield* runHungUsageScenario("stopSession");
+        yield* runHungUsageScenario("interruptTurn");
+        yield* runHungUsageScenario("stopAll");
+        yield* runHungUsageScenario("settle");
+
+        // Verify normal usage still arrives when the mock ACP child answers session/usage.
+        yield* Effect.gen(function* () {
+          const requestLogPath = NodePath.join(tempDir, "requests-normal-usage.jsonl");
+          const wrapper = yield* Effect.promise(() =>
+            makeMockGrokWrapper({
+              CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+            }),
+          );
+          const adapter = yield* makeTestAdapter(wrapper, undefined, { homePath: grokHome });
+          const threadId = ThreadId.make("grok-normal-usage-check");
+          const usageEvents: Array<
+            Extract<ProviderRuntimeEvent, { readonly type: "thread.token-usage.updated" }>
+          > = [];
+          const collector = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+            Effect.sync(() => {
+              if (event.threadId === threadId && event.type === "thread.token-usage.updated") {
+                usageEvents.push(event);
+              }
+            }),
+          ).pipe(Effect.forkScoped);
+
+          yield* adapter.startSession({
+            threadId,
+            cwd: tempDir,
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({ threadId, input: "normal usage turn" });
+          const readySession = yield* awaitSessionReadyLive(adapter, threadId);
+          assert.deepEqual(
+            (readySession.resumeCursor as { readonly usage?: unknown } | undefined)?.usage,
+            {
+              totalTokens: 15,
+              inputTokens: 10,
+              outputTokens: 5,
+              cachedInputTokens: 1,
+              cacheWriteInputTokens: 2,
+              reasoningOutputTokens: 2,
+              durationMs: 25,
+            },
+          );
+          assert.isAtLeast(usageEvents.length, 1);
+          yield* Fiber.interrupt(collector);
+          yield* adapter.stopSession(threadId);
+        }).pipe(Effect.scoped);
+
+        // Verify a hanging rewind/points extension request also never blocks stopSession.
+        yield* Effect.gen(function* () {
+          const requestLogPath = NodePath.join(tempDir, "requests-hang-rewind.jsonl");
+          const wrapper = yield* Effect.promise(() =>
+            makeMockGrokWrapper({
+              CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+              CAFE_CODE_ACP_HANG_REWIND_FOREVER: "1",
+            }),
+          );
+          const adapter = yield* makeTestAdapter(wrapper, undefined, { homePath: grokHome });
+          const threadId = ThreadId.make("grok-hang-rewind-stop");
+          yield* adapter.startSession({
+            threadId,
+            cwd: tempDir,
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({ threadId, input: "turn before hung rewind" });
+          yield* awaitSessionReadyLive(adapter, threadId);
+          const rewindFiber = yield* adapter.rollbackThread(threadId, 1).pipe(Effect.forkChild);
+          yield* waitForFileContent(requestLogPath, 80, "rewind/points");
+          yield* adapter.stopSession(threadId).pipe(
+            Effect.timeoutOrElse({
+              duration: "2 seconds",
+              orElse: () => Effect.die(new Error("stopSession timed out during hung rewind")),
+            }),
+          );
+          assert.isFalse(yield* adapter.hasSession(threadId));
+          const rewindExit = yield* Fiber.await(rewindFiber).pipe(
+            Effect.timeoutOrElse({
+              duration: "2 seconds",
+              orElse: () => Effect.die(new Error("rewindFiber timed out after stopSession")),
+            }),
+          );
+          assert.equal(rewindExit._tag, "Failure");
+        }).pipe(Effect.scoped);
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "holds messages sent while a finished turn is settling instead of interjecting into it",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-settling-turn-")),
+        );
+        const requestLogPath = NodePath.join(tempDir, "requests.jsonl");
+        const wrapper = yield* Effect.promise(() =>
+          makeMockGrokWrapper({
+            CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+            CAFE_CODE_ACP_HANG_USAGE_FOREVER: "1",
+          }),
+        );
+        const adapter = yield* makeTestAdapter(
+          wrapper,
+          { optionalUsageTimeout: "400 millis" },
+          { homePath: NodePath.join(tempDir, "grok-home") },
+        );
+        const threadId = ThreadId.make("grok-settling-turn");
+        yield* adapter.startSession({ threadId, cwd: tempDir, runtimeMode: "full-access" });
+        const first = yield* adapter.sendTurn({ threadId, input: "first" });
+        // Grok has answered the prompt; only the optional usage read is pending.
+        yield* waitForFileContent(requestLogPath, 80, "session/usage");
+
+        const steered = yield* adapter
+          .steerTurn({ threadId, expectedTurnId: first.turnId, input: "late guidance" })
+          .pipe(Effect.result);
+        assert.equal(steered._tag, "Failure");
+        if (steered._tag === "Failure") {
+          assert.include(steered.failure.message, "no active turn to steer");
+        }
+
+        const second = yield* adapter.sendTurn({ threadId, input: "second" });
+        assert.notEqual(second.turnId, first.turnId);
+        // Grok answers this prompt immediately too, so the next message arrives in
+        // the same gap and must start its own turn rather than being refused.
+        yield* Effect.sleep("100 millis");
+        const third = yield* adapter.sendTurn({ threadId, input: "third" });
+        assert.notEqual(third.turnId, second.turnId);
+        const requests = yield* waitForFileContent(requestLogPath, 80);
+        assert.notInclude(requests, "x.ai/interject");
+        assert.notInclude(requests, "late guidance");
+        yield* adapter.stopSession(threadId);
+      }).pipe(Effect.scoped, TestClock.withLive),
+  );
+
+  it.effect("reports an unanswered rewind as unverified instead of unchanged", () =>
+    Effect.gen(function* () {
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-unanswered-rewind-")),
+      );
+      const runRewind = (end: "timeout" | "stop", hang: "points" | "execute") =>
+        Effect.gen(function* () {
+          const requestLogPath = NodePath.join(tempDir, `requests-${end}-${hang}.jsonl`);
+          const wrapper = yield* Effect.promise(() =>
+            makeMockGrokWrapper({
+              CAFE_CODE_ACP_REQUEST_LOG_PATH: requestLogPath,
+              ...(hang === "points"
+                ? { CAFE_CODE_ACP_HANG_REWIND_FOREVER: "1" }
+                : { CAFE_CODE_ACP_HANG_REWIND_EXECUTE_FOREVER: "1" }),
+            }),
+          );
+          const adapter = yield* makeTestAdapter(
+            wrapper,
+            end === "timeout" ? { rewindRequestTimeout: "250 millis" } : undefined,
+            { homePath: NodePath.join(tempDir, "grok-home") },
+          );
+          const threadId = ThreadId.make(`grok-unanswered-rewind-${end}-${hang}`);
+          yield* adapter.startSession({ threadId, cwd: tempDir, runtimeMode: "full-access" });
+          yield* adapter.sendTurn({ threadId, input: "turn to remove" });
+          yield* awaitSessionReadyLive(adapter, threadId);
+          const rewinding = yield* adapter
+            .rollbackThread(threadId, 1)
+            .pipe(Effect.result, Effect.forkChild);
+          yield* waitForFileContent(requestLogPath, 80, `rewind/${hang}`);
+          if (end === "stop") yield* adapter.stopSession(threadId);
+          const result = yield* Fiber.join(rewinding);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            // Only an execute that was already sent can have removed messages.
+            assert.equal(isProviderRewindOutcomeUnknown(result.failure), hang === "execute");
+          }
+          if (end === "timeout") {
+            // The chat stays usable; the reservation ended with the attempt.
+            const next = yield* adapter.sendTurn({ threadId, input: "after rewind" });
+            assert.ok(next.turnId);
+            yield* adapter.stopSession(threadId);
+          }
+        }).pipe(Effect.scoped);
+      yield* runRewind("timeout", "points");
+      yield* runRewind("timeout", "execute");
+      yield* runRewind("stop", "execute");
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect("cancels timed-out session/usage requests so no pending ACP entry leaks", () =>
+    Effect.gen(function* () {
+      const pendingRequests = new Set<number>();
+      let nextId = 1;
+      const threadId = ThreadId.make("grok-usage-pending-cleanup");
+      const makeRuntime: NonNullable<GrokAdapterLiveOptions["makeRuntime"]> = () => {
+        const runtime: AcpSessionRuntime["Service"] = {
+          handleExtRequest: () => Effect.void,
+          handleRequestPermission: () => Effect.void,
+          handleElicitation: unexpectedSyntheticAcpOperation,
+          handleReadTextFile: unexpectedSyntheticAcpOperation,
+          handleWriteTextFile: unexpectedSyntheticAcpOperation,
+          handleCreateTerminal: unexpectedSyntheticAcpOperation,
+          handleTerminalOutput: unexpectedSyntheticAcpOperation,
+          handleTerminalWaitForExit: unexpectedSyntheticAcpOperation,
+          handleTerminalKill: unexpectedSyntheticAcpOperation,
+          handleTerminalRelease: unexpectedSyntheticAcpOperation,
+          handleSessionUpdate: unexpectedSyntheticAcpOperation,
+          handleElicitationComplete: unexpectedSyntheticAcpOperation,
+          handleUnknownExtRequest: unexpectedSyntheticAcpOperation,
+          handleUnknownExtNotification: unexpectedSyntheticAcpOperation,
+          handleExtNotification: unexpectedSyntheticAcpOperation,
+          start: () =>
+            Effect.succeed({
+              sessionId: "grok-pending-cleanup-native",
+              initializeResult: { protocolVersion: 1 },
+              sessionSetupResult: { sessionId: "grok-pending-cleanup-native" },
+              modelConfigId: undefined,
+            }),
+          getEvents: () => Stream.never,
+          drainEvents: Effect.void,
+          finishPromptEvents: Effect.void,
+          getConfigOptions: Effect.succeed([]),
+          getAvailableCommands: Effect.succeed([]),
+          prompt: () => Effect.succeed({ stopReason: "end_turn" as const }),
+          cancel: Effect.void,
+          setConfigOption: unexpectedSyntheticAcpOperation,
+          setModel: unexpectedSyntheticAcpOperation,
+          setSessionModel: unexpectedSyntheticAcpOperation,
+          request: () => {
+            const requestId = nextId++;
+            pendingRequests.add(requestId);
+            return Effect.never.pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pendingRequests.delete(requestId);
+                }),
+              ),
+            );
+          },
+          notify: unexpectedSyntheticAcpOperation,
+        };
+        return Effect.succeed(runtime);
+      };
+
+      const adapter = yield* makeGrokAdapter(decodeGrokSettings({}), {
+        makeRuntime,
+        sessionCredentials: testSessionCredentials,
+        optionalUsageTimeout: "50 millis",
+      });
+
+      const completed = yield* Deferred.make<void>();
+      const collector = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        event.threadId === threadId && event.type === "turn.completed"
+          ? Deferred.succeed(completed, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      ).pipe(Effect.forkScoped);
+
+      yield* adapter.startSession({
+        threadId,
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId, input: "time out usage" });
+      yield* Deferred.await(completed).pipe(Effect.timeout("1 second"));
+      assert.equal(pendingRequests.size, 0);
+      yield* Fiber.interrupt(collector);
+      yield* adapter.stopSession(threadId);
+    }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "expands ~/... homePath for the chat ACP child environment and host goal-state reads",
+    () =>
+      Effect.gen(function* () {
+        const tempHome = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-chat-tilde-home-")),
+        );
+        const workspaceDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-chat-tilde-cwd-")),
+        );
+        const previousHome = process.env.HOME;
+        process.env.HOME = tempHome;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previousHome === undefined) {
+              delete process.env.HOME;
+            } else {
+              process.env.HOME = previousHome;
+            }
+          }),
+        );
+
+        const wrapper = yield* Effect.promise(() => makeMockGrokWrapper());
+        const spawned: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+          readonly grokHome: string | undefined;
+        }> = [];
+        const adapter = yield* provideGrokTestProcessSpawner(
+          wrapper,
+          Effect.gen(function* () {
+            const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const capturingSpawner = ChildProcessSpawner.make((command) => {
+              if (command._tag === "StandardCommand") {
+                spawned.push({
+                  command: command.command,
+                  args: command.args,
+                  grokHome: command.options.env?.GROK_HOME,
+                });
+              }
+              return baseSpawner.spawn(command);
+            });
+            return yield* makeGrokAdapter(
+              decodeGrokSettings({ binaryPath: wrapper, homePath: "~/grok-chat" }),
+              {
+                sessionCredentials: testSessionCredentials,
+                environment: { PATH: process.env.PATH },
+              },
+            ).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capturingSpawner),
+            );
+          }),
+        ).pipe(Effect.orDie);
+
+        const expectedHome = NodePath.join(tempHome, "grok-chat");
+        const threadId = ThreadId.make("grok-tilde-home-chat");
+        yield* adapter.startSession({
+          threadId,
+          cwd: workspaceDir,
+          runtimeMode: "full-access",
+        });
+
+        assert.equal(spawned.length, 1);
+        assert.equal(spawned[0]?.command, wrapper);
+        assert.deepEqual(spawned[0]?.args, [
+          "--no-auto-update",
+          "--sandbox",
+          "off",
+          "--permission-mode",
+          "bypassPermissions",
+          "agent",
+          "--no-leader",
+          "stdio",
+        ]);
+        assert.equal(spawned[0]?.grokHome, expectedHome);
+
+        // Verify host-side goal state resolution reads the expanded ~/grok-chat
+        // directory rather than a literal ./~/grok-chat folder.
+        const goalPath = NodePath.join(
+          expectedHome,
+          "sessions",
+          encodeURIComponent(workspaceDir),
+          encodeURIComponent("mock-session-1"),
+          "goal",
+          "state.json",
+        );
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.dirname(goalPath), { recursive: true }));
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            goalPath,
+            JSON.stringify({
+              objective: "Verify expanded goal home",
+              status: "active",
+              token_budget: null,
+              elapsed_ms: 0,
+              created_at: "2026-12-21T00:00:00.000Z",
+              updated_at: null,
+              tokens_used_high_water: 0,
+            }),
+            "utf8",
+          ),
+        );
+        const goal = yield* adapter.getGoal!(threadId);
+        assert.equal(goal?.objective, "Verify expanded goal home");
+        assert.isFalse(NodeFS.existsSync(NodePath.join(workspaceDir, "~")));
+        yield* adapter.stopSession(threadId);
+      }).pipe(Effect.scoped, TestClock.withLive),
   );
 });

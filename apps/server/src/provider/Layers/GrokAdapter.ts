@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeConstants from "node:constants";
 import * as NodeFS from "node:fs/promises";
-import * as NodeOS from "node:os";
 import * as NodeTimers from "node:timers/promises";
 
 import {
@@ -70,8 +69,10 @@ import {
 import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
+  ProviderAdapterRewindOutcomeUnknownError,
   ProviderAdapterSessionNotFoundError,
   ProviderAdapterValidationError,
+  type ProviderAdapterError,
 } from "../Errors.ts";
 import { mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
 import type * as AcpSessionRuntime from "../acp/AcpSessionRuntime.ts";
@@ -100,6 +101,7 @@ import {
   readGrokAcpSessionModelMetadata,
   requestGrokExtension,
   resolveGrokAcpBaseModelId,
+  resolveGrokHome,
   type GrokSandboxProfile,
 } from "../acp/GrokAcpSupport.ts";
 import {
@@ -142,6 +144,8 @@ const GROK_GOAL_STATE_MAX_BYTES = 256 * 1024;
 const GROK_GOAL_STATE_READ_ATTEMPTS = 12;
 const GROK_GOAL_STATE_READ_RETRY_DELAY_MS = 10;
 const GROK_GOAL_STATE_WAIT_ATTEMPTS = 80;
+const DEFAULT_GROK_OPTIONAL_USAGE_TIMEOUT: Duration.Input = "2 seconds";
+const DEFAULT_GROK_REWIND_REQUEST_TIMEOUT: Duration.Input = "15 seconds";
 
 function encodeJsonStringForDiagnostics(input: unknown): string | undefined {
   const result = encodeUnknownJsonStringExit(input);
@@ -160,6 +164,10 @@ export interface GrokAdapterLiveOptions {
   readonly managementSessions?: ManagementSessionBroker;
   /** Legacy test-only credential issuer override for isolated Grok adapter tests. */
   readonly sessionCredentials?: Pick<SessionCredentialServiceShape, "issue" | "revoke">;
+  /** Upper bound for optional post-prompt `session/usage` queries. */
+  readonly optionalUsageTimeout?: Duration.Input;
+  /** Upper bound for optional `rewind/points` and `rewind/execute` queries. */
+  readonly rewindRequestTimeout?: Duration.Input;
 }
 
 export function resolveGrokCafeMcpUrl(
@@ -241,6 +249,14 @@ interface GrokSessionContext {
   /** Cumulative usage emitted to Cafe, including a resumed process offset. */
   usageOffset: GrokUsageTotals;
   lastUsage: GrokUsageTotals;
+  /** Completed synchronously when this context retires so out-of-lock ACP RPCs
+   * fail and remove their pending entries without waiting for RPC timeouts. */
+  readonly stopSignal: Deferred.Deferred<void>;
+  /** True while an out-of-lock rewind RPC is in flight on this session. */
+  rewinding: boolean;
+  /** Set once Grok has answered the prompt but Cafe has not settled the turn yet.
+   * New messages wait for it; Stop and interrupt deliberately do not. */
+  promptSettlement: Deferred.Deferred<void> | undefined;
   stopped: boolean;
 }
 
@@ -669,6 +685,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
   return Effect.gen(function* () {
     const instanceScope = yield* Scope.Scope;
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make("grok");
+    const optionalUsageTimeout =
+      options?.optionalUsageTimeout ?? DEFAULT_GROK_OPTIONAL_USAGE_TIMEOUT;
+    const rewindRequestTimeout =
+      options?.rewindRequestTimeout ?? DEFAULT_GROK_REWIND_REQUEST_TIMEOUT;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -859,18 +879,21 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         if (!liveCtx) {
           return;
         }
-        const settlementBelongsToLiveContext = grokPromptSettlementBelongsToContext({
-          liveAcpSessionId: liveCtx.acpSessionId,
-          expectedAcpSessionId: owner.acpSessionId,
-          liveActiveTurnId: liveCtx.activeTurnId,
-          liveSessionActiveTurnId: liveCtx.session.activeTurnId,
-          turnId,
-        });
+        const settlementBelongsToLiveContext =
+          liveCtx.runtimeId === owner.runtimeId &&
+          grokPromptSettlementBelongsToContext({
+            liveAcpSessionId: liveCtx.acpSessionId,
+            expectedAcpSessionId: owner.acpSessionId,
+            liveActiveTurnId: liveCtx.activeTurnId,
+            liveSessionActiveTurnId: liveCtx.session.activeTurnId,
+            turnId,
+          });
         if (!settlementBelongsToLiveContext) {
           // interruptTurn already consumed every prompt slot for this turn. A
           // late prompt result must neither emit a second terminal event nor
           // consume a slot belonging to a newer turn on the same ACP session.
           if (
+            liveCtx.runtimeId !== owner.runtimeId ||
             liveCtx.acpSessionId !== owner.acpSessionId ||
             liveCtx.interruptedTurnIds.has(turnId)
           ) {
@@ -1211,29 +1234,77 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         return promptParts;
       });
 
-    const refreshUsage = (
-      ctx: GrokSessionContext,
-      turnId: TurnId,
-      promptResponse: EffectAcpSchema.PromptResponse,
-    ) =>
+    const fetchOptionalTurnUsage = (input: {
+      readonly acp: AcpSessionRuntime.AcpSessionRuntime["Service"];
+      readonly acpSessionId: string;
+      readonly threadId: ThreadId;
+      readonly unifiedLogPath: string;
+      readonly stopSignal: Deferred.Deferred<void>;
+      readonly promptResponse: EffectAcpSchema.PromptResponse;
+    }) =>
       Effect.gen(function* () {
         // Released Grok 1.0.4 registers the private method with the ACP
         // underscore prefix. Current source builds spell it without the prefix,
         // so feature-detect both and fall back only on method-not-found.
-        const usageParams = { sessionId: ctx.acpSessionId };
+        // Run outside withThreadLock with a fixed timeout and stop-signal race
+        // so a hung optional usage query can never block Stop, interrupt, or
+        // shutdown; interruption removes the pending entry in effect-acp.
+        const usageParams = { sessionId: input.acpSessionId };
         const response = yield* Effect.gen(function* () {
-          const raw = yield* requestGrokExtension(ctx.acp, "session/usage", usageParams);
-          return yield* decodeXAiSessionUsageResponse(raw);
+          const timedRaw = yield* Effect.raceFirst(
+            requestGrokExtension(input.acp, "session/usage", usageParams).pipe(
+              Effect.timeoutOption(optionalUsageTimeout),
+            ),
+            Deferred.await(input.stopSignal).pipe(Effect.as(Option.none<unknown>())),
+          );
+          if (Option.isNone(timedRaw)) {
+            yield* Effect.logDebug("Grok ACP cumulative usage extension timed out or retired.", {
+              threadId: input.threadId,
+            });
+            return Option.none<typeof XAiSessionUsageResponse.Type>();
+          }
+          return Option.some(yield* decodeXAiSessionUsageResponse(timedRaw.value));
         }).pipe(
-          Effect.map(Option.some),
           Effect.catchCause((cause) =>
-            Effect.logDebug("Grok ACP cumulative usage extension was unavailable.", {
-              errorKind: cause.reasons[0]?._tag ?? "Unknown",
-              threadId: ctx.threadId,
-            }).pipe(Effect.as(Option.none<typeof XAiSessionUsageResponse.Type>())),
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logDebug("Grok ACP cumulative usage extension was unavailable.", {
+                  errorKind: cause.reasons[0]?._tag ?? "Unknown",
+                  threadId: input.threadId,
+                }).pipe(Effect.as(Option.none<typeof XAiSessionUsageResponse.Type>())),
           ),
         );
-        const usage = Option.getOrUndefined(response)?.usage;
+        const responseLastCall = readGrokPromptTokenUsage(input.promptResponse);
+        const promptId = responseLastCall ? undefined : readGrokPromptId(input.promptResponse);
+        const recoveredLastCall = promptId
+          ? yield* Effect.tryPromise(() =>
+              readGrokLastCallUsageFromUnifiedLog({
+                logPath: input.unifiedLogPath,
+                sessionId: input.acpSessionId,
+                promptId,
+              }),
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null),
+              ),
+            )
+          : null;
+        return {
+          response,
+          lastCall: responseLastCall ?? recoveredLastCall ?? undefined,
+        };
+      });
+
+    const applyTurnUsage = (
+      ctx: GrokSessionContext,
+      turnId: TurnId,
+      fetched: {
+        readonly response: Option.Option<typeof XAiSessionUsageResponse.Type>;
+        readonly lastCall: ReturnType<typeof readGrokPromptTokenUsage>;
+      },
+    ) =>
+      Effect.gen(function* () {
+        const usage = Option.getOrUndefined(fetched.response)?.usage;
         const reportedTotalTokens = nonNegativeFinite(usage?.totalTokens);
         const currentInputTokens = nonNegativeFinite(usage?.inputTokens);
         const currentOutputTokens = nonNegativeFinite(usage?.outputTokens);
@@ -1281,18 +1352,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         };
         const previousProcessedTokens = ctx.lastUsage.totalTokens;
         ctx.lastUsage = cumulative;
-        const responseLastCall = readGrokPromptTokenUsage(promptResponse);
-        const promptId = responseLastCall ? undefined : readGrokPromptId(promptResponse);
-        const recoveredLastCall = promptId
-          ? yield* Effect.promise(() =>
-              readGrokLastCallUsageFromUnifiedLog({
-                logPath: ctx.unifiedLogPath,
-                sessionId: ctx.acpSessionId,
-                promptId,
-              }),
-            )
-          : null;
-        const lastCall = responseLastCall ?? recoveredLastCall ?? undefined;
+        const lastCall = fetched.lastCall;
         if (!lastCall) {
           // The private usage RPC is cumulative throughput across model calls,
           // not current context occupancy. If neither the standard prompt
@@ -1404,10 +1464,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         });
       }).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to publish Grok token usage.", {
-            errorKind: cause.reasons[0]?._tag ?? "Unknown",
-            threadId: ctx.threadId,
-          }),
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.logWarning("Failed to publish Grok token usage.", {
+                errorKind: cause.reasons[0]?._tag ?? "Unknown",
+                threadId: ctx.threadId,
+              }),
         ),
       );
 
@@ -1451,6 +1513,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           });
         }
         ctx.stopped = true;
+        yield* Deferred.succeed(ctx.stopSignal, undefined).pipe(Effect.ignore);
         yield* settlePendingApprovalsAsCancelled(ctx.pendingApprovals);
         yield* settlePendingUserInputsAsCancelled(ctx.pendingUserInputs);
         if (ctx.notificationFiber) {
@@ -2004,11 +2067,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
             const now = yield* nowIso;
             const resumedUsage = resumeCursor?.usage ?? EMPTY_GROK_USAGE;
-            const grokHome =
-              grokSettings.homePath?.trim() ||
-              options?.environment?.GROK_HOME?.trim() ||
-              process.env.GROK_HOME?.trim() ||
-              path.join(NodeOS.homedir(), ".grok");
+            const grokHome = resolveGrokHome({
+              homePath: grokSettings.homePath,
+              environment: options?.environment,
+              fallbackEnvironment: process.env,
+            }).effectiveHome;
             if (options?.nativeHistory)
               yield* options.nativeHistory.record({
                 threadId: input.threadId,
@@ -2096,6 +2159,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               usageOffset: resumedUsage,
               lastUsage: resumedUsage,
               lastContextTokens: resumeCursor?.lastContextTokens,
+              stopSignal: yield* Deferred.make<void>(),
+              rewinding: false,
+              promptSettlement: undefined,
               stopped: false,
             };
             candidateContext = ctx;
@@ -2389,8 +2455,19 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         );
       });
 
+    // The optional usage and goal reads run outside the thread lock, after Grok
+    // has finished the prompt. A message accepted in that gap would be sent as
+    // an interjection to a turn that no longer runs and could be lost, so wait
+    // for the turn to settle first. The reads are bounded, so this wait is too.
+    const awaitPromptSettlement = (threadId: ThreadId) =>
+      Effect.suspend(() => {
+        const pending = sessions.get(threadId)?.promptSettlement;
+        return pending ? Deferred.await(pending) : Effect.void;
+      });
+
     const sendTurn: GrokAdapterShape["sendTurn"] = (input) =>
       Effect.gen(function* () {
+        yield* awaitPromptSettlement(input.threadId);
         // Older Grok CLIs (e.g. 1.0.4) do not expose `reasoning_effort` as a
         // live ACP session config option and require a restart-resume with
         // `--reasoning-effort`. Detect that before claiming the turn slot so
@@ -2399,7 +2476,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           input.threadId,
           Effect.gen(function* () {
             const ctx = yield* requireSession(input.threadId);
-            if (ctx.promptsInFlight > 0 || ctx.activeTurnId !== undefined) {
+            if (ctx.promptsInFlight > 0 || ctx.activeTurnId !== undefined || ctx.rewinding) {
               return undefined;
             }
             const turnModelSelection =
@@ -2451,6 +2528,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           input.threadId,
           Effect.gen(function* () {
             const ctx = yield* requireSession(input.threadId);
+            if (ctx.rewinding) {
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "sendTurn",
+                issue: "Grok is currently rewinding this conversation.",
+              });
+            }
             if (ctx.promptsInFlight > 0 || ctx.activeTurnId !== undefined) {
               return yield* new ProviderAdapterValidationError({
                 provider: PROVIDER,
@@ -2635,6 +2719,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 acp: ctx.acp,
                 acpSessionId: ctx.acpSessionId,
                 runtimeId: ctx.runtimeId,
+                goalStatePath: ctx.goalStatePath,
+                unifiedLogPath: ctx.unifiedLogPath,
+                stopSignal: ctx.stopSignal,
                 displayModel,
                 promptParts,
                 resumeCursor: ctx.session.resumeCursor,
@@ -2658,6 +2745,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           }),
         );
         const promptSettled = yield* Ref.make(false);
+        const promptSettlement = yield* Deferred.make<void>();
         const promptRpcSucceeded = yield* Ref.make(false);
         const promptResultRef = yield* Ref.make<EffectAcpSchema.PromptResponse | undefined>(
           undefined,
@@ -2680,7 +2768,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               input.threadId,
               Effect.gen(function* () {
                 const ctx = yield* requireSession(input.threadId);
-                if (ctx.acpSessionId !== prepared.acpSessionId) {
+                if (
+                  ctx.runtimeId !== prepared.runtimeId ||
+                  ctx.acpSessionId !== prepared.acpSessionId
+                ) {
                   yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared, {
                     errorMessage: "Grok session changed before the turn completed.",
                     settleAllPrompts: true,
@@ -2767,11 +2858,42 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ),
             );
 
+          const answeredContext = sessions.get(input.threadId);
+          if (answeredContext?.runtimeId === prepared.runtimeId) {
+            answeredContext.promptSettlement = promptSettlement;
+          }
+
+          const fetchedUsage = yield* fetchOptionalTurnUsage({
+            acp: prepared.acp,
+            acpSessionId: prepared.acpSessionId,
+            threadId: input.threadId,
+            unifiedLogPath: prepared.unifiedLogPath,
+            stopSignal: prepared.stopSignal,
+            promptResponse: result,
+          });
+          // `/goal` is implemented by Grok as a long-running prompt whose
+          // authoritative state is persisted separately from ACP. Read the file
+          // outside the thread lock and sync it at settlement if the turn is
+          // still active on the same session generation.
+          const settledGoal = yield* Effect.tryPromise(() =>
+            readGrokGoalStateFile({
+              goalStatePath: prepared.goalStatePath,
+              threadId: input.threadId,
+            }),
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null),
+            ),
+          );
+
           return yield* withThreadLock(
             input.threadId,
             Effect.gen(function* () {
               const ctx = yield* requireSession(input.threadId);
-              if (ctx.acpSessionId !== prepared.acpSessionId) {
+              if (
+                ctx.runtimeId !== prepared.runtimeId ||
+                ctx.acpSessionId !== prepared.acpSessionId
+              ) {
                 yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared, {
                   errorMessage: "Grok session changed before the turn completed.",
                   settleAllPrompts: true,
@@ -2812,14 +2934,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 };
               }
 
-              yield* refreshUsage(ctx, prepared.turnId, result);
-              // `/goal` is implemented by Grok as a long-running prompt whose
-              // authoritative state is persisted separately from ACP. Sync it
-              // at prompt settlement so completion/limit transitions reach
-              // Cafe's existing Goal surface without parsing assistant text.
-              const settledGoal = yield* readGoalState(ctx).pipe(
-                Effect.catch(() => Effect.succeed(null)),
-              );
+              yield* applyTurnUsage(ctx, prepared.turnId, fetchedUsage);
               if (settledGoal) {
                 yield* emitGoalState(ctx, settledGoal);
               }
@@ -2895,6 +3010,15 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // genuine interruption avoids waiting on that same lock; normal ACP
           // success and failure exits still reconcile the turn exactly once.
           Effect.onExit((exit) => (Exit.hasInterrupts(exit) ? Effect.void : settlePromptAfterExit)),
+          Effect.ensuring(
+            Effect.suspend(() => {
+              const settledContext = sessions.get(input.threadId);
+              if (settledContext?.promptSettlement === promptSettlement) {
+                settledContext.promptSettlement = undefined;
+              }
+              return Deferred.succeed(promptSettlement, undefined);
+            }),
+          ),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.void
@@ -2925,6 +3049,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
     const steerTurn: GrokAdapterShape["steerTurn"] = (input) =>
       Effect.gen(function* () {
+        yield* awaitPromptSettlement(input.threadId);
         const prepared = yield* withThreadLock(
           input.threadId,
           Effect.gen(function* () {
@@ -3336,32 +3461,78 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       });
 
     const rollbackThread: GrokAdapterShape["rollbackThread"] = (threadId, numTurns) =>
-      withThreadLock(
-        threadId,
-        Effect.gen(function* () {
-          const ctx = yield* requireSession(threadId);
-          if (!Number.isInteger(numTurns) || numTurns < 1) {
-            return yield* new ProviderAdapterValidationError({
-              provider: PROVIDER,
-              operation: "rollbackThread",
-              issue: "numTurns must be an integer >= 1.",
-            });
-          }
-          if (ctx.promptsInFlight > 0 || ctx.activeTurnId !== undefined) {
-            return yield* new ProviderAdapterValidationError({
-              provider: PROVIDER,
-              operation: "rollbackThread",
-              issue: "Grok cannot rewind while a turn is active.",
-            });
-          }
+      Effect.gen(function* () {
+        // Reserve rewind exclusivity under the thread lock, then run the ACP
+        // rewind RPCs outside the lock with a fixed bound so Stop/stopAll can
+        // always close the child immediately if rewind hangs.
+        const prepared = yield* withThreadLock(
+          threadId,
+          Effect.gen(function* () {
+            const ctx = yield* requireSession(threadId);
+            if (!Number.isInteger(numTurns) || numTurns < 1) {
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "rollbackThread",
+                issue: "numTurns must be an integer >= 1.",
+              });
+            }
+            if (ctx.promptsInFlight > 0 || ctx.activeTurnId !== undefined || ctx.rewinding) {
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "rollbackThread",
+                issue: "Grok cannot rewind while a turn is active.",
+              });
+            }
+            ctx.rewinding = true;
+            return {
+              ctx,
+              acp: ctx.acp,
+              acpSessionId: ctx.acpSessionId,
+              runtimeId: ctx.runtimeId,
+              stopSignal: ctx.stopSignal,
+            };
+          }),
+        );
 
-          const pointsRaw = yield* requestGrokExtension(ctx.acp, "rewind/points", {
-            sessionId: ctx.acpSessionId,
-          }).pipe(
-            Effect.mapError((cause) =>
-              mapAcpToAdapterError(PROVIDER, threadId, "x.ai/rewind/points", cause),
+        // Reading the rewind points changes nothing, so an unanswered read is an
+        // ordinary failure. An unanswered execute may still have removed the
+        // messages, so it must never be reported as "history unchanged".
+        const runBoundedRewindRequest = (
+          method: "rewind/points" | "rewind/execute",
+          params: unknown,
+        ) => {
+          const unanswered = (detail: string): ProviderAdapterError =>
+            method === "rewind/execute"
+              ? new ProviderAdapterRewindOutcomeUnknownError({})
+              : new ProviderAdapterRequestError({
+                  provider: PROVIDER,
+                  method: `x.ai/${method}`,
+                  detail,
+                });
+          return Effect.raceFirst(
+            requestGrokExtension(prepared.acp, method, params).pipe(
+              Effect.mapError((cause) =>
+                isAcpTerminalTransportError(cause)
+                  ? unanswered("The Grok process exited while rewinding.")
+                  : mapAcpToAdapterError(PROVIDER, threadId, `x.ai/${method}`, cause),
+              ),
+              Effect.timeoutOrElse({
+                duration: rewindRequestTimeout,
+                orElse: () => Effect.fail(unanswered("Grok did not answer the rewind request.")),
+              }),
+            ),
+            Deferred.await(prepared.stopSignal).pipe(
+              Effect.andThen(
+                Effect.fail(unanswered("The Grok session was stopped while rewinding.")),
+              ),
             ),
           );
+        };
+
+        return yield* Effect.gen(function* () {
+          const pointsRaw = yield* runBoundedRewindRequest("rewind/points", {
+            sessionId: prepared.acpSessionId,
+          });
           const points = (yield* decodeXAiRewindPointsResponse(pointsRaw).pipe(
             Effect.mapError(
               (cause) =>
@@ -3391,15 +3562,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               detail: "Grok could not resolve a rewind target.",
             });
           }
-          const executeRaw = yield* requestGrokExtension(ctx.acp, "rewind/execute", {
-            sessionId: ctx.acpSessionId,
+          const executeRaw = yield* runBoundedRewindRequest("rewind/execute", {
+            sessionId: prepared.acpSessionId,
             targetPromptIndex: target.prompt_index,
             mode: "conversation_only",
-          }).pipe(
-            Effect.mapError((cause) =>
-              mapAcpToAdapterError(PROVIDER, threadId, "x.ai/rewind/execute", cause),
-            ),
-          );
+          });
           const result = yield* decodeXAiRewindExecuteResponse(executeRaw).pipe(
             Effect.mapError(
               (cause) =>
@@ -3420,11 +3587,37 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               detail: "Grok could not rewind its conversation safely.",
             });
           }
-          ctx.turns.splice(Math.max(0, ctx.turns.length - numTurns));
-          ctx.lastContextTokens = undefined;
-          return { threadId, turns: ctx.turns };
-        }),
-      );
+          return yield* withThreadLock(
+            threadId,
+            Effect.gen(function* () {
+              const ctx = yield* requireSession(threadId);
+              if (
+                ctx !== prepared.ctx ||
+                ctx.runtimeId !== prepared.runtimeId ||
+                ctx.acpSessionId !== prepared.acpSessionId
+              ) {
+                return yield* new ProviderAdapterRequestError({
+                  provider: PROVIDER,
+                  method: "x.ai/rewind/execute",
+                  detail: "Grok session changed before rewind completed.",
+                });
+              }
+              ctx.turns.splice(Math.max(0, ctx.turns.length - numTurns));
+              ctx.lastContextTokens = undefined;
+              return { threadId, turns: ctx.turns };
+            }),
+          );
+        }).pipe(
+          Effect.ensuring(
+            withThreadLock(
+              threadId,
+              Effect.sync(() => {
+                prepared.ctx.rewinding = false;
+              }),
+            ),
+          ),
+        );
+      });
 
     const stopSession: GrokAdapterShape["stopSession"] = (threadId) =>
       Effect.gen(function* () {
@@ -3451,6 +3644,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             if (
               !ctx ||
               ctx.stopped ||
+              ctx.rewinding ||
               ctx.session.subagentRuntimeId !== expectedRuntimeId ||
               ctx.session.status === "running" ||
               ctx.promptsInFlight > 0 ||
