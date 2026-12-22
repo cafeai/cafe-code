@@ -85,7 +85,33 @@ import {
 } from "./httpCors.ts";
 
 const PROJECT_FAVICON_CACHE_CONTROL = "public, max-age=3600";
+const PROJECT_FAVICON_SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  // Block scripts and same-origin execution if navigated directly while still
+  // allowing inline <style>/style="" attributes used by normal SVG favicons.
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+} as const;
+const PROJECT_FAVICON_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+};
 const FALLBACK_PROJECT_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#6b728080" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-fallback="project-favicon"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z"/></svg>`;
+
+function resolveProjectFaviconContentType(filePath: string): string | null {
+  const dotIndex = filePath.lastIndexOf(".");
+  const slashIndex = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (dotIndex <= slashIndex + 1) {
+    return null;
+  }
+  return PROJECT_FAVICON_CONTENT_TYPES[filePath.slice(dotIndex).toLowerCase()] ?? null;
+}
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const HASHED_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
@@ -1085,7 +1111,9 @@ export const projectFaviconRouteLayer = HttpRouter.add(
 
     const faviconResolver = yield* ProjectFaviconResolver;
     const faviconFilePath = yield* faviconResolver.resolvePath(projectCwd);
-    if (!faviconFilePath) {
+    const contentType =
+      faviconFilePath === null ? null : resolveProjectFaviconContentType(faviconFilePath);
+    if (!faviconFilePath || !contentType) {
       return HttpServerResponse.text(FALLBACK_PROJECT_FAVICON_SVG, {
         status: 200,
         contentType: "image/svg+xml",
@@ -1099,13 +1127,19 @@ export const projectFaviconRouteLayer = HttpRouter.add(
       status: 200,
       headers: {
         "Cache-Control": PROJECT_FAVICON_CACHE_CONTROL,
+        "Content-Type": contentType,
       },
     }).pipe(
       Effect.catch(() =>
         Effect.succeed(HttpServerResponse.text("Internal Server Error", { status: 500 })),
       ),
     );
-  }).pipe(Effect.catchTag("AuthError", respondToAuthError)),
+  }).pipe(
+    Effect.catchTag("AuthError", respondToAuthError),
+    Effect.map((response) =>
+      HttpServerResponse.setHeaders(response, PROJECT_FAVICON_SECURITY_HEADERS),
+    ),
+  ),
 );
 
 export const staticAndDevRouteLayer = HttpRouter.add(

@@ -3075,6 +3075,153 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
+  it.effect(
+    "sandboxes project favicon responses, blocks non-image targets, and preserves image types",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const expectedCsp = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+        const svgDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-project-favicon-svg-",
+        });
+        const scriptedSvg =
+          '<svg xmlns="http://www.w3.org/2000/svg"><style>path{fill:red}</style><script>alert(1)</script></svg>';
+        yield* fileSystem.writeFileString(path.join(svgDir, "favicon.svg"), scriptedSvg);
+
+        const htmlDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-project-favicon-html-",
+        });
+        yield* fileSystem.writeFileString(
+          path.join(htmlDir, "index.html"),
+          '<link rel="icon" href="/evil.html">',
+        );
+        yield* fileSystem.writeFileString(
+          path.join(htmlDir, "evil.html"),
+          "<!doctype html><script>alert(1)</script>",
+        );
+
+        const pngDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-project-favicon-png-",
+        });
+        const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        yield* fileSystem.writeFile(path.join(pngDir, "favicon.png"), pngBytes);
+
+        const icoDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-project-favicon-ico-",
+        });
+        yield* fileSystem.writeFile(
+          path.join(icoDir, "favicon.ico"),
+          new Uint8Array([0x00, 0x00, 0x01, 0x00]),
+        );
+
+        const formatFixtures = [
+          { ext: ".jpg", mime: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]) },
+          { ext: ".webp", mime: "image/webp", bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]) },
+          { ext: ".gif", mime: "image/gif", bytes: new Uint8Array([0x47, 0x49, 0x46, 0x38]) },
+        ] as const;
+        const formatDirs: Array<{ readonly dir: string; readonly mime: string }> = [];
+        for (const fixture of formatFixtures) {
+          const dir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: `t3-router-project-favicon-${fixture.ext.slice(1)}-`,
+          });
+          yield* fileSystem.writeFileString(
+            path.join(dir, "index.html"),
+            `<link rel="icon" href="/icon${fixture.ext}">`,
+          );
+          yield* fileSystem.writeFile(path.join(dir, `icon${fixture.ext}`), fixture.bytes);
+          formatDirs.push({ dir, mime: fixture.mime });
+        }
+
+        const emptyDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-router-project-favicon-empty-",
+        });
+
+        yield* buildAppUnderTest();
+        const cookie = yield* getAuthenticatedSessionCookieHeader();
+
+        const svgResponse = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(svgDir)}`,
+          { headers: { cookie } },
+        );
+        assert.equal(svgResponse.status, 200);
+        assert.equal(svgResponse.headers["content-type"], "image/svg+xml");
+        assert.equal(svgResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(svgResponse.headers["content-security-policy"], expectedCsp);
+        assert.equal(svgResponse.headers["cache-control"], "public, max-age=3600");
+        assert.equal(yield* svgResponse.text, scriptedSvg);
+
+        const htmlResponse = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(htmlDir)}`,
+          { headers: { cookie } },
+        );
+        assert.equal(htmlResponse.status, 200);
+        assert.equal(htmlResponse.headers["content-type"], "image/svg+xml");
+        assert.equal(htmlResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(htmlResponse.headers["content-security-policy"], expectedCsp);
+        assert.equal(htmlResponse.headers["cache-control"], "public, max-age=3600");
+        const htmlBody = yield* htmlResponse.text;
+        assert.include(htmlBody, 'data-fallback="project-favicon"');
+        assert.notInclude(htmlBody, "<script>");
+
+        const pngResponse = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(pngDir)}`,
+          { headers: { cookie } },
+        );
+        assert.equal(pngResponse.status, 200);
+        assert.equal(pngResponse.headers["content-type"], "image/png");
+        assert.equal(pngResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(pngResponse.headers["content-security-policy"], expectedCsp);
+        assert.equal(pngResponse.headers["cache-control"], "public, max-age=3600");
+        assert.deepEqual(new Uint8Array(yield* pngResponse.arrayBuffer), pngBytes);
+
+        const icoResponse = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(icoDir)}`,
+          { headers: { cookie } },
+        );
+        assert.equal(icoResponse.status, 200);
+        assert.equal(icoResponse.headers["content-type"], "image/x-icon");
+        assert.equal(icoResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(icoResponse.headers["content-security-policy"], expectedCsp);
+
+        for (const { dir, mime } of formatDirs) {
+          const response = yield* HttpClient.get(
+            `/api/project-favicon?cwd=${encodeURIComponent(dir)}`,
+            { headers: { cookie } },
+          );
+          assert.equal(response.status, 200);
+          assert.equal(response.headers["content-type"], mime);
+          assert.equal(response.headers["x-content-type-options"], "nosniff");
+          assert.equal(response.headers["content-security-policy"], expectedCsp);
+          assert.equal(response.headers["cache-control"], "public, max-age=3600");
+        }
+
+        const fallbackResponse = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(emptyDir)}`,
+          { headers: { cookie } },
+        );
+        assert.equal(fallbackResponse.status, 200);
+        assert.equal(fallbackResponse.headers["content-type"], "image/svg+xml");
+        assert.equal(fallbackResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(fallbackResponse.headers["content-security-policy"], expectedCsp);
+
+        const missingCwdResponse = yield* HttpClient.get("/api/project-favicon", {
+          headers: { cookie },
+        });
+        assert.equal(missingCwdResponse.status, 400);
+        assert.equal(missingCwdResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(missingCwdResponse.headers["content-security-policy"], expectedCsp);
+
+        const unauthenticatedResponse = yield* HttpClient.get(
+          `/api/project-favicon?cwd=${encodeURIComponent(pngDir)}`,
+        );
+        assert.equal(unauthenticatedResponse.status, 401);
+        assert.equal(unauthenticatedResponse.headers["x-content-type-options"], "nosniff");
+        assert.equal(unauthenticatedResponse.headers["content-security-policy"], expectedCsp);
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
   it.effect("serves the public environment descriptor without requiring auth", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
