@@ -190,7 +190,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
               binaryPath: effectiveConfig.binaryPath,
               env: effectiveEnvironment,
             });
-      const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig);
+      const continuationGroupKey = yield* makeClaudeContinuationGroupKey(
+        effectiveConfig,
+        effectiveEnvironment,
+      );
       let observedCliVersion: string | null = null;
       const stampInstanceIdentity = withInstanceIdentity({
         instanceId,

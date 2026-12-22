@@ -67,7 +67,10 @@ function mergeRuntimePayload(
     if (omitSubagentLimit || omitContinuationKey) {
       const retained = { ...prior };
       if (omitSubagentLimit) delete retained.maxConcurrentSubagents;
-      if (omitContinuationKey) delete retained.continuationKey;
+      if (omitContinuationKey) {
+        delete retained.continuationKey;
+        delete retained.continuationKeyRevision;
+      }
       prior = retained;
     }
   }

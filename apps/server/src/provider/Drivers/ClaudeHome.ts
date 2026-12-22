@@ -166,8 +166,30 @@ export const makeClaudeNonChatEnvironment = Effect.fn("makeClaudeNonChatEnvironm
 });
 
 export const makeClaudeContinuationGroupKey = Effect.fn("makeClaudeContinuationGroupKey")(
-  function* (config: Pick<ClaudeSettings, "homePath">): Effect.fn.Return<string, never, Path.Path> {
-    const resolvedHomePath = yield* resolveClaudeHomePath(config);
+  function* (
+    config: Pick<ClaudeSettings, "homePath">,
+    baseEnv?: NodeJS.ProcessEnv,
+    platform: NodeJS.Platform = process.platform,
+  ): Effect.fn.Return<string, never, Path.Path> {
+    const path = yield* Path.Path;
+    const resolvedHomePath = yield* resolveClaudeHomePath(config, platform);
+    const configuredConfigDir = baseEnv
+      ? readPlatformEnvValue(baseEnv, "CLAUDE_CONFIG_DIR", platform)?.trim()
+      : undefined;
+    if (configuredConfigDir) {
+      const resolvedConfigDir = resolvePathForPlatform(path, configuredConfigDir, platform);
+      const defaultConfigDir = joinPathForPlatform(path, resolvedHomePath, ".claude", platform);
+      const matchesDefault =
+        platform === "win32"
+          ? resolvedConfigDir.toLowerCase() === defaultConfigDir.toLowerCase()
+          : resolvedConfigDir === defaultConfigDir;
+      if (!matchesDefault) {
+        // Keep the home prefix: chats saved before overrides were part of the
+        // key carry only that prefix, and `isPersistedBindingContinuationMismatch`
+        // recognizes them by it.
+        return `claude:home:${resolvedHomePath}:config:${resolvedConfigDir}`;
+      }
+    }
     return `claude:home:${resolvedHomePath}`;
   },
 );

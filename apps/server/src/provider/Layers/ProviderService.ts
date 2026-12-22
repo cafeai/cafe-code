@@ -107,7 +107,10 @@ import { getCodexRootTurnCompletion } from "../codexRootTurnCompletion.ts";
 import { matchesScheduledSteer } from "../../scheduledFollowups/steering.ts";
 import { projectProviderEventForOperationalLog } from "../providerUserInputLogProjection.ts";
 import { matchesSubagentPolicySession } from "../subagentPolicyContinuation.ts";
-import { isPersistedBindingContinuationMismatch } from "../providerContinuation.ts";
+import {
+  isPersistedBindingContinuationMismatch,
+  PROVIDER_CONTINUATION_KEY_REVISION,
+} from "../providerContinuation.ts";
 import { normalizeClaudeSubagentHistoryRoot } from "../claudeSubagentHistoryRoot.ts";
 import {
   ProviderSessionDirectory,
@@ -501,7 +504,12 @@ function toRuntimePayloadFromSession(
       ? { codexAutoCompactTokenLimit: session.codexAutoCompactTokenLimit }
       : {}),
     ...(extra?.modelSelection !== undefined ? { modelSelection: extra.modelSelection } : {}),
-    ...(extra?.continuationKey !== undefined ? { continuationKey: extra.continuationKey } : {}),
+    ...(extra?.continuationKey !== undefined
+      ? {
+          continuationKey: extra.continuationKey,
+          continuationKeyRevision: PROVIDER_CONTINUATION_KEY_REVISION,
+        }
+      : {}),
     ...(extra?.lastRuntimeEvent !== undefined ? { lastRuntimeEvent: extra.lastRuntimeEvent } : {}),
     ...(extra?.lastRuntimeEventAt !== undefined
       ? { lastRuntimeEventAt: extra.lastRuntimeEventAt }

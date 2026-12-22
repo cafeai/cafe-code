@@ -286,6 +286,79 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         );
       }),
     );
+
+    it.effect(
+      "separates continuation keys when CLAUDE_CONFIG_DIR overrides the transcript directory while preserving default keys byte-for-byte",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const homePath = path.resolve(NodeOS.homedir(), ".claude-shared-home");
+          const defaultConfigDir = path.join(homePath, ".claude");
+          const workConfigDir = path.resolve(NodeOS.homedir(), ".claude-work-config");
+          const personalConfigDir = path.resolve(NodeOS.homedir(), ".claude-personal-config");
+          const expectedHomeKey = `claude:home:${homePath}`;
+
+          // Without an effective override (unset, blank, or pointing to home's own .claude),
+          // the continuation key must remain byte-for-byte identical to claude:home:<resolved>.
+          expect(yield* makeClaudeContinuationGroupKey({ homePath }, {})).toBe(expectedHomeKey);
+          expect(
+            yield* makeClaudeContinuationGroupKey(
+              { homePath },
+              { CLAUDE_CONFIG_DIR: "   ", ANTHROPIC_API_KEY: "secret-canary" },
+            ),
+          ).toBe(expectedHomeKey);
+          expect(
+            yield* makeClaudeContinuationGroupKey(
+              { homePath },
+              { CLAUDE_CONFIG_DIR: defaultConfigDir, ANTHROPIC_API_KEY: "secret-canary" },
+            ),
+          ).toBe(expectedHomeKey);
+          expect(
+            yield* makeClaudeContinuationGroupKey(
+              { homePath },
+              { CLAUDE_CONFIG_DIR: `${defaultConfigDir}${path.sep}` },
+            ),
+          ).toBe(expectedHomeKey);
+
+          // Effective CLAUDE_CONFIG_DIR overrides produce distinct keys and never leak other env vars.
+          const workKey = yield* makeClaudeContinuationGroupKey(
+            { homePath },
+            { CLAUDE_CONFIG_DIR: workConfigDir, ANTHROPIC_API_KEY: "secret-canary" },
+          );
+          const personalKey = yield* makeClaudeContinuationGroupKey(
+            { homePath },
+            { CLAUDE_CONFIG_DIR: personalConfigDir, ANTHROPIC_API_KEY: "secret-canary" },
+          );
+          expect(workKey).toBe(`${expectedHomeKey}:config:${workConfigDir}`);
+          expect(personalKey).toBe(`${expectedHomeKey}:config:${personalConfigDir}`);
+          expect(workKey).not.toBe(personalKey);
+          expect(workKey).not.toBe(expectedHomeKey);
+          expect(workKey).not.toContain("secret-canary");
+
+          // Equivalent path spellings for the same override match.
+          const normalizedWorkKey = yield* makeClaudeContinuationGroupKey(
+            { homePath },
+            { CLAUDE_CONFIG_DIR: `${workConfigDir}${path.sep}` },
+          );
+          expect(normalizedWorkKey).toBe(workKey);
+
+          // Windows case-insensitive matching keeps default .claude unchanged and distinguishes overrides.
+          expect(
+            yield* makeClaudeContinuationGroupKey(
+              { homePath: "C:\\Users\\Alice" },
+              { claude_config_dir: "c:\\users\\alice\\.claude" },
+              "win32",
+            ),
+          ).toBe("claude:home:C:\\Users\\Alice");
+          expect(
+            yield* makeClaudeContinuationGroupKey(
+              { homePath: "C:\\Users\\Alice" },
+              { claude_config_dir: "D:\\WorkClaude" },
+              "win32",
+            ),
+          ).toBe("claude:home:C:\\Users\\Alice:config:D:\\WorkClaude");
+        }),
+    );
   });
 
   describe("qualified native Codex context-window configuration", () => {

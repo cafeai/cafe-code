@@ -48,6 +48,32 @@ function readLegacyGeminiContinuationKey(
   return undefined;
 }
 
+/**
+ * Saved next to every continuation key since Claude keys include a
+ * CLAUDE_CONFIG_DIR override. Its absence marks a key from an older version.
+ */
+export const PROVIDER_CONTINUATION_KEY_REVISION = 2;
+
+/**
+ * An older version saved the bare home key for an account with a
+ * CLAUDE_CONFIG_DIR override. Its transcript is already in that override, so
+ * treating the longer key as another account would drop the native history of
+ * every existing chat. The next start saves the full key with its revision.
+ */
+function isOlderClaudeKeyOfSameAccount(
+  binding: Pick<ProviderRuntimeBinding, "provider" | "runtimePayload">,
+  persisted: string,
+  desiredContinuationKey: string,
+): boolean {
+  return (
+    binding.provider === "claudeAgent" &&
+    isRecord(binding.runtimePayload) &&
+    binding.runtimePayload.continuationKeyRevision === undefined &&
+    persisted.startsWith("claude:home:") &&
+    desiredContinuationKey.startsWith(`${persisted}:config:`)
+  );
+}
+
 /** Read the persisted provider continuation identity stored in `runtimePayload`. */
 export function readPersistedBindingContinuationKey(runtimePayload: unknown): string | undefined {
   if (!isRecord(runtimePayload)) return undefined;
@@ -59,7 +85,8 @@ export function readPersistedBindingContinuationKey(runtimePayload: unknown): st
 
 /**
  * Determine whether a persisted binding belongs to a different native provider
- * home/continuation identity than the current instance configuration.
+ * home/continuation identity than the current instance configuration. The
+ * caller has already matched the binding to that same configured instance.
  */
 export function isPersistedBindingContinuationMismatch(input: {
   readonly binding: Pick<
@@ -71,5 +98,9 @@ export function isPersistedBindingContinuationMismatch(input: {
   const persisted =
     readPersistedBindingContinuationKey(input.binding.runtimePayload) ??
     readLegacyGeminiContinuationKey(input.binding, input.desiredContinuationKey);
-  return persisted !== undefined && persisted !== input.desiredContinuationKey;
+  return (
+    persisted !== undefined &&
+    persisted !== input.desiredContinuationKey &&
+    !isOlderClaudeKeyOfSameAccount(input.binding, persisted, input.desiredContinuationKey)
+  );
 }

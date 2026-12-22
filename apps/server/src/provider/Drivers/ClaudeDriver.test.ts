@@ -249,3 +249,111 @@ describe("ClaudeDriver command catalog configuration key", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
+
+describe("ClaudeDriver continuation group key", () => {
+  it.effect(
+    "separates accounts differing only by CLAUDE_CONFIG_DIR while keeping private-home keys byte-for-byte unchanged",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-a4-" });
+        const sharedHome = path.join(tmpDir, "shared-home");
+        const configA = path.join(tmpDir, "config-a");
+        const configB = path.join(tmpDir, "config-b");
+        const idDefault = ProviderInstanceId.make("claude_default");
+        const idA = ProviderInstanceId.make("claude_config_a");
+        const idB = ProviderInstanceId.make("claude_config_b");
+        const idPrivate = ProviderInstanceId.make("claude_private_a4");
+
+        const settings: ServerSettings = {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [idDefault]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              config: { binaryPath: path.join(tmpDir, "absent-claude"), homePath: sharedHome },
+            },
+            [idA]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              environment: [
+                { name: "CLAUDE_CONFIG_DIR", value: configA, sensitive: false },
+                { name: "ANTHROPIC_API_KEY", value: "secret-canary-a", sensitive: true },
+              ],
+              config: { binaryPath: path.join(tmpDir, "absent-claude"), homePath: sharedHome },
+            },
+            [idB]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              environment: [
+                { name: "CLAUDE_CONFIG_DIR", value: configB, sensitive: false },
+                { name: "ANTHROPIC_API_KEY", value: "secret-canary-b", sensitive: true },
+              ],
+              config: { binaryPath: path.join(tmpDir, "absent-claude"), homePath: sharedHome },
+            },
+            [idPrivate]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              nativeHomeMode: "private",
+              accountGeneration: "6d846290-0ad8-43b3-b761-208b4506d261",
+              config: { binaryPath: path.join(tmpDir, "absent-claude"), homePath: "" },
+            },
+          },
+        };
+
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: deriveProviderInstanceConfigMap(settings),
+          profile: { baseDir: tmpDir, dataProfile: "production" },
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(tmpDir, tmpDir),
+              Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers),
+              TestHttpClientLive,
+            ),
+          ),
+        );
+
+        const defaultInstance = (yield* registry.getInstance(idDefault))!;
+        const instanceA = (yield* registry.getInstance(idA))!;
+        const instanceB = (yield* registry.getInstance(idB))!;
+        const privateInstance = (yield* registry.getInstance(idPrivate))!;
+
+        const defaultSnap = yield* defaultInstance.snapshot.getSnapshot;
+        const snapA = yield* instanceA.snapshot.getSnapshot;
+        const snapB = yield* instanceB.snapshot.getSnapshot;
+        const privateSnap = yield* privateInstance.snapshot.getSnapshot;
+
+        // No override keeps exact claude:home:<resolvedHome> key.
+        expect(defaultSnap.continuation?.groupKey).toBe(`claude:home:${path.resolve(sharedHome)}`);
+        expect(defaultInstance.continuationIdentity.continuationKey).toBe(
+          `claude:home:${path.resolve(sharedHome)}`,
+        );
+
+        // Private-home accounts have CLAUDE_CONFIG_DIR=<privateHome>/.claude and must keep claude:home:<privateHome>.
+        expect(privateSnap.continuation?.groupKey).toMatch(/^claude:home:/);
+        expect(privateSnap.continuation?.groupKey).toContain(
+          path.join(tmpDir, "provider-homes", "claudeAgent"),
+        );
+        expect(privateInstance.continuationIdentity.continuationKey).toBe(
+          privateSnap.continuation?.groupKey,
+        );
+
+        // Accounts separated only by CLAUDE_CONFIG_DIR get distinct keys without leaking raw env.
+        expect(snapA.continuation?.groupKey).toBe(
+          `claude:home:${path.resolve(sharedHome)}:config:${path.resolve(configA)}`,
+        );
+        expect(snapB.continuation?.groupKey).toBe(
+          `claude:home:${path.resolve(sharedHome)}:config:${path.resolve(configB)}`,
+        );
+        expect(instanceA.continuationIdentity.continuationKey).toBe(snapA.continuation?.groupKey);
+        expect(instanceB.continuationIdentity.continuationKey).toBe(snapB.continuation?.groupKey);
+        expect(snapA.continuation?.groupKey).not.toBe(snapB.continuation?.groupKey);
+        expect(snapA.continuation?.groupKey).not.toBe(defaultSnap.continuation?.groupKey);
+        expect(snapA.continuation?.groupKey).not.toContain("secret-canary");
+        expect(snapB.continuation?.groupKey).not.toContain("secret-canary");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

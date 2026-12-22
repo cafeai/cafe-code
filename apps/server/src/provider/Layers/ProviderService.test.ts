@@ -90,7 +90,10 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
 import { makeGeminiAdapter } from "./GeminiAdapter.ts";
 import { geminiPrivateHomeScope } from "../acp/GeminiAcpRuntime.ts";
-import { readPersistedBindingContinuationKey } from "../providerContinuation.ts";
+import {
+  PROVIDER_CONTINUATION_KEY_REVISION,
+  readPersistedBindingContinuationKey,
+} from "../providerContinuation.ts";
 import { normalizeClaudeSubagentHistoryRoot } from "../claudeSubagentHistoryRoot.ts";
 import { PROVIDER_RUNTIME_OWNER_HEARTBEAT_INTERVAL_MS } from "../providerRuntimeOwnerEvidence.ts";
 
@@ -7617,7 +7620,46 @@ it.effect(
         );
         assert.deepEqual(stopped.resumeCursor, { resume: CLAUDE_HISTORY_ROOT });
 
-        continuationKey = "claude:home:/shared";
+        // Rewind the saved row to what a version without CLAUDE_CONFIG_DIR in the
+        // key wrote for an account that already had that override.
+        assert.include(stopped.runtimePayload, {
+          continuationKeyRevision: PROVIDER_CONTINUATION_KEY_REVISION,
+        });
+        yield* directory.upsert({
+          threadId,
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          runtimePayload: { continuationKeyRevision: undefined },
+        });
+        const older = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.notProperty(older.runtimePayload, "continuationKeyRevision");
+        assert.equal(
+          readPersistedBindingContinuationKey(older.runtimePayload),
+          "claude:home:/private",
+        );
+        continuationKey = "claude:home:/private:config:/work";
+        const restart = {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        } as const;
+        yield* provider.startSession(threadId, restart);
+        assert.deepEqual(startSession.mock.calls[1]?.[0].resumeCursor, {
+          resume: CLAUDE_HISTORY_ROOT,
+        });
+        assert.equal(
+          readPersistedBindingContinuationKey(
+            Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload,
+          ),
+          continuationKey,
+        );
+        yield* provider.stopSession({ threadId });
+
+        // Now that the full key is saved, pointing the account at another
+        // directory is a different native history.
+        continuationKey = "claude:home:/private:config:/other";
         returnUndefinedCursor = true;
 
         yield* provider.startSession(threadId, {
@@ -7628,12 +7670,12 @@ it.effect(
           runtimeMode: "full-access",
         });
 
-        assert.isUndefined(startSession.mock.calls[1]?.[0].resumeCursor);
+        assert.isUndefined(startSession.mock.calls[2]?.[0].resumeCursor);
         const refreshed = Option.getOrThrow(yield* directory.getBinding(threadId));
         assert.equal(refreshed.resumeCursor, null);
         assert.equal(
           readPersistedBindingContinuationKey(refreshed.runtimePayload),
-          "claude:home:/shared",
+          "claude:home:/private:config:/other",
         );
       }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(NodeServices.layer)),

@@ -3,6 +3,7 @@ import { ProviderDriverKind, ProviderInstanceId, ThreadId } from "@cafecode/cont
 
 import {
   isPersistedBindingContinuationMismatch,
+  PROVIDER_CONTINUATION_KEY_REVISION,
   readPersistedBindingContinuationKey,
 } from "./providerContinuation.ts";
 
@@ -51,6 +52,36 @@ describe("isPersistedBindingContinuationMismatch", () => {
       ).toBe(true);
     },
   );
+
+  it("keeps Claude chats saved before CLAUDE_CONFIG_DIR was part of the key", () => {
+    const binding = (runtimePayload: unknown, provider = "claudeAgent") => ({
+      threadId: THREAD_ID,
+      provider: ProviderDriverKind.make(provider),
+      providerInstanceId: ProviderInstanceId.make("claude_work"),
+      resumeCursor: { resume: "session-1" },
+      runtimePayload,
+    });
+    const mismatch = (runtimePayload: unknown, desired: string, provider?: string) =>
+      isPersistedBindingContinuationMismatch({
+        binding: binding(runtimePayload, provider),
+        desiredContinuationKey: desired,
+      });
+    const older = { continuationKey: "claude:home:/Users/a" };
+    const current = "claude:home:/Users/a:config:/Users/a/work";
+
+    expect(mismatch(older, current)).toBe(false);
+    // Another home, or a home that merely shares a prefix, is another account.
+    expect(mismatch(older, "claude:home:/Users/b:config:/Users/a/work")).toBe(true);
+    expect(mismatch(older, "claude:home:/Users/ab:config:/Users/a/work")).toBe(true);
+    // A key saved by this version already says there was no override.
+    expect(
+      mismatch({ ...older, continuationKeyRevision: PROVIDER_CONTINUATION_KEY_REVISION }, current),
+    ).toBe(true);
+    expect(
+      mismatch({ continuationKey: "claude:home:/Users/a:config:/Users/a/play" }, current),
+    ).toBe(true);
+    expect(mismatch(older, current, "codex")).toBe(true);
+  });
 
   it("detects legacy Gemini cursor home mismatches when runtimePayload.continuationKey is absent", () => {
     const privateKeyA = `gemini:instance:gemini:home:${SCOPE_A}`;
