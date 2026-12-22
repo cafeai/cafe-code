@@ -37,6 +37,8 @@ const emitXAiTurnCompletedUpdateThenHang =
 const emitForeignSessionUpdates = process.env.CAFE_CODE_ACP_EMIT_FOREIGN_SESSION_UPDATES === "1";
 const hangPromptForever = process.env.CAFE_CODE_ACP_HANG_PROMPT_FOREVER === "1";
 const hangFirstPromptForever = process.env.CAFE_CODE_ACP_HANG_FIRST_PROMPT_FOREVER === "1";
+const hangUsageForever = process.env.CAFE_CODE_ACP_HANG_USAGE_FOREVER === "1";
+const hangRewindForever = process.env.CAFE_CODE_ACP_HANG_REWIND_FOREVER === "1";
 const omitXAiPromptCompleteStopReason =
   process.env.CAFE_CODE_ACP_OMIT_XAI_PROMPT_COMPLETE_STOP_REASON === "1";
 const failLoadSession = process.env.CAFE_CODE_ACP_FAIL_LOAD_SESSION === "1";
@@ -1126,6 +1128,9 @@ const program = Effect.gen(function* () {
       method === "x.ai/session/usage"
     ) {
       logRequest(method, params);
+      if (hangUsageForever) {
+        return Effect.never;
+      }
       return Effect.succeed({
         usage: {
           inputTokens: promptCount * 10,
@@ -1157,6 +1162,9 @@ const program = Effect.gen(function* () {
 
     if (method === "_x.ai/rewind/points" || method === "x.ai/rewind/points") {
       logRequest(method, params);
+      if (hangRewindForever) {
+        return Effect.never;
+      }
       return Effect.succeed({
         rewind_points: Array.from({ length: promptCount }, (_, promptIndex) => ({
           prompt_index: promptIndex,
