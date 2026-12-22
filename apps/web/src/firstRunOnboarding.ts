@@ -15,6 +15,29 @@ export const FIRST_RUN_HINT_KEYS = {
 
 export type FirstRunHintKey = (typeof FIRST_RUN_HINT_KEYS)[keyof typeof FIRST_RUN_HINT_KEYS];
 
+export type PrimarySessionRole = "owner" | "client" | null;
+
+interface FirstRunOnboardingInput {
+  readonly onboardingCompleted: boolean;
+  readonly sessionRole: PrimarySessionRole;
+}
+
+/**
+ * Whether the full-screen first-run onboarding gate should hold back the app.
+ *
+ * Only an owner session can persist `onboardingCompleted` on the server, so a
+ * paired client session bypasses setup and enters the app directly without
+ * marking the owner's unfinished setup as done. An unknown role (`null`, such
+ * as an older server or a role that has not loaded yet) keeps the existing
+ * setup behavior.
+ */
+export function shouldShowFirstRunOnboarding(input: FirstRunOnboardingInput): boolean {
+  if (input.onboardingCompleted) {
+    return false;
+  }
+  return input.sessionRole !== "client";
+}
+
 interface AddProjectHintInput {
   readonly onboardingCompleted: boolean;
   readonly dismissedHints: ReadonlyArray<string>;
