@@ -12,7 +12,6 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -31,6 +30,8 @@ export interface OrchestrationSubscriptionHubSnapshot {
   readonly replayRingBytes: number;
   readonly activeShellSubscriptions: number;
   readonly activeThreadSubscriptions: number;
+  readonly queuedEvents: number;
+  readonly queuedBytes: number;
   readonly tailReadCount: number;
   readonly tailEventCount: number;
   readonly slowSubscriberCloseCount: number;
@@ -55,11 +56,15 @@ interface QueuedEvent {
 interface Subscriber {
   readonly id: number;
   readonly route: OrchestrationSubscriptionRoute;
-  readonly queue: Queue.Dequeue<QueuedEvent> & Queue.Enqueue<QueuedEvent>;
+  // ES Set preserves insertion order with O(1) head peek, delete, and tail add,
+  // so coalescing moves the updated entry to the tail without dead slots.
+  readonly pending: Set<QueuedEvent>;
   queuedBytes: number;
+  closed: boolean;
   overflowed: boolean;
   coalescingEpoch: number;
   readonly pendingCoalescible: Map<string, QueuedEvent>;
+  wakeup: Deferred.Deferred<void> | null;
 }
 
 function appendStreamingMessageEvents(
@@ -178,8 +183,61 @@ export const makeOrchestrationSubscriptionHub = (options: {
       });
     };
 
+    const notifySubscriber = (subscriber: Subscriber): void => {
+      if (subscriber.wakeup === null) return;
+      const wakeup = subscriber.wakeup;
+      subscriber.wakeup = null;
+      Deferred.doneUnsafe(wakeup, Effect.void);
+    };
+
+    const closeSubscriber = (subscriber: Subscriber, overflowed: boolean): void => {
+      if (overflowed) subscriber.overflowed = true;
+      subscriber.closed = true;
+      subscriber.pending.clear();
+      subscriber.queuedBytes = 0;
+      subscriber.pendingCoalescible.clear();
+      subscribers.delete(subscriber.id);
+      notifySubscriber(subscriber);
+    };
+
+    const takeNextSubscriberEvent = (
+      subscriber: Subscriber,
+    ): Effect.Effect<OrchestrationEvent | undefined> =>
+      Effect.suspend(() => {
+        if (subscriber.closed) {
+          return Effect.succeed(undefined);
+        }
+        const first = subscriber.pending.values().next().value;
+        if (first !== undefined) {
+          subscriber.pending.delete(first);
+          subscriber.queuedBytes = Math.max(0, subscriber.queuedBytes - first.bytes);
+          if (
+            first.coalescingKey !== null &&
+            subscriber.pendingCoalescible.get(first.coalescingKey) === first
+          ) {
+            subscriber.pendingCoalescible.delete(first.coalescingKey);
+          }
+          updateSubscriptionDiagnostics();
+          return Effect.succeed(first.event);
+        }
+        if (subscriber.wakeup === null) {
+          subscriber.wakeup = Deferred.makeUnsafe<void>();
+        }
+        const wakeup = subscriber.wakeup;
+        return Deferred.await(wakeup).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              if (subscriber.wakeup === wakeup) {
+                subscriber.wakeup = null;
+              }
+            }),
+          ),
+          Effect.andThen(takeNextSubscriberEvent(subscriber)),
+        );
+      });
+
     const publish = (event: OrchestrationEvent): Effect.Effect<void> =>
-      Effect.gen(function* () {
+      Effect.sync(() => {
         if (event.sequence <= cursor) return;
         cursor = event.sequence;
         tailEventCount += 1;
@@ -217,16 +275,19 @@ export const makeOrchestrationSubscriptionHub = (options: {
               const nextBytes = encodedJsonByteLength(nextEvent);
               const nextQueuedBytes = subscriber.queuedBytes - previous.bytes + nextBytes;
               if (nextQueuedBytes > PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxBytes) {
-                subscriber.overflowed = true;
-                subscribers.delete(subscriber.id);
                 slowSubscriberCloseCount += 1;
-                yield* Queue.shutdown(subscriber.queue);
+                closeSubscriber(subscriber, true);
                 continue;
               }
               subscriber.queuedBytes = nextQueuedBytes;
               previous.event = nextEvent;
               previous.bytes = nextBytes;
+              // Move the coalesced entry to the tail so every subscriber always
+              // receives strictly increasing sequence numbers.
+              subscriber.pending.delete(previous);
+              subscriber.pending.add(previous);
               coalescedEventCount += 1;
+              notifySubscriber(subscriber);
               continue;
             }
 
@@ -236,26 +297,22 @@ export const makeOrchestrationSubscriptionHub = (options: {
           }
           if (
             subscriber.queuedBytes + bytes > PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxBytes ||
-            (yield* Queue.size(subscriber.queue)) >=
-              PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxEvents
+            subscriber.pending.size >= PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxEvents
           ) {
-            subscriber.overflowed = true;
-            subscribers.delete(subscriber.id);
             slowSubscriberCloseCount += 1;
-            yield* Queue.shutdown(subscriber.queue);
+            closeSubscriber(subscriber, true);
             continue;
           }
           const subscriberEntry: QueuedEvent = { event, bytes, coalescingKey };
-          const accepted = yield* Queue.offer(subscriber.queue, subscriberEntry);
-          if (accepted) {
-            subscriber.queuedBytes += bytes;
-            if (coalescingKey !== null) {
-              subscriber.pendingCoalescible.set(coalescingKey, subscriberEntry);
-            } else {
-              // Never move a later coalescible update across a protected event.
-              subscriber.coalescingEpoch += 1;
-            }
+          subscriber.pending.add(subscriberEntry);
+          subscriber.queuedBytes += bytes;
+          if (coalescingKey !== null) {
+            subscriber.pendingCoalescible.set(coalescingKey, subscriberEntry);
+          } else {
+            // Never move a later coalescible update across a protected event.
+            subscriber.coalescingEpoch += 1;
           }
+          notifySubscriber(subscriber);
         }
         updateSubscriptionDiagnostics();
       });
@@ -332,17 +389,16 @@ export const makeOrchestrationSubscriptionHub = (options: {
     const eventsFrom: OrchestrationSubscriptionHubShape["eventsFrom"] = (input) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const queue = yield* Queue.dropping<QueuedEvent>(
-            PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxEvents,
-          );
           const subscriber: Subscriber = {
             id: nextSubscriberId,
             route: input.route,
-            queue,
+            pending: new Set(),
             queuedBytes: 0,
+            closed: false,
             overflowed: false,
             coalescingEpoch: 0,
             pendingCoalescible: new Map(),
+            wakeup: null,
           };
           nextSubscriberId += 1;
 
@@ -363,9 +419,9 @@ export const makeOrchestrationSubscriptionHub = (options: {
             }),
             () =>
               Effect.sync(() => {
-                subscribers.delete(subscriber.id);
+                closeSubscriber(subscriber, false);
                 updateSubscriptionDiagnostics();
-              }).pipe(Effect.andThen(Queue.shutdown(queue))),
+              }),
           );
 
           const needsDurableCatchup =
@@ -386,19 +442,11 @@ export const makeOrchestrationSubscriptionHub = (options: {
               )
             : Stream.fromIterable(registration.ringEvents.map((entry) => entry.event));
 
-          const live = Stream.fromQueue(queue).pipe(
-            Stream.mapEffect((entry) =>
-              Effect.sync(() => {
-                subscriber.queuedBytes = Math.max(0, subscriber.queuedBytes - entry.bytes);
-                if (
-                  entry.coalescingKey !== null &&
-                  subscriber.pendingCoalescible.get(entry.coalescingKey) === entry
-                ) {
-                  subscriber.pendingCoalescible.delete(entry.coalescingKey);
-                }
-                updateSubscriptionDiagnostics();
-                return entry.event;
-              }),
+          const live = Stream.unfold(undefined, () =>
+            takeNextSubscriberEvent(subscriber).pipe(
+              Effect.map((event) =>
+                event !== undefined ? ([event, undefined] as const) : undefined,
+              ),
             ),
           );
           const overflowSignal = Stream.suspend(() =>
@@ -409,6 +457,12 @@ export const makeOrchestrationSubscriptionHub = (options: {
       );
 
     const diagnosticsSnapshot = Effect.sync((): OrchestrationSubscriptionHubSnapshot => {
+      let queuedEvents = 0;
+      let queuedBytes = 0;
+      for (const subscriber of subscribers.values()) {
+        queuedEvents += subscriber.pending.size;
+        queuedBytes += subscriber.queuedBytes;
+      }
       const snapshot = {
         cursor,
         replayRingEvents: replayRing.length,
@@ -419,6 +473,8 @@ export const makeOrchestrationSubscriptionHub = (options: {
         activeThreadSubscriptions: Array.from(subscribers.values()).filter(
           (subscriber) => subscriber.route.kind === "thread",
         ).length,
+        queuedEvents,
+        queuedBytes,
         tailReadCount,
         tailEventCount,
         slowSubscriberCloseCount,

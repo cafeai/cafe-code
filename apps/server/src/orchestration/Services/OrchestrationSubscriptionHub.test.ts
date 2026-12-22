@@ -14,7 +14,12 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
+import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vitest";
+import {
+  encodedJsonByteLength,
+  PROVIDER_PIPELINE_POLICY,
+} from "@cafecode/shared/providerPipelinePolicy";
 
 import { doesOrchestrationEventAffectShell } from "../shellEventPolicy.ts";
 import type { OrchestrationEngineShape } from "./OrchestrationEngine.ts";
@@ -73,6 +78,39 @@ function makeMessageEvent(input: {
       streaming: input.streaming,
       createdAt: "2026-07-16T00:00:00.000Z",
       updatedAt: "2026-07-16T00:00:00.000Z",
+    },
+  };
+}
+
+function makeSessionSetEvent(input: {
+  readonly sequence: number;
+  readonly threadId: string;
+  readonly status: "idle" | "starting" | "running" | "ready" | "interrupted" | "stopped" | "error";
+  readonly lastError?: string | null;
+}): OrchestrationEvent {
+  const threadId = ThreadId.make(input.threadId);
+  return {
+    sequence: input.sequence,
+    eventId: EventId.make(`event-${input.sequence}`),
+    type: "thread.session-set",
+    aggregateKind: "thread",
+    aggregateId: threadId,
+    occurredAt: "2026-07-16T00:00:00.000Z",
+    commandId: CommandId.make(`command-${input.sequence}`),
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    payload: {
+      threadId,
+      session: {
+        threadId,
+        status: input.status,
+        providerName: "codex",
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: input.lastError ?? null,
+        updatedAt: "2026-07-16T00:00:00.000Z",
+      },
     },
   };
 }
@@ -445,6 +483,314 @@ describe("OrchestrationSubscriptionHub", () => {
       ),
     );
   });
+
+  effectIt.effect(
+    "delivers replaceable events in strictly increasing sequence order (A, B, A -> B, A)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const live = yield* PubSub.unbounded<OrchestrationEvent>();
+          const engine: OrchestrationEngineShape = {
+            readEvents: () => Stream.empty,
+            dispatch: () => Effect.die("unused"),
+            retireThreadForHardDelete: () => Effect.die("unused"),
+            purgeHardDeletedThread: () => Effect.die("unused"),
+            diagnosticsSnapshot: Effect.die("unused"),
+            streamDomainEvents: Stream.fromPubSub(live),
+          };
+          const hub = yield* makeOrchestrationSubscriptionHub({
+            orchestrationEngine: engine,
+            initialCursor: 0,
+            pollInterval: Duration.hours(1),
+          });
+          yield* yieldHub;
+          const pull = yield* Stream.toPull(
+            hub.eventsFrom({
+              fromSequenceExclusive: 0,
+              route: { kind: "shell" },
+            }),
+          );
+          const initialPull = yield* Effect.forkChild(pull);
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(
+            live,
+            makeEvent({ sequence: 1, aggregateKind: "project", aggregateId: "init" }),
+          );
+          yield* Fiber.join(initialPull);
+
+          yield* PubSub.publish(
+            live,
+            makeSessionSetEvent({ sequence: 10, threadId: "thread-a", status: "starting" }),
+          );
+          yield* PubSub.publish(
+            live,
+            makeSessionSetEvent({ sequence: 11, threadId: "thread-b", status: "running" }),
+          );
+          yield* PubSub.publish(
+            live,
+            makeSessionSetEvent({ sequence: 12, threadId: "thread-a", status: "ready" }),
+          );
+          yield* yieldHub;
+
+          const delivered: OrchestrationEvent[] = [];
+          for (let index = 0; index < 2; index += 1) {
+            const chunk = yield* pull;
+            delivered.push(...Array.from(chunk));
+          }
+
+          expect(delivered.map((event) => event.sequence)).toEqual([11, 12]);
+          expect(delivered.map((event) => event.aggregateId)).toEqual([
+            ThreadId.make("thread-b"),
+            ThreadId.make("thread-a"),
+          ]);
+          expect((yield* hub.diagnosticsSnapshot).coalescedEventCount).toBe(1);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "delivers coalesced appendable text in strictly increasing sequence order while preserving merged content",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const live = yield* PubSub.unbounded<OrchestrationEvent>();
+          const engine: OrchestrationEngineShape = {
+            readEvents: () => Stream.empty,
+            dispatch: () => Effect.die("unused"),
+            retireThreadForHardDelete: () => Effect.die("unused"),
+            purgeHardDeletedThread: () => Effect.die("unused"),
+            diagnosticsSnapshot: Effect.die("unused"),
+            streamDomainEvents: Stream.fromPubSub(live),
+          };
+          const hub = yield* makeOrchestrationSubscriptionHub({
+            orchestrationEngine: engine,
+            initialCursor: 0,
+            pollInterval: Duration.hours(1),
+          });
+          yield* yieldHub;
+          const pull = yield* Stream.toPull(
+            hub.eventsFrom({
+              fromSequenceExclusive: 0,
+              route: { kind: "thread", threadId: ThreadId.make("thread-1") },
+            }),
+          );
+          const initialPull = yield* Effect.forkChild(pull);
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(
+            live,
+            makeMessageEvent({
+              sequence: 1,
+              threadId: "thread-1",
+              messageId: "init",
+              text: "init",
+              streaming: false,
+            }),
+          );
+          yield* Fiber.join(initialPull);
+
+          yield* PubSub.publish(
+            live,
+            makeMessageEvent({
+              sequence: 10,
+              threadId: "thread-1",
+              messageId: "msg-a",
+              text: "hello ",
+              streaming: true,
+            }),
+          );
+          yield* PubSub.publish(
+            live,
+            makeMessageEvent({
+              sequence: 11,
+              threadId: "thread-1",
+              messageId: "msg-b",
+              text: "side-note",
+              streaming: true,
+            }),
+          );
+          yield* PubSub.publish(
+            live,
+            makeMessageEvent({
+              sequence: 12,
+              threadId: "thread-1",
+              messageId: "msg-a",
+              text: "world",
+              streaming: true,
+            }),
+          );
+          yield* yieldHub;
+
+          const delivered: OrchestrationEvent[] = [];
+          for (let index = 0; index < 2; index += 1) {
+            const chunk = yield* pull;
+            delivered.push(...Array.from(chunk));
+          }
+
+          expect(delivered.map((event) => event.sequence)).toEqual([11, 12]);
+          expect(
+            delivered.map((event) =>
+              event.type === "thread.message-sent"
+                ? { messageId: event.payload.messageId, text: event.payload.text }
+                : undefined,
+            ),
+          ).toEqual([
+            { messageId: MessageId.make("msg-b"), text: "side-note" },
+            { messageId: MessageId.make("msg-a"), text: "hello world" },
+          ]);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "never moves coalesced updates across a protected barrier and preserves monotonic sequences",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const live = yield* PubSub.unbounded<OrchestrationEvent>();
+          const engine: OrchestrationEngineShape = {
+            readEvents: () => Stream.empty,
+            dispatch: () => Effect.die("unused"),
+            retireThreadForHardDelete: () => Effect.die("unused"),
+            purgeHardDeletedThread: () => Effect.die("unused"),
+            diagnosticsSnapshot: Effect.die("unused"),
+            streamDomainEvents: Stream.fromPubSub(live),
+          };
+          const hub = yield* makeOrchestrationSubscriptionHub({
+            orchestrationEngine: engine,
+            initialCursor: 0,
+            pollInterval: Duration.hours(1),
+          });
+          yield* yieldHub;
+          const pull = yield* Stream.toPull(
+            hub.eventsFrom({
+              fromSequenceExclusive: 0,
+              route: { kind: "shell" },
+            }),
+          );
+          const initialPull = yield* Effect.forkChild(pull);
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(
+            live,
+            makeEvent({ sequence: 1, aggregateKind: "project", aggregateId: "init" }),
+          );
+          yield* Fiber.join(initialPull);
+
+          for (const event of [
+            makeSessionSetEvent({ sequence: 10, threadId: "thread-a", status: "starting" }),
+            makeSessionSetEvent({ sequence: 11, threadId: "thread-b", status: "starting" }),
+            makeEvent({ sequence: 12, aggregateKind: "project", aggregateId: "protected-barrier" }),
+            makeSessionSetEvent({ sequence: 13, threadId: "thread-a", status: "running" }),
+            makeSessionSetEvent({ sequence: 14, threadId: "thread-b", status: "running" }),
+            makeSessionSetEvent({ sequence: 15, threadId: "thread-a", status: "ready" }),
+          ]) {
+            yield* PubSub.publish(live, event);
+          }
+          yield* yieldHub;
+
+          const delivered: OrchestrationEvent[] = [];
+          for (let index = 0; index < 5; index += 1) {
+            const chunk = yield* pull;
+            delivered.push(...Array.from(chunk));
+          }
+
+          expect(delivered.map((event) => event.sequence)).toEqual([10, 11, 12, 14, 15]);
+          expect((yield* hub.diagnosticsSnapshot).coalescedEventCount).toBe(1);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "releases superseded bytes accurately and returns queue accounting to zero after draining",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const live = yield* PubSub.unbounded<OrchestrationEvent>();
+          const engine: OrchestrationEngineShape = {
+            readEvents: () => Stream.empty,
+            dispatch: () => Effect.die("unused"),
+            retireThreadForHardDelete: () => Effect.die("unused"),
+            purgeHardDeletedThread: () => Effect.die("unused"),
+            diagnosticsSnapshot: Effect.die("unused"),
+            streamDomainEvents: Stream.fromPubSub(live),
+          };
+          const hub = yield* makeOrchestrationSubscriptionHub({
+            orchestrationEngine: engine,
+            initialCursor: 0,
+            pollInterval: Duration.hours(1),
+          });
+          yield* yieldHub;
+          const pull = yield* Stream.toPull(
+            hub.eventsFrom({
+              fromSequenceExclusive: 0,
+              route: { kind: "shell" },
+            }),
+          );
+          const initialPull = yield* Effect.forkChild(pull);
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(
+            live,
+            makeEvent({ sequence: 1, aggregateKind: "project", aggregateId: "init" }),
+          );
+          yield* Fiber.join(initialPull);
+
+          // Queue a ~2.5 MiB replaceable event on thread-a, then another event
+          // on thread-b, then replace thread-a with a tiny event. Releasing the
+          // old ~2.5 MiB allows a subsequent ~2.5 MiB event on thread-c to fit
+          // under the 4 MiB queue byte limit without closing the subscriber.
+          const bigPadding = "x".repeat(
+            Math.floor(PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxBytes * 0.6),
+          );
+          const largeA = makeSessionSetEvent({
+            sequence: 10,
+            threadId: "thread-a",
+            status: "error",
+            lastError: bigPadding,
+          });
+          const smallB = makeSessionSetEvent({
+            sequence: 11,
+            threadId: "thread-b",
+            status: "running",
+          });
+          const smallA = makeSessionSetEvent({
+            sequence: 12,
+            threadId: "thread-a",
+            status: "ready",
+          });
+          const largeC = makeSessionSetEvent({
+            sequence: 13,
+            threadId: "thread-c",
+            status: "error",
+            lastError: bigPadding,
+          });
+
+          for (const event of [largeA, smallB, smallA, largeC]) {
+            yield* PubSub.publish(live, event);
+          }
+          yield* yieldHub;
+
+          const beforeDrain = yield* hub.diagnosticsSnapshot;
+          expect(beforeDrain.slowSubscriberCloseCount).toBe(0);
+          expect(beforeDrain.queuedEvents).toBe(3);
+          expect(beforeDrain.queuedBytes).toBe(
+            encodedJsonByteLength(smallB) +
+              encodedJsonByteLength(smallA) +
+              encodedJsonByteLength(largeC),
+          );
+
+          const delivered: OrchestrationEvent[] = [];
+          for (let index = 0; index < 3; index += 1) {
+            const chunk = yield* pull;
+            delivered.push(...Array.from(chunk));
+          }
+          expect(delivered.map((event) => event.sequence)).toEqual([11, 12, 13]);
+
+          const afterDrain = yield* hub.diagnosticsSnapshot;
+          expect(afterDrain.queuedEvents).toBe(0);
+          expect(afterDrain.queuedBytes).toBe(0);
+          expect(afterDrain.slowSubscriberCloseCount).toBe(0);
+        }),
+      ),
+  );
 });
 
 describe("shell live-work event admission", () => {
