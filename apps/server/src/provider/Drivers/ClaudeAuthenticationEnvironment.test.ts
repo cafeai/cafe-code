@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -379,5 +381,23 @@ it.layer(NodeServices.layer)("Claude default authentication environment", (it) =
         }
         expect(fixture.commands).toHaveLength(0);
       }),
+  );
+
+  it.effect("expands leading '~' in CLAUDE_CONFIG_DIR for both resolve and resolveForLogin", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fixture = fixtureSpawner(() => {
+        throw new Error("Explicit tilde CLAUDE_CONFIG_DIR must not trigger default login probes");
+      });
+      const expected = path.resolve(NodeOS.homedir(), ".claude-work");
+      const controller = yield* makeClaudeAuthenticationEnvironmentController(
+        config,
+        { CLAUDE_CONFIG_DIR: "~/.claude-work" },
+        "darwin",
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixture.spawner));
+      expect((yield* controller.resolve).CLAUDE_CONFIG_DIR).toBe(expected);
+      expect((yield* controller.resolveForLogin).CLAUDE_CONFIG_DIR).toBe(expected);
+      expect(fixture.commands).toHaveLength(0);
+    }),
   );
 });

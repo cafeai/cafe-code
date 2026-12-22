@@ -119,10 +119,15 @@ const isSameAuthenticatedProviderAccount = (
   previousProvider: ServerProvider,
   nextProvider: ServerProvider,
 ): boolean =>
+  previousProvider.enabled &&
+  nextProvider.enabled &&
+  previousProvider.status !== "disabled" &&
+  nextProvider.status !== "disabled" &&
   previousProvider.auth.status === "authenticated" &&
   nextProvider.auth.status === "authenticated" &&
   previousProvider.auth.type === nextProvider.auth.type &&
-  previousProvider.auth.email === nextProvider.auth.email;
+  previousProvider.auth.email === nextProvider.auth.email &&
+  previousProvider.continuation?.groupKey === nextProvider.continuation?.groupKey;
 
 const mergeProviderModels = (
   previousModels: ReadonlyArray<ServerProvider["models"][number]>,
@@ -200,12 +205,6 @@ export const mergeProviderSnapshot = (
   const catalogueProvider = retainNativeCodexModelCatalog(previousProvider, reconciledProvider);
   const shouldPreservePreviousRateLimits = (() => {
     if (previousProvider.accountRateLimits === undefined) return false;
-    if (
-      reconciledProvider.driver === ProviderDriverKind.make("grok") ||
-      reconciledProvider.driver === ProviderDriverKind.make("gemini")
-    ) {
-      return false;
-    }
     if (reconciledProvider.driver === ProviderDriverKind.make("codex")) {
       if (!isSameAuthenticatedProviderAccount(previousProvider, reconciledProvider)) return false;
       return (
@@ -216,7 +215,17 @@ export const mergeProviderSnapshot = (
         )
       );
     }
-    return reconciledProvider.accountRateLimits === undefined;
+    if (reconciledProvider.driver === ProviderDriverKind.make("claudeAgent")) {
+      return (
+        reconciledProvider.accountRateLimits === undefined &&
+        isSameAuthenticatedProviderAccount(previousProvider, reconciledProvider)
+      );
+    }
+    // Only Codex and Claude receive event-sourced account rate limits outside
+    // their snapshot probes. All other drivers (Axiom, Gemini, Grok, etc.) own
+    // their snapshot rate limits directly, so omission or explicit clearing
+    // must never resurrect stale readings from a prior snapshot.
+    return false;
   })();
   return {
     ...catalogueProvider,
@@ -1070,7 +1079,12 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
                     const { codexModelCatalogSource: _retiredSource, ...historical } = provider;
                     return historical;
                   }
-                  if (provider.driver === "gemini" && provider.accountRateLimits !== undefined) {
+                  if (
+                    (provider.driver === "gemini" ||
+                      ((provider.driver === "claudeAgent" || provider.driver === "axiom") &&
+                        previousSubs.has(instanceId))) &&
+                    provider.accountRateLimits !== undefined
+                  ) {
                     changed = true;
                     const { accountRateLimits: _retiredQuota, ...current } = provider;
                     return current;

@@ -3,12 +3,27 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@cafecode/contracts";
 import { ServerConfig } from "../../config.ts";
 import { AxiomDriver, axiomModelToCafe } from "./AxiomDriver.ts";
 import type { AxiomModel } from "../acp/AxiomAcpSupport.ts";
+import { AXIOM_CURRENT_INITIALIZE_RESPONSE } from "../testUtils/axiomAcpContractFixture.ts";
+
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeRpcMessage = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+      method: Schema.optional(Schema.String),
+    }),
+  ),
+);
 
 const fixturePath = fileURLToPath(new URL("../testUtils/axiomMockPeer.ts", import.meta.url));
 const layer = ServerConfig.layerTest(process.cwd(), { prefix: "cafe-axiom-driver-test-" }).pipe(
@@ -90,6 +105,163 @@ describe("Axiom model presentation", () => {
           "near-model",
           "direct:qwen3.8-27b",
         ]);
+      }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+
+  it.effect(
+    "retains Axiom accountRateLimits on same-account inconclusive billing and clears on account switch or sign-out",
+    () =>
+      Effect.gen(function* () {
+        let currentAccount: { readonly id: string; readonly displayName: string } | null = {
+          id: "acct-alice",
+          displayName: "Alice",
+        };
+        let billingAvailable = true;
+        const encoder = new TextEncoder();
+        const decoder = new TextDecoder();
+
+        const makeMockPeerSpawner = () =>
+          ChildProcessSpawner.make(() =>
+            Effect.gen(function* () {
+              const outQueue = yield* Queue.unbounded<Uint8Array>();
+              let buffer = "";
+              const writeLine = (payload: unknown) =>
+                Queue.offer(outQueue, encoder.encode(`${encodeJson(payload)}\n`)).pipe(
+                  Effect.asVoid,
+                );
+              const stdin = Sink.forEach<Uint8Array, void, never, never>((chunk) =>
+                Effect.gen(function* () {
+                  buffer += decoder.decode(chunk, { stream: true });
+                  const lines = buffer.split("\n");
+                  buffer = lines.pop() ?? "";
+                  for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    const message = decodeRpcMessage(trimmed);
+                    if (message.id === undefined) continue;
+                    switch (message.method) {
+                      case "initialize":
+                        yield* writeLine({
+                          jsonrpc: "2.0",
+                          id: message.id,
+                          result: AXIOM_CURRENT_INITIALIZE_RESPONSE,
+                        });
+                        break;
+                      case "_axiom/account/status":
+                        yield* writeLine({
+                          jsonrpc: "2.0",
+                          id: message.id,
+                          result: {
+                            status: currentAccount
+                              ? { revision: 1, state: "valid", account: currentAccount }
+                              : { revision: 2, state: "signed_out" },
+                          },
+                        });
+                        break;
+                      case "_axiom/models/list":
+                        yield* writeLine({
+                          jsonrpc: "2.0",
+                          id: message.id,
+                          result: { models: [] },
+                        });
+                        break;
+                      case "_axiom/billing/credits":
+                        if (billingAvailable) {
+                          yield* writeLine({
+                            jsonrpc: "2.0",
+                            id: message.id,
+                            result: {
+                              result: {
+                                kind: "summary",
+                                value: {
+                                  format: "credits@3",
+                                  enabled: true,
+                                  scale: "1000000",
+                                  payment_review_required: false,
+                                  purchased: {
+                                    currency: "usd",
+                                    scale: "100000000",
+                                    available_units: "500000000",
+                                  },
+                                  allowance: {
+                                    limit_units: "10000000",
+                                    remaining_units: "4000000",
+                                    held_units: "0",
+                                    resets_at: "2026-12-31T00:00:00.000Z",
+                                    effective_until: null,
+                                  },
+                                  subscription: null,
+                                },
+                              },
+                            },
+                          });
+                        } else {
+                          yield* writeLine({
+                            jsonrpc: "2.0",
+                            id: message.id,
+                            error: { code: -32000, message: "billing unavailable" },
+                          });
+                        }
+                        break;
+                      default:
+                        yield* writeLine({
+                          jsonrpc: "2.0",
+                          id: message.id,
+                          error: { code: -32601, message: "method not found" },
+                        });
+                    }
+                  }
+                }),
+              );
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(1),
+                stdin,
+                stdout: Stream.fromQueue(outQueue),
+                stderr: Stream.empty,
+                all: Stream.empty,
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                isRunning: Effect.succeed(false),
+                kill: () => Queue.shutdown(outQueue).pipe(Effect.asVoid),
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+                unref: Effect.succeed(Effect.void),
+              });
+            }),
+          );
+
+        const driver = yield* AxiomDriver.create({
+          instanceId: ProviderInstanceId.make("axiom-quota-test"),
+          displayName: "Axiom",
+          enabled: true,
+          environment: [],
+          config: AxiomDriver.defaultConfig(),
+        }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, makeMockPeerSpawner()),
+        );
+
+        const initial = yield* driver.snapshot.refresh;
+        expect(initial.auth.status).toBe("authenticated");
+        expect(initial.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
+
+        // Same-account inconclusive billing keeps Alice's existing reading.
+        billingAvailable = false;
+        const retained = yield* driver.snapshot.refreshAccountUsage!;
+        expect(retained.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
+
+        // Switching native accounts clears Alice's stale limits immediately.
+        currentAccount = { id: "acct-bob", displayName: "Bob" };
+        const switched = yield* driver.snapshot.refreshAccountUsage!;
+        expect(switched.accountRateLimits).toBeUndefined();
+
+        // Re-establish limits for Bob, then sign out -> clears limits.
+        billingAvailable = true;
+        const beforeIdentityRefresh = yield* driver.snapshot.refreshAccountUsage!;
+        expect(beforeIdentityRefresh.accountRateLimits).toBeUndefined();
+        const bobReady = yield* driver.snapshot.refresh;
+        expect(bobReady.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
+        currentAccount = null;
+        const signedOut = yield* driver.snapshot.refreshAccountUsage!;
+        expect(signedOut.accountRateLimits).toBeUndefined();
       }).pipe(Effect.provide(layer), Effect.scoped),
   );
 });

@@ -4,6 +4,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CLAUDE_MAX_CONCURRENT_SUBAGENTS,
   CLAUDE_MAX_OUTPUT_TOKENS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
   type ClaudeSettings,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -12,6 +15,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
 
+import { resolveClaudeConfigDirectory } from "../Layers/ClaudeAdapter.ts";
+import {
+  isPersistedBindingContinuationMismatch,
+  PROVIDER_CONTINUATION_KEY_REVISION,
+} from "../providerContinuation.ts";
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
@@ -357,6 +365,120 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
               "win32",
             ),
           ).toBe("claude:home:C:\\Users\\Alice:config:D:\\WorkClaude");
+        }),
+    );
+
+    it.effect(
+      "expands leading '~' in CLAUDE_CONFIG_DIR across environment, config directory, and continuation key",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const userHome = path.resolve(NodeOS.homedir());
+          const expectedWorkDir = path.resolve(userHome, ".claude-work");
+          const expectedDefaultDir = path.join(userHome, ".claude");
+
+          // Both chat and non-chat environments expand `~/...` and `~` instead
+          // of resolving them relative to server cwd.
+          for (const [rawConfigDir, expectedDir] of [
+            ["~/.claude-work", expectedWorkDir],
+            ["~\\.claude-work", expectedWorkDir],
+            ["~", userHome],
+          ] as const) {
+            const baseEnv = Object.freeze({ CLAUDE_CONFIG_DIR: rawConfigDir });
+            const env = yield* makeClaudeEnvironment({ homePath: "" }, baseEnv);
+            const nonChatEnv = yield* makeClaudeNonChatEnvironment({ homePath: "" }, baseEnv);
+            expect(env.CLAUDE_CONFIG_DIR).toBe(expectedDir);
+            expect(nonChatEnv.CLAUDE_CONFIG_DIR).toBe(expectedDir);
+            expect(resolveClaudeConfigDirectory(path, baseEnv)).toBe(expectedDir);
+            expect(baseEnv.CLAUDE_CONFIG_DIR).toBe(rawConfigDir);
+          }
+
+          // Continuation key for `CLAUDE_CONFIG_DIR=~/.claude-work` matches
+          // the explicit absolute path, preserving safely equivalent cursors
+          // while refusing mismatched homes (including the old cwd-relative bug).
+          const tildeKey = yield* makeClaudeContinuationGroupKey(
+            { homePath: "" },
+            { CLAUDE_CONFIG_DIR: "~/.claude-work" },
+          );
+          const absoluteKey = yield* makeClaudeContinuationGroupKey(
+            { homePath: "" },
+            { CLAUDE_CONFIG_DIR: expectedWorkDir },
+          );
+          expect(tildeKey).toBe(`claude:home:${userHome}:config:${expectedWorkDir}`);
+          expect(tildeKey).toBe(absoluteKey);
+
+          // `CLAUDE_CONFIG_DIR=~/.claude` with default home matches the default key byte-for-byte.
+          expect(
+            yield* makeClaudeContinuationGroupKey(
+              { homePath: "" },
+              { CLAUDE_CONFIG_DIR: "~/.claude" },
+            ),
+          ).toBe(`claude:home:${userHome}`);
+          expect(
+            (yield* makeClaudeEnvironment({ homePath: "" }, { CLAUDE_CONFIG_DIR: "~/.claude" }))
+              .CLAUDE_CONFIG_DIR,
+          ).toBe(expectedDefaultDir);
+
+          // `~otheruser/...` is not expanded by expandHomePath.
+          const otherUserEnv = yield* makeClaudeEnvironment(
+            { homePath: "" },
+            { CLAUDE_CONFIG_DIR: "~otheruser/.claude-work" },
+          );
+          expect(otherUserEnv.CLAUDE_CONFIG_DIR).toBe(path.resolve("~otheruser/.claude-work"));
+
+          // Cursor compatibility: equivalent absolute key and pre-revision home key match;
+          // a different home or old buggy `<cwd>/~/.claude-work` key must be refused.
+          const baseBinding = {
+            threadId: ThreadId.make("5000e971-fc26-4225-8760-ca07e68be098"),
+            provider: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: ProviderInstanceId.make("claude_work"),
+            resumeCursor: { resume: "session-1" },
+          };
+          expect(
+            isPersistedBindingContinuationMismatch({
+              binding: {
+                ...baseBinding,
+                runtimePayload: {
+                  continuationKey: absoluteKey,
+                  continuationKeyRevision: PROVIDER_CONTINUATION_KEY_REVISION,
+                },
+              },
+              desiredContinuationKey: tildeKey,
+            }),
+          ).toBe(false);
+          expect(
+            isPersistedBindingContinuationMismatch({
+              binding: {
+                ...baseBinding,
+                runtimePayload: { continuationKey: `claude:home:${userHome}` },
+              },
+              desiredContinuationKey: tildeKey,
+            }),
+          ).toBe(false);
+          expect(
+            isPersistedBindingContinuationMismatch({
+              binding: {
+                ...baseBinding,
+                runtimePayload: {
+                  continuationKey: `claude:home:${userHome}:config:${path.resolve("~/.claude-work")}`,
+                  continuationKeyRevision: PROVIDER_CONTINUATION_KEY_REVISION,
+                },
+              },
+              desiredContinuationKey: tildeKey,
+            }),
+          ).toBe(true);
+          expect(
+            isPersistedBindingContinuationMismatch({
+              binding: {
+                ...baseBinding,
+                runtimePayload: {
+                  continuationKey: `claude:home:${userHome}:config:${path.resolve(userHome, ".claude-other")}`,
+                  continuationKeyRevision: PROVIDER_CONTINUATION_KEY_REVISION,
+                },
+              },
+              desiredContinuationKey: tildeKey,
+            }),
+          ).toBe(true);
         }),
     );
   });

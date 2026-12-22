@@ -76,6 +76,7 @@ import { parseCliArgs } from "@cafecode/shared/cliArgs";
 import { CLAUDE_RESPONSE_LIMIT_MESSAGE } from "@cafecode/shared/claudeResponseLimits";
 import { makeProviderDiagnostic } from "@cafecode/shared/providerDiagnostic";
 import { awaitProcessShutdownEvidence } from "../../processShutdownObservation.ts";
+import { expandHomePath } from "../../pathExpansion.ts";
 import { sanitizeClaudeThinkingDiagnostics } from "../claudeThinkingDiagnostics.ts";
 import {
   appendClaudePublicSummary,
@@ -4406,10 +4407,12 @@ function claudeSessionStoreProjectKey(path: Pick<Path.Path, "resolve">, cwd: str
 export function resolveClaudeConfigDirectory(path: Path.Path, env: NodeJS.ProcessEnv): string {
   const configDir = readPlatformEnvValue(env, "CLAUDE_CONFIG_DIR")?.trim();
   if (configDir) {
-    return path.resolve(configDir);
+    return path.resolve(expandHomePath(configDir));
   }
   const homePath = readPlatformEnvValue(env, "HOME")?.trim();
-  return homePath ? path.join(path.resolve(homePath), ".claude") : path.resolve(".claude");
+  return homePath
+    ? path.join(path.resolve(expandHomePath(homePath)), ".claude")
+    : path.resolve(".claude");
 }
 
 async function readBoundedClaudeHistoryRegularFile(

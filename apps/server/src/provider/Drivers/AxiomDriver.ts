@@ -182,9 +182,13 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             billingStatus,
           });
         });
+      let lastAuthenticatedAccountId: string | null = null;
       const checkProvider = Effect.gen(function* () {
         const base = initial(yield* timestamp);
-        if (!enabled) return { ...base, message: "Axiom is disabled." };
+        if (!enabled) {
+          lastAuthenticatedAccountId = null;
+          return { ...base, message: "Axiom is disabled." };
+        }
         return yield* Effect.gen(function* () {
           const { client, initialized, extension } = yield* makeAxiomBackgroundControl(
             config,
@@ -211,12 +215,15 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
           if (
             after.status.state !== status.state ||
             after.status.account?.id !== status.account?.id
-          )
+          ) {
+            lastAuthenticatedAccountId = null;
             return {
               ...base,
               installed: true,
               message: "Axiom's native account changed; refresh this provider.",
             };
+          }
+          lastAuthenticatedAccountId = authenticated ? status.account.id : null;
           return {
             ...base,
             installed: true,
@@ -259,6 +266,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
         checkProvider,
         refreshAccountUsage: ({ snapshot }) => {
           if (!enabled || snapshot.auth.status === "unauthenticated") {
+            lastAuthenticatedAccountId = null;
             return Effect.succeed(null);
           }
           if (snapshot.auth.status !== "authenticated") {
@@ -274,7 +282,14 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             const { status } = yield* client.raw
               .request("_axiom/account/status", {})
               .pipe(Effect.flatMap((value) => decodeAxiom(AxiomAccount, value)));
-            if (status.state !== "valid" || !status.account) return null;
+            if (status.state !== "valid" || !status.account) {
+              lastAuthenticatedAccountId = null;
+              return null;
+            }
+            if (lastAuthenticatedAccountId !== status.account.id) {
+              lastAuthenticatedAccountId = null;
+              return null;
+            }
             const rateLimits = yield* readAxiomAccountRateLimits(client, extension, checkedAt);
             const after = yield* client.raw
               .request("_axiom/account/status", {})
@@ -283,7 +298,8 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
               after.status.state !== status.state ||
               after.status.account?.id !== status.account.id
             ) {
-              return undefined;
+              lastAuthenticatedAccountId = null;
+              return null;
             }
             return rateLimits;
           }).pipe(

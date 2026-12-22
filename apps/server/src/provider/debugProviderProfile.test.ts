@@ -159,6 +159,25 @@ describe("Debug provider profile admission", () => {
       "refused",
     );
     expect(
+      admission("claudeAgent", {}, [
+        { name: "CLAUDE_CONFIG_DIR", value: "~/.claude-work", sensitive: false },
+      ]).kind,
+    ).toBe("refused");
+    expect(
+      resolveProviderProfileAdmission({
+        profile: { ...profile, dataProfile: "production" },
+        instanceId,
+        entry: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          nativeHomeMode: "private",
+          environment: [{ name: "CLAUDE_CONFIG_DIR", value: "~/.claude-work", sensitive: false }],
+        },
+        config: {},
+        enabled: true,
+        baseEnvironment: {},
+      }).kind,
+    ).toBe("refused");
+    expect(
       admission("grok", {}, [{ name: "grok_home", value: "outside", sensitive: false }]).kind,
     ).toBe("refused");
     expect(admission("grok", { homePath: "~/external-grok" }).kind).toBe("refused");

@@ -375,6 +375,14 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
       // false "provider unavailable" warning before the user has sent a
       // message. Real sessions still use the app-server lifecycle below.
       const checkProvider = Effect.gen(function* () {
+        if (!effectiveConfig.enabled) {
+          const checked = yield* checkCodexCliProviderStatus(
+            effectiveConfig,
+            effectiveEnvironment,
+            (identity) => authentication.reject(identity).pipe(Effect.asVoid),
+          );
+          return stampIdentity(checked);
+        }
         const prepareStartedAtMs = yield* Clock.currentTimeMillis;
         let prepareOutcome: ServerProviderProbePhaseDiagnostics["outcome"] = "success";
         yield* refreshCodexShadowHome.pipe(
@@ -426,7 +434,11 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         // shadow home and leave full health/auth checks on the five-minute and
         // explicit manual-refresh paths.
         refreshAccountUsage: ({ settings, snapshot }) => {
-          if (snapshot.auth.status !== "authenticated" || snapshot.auth.type !== "chatgpt") {
+          if (
+            !settings.enabled ||
+            snapshot.auth.status !== "authenticated" ||
+            snapshot.auth.type !== "chatgpt"
+          ) {
             return Effect.succeed(undefined);
           }
           return refreshCodexShadowHome.pipe(
@@ -620,35 +632,41 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         ),
         usageReset: {
           run: (operation: ProviderUsageResetOperation) =>
-            refreshCodexShadowHome.pipe(
-              Effect.andThen(
-                runCodexUsageReset({
-                  settings: effectiveConfig,
-                  environment: effectiveEnvironment,
-                  cwd: serverConfig.stateDir,
-                  operation,
-                }),
-              ),
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-              Effect.scoped,
-              Effect.timeout(Duration.seconds(20)),
-              Effect.mapError(
-                () =>
+            !enabled
+              ? Effect.fail(
                   new ProviderUsageResetError({
-                    message:
-                      operation.action === "preview"
-                        ? "Could not check Codex resets. Check authentication and update Codex, then try again."
-                        : "Could not confirm the reset result. Retry this same reset to check it safely.",
+                    message: "Codex is disabled in Cafe Code settings.",
                   }),
-              ),
-              Effect.tap((result) =>
-                result.rateLimits && snapshot.setAccountUsage
-                  ? snapshot.setAccountUsage(result.rateLimits)
-                  : Effect.void,
-              ),
-            ),
+                )
+              : refreshCodexShadowHome.pipe(
+                  Effect.andThen(
+                    runCodexUsageReset({
+                      settings: effectiveConfig,
+                      environment: effectiveEnvironment,
+                      cwd: serverConfig.stateDir,
+                      operation,
+                    }),
+                  ),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                  Effect.scoped,
+                  Effect.timeout(Duration.seconds(20)),
+                  Effect.mapError(
+                    () =>
+                      new ProviderUsageResetError({
+                        message:
+                          operation.action === "preview"
+                            ? "Could not check Codex resets. Check authentication and update Codex, then try again."
+                            : "Could not confirm the reset result. Retry this same reset to check it safely.",
+                      }),
+                  ),
+                  Effect.tap((result) =>
+                    result.rateLimits && snapshot.setAccountUsage
+                      ? snapshot.setAccountUsage(result.rateLimits)
+                      : Effect.void,
+                  ),
+                ),
         },
       } satisfies ProviderInstance;
     }),

@@ -76,7 +76,15 @@ const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 const SNAPSHOT_REFRESH_INTERVAL = Duration.minutes(5);
-const CAPABILITIES_PROBE_TTL = Duration.minutes(5);
+// Keep the capabilities cache strictly shorter than one fixed-grid periodic
+// refresh interval minus the bounded probe timeout envelope (auth-env checks,
+// `--version`, and SDK capabilities probe + retirement) so a periodic tick
+// never hits the previous tick's entry even after a timed-out probe.
+const CAPABILITIES_PROBE_TTL_HEADROOM = Duration.minutes(1);
+const CAPABILITIES_PROBE_TTL = Duration.subtract(
+  SNAPSHOT_REFRESH_INTERVAL,
+  CAPABILITIES_PROBE_TTL_HEADROOM,
+);
 
 const UPDATE_DEFINITION = CLAUDE_PROVIDER_MAINTENANCE;
 const UPDATE = makePackageManagedProviderMaintenanceResolver(UPDATE_DEFINITION);
@@ -298,7 +306,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
 
       // Per-instance capabilities cache: include the resolved configuration
       // scope in each read key so an unresolved legacy probe cannot hide a later
-      // conclusive terminal login behind the five-minute capabilities cache.
+      // conclusive terminal login behind the capabilities cache.
       const capabilitiesProbeCache = yield* Cache.make({
         capacity: 1,
         timeToLive: CAPABILITIES_PROBE_TTL,
@@ -383,7 +391,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         spawner,
         fs,
         hasSessions: adapter.listSessions().pipe(Effect.map((sessions) => sessions.length > 0)),
-        onLoginSucceeded: Ref.set(authFailureRef, false).pipe(
+        // The next status probe may be inconclusive. An explicit new login
+        // still ends the lifetime of the previous login's native reading.
+        onLoginSucceeded: Effect.sync(accountQuota.retireReading).pipe(
+          Effect.andThen(Ref.set(authFailureRef, false)),
           Effect.andThen(invalidateLocalProbeCaches),
         ),
         refresh: (snapshot.refreshAfterAccountChange ?? snapshot.refresh).pipe(
