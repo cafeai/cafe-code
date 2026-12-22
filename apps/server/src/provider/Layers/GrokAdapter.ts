@@ -3337,6 +3337,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           provider: PROVIDER,
           providerInstanceId: boundInstanceId,
           cwd,
+          ...(session.additionalDirectories
+            ? { additionalDirectories: session.additionalDirectories }
+            : {}),
           runtimeMode: session.runtimeMode,
           ...(session.interactionMode ? { interactionMode: session.interactionMode } : {}),
           ...(session.modelSelection ? { modelSelection: session.modelSelection } : {}),

@@ -1,3 +1,9 @@
+// Existing files need a write-only open without create or truncate and exact
+// descriptor identity. Effect FileSystem does not expose those flags or bigint stats.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { constants } from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { lstat, open, realpath } from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -18,6 +24,28 @@ function isInsideOrEqualRoot(path: Path.Path, root: string, candidate: string): 
     relative.length === 0 ||
     (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
   );
+}
+
+async function overwriteWorkspaceFile(path: Path.Path, target: string, contents: string) {
+  const before = await lstat(target, { bigint: true });
+  if (!before.isFile()) throw new Error("Expected a regular workspace file.");
+  const flags = constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const file = await open(target, flags);
+  try {
+    const held = await file.stat({ bigint: true });
+    if (
+      !held.isFile() ||
+      before.dev !== held.dev ||
+      before.ino !== held.ino ||
+      path.relative(target, await realpath(target)) !== ""
+    ) {
+      throw new Error("The workspace file changed before writing.");
+    }
+    await file.truncate(0);
+    await file.writeFile(contents);
+  } finally {
+    await file.close();
+  }
 }
 
 function isNotFoundError(error: PlatformError.PlatformError): boolean {
@@ -72,6 +100,29 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
     );
   });
 
+  const isSymlinkEntry = Effect.fn("WorkspaceFileSystem.isSymlinkEntry")(function* (
+    cwd: string,
+    relativePath: string,
+    absolutePath: string,
+  ) {
+    return yield* fileSystem.readLink(absolutePath).pipe(
+      Effect.as(true),
+      Effect.catch((cause) =>
+        isNotFoundError(cause)
+          ? Effect.succeed(false)
+          : Effect.fail(
+              new WorkspaceFileSystemError({
+                cwd,
+                relativePath,
+                operation: "workspaceFileSystem.readLink",
+                detail: cause.message,
+                cause,
+              }),
+            ),
+      ),
+    );
+  });
+
   const nearestExistingRealPath = Effect.fn("WorkspaceFileSystem.nearestExistingRealPath")(
     function* (input: {
       readonly cwd: string;
@@ -83,6 +134,13 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
         const realPath = yield* realPathIfExists(input.cwd, input.relativePath, currentPath);
         if (realPath !== null) {
           return realPath;
+        }
+        const isDanglingLink = yield* isSymlinkEntry(input.cwd, input.relativePath, currentPath);
+        if (isDanglingLink) {
+          return yield* new WorkspacePathOutsideRootError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+          });
         }
 
         const parentPath = path.dirname(currentPath);
@@ -105,6 +163,7 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
     readonly cwd: string;
     readonly relativePath: string;
     readonly absolutePath: string;
+    readonly requireExistingParent: boolean;
   }) {
     const rootRealPath = yield* realPathOrFileSystemError(
       input.cwd,
@@ -112,11 +171,19 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
       input.cwd,
       "workspaceFileSystem.realPathRoot",
     );
-    const ancestorRealPath = yield* nearestExistingRealPath({
-      cwd: input.cwd,
-      relativePath: input.relativePath,
-      absolutePath: path.dirname(input.absolutePath),
-    });
+    const parentPath = path.dirname(input.absolutePath);
+    const ancestorRealPath = input.requireExistingParent
+      ? yield* realPathOrFileSystemError(
+          input.cwd,
+          input.relativePath,
+          parentPath,
+          "workspaceFileSystem.realPathParent",
+        )
+      : yield* nearestExistingRealPath({
+          cwd: input.cwd,
+          relativePath: input.relativePath,
+          absolutePath: parentPath,
+        });
     if (!isInsideOrEqualRoot(path, rootRealPath, ancestorRealPath)) {
       return yield* new WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
@@ -124,17 +191,46 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
       });
     }
 
+    const candidateTargetPath = input.requireExistingParent
+      ? path.join(ancestorRealPath, path.basename(input.absolutePath))
+      : input.absolutePath;
     const targetRealPath = yield* realPathIfExists(
       input.cwd,
       input.relativePath,
-      input.absolutePath,
+      candidateTargetPath,
     );
-    if (targetRealPath !== null && !isInsideOrEqualRoot(path, rootRealPath, targetRealPath)) {
+    if (targetRealPath !== null) {
+      if (!isInsideOrEqualRoot(path, rootRealPath, targetRealPath)) {
+        return yield* new WorkspacePathOutsideRootError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+        });
+      }
+      return { writePath: targetRealPath, createOnly: false } as const;
+    }
+
+    const isDanglingTarget = yield* isSymlinkEntry(
+      input.cwd,
+      input.relativePath,
+      candidateTargetPath,
+    );
+    if (isDanglingTarget) {
       return yield* new WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,
       });
     }
+    if (
+      input.requireExistingParent &&
+      !isInsideOrEqualRoot(path, rootRealPath, candidateTargetPath)
+    ) {
+      return yield* new WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
+
+    return { writePath: candidateTargetPath, createOnly: true } as const;
   });
 
   const writeFile: WorkspaceFileSystemShape["writeFile"] = Effect.fn(
@@ -149,6 +245,7 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
       cwd: input.cwd,
       relativePath: input.relativePath,
       absolutePath: target.absolutePath,
+      requireExistingParent: false,
     });
     yield* fileSystem.makeDirectory(path.dirname(target.absolutePath), { recursive: true }).pipe(
       Effect.mapError(
@@ -162,23 +259,31 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
           }),
       ),
     );
-    yield* guardWriteTargetWithinRealRoot({
+    const validatedTarget = yield* guardWriteTargetWithinRealRoot({
       cwd: input.cwd,
       relativePath: input.relativePath,
       absolutePath: target.absolutePath,
+      requireExistingParent: true,
     });
-    yield* fileSystem.writeFileString(target.absolutePath, input.contents).pipe(
-      Effect.mapError(
-        (cause) =>
-          new WorkspaceFileSystemError({
-            cwd: input.cwd,
-            relativePath: input.relativePath,
-            operation: "workspaceFileSystem.writeFile",
-            detail: cause.message,
-            cause,
-          }),
-      ),
-    );
+    // Neither branch can create a file through a late dangling link.
+    const writeError = (cause: unknown) =>
+      new WorkspaceFileSystemError({
+        cwd: input.cwd,
+        relativePath: input.relativePath,
+        operation: "workspaceFileSystem.writeFile",
+        detail: "Could not write the workspace file.",
+        cause,
+      });
+    if (validatedTarget.createOnly) {
+      yield* fileSystem
+        .writeFileString(validatedTarget.writePath, input.contents, { flag: "wx" })
+        .pipe(Effect.mapError(writeError));
+    } else {
+      yield* Effect.tryPromise({
+        try: () => overwriteWorkspaceFile(path, validatedTarget.writePath, input.contents),
+        catch: writeError,
+      }).pipe(Effect.uninterruptible);
+    }
     return { relativePath: target.relativePath };
   });
   return { writeFile } satisfies WorkspaceFileSystemShape;

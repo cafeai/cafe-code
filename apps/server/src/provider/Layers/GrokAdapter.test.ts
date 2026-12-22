@@ -43,6 +43,16 @@ import {
 } from "../../mcp/sessionRuntime.ts";
 import { installSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
 import type { AcpSessionRuntime } from "../acp/AcpSessionRuntime.ts";
+
+function extractAddDirs(args: ReadonlyArray<string>): string[] {
+  const dirs: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--add-dir" && index + 1 < args.length) {
+      dirs.push(args[index + 1]!);
+    }
+  }
+  return dirs;
+}
 import { isProviderRewindOutcomeUnknown } from "../Errors.ts";
 import type { GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import {
@@ -3182,6 +3192,152 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       yield* adapter.stopSession(threadId);
     }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "preserves additionalDirectories and --add-dir across Grok goal pause, resume, clear, and guarded restarts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const tempRoot = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-goal-add-dir-")),
+            ),
+            (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+          );
+          const grokHome = NodePath.join(tempRoot, "grok-home");
+          const extraDirA = NodePath.join(tempRoot, "extra-a");
+          const extraDirB = NodePath.join(tempRoot, "extra-b");
+          yield* Effect.promise(() =>
+            Promise.all([
+              NodeFSP.mkdir(grokHome, { recursive: true }),
+              NodeFSP.mkdir(extraDirA, { recursive: true }),
+              NodeFSP.mkdir(extraDirB, { recursive: true }),
+            ]),
+          );
+          const expectedDirs = [NodePath.resolve(extraDirA), NodePath.resolve(extraDirB)];
+
+          const threadId = ThreadId.make("grok-goal-add-dir");
+          const { adapter, requests, spawns } = yield* makeInMemoryGrokAdapter(
+            { hangPromptForever: true, grokHome },
+            undefined,
+            { homePath: grokHome },
+          );
+          const initialSession = yield* adapter.startSession({
+            threadId,
+            provider: ProviderDriverKind.make("grok"),
+            cwd: process.cwd(),
+            additionalDirectories: [extraDirA, extraDirB],
+            runtimeMode: "full-access",
+          });
+          assert.deepEqual(initialSession.additionalDirectories, expectedDirs);
+          assert.deepEqual(extractAddDirs(spawns[0]?.args ?? []), expectedDirs);
+
+          const started = yield* adapter.setGoal!({
+            threadId,
+            objective: "Keep extra workspaces attached across goal mutations",
+            status: "active",
+            tokenBudget: null,
+          });
+          assert.equal(started?.status, "active");
+
+          // Pause during the active goal turn forces retireAndResumeForGoalMutation.
+          const paused = yield* adapter.setGoal!({ threadId, status: "paused" });
+          assert.equal(paused?.status, "paused");
+          assert.isAtLeast(spawns.length, 2);
+          assert.deepEqual(extractAddDirs(spawns[1]?.args ?? []), expectedDirs);
+
+          const sessionsAfterPause = yield* adapter.listSessions();
+          const pausedSession = sessionsAfterPause.find((entry) => entry.threadId === threadId);
+          assert.isDefined(pausedSession);
+          assert.notEqual(pausedSession?.subagentRuntimeId, initialSession.subagentRuntimeId);
+          assert.deepEqual(pausedSession?.additionalDirectories, expectedDirs);
+
+          // Resume and clear also retire/respawn during the hanging goal prompts.
+          const resumed = yield* adapter.setGoal!({ threadId, status: "active" });
+          assert.equal(resumed?.status, "active");
+          assert.deepEqual(yield* adapter.clearGoal!(threadId), { cleared: true });
+
+          assert.isAtLeast(requests.filter((entry) => entry.method === "session/load").length, 3);
+          for (const launch of spawns) {
+            assert.deepEqual(extractAddDirs(launch.args), expectedDirs);
+          }
+          const finalSession = (yield* adapter.listSessions()).find(
+            (entry) => entry.threadId === threadId,
+          );
+          assert.deepEqual(finalSession?.additionalDirectories, expectedDirs);
+          yield* adapter.stopSession(threadId);
+
+          // Guarded reasoning-effort restart via sendTurn also preserves --add-dir.
+          const guardedThreadId = ThreadId.make("grok-guarded-restart-add-dir");
+          const guarded = yield* makeInMemoryGrokAdapter({}, undefined, { homePath: grokHome });
+          const guardedInitial = yield* guarded.adapter.startSession({
+            threadId: guardedThreadId,
+            provider: ProviderDriverKind.make("grok"),
+            cwd: process.cwd(),
+            additionalDirectories: [extraDirA, extraDirB],
+            runtimeMode: "full-access",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("grok"),
+              model: "grok-build",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+          });
+          assert.deepEqual(guardedInitial.additionalDirectories, expectedDirs);
+          assert.deepEqual(extractAddDirs(guarded.spawns[0]?.args ?? []), expectedDirs);
+
+          assert.isDefined(guardedInitial.providerInstanceId);
+          if (!guardedInitial.providerInstanceId) return;
+          yield* guarded.adapter.sendTurn({
+            threadId: guardedThreadId,
+            input: "continue with lower reasoning",
+            attachments: [],
+            modelSelection: {
+              instanceId: guardedInitial.providerInstanceId,
+              model: "grok-build",
+              options: [{ id: "reasoningEffort", value: "low" }],
+            },
+          });
+          assert.equal(guarded.spawns.length, 2);
+          assert.deepEqual(extractAddDirs(guarded.spawns[1]?.args ?? []), expectedDirs);
+          const guardedAfter = (yield* guarded.adapter.listSessions()).find(
+            (entry) => entry.threadId === guardedThreadId,
+          );
+          assert.notEqual(guardedAfter?.subagentRuntimeId, guardedInitial.subagentRuntimeId);
+          assert.deepEqual(guardedAfter?.additionalDirectories, expectedDirs);
+          yield* guarded.adapter.stopSession(guardedThreadId);
+
+          // Sessions without extra folders still omit --add-dir across goal pause.
+          const plainThreadId = ThreadId.make("grok-goal-no-add-dir");
+          const plain = yield* makeInMemoryGrokAdapter(
+            { hangPromptForever: true, grokHome },
+            undefined,
+            { homePath: grokHome },
+          );
+          yield* plain.adapter.startSession({
+            threadId: plainThreadId,
+            provider: ProviderDriverKind.make("grok"),
+            cwd: process.cwd(),
+            runtimeMode: "full-access",
+          });
+          yield* plain.adapter.setGoal!({
+            threadId: plainThreadId,
+            objective: "No extra directories",
+            status: "active",
+            tokenBudget: null,
+          });
+          yield* plain.adapter.setGoal!({ threadId: plainThreadId, status: "paused" });
+          assert.isAtLeast(plain.spawns.length, 2);
+          for (const launch of plain.spawns) {
+            assert.deepEqual(extractAddDirs(launch.args), []);
+          }
+          const plainAfter = (yield* plain.adapter.listSessions()).find(
+            (entry) => entry.threadId === plainThreadId,
+          );
+          assert.isUndefined(plainAfter?.additionalDirectories);
+          yield* plain.adapter.stopSession(plainThreadId);
+        }),
+      ).pipe(TestClock.withLive),
   );
 
   it.effect("retries a fragmented Grok goal snapshot but rejects stable malformed JSON", () =>

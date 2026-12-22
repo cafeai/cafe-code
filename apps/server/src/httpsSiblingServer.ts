@@ -62,12 +62,92 @@ const writeHeaderLine = (socket: Net.Socket, name: string, value: string | reado
   socket.write(`${name}: ${value}\r\n`);
 };
 
+interface DestroyableErrorEmitter {
+  readonly destroyed?: boolean;
+  destroy(): unknown;
+  on(event: "error", listener: () => void): unknown;
+}
+
+const ownedTransports = new WeakSet<object>();
+
+const ownTransport = (transport: DestroyableErrorEmitter | null | undefined) => {
+  if (!transport || ownedTransports.has(transport)) return;
+  ownedTransports.add(transport);
+  transport.on("error", () => {
+    if (!transport.destroyed) {
+      transport.destroy();
+    }
+  });
+};
+
+const ownServerSocket = (socket: Net.Socket) => {
+  ownTransport(socket);
+};
+
+const onClientError = (_error: Error, socket: Duplex) => {
+  if (!socket.destroyed) {
+    socket.destroy();
+  }
+};
+
 const proxyHttpRequest = (input: {
   readonly request: Http.IncomingMessage;
   readonly response: Http.ServerResponse;
   readonly targetHost: string;
   readonly targetPort: number;
 }) => {
+  ownTransport(input.request);
+  ownTransport(input.response);
+  ownTransport(input.request.socket);
+
+  if (input.request.destroyed || input.response.destroyed || input.response.writableEnded) {
+    return;
+  }
+
+  let activeProxyResponse: Http.IncomingMessage | undefined;
+  let upstreamCleanedUp = false;
+
+  const cleanupUpstream = () => {
+    if (upstreamCleanedUp) return;
+    upstreamCleanedUp = true;
+    input.request.unpipe(proxyRequest);
+    if (activeProxyResponse) {
+      activeProxyResponse.unpipe(input.response);
+      if (!activeProxyResponse.destroyed) {
+        activeProxyResponse.destroy();
+      }
+    }
+    if (!proxyRequest.destroyed) {
+      proxyRequest.destroy();
+    }
+  };
+
+  const failFromUpstream = () => {
+    const headersAlreadySent = input.response.headersSent;
+    cleanupUpstream();
+    if (input.response.destroyed || input.response.writableEnded) {
+      return;
+    }
+    if (!headersAlreadySent) {
+      input.response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+      input.response.end("Cafe Code HTTPS proxy could not reach the local backend.");
+      return;
+    }
+    // Headers were already forwarded; abort the response rather than appending
+    // proxy error text onto a truncated body.
+    input.response.destroy();
+  };
+
+  const cancelFromClient = () => {
+    if (input.response.writableFinished) {
+      return;
+    }
+    cleanupUpstream();
+    if (!input.response.destroyed) {
+      input.response.destroy();
+    }
+  };
+
   const proxyRequest = Http.request(
     {
       hostname: input.targetHost,
@@ -82,6 +162,21 @@ const proxyHttpRequest = (input: {
       }),
     },
     (proxyResponse) => {
+      ownTransport(proxyResponse);
+      if (upstreamCleanedUp || input.response.destroyed || input.response.writableEnded) {
+        if (!proxyResponse.destroyed) {
+          proxyResponse.destroy();
+        }
+        return;
+      }
+      activeProxyResponse = proxyResponse;
+      proxyResponse.on("error", failFromUpstream);
+      proxyResponse.on("aborted", failFromUpstream);
+      proxyResponse.on("close", () => {
+        if (!proxyResponse.complete) {
+          failFromUpstream();
+        }
+      });
       input.response.writeHead(
         proxyResponse.statusCode ?? 502,
         proxyResponse.statusMessage,
@@ -92,11 +187,25 @@ const proxyHttpRequest = (input: {
   );
 
   proxyRequest.on("error", () => {
-    if (!input.response.headersSent) {
-      input.response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+    if (activeProxyResponse) {
+      input.request.unpipe(proxyRequest);
+      if (!activeProxyResponse.complete && activeProxyResponse.destroyed) {
+        failFromUpstream();
+      }
+      return;
     }
-    input.response.end("Cafe Code HTTPS proxy could not reach the local backend.");
+    failFromUpstream();
   });
+
+  input.request.on("aborted", cancelFromClient);
+  input.request.on("error", cancelFromClient);
+  input.request.on("close", () => {
+    if (!input.request.complete) {
+      cancelFromClient();
+    }
+  });
+  input.response.on("error", cancelFromClient);
+  input.response.on("close", cancelFromClient);
 
   input.request.pipe(proxyRequest);
 };
@@ -108,12 +217,23 @@ const proxyWebSocketUpgrade = (input: {
   readonly targetHost: string;
   readonly targetPort: number;
 }) => {
+  ownTransport(input.request);
+  ownTransport(input.socket);
+  const closeBoth = () => {
+    if (!input.socket.destroyed) input.socket.destroy();
+    if (!targetSocket.destroyed) targetSocket.destroy();
+  };
+
   const targetSocket = Net.connect(
     {
       host: input.targetHost,
       port: input.targetPort,
     },
     () => {
+      if (input.socket.destroyed || targetSocket.destroyed) {
+        closeBoth();
+        return;
+      }
       targetSocket.write(
         `${input.request.method ?? "GET"} ${input.request.url ?? "/"} HTTP/${
           input.request.httpVersion
@@ -137,11 +257,6 @@ const proxyWebSocketUpgrade = (input: {
       targetSocket.pipe(input.socket);
     },
   );
-
-  const closeBoth = () => {
-    if (!input.socket.destroyed) input.socket.destroy();
-    if (!targetSocket.destroyed) targetSocket.destroy();
-  };
 
   targetSocket.on("error", closeBoth);
   input.socket.on("error", closeBoth);
@@ -176,6 +291,7 @@ const closeHttpsServer = (server: Https.Server) =>
     () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
+        server.closeIdleConnections?.();
       }),
   );
 
@@ -211,6 +327,16 @@ const acquireHttpsSiblingServer: Effect.Effect<
         targetHost,
         targetPort,
       }),
+  );
+  server.on("connection", ownServerSocket);
+  server.on("secureConnection", ownServerSocket);
+  server.on("clientError", onClientError);
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      server.off("connection", ownServerSocket);
+      server.off("secureConnection", ownServerSocket);
+      server.off("clientError", onClientError);
+    }),
   );
   server.on("upgrade", (request, socket, head) =>
     proxyWebSocketUpgrade({
