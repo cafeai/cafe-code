@@ -36,6 +36,7 @@ import {
   setServerConfigSnapshot,
 } from "~/rpc/serverState";
 import {
+  applyWorkspaceStateSnapshotToStore,
   dispatchAtomicWorkspacePatch,
   projectWorkspaceStateIntoClientSettings,
 } from "./useWorkspaceState";
@@ -528,5 +529,81 @@ describe("dispatchAtomicWorkspacePatch optimistic rollback and revision ordering
       "updated_at",
     );
     expect(onError).toHaveBeenCalledExactlyOnceWith(syncError);
+  });
+  it("uses primary workspace capabilities even while a saved workspace is selected", async () => {
+    const api = createWorkspaceApiStub();
+    envApiMocks.apisByEnvironmentId.set(PRIMARY_ENV, { workspace: api });
+    selectWorkspaceEnvironment(REMOTE_ENV);
+    const initial = getServerConfig()?.workspaceState;
+    const failure = new Error("primary refused");
+    api.updatePreferences.mockRejectedValueOnce(failure);
+    const onError = vi.fn();
+    expect(
+      dispatchAtomicWorkspacePatch({
+        environmentId: null,
+        current: currentSettingsFor(null),
+        patch: { sidebarThreadSortOrder: "created_at" },
+        onError,
+      }),
+    ).toBe(true);
+    expect(api.updatePreferences).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+    expect(getServerConfig()?.workspaceState).toEqual(initial);
+    expect(onError).toHaveBeenCalledWith(failure);
+  });
+  it("restores the last server snapshot after two consecutive overlapping failures", async () => {
+    const api = createWorkspaceApiStub();
+    envApiMocks.apisByEnvironmentId.set(PRIMARY_ENV, { workspace: api });
+    for (const reverse of [false, true]) {
+      const initial = getServerConfig()?.workspaceState;
+      const writes = [
+        createDeferred<WorkspaceStateSnapshot>(),
+        createDeferred<WorkspaceStateSnapshot>(),
+      ] as const;
+      api.updatePreferences
+        .mockReturnValueOnce(writes[0].promise)
+        .mockReturnValueOnce(writes[1].promise);
+      const onError = vi.fn();
+      for (const value of ["created_at", "manual"] as const) {
+        dispatchAtomicWorkspacePatch({
+          environmentId: null,
+          current: currentSettingsFor(null),
+          patch: { sidebarProjectSortOrder: value },
+          onError,
+        });
+      }
+      writes[reverse ? 1 : 0].reject(new Error("first rejected"));
+      await flushMicrotasks();
+      expect(getServerConfig()?.workspaceState?.preferences.sidebarProjectSortOrder).toBe(
+        reverse ? "created_at" : "manual",
+      );
+      writes[reverse ? 0 : 1].reject(new Error("last rejected"));
+      await flushMicrotasks();
+      expect(getServerConfig()?.workspaceState).toEqual(initial);
+      expect(onError).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("keeps pending workspace changes across a desk save and rolls back to its newest revision", async () => {
+    const api = createWorkspaceApiStub();
+    envApiMocks.apisByEnvironmentId.set(PRIMARY_ENV, { workspace: api });
+    const pending = createDeferred<WorkspaceStateSnapshot>();
+    api.updatePreferences.mockReturnValueOnce(pending.promise);
+    dispatchAtomicWorkspacePatch({
+      environmentId: null,
+      current: currentSettingsFor(null),
+      patch: { sidebarThreadSortOrder: "created_at" },
+    });
+    const newest = makeWorkspaceState({ revision: 5, hiddenSidebarProjectKeys: ["saved"] });
+    applyWorkspaceStateSnapshotToStore(PRIMARY_ENV, newest);
+    expect(getServerConfig()?.workspaceState?.preferences.sidebarThreadSortOrder).toBe(
+      "created_at",
+    );
+    expect(getServerConfig()?.workspaceState?.hiddenSidebarProjectKeys).toEqual(["saved"]);
+    pending.reject(new Error("rejected"));
+    await flushMicrotasks();
+    expect(getServerConfig()?.workspaceState).toEqual(newest);
+    applyWorkspaceStateSnapshotToStore(PRIMARY_ENV, makeWorkspaceState({ revision: 4 }));
+    expect(getServerConfig()?.workspaceState).toEqual(newest);
   });
 });

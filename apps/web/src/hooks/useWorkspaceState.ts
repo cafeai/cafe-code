@@ -19,40 +19,29 @@ import { useCallback, useMemo } from "react";
 
 import { readEnvironmentApi } from "~/environmentApi";
 import { readPrimaryEnvironmentDescriptor } from "~/environments/primary";
-import { useSavedEnvironmentRuntimeStore } from "~/environments/runtime/catalog";
 import { useWorkspaceEnvironmentId } from "~/environments/workspace";
 import { getWorkspaceServerConfig, patchWorkspaceServerConfig } from "~/environments/workspaceApi";
 import { applyWorkspaceStateUpdated, getServerConfig, useServerConfig } from "~/rpc/serverState";
 
 interface WorkspaceOptimisticEntry {
-  readonly id: number;
   readonly patch: ClientSettingsPatch;
   status: "pending" | "committed";
 }
 
 interface WorkspaceOptimisticChain {
-  readonly environmentId: EnvironmentId;
   authoritativeBase: WorkspaceStateSnapshot;
   lastPublished: WorkspaceStateSnapshot;
   readonly entries: Array<WorkspaceOptimisticEntry>;
 }
 
-let nextWorkspaceOptimisticEntryId = 1;
 const activeWorkspaceOptimisticChains = new Map<EnvironmentId, WorkspaceOptimisticChain>();
 
 export function __resetWorkspaceOptimisticStateForTests(): void {
   activeWorkspaceOptimisticChains.clear();
-  nextWorkspaceOptimisticEntryId = 1;
 }
 
 function readWorkspaceStateForTarget(targetId: EnvironmentId): WorkspaceStateSnapshot | null {
-  const primary = getServerConfig();
-  if (primary?.environment.environmentId === targetId) {
-    return primary.workspaceState ?? null;
-  }
-  return (
-    useSavedEnvironmentRuntimeStore.getState().byId[targetId]?.serverConfig?.workspaceState ?? null
-  );
+  return getWorkspaceServerConfig(targetId)?.workspaceState ?? null;
 }
 
 function writeWorkspaceStateForTarget(
@@ -64,10 +53,7 @@ function writeWorkspaceStateForTarget(
     applyWorkspaceStateUpdated(snapshot);
     return;
   }
-  const runtime = useSavedEnvironmentRuntimeStore.getState();
-  if (runtime.byId[targetId]?.serverConfig) {
-    patchWorkspaceServerConfig(targetId, { workspaceState: snapshot });
-  }
+  patchWorkspaceServerConfig(targetId, { workspaceState: snapshot });
 }
 
 function applyWorkspacePatchToSnapshot(
@@ -157,14 +143,6 @@ function invokeWorkspaceCall(
   }
 }
 
-function isPrimaryTarget(environmentId: EnvironmentId | null | undefined): boolean {
-  return (
-    !environmentId ||
-    environmentId === readPrimaryEnvironmentDescriptor()?.environmentId ||
-    environmentId === getServerConfig()?.environment.environmentId
-  );
-}
-
 function resolveTargetEnvironmentId(
   environmentId: EnvironmentId | null | undefined,
 ): EnvironmentId | null {
@@ -180,13 +158,8 @@ export function applyWorkspaceStateSnapshotToStore(
   environmentId: EnvironmentId | null | undefined,
   snapshot: WorkspaceStateSnapshot,
 ): void {
-  if (isPrimaryTarget(environmentId)) {
-    applyWorkspaceStateUpdated(snapshot);
-    return;
-  }
-  if (environmentId) {
-    patchWorkspaceServerConfig(environmentId, { workspaceState: snapshot });
-  }
+  const targetId = resolveTargetEnvironmentId(environmentId);
+  if (targetId) applyAuthoritativeSnapshotToTarget(targetId, snapshot);
 }
 
 export function projectWorkspaceStateIntoClientSettings(
@@ -221,11 +194,13 @@ export function dispatchAtomicWorkspacePatch(input: {
   readonly patch: ClientSettingsPatch;
   readonly onError?: (error: unknown) => void;
 }): boolean {
-  const config = getWorkspaceServerConfig(input.environmentId ?? undefined);
-  if (!config?.environment.capabilities?.workspaceState) return false;
+  // An explicit primary write can originate while a saved server is selected.
+  // Bind capability checks and RPCs to the same target through settlement.
   const targetId = resolveTargetEnvironmentId(input.environmentId);
-  const workspaceApi = targetId ? readEnvironmentApi(targetId)?.workspace : undefined;
-  if (!workspaceApi || !targetId) return false;
+  if (!targetId || !getWorkspaceServerConfig(targetId)?.environment.capabilities?.workspaceState)
+    return false;
+  const workspaceApi = readEnvironmentApi(targetId)?.workspace;
+  if (!workspaceApi) return false;
 
   const { current, patch } = input;
   const calls: Array<Promise<WorkspaceStateSnapshot>> = [];
@@ -385,29 +360,21 @@ export function dispatchAtomicWorkspacePatch(input: {
   // target environment so later failures roll back without clobbering newer
   // authoritative snapshots, overlapping committed writes, or another server.
   let ownedChain: WorkspaceOptimisticChain | null = null;
-  let ownedEntryId: number | null = null;
+  const entry: WorkspaceOptimisticEntry = { patch, status: "pending" };
   const currentWorkspaceState = readWorkspaceStateForTarget(targetId);
   if (currentWorkspaceState) {
-    const entryId = nextWorkspaceOptimisticEntryId++;
-    const entry: WorkspaceOptimisticEntry = {
-      id: entryId,
-      patch,
-      status: "pending",
-    };
     const existingChain = activeWorkspaceOptimisticChains.get(targetId);
     if (existingChain && existingChain.lastPublished === currentWorkspaceState) {
       ownedChain = existingChain;
       ownedChain.entries.push(entry);
     } else {
       ownedChain = {
-        environmentId: targetId,
         authoritativeBase: currentWorkspaceState,
         lastPublished: currentWorkspaceState,
         entries: [entry],
       };
       activeWorkspaceOptimisticChains.set(targetId, ownedChain);
     }
-    ownedEntryId = entryId;
     const optimistic = computeWorkspaceChainEffectiveValue(ownedChain);
     ownedChain.lastPublished = optimistic;
     writeWorkspaceStateForTarget(targetId, optimistic);
@@ -430,24 +397,18 @@ export function dispatchAtomicWorkspacePatch(input: {
     const activeChain = activeWorkspaceOptimisticChains.get(targetId);
     const live = readWorkspaceStateForTarget(targetId);
 
-    if (
-      ownedChain !== null &&
-      ownedEntryId !== null &&
-      activeChain === ownedChain &&
-      live === ownedChain.lastPublished
-    ) {
+    if (ownedChain !== null && activeChain === ownedChain && live === ownedChain.lastPublished) {
       if (bestSnapshot && bestSnapshot.revision >= ownedChain.authoritativeBase.revision) {
         ownedChain.authoritativeBase = bestSnapshot;
       }
-      const entryIndex = ownedChain.entries.findIndex((item) => item.id === ownedEntryId);
-      if (entryIndex !== -1) {
-        if (hasRejection) {
-          ownedChain.entries.splice(entryIndex, 1);
-        } else {
-          ownedChain.entries[entryIndex]!.status = "committed";
-        }
-        foldLeadingCommittedWorkspaceEntries(ownedChain);
+      if (hasRejection) {
+        // Successful sub-calls are already included in the server snapshot.
+        const index = ownedChain.entries.indexOf(entry);
+        if (index !== -1) ownedChain.entries.splice(index, 1);
+      } else {
+        entry.status = "committed";
       }
+      foldLeadingCommittedWorkspaceEntries(ownedChain);
       if (ownedChain.entries.length === 0) {
         activeWorkspaceOptimisticChains.delete(targetId);
         writeWorkspaceStateForTarget(targetId, ownedChain.authoritativeBase);
