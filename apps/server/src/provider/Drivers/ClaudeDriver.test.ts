@@ -14,6 +14,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -517,6 +519,106 @@ describe("ClaudeDriver periodic capabilities probe TTL", () => {
         expect(probeCalls).toBe(5);
         const afterCoalescedTick = yield* claude.snapshot.getCurrentSnapshot!;
         expect(afterCoalescedTick.auth.email).toBe("manual@example.test");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            probeCapabilitiesOverride = undefined;
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+      ),
+  );
+});
+
+const decodeControlRequest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ request_id: Schema.String })),
+);
+const encodeControlResponse = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+describe("ClaudeDriver account changes", () => {
+  it.effect(
+    "retires a reading on a successful login even if the following account probe is inconclusive",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-login-" });
+        const customHome = path.join(tmpDir, "claude-home");
+        const mockBinary = path.join(tmpDir, "mock-claude");
+        const instanceId = ProviderInstanceId.make("claude_login_quota_test");
+        const encoder = new TextEncoder();
+
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            let output = "2.1.301 (Claude Code)\n";
+            if (command._tag === "StandardCommand" && Stream.isStream(command.options.stdin)) {
+              const request = new TextDecoder().decode(
+                Option.getOrThrow(yield* Stream.runHead(command.options.stdin)),
+              );
+              const { request_id } = decodeControlRequest(request);
+              output =
+                encodeControlResponse({
+                  type: "control_response",
+                  response: {
+                    subtype: "success",
+                    request_id,
+                    response: {
+                      rate_limits_available: true,
+                      rate_limits: {
+                        five_hour: {
+                          utilization: 57,
+                          resets_at: "2026-10-16T22:40:00.143878+00:00",
+                        },
+                      },
+                    },
+                  },
+                }) + "\n";
+            }
+            return ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              stdin: Sink.drain,
+              stdout: Stream.make(encoder.encode(output)),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              unref: Effect.succeed(Effect.void),
+            });
+          }),
+        );
+
+        probeCapabilitiesOverride = () => Effect.succeed(undefined);
+        const claude = yield* ClaudeDriver.create({
+          instanceId,
+          displayName: "Claude",
+          enabled: true,
+          environment: [],
+          config: {
+            ...ClaudeDriver.defaultConfig(),
+            binaryPath: mockBinary,
+            homePath: customHome,
+          },
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(tmpDir, tmpDir),
+              Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers),
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              TestHttpClientLive,
+            ),
+          ),
+        );
+
+        const before = yield* claude.readAccountQuota!;
+        expect(before.report).not.toBeNull();
+        expect(before.isCurrent?.()).toBe(true);
+        expect(yield* claude.adapter.login!()).toBe("authenticated");
+        expect(before.isCurrent?.()).toBe(false);
+        expect((yield* claude.readAccountQuota!).report).toBeNull();
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

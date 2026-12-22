@@ -306,7 +306,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
 
       // Per-instance capabilities cache: include the resolved configuration
       // scope in each read key so an unresolved legacy probe cannot hide a later
-      // conclusive terminal login behind the five-minute capabilities cache.
+      // conclusive terminal login behind the capabilities cache.
       const capabilitiesProbeCache = yield* Cache.make({
         capacity: 1,
         timeToLive: CAPABILITIES_PROBE_TTL,
@@ -391,7 +391,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         spawner,
         fs,
         hasSessions: adapter.listSessions().pipe(Effect.map((sessions) => sessions.length > 0)),
-        onLoginSucceeded: Ref.set(authFailureRef, false).pipe(
+        // The next status probe may be inconclusive. An explicit new login
+        // still ends the lifetime of the previous login's native reading.
+        onLoginSucceeded: Effect.sync(accountQuota.retireReading).pipe(
+          Effect.andThen(Ref.set(authFailureRef, false)),
           Effect.andThen(invalidateLocalProbeCaches),
         ),
         refresh: (snapshot.refreshAfterAccountChange ?? snapshot.refresh).pipe(

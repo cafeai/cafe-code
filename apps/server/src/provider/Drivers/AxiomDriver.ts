@@ -286,10 +286,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
               lastAuthenticatedAccountId = null;
               return null;
             }
-            if (
-              lastAuthenticatedAccountId !== null &&
-              lastAuthenticatedAccountId !== status.account.id
-            ) {
+            if (lastAuthenticatedAccountId !== status.account.id) {
               lastAuthenticatedAccountId = null;
               return null;
             }
@@ -304,7 +301,6 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
               lastAuthenticatedAccountId = null;
               return null;
             }
-            lastAuthenticatedAccountId = status.account.id;
             return rateLimits;
           }).pipe(
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

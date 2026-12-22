@@ -255,6 +255,8 @@ describe("Axiom model presentation", () => {
 
         // Re-establish limits for Bob, then sign out -> clears limits.
         billingAvailable = true;
+        const beforeIdentityRefresh = yield* driver.snapshot.refreshAccountUsage!;
+        expect(beforeIdentityRefresh.accountRateLimits).toBeUndefined();
         const bobReady = yield* driver.snapshot.refresh;
         expect(bobReady.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
         currentAccount = null;
