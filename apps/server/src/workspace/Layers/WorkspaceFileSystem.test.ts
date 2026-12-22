@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { symlinkSync } from "node:fs";
+import { unlinkSync, symlinkSync } from "node:fs";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -316,6 +316,59 @@ it.layer(TestLayer)("WorkspaceFileSystemLive", (it) => {
           .stat(outsideFile)
           .pipe(Effect.catch(() => Effect.succeed(null)));
         expect(outsideStat).toBeNull();
+      }),
+    );
+
+    it.effect("rejects a dangling link substituted before overwriting a checked file", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir;
+        const outside = yield* makeTempDir;
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const destination = path.join(outside, "missing.md");
+        const leaf = path.join(cwd, "plan.md");
+        yield* fs.writeFileString(leaf, "original");
+        let prepared = false;
+        let substituted = false;
+        let supported = true;
+        const racingFileSystem: FileSystem.FileSystem = {
+          ...fs,
+          makeDirectory: (name, options) =>
+            fs.makeDirectory(name, options).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  prepared = true;
+                }),
+              ),
+            ),
+          realPath: (name) =>
+            fs.realPath(name).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (!prepared || path.basename(name) !== "plan.md" || substituted) return;
+                  substituted = true;
+                  unlinkSync(leaf);
+                  supported = createSymlinkOrSkipOnWindowsPrivilegeError(destination, leaf);
+                }),
+              ),
+            ),
+        };
+        const result = yield* Effect.gen(function* () {
+          const workspace = yield* WorkspaceFileSystem;
+          return yield* workspace
+            .writeFile({ cwd, relativePath: "plan.md", contents: "new" })
+            .pipe(Effect.result);
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(ProjectLayer).pipe(
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, racingFileSystem)),
+            ),
+          ),
+        );
+        expect(substituted).toBe(true);
+        if (!supported) return;
+        expect(yield* fs.exists(destination)).toBe(false);
+        expect(result._tag).toBe("Failure");
       }),
     );
 
