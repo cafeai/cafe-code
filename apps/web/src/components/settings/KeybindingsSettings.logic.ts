@@ -96,19 +96,33 @@ export function parseWhenExpressionDraft(
   return { ok: true, value: ast };
 }
 
-function sourceForBinding(binding: ResolvedKeybindingRule): KeybindingSource {
+function bindingSignature(binding: ResolvedKeybindingRule): string {
+  return `${shortcutToKeybindingInput(binding.shortcut)}\u0000${whenAstToExpression(binding.whenAst)}`;
+}
+
+const DEFAULT_BINDING_SIGNATURES_BY_COMMAND = new Map<KeybindingCommand, ReadonlyArray<string>>();
+for (const binding of DEFAULT_RESOLVED_KEYBINDINGS) {
+  const existing = DEFAULT_BINDING_SIGNATURES_BY_COMMAND.get(binding.command) ?? [];
+  DEFAULT_BINDING_SIGNATURES_BY_COMMAND.set(
+    binding.command,
+    [...existing, bindingSignature(binding)].toSorted(),
+  );
+}
+
+function sourceForBinding(
+  binding: ResolvedKeybindingRule,
+  actualSignaturesByCommand: ReadonlyMap<KeybindingCommand, ReadonlyArray<string>>,
+): KeybindingSource {
   if (String(binding.command).startsWith("script.")) {
     return "Project";
   }
 
-  const bindingKey = shortcutToKeybindingInput(binding.shortcut);
-  const bindingWhen = whenAstToExpression(binding.whenAst);
-  const isDefault = DEFAULT_RESOLVED_KEYBINDINGS.some(
-    (entry) =>
-      entry.command === binding.command &&
-      shortcutToKeybindingInput(entry.shortcut) === bindingKey &&
-      whenAstToExpression(entry.whenAst) === bindingWhen,
-  );
+  const defaults = DEFAULT_BINDING_SIGNATURES_BY_COMMAND.get(binding.command);
+  const actual = actualSignaturesByCommand.get(binding.command);
+  if (!defaults || !actual || defaults.length !== actual.length) {
+    return "Custom";
+  }
+  const isDefault = defaults.every((signature, index) => actual[index] === signature);
 
   return isDefault ? "Default" : "Custom";
 }
@@ -206,6 +220,19 @@ export function buildKeybindingRows(
   query: string,
 ): ReadonlyArray<KeybindingRow> {
   const normalizedQuery = query.trim().toLowerCase();
+  const actualSignaturesByCommand = new Map<KeybindingCommand, string[]>();
+  for (const binding of keybindings) {
+    const existing = actualSignaturesByCommand.get(binding.command);
+    const signature = bindingSignature(binding);
+    if (existing) {
+      existing.push(signature);
+    } else {
+      actualSignaturesByCommand.set(binding.command, [signature]);
+    }
+  }
+  for (const signatures of actualSignaturesByCommand.values()) {
+    signatures.sort();
+  }
   const rows = keybindings.map((binding, index) => {
     const defaultBinding = defaultBindingForBinding(binding);
     const key = shortcutToKeybindingInput(binding.shortcut);
@@ -215,7 +242,7 @@ export function buildKeybindingRows(
       command: binding.command,
       key,
       when,
-      source: sourceForBinding(binding),
+      source: sourceForBinding(binding, actualSignaturesByCommand),
       defaultKey: defaultBinding ? shortcutToKeybindingInput(defaultBinding.shortcut) : null,
       defaultWhen: whenAstToExpression(defaultBinding?.whenAst),
       binding,
