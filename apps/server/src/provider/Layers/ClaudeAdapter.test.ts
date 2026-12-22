@@ -23234,6 +23234,296 @@ describe("ClaudeAdapterLive", () => {
   );
 
   it.effect(
+    "fails the turn, publishes session.exited, cleans up, and allows next startSession when secret PostToolUse retires on oversized text",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          nativeVersion: "2.1.321",
+          newQueryPerSession: true,
+        });
+        yield* Effect.gen(function* () {
+          const serverConfig = yield* ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const secretValue = "claude-oversized-retire-secret-sentinel";
+          const { secret } = yield* Effect.promise(() =>
+            getThreadSecretsStore(serverConfig.secretsDir).set({
+              threadId: THREAD_ID,
+              label: "token",
+              value: secretValue,
+            }),
+          );
+
+          const adapter = yield* ClaudeAdapter;
+          const session = yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: ProviderDriverKind.make("claudeAgent"),
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({
+            threadId: session.threadId,
+            input: "run tool with huge output",
+            attachments: [],
+          });
+
+          const createInput = harness.getLastCreateQueryInput();
+          const preToolUse = createInput?.options.hooks?.PreToolUse?.[0]?.hooks?.[0];
+          const postToolUse = createInput?.options.hooks?.PostToolUse?.[0]?.hooks?.[0];
+          const canUseTool = createInput?.options.canUseTool;
+          assert.ok(preToolUse);
+          assert.ok(postToolUse);
+          assert.ok(canUseTool);
+
+          // Extract runner connection path from system prompt append so we can verify cleanup.
+          const appendText =
+            typeof createInput?.options.systemPrompt === "object" &&
+            createInput.options.systemPrompt !== null &&
+            "append" in createInput.options.systemPrompt
+              ? String(createInput.options.systemPrompt.append ?? "")
+              : "";
+          const connMatch = /--cafe-secret-exec '([^']+)'/.exec(appendText);
+          assert.ok(connMatch?.[1]);
+          const runnerConnectionPath = connMatch![1]!;
+          assert.equal(yield* fs.exists(runnerConnectionPath), true);
+
+          // Prime secret hook values via PreToolUse.
+          yield* Effect.promise(() =>
+            preToolUse!(
+              {
+                hook_event_name: "PreToolUse",
+                session_id: "sdk-session-oversized",
+                cwd: "/tmp/claude-adapter-test",
+                transcript_path: "/tmp/claude-adapter-test/transcript.jsonl",
+                tool_name: "Bash",
+                tool_input: { command: `echo ${secret.reference}` },
+              } as unknown as Parameters<typeof preToolUse>[0],
+              "tool-use-prime",
+              { signal: new AbortController().signal },
+            ),
+          );
+
+          // Start both a pending approval and a pending AskUserQuestion to verify retirement settles both.
+          const approvalPromise = canUseTool!("Bash", { command: "echo waiting" }, {
+            signal: new AbortController().signal,
+            toolUseID: "tool-pending-approval",
+          } as Parameters<typeof canUseTool>[2]);
+          const userInputPromise = canUseTool!(
+            "AskUserQuestion",
+            {
+              questions: [
+                {
+                  question: "Continue?",
+                  header: "Confirm",
+                  options: [{ label: "Yes", description: "Proceed" }],
+                  multiSelect: false,
+                },
+              ],
+            },
+            {
+              signal: new AbortController().signal,
+              toolUseID: "tool-pending-question",
+            } as Parameters<typeof canUseTool>[2],
+          );
+
+          const eventsFiber = yield* Stream.takeUntil(
+            adapter.streamEvents,
+            (event) => event.type === "session.exited",
+          ).pipe(Stream.runCollect, Effect.forkChild);
+
+          // Invoke PostToolUse with oversized text (> 2 MiB across fields).
+          const oversizedFailure = yield* Effect.promise(async () => {
+            try {
+              await postToolUse!(
+                {
+                  hook_event_name: "PostToolUse",
+                  session_id: "sdk-session-oversized",
+                  cwd: "/tmp/claude-adapter-test",
+                  transcript_path: "/tmp/claude-adapter-test/transcript.jsonl",
+                  tool_name: "Bash",
+                  tool_input: { command: "cat huge.log" },
+                  tool_response: {
+                    stdout: "X".repeat(1_200_000),
+                    stderr: "Y".repeat(1_200_000),
+                    interrupted: false,
+                    isImage: false,
+                  },
+                } as unknown as Parameters<typeof postToolUse>[0],
+                "tool-use-oversized",
+                { signal: new AbortController().signal },
+              );
+              return undefined;
+            } catch (error) {
+              return error;
+            }
+          });
+          assert.instanceOf(oversizedFailure, Error);
+
+          const approvalDecision = yield* Effect.promise(() => approvalPromise).pipe(
+            Effect.timeoutOption(2_000),
+          );
+          assert.equal(approvalDecision._tag, "Some");
+          if (approvalDecision._tag === "Some") {
+            assert.ok(approvalDecision.value);
+            assert.equal(approvalDecision.value.behavior, "deny");
+          }
+          const userInputDecision = yield* Effect.promise(() => userInputPromise).pipe(
+            Effect.timeoutOption(2_000),
+          );
+          assert.equal(userInputDecision._tag, "Some");
+          if (userInputDecision._tag === "Some") {
+            assert.ok(userInputDecision.value);
+            assert.equal(userInputDecision.value.behavior, "deny");
+          }
+
+          const collected = yield* Fiber.join(eventsFiber).pipe(Effect.timeoutOption(2_000));
+          assert.equal(collected._tag, "Some");
+          const events = collected._tag === "Some" ? Array.from(collected.value) : [];
+          const turnCompleted = events.find((event) => event.type === "turn.completed");
+          assert.ok(turnCompleted);
+          if (turnCompleted?.type === "turn.completed") {
+            assert.equal(turnCompleted.payload.state, "failed");
+            assert.isString(turnCompleted.payload.errorMessage);
+            assert.notInclude(turnCompleted.payload.errorMessage ?? "", secretValue);
+            assert.notInclude(turnCompleted.payload.errorMessage ?? "", "XXXX");
+          }
+          const sessionExited = events.find((event) => event.type === "session.exited");
+          assert.ok(sessionExited);
+          assert.equal(yield* fs.exists(runnerConnectionPath), false);
+
+          // Next startSession succeeds normally once native close is confirmed.
+          const nextSession = yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: ProviderDriverKind.make("claudeAgent"),
+            runtimeMode: "full-access",
+          });
+          assert.equal(nextSession.status, "ready");
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(harness.layer),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps the uncertain-ownership fence when secret PostToolUse retirement cannot confirm native close",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          nativeVersion: "2.1.321",
+        });
+        harness.query.closeFailure = new Error("synthetic close failure");
+        yield* Effect.gen(function* () {
+          const serverConfig = yield* ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const secretValue = "claude-uncertain-close-secret-sentinel";
+          const { secret } = yield* Effect.promise(() =>
+            getThreadSecretsStore(serverConfig.secretsDir).set({
+              threadId: THREAD_ID,
+              label: "token",
+              value: secretValue,
+            }),
+          );
+
+          const adapter = yield* ClaudeAdapter;
+          const session = yield* adapter.startSession({
+            threadId: THREAD_ID,
+            provider: ProviderDriverKind.make("claudeAgent"),
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({
+            threadId: session.threadId,
+            input: "run tool with huge output and failing close",
+            attachments: [],
+          });
+
+          const createInput = harness.getLastCreateQueryInput();
+          const preToolUse = createInput?.options.hooks?.PreToolUse?.[0]?.hooks?.[0];
+          const postToolUse = createInput?.options.hooks?.PostToolUse?.[0]?.hooks?.[0];
+          assert.ok(preToolUse);
+          assert.ok(postToolUse);
+
+          const appendText =
+            typeof createInput?.options.systemPrompt === "object" &&
+            createInput.options.systemPrompt !== null &&
+            "append" in createInput.options.systemPrompt
+              ? String(createInput.options.systemPrompt.append ?? "")
+              : "";
+          const connMatch = /--cafe-secret-exec '([^']+)'/.exec(appendText);
+          assert.ok(connMatch?.[1]);
+          const runnerConnectionPath = connMatch![1]!;
+
+          yield* Effect.promise(() =>
+            preToolUse!(
+              {
+                hook_event_name: "PreToolUse",
+                session_id: "sdk-session-uncertain",
+                cwd: "/tmp/claude-adapter-test",
+                transcript_path: "/tmp/claude-adapter-test/transcript.jsonl",
+                tool_name: "Bash",
+                tool_input: { command: `echo ${secret.reference}` },
+              } as unknown as Parameters<typeof preToolUse>[0],
+              "tool-use-prime",
+              { signal: new AbortController().signal },
+            ),
+          );
+
+          const turnFailedFiber = yield* Stream.filter(
+            adapter.streamEvents,
+            (event) => event.type === "turn.completed",
+          ).pipe(Stream.runHead, Effect.forkChild);
+
+          const hookError = yield* Effect.promise(async () => {
+            try {
+              await postToolUse!(
+                {
+                  hook_event_name: "PostToolUse",
+                  session_id: "sdk-session-uncertain",
+                  cwd: "/tmp/claude-adapter-test",
+                  transcript_path: "/tmp/claude-adapter-test/transcript.jsonl",
+                  tool_name: "Bash",
+                  tool_input: { command: "cat huge.log" },
+                  tool_response: {
+                    stdout: "Z".repeat(2_200_000),
+                    stderr: "",
+                    interrupted: false,
+                    isImage: false,
+                  },
+                } as unknown as Parameters<typeof postToolUse>[0],
+                "tool-use-oversized",
+                { signal: new AbortController().signal },
+              );
+              return undefined;
+            } catch (error) {
+              return error;
+            }
+          });
+          assert.instanceOf(hookError, Error);
+
+          const turnCompleted = yield* Fiber.join(turnFailedFiber).pipe(
+            Effect.timeoutOption(2_000),
+          );
+          assert.equal(turnCompleted._tag, "Some");
+          if (turnCompleted._tag === "Some" && turnCompleted.value._tag === "Some") {
+            assert.equal(turnCompleted.value.value.payload.state, "failed");
+          }
+          assert.equal(yield* fs.exists(runnerConnectionPath), false);
+
+          // Native close failed: uncertain-ownership fence must still block replacement.
+          const restartResult = yield* adapter
+            .startSession({
+              threadId: THREAD_ID,
+              provider: ProviderDriverKind.make("claudeAgent"),
+              runtimeMode: "full-access",
+            })
+            .pipe(Effect.result);
+          assert.equal(restartResult._tag, "Failure");
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(harness.layer),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "attaches global stdio and proxied HTTP MCP servers via initialize delivery without alwaysLoad and revokes proxy grants on stop",
     () =>
       Effect.gen(function* () {

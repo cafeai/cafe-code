@@ -233,3 +233,190 @@ it("rejects malformed requests and unqualified argument expansion before native 
   ])
     expect(() => parseSecretRequest(JSON.stringify(input))).toThrow();
 });
+
+it("allows large base64 image results unchanged while still scanning them for secrets and keeping the 2 MiB text bound", async () => {
+  const retire = vi.fn(async () => undefined);
+  const owner = makeClaudeSecretHooks({
+    store: {
+      snapshot: async () => new Map([[id, "synthetic-secret-key"]]),
+    } as unknown as ThreadSecretsStore,
+    threadId: "chat",
+    nativeVersion: "2.1.321",
+    runnerInvocation: invocation,
+    isCurrent: () => true,
+    retire,
+  });
+  await owner.hooks.PreToolUse[0]!.hooks[0]!(
+    hookInput({
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: "/workspace/screenshot.png" },
+    }),
+    "call-prime",
+    options(),
+  );
+
+  // >2 MiB base64 image in Claude Read FileReadOutput shape passes unchanged.
+  const largeBase64 = "A".repeat(3_000_000);
+  const readImageResult = await owner.hooks.PostToolUse[0]!.hooks[0]!(
+    hookInput({
+      hook_event_name: "PostToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: "/workspace/screenshot.png" },
+      tool_response: {
+        type: "image",
+        file: {
+          base64: largeBase64,
+          type: "image/png",
+          originalSize: 2_250_000,
+        },
+      },
+    }),
+    "call-read-image",
+    options(),
+  );
+  expect(readImageResult).toEqual({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: {
+        type: "image",
+        file: {
+          base64: largeBase64,
+          type: "image/png",
+          originalSize: 2_250_000,
+        },
+      },
+    },
+  });
+
+  // >2 MiB base64 image in Anthropic/MCP block shape containing a secret is still redacted in full without 1 MiB truncation.
+  const prefix = "B".repeat(2_200_000);
+  const suffix = "C".repeat(100_000);
+  const mcpImageWithSecret = await owner.hooks.PostToolUse[0]!.hooks[0]!(
+    hookInput({
+      hook_event_name: "PostToolUse",
+      tool_name: "mcp__browser__screenshot",
+      tool_input: {},
+      tool_response: {
+        content: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: `${prefix}synthetic-secret-key${suffix}`,
+          },
+        ],
+      },
+    }),
+    "call-mcp-image",
+    options(),
+  );
+  expect(mcpImageWithSecret).toEqual({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: {
+        content: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: `${prefix}${cafeSecretReference(id)}${suffix}`,
+          },
+        ],
+      },
+    },
+  });
+
+  // Bash isImage:true and image data URLs also use the larger image base64 budget.
+  const dataUrl = `data:image/png;base64,${"D".repeat(2_500_000)}`;
+  const bashImageResult = await owner.hooks.PostToolUse[0]!.hooks[0]!(
+    hookInput({
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "screenshot" },
+      tool_response: {
+        stdout: dataUrl,
+        stderr: "",
+        interrupted: false,
+        isImage: true,
+      },
+    }),
+    "call-bash-image",
+    options(),
+  );
+  expect(bashImageResult).toEqual({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: {
+        stdout: dataUrl,
+        stderr: "",
+        interrupted: false,
+        isImage: true,
+      },
+    },
+  });
+  expect(retire).not.toHaveBeenCalled();
+
+  // Oversized image base64 (> 32 MiB) still trips the finite image budget and retires.
+  const oversizeImageOwner = makeClaudeSecretHooks({
+    store: {
+      snapshot: async () => new Map([[id, "synthetic-secret-key"]]),
+    } as unknown as ThreadSecretsStore,
+    threadId: "chat",
+    nativeVersion: "2.1.321",
+    runnerInvocation: invocation,
+    isCurrent: () => true,
+    retire,
+  });
+  await oversizeImageOwner.hooks.PreToolUse[0]!.hooks[0]!(
+    hookInput({
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: "/workspace/huge.png" },
+    }),
+    "call-prime-huge-img",
+    options(),
+  );
+  await expect(
+    oversizeImageOwner.hooks.PostToolUse[0]!.hooks[0]!(
+      hookInput({
+        hook_event_name: "PostToolUse",
+        tool_name: "Read",
+        tool_input: { file_path: "/workspace/huge.png" },
+        tool_response: {
+          type: "image",
+          file: {
+            base64: "A".repeat(33_554_433),
+            type: "image/png",
+            originalSize: 25_200_000,
+          },
+        },
+      }),
+      "call-huge-img",
+      options(),
+    ),
+  ).rejects.toThrow("Cafe Secrets retired its query");
+  expect(retire).toHaveBeenCalledTimes(1);
+
+  // Oversized plain text (> 2 MiB) still trips the text bound, calls retire, and throws.
+  await expect(
+    owner.hooks.PostToolUse[0]!.hooks[0]!(
+      hookInput({
+        hook_event_name: "PostToolUse",
+        tool_name: "Read",
+        tool_input: { file_path: "/workspace/huge.txt" },
+        tool_response: {
+          type: "text",
+          file: {
+            filePath: "/workspace/huge.txt",
+            content: "T".repeat(2_200_000),
+            numLines: 1,
+            startLine: 1,
+            totalLines: 1,
+          },
+        },
+      }),
+      "call-huge-text",
+      options(),
+    ),
+  ).rejects.toThrow("Cafe Secrets retired its query");
+  expect(retire).toHaveBeenCalledTimes(2);
+});

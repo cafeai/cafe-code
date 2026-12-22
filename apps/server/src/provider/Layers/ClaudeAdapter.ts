@@ -970,6 +970,8 @@ interface ClaudeSessionContext {
   queryClosureUncertain: boolean;
   /** Exact native exit remains required during recovery from an inconclusive close. */
   exactNativeExitRequired: boolean;
+  /** At most one session.exited event may be published for this context. */
+  sessionExitEmitted?: boolean;
   readonly promptQueue: Queue.Queue<PromptQueueItem>;
   readonly query: ClaudeQueryRuntime;
   /** A push supersedes initialization even while that cached SDK read awaits init. */
@@ -11036,6 +11038,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     });
   });
 
+  const CLAUDE_SECRET_REDACTION_RETIREMENT_REASON =
+    "Cafe Secrets stopped this Claude session because a tool result could not be checked safely.";
+
   const stopSessionInternal = Effect.fn("stopSessionInternal")(function* (
     context: ClaudeSessionContext,
     options?: {
@@ -11043,7 +11048,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       readonly interruptStreamFiber?: boolean;
       readonly retirementReserved?: boolean;
       readonly queryAlreadyClosed?: boolean;
+      readonly queryCloseError?: unknown;
       readonly nativeExitConfirmed?: boolean;
+      readonly turnFailureReason?: string;
+      readonly exitReason?: string;
+      readonly exitKind?: "graceful" | "error";
     },
   ) {
     if (context.stopped && !options?.retirementReserved && !context.queryClosureUncertain) return;
@@ -11124,7 +11133,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     context.promptLifecycleByUuid.clear();
 
     if (context.turnState) {
-      yield* completeTurn(context, "interrupted", "Session stopped.");
+      yield* completeTurn(
+        context,
+        options?.turnFailureReason ? "failed" : "interrupted",
+        options?.turnFailureReason ?? "Session stopped.",
+      );
     }
 
     yield* Queue.shutdown(context.promptQueue);
@@ -11138,6 +11151,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       // and cold replacement can wait forever before reaching close().
       yield* Effect.tryPromise({
         try: async () => {
+          if (options && "queryCloseError" in options) {
+            throw options.queryCloseError;
+          }
           if (!options?.queryAlreadyClosed) context.query.close();
           if (context.exactNativeExitRequired && !options?.nativeExitConfirmed) {
             if (!context.query.waitForExit)
@@ -11197,7 +11213,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       updatedAt,
     };
 
-    if (options?.emitExitEvent !== false && !context.queryClosureUncertain) {
+    if (
+      options?.emitExitEvent !== false &&
+      !context.queryClosureUncertain &&
+      !context.sessionExitEmitted
+    ) {
+      context.sessionExitEmitted = true;
       const stamp = yield* makeEventStamp();
       yield* offerRuntimeEvent(context, {
         type: "session.exited",
@@ -11206,8 +11227,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         createdAt: stamp.createdAt,
         threadId: context.session.threadId,
         payload: {
-          reason: "Session stopped",
-          exitKind: "graceful",
+          reason: options?.exitReason ?? "Session stopped",
+          exitKind: options?.exitKind ?? "graceful",
+          ...(options?.exitKind === "error" ? { recoverable: true } : {}),
         },
         providerRefs: {},
       });
@@ -11247,6 +11269,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
     let sessionTransferred = false;
+    let secretRetirementScheduled = false;
     let secretRunner: SecretRunnerSession | undefined;
     let secretHooks: ReturnType<typeof makeClaudeSecretHooks> | undefined;
     return Effect.gen(function* () {
@@ -12133,11 +12156,50 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               !startedContext.stopped &&
               !startedContext.sdkStreamEnded,
         retire: async () => {
-          if (startedContext) {
-            startedContext.stopped = true;
-            startedContext.queryClosureUncertain = true;
+          const context = startedContext;
+          if (!context) {
+            secretRetirementScheduled = true;
+            try {
+              startedQuery?.close();
+            } catch {
+              /* Pre-transfer startup cleanup owns retirement. */
+            }
+            return;
           }
-          await startedQuery?.close();
+          if (secretRetirementScheduled || context.stopped) {
+            try {
+              startedQuery?.close();
+            } catch {
+              /* Already retiring; keep close errors opaque. */
+            }
+            return;
+          }
+          secretRetirementScheduled = true;
+          context.stopped = true;
+          context.queryClosureUncertain = true;
+          context.secretRunner?.retire();
+          let closeFailed = false;
+          let closeError: unknown;
+          try {
+            startedQuery?.close();
+          } catch (cause) {
+            closeFailed = true;
+            closeError = cause;
+          }
+          // Run full retirement off the hook stack so closing the query from
+          // inside its own PostToolUse hook cannot deadlock awaiting its own
+          // stream fiber or exit handler.
+          runFork(
+            stopSessionInternal(context, {
+              emitExitEvent: true,
+              retirementReserved: true,
+              queryAlreadyClosed: !closeFailed,
+              ...(closeFailed ? { queryCloseError: closeError } : {}),
+              turnFailureReason: CLAUDE_SECRET_REDACTION_RETIREMENT_REASON,
+              exitReason: CLAUDE_SECRET_REDACTION_RETIREMENT_REASON,
+              exitKind: "error",
+            }).pipe(Effect.catchCause(() => Effect.void)),
+          );
         },
       });
       const queryOptions: ClaudeQueryOptions = {
@@ -12534,6 +12596,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           context.streamFiber = undefined;
         }
       });
+
+      if (secretRetirementScheduled) {
+        return yield* new ProviderAdapterProcessError({
+          provider: PROVIDER,
+          threadId,
+          detail: CLAUDE_SECRET_REDACTION_RETIREMENT_REASON,
+        });
+      }
 
       sessionTransferred = true;
       return {
