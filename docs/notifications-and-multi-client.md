@@ -35,7 +35,7 @@ Cafe Code separates state strictly by ownership tier so Desktop, Browser, Relay,
 
 Server-side FCM HTTP v1 delivery, Android background wake/dismiss handling, and multi-environment token synchronization are wired end to end:
 
-- **SQLite table**: `native_push_subscriptions` (Migration `117_NotificationLedger.ts`), automatically pruned when a client session is revoked or when FCM responds with `UNREGISTERED` / `404`.
+- Each entry in `native_push_subscriptions` belongs to an active client session. The server checks expiry and revocation before returning delivery targets and periodically removes stale entries. If the session lookup fails, the server skips delivery and keeps registrations for the next check. FCM responses of `UNREGISTERED` or `404` also remove the registration.
 - **Authenticated HTTP endpoints**:
   - `GET /api/notifications/native-push/status`
   - `POST /api/notifications/native-push/register`

@@ -15,6 +15,15 @@ account, or Onboarding):
   **Claude.ai**, **Anthropic Console** (`--console`), or **SSO** (`--sso`) and
   paste the authorization code back to `claude`'s stdin.
 
+A successful in-app login retires the previous native quota reading immediately,
+even if the following status check cannot identify the account. An inconclusive
+refresh of an unchanged login can still show its last reading as historical.
+
+When you set `CLAUDE_CONFIG_DIR` explicitly, Cafe expands a leading `~/` against
+the server user's home. Login, chat startup and native history lookup use that
+same folder. If you previously used a literal `~` directory under Cafe's working
+directory, use its absolute path to select it again. Cafe does not move your files.
+
 New Claude instances added in Settings default to a Cafe-owned home. Find that
 directory in the account's Settings. For manual login, run `claude auth login`
 with `HOME` set to the shown directory and `CLAUDE_CONFIG_DIR` set to its
