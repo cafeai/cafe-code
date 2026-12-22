@@ -51,9 +51,10 @@ function buildRepositoryIdentity(input: {
   readonly remoteName: string;
   readonly remoteUrl: string;
   readonly rootPath: string;
-}): RepositoryIdentity {
+}): RepositoryIdentity | null {
   const sanitizedRemoteUrl = sanitizeGitRemoteUrl(input.remoteUrl);
   const canonicalKey = normalizeGitRemoteUrl(sanitizedRemoteUrl);
+  if (!sanitizedRemoteUrl || !canonicalKey) return null;
   const sourceControlProviderKind =
     detectSourceControlProviderKindFromRemoteUrl(sanitizedRemoteUrl);
   const repositoryPath = canonicalKey.split("/").slice(1).join("/");

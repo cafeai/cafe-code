@@ -186,7 +186,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(Layer.merge(TestClock.layer(), layer)));
   });
 
-  it("strips embedded credentials from returned remoteUrl and canonicalKey across HTTPS, SSH, SCP, and malformed URLs", () => {
+  it("strips embedded credentials from returned remoteUrl and canonicalKey across HTTPS, SSH and SCP", () => {
     const cases = [
       {
         name: "HTTPS user and token",
@@ -254,20 +254,20 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         forbidden: ["alice", "syntheticSingleSecret"],
       },
       {
-        name: "malformed URL with unescaped @ and invalid port",
-        rawUrl: "https://alice:p@ss:syntheticBad@github.com:notaport/T3Tools/t3code.git",
-        expectedRemoteUrl: "https://github.com:notaport/T3Tools/t3code.git",
-        expectedCanonicalKey: "https://github.com:notaport/t3tools/t3code",
-        expectedProvider: undefined,
-        forbidden: ["alice", "syntheticBad", "p@ss"],
+        name: "explicit helper remote",
+        rawUrl: "https::https://user:syntheticPass@github.com/T3Tools/t3code.git",
+        expectedRemoteUrl: "https://github.com/T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: ["syntheticPass"],
       },
       {
-        name: "degenerate credential-only URL",
-        rawUrl: "https://syntheticOnlySecret@",
-        expectedRemoteUrl: "https://redacted",
-        expectedCanonicalKey: "https://redacted",
-        expectedProvider: undefined,
-        forbidden: ["syntheticOnlySecret"],
+        name: "SCP address without user",
+        rawUrl: "github.com:T3Tools/t3code.git?token=syntheticToken",
+        expectedRemoteUrl: "github.com:T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: ["syntheticToken"],
       },
     ] as const;
 
@@ -287,6 +287,14 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         expect(serialized, `${testCase.name} leaked ${secret}`).not.toContain(secret);
       }
     }
+  });
+
+  it.each([
+    "https://alice:p@ss:syntheticBad@github.com:notaport/T3Tools/t3code.git",
+    "https://syntheticOnlySecret@",
+    "custom::opaque-argument",
+  ])("omits unusable remotes instead of grouping them under a placeholder", (remote) => {
+    expect(repositoryIdentityFromRemoteOutput(`origin ${remote} (fetch)`, "/repo")).toBeNull();
   });
 
   it.effect("caches only scrubbed repository identities without raw remote credentials", () => {

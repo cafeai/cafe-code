@@ -84,8 +84,8 @@ describe("sanitizeGitRemoteUrl and normalizeGitRemoteUrl", () => {
     expect(sanitizeGitRemoteUrl("./my@repo")).toBe("./my@repo");
     expect(
       sanitizeGitRemoteUrl("https://alice:p@ss@github.com:badport/Owner/Repo.git?secret=1"),
-    ).toBe("https://github.com:badport/Owner/Repo.git");
-    expect(sanitizeGitRemoteUrl("https://onlysecret@")).toBe("https://redacted");
+    ).toBe("");
+    expect(sanitizeGitRemoteUrl("https://onlysecret@")).toBe("");
   });
 
   it("keeps canonical correlation across HTTPS, SSH, and credential-bearing remotes", () => {
@@ -99,4 +99,12 @@ describe("sanitizeGitRemoteUrl and normalizeGitRemoteUrl", () => {
       "https://git.internal/repo",
     );
   });
+});
+
+it.each([
+  ["https::https://user:example@git.example/owner/repo.git", "https://git.example/owner/repo.git"],
+  ["git.example:owner/repo.git?token=example#branch", "git.example:owner/repo.git"],
+])("keeps private URL parts out of the locator and comparison key for %s", (remote, expected) => {
+  expect(sanitizeGitRemoteUrl(remote)).toBe(expected);
+  expect(normalizeGitRemoteUrl(remote)).toBe("git.example/owner/repo");
 });
