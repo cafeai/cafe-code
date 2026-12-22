@@ -16,6 +16,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { type ScopedThreadRef } from "@cafecode/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
+import { useBusyKeys } from "../../hooks/useBusyKeys";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { useHorizontalCanvasSwipe, usePullToRefresh } from "../../hooks/useTouchGestures";
 import { Switch } from "../ui/switch";
@@ -56,29 +57,6 @@ import { ProjectFavicon } from "../ProjectFavicon";
 function useThreadHistoryEnvironmentIds() {
   const environmentId = useWorkspaceEnvironmentId();
   return useMemo(() => (environmentId ? [environmentId] : []), [environmentId]);
-}
-
-/**
- * Per-row busy state, so a second click on Restore/Unarchive/Delete cannot
- * start a second command for the same chat while the first is unresolved.
- */
-function useRowBusyKeys() {
-  // The ref is the synchronous admission guard; the state only re-renders the
-  // rows so their buttons show as disabled while a command is unresolved.
-  const pendingRef = useRef(new Set<string>());
-  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const run = useCallback(async (key: string, action: () => Promise<void>) => {
-    if (pendingRef.current.has(key)) return;
-    pendingRef.current.add(key);
-    setBusyKeys(new Set(pendingRef.current));
-    try {
-      await action();
-    } finally {
-      pendingRef.current.delete(key);
-      setBusyKeys(new Set(pendingRef.current));
-    }
-  }, []);
-  return { busyKeys, run };
 }
 
 function showHistoryErrorToast(title: string, locale: ReturnType<typeof useUiLocale>) {
@@ -290,7 +268,7 @@ export function ArchivedThreadsPanel() {
 
   const environmentIds = useThreadHistoryEnvironmentIds();
   const { unarchiveThread, moveThreadToTrash } = useThreadActions();
-  const { busyKeys, run } = useRowBusyKeys();
+  const { busyKeys, run } = useBusyKeys<string>();
   const {
     snapshots: archivedSnapshots,
     error: archiveError,
@@ -649,7 +627,7 @@ export function RecentlyDeletedThreadsPanel() {
 
   const environmentIds = useThreadHistoryEnvironmentIds();
   const { restoreThread, hardDeleteThread } = useThreadActions();
-  const { busyKeys, run } = useRowBusyKeys();
+  const { busyKeys, run } = useBusyKeys<string>();
   const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
   const {
     snapshots: deletedSnapshots,

@@ -2908,6 +2908,80 @@ describe("settings panels", () => {
     expect(subscribeProviderDeviceLogin.mock.calls[0]?.[0]).toEqual({ instanceId: expectedId });
   });
 
+  it("starts Claude sign-in once from Add & log in and releases the button afterwards", async () => {
+    // Automatic sign-in runs in the same update that clears its own request, so
+    // React already has pending work for the panel when the command is admitted.
+    const updateSettings = installProviderAccountSettings(createBaseServerConfig());
+    let settle!: () => void;
+    const loginProvider = vi.fn<LocalApi["server"]["loginProvider"]>().mockImplementation(
+      (input) =>
+        new Promise((resolve) => {
+          settle = () =>
+            resolve({
+              instanceId: input.instanceId,
+              provider: ProviderDriverKind.make("claudeAgent"),
+              command: "claude auth login",
+              message: "Native fixture acknowledgement",
+              outcome: "started",
+            });
+        }),
+    );
+    window.nativeApi!.server.loginProvider = loginProvider;
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await page.getByRole("radio", { name: "Claude", exact: true }).click();
+    await page.getByLabelText(/Display name/).fill("Claude Work");
+    await page.getByRole("button", { name: "Add & log in", exact: true }).click();
+    await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledOnce());
+    const instances = updateSettings.mock.calls[0]![0].providerInstances!;
+    const instanceId = ProviderInstanceId.make(
+      Object.keys(instances).find((id) => instances[id as never]!.displayName === "Claude Work")!,
+    );
+
+    // The server binds a private account's status to its saved generation.
+    const accountGeneration = "5b0c1c1e-6d0f-4d55-9a5e-0a3f5d1f7c11";
+    const saved = getServerConfig()!;
+    setServerConfigSnapshot({
+      ...saved,
+      settings: {
+        ...saved.settings,
+        providerInstances: {
+          ...instances,
+          [instanceId]: { ...instances[instanceId]!, accountGeneration },
+        },
+      },
+      providers: [
+        {
+          instanceId,
+          accountGeneration,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          version: "2.1.354",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          authActions: { login: true },
+          checkedAt: "2026-05-04T10:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+
+    await vi.waitFor(() => expect(loginProvider).toHaveBeenCalledExactlyOnceWith({ instanceId }));
+    const button = page.getByRole("button", { name: "Log in", exact: true });
+    await expect.element(button).toBeDisabled();
+    settle();
+    await expect.element(button).toBeEnabled();
+    expect(loginProvider).toHaveBeenCalledOnce();
+  });
+
   it("waits for the new Gemini home when Add & log in reuses a deleted account ID", async () => {
     const base = createBaseServerConfig();
     const id = ProviderInstanceId.make("gemini");

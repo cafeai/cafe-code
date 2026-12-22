@@ -40,6 +40,7 @@ import { createModelSelection } from "@cafecode/shared/model";
 import * as Equal from "effect/Equal";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import { useBusyKeys } from "../../hooks/useBusyKeys";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import {
   getCustomModelOptionsByInstance,
@@ -544,15 +545,12 @@ export function ProviderSettingsPanel({
     readonly driver: ProviderDriverKind;
     readonly displayName: string;
   } | null>(null);
-  const [updatingProviderDrivers, setUpdatingProviderDrivers] = useState<
-    ReadonlySet<ProviderDriverKind>
-  >(() => new Set());
-  const [restartingProviderRuntimeInstanceIds, setRestartingProviderRuntimeInstanceIds] = useState<
-    ReadonlySet<ProviderInstanceId>
-  >(() => new Set());
-  const [loggingInProviderInstanceIds, setLoggingInProviderInstanceIds] = useState<
-    ReadonlySet<ProviderInstanceId>
-  >(() => new Set());
+  const { busyKeys: updatingProviderDrivers, run: runUpdateOnce } =
+    useBusyKeys<ProviderDriverKind>();
+  const { busyKeys: restartingProviderRuntimeInstanceIds, run: runRestartOnce } =
+    useBusyKeys<ProviderInstanceId>();
+  const { busyKeys: loggingInProviderInstanceIds, run: runLoginOnce } =
+    useBusyKeys<ProviderInstanceId>();
   const focusAccountBack = useCallback((button: HTMLButtonElement | null) => {
     button?.focus({ preventScroll: true });
   }, []);
@@ -615,228 +613,172 @@ export function ProviderSettingsPanel({
   }, []);
 
   const runProviderUpdate = useCallback(
-    async (candidate: ProviderUpdateCandidate) => {
-      let started = false;
-      setUpdatingProviderDrivers((previous) => {
-        if (previous.has(candidate.driver)) {
-          return previous;
+    (candidate: ProviderUpdateCandidate) =>
+      runUpdateOnce(candidate.driver, async () => {
+        try {
+          await ensureWorkspaceApi().server.updateProvider({
+            provider: candidate.driver,
+            instanceId: candidate.instanceId,
+          });
+        } catch {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: uiText(
+                "Could not update {value0}",
+                {
+                  value0: PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
+                },
+                undefined,
+                uiLocale,
+              ),
+              description: uiText(
+                "The provider update command could not be started.",
+                undefined,
+                undefined,
+                uiLocale,
+              ),
+            }),
+          );
         }
-        started = true;
-        const next = new Set(previous);
-        next.add(candidate.driver);
-        return next;
-      });
-      if (!started) {
-        return;
-      }
+      }),
+    [runUpdateOnce, uiLocale],
+  );
 
-      try {
-        await ensureWorkspaceApi().server.updateProvider({
-          provider: candidate.driver,
-          instanceId: candidate.instanceId,
-        });
-      } catch {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText(
-              "Could not update {value0}",
+  const restartProviderRuntime = useCallback(
+    (input: { readonly instanceId: ProviderInstanceId; readonly displayName: string }) =>
+      runRestartOnce(input.instanceId, async () => {
+        try {
+          const api = ensureWorkspaceApi();
+          const confirmed = await api.dialogs.confirm(
+            uiText(
+              "Restart {value0}? Running turns may be interrupted.",
               {
-                value0: PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
+                value0: input.displayName,
               },
               undefined,
               uiLocale,
             ),
-            description: uiText(
-              "The provider update command could not be started.",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-          }),
-        );
-      } finally {
-        setUpdatingProviderDrivers((previous) => {
-          if (!previous.has(candidate.driver)) {
-            return previous;
+          );
+          if (!confirmed) {
+            return;
           }
-          const next = new Set(previous);
-          next.delete(candidate.driver);
-          return next;
-        });
-      }
-    },
-    [uiLocale],
-  );
 
-  const restartProviderRuntime = useCallback(
-    async (input: { readonly instanceId: ProviderInstanceId; readonly displayName: string }) => {
-      let started = false;
-      setRestartingProviderRuntimeInstanceIds((previous) => {
-        if (previous.has(input.instanceId)) {
-          return previous;
-        }
-        started = true;
-        const next = new Set(previous);
-        next.add(input.instanceId);
-        return next;
-      });
-      if (!started) {
-        return;
-      }
-
-      try {
-        const api = ensureWorkspaceApi();
-        const confirmed = await api.dialogs.confirm(
-          uiText(
-            "Restart {value0}? Running turns may be interrupted.",
-            {
-              value0: input.displayName,
-            },
-            undefined,
-            uiLocale,
-          ),
-        );
-        if (!confirmed) {
-          return;
-        }
-
-        const result = await api.server.restartProviderRuntime({
-          instanceId: input.instanceId,
-        });
-        toastManager.add({
-          type: "success",
-          title: uiText("{value0} restarted", { value0: input.displayName }, undefined, uiLocale),
-          description: uiText(
-            "Stopped {count} active {count, plural, one {session} other {sessions}}.",
-            { count: result.stoppedSessionCount },
-            undefined,
-            uiLocale,
-          ),
-        });
-      } catch {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText(
-              "Could not restart {value0}",
-              { value0: input.displayName },
-              undefined,
-              uiLocale,
-            ),
+          const result = await api.server.restartProviderRuntime({
+            instanceId: input.instanceId,
+          });
+          toastManager.add({
+            type: "success",
+            title: uiText("{value0} restarted", { value0: input.displayName }, undefined, uiLocale),
             description: uiText(
-              "The provider runtime restart could not be started.",
-              undefined,
+              "Stopped {count} active {count, plural, one {session} other {sessions}}.",
+              { count: result.stoppedSessionCount },
               undefined,
               uiLocale,
             ),
-          }),
-        );
-      } finally {
-        setRestartingProviderRuntimeInstanceIds((previous) => {
-          if (!previous.has(input.instanceId)) {
-            return previous;
-          }
-          const next = new Set(previous);
-          next.delete(input.instanceId);
-          return next;
-        });
-      }
-    },
-    [uiLocale],
+          });
+        } catch {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: uiText(
+                "Could not restart {value0}",
+                { value0: input.displayName },
+                undefined,
+                uiLocale,
+              ),
+              description: uiText(
+                "The provider runtime restart could not be started.",
+                undefined,
+                undefined,
+                uiLocale,
+              ),
+            }),
+          );
+        }
+      }),
+    [runRestartOnce, uiLocale],
   );
 
   const logInProvider = useCallback(
-    async (input: {
+    (input: {
       readonly instanceId: ProviderInstanceId;
       readonly displayName: string;
       readonly browser: boolean;
-    }) => {
-      let started = false;
-      setLoggingInProviderInstanceIds((previous) => {
-        if (previous.has(input.instanceId)) {
-          return previous;
+    }) =>
+      runLoginOnce(input.instanceId, async () => {
+        try {
+          const result = await ensureWorkspaceApi().server.loginProvider({
+            instanceId: input.instanceId,
+          });
+          toastManager.add({
+            type: "success",
+            title:
+              result.outcome === "authenticated"
+                ? uiText(
+                    "{value0} is signed in",
+                    { value0: input.displayName },
+                    undefined,
+                    uiLocale,
+                  )
+                : uiText(
+                    "{value0} login opened",
+                    { value0: input.displayName },
+                    undefined,
+                    uiLocale,
+                  ),
+            description:
+              result.outcome === "authenticated"
+                ? uiText("Provider status has been refreshed.", undefined, undefined, uiLocale)
+                : input.browser
+                  ? remote
+                    ? uiText(
+                        "Complete sign-in in the browser on the server computer. Provider status refreshes automatically when sign-in succeeds.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      )
+                    : uiText(
+                        "Complete sign-in in your browser. Provider status refreshes automatically when sign-in succeeds.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      )
+                  : remote
+                    ? uiText(
+                        "Complete provider sign-in in the PowerShell window on the server PC, then refresh status.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      )
+                    : uiText(
+                        "Complete the provider login in the PowerShell window, then refresh status.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      ),
+          });
+        } catch {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: uiText(
+                "Could not open {value0} login",
+                { value0: input.displayName },
+                undefined,
+                uiLocale,
+              ),
+              description: uiText(
+                "The provider login command could not be started.",
+                undefined,
+                undefined,
+                uiLocale,
+              ),
+            }),
+          );
         }
-        started = true;
-        const next = new Set(previous);
-        next.add(input.instanceId);
-        return next;
-      });
-      if (!started) {
-        return;
-      }
-
-      try {
-        const result = await ensureWorkspaceApi().server.loginProvider({
-          instanceId: input.instanceId,
-        });
-        toastManager.add({
-          type: "success",
-          title:
-            result.outcome === "authenticated"
-              ? uiText("{value0} is signed in", { value0: input.displayName }, undefined, uiLocale)
-              : uiText("{value0} login opened", { value0: input.displayName }, undefined, uiLocale),
-          description:
-            result.outcome === "authenticated"
-              ? uiText("Provider status has been refreshed.", undefined, undefined, uiLocale)
-              : input.browser
-                ? remote
-                  ? uiText(
-                      "Complete sign-in in the browser on the server computer. Provider status refreshes automatically when sign-in succeeds.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )
-                  : uiText(
-                      "Complete sign-in in your browser. Provider status refreshes automatically when sign-in succeeds.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )
-                : remote
-                  ? uiText(
-                      "Complete provider sign-in in the PowerShell window on the server PC, then refresh status.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )
-                  : uiText(
-                      "Complete the provider login in the PowerShell window, then refresh status.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    ),
-        });
-      } catch {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText(
-              "Could not open {value0} login",
-              { value0: input.displayName },
-              undefined,
-              uiLocale,
-            ),
-            description: uiText(
-              "The provider login command could not be started.",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-          }),
-        );
-      } finally {
-        setLoggingInProviderInstanceIds((previous) => {
-          if (!previous.has(input.instanceId)) {
-            return previous;
-          }
-          const next = new Set(previous);
-          next.delete(input.instanceId);
-          return next;
-        });
-      }
-    },
-    [remote, uiLocale],
+      }),
+    [remote, runLoginOnce, uiLocale],
   );
 
   const getProviderLoginDisabledReason = useCallback(
