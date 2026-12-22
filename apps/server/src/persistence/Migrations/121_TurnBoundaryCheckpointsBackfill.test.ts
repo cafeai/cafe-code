@@ -212,3 +212,163 @@ it.effect(
       expect(blocked._tag).toBe("Failure");
     }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
 );
+
+it.effect(
+  "numbers earlier unnumbered turns before an existing numbered turn in chronological order",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 120 });
+
+      const now = "2026-12-08T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json,
+          runtime_mode, interaction_mode, branch, worktree_path,
+          latest_turn_id, created_at, updated_at, archived_at, deleted_at
+        ) VALUES (
+          'thread-early-unnumbered', NULL, 'thread-early-unnumbered',
+          '{"instanceId":"codex","model":"gpt-5.4"}',
+          'full-access', 'default', NULL, NULL,
+          't-3', ${now}, ${now}, NULL, NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_turn_count, checkpoint_ref,
+          checkpoint_status, checkpoint_files_json, checkpoint_completed_at
+        ) VALUES
+          ('thread-early-unnumbered', 't-1', NULL, 'a-1', 'completed',
+            '2026-12-08T00:00:01.000Z', '2026-12-08T00:00:01.000Z', '2026-12-08T00:00:02.000Z',
+            NULL, NULL, NULL, '[]', NULL),
+          ('thread-early-unnumbered', 't-2', NULL, 'a-2', 'completed',
+            '2026-12-08T00:00:03.000Z', '2026-12-08T00:00:03.000Z', '2026-12-08T00:00:04.000Z',
+            NULL, NULL, NULL, '[]', NULL),
+          ('thread-early-unnumbered', 't-3', NULL, 'a-3', 'completed',
+            '2026-12-08T00:00:05.000Z', '2026-12-08T00:00:05.000Z', '2026-12-08T00:00:06.000Z',
+            1, 'turn:thread-early-unnumbered:1', 'ready', '[]', '2026-12-08T00:00:06.000Z')
+      `;
+
+      expect(yield* runMigrations({ toMigrationInclusive: 121 })).toEqual([
+        [121, "TurnBoundaryCheckpointsBackfill"],
+      ]);
+
+      const rows = yield* sql<{
+        readonly turnId: string;
+        readonly checkpointTurnCount: number | null;
+        readonly checkpointRef: string | null;
+      }>`
+        SELECT
+          turn_id AS "turnId",
+          checkpoint_turn_count AS "checkpointTurnCount",
+          checkpoint_ref AS "checkpointRef"
+        FROM projection_turns
+        WHERE thread_id = 'thread-early-unnumbered'
+        ORDER BY checkpoint_turn_count ASC
+      `;
+
+      expect(rows).toEqual([
+        {
+          turnId: "t-1",
+          checkpointTurnCount: 1,
+          checkpointRef: "turn:thread-early-unnumbered:1",
+        },
+        {
+          turnId: "t-2",
+          checkpointTurnCount: 2,
+          checkpointRef: "turn:thread-early-unnumbered:2",
+        },
+        {
+          turnId: "t-3",
+          checkpointTurnCount: 3,
+          checkpointRef: "turn:thread-early-unnumbered:3",
+        },
+      ]);
+    }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);
+
+it.effect(
+  "uses deterministic row_id tie-breaking and leaves early turns unnumbered when Claude native metadata contradicts renumbering",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 120 });
+
+      const at = "2026-12-08T00:00:01.000Z";
+      // 1. Same requested_at across two unnumbered turns and a later numbered turn:
+      // deterministic tie-break orders by row_id ASC (insertion order).
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_turn_count, checkpoint_ref,
+          checkpoint_status, checkpoint_files_json, checkpoint_completed_at
+        ) VALUES
+          ('thread-tie', 'z-first', NULL, 'a-1', 'completed',
+            ${at}, ${at}, '2026-12-08T00:00:05.000Z',
+            NULL, NULL, NULL, '[]', NULL),
+          ('thread-tie', 'a-second', NULL, 'a-2', 'completed',
+            ${at}, ${at}, '2026-12-08T00:00:02.000Z',
+            NULL, NULL, NULL, '[]', NULL),
+          ('thread-tie', 'm-third', NULL, 'a-3', 'completed',
+            ${at}, ${at}, '2026-12-08T00:00:03.000Z',
+            1, 'turn:thread-tie:1', 'ready', '[]', '2026-12-08T00:00:03.000Z')
+      `;
+
+      // 2. Claude thread whose forkMessageIds binds t-2 to native turnCount=1 ->
+      // renumbering t-2 to 2 would contradict Claude's native fork table, so t-1 stays NULL.
+      yield* sql`
+        INSERT INTO provider_session_runtime (
+          thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode,
+          status, last_seen_at, resume_cursor_json, runtime_payload_json
+        ) VALUES (
+          'thread-claude-fork-conflict', 'claudeAgent', 'claudeAgent', 'claudeAgent', 'full-access',
+          'stopped', ${at},
+          '{"resume":"71000000-0000-4000-8000-000000000030","turnCount":2,"forkMessageIds":{"a-2":{"nativeId":"71000000-0000-4000-8000-000000000031","turnId":"t-2","turnCount":1}}}',
+          '{}'
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_turn_count, checkpoint_ref,
+          checkpoint_status, checkpoint_files_json, checkpoint_completed_at
+        ) VALUES
+          ('thread-claude-fork-conflict', 't-1', NULL, 'a-1', 'completed',
+            '2026-12-08T00:00:01.000Z', '2026-12-08T00:00:01.000Z', '2026-12-08T00:00:02.000Z',
+            NULL, NULL, NULL, '[]', NULL),
+          ('thread-claude-fork-conflict', 't-2', NULL, 'a-2', 'completed',
+            '2026-12-08T00:00:03.000Z', '2026-12-08T00:00:03.000Z', '2026-12-08T00:00:04.000Z',
+            1, 'turn:thread-claude-fork-conflict:1', 'ready', '[]', '2026-12-08T00:00:04.000Z')
+      `;
+
+      expect(yield* runMigrations({ toMigrationInclusive: 121 })).toEqual([
+        [121, "TurnBoundaryCheckpointsBackfill"],
+      ]);
+
+      expect(
+        yield* sql`
+          SELECT turn_id AS "turnId", checkpoint_turn_count AS "checkpointTurnCount"
+          FROM projection_turns
+          WHERE thread_id = 'thread-tie'
+          ORDER BY checkpoint_turn_count ASC
+        `,
+      ).toEqual([
+        { turnId: "z-first", checkpointTurnCount: 1 },
+        { turnId: "a-second", checkpointTurnCount: 2 },
+        { turnId: "m-third", checkpointTurnCount: 3 },
+      ]);
+
+      expect(
+        yield* sql`
+          SELECT turn_id AS "turnId", checkpoint_turn_count AS "checkpointTurnCount"
+          FROM projection_turns
+          WHERE thread_id = 'thread-claude-fork-conflict'
+          ORDER BY row_id ASC
+        `,
+      ).toEqual([
+        { turnId: "t-1", checkpointTurnCount: null },
+        { turnId: "t-2", checkpointTurnCount: 1 },
+      ]);
+    }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);

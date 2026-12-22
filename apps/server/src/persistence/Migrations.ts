@@ -144,8 +144,9 @@ import Migration0120 from "./Migrations/120_StreamingAssistantRecovery.ts";
 import Migration0121 from "./Migrations/121_TurnBoundaryCheckpointsBackfill.ts";
 import Migration0122 from "./Migrations/122_ScheduledSteering.ts";
 import Migration0123 from "./Migrations/123_VisualizationReferenceRetirement.ts";
-import Migration0125 from "./Migrations/125_NativeHistory.ts";
 import Migration0124 from "./Migrations/124_AttachmentReferenceIndexes.ts";
+import Migration0125 from "./Migrations/125_NativeHistory.ts";
+import Migration0126 from "./Migrations/126_RepairTurnBoundaryCheckpointOrder.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -287,6 +288,7 @@ export const migrationEntries = [
   [123, "VisualizationReferenceRetirement", Migration0123],
   [124, "AttachmentReferenceIndexes", Migration0124],
   [125, "NativeHistory", Migration0125],
+  [126, "RepairTurnBoundaryCheckpointOrder", Migration0126],
 ] as const;
 
 export const makeMigrationLoader = (
