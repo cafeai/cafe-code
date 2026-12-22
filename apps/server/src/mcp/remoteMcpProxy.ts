@@ -130,7 +130,7 @@ export interface RemoteMcpProxyRuntime {
     readonly serverId: GlobalMcpServerId;
     readonly provider: GlobalMcpProviderKind;
   }) => RemoteMcpProxyGrant;
-  readonly revokeServer: (serverId: GlobalMcpServerId) => void;
+  readonly revokeServer: (serverId: GlobalMcpServerId, provider?: GlobalMcpProviderKind) => void;
   readonly close: () => Promise<void>;
 }
 
@@ -217,30 +217,49 @@ export async function startRemoteMcpProxy(input: {
   const grants = new Map<string, StoredProxyGrant>();
   let closed = false;
 
-  const revokeServer = (serverId: GlobalMcpServerId) => {
+  const abortGrantControllers = (grant: StoredProxyGrant, reason: string) => {
+    for (const controller of grant.activeControllers) {
+      controller.abort(new Error(reason));
+    }
+    grant.activeControllers.clear();
+  };
+
+  const revokeServer = (serverId: GlobalMcpServerId, provider?: GlobalMcpProviderKind) => {
     for (const grant of grants.values()) {
       if (grant.serverId !== serverId) continue;
-      for (const controller of grant.activeControllers) {
-        controller.abort(new Error("Server disabled or removed."));
-      }
-      grant.activeControllers.clear();
+      if (provider !== undefined && grant.provider !== provider) continue;
+      abortGrantControllers(grant, "Server disabled or removed.");
     }
   };
 
+  type ActiveHttpServerResolution =
+    | { readonly kind: "active"; readonly server: ResolvedGlobalMcpHttpServer }
+    | { readonly kind: "proxy_closed" }
+    | { readonly kind: "grant_revoked" }
+    | { readonly kind: "read_failed" }
+    | { readonly kind: "server_unavailable" }
+    | { readonly kind: "provider_disabled" };
+
   const resolveActiveHttpServer = async (
     grant: StoredProxyGrant,
-  ): Promise<ResolvedGlobalMcpHttpServer | null> => {
-    if (closed || grant.revoked) return null;
-    const resolved = await input.store.getResolved(grant.serverId).catch(() => undefined);
-    if (
-      !resolved ||
-      resolved.transport !== "http" ||
-      !resolved.enabled ||
-      resolved.disabledProviders.includes(grant.provider)
-    ) {
-      return null;
+  ): Promise<ActiveHttpServerResolution> => {
+    if (closed) return { kind: "proxy_closed" };
+    if (grant.revoked) return { kind: "grant_revoked" };
+    let resolved;
+    try {
+      resolved = await input.store.getResolved(grant.serverId);
+    } catch {
+      return { kind: "read_failed" };
     }
-    return resolved;
+    if (closed) return { kind: "proxy_closed" };
+    if (grant.revoked) return { kind: "grant_revoked" };
+    if (!resolved || resolved.transport !== "http" || !resolved.enabled) {
+      return { kind: "server_unavailable" };
+    }
+    if (resolved.disabledProviders.includes(grant.provider)) {
+      return { kind: "provider_disabled" };
+    }
+    return { kind: "active", server: resolved };
   };
 
   const server = http.createServer((req, res) => {
@@ -282,12 +301,29 @@ export async function startRemoteMcpProxy(input: {
         return;
       }
 
-      const activeServer = await resolveActiveHttpServer(grant);
-      if (!activeServer) {
-        revokeServer(grant.serverId);
-        writeJsonError(res, 403, "This global MCP server is disabled or removed.");
-        return;
+      const resolution = await resolveActiveHttpServer(grant);
+      if (resolution.kind !== "active") {
+        switch (resolution.kind) {
+          case "proxy_closed":
+            writeJsonError(res, 503, "Cafe MCP proxy is shutting down.");
+            return;
+          case "grant_revoked":
+            writeJsonError(res, 401, "Proxy session is unauthorized.");
+            return;
+          case "read_failed":
+            writeJsonError(res, 503, "Global MCP configuration could not be loaded.");
+            return;
+          case "server_unavailable":
+            revokeServer(grant.serverId);
+            writeJsonError(res, 403, "This global MCP server is disabled or removed.");
+            return;
+          case "provider_disabled":
+            revokeServer(grant.serverId, grant.provider);
+            writeJsonError(res, 403, "This global MCP server is disabled or removed.");
+            return;
+        }
       }
+      const activeServer = resolution.server;
 
       const controller = new AbortController();
       grant.activeControllers.add(controller);
@@ -418,15 +454,17 @@ export async function startRemoteMcpProxy(input: {
           // @effect-diagnostics-next-line globalTimers:off
           sseRecheckTimer = setInterval(() => {
             void resolveActiveHttpServer(grant).then((stillActive) => {
+              if (stillActive.kind !== "active") {
+                controller.abort(new Error("Server disabled or credentials revoked."));
+                return;
+              }
               const oauthRevoked =
-                stillActive !== null &&
-                stillActive.authMode === "oauth" &&
-                !stillActive.oauth?.tokens?.access_token &&
-                !stillActive.oauth?.tokens?.refresh_token;
+                stillActive.server.authMode === "oauth" &&
+                !stillActive.server.oauth?.tokens?.access_token &&
+                !stillActive.server.oauth?.tokens?.refresh_token;
               if (
-                !stillActive ||
-                stillActive.url !== activeServer.url ||
-                stillActive.authMode !== activeServer.authMode ||
+                stillActive.server.url !== activeServer.url ||
+                stillActive.server.authMode !== activeServer.authMode ||
                 oauthRevoked
               ) {
                 controller.abort(new Error("Server disabled or credentials revoked."));
@@ -528,10 +566,7 @@ export async function startRemoteMcpProxy(input: {
       revoke: () => {
         stored.revoked = true;
         grants.delete(digest);
-        for (const controller of stored.activeControllers) {
-          controller.abort(new Error("Session disposed."));
-        }
-        stored.activeControllers.clear();
+        abortGrantControllers(stored, "Session disposed.");
       },
     };
   };

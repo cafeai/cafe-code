@@ -123,8 +123,15 @@ export const makeGlobalMcpService = Effect.gen(function* () {
           Effect.tryPromise({
             try: async () => {
               const saved = await store.save(input, oauth.pendingServerIds());
-              if (!saved.enabled) {
-                readGlobalMcpProxyRuntime()?.proxy.revokeServer(saved.id);
+              const proxy = readGlobalMcpProxyRuntime()?.proxy;
+              if (proxy) {
+                if (!saved.enabled || saved.transport !== "http") {
+                  proxy.revokeServer(saved.id);
+                } else {
+                  for (const provider of saved.disabledProviders) {
+                    proxy.revokeServer(saved.id, provider);
+                  }
+                }
               }
               return saved;
             },

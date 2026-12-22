@@ -570,4 +570,245 @@ describe("startRemoteMcpProxy", () => {
     expect(afterRecovery.status).toBe(200);
     expect(await afterRecovery.json()).toEqual({ ok: true });
   });
+
+  it("revokes only the disabled provider on provider-scoped disablement without aborting other providers", async (context) => {
+    const { store } = makeTempDirs(context);
+    const pendingPosts = new Map<
+      string,
+      {
+        readonly finish: () => void;
+        readonly aborted: Promise<boolean>;
+      }
+    >();
+    const sseResponses = new Map<string, http.ServerResponse>();
+    let codexPostArrived!: () => void;
+    const codexPostStarted = new Promise<void>((resolve) => {
+      codexPostArrived = resolve;
+    });
+
+    const upstream = await startUpstreamServer(context, (req, res) => {
+      const tag =
+        typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : "";
+      if (req.method === "GET") {
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        res.write(`data: ready-${tag}\n\n`);
+        sseResponses.set(tag, res);
+        req.on("close", () => {
+          sseResponses.delete(tag);
+        });
+        return;
+      }
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      req.on("end", () => {
+        let resolveAborted!: (wasAborted: boolean) => void;
+        const aborted = new Promise<boolean>((resolve) => {
+          resolveAborted = resolve;
+        });
+        let finished = false;
+        res.once("close", () => {
+          if (!finished) resolveAborted(true);
+        });
+        pendingPosts.set(tag, {
+          finish: () => {
+            finished = true;
+            resolveAborted(false);
+            if (!res.destroyed && !res.writableEnded) {
+              res.writeHead(200, { "content-type": "application/json" });
+              res.end(JSON.stringify({ ok: true, tag }));
+            }
+          },
+          aborted,
+        });
+        if (tag === "codex-post") {
+          codexPostArrived();
+        }
+      });
+    });
+
+    const saved = await store.save({
+      name: GlobalMcpServerName.make("shared_remote"),
+      enabled: true,
+      transport: "http",
+      url: `${upstream.baseUrl}/mcp`,
+      authMode: "none",
+      headers: [],
+    });
+
+    const proxy = await startOwnedProxy(context, { store, sseRecheckIntervalMs: 60_000 });
+    const codexGrant = proxy.issueGrant({ serverId: saved.id, provider: "codex" });
+    const claudeGrant = proxy.issueGrant({ serverId: saved.id, provider: "claudeAgent" });
+    const geminiGrant = proxy.issueGrant({ serverId: saved.id, provider: "gemini" });
+
+    // Open SSE streams for both codex and claudeAgent.
+    const codexSseRes = await fetch(codexGrant.url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${codexGrant.token}`,
+        Accept: "text/event-stream",
+        "Mcp-Session-Id": "codex-sse",
+      },
+    });
+    expect(codexSseRes.status).toBe(200);
+    const codexReader = codexSseRes.body!.getReader();
+    expect(new TextDecoder().decode((await codexReader.read()).value)).toContain("ready-codex-sse");
+
+    const claudeSseRes = await fetch(claudeGrant.url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${claudeGrant.token}`,
+        Accept: "text/event-stream",
+        "Mcp-Session-Id": "claude-sse",
+      },
+    });
+    expect(claudeSseRes.status).toBe(200);
+    const claudeReader = claudeSseRes.body!.getReader();
+    expect(new TextDecoder().decode((await claudeReader.read()).value)).toContain(
+      "ready-claude-sse",
+    );
+
+    // Start an in-flight POST for codex.
+    const codexPostPromise = fetch(codexGrant.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${codexGrant.token}`,
+        "Content-Type": "application/json",
+        "Mcp-Session-Id": "codex-post",
+      },
+      body: "{}",
+    });
+    await codexPostStarted;
+
+    // Disable only claudeAgent while keeping the server enabled for codex and gemini.
+    await store.save({
+      id: saved.id,
+      name: GlobalMcpServerName.make("shared_remote"),
+      enabled: true,
+      disabledProviders: ["claudeAgent"],
+      transport: "http",
+      url: `${upstream.baseUrl}/mcp`,
+      authMode: "none",
+      headers: [],
+    });
+
+    // A request from the disabled provider returns 403 and aborts claudeAgent's own SSE stream...
+    const claudeRejected = await fetch(claudeGrant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${claudeGrant.token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(claudeRejected.status).toBe(403);
+    const claudeEnded = await claudeReader.read().catch(() => ({ done: true, value: undefined }));
+    expect(claudeEnded.done).toBe(true);
+
+    // ...without aborting codex's active POST or SSE stream.
+    pendingPosts.get("codex-post")?.finish();
+    const codexPostRes = await codexPostPromise;
+    expect(codexPostRes.status).toBe(200);
+    expect(await codexPostRes.json()).toEqual({ ok: true, tag: "codex-post" });
+    expect(await pendingPosts.get("codex-post")?.aborted).toBe(false);
+
+    sseResponses.get("codex-sse")?.write("data: still-alive\n\n");
+    const codexNext = await codexReader.read();
+    expect(codexNext.done).toBe(false);
+    expect(new TextDecoder().decode(codexNext.value)).toContain("still-alive");
+
+    // Retiring gemini's grant returns 401 for gemini without disturbing codex.
+    geminiGrant.revoke();
+    const geminiRevoked = await fetch(geminiGrant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${geminiGrant.token}` },
+      body: "{}",
+    });
+    expect(geminiRevoked.status).toBe(401);
+
+    sseResponses.get("codex-sse")?.write("data: after-gemini-revoke\n\n");
+    const codexAfterRevoke = await codexReader.read();
+    expect(codexAfterRevoke.done).toBe(false);
+    expect(new TextDecoder().decode(codexAfterRevoke.value)).toContain("after-gemini-revoke");
+
+    // Whole-server disablement DOES revoke all remaining providers' active streams.
+    await store.setEnabled(saved.id, false);
+    const codexDisabled = await fetch(codexGrant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${codexGrant.token}` },
+      body: "{}",
+    });
+    expect(codexDisabled.status).toBe(403);
+    const codexClosed = await codexReader.read().catch(() => ({ done: true, value: undefined }));
+    expect(codexClosed.done).toBe(true);
+  });
+
+  it("fails closed on config read errors without aborting other providers' active requests", async (context) => {
+    const { store } = makeTempDirs(context);
+    let releaseCodex!: () => void;
+    let codexArrived!: () => void;
+    const codexStarted = new Promise<void>((resolve) => {
+      codexArrived = resolve;
+    });
+    const codexGate = new Promise<void>((resolve) => {
+      releaseCodex = resolve;
+    });
+    let upstreamHits = 0;
+
+    const upstream = await startUpstreamServer(context, (_req, res) => {
+      upstreamHits += 1;
+      codexArrived();
+      void codexGate.then(() => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        }
+      });
+    });
+
+    const saved = await store.save({
+      name: GlobalMcpServerName.make("read_failure_remote"),
+      enabled: true,
+      transport: "http",
+      url: `${upstream.baseUrl}/mcp`,
+      authMode: "none",
+      headers: [],
+    });
+
+    const originalGetResolved = store.getResolved.bind(store);
+    let failReads = false;
+    store.getResolved = async (id) => {
+      if (failReads) {
+        throw new Error("Simulated storage read failure");
+      }
+      return originalGetResolved(id);
+    };
+
+    const proxy = await startOwnedProxy(context, { store });
+    const codexGrant = proxy.issueGrant({ serverId: saved.id, provider: "codex" });
+    const claudeGrant = proxy.issueGrant({ serverId: saved.id, provider: "claudeAgent" });
+
+    const codexPostPromise = fetch(codexGrant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${codexGrant.token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    await codexStarted;
+
+    // Simulate transient store read failure on claudeAgent's request.
+    failReads = true;
+    const failedReadRes = await fetch(claudeGrant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${claudeGrant.token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(failedReadRes.status).toBe(503);
+    expect(upstreamHits).toBe(1);
+
+    // Codex's in-flight request must NOT have been aborted and finishes cleanly.
+    failReads = false;
+    releaseCodex();
+    const codexRes = await codexPostPromise;
+    expect(codexRes.status).toBe(200);
+    expect(await codexRes.json()).toEqual({ ok: true });
+  });
 });
