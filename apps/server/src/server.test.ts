@@ -7647,6 +7647,281 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
   );
 
   it.effect(
+    "restricts client projects.writeFile to known workspaces while preserving owner access",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempBaseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "cafe-ws-write-base-",
+        });
+        const parentDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "cafe-ws-write-parent-",
+        });
+        const projectDir = path.join(parentDir, "proj");
+        const prefixSiblingDir = path.join(parentDir, "proj-other");
+        const additionalDir = path.join(parentDir, "additional");
+        const worktreeDir = path.join(parentDir, "worktree");
+        const deletedProjectDir = path.join(parentDir, "deleted-proj");
+        const unknownDir = path.join(parentDir, "unknown");
+        const missingDir = path.join(parentDir, "does-not-exist");
+        const standaloneWorkspaceId = "11111111-2222-4333-8444-555555555555";
+        const standaloneDir = path.join(
+          tempBaseDir,
+          "standalone-workspaces",
+          standaloneWorkspaceId,
+        );
+
+        for (const dir of [
+          projectDir,
+          prefixSiblingDir,
+          additionalDir,
+          worktreeDir,
+          deletedProjectDir,
+          unknownDir,
+          standaloneDir,
+        ]) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+        }
+
+        const sql = yield* SqlClient.SqlClient;
+        yield* buildAppUnderTest({
+          config: {
+            host: "0.0.0.0",
+            baseDir: tempBaseDir,
+          },
+          layers: {
+            sqlClient: sql,
+          },
+        });
+
+        const nowIso = "2026-10-03T00:00:00.000Z";
+        const additionalRootsJson = `["${additionalDir.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"]`;
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id,
+            title,
+            workspace_root,
+            additional_workspace_roots_json,
+            scripts_json,
+            created_at,
+            updated_at
+          )
+          VALUES
+            ('proj-live', 'Live Project', ${projectDir}, ${additionalRootsJson}, '[]', ${nowIso}, ${nowIso})
+        `;
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id,
+            title,
+            workspace_root,
+            additional_workspace_roots_json,
+            scripts_json,
+            created_at,
+            updated_at,
+            deleted_at
+          )
+          VALUES
+            ('proj-deleted', 'Deleted Project', ${deletedProjectDir}, '[]', '[]', ${nowIso}, ${nowIso}, ${nowIso})
+        `;
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id,
+            project_id,
+            title,
+            worktree_path,
+            created_at,
+            updated_at
+          )
+          VALUES
+            ('thread-worktree', 'proj-live', 'Worktree Chat', ${worktreeDir}, ${nowIso}, ${nowIso}),
+            ('thread-standalone', NULL, 'Standalone Chat', NULL, ${nowIso}, ${nowIso})
+        `;
+        yield* sql`
+          INSERT INTO standalone_thread_workspaces (
+            thread_id,
+            workspace_id,
+            created_at
+          )
+          VALUES
+            ('thread-standalone', ${standaloneWorkspaceId}, ${nowIso})
+        `;
+
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const pairingResponse = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(pairingResponse.status, 200);
+        const pairingBody = (yield* pairingResponse.json) as { readonly credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(pairingBody.credential);
+
+        const clientWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          clientCookie,
+        );
+        const ownerWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          ownerCookie,
+        );
+
+        yield* Effect.scoped(
+          withWsRpcClient(clientWsUrl, (client) =>
+            Effect.gen(function* () {
+              // Client can save plans to a live project main folder, additional folder,
+              // worktree chat folder, and standalone chat workspace.
+              for (const [dir, label] of [
+                [projectDir, "main"],
+                [additionalDir, "additional"],
+                [worktreeDir, "worktree"],
+                [standaloneDir, "standalone"],
+              ] as const) {
+                const saved = yield* client[WS_METHODS.projectsWriteFile]({
+                  cwd: dir,
+                  relativePath: `plans/${label}.md`,
+                  contents: `# ${label}\n`,
+                });
+                assert.equal(saved.relativePath, `plans/${label}.md`);
+                assert.equal(
+                  yield* fs.readFileString(path.join(dir, "plans", `${label}.md`)),
+                  `# ${label}\n`,
+                );
+              }
+
+              // Path traversal inside an allowed workspace is still rejected.
+              const escapeResult = yield* client[WS_METHODS.projectsWriteFile]({
+                cwd: projectDir,
+                relativePath: "../escape.md",
+                contents: "nope",
+              }).pipe(Effect.result);
+              assertTrue(escapeResult._tag === "Failure");
+              assertTrue(escapeResult.failure._tag === "ProjectWriteFileError");
+              assert.equal(
+                escapeResult.failure.message,
+                "Workspace file path must stay within the project root.",
+              );
+
+              // Unknown, non-existent, parent, prefix-sibling, and deleted-project folders are refused
+              // with the same fixed error message and without creating files.
+              const refusedDirs = [
+                unknownDir,
+                missingDir,
+                parentDir,
+                prefixSiblingDir,
+                deletedProjectDir,
+              ] as const;
+              for (const dir of refusedDirs) {
+                const refused = yield* client[WS_METHODS.projectsWriteFile]({
+                  cwd: dir,
+                  relativePath: "blocked.md",
+                  contents: "blocked",
+                }).pipe(Effect.result);
+                assertTrue(refused._tag === "Failure");
+                assertTrue(refused.failure._tag === "ProjectWriteFileError");
+                assert.equal(refused.failure.message, "Workspace directory is not recognized.");
+                assert.equal(yield* fs.exists(path.join(dir, "blocked.md")), false);
+              }
+            }),
+          ),
+        );
+
+        // Owner sessions keep today's behavior for arbitrary folders.
+        yield* Effect.scoped(
+          withWsRpcClient(ownerWsUrl, (owner) =>
+            Effect.gen(function* () {
+              const saved = yield* owner[WS_METHODS.projectsWriteFile]({
+                cwd: unknownDir,
+                relativePath: "owner-plan.md",
+                contents: "# Owner plan\n",
+              });
+              assert.equal(saved.relativePath, "owner-plan.md");
+              assert.equal(
+                yield* fs.readFileString(path.join(unknownDir, "owner-plan.md")),
+                "# Owner plan\n",
+              );
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(Layer.merge(makeHttpServerTestLayer(), SqlitePersistenceTest))),
+  );
+
+  it.effect(
+    "requires an active session for filesystem.browse while allowing active client sessions",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const browseRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "cafe-ws-browse-auth-",
+        });
+        yield* fs.makeDirectory(path.join(browseRoot, "child-folder"));
+
+        const liveClock = yield* Clock.Clock;
+        let now = TEST_EPOCH.epochMilliseconds;
+        const admissionClock: Clock.Clock = {
+          currentTimeMillisUnsafe: () => now,
+          currentTimeMillis: Effect.sync(() => now),
+          currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+          monotonicTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+          currentTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+          monotonicTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+          sleep: (duration) => liveClock.sleep(duration),
+        };
+
+        yield* Effect.gen(function* () {
+          yield* buildAppUnderTest({
+            config: { host: "0.0.0.0" },
+          });
+
+          const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+          const pairingResponse = yield* HttpClient.post("/api/auth/pairing-token", {
+            headers: { cookie: ownerCookie },
+          });
+          assert.equal(pairingResponse.status, 200);
+          const pairingBody = (yield* pairingResponse.json) as { readonly credential: string };
+          const clientBootstrap = yield* bootstrapBrowserSession(pairingBody.credential);
+          assert.equal(clientBootstrap.response.status, 200);
+          const clientCookie = clientBootstrap.cookie?.split(";")[0] ?? "";
+          assert.isNotEmpty(clientCookie);
+          const clientExpiresAt = Date.parse(clientBootstrap.body.expiresAt);
+          assert.isTrue(Number.isFinite(clientExpiresAt));
+          assert.isAbove(clientExpiresAt, now);
+
+          const clientWsUrl = appendSessionCookieToWsUrl(
+            yield* getWsServerUrl("/ws", { authenticated: false }),
+            clientCookie,
+          );
+
+          yield* Effect.scoped(
+            withWsRpcClient(clientWsUrl, (client) =>
+              Effect.gen(function* () {
+                const browsed = yield* client[WS_METHODS.filesystemBrowse]({
+                  partialPath: `${browseRoot}/`,
+                });
+                assert.equal(
+                  browsed.entries.some((entry) => entry.name === "child-folder"),
+                  true,
+                );
+
+                // Expire the client session while the WebSocket stays open.
+                now = clientExpiresAt;
+
+                const expiredBrowse = yield* client[WS_METHODS.filesystemBrowse]({
+                  partialPath: `${browseRoot}/`,
+                }).pipe(Effect.result);
+                assertTrue(expiredBrowse._tag === "Failure");
+                assertTrue(expiredBrowse.failure._tag === "FilesystemBrowseError");
+                assert.equal(
+                  expiredBrowse.failure.message,
+                  "The authenticated session is no longer active.",
+                );
+              }),
+            ),
+          );
+        }).pipe(Effect.provideService(Clock.Clock, admissionClock));
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect(
     "requires an active session for sourceControl.lookupRepository and sourceControl.cloneRepository while allowing active client sessions",
     () =>
       Effect.gen(function* () {
