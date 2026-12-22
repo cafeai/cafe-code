@@ -14,6 +14,7 @@ import { supportsPrivateProviderHome } from "@cafecode/shared/serverSettings";
 import * as Schema from "effect/Schema";
 
 import { mergeProviderInstanceEnvironment } from "./ProviderInstanceEnvironment.ts";
+import { resolveGrokHome } from "./acp/GrokAcpSupport.ts";
 import { CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV } from "./managedProviderRuntime.ts";
 
 /** Immutable startup metadata. The base directory is already profile-resolved. */
@@ -389,10 +390,18 @@ export function resolveProviderProfileAdmission(input: {
     : {};
   // Never silently reinterpret a saved external native home as private state.
   // The UI exposes the explicit shared-state consent, with its real limits.
+  const resolvedConfiguredHome = (rawHomePath: string): string =>
+    entry.driver === "grok"
+      ? NodePath.resolve(resolveGrokHome({ homePath: rawHomePath }).effectiveHome)
+      : NodePath.resolve(rawHomePath);
+  const resolvedEnvHome = (key: string, value: string): string =>
+    entry.driver === "grok" && key === "GROK_HOME"
+      ? NodePath.resolve(resolveGrokHome({ environment: { GROK_HOME: value } }).effectiveHome)
+      : NodePath.resolve(value);
   if (
     (typeof config.homePath === "string" &&
       config.homePath.trim() !== "" &&
-      NodePath.resolve(config.homePath) !== home) ||
+      resolvedConfiguredHome(config.homePath) !== home) ||
     (typeof config.shadowHomePath === "string" && config.shadowHomePath.trim() !== "") ||
     (entry.driver === "claudeAgent" &&
       typeof config.launchArgs === "string" &&
@@ -416,7 +425,7 @@ export function resolveProviderProfileAdmission(input: {
             /_(?:HOME|DIR|FILE|PATH|CONFIG)$/.test(key))) &&
         variable.value.trim() !== "" &&
         (homeSelectors[key] === undefined ||
-          NodePath.resolve(variable.value) !== homeSelectors[key])
+          resolvedEnvHome(key, variable.value) !== homeSelectors[key])
       );
     })
   ) {

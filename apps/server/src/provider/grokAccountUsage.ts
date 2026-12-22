@@ -13,7 +13,6 @@ import * as ProviderDateTime from "effect/DateTime";
  * Upstream reference:
  * https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/extensions/billing.rs
  */
-import * as NodeOS from "node:os";
 
 import type {
   GrokSettings,
@@ -25,7 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import { expandHomePath } from "../pathExpansion.ts";
+import { resolveGrokHome } from "./acp/GrokAcpSupport.ts";
 import { APPLICATION_VERSION } from "../applicationVersion.ts";
 
 const GROK_CLI_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
@@ -254,14 +253,11 @@ function resolveGrokAuthFilePath(input: {
   readonly settings: GrokSettings;
   readonly environment: NodeJS.ProcessEnv;
 }): string {
-  const configuredHome = input.settings.homePath.trim();
-  const environmentHome = input.environment.GROK_HOME?.trim();
-  const homePath = configuredHome
-    ? expandHomePath(configuredHome)
-    : environmentHome
-      ? expandHomePath(environmentHome)
-      : input.path.join(NodeOS.homedir(), ".grok");
-  return input.path.join(input.path.resolve(homePath), "auth.json");
+  const { effectiveHome } = resolveGrokHome({
+    homePath: input.settings.homePath,
+    environment: input.environment,
+  });
+  return input.path.join(input.path.resolve(effectiveHome), "auth.json");
 }
 
 async function fetchGrokAccountRateLimits(input: {

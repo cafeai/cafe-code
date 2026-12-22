@@ -40,6 +40,7 @@ import {
   readGrokAuthenticateMetadata,
   requestGrokExtension,
   resolveGrokAcpBaseModelId,
+  resolveGrokHome,
 } from "../acp/GrokAcpSupport.ts";
 
 const PROVIDER = ProviderDriverKind.make("grok");
@@ -173,13 +174,16 @@ const discoverGrokSkills = (settings: GrokSettings, cwd: string, environment: No
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const command = settings.binaryPath || "grok";
-    const homePath = settings.homePath?.trim();
+    const { envOverride } = resolveGrokHome({
+      homePath: settings.homePath,
+      environment,
+    });
     const child = yield* spawner.spawn(
       ChildProcess.make(command, ["--no-auto-update", "inspect", "--json"], {
         cwd,
         env: {
           ...environment,
-          ...(homePath ? { GROK_HOME: homePath } : {}),
+          ...(envOverride ? { GROK_HOME: envOverride } : {}),
         },
         extendEnv: true,
         shell: false,
@@ -314,10 +318,17 @@ export const makePendingGrokProvider = buildInitialGrokProviderSnapshot;
 
 const runVersionProbe = (settings: GrokSettings, environment: NodeJS.ProcessEnv) => {
   const command = settings.binaryPath || "grok";
+  const { envOverride } = resolveGrokHome({
+    homePath: settings.homePath,
+    environment,
+  });
   return spawnAndCollect(
     command,
     ChildProcess.make(command, ["--version"], {
-      env: environment,
+      env: {
+        ...environment,
+        ...(envOverride ? { GROK_HOME: envOverride } : {}),
+      },
       extendEnv: true,
       shell: false,
     }),

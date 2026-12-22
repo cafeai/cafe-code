@@ -25,7 +25,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { ServerConfig } from "../../config.ts";
-import { expandHomePath } from "../../pathExpansion.ts";
+import { resolveGrokHome } from "../acp/GrokAcpSupport.ts";
 import { makeGrokTextGeneration } from "../../textGeneration/GrokTextGeneration.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { readGrokAccountRateLimits } from "../grokAccountUsage.ts";
@@ -115,13 +115,16 @@ const resolveGrokLatestVersion = Effect.fn("resolveGrokLatestVersion")(function*
   if (cached && cached.expiresAt > now) {
     return cached.version;
   }
-  const homePath = input.settings.homePath.trim();
+  const { envOverride } = resolveGrokHome({
+    homePath: input.settings.homePath,
+    environment: input.environment,
+  });
   const result = yield* spawnAndCollect(
     command,
     ChildProcess.make(command, ["--no-auto-update", "update", "--check", "--json"], {
       env: {
         ...input.environment,
-        ...(homePath ? { GROK_HOME: homePath } : {}),
+        ...(envOverride ? { GROK_HOME: envOverride } : {}),
       },
       extendEnv: true,
       shell: false,
@@ -156,7 +159,7 @@ export function makeGrokContinuationGroupKey(
   instanceId: ProviderInstance["instanceId"],
   homePath: string,
 ): string {
-  const resolvedHome = resolve(expandHomePath(homePath.trim() || "~/.grok"));
+  const resolvedHome = resolve(resolveGrokHome({ homePath }).effectiveHome);
   const homeHash = createHash("sha256").update(resolvedHome).digest("hex").slice(0, 20);
   return `${DRIVER_KIND}:instance:${instanceId}:home:${homeHash}`;
 }

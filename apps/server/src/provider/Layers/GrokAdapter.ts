@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeConstants from "node:constants";
 import * as NodeFS from "node:fs/promises";
-import * as NodeOS from "node:os";
 import * as NodeTimers from "node:timers/promises";
 
 import {
@@ -100,6 +99,7 @@ import {
   readGrokAcpSessionModelMetadata,
   requestGrokExtension,
   resolveGrokAcpBaseModelId,
+  resolveGrokHome,
   type GrokSandboxProfile,
 } from "../acp/GrokAcpSupport.ts";
 import {
@@ -2062,11 +2062,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
 
             const now = yield* nowIso;
             const resumedUsage = resumeCursor?.usage ?? EMPTY_GROK_USAGE;
-            const grokHome =
-              grokSettings.homePath?.trim() ||
-              options?.environment?.GROK_HOME?.trim() ||
-              process.env.GROK_HOME?.trim() ||
-              path.join(NodeOS.homedir(), ".grok");
+            const grokHome = resolveGrokHome({
+              homePath: grokSettings.homePath,
+              environment: options?.environment,
+              fallbackEnvironment: process.env,
+            }).effectiveHome;
             if (options?.nativeHistory)
               yield* options.nativeHistory.record({
                 threadId: input.threadId,

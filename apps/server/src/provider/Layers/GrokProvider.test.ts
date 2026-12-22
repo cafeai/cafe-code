@@ -769,3 +769,84 @@ describe("Grok native update capabilities", () => {
     ).toBeNull();
   });
 });
+
+describe("Grok health check ~/... homePath expansion", () => {
+  it.effect(
+    "passes the expanded GROK_HOME and expected arguments to version, ACP, and inspect children",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const tempHome = yield* fs.makeTempDirectoryScoped({
+            prefix: "cafecode-grok-health-home-",
+          });
+          const previousHome = process.env.HOME;
+          process.env.HOME = tempHome;
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              if (previousHome === undefined) {
+                delete process.env.HOME;
+              } else {
+                process.env.HOME = previousHome;
+              }
+            }),
+          );
+
+          const binaryPath = yield* makeQualifiedFakeGrok();
+          const spawned: Array<{
+            readonly command: string;
+            readonly args: ReadonlyArray<string>;
+            readonly grokHome: string | undefined;
+          }> = [];
+          const expectedHome = NodePath.join(tempHome, "grok-health");
+          const checked = yield* provideGrokTestProcessSpawner(
+            binaryPath,
+            Effect.gen(function* () {
+              const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+              const capturingSpawner = ChildProcessSpawner.make((command) => {
+                if (command._tag === "StandardCommand") {
+                  spawned.push({
+                    command: command.command,
+                    args: command.args,
+                    grokHome: command.options.env?.GROK_HOME,
+                  });
+                }
+                return realSpawner.spawn(command);
+              });
+              return yield* checkGrokProviderStatusLive(
+                decodeGrokSettings({ binaryPath, homePath: "~/grok-health" }),
+                tempHome,
+                { PATH: process.env.PATH },
+              ).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capturingSpawner),
+              );
+            }),
+          );
+
+          expect(checked.status).toBe("ready");
+          expect(spawned).toHaveLength(3);
+          expect(spawned[0]?.command).toBe(binaryPath);
+          expect(spawned[0]?.args).toEqual(["--version"]);
+          expect(spawned[1]?.command).toBe(binaryPath);
+          expect(spawned[1]?.args).toEqual([
+            "--no-auto-update",
+            "--sandbox",
+            "read-only",
+            "--permission-mode",
+            "default",
+            "agent",
+            "--no-leader",
+            "stdio",
+          ]);
+          expect(spawned[2]?.command).toBe(binaryPath);
+          expect(spawned[2]?.args).toEqual(["--no-auto-update", "inspect", "--json"]);
+          for (const invocation of spawned) {
+            expect(invocation.grokHome).toBe(expectedHome);
+          }
+        }),
+      ).pipe(
+        Effect.flatMap((result) => Effect.succeed(result)),
+        Effect.provide(NodeServices.layer),
+      ),
+  );
+});

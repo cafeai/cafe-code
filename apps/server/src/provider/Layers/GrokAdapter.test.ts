@@ -4132,4 +4132,113 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       yield* adapter.stopSession(threadId);
     }).pipe(TestClock.withLive),
   );
+
+  it.effect(
+    "expands ~/... homePath for the chat ACP child environment and host goal-state reads",
+    () =>
+      Effect.gen(function* () {
+        const tempHome = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-chat-tilde-home-")),
+        );
+        const workspaceDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-chat-tilde-cwd-")),
+        );
+        const previousHome = process.env.HOME;
+        process.env.HOME = tempHome;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previousHome === undefined) {
+              delete process.env.HOME;
+            } else {
+              process.env.HOME = previousHome;
+            }
+          }),
+        );
+
+        const wrapper = yield* Effect.promise(() => makeMockGrokWrapper());
+        const spawned: Array<{
+          readonly command: string;
+          readonly args: ReadonlyArray<string>;
+          readonly grokHome: string | undefined;
+        }> = [];
+        const adapter = yield* provideGrokTestProcessSpawner(
+          wrapper,
+          Effect.gen(function* () {
+            const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const capturingSpawner = ChildProcessSpawner.make((command) => {
+              if (command._tag === "StandardCommand") {
+                spawned.push({
+                  command: command.command,
+                  args: command.args,
+                  grokHome: command.options.env?.GROK_HOME,
+                });
+              }
+              return baseSpawner.spawn(command);
+            });
+            return yield* makeGrokAdapter(
+              decodeGrokSettings({ binaryPath: wrapper, homePath: "~/grok-chat" }),
+              {
+                sessionCredentials: testSessionCredentials,
+                environment: { PATH: process.env.PATH },
+              },
+            ).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capturingSpawner),
+            );
+          }),
+        ).pipe(Effect.orDie);
+
+        const expectedHome = NodePath.join(tempHome, "grok-chat");
+        const threadId = ThreadId.make("grok-tilde-home-chat");
+        yield* adapter.startSession({
+          threadId,
+          cwd: workspaceDir,
+          runtimeMode: "full-access",
+        });
+
+        assert.equal(spawned.length, 1);
+        assert.equal(spawned[0]?.command, wrapper);
+        assert.deepEqual(spawned[0]?.args, [
+          "--no-auto-update",
+          "--sandbox",
+          "off",
+          "--permission-mode",
+          "bypassPermissions",
+          "agent",
+          "--no-leader",
+          "stdio",
+        ]);
+        assert.equal(spawned[0]?.grokHome, expectedHome);
+
+        // Verify host-side goal state resolution reads the expanded ~/grok-chat
+        // directory rather than a literal ./~/grok-chat folder.
+        const goalPath = NodePath.join(
+          expectedHome,
+          "sessions",
+          encodeURIComponent(workspaceDir),
+          encodeURIComponent("mock-session-1"),
+          "goal",
+          "state.json",
+        );
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.dirname(goalPath), { recursive: true }));
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            goalPath,
+            JSON.stringify({
+              objective: "Verify expanded goal home",
+              status: "active",
+              token_budget: null,
+              elapsed_ms: 0,
+              created_at: "2026-12-21T00:00:00.000Z",
+              updated_at: null,
+              tokens_used_high_water: 0,
+            }),
+            "utf8",
+          ),
+        );
+        const goal = yield* adapter.getGoal!(threadId);
+        assert.equal(goal?.objective, "Verify expanded goal home");
+        assert.isFalse(NodeFS.existsSync(NodePath.join(workspaceDir, "~")));
+        yield* adapter.stopSession(threadId);
+      }).pipe(Effect.scoped, TestClock.withLive),
+  );
 });
