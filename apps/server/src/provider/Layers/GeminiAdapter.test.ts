@@ -8,6 +8,7 @@ import {
   ApprovalRequestId,
   GeminiSettings,
   MessageId,
+  ProviderDriverKind,
   ProviderInstanceId,
   SubagentRuntimeId,
   ThreadId,
@@ -32,10 +33,15 @@ import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore
 import { ServerConfig } from "../../config.ts";
 import { fileAttachmentStoragePaths, storeFileAttachment } from "../../fileAttachmentStore.ts";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
+import { ProviderSessionRuntimeRepositoryLive } from "../../persistence/Layers/ProviderSessionRuntime.ts";
+import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
 import { inspectSecretRunnerInstructions } from "../../secrets/runnerInstructions.test.fixture.ts";
 import { readSecretRunnerConnection } from "../../secrets/session.ts";
 import * as SecretSession from "../../secrets/session.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
+import { ProviderAdapterRegistry } from "../Services/ProviderAdapterRegistry.ts";
+import { ProviderService } from "../Services/ProviderService.ts";
 import * as GeminiRecords from "../acp/GeminiSubagentRecords.ts";
 import * as GeminiWorkflowRecords from "../acp/GeminiWorkflowRecords.ts";
 import {
@@ -47,13 +53,18 @@ import {
   upsertGeminiWorkflowFixtureSummary,
   writeGeminiWorkflowFixture,
 } from "../testUtils/geminiWorkflowRecords.ts";
+import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
 import { makeGeminiAdapter } from "./GeminiAdapter.ts";
+import { NoOpProviderEventLoggers, ProviderEventLoggers } from "./ProviderEventLoggers.ts";
+import { makeProviderServiceLive } from "./ProviderService.ts";
+import { ProviderSessionDirectoryLive } from "./ProviderSessionDirectory.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), {
   prefix: "cafecode-gemini-adapter-test-",
 }).pipe(Layer.provideMerge(NodeServices.layer));
 const fixtureFile = fileURLToPath(new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url));
 const decodeJsonText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeGeminiSettings = Schema.decodeUnknownSync(GeminiSettings);
 
 const makeFixtureAdapter = Effect.fnUntraced(function* (
   environment: NodeJS.ProcessEnv = {},
@@ -1991,5 +2002,188 @@ it.live(
       });
       yield* Deferred.await(completed);
       yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "routes Gemini question skip, dismiss, and unsupported-plan refusal through ProviderService.respondToUserInput",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fixtureSpawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+          return spawner.spawn(command);
+        }
+        return spawner.spawn(
+          ChildProcess.make(process.execPath, [fixtureFile, ...command.args], {
+            ...command.options,
+            env: {
+              ...command.options.env,
+              CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.16",
+            },
+          }),
+        );
+      });
+      const instanceId = ProviderInstanceId.make("gemini");
+      const driverKind = ProviderDriverKind.make("gemini");
+      const threadId = ThreadId.make("gemini-unanswered-service-thread");
+      const modelSelection = {
+        instanceId,
+        model: "gemini-4-neon",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      };
+      const adapter = yield* makeGeminiAdapter(
+        decodeGeminiSettings({ enabled: true, binaryPath: process.execPath }),
+        { instanceId },
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner));
+
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(
+          Layer.succeed(
+            ProviderAdapterRegistry,
+            makeAdapterRegistryMock({ [driverKind]: adapter }),
+          ),
+        ),
+        Layer.provideMerge(directoryLayer),
+        Layer.provide(ServerSettingsService.layerTest()),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const requested =
+          yield* Queue.unbounded<Extract<ProviderRuntimeEvent, { type: "user-input.requested" }>>();
+        const resolved =
+          yield* Queue.unbounded<Extract<ProviderRuntimeEvent, { type: "user-input.resolved" }>>();
+        const deltas = yield* Queue.unbounded<string>();
+        const completed = yield* Queue.unbounded<void>();
+        yield* Stream.runForEach(provider.streamEvents, (event) =>
+          Effect.gen(function* () {
+            if (event.type === "user-input.requested") yield* Queue.offer(requested, event);
+            if (event.type === "user-input.resolved") yield* Queue.offer(resolved, event);
+            if (event.type === "content.delta") yield* Queue.offer(deltas, event.payload.delta);
+            if (event.type === "turn.completed" && event.payload.state === "completed") {
+              yield* Queue.offer(completed, undefined);
+            }
+          }),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+        yield* provider.startSession(threadId, {
+          threadId,
+          provider: driverKind,
+          providerInstanceId: instanceId,
+          cwd: config.cwd,
+          runtimeMode: "full-access",
+          modelSelection,
+        });
+
+        // 1. Skip one question while answering the other on a capable plan.
+        yield* provider.sendTurn({
+          threadId,
+          input: "Ask optional questions (echo)",
+          modelSelection,
+        });
+        const skipPrompt = yield* Queue.take(requested);
+        assert.equal(skipPrompt.payload.supportsUnanswered, true);
+        yield* provider.respondToUserInput({
+          threadId,
+          requestId: ApprovalRequestId.make(skipPrompt.requestId!),
+          answers: { q1: "Red" },
+          unanswered: { q2: "skipped" },
+        });
+        const skipResolved = yield* Queue.take(resolved);
+        assert.deepEqual(skipResolved.payload, {
+          answers: { q1: "Red" },
+          unanswered: { q2: "skipped" },
+        });
+        const skipWire = decodeJsonText(yield* Queue.take(deltas));
+        assert.deepEqual(skipWire, { action: "accept", content: { q1: "1" } });
+        yield* Queue.take(completed);
+
+        // 2. Dismiss all questions on a capable plan -> ACP decline.
+        yield* provider.sendTurn({
+          threadId,
+          input: "Ask optional questions (echo)",
+          modelSelection,
+        });
+        const dismissPrompt = yield* Queue.take(requested);
+        assert.equal(dismissPrompt.payload.supportsUnanswered, true);
+        yield* provider.respondToUserInput({
+          threadId,
+          requestId: ApprovalRequestId.make(dismissPrompt.requestId!),
+          answers: {},
+          unanswered: { q1: "dismissed", q2: "dismissed" },
+        });
+        const dismissResolved = yield* Queue.take(resolved);
+        assert.deepEqual(dismissResolved.payload, {
+          answers: {},
+          unanswered: { q1: "dismissed", q2: "dismissed" },
+        });
+        const dismissWire = decodeJsonText(yield* Queue.take(deltas));
+        assert.deepEqual(dismissWire, { action: "decline" });
+        yield* Queue.take(completed);
+
+        // 3. Refuse unanswered on a plan with required fields before anything reaches the native peer.
+        yield* provider.sendTurn({
+          threadId,
+          input: "Ask required questions (echo)",
+          modelSelection,
+        });
+        const requiredPrompt = yield* Queue.take(requested);
+        assert.isUndefined(requiredPrompt.payload.supportsUnanswered);
+        const requiredRequestId = ApprovalRequestId.make(requiredPrompt.requestId!);
+        const refusedSkip = yield* provider
+          .respondToUserInput({
+            threadId,
+            requestId: requiredRequestId,
+            answers: { q1: "Red" },
+            unanswered: { q2: "skipped" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refusedSkip._tag, "ProviderAdapterValidationError");
+        if (refusedSkip._tag === "ProviderAdapterValidationError") {
+          assert.equal(
+            refusedSkip.issue,
+            "The response does not match the pending Gemini question.",
+          );
+        }
+        const refusedDismiss = yield* provider
+          .respondToUserInput({
+            threadId,
+            requestId: requiredRequestId,
+            answers: {},
+            unanswered: { q1: "dismissed", q2: "dismissed" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refusedDismiss._tag, "ProviderAdapterValidationError");
+
+        // Nothing reached the native peer and the pending question can still be answered normally.
+        assert.equal(yield* Queue.size(resolved), 0);
+        assert.equal(yield* Queue.size(deltas), 0);
+        yield* provider.respondToUserInput({
+          threadId,
+          requestId: requiredRequestId,
+          answers: { q1: "Red", q2: ["Apple"] },
+        });
+        const answeredResolved = yield* Queue.take(resolved);
+        assert.deepEqual(answeredResolved.payload, {
+          answers: { q1: "Red", q2: ["Apple"] },
+        });
+        const answeredWire = decodeJsonText(yield* Queue.take(deltas));
+        assert.deepEqual(answeredWire, {
+          action: "accept",
+          content: { q1: "1", q2: ["1"] },
+        });
+        yield* Queue.take(completed);
+
+        yield* provider.stopSession({ threadId });
+      }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(configLayer)),
 );

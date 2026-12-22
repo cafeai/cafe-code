@@ -2481,6 +2481,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   return {
     provider: PROVIDER,
     capabilities: {
+      userInputUnanswered: true,
       sessionModelSwitch: "in-session",
       liveSteer: "supported",
       conversationRollback: "unsupported",

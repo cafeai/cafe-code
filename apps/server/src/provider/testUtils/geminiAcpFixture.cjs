@@ -187,6 +187,8 @@ let mode = "auto";
 let effort = contextSamples ? "low" : "high";
 let permissionPromptId;
 let questionPromptId;
+let nextEchoQuestion = 0;
+const echoQuestionIds = new Set();
 let steeringRootId;
 let steeringFollowUpId;
 let steeringSecondFollowUpId;
@@ -345,8 +347,50 @@ const requestQuestion = (id) =>
     },
   });
 
+const requestRequiredQuestion = (id) =>
+  write({
+    id,
+    method: "elicitation/create",
+    params: {
+      sessionId,
+      toolCallId: id,
+      mode: "form",
+      message: "The agent has 2 required questions.",
+      requestedSchema: {
+        type: "object",
+        required: ["q1"],
+        properties: {
+          q1: {
+            type: "string",
+            title: "Color?",
+            oneOf: [
+              { const: "1", title: "Red" },
+              { const: "2", title: "Blue" },
+            ],
+          },
+          q2: {
+            type: "array",
+            title: "Fruits?",
+            items: {
+              anyOf: [
+                { const: "1", title: "Apple" },
+                { const: "2", title: "Banana" },
+              ],
+            },
+          },
+        },
+      },
+    },
+  });
+
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result: clientResult } = JSON.parse(line);
+  if (echoQuestionIds.has(id) && clientResult) {
+    echoQuestionIds.delete(id);
+    text(JSON.stringify(clientResult));
+    result(questionPromptId, { stopReason: "end_turn", usage: initialUsage });
+    return;
+  }
   if (id === "fixture-question" && clientResult) {
     const expectedOther = process.env.CAFE_GEMINI_FIXTURE_QUESTION_EXPECTED_Q1_OTHER ?? "Purple";
     if (
@@ -704,6 +748,36 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           status: "in_progress",
         });
         requestQuestion("fixture-question");
+        return;
+      }
+      if (input === "Ask optional questions (echo)") {
+        if (!clientAdvertisedFormElicitation) process.exit(1);
+        questionPromptId = id;
+        const qid = `fixture-question-optional-${++nextEchoQuestion}`;
+        echoQuestionIds.add(qid);
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: qid,
+          title: "Run ask_question",
+          kind: "other",
+          status: "in_progress",
+        });
+        requestQuestion(qid);
+        return;
+      }
+      if (input === "Ask required questions (echo)") {
+        if (!clientAdvertisedFormElicitation) process.exit(1);
+        questionPromptId = id;
+        const qid = `fixture-question-required-${++nextEchoQuestion}`;
+        echoQuestionIds.add(qid);
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: qid,
+          title: "Run ask_question",
+          kind: "other",
+          status: "in_progress",
+        });
+        requestRequiredQuestion(qid);
         return;
       }
       if (input !== "Hello Gemini") process.exit(1);
