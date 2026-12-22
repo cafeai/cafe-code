@@ -15,6 +15,7 @@ Keep the active old `provider-daemon` ("blue") alive to finish its existing sess
 3. Legacy daemons omitting `drainProtocol: 1` fail closed into existing startup retirement/recovery; draining is never inferred from marker fields or PIDs alone.
 4. `POST /api/provider-daemon/drain` is reserved exclusively for the private bootstrap root credential (absent from `ProviderDaemonCapability`). Each attempt validates a 64-hex `nonce`, `pid`, canonical UTC `startedAt`, `runtimeBuildId`, `daemonId`, `dataProfile`, and `dataProfileId`.
 5. Exactly one drain request is sent per `drainReservation`; timeouts, aborts, or malformed acknowledgements never authorize a second `POST /drain`, automatic retirement, or competing spawn.
+   The daemon undoes a drain or retire reservation when the requesting connection closes before its acknowledgement was sent, so a lost caller cannot leave the daemon refusing work. After a failed drain, the desktop may start a replacement only once the old daemon's exit is confirmed.
 6. Live draining daemons are capped at `MAX_DRAINING_PROVIDER_DAEMONS = 8`. If reached, startup refuses replacement (`compatibility` recovery) rather than silently interrupting active sessions.
 
 ### 2. Per-Generation IPC & Private Storage Layout
