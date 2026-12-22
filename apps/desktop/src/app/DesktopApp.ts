@@ -26,7 +26,7 @@ import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopProviderDaemonManager from "../backend/DesktopProviderDaemonManager.ts";
-import { isPidAlive } from "../backend/DesktopProcessReaper.ts";
+import { observeProviderDaemonProcess } from "@cafecode/shared/providerDaemonProcess";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
@@ -456,7 +456,11 @@ export const runProviderDaemonHealthWatchdog = Effect.fn("desktop.providerDaemon
       1,
       Math.trunc(input.warningThreshold ?? PROVIDER_DAEMON_LIVENESS_WARNING_THRESHOLD),
     );
-    const isDaemonProcessAlive = input.isDaemonProcessAlive ?? isPidAlive;
+    // Only ESRCH confirms an exit. A denied or malformed observation must keep
+    // the backend running instead of stopping it for a recovery that will refuse.
+    const isDaemonProcessAlive =
+      input.isDaemonProcessAlive ??
+      ((pid: number) => observeProviderDaemonProcess(pid) !== "exited");
     let consecutiveFailures = 0;
     let windowsRecoveryPending = false;
     let windowsRecoveryFailures = 0;

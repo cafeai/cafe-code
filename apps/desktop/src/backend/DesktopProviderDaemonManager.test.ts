@@ -1833,6 +1833,123 @@ describe("DesktopProviderDaemonManager", () => {
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   }
+  it.effect("replaces an adopted daemon only after its exit is confirmed, and keeps retrying", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cafe-adopted-exit-" });
+      const markerPath = `${baseDir}/provider-daemon.json`;
+      const credentialPath = `${baseDir}/provider-daemon-token.bin`;
+      const backendEntryPath = `${baseDir}/backend.mjs`;
+      const backendBundle = "// inert adopted-exit fixture\n";
+      yield* writeSyntheticBackend(fileSystem, backendEntryPath, backendBundle);
+      const runtimeBuildId = makeRuntimeBuildId({
+        appVersion: "0.0.0-test",
+        backendEntryPath,
+        backendBundle,
+      });
+      const adoptedPid = 1_234_567;
+      const newerPid = 1_234_568;
+      const health = { pid: adoptedPid };
+      const fakeDaemon = yield* startFakeProviderDaemon(
+        baseDir,
+        runtimeBuildId,
+        undefined,
+        "matching",
+        health,
+      );
+      yield* Effect.addFinalizer(() => fakeDaemon.close);
+      const marker = (pid: number) =>
+        encodeProviderDaemonMarkerJson({
+          version: 2,
+          mode: "provider-daemon",
+          dataProfile: "production",
+          dataProfileId: dataProfileIdentity("production", baseDir),
+          protocolVersion: 1,
+          pid,
+          ppid: process.pid,
+          transport: "tcp",
+          httpBaseUrl: `http://127.0.0.1:${fakeDaemon.port}`,
+          credentialPath,
+          createdAt: "1970-01-01T00:00:00.000Z",
+          updatedAt: "1970-01-01T00:00:00.000Z",
+          appVersion: "0.0.0-test",
+          runtimeBuildId,
+        });
+      yield* fileSystem.writeFileString(credentialPath, TEST_TOKEN);
+      yield* fileSystem.writeFileString(markerPath, marker(adoptedPid));
+
+      // No process with these PIDs is ever contacted: signal 0 is observed here.
+      let adoptedProcess: "present" | "EPERM" | "ESRCH" = "present";
+      const signals = vi.spyOn(process, "kill").mockImplementation((pid) => {
+        if (pid !== adoptedPid || adoptedProcess === "present") return true;
+        throw Object.assign(new Error("synthetic observation"), { code: adoptedProcess });
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => signals.mockRestore()));
+      let spawnCalls = 0;
+      const refusingSpawner: TestProcessSpawner = {
+        ...spawner,
+        spawn: () =>
+          Effect.suspend(() => {
+            spawnCalls += 1;
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "ChildProcess",
+                method: "spawn",
+                description: "synthetic spawn refusal",
+              }),
+            );
+          }),
+      };
+
+      yield* Effect.gen(function* () {
+        const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+        yield* manager.ensureRunning;
+        assert.isTrue((yield* manager.snapshot).adoptedExistingProcess);
+
+        // A denied observation is not an exit: nothing is stopped or removed.
+        adoptedProcess = "EPERM";
+        assert.isTrue(Exit.isFailure(yield* manager.recover("denied").pipe(Effect.exit)));
+        assert.equal(spawnCalls, 0);
+        assert.equal(yield* fileSystem.readFileString(markerPath), marker(adoptedPid));
+        assert.equal(yield* fileSystem.readFileString(credentialPath), TEST_TOKEN);
+
+        // A confirmed exit admits a replacement. When that replacement cannot
+        // start, the next watchdog tick must still have an exit to act on.
+        adoptedProcess = "ESRCH";
+        for (const attempt of [1, 2]) {
+          const before = spawnCalls;
+          assert.isTrue(Exit.isFailure(yield* manager.recover("exited").pipe(Effect.exit)));
+          assert.isAbove(spawnCalls, before, `attempt ${attempt} must reach a fresh spawn`);
+          assert.isFalse(yield* fileSystem.exists(markerPath));
+          assert.equal(Option.getOrUndefined((yield* manager.snapshot).pid), adoptedPid);
+        }
+
+        // Another desktop may have started a daemon meanwhile. It is adopted,
+        // never replaced on the strength of the older daemon's exit.
+        const spawnsBeforeAdoption = spawnCalls;
+        health.pid = newerPid;
+        yield* fileSystem.writeFileString(credentialPath, TEST_TOKEN);
+        yield* fileSystem.writeFileString(markerPath, marker(newerPid));
+        yield* manager.recover("exited");
+        const adopted = yield* manager.snapshot;
+        assert.equal(adopted.status, "running");
+        assert.isTrue(adopted.adoptedExistingProcess);
+        assert.equal(Option.getOrUndefined(adopted.pid), newerPid);
+        assert.equal(spawnCalls, spawnsBeforeAdoption);
+        assert.isTrue(signals.mock.calls.every(([, signal]) => signal === 0));
+      }).pipe(
+        Effect.provide(
+          makeManagerLayer(baseDir, markerPath, backendEntryPath, undefined, {
+            fileSystem,
+            spawner: refusingSpawner,
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps rich-health observation time separate from liveness after adoption", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

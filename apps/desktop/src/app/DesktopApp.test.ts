@@ -1,7 +1,7 @@
 import type { ProviderDaemonClientConfig, ProviderDaemonLiveness } from "@cafecode/contracts";
 import * as NetService from "@cafecode/shared/Net";
 import { SourceDebugBuildError } from "@cafecode/shared/sourceDebugBuild";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 // Native fixture boundary: exercise actual filesystem and host-path identity semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as path from "node:path";
@@ -1169,69 +1169,76 @@ describe("DesktopApp provider daemon watchdog", () => {
     ),
   );
 
-  it.effect("preserves a live daemon across sustained liveness probe failures", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const actions: string[] = [];
-        let probeCount = 0;
-        const quitting = yield* Ref.make(false);
+  for (const observation of ["present", "EPERM"] as const)
+    it.effect(`preserves an unresponsive daemon whose process is ${observation}`, () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // Exercises the production observer: only ESRCH may stop the backend.
+          const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+            if (observation === "present") return true;
+            throw Object.assign(new Error("synthetic denial"), { code: observation });
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => kill.mockRestore()));
+          const actions: string[] = [];
+          let probeCount = 0;
+          const quitting = yield* Ref.make(false);
 
-        const providerDaemonManager: DesktopProviderDaemonManagerShape = {
-          ensureRunning: Effect.succeed(endpoint),
-          recover: () =>
-            Effect.sync(() => {
-              actions.push("recover-daemon");
-              return endpoint;
+          const providerDaemonManager: DesktopProviderDaemonManagerShape = {
+            ensureRunning: Effect.succeed(endpoint),
+            recover: () =>
+              Effect.sync(() => {
+                actions.push("recover-daemon");
+                return endpoint;
+              }),
+            currentConfig: Effect.succeed(Option.some(endpoint)),
+            probeLiveness: Effect.sync(() => {
+              probeCount += 1;
+              return Option.none();
             }),
-          currentConfig: Effect.succeed(Option.some(endpoint)),
-          probeLiveness: Effect.sync(() => {
-            probeCount += 1;
-            return Option.none();
-          }),
-          refreshHealth: Effect.succeed(Option.none()),
-          snapshot: Effect.sync(daemonSnapshot),
-          stop: Effect.die("watchdog must use recover, not stop"),
-        };
-        const backendManager: DesktopBackendManagerShape = {
-          start: Effect.sync(() => {
-            actions.push("start-backend");
-          }),
-          stop: () =>
-            Effect.sync(() => {
-              actions.push("stop-backend");
+            refreshHealth: Effect.succeed(Option.none()),
+            snapshot: Effect.sync(daemonSnapshot),
+            stop: Effect.die("watchdog must use recover, not stop"),
+          };
+          const backendManager: DesktopBackendManagerShape = {
+            start: Effect.sync(() => {
+              actions.push("start-backend");
             }),
-          currentConfig: Effect.succeed(Option.none()),
-          snapshot: Effect.succeed({
-            desiredRunning: true,
-            ready: true,
-            activePid: Option.some(process.pid),
-            restartAttempt: 0,
-            restartScheduled: false,
-          }),
-        };
+            stop: () =>
+              Effect.sync(() => {
+                actions.push("stop-backend");
+              }),
+            currentConfig: Effect.succeed(Option.none()),
+            snapshot: Effect.succeed({
+              desiredRunning: true,
+              ready: true,
+              activePid: Option.some(process.pid),
+              restartAttempt: 0,
+              restartScheduled: false,
+            }),
+          };
 
-        const watchdog = yield* runProviderDaemonHealthWatchdog({
-          backendManager,
-          providerDaemonManager,
-          quitting,
-          checkInterval: Duration.millis(1),
-          warningThreshold: 2,
-          isDaemonProcessAlive: () => true,
-        }).pipe(Effect.forkScoped);
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(Duration.millis(1));
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(Duration.millis(1));
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(Duration.millis(1));
-        yield* Effect.yieldNow;
-        yield* Fiber.interrupt(watchdog);
+          const watchdog = yield* runProviderDaemonHealthWatchdog({
+            backendManager,
+            providerDaemonManager,
+            quitting,
+            checkInterval: Duration.millis(1),
+            warningThreshold: 2,
+          }).pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(1));
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(1));
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(1));
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(watchdog);
 
-        assert.isAtLeast(probeCount, 3);
-        assert.deepStrictEqual(actions, []);
-      }).pipe(Effect.provide(TestClock.layer())),
-    ),
-  );
+          assert.isAtLeast(probeCount, 3);
+          assert.deepStrictEqual(actions, []);
+          assert.isTrue(kill.mock.calls.every(([, signal]) => signal === 0));
+        }).pipe(Effect.provide(TestClock.layer())),
+      ),
+    );
 
   it.effect("restarts the backend around a confirmed provider daemon exit", () =>
     Effect.scoped(

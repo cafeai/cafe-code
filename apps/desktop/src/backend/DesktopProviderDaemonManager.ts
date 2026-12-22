@@ -2410,27 +2410,41 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         const current = yield* Ref.get(state);
         const normalizedReason = reason.replace(/\s+/g, " ").trim().slice(0, 256);
         const recoveryAt = DateTime.formatIso(yield* DateTime.now);
-        if (
-          Option.isNone(current.ownedChild) ||
-          Option.getOrUndefined(current.lastHealth)?.upstreamSupervisor !== undefined
-        ) {
+        if (Option.getOrUndefined(current.lastHealth)?.upstreamSupervisor !== undefined) {
           return yield* refuseUnownedControl;
         }
-
-        // A replacement daemon has a new root token and issues a new lease. Tear
-        // down every stale process and private credential before spawning so a
-        // reused PID, socket file, or credential cannot be mistaken for the new
-        // authenticated runtime.
-        const previousSocketPath = Option.getOrUndefined(current.endpoint)?.socketPath;
-        yield* Option.match(current.terminate, {
-          onNone: () => Effect.void,
-          onSome: (terminate) => terminate,
-        });
-        yield* removeMarker(environment.providerDaemonMarkerPath);
-        yield* removeCredential(environment.providerDaemonCredentialPath);
-        yield* removeProviderDaemonIpcSocket(environment, previousSocketPath);
+        if (Option.isSome(current.ownedChild)) {
+          // A replacement daemon has a new root token and issues a new lease. Tear
+          // down every stale process and private credential before spawning so a
+          // reused PID, socket file, or credential cannot be mistaken for the new
+          // authenticated runtime.
+          const previousSocketPath = Option.getOrUndefined(current.endpoint)?.socketPath;
+          yield* Option.match(current.terminate, {
+            onNone: () => Effect.void,
+            onSome: (terminate) => terminate,
+          });
+          yield* removeMarker(environment.providerDaemonMarkerPath);
+          yield* removeCredential(environment.providerDaemonCredentialPath);
+          yield* removeProviderDaemonIpcSocket(environment, previousSocketPath);
+        } else if (
+          Option.isNone(current.pid) ||
+          observeProviderDaemonProcess(current.pid.value) !== "exited"
+        ) {
+          // Without the native child handle, a daemon adopted from an earlier
+          // desktop can only be replaced once the OS confirms it is gone. A live
+          // or unreadable PID keeps its process and every recovery file.
+          return yield* refuseUnownedControl;
+        }
+        // An exited adopted daemon needs no control and no cleanup here. The
+        // files on disk may already belong to a newer owner, so
+        // `ensureRunningUnlocked` reads them again exactly as a cold start does:
+        // it retires a dead owner's marker, adopts a live one, or refuses.
         yield* Ref.set(state, {
           ...initialState,
+          // Keep the dead PID until a replacement publishes its own. The backend
+          // is already stopped, and the watchdog retries a failed recovery only
+          // while it can still observe a confirmed exit.
+          pid: current.pid,
           recoveryCount: current.recoveryCount + 1,
           lastRecoveryAt: Option.some(recoveryAt),
           lastRecoveryReason: Option.some(
