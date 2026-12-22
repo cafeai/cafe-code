@@ -1,60 +1,17 @@
 import "../../index.css";
 import { ApprovalRequestId, type ProviderInteraction } from "@cafecode/contracts";
-import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import { ComposerInteractionCard } from "./ComposerInteractionCard";
 const requestId = ApprovalRequestId.make("request");
 describe("private provider interaction cards", () => {
   let closeFixture: (() => Promise<void>) | null = null;
   function interactionFixture(context: Pick<TestContext, "signal" | "onTestFinished">) {
-    let retired = context.signal.aborted;
-    let pending: ReturnType<typeof render> | null = null;
-    const inputs = new Set<Promise<unknown>>();
-    let closing: Promise<void> | null = null;
-    const close = () => {
-      retired = true;
-      return (closing ??= (async () => {
-        await Promise.allSettled(inputs);
-        const view = pending ? await pending.catch(() => null) : null;
-        if (view) await view.unmount();
-      })());
-    };
-    context.signal.addEventListener(
-      "abort",
-      () => {
-        retired = true;
-        void close();
-      },
-      { once: true },
-    );
-    context.onTestFinished(close);
-    closeFixture = close;
-    return {
-      async mount(children: ReactNode) {
-        if (retired) throw new Error("Interaction fixture retired");
-        pending = render(children);
-        const view = await pending;
-        if (retired) {
-          await close();
-          throw new Error("Interaction fixture retired");
-        }
-        return view;
-      },
-      async input<T>(start: () => Promise<T>): Promise<T> {
-        if (retired) throw new Error("Interaction fixture retired");
-        const operation = start();
-        inputs.add(operation);
-        try {
-          const result = await operation;
-          if (retired) throw new Error("Interaction fixture retired");
-          return result;
-        } finally {
-          inputs.delete(operation);
-        }
-      },
-    };
+    const fixture = createScopedBrowserRender(context);
+    closeFixture = fixture.cleanup;
+    return fixture;
   }
 
   afterEach(async () => {
@@ -197,7 +154,7 @@ describe("private provider interaction cards", () => {
       ],
     };
 
-    await fixture.mount(
+    await fixture.render(
       <ComposerInteractionCard
         requestId={requestId}
         interaction={interaction}
@@ -213,18 +170,18 @@ describe("private provider interaction cards", () => {
     const submitButton = page.getByRole("button", { name: "Submit response" });
 
     // Clearing optional string and array fields omits them; zero and false remain included.
-    await fixture.input(() => titleInput.fill("Quarterly report"));
-    await fixture.input(() => emailInput.fill("user@example.com"));
-    await fixture.input(() => emailInput.fill(""));
-    await fixture.input(() => notesInput.fill("draft"));
-    await fixture.input(() => notesInput.fill(""));
-    await fixture.input(() => alphaCheckbox.click());
-    await fixture.input(() => alphaCheckbox.click());
-    await fixture.input(() => limitInput.fill("0"));
-    await fixture.input(() => page.getByRole("combobox", { name: "Enabled (optional)" }).click());
-    await fixture.input(() => page.getByRole("option", { name: "No", exact: true }).click());
+    await fixture.run(() => titleInput.fill("Quarterly report"));
+    await fixture.run(() => emailInput.fill("user@example.com"));
+    await fixture.run(() => emailInput.fill(""));
+    await fixture.run(() => notesInput.fill("draft"));
+    await fixture.run(() => notesInput.fill(""));
+    await fixture.run(() => alphaCheckbox.click());
+    await fixture.run(() => alphaCheckbox.click());
+    await fixture.run(() => limitInput.fill("0"));
+    await fixture.run(() => page.getByRole("combobox", { name: "Enabled (optional)" }).click());
+    await fixture.run(() => page.getByRole("option", { name: "No", exact: true }).click());
 
-    await fixture.input(() => submitButton.click());
+    await fixture.run(() => submitButton.click());
     expect(respond).toHaveBeenCalledTimes(1);
     expect(respond).toHaveBeenLastCalledWith(requestId, {
       action: "accept",
@@ -236,28 +193,28 @@ describe("private provider interaction cards", () => {
     });
 
     // Non-empty invalid optional format must still fail validation.
-    await fixture.input(() => emailInput.fill("not-an-email"));
-    await fixture.input(() => submitButton.click());
+    await fixture.run(() => emailInput.fill("not-an-email"));
+    await fixture.run(() => submitButton.click());
     expect(respond).toHaveBeenCalledTimes(1);
     await expect
       .element(page.getByRole("alert"))
       .toMatchTextContent("Complete the required fields");
 
     // Clearing a required field must still fail validation.
-    await fixture.input(() => emailInput.fill(""));
-    await fixture.input(() => titleInput.fill(""));
-    await fixture.input(() => submitButton.click());
+    await fixture.run(() => emailInput.fill(""));
+    await fixture.run(() => titleInput.fill(""));
+    await fixture.run(() => submitButton.click());
     expect(respond).toHaveBeenCalledTimes(1);
     await expect
       .element(page.getByRole("alert"))
       .toMatchTextContent("Complete the required fields");
 
     // Real optional values remain included when filled.
-    await fixture.input(() => titleInput.fill("Quarterly report"));
-    await fixture.input(() => emailInput.fill("dev@example.com"));
-    await fixture.input(() => notesInput.fill("ready"));
-    await fixture.input(() => alphaCheckbox.click());
-    await fixture.input(() => submitButton.click());
+    await fixture.run(() => titleInput.fill("Quarterly report"));
+    await fixture.run(() => emailInput.fill("dev@example.com"));
+    await fixture.run(() => notesInput.fill("ready"));
+    await fixture.run(() => alphaCheckbox.click());
+    await fixture.run(() => submitButton.click());
     expect(respond).toHaveBeenCalledTimes(2);
     expect(respond).toHaveBeenLastCalledWith(requestId, {
       action: "accept",

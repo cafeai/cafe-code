@@ -10,7 +10,7 @@ import type { DesktopBridge, GlobalDictationSettingsState } from "@cafecode/cont
 import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { page } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render } from "vitest-browser-react";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 
 import { DictationSettings } from "./DictationSettings";
 
@@ -90,15 +90,11 @@ describe("DictationSettings", () => {
   const originalLocale = getUiLocale();
   const originalDesktopBridge = window.desktopBridge;
   const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(navigator, "platform");
-  let mounted:
-    | (Awaited<ReturnType<typeof render>> & {
-        cleanup?: () => Promise<void>;
-        unmount?: () => Promise<void>;
-      })
-    | null = null;
+  let activeFixture: ReturnType<typeof createScopedBrowserRender> | undefined;
   let queryClient: QueryClient | null = null;
 
-  beforeEach(() => {
+  beforeEach((context) => {
+    activeFixture = createScopedBrowserRender(context);
     setUiLocale("en");
     dictationHarness.reset();
     queryClient = new QueryClient({
@@ -110,9 +106,8 @@ describe("DictationSettings", () => {
   });
 
   afterEach(async () => {
-    const teardown = mounted?.cleanup ?? mounted?.unmount;
-    await teardown?.call(mounted).catch(() => {});
-    mounted = null;
+    await activeFixture?.cleanup();
+    activeFixture = undefined;
     queryClient?.clear();
     queryClient = null;
     document.body.innerHTML = "";
@@ -127,19 +122,21 @@ describe("DictationSettings", () => {
   });
 
   async function renderSettings() {
-    if (!queryClient) {
+    const fixture = activeFixture;
+    if (!queryClient || !fixture) {
       throw new Error("Test query client is unavailable.");
     }
-    mounted = await render(
+    await fixture.render(
       <QueryClientProvider client={queryClient}>
         <DictationSettings />
       </QueryClientProvider>,
     );
+    return fixture;
   }
 
   it("saves a newly entered key, immediately clears it, and caches only status", async () => {
     const apiKey = "sk-test-value-that-must-not-remain";
-    await renderSettings();
+    const fixture = await renderSettings();
     await expect.element(page.getByText("Not configured", { exact: true })).toBeVisible();
 
     const input = page.getByLabelText("New OpenAI API key");
@@ -151,8 +148,8 @@ describe("DictationSettings", () => {
     expect(inputElement?.autocomplete).toBe("new-password");
     await expect.element(page.getByRole("button", { name: "Save key" })).toBeDisabled();
 
-    await input.fill(apiKey);
-    await page.getByRole("button", { name: "Save key" }).click();
+    await fixture.run(() => input.fill(apiKey));
+    await fixture.run(() => page.getByRole("button", { name: "Save key" }).click());
 
     await vi.waitFor(() => {
       expect(dictationHarness.setApiKey).toHaveBeenCalledWith({ apiKey });
@@ -211,24 +208,24 @@ describe("DictationSettings", () => {
     dictationHarness.reset({ configured: true, canManage: true });
     const abandoned = "sk-abandoned-replacement";
     const replacement = "sk-replacement-value";
-    await renderSettings();
+    const fixture = await renderSettings();
     await expect.element(page.getByText("Configured", { exact: true })).toBeVisible();
 
     const replace = page.getByRole("button", { name: "Replace key" });
     await expect.element(replace).toHaveAttribute("aria-expanded", "false");
-    await replace.click();
+    await fixture.run(() => replace.click());
     await expect.element(replace).toHaveAttribute("aria-expanded", "true");
-    await page.getByLabelText("New OpenAI API key").fill(abandoned);
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await fixture.run(() => page.getByLabelText("New OpenAI API key").fill(abandoned));
+    await fixture.run(() => page.getByRole("button", { name: "Cancel", exact: true }).click());
 
     // Closing the form never keeps the typed key, even in the hidden field.
     await expect.element(replace).toHaveAttribute("aria-expanded", "false");
     expect(document.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
     expect(document.body.innerHTML).not.toContain(abandoned);
 
-    await replace.click();
-    await page.getByLabelText("New OpenAI API key").fill(replacement);
-    await page.getByRole("button", { name: "Save key" }).click();
+    await fixture.run(() => replace.click());
+    await fixture.run(() => page.getByLabelText("New OpenAI API key").fill(replacement));
+    await fixture.run(() => page.getByRole("button", { name: "Save key" }).click());
     await vi.waitFor(() => {
       expect(dictationHarness.setApiKey).toHaveBeenCalledWith({ apiKey: replacement });
       expect(document.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
@@ -243,10 +240,10 @@ describe("DictationSettings", () => {
 
   it("requires confirmation before removing the server-side key", async () => {
     dictationHarness.reset({ configured: true, canManage: true });
-    await renderSettings();
+    const fixture = await renderSettings();
     await expect.element(page.getByText("Configured", { exact: true })).toBeVisible();
 
-    await page.getByRole("button", { name: "Remove key" }).click();
+    await fixture.run(() => page.getByRole("button", { name: "Remove key" }).click());
     await expect.element(page.getByRole("alertdialog")).toBeVisible();
     expect(dictationHarness.clearApiKey).not.toHaveBeenCalled();
 
@@ -266,11 +263,11 @@ describe("DictationSettings", () => {
       code: "secret_store_failed",
       message: `unsafe provider detail containing ${apiKey}`,
     });
-    await renderSettings();
+    const fixture = await renderSettings();
     await expect.element(page.getByText("Not configured", { exact: true })).toBeVisible();
 
-    await page.getByLabelText("New OpenAI API key").fill(apiKey);
-    await page.getByRole("button", { name: "Save key" }).click();
+    await fixture.run(() => page.getByLabelText("New OpenAI API key").fill(apiKey));
+    await fixture.run(() => page.getByRole("button", { name: "Save key" }).click());
 
     await expect
       .element(page.getByText("Cafe Code could not update its private credential store."))
@@ -303,7 +300,7 @@ describe("DictationSettings", () => {
       setGlobalDictationShortcut: setShortcut,
     } as unknown as DesktopBridge;
 
-    await renderSettings();
+    const fixture = await renderSettings();
     await expect
       .element(page.getByRole("heading", { name: "Global dictation", exact: true }))
       .toBeVisible();
@@ -317,7 +314,9 @@ describe("DictationSettings", () => {
     expect(document.querySelector('[data-slot="settings-nested"]')?.closest("[inert]")).not.toBe(
       null,
     );
-    await page.getByRole("switch", { name: "Enable Mac global dictation" }).click();
+    await fixture.run(() =>
+      page.getByRole("switch", { name: "Enable Mac global dictation" }).click(),
+    );
     await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
     await expect
       .element(page.getByText("Press the shortcut to start, and again to stop."))
@@ -325,7 +324,7 @@ describe("DictationSettings", () => {
     expect(document.querySelector('[data-slot="settings-nested"]')?.closest("[inert]")).toBe(null);
 
     await expect.element(page.getByText("⌘⇧ + one key", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Change", exact: true }).click();
+    await fixture.run(() => page.getByRole("button", { name: "Change", exact: true }).click());
     await expect
       .element(page.getByText("⌘⇧ + one key · Esc cancels", { exact: true }))
       .toBeVisible();
@@ -365,12 +364,12 @@ describe("DictationSettings", () => {
       }),
     } as unknown as DesktopBridge;
 
-    await renderSettings();
+    const fixture = await renderSettings();
     const globalSwitch = page.getByRole("switch", { name: "Enable Mac global dictation" });
     await expect.element(globalSwitch).toBeChecked();
     await expect.element(globalSwitch).toBeEnabled();
 
-    await page.getByRole("button", { name: "Remove key" }).click();
+    await fixture.run(() => page.getByRole("button", { name: "Remove key" }).click());
     await expect.element(page.getByRole("alertdialog")).toBeVisible();
     getAlertDialogButton("Remove key").click();
     await expect.element(page.getByText("Not configured", { exact: true })).toBeVisible();
@@ -379,7 +378,7 @@ describe("DictationSettings", () => {
     await expect.element(globalSwitch).toBeChecked();
     await expect.element(globalSwitch).toBeEnabled();
 
-    await globalSwitch.click();
+    await fixture.run(() => globalSwitch.click());
     await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(false));
     await expect.element(globalSwitch).not.toBeChecked();
     // Once turned off with no key configured, turning it back on stays disabled.
@@ -409,11 +408,11 @@ describe("DictationSettings", () => {
       setGlobalDictationShortcut: setShortcut,
     } as unknown as DesktopBridge;
 
-    await renderSettings();
+    const fixture = await renderSettings();
     const globalSwitch = page.getByRole("switch", { name: "Enable Mac global dictation" });
     await expect.element(globalSwitch).toBeChecked();
 
-    await page.getByRole("button", { name: "Change", exact: true }).click();
+    await fixture.run(() => page.getByRole("button", { name: "Change", exact: true }).click());
     await expect
       .element(page.getByText("⌘⇧ + one key · Esc cancels", { exact: true }))
       .toBeVisible();
@@ -432,7 +431,7 @@ describe("DictationSettings", () => {
       .toBeVisible();
 
     // Turn global dictation off mid-capture.
-    await globalSwitch.click();
+    await fixture.run(() => globalSwitch.click());
     await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(false));
     await expect.element(globalSwitch).not.toBeChecked();
 
@@ -457,7 +456,7 @@ describe("DictationSettings", () => {
     }
 
     // Re-enabling global dictation must not leave a hidden capture active or stale hint.
-    await globalSwitch.click();
+    await fixture.run(() => globalSwitch.click());
     await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
     await expect.element(globalSwitch).toBeChecked();
     await expect.element(page.getByRole("button", { name: "Change", exact: true })).toBeVisible();
