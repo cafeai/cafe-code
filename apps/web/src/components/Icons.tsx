@@ -457,6 +457,21 @@ export const AntigravityIcon: Icon = (props) => (
   </svg>
 );
 
+/** Monogram for the subscription CLI. */
+export const MuseIcon: Icon = (props) => (
+  <svg
+    {...props}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M3 19V5l9 10 9-10v14" />
+  </svg>
+);
+
 /** Official colored symbol from Axiom's packages/brand/assets. */
 export const AxiomIcon: Icon = (props) => (
   <svg {...props} viewBox="0 0 215 147" fill="none">

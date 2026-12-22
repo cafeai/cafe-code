@@ -50,7 +50,7 @@ function makeReadModel(
     readonly session: {
       readonly threadId: ThreadId;
       readonly status: "starting" | "running" | "ready" | "interrupted" | "stopped" | "error";
-      readonly providerName: "codex" | "claudeAgent" | "gemini" | "grok";
+      readonly providerName: "codex" | "claudeAgent" | "gemini" | "muse" | "grok";
       readonly providerInstanceId?: ProviderInstanceId;
       readonly subagentRuntimeId?: SubagentRuntimeId;
       readonly runtimeMode: "approval-required" | "full-access" | "auto-accept-edits";
@@ -129,7 +129,10 @@ describe("ProviderSessionReaper", () => {
     }) => ReturnType<ProviderServiceShape["stopSession"]>;
     readonly idleSessionImplementations?: Pick<
       ProviderServiceShape,
-      "reapIdleGeminiSession" | "reapIdleClaudeSession" | "reapIdleCodexSession"
+      | "reapIdleGeminiSession"
+      | "reapIdleMuseSession"
+      | "reapIdleClaudeSession"
+      | "reapIdleCodexSession"
     >;
   }) {
     const stoppedThreadIds = new Set<ThreadId>();
@@ -356,7 +359,7 @@ describe("ProviderSessionReaper", () => {
     expect(Option.isSome(remaining)).toBe(true);
   });
 
-  it.each(["gemini", "claudeAgent"] as const)(
+  it.each(["gemini", "muse", "claudeAgent"] as const)(
     "keeps a quiet %s root while its exact background work, pending input, or newer owner is present",
     async (provider) => {
       const now = "2026-01-01T00:00:00.000Z";
@@ -394,7 +397,12 @@ describe("ProviderSessionReaper", () => {
       );
       const retired = new Set<ThreadId>();
       let nativeIdle = false;
-      const method = provider === "gemini" ? "reapIdleGeminiSession" : "reapIdleClaudeSession";
+      const method =
+        provider === "gemini"
+          ? "reapIdleGeminiSession"
+          : provider === "muse"
+            ? "reapIdleMuseSession"
+            : "reapIdleClaudeSession";
       const harness = await createHarness({
         readModel,
         idleSessionImplementations: {
@@ -715,7 +723,7 @@ describe("ProviderSessionReaper", () => {
     ]);
   });
 
-  it.each(["gemini", "claudeAgent"] as const)(
+  it.each(["gemini", "muse", "claudeAgent"] as const)(
     "reaps idle %s sessions after interrupt, error, or archive unless background work or attention remains",
     async (provider) => {
       const now = "2026-01-01T00:00:00.000Z";
@@ -823,7 +831,12 @@ describe("ProviderSessionReaper", () => {
       ]);
 
       const retired = new Set<ThreadId>();
-      const method = provider === "gemini" ? "reapIdleGeminiSession" : "reapIdleClaudeSession";
+      const method =
+        provider === "gemini"
+          ? "reapIdleGeminiSession"
+          : provider === "muse"
+            ? "reapIdleMuseSession"
+            : "reapIdleClaudeSession";
       const harness = await createHarness({
         readModel,
         idleSessionImplementations: {

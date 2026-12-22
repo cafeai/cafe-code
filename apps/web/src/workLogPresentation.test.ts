@@ -1,5 +1,8 @@
 import { EventId, TurnId, type OrchestrationThreadActivity } from "@cafecode/contracts";
-import { GEMINI_STEER_SUBMISSION_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
+import {
+  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+  MUSE_STEER_RECEIPT_ACTIVITY_KIND,
+} from "@cafecode/shared/providerWorkLog";
 import { describe, expect, it, vi } from "vitest";
 
 // An isolated synthetic translation makes the presentation/canonical split
@@ -84,6 +87,25 @@ describe("work-log presentation localization boundary", () => {
     expect(JSON.stringify(row)).not.toContain("private prompt");
     expect(reads).toBe(0);
     expect(receipt.summary).toBe("private prompt and correlation data");
+  });
+
+  it.each([
+    ["Submitted to Muse Code", "Submitted to Muse Code"],
+    ["Muse Code steer cancelled", "Cancelled"],
+    ["Muse Code delivery unconfirmed", "Muse Code delivery unconfirmed"],
+    ["unknown receipt", "Muse Code delivery unconfirmed"],
+  ])("renders Muse steer status %s without including its private metadata", (summary, expected) => {
+    const [row] = deriveWorkLogEntries(
+      [
+        activity(MUSE_STEER_RECEIPT_ACTIVITY_KIND, summary, {
+          detail: "private input",
+          messageId: "private ID",
+        }),
+      ],
+      undefined,
+    );
+    expect(row?.displayLabel).toBe("translated:" + expected);
+    expect(JSON.stringify(row)).not.toContain("private");
   });
 
   it("names Codex's exact HTTPS fallback warning and keeps its received text as detail", () => {

@@ -4,7 +4,7 @@ import type {
   ProviderDeliveryPriority,
   ProviderDriverKind,
 } from "@cafecode/contracts";
-import type { SessionPhase, ThreadSession } from "../../types";
+import type { SessionPhase, Thread, ThreadSession } from "../../types";
 
 type PrioritySteerSession = Pick<ThreadSession, "provider" | "providerInstanceId"> &
   Partial<Pick<ThreadSession, "activeTurnId" | "createdAt" | "subagentRuntimeId">>;
@@ -53,6 +53,59 @@ export function canSteerPriorityToSession(
           session.activeTurnId === expectedSession.activeTurnId &&
           session.createdAt === expectedSession.createdAt &&
           session.subagentRuntimeId === expectedSession.subagentRuntimeId)))
+  );
+}
+
+/** A native Muse insertion inherits the running process's model and
+ * policy. A different selection, or a replacement while preparing files,
+ * must wait for an ordinary turn with the original composer choices. */
+export function canSteerMuseToThread(
+  snapshot: Pick<Thread, "modelSelection" | "runtimeMode" | "interactionMode"> & {
+    readonly provider: ProviderDriverKind;
+    readonly deliveryPriority?: ProviderDeliveryPriority;
+  },
+  expected: ThreadSession | null,
+  thread:
+    | Pick<Thread, "session" | "latestTurn" | "modelSelection" | "runtimeMode" | "interactionMode">
+    | undefined,
+): boolean {
+  const current = thread?.session;
+  if (
+    snapshot.provider !== "muse" &&
+    expected?.provider !== "muse" &&
+    current?.provider !== "muse"
+  ) {
+    return true;
+  }
+  if (
+    snapshot.provider !== "muse" ||
+    snapshot.deliveryPriority !== undefined ||
+    expected?.provider !== "muse" ||
+    current?.provider !== "muse" ||
+    expected.status !== "running" ||
+    current.status !== "running" ||
+    !expected.subagentRuntimeId ||
+    expected.subagentRuntimeId !== current.subagentRuntimeId ||
+    !expected.activeTurnId ||
+    expected.activeTurnId !== current.activeTurnId ||
+    expected.providerInstanceId !== current.providerInstanceId ||
+    current.providerInstanceId !== snapshot.modelSelection.instanceId ||
+    thread?.latestTurn?.turnId !== current.activeTurnId ||
+    thread.latestTurn.state !== "running" ||
+    thread.runtimeMode !== snapshot.runtimeMode ||
+    thread.interactionMode !== snapshot.interactionMode ||
+    thread.modelSelection.instanceId !== snapshot.modelSelection.instanceId ||
+    thread.modelSelection.model !== snapshot.modelSelection.model
+  )
+    return false;
+  const options = snapshot.modelSelection.options ?? [];
+  const runningOptions = thread.modelSelection.options ?? [];
+  return (
+    options.length === runningOptions.length &&
+    options.every(
+      (option, index) =>
+        option.id === runningOptions[index]?.id && option.value === runningOptions[index]?.value,
+    )
   );
 }
 

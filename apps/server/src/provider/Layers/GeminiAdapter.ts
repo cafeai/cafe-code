@@ -46,11 +46,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import type { AcpError } from "effect-acp/errors";
 import type * as AcpSchema from "effect-acp/schema";
-// Native attachment boundary: descriptor identity and nonblocking no-follow open.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
-import { constants } from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off
-import { lstat, open } from "node:fs/promises";
+import { makeSessionLock } from "../sessionLock.ts";
+import { readExactImage } from "../readExactImage.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   resolveAttachmentPath,
@@ -388,40 +385,6 @@ const configureSession = Effect.fn("gemini.configureSession")(function* (
   return { ...applied, permissionConfigId: mode.id };
 });
 
-async function readExactImage(path: string, size: number): Promise<string> {
-  const named = await lstat(path, { bigint: true });
-  if (!named.isFile() || named.nlink !== 1n || named.size !== BigInt(size))
-    throw new Error("Attachment identity is invalid.");
-  const handle = await open(
-    path,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-  );
-  try {
-    const matches = (observed: typeof named) =>
-      observed.isFile() &&
-      observed.nlink === 1n &&
-      observed.dev === named.dev &&
-      observed.ino === named.ino &&
-      observed.size === named.size &&
-      observed.mtimeNs === named.mtimeNs &&
-      observed.ctimeNs === named.ctimeNs;
-    if (!matches(await handle.stat({ bigint: true })))
-      throw new Error("Attachment identity changed.");
-    const bytes = Buffer.alloc(size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset !== size || !matches(await handle.stat({ bigint: true })))
-      throw new Error("Attachment bytes changed.");
-    return bytes.subarray(0, offset).toString("base64");
-  } finally {
-    await handle.close();
-  }
-}
-
 export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   settings: GeminiSettings,
   options: GeminiAdapterOptions = {},
@@ -435,7 +398,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   const events = yield* PubSub.bounded<ProviderRuntimeEvent>(2048);
   const sessions = new Map<ThreadId, SessionOwner>();
   const subagentReadPermit = Semaphore.makeUnsafe(2);
-  const locks = new Map<ThreadId, { semaphore: Semaphore.Semaphore; users: number }>();
+  const locked = makeSessionLock();
   let disposing = false;
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const stamp = Effect.gen(function* () {
@@ -447,21 +410,6 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       providerInstanceId: instanceId,
       ...(owner ? { subagentRuntimeId: owner.runtimeId } : {}),
     }).pipe(Effect.asVoid);
-  const locked = <A, E, R>(id: ThreadId, effect: Effect.Effect<A, E, R>) =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const entry = locks.get(id) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
-        locks.set(id, entry);
-        entry.users++;
-        return entry;
-      }),
-      ({ semaphore }) => semaphore.withPermits(1)(effect),
-      (entry) =>
-        Effect.sync(() => {
-          entry.users--;
-          if (entry.users === 0) locks.delete(id);
-        }),
-    );
   const owns = (ctx: SessionOwner) => !ctx.retiring && sessions.get(ctx.session.threadId) === ctx;
   const requireOwner = (threadId: ThreadId) =>
     Effect.suspend(() => {

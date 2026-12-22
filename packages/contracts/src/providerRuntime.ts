@@ -1220,16 +1220,32 @@ const GeminiSteerRuntimeBinding = {
   subagentRuntimeId: SubagentRuntimeId,
   turnId: TurnId,
 };
-const GeminiSteerIntentBinding = {
+const SteerIntentBinding = {
   messageId: MessageId,
   intentSequence: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
 };
+
+// An exact native steer item confirms insertion, not model consumption.
+// The logical Cafe turn can span a Muse-initiated continuation.
+const ProviderRuntimeMuseSteerReceiptEvent = Schema.Struct({
+  ...ProviderRuntimeEventBase.fields,
+  provider: ProviderDriverKind.check(Schema.makeFilter((provider) => provider === "muse")),
+  providerInstanceId: ProviderInstanceId,
+  subagentRuntimeId: SubagentRuntimeId,
+  turnId: TurnId,
+  type: Schema.Literal("turn.steer.muse-receipt"),
+  payload: Schema.Struct({
+    ...SteerIntentBinding,
+    outcome: Schema.Literals(["submitted", "unconfirmed", "cancelled"]),
+    nextTurn: Schema.Boolean,
+  }).check(Schema.makeFilter((result) => !result.nextTurn || result.outcome === "submitted")),
+});
 
 // The local submission receipt reports admission to the exact ACP send queue.
 const ProviderRuntimeGeminiSteerSubmittedEvent = Schema.Struct({
   ...GeminiSteerRuntimeBinding,
   type: GeminiSteerSubmittedType,
-  payload: Schema.Struct(GeminiSteerIntentBinding),
+  payload: Schema.Struct(SteerIntentBinding),
 });
 
 // The local request identity stays inside Cafe. ACP responses report outcomes
@@ -1238,7 +1254,7 @@ const ProviderRuntimeGeminiSteerSettledEvent = Schema.Struct({
   ...GeminiSteerRuntimeBinding,
   type: GeminiSteerSettledType,
   payload: Schema.Struct({
-    ...GeminiSteerIntentBinding,
+    ...SteerIntentBinding,
     outcome: Schema.Literals(["completed", "cancelled", "unconfirmed"]),
     stopReason: Schema.optional(
       Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]),
@@ -1500,6 +1516,7 @@ export const ProviderRuntimeEventV2 = Schema.Union([
   ProviderRuntimeTurnStartedEvent,
   ProviderRuntimeTurnCompletedEvent,
   ProviderRuntimeTurnAbortedEvent,
+  ProviderRuntimeMuseSteerReceiptEvent,
   ProviderRuntimeGeminiSteerSubmittedEvent,
   ProviderRuntimeGeminiSteerSettledEvent,
   ProviderRuntimeTurnPlanUpdatedEvent,

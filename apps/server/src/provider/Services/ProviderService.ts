@@ -195,6 +195,11 @@ export interface ProviderServiceShape {
     input: ProviderReapIdleCodexSessionInput,
   ) => Effect.Effect<boolean, ProviderServiceError>;
 
+  /** Requires the current Muse host to report a quiescent native session. */
+  readonly reapIdleMuseSession?: (
+    input: ProviderReapIdleSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
+
   /** True only after the exact Gemini owner joined idle retirement. */
   readonly reapIdleGeminiSession?: (
     input: ProviderReapIdleSessionInput,

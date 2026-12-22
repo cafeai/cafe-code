@@ -176,6 +176,10 @@ async function chooseTimeZone(zone: string) {
   await chooseOption("Timezone", zone === localZone ? `${zone} (computer local time)` : zone);
 }
 
+function scheduleButton(name: string) {
+  return page.getByRole("button", { name, exact: true });
+}
+
 async function fillRequired() {
   await page.getByLabelText("Name", { exact: true }).fill("Watch the build");
   await page
@@ -252,6 +256,56 @@ describe("scheduled follow-ups Tasks UI", () => {
       await expect.element(page.getByRole("button", { name: "Edit", exact: true })).toBeEnabled();
       expect(api.runNow).not.toHaveBeenCalled();
       expect(api.setStatus).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("keeps existing follow-ups manageable on Muse without offering scheduled delivery", async () => {
+    const saved = makeSchedule();
+    const api = installApi([saved]);
+    api.history.mockResolvedValue({ runs: [makeRun()], nextCursor: null });
+    const screen = await render(<ScheduledFollowups context={context} />);
+    const museId = ProviderInstanceId.make("muse_studio");
+    const muse: ScheduledFollowupsContext = {
+      ...context,
+      modelSelection: { instanceId: museId, model: "muse-ember-1.1" },
+      provider: {
+        ...provider,
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: museId,
+        displayName: "Studio",
+        models: [],
+      },
+    };
+    try {
+      await scheduleButton("Edit").click();
+      const name = page.getByLabelText("Name", { exact: true });
+      await name.fill("Retained edit");
+      await screen.rerender(<ScheduledFollowups context={muse} />);
+      await expect.element(scheduleButton("Save changes")).toBeDisabled();
+      await expect.element(page.getByText(/This account will execute/)).not.toBeInTheDocument();
+      await screen.rerender(<ScheduledFollowups context={context} />);
+      await expect.element(name).toHaveValue("Retained edit");
+      await expect.element(scheduleButton("Save changes")).toBeEnabled();
+      await scheduleButton("Cancel").click();
+      await screen.rerender(<ScheduledFollowups context={muse} />);
+      await expect.element(scheduleButton("New follow-up")).not.toBeInTheDocument();
+      await expect.element(scheduleButton("Run now")).toBeDisabled();
+      await scheduleButton("Run history").click();
+      await expect.element(page.getByText("Run 1 summary", { exact: true })).toBeVisible();
+      await scheduleButton("Pause").click();
+      await expect.element(page.getByText("Paused", { exact: true })).toBeVisible();
+      await expect.element(scheduleButton("Resume")).not.toBeInTheDocument();
+      await scheduleButton("Delete").click();
+      await scheduleButton("Delete schedule").click();
+      await expect.element(page.getByRole("article")).not.toBeInTheDocument();
+      expect(api.setStatus.mock.calls.map(([request]) => request.state)).toEqual([
+        "paused",
+        "deleted",
+      ]);
+      expect(api.save).not.toHaveBeenCalled();
+      expect(api.runNow).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
     }

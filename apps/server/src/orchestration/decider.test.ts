@@ -612,6 +612,55 @@ describe("Thread delete and group restore invariants", () => {
       };
     }
 
+    it.each(["steer", "auto"] as const)(
+      "preserves queued Muse model settings on %s",
+      async (mode) => {
+        const thread = makeThread();
+        const account = ProviderInstanceId.make("muse");
+        const modelSelection = {
+          instanceId: account,
+          model: "muse-ember-1.1",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        const sendNow = (selection: typeof modelSelection) =>
+          Effect.runPromise(
+            decideOrchestrationCommand({
+              command: {
+                type: "thread.follow-up.send-now",
+                commandId: CommandId.make("send-now-muse"),
+                threadId,
+                itemId: FollowUpQueueItemId.make("muse-item"),
+                expectedRevision: 1,
+                mode,
+                createdAt: now,
+              },
+              readModel: {
+                ...createEmptyReadModel(now),
+                snapshotSequence: 1,
+                threads: [
+                  {
+                    ...thread,
+                    modelSelection,
+                    session: {
+                      ...thread.session!,
+                      providerName: "muse",
+                      providerInstanceId: account,
+                    },
+                    queuedFollowUps: [
+                      makeQueuedItem("muse-item", 0, { modelSelection: selection }),
+                    ],
+                  },
+                ],
+              },
+            }),
+          );
+        await expect(
+          sendNow({ ...modelSelection, options: [{ id: "reasoningEffort", value: "low" }] }),
+        ).rejects.toThrow("different model settings");
+        const sent = await sendNow(modelSelection);
+        expect(Array.isArray(sent) && sent[2]?.type).toBe("thread.turn-steer-requested");
+      },
+    );
     function idleReadModel(threadPatch: Partial<OrchestrationThread> = {}): OrchestrationReadModel {
       const base = makeThread();
       return {

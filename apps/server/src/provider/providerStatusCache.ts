@@ -69,7 +69,9 @@ export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
 }): ServerProvider => {
-  if (!isCachedProviderCorrelated(input)) {
+  // Muse uses the external CLI login. A reused instance id cannot tie any
+  // historical status, model or quota evidence to the current browser login.
+  if (input.fallbackProvider.driver === "muse" || !isCachedProviderCorrelated(input)) {
     return input.fallbackProvider;
   }
 
@@ -199,7 +201,10 @@ export const readProviderStatusCache = (filePath: string) =>
             path: filePath,
             issues: Cause.pretty(cause),
           }).pipe(Effect.as(undefined)),
-        onSuccess: (provider) => Effect.succeed(withoutVolatileProviderMetadata(provider)),
+        onSuccess: (provider) =>
+          Effect.succeed(
+            provider.driver === "muse" ? undefined : withoutVolatileProviderMetadata(provider),
+          ),
       }),
     );
   });
@@ -208,6 +213,7 @@ export const writeProviderStatusCache = (input: {
   readonly filePath: string;
   readonly provider: ServerProvider;
 }) => {
+  if (input.provider.driver === "muse") return Effect.void;
   const { updateState: _updateState, ...cacheableProvider } = withoutVolatileProviderMetadata(
     input.provider,
   );

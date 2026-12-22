@@ -44,10 +44,11 @@ import type { GeminiQuotaTarget } from "../chat/useGeminiQuotaRefresh";
 import { ensureWorkspaceApi } from "../../environments/workspaceApi";
 import {
   formatCodexRateLimitPresentation,
-  shouldShowAntigravityQuotaStatus,
+  accountQuotaStatus,
   shouldSurfaceProviderAccountRateLimits,
 } from "../../lib/codexRateLimits";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { supportsCustomModels } from "../../modelSelection";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { useServerConfig } from "../../rpc/serverState";
 import { subagentLimitKey, validSubagentLimit } from "../../subagentConcurrency";
@@ -1135,6 +1136,24 @@ export function useHiddenProviderSettingsFieldKeys(
   return hidden;
 }
 
+function renderLoginCommand(parts: ReactNode[]) {
+  return <code className="font-mono text-foreground">{parts}</code>;
+}
+
+export function MuseLoginDescription() {
+  return (
+    <p className="text-xs text-muted-foreground">
+      <UiMessage
+        message="Muse Code uses the server’s CLI login and requires an active subscription. Run <code>{command}</code> in a terminal on the server, then refresh provider status."
+        values={{
+          command: "muse login",
+          code: renderLoginCommand,
+        }}
+      />
+    </p>
+  );
+}
+
 export function PrivateGeminiProfileDescription() {
   return (
     <UiMessage message="This profile has its own Google sign-in and Gemini history. Git and other shell tools use the server user’s home directory and can access saved credentials." />
@@ -1343,10 +1362,10 @@ export function ProviderInstanceCard({
   const authenticatedDetail = hasAuthenticatedEmail
     ? (liveProvider?.auth.label ?? liveProvider?.auth.type ?? null)
     : null;
-  const showAntigravityQuotaStatus = shouldShowAntigravityQuotaStatus(liveProvider);
+  const quotaStatus = accountQuotaStatus(liveProvider);
   const accountQuota = shouldSurfaceProviderAccountRateLimits(liveProvider)
     ? uiPresentation.formatCodexRateLimitPresentation(liveProvider?.accountRateLimits, {
-        trackQuotaAge: showAntigravityQuotaStatus,
+        trackQuotaAge: quotaStatus !== undefined,
       })
     : null;
   const versionLabel = getProviderVersionLabel(liveProvider?.version);
@@ -1388,8 +1407,9 @@ export function ProviderInstanceCard({
     ? instance.driver
     : null;
 
-  const customModels =
-    driverKind === "gemini" ? [] : readConfigStringArray(instance.config, "customModels");
+  const customModels = supportsCustomModels(driverKind)
+    ? readConfigStringArray(instance.config, "customModels")
+    : [];
   // Server-returned models may lag behind settings writes. Treat probe
   // models as the source for built-ins only; custom rows come directly
   // from the current instance config so add/remove reflects immediately.
@@ -1853,16 +1873,22 @@ export function ProviderInstanceCard({
             not change the available width and unexpectedly rewrap rows. */}
         <div className="mt-2 min-w-0 space-y-2" data-provider-card-details>
           {authRowNode}
+          {driverKind === "muse" &&
+          enabled &&
+          (liveProvider?.auth.status === "unauthenticated" ||
+            (isSettingsOpen && liveProvider?.auth.status === "unknown")) ? (
+            <MuseLoginDescription />
+          ) : null}
           <ProviderUpdateFailureDetails
             instanceId={instanceId}
             driver={instance.driver}
             provider={liveProvider}
           />
-          {accountQuota || sessionQuota || showAntigravityQuotaStatus ? (
+          {accountQuota || sessionQuota || quotaStatus ? (
             <div className="w-full [&_[data-account-quota-scroll]]:[scrollbar-gutter:stable]">
               <ProviderAccountQuotaDetails
                 presentation={accountQuota}
-                showAntigravityQuotaStatus={showAntigravityQuotaStatus}
+                quotaStatus={quotaStatus}
                 sessionQuota={sessionQuota}
                 geminiQuotaTarget={geminiQuotaTarget}
                 selectedModel={quotaContext?.selectedModel}
@@ -2057,12 +2083,19 @@ export function ProviderInstanceCard({
                       />
                     </div>
                     <p className="mt-2 text-xs text-muted-foreground">
-                      {uiText(
-                        "Leave this off to use a private Debug home on supported providers. Provider executable updates can affect installations shared with Production.",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
+                      {driverKind === "muse"
+                        ? uiText(
+                            "Muse Code requires Debug to share the CLI sign-in, configuration and history with Production.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )
+                        : uiText(
+                            "Leave this off to use a private Debug home on supported providers. Provider executable updates can affect installations shared with Production.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )}
                     </p>
                   </>
                 ) : null}
@@ -2103,11 +2136,13 @@ export function ProviderInstanceCard({
                   onChange={updateConfig}
                 />
               ) : null}
-              <ProviderEnvironmentSection
-                key={instanceId}
-                environment={instance.environment ?? EMPTY_PROVIDER_ENVIRONMENT}
-                onChange={updateEnvironment}
-              />
+              {driverKind !== "muse" ? (
+                <ProviderEnvironmentSection
+                  key={instanceId}
+                  environment={instance.environment ?? EMPTY_PROVIDER_ENVIRONMENT}
+                  onChange={updateEnvironment}
+                />
+              ) : null}
               {driverKind === "grok" ? (
                 <GrokSandboxSettings
                   placement="dialog"

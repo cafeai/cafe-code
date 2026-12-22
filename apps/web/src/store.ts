@@ -36,8 +36,8 @@ import * as Schema from "effect/Schema";
 import { resolveModelSlugForProvider } from "@cafecode/shared/model";
 import { derivePendingRequestRetention } from "@cafecode/shared/pendingRequestRetention";
 import {
-  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
-  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
+  STEER_RECEIPT_ACTIVITY_KINDS,
+  STEER_RECEIPT_RETENTION_LIMIT,
 } from "@cafecode/shared/providerWorkLog";
 import { create } from "zustand";
 import {
@@ -1692,7 +1692,7 @@ function retainThreadActivityWindow(
 
   // Mirror the indexed snapshot membership order. These receipts retain their
   // durable sequence order in the final window, independently of the tool tail.
-  for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+  for (const kind of STEER_RECEIPT_ACTIVITY_KINDS) {
     const receipts = ordered
       .filter((activity) => activity.kind === kind && activity.turnId !== null)
       .toSorted((left, right) => {
@@ -1700,7 +1700,7 @@ function retainThreadActivityWindow(
         if (left.id === right.id) return 0;
         return left.id < right.id ? -1 : 1;
       })
-      .slice(-GEMINI_STEER_RECEIPT_RETENTION_LIMIT);
+      .slice(-STEER_RECEIPT_RETENTION_LIMIT);
     for (const receipt of receipts) retainedIds.add(receipt.id);
   }
 

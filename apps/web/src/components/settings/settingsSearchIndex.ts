@@ -582,7 +582,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     title: (locale) => uiText("Add account", undefined, undefined, locale),
     keywords: (locale) =>
       uiText(
-        "new account, add account, add provider instance",
+        "new account, add account, add provider instance, Muse Code, muse login",
         undefined,
         "settings search keywords",
         locale,

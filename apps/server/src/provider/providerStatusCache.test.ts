@@ -128,6 +128,34 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
     }),
   );
 
+  it.effect("neither persists nor hydrates a Muse external login, plan or models", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-muse-cache-" });
+      const live = makeProvider(ProviderDriverKind.make("muse"), {
+        auth: { status: "authenticated", type: "accountLogin", label: "Pro" },
+        models: [{ slug: "ember", name: "Ember", isCustom: false, capabilities: null }],
+        accountRateLimits: {
+          rateLimits: { limitId: "muse", primary: { usedPercent: 12 } },
+          checkedAt: "2026-12-21T00:00:00.000Z",
+        },
+      });
+      const filePath = yield* resolveProviderStatusCachePath({
+        cacheDir,
+        instanceId: live.instanceId,
+      });
+      yield* writeProviderStatusCache({ filePath, provider: live });
+      assert.isFalse(yield* fs.exists(filePath));
+      yield* fs.writeFileString(filePath, encodeJson(live));
+      assert.isUndefined(yield* readProviderStatusCache(filePath));
+      const fresh = makeProvider(live.driver, { auth: { status: "unknown" }, status: "warning" });
+      assert.strictEqual(
+        hydrateCachedProvider({ cachedProvider: live, fallbackProvider: fresh }),
+        fresh,
+      );
+    }),
+  );
+
   it.effect("keeps live Antigravity account quota out of the durable status cache", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

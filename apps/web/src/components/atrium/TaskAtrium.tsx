@@ -242,6 +242,8 @@ function providerLabel(provider: string): string {
       return "Gemini";
     case "grok":
       return "Grok";
+    case "muse":
+      return "Muse Code";
     case "opencode":
       return "OpenCode";
     default:

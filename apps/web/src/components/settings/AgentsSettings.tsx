@@ -96,6 +96,10 @@ function canRestartProviderRuntime(driver: ProviderDriverKind): boolean {
   return driver === "codex" || driver === "claudeAgent" || driver === "gemini";
 }
 
+function supportsNamingModel(provider: ServerProvider): boolean {
+  return provider.driver !== "gemini" && provider.driver !== "muse";
+}
+
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 
 function withoutProviderInstanceKey<V>(
@@ -157,7 +161,7 @@ export function TextGenerationModelSettingsRow() {
 
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
-  const serverProviders = useServerProviders().filter((provider) => provider.driver !== "gemini");
+  const serverProviders = useServerProviders().filter(supportsNamingModel);
   const textGenerationModelSelection = uiPresentation.resolveAppModelSelectionState(
     settings,
     serverProviders,
@@ -586,7 +590,7 @@ export function ProviderSettingsPanel({
   const visibleProviderSettings = PROVIDER_SETTINGS;
   const textGenerationModelSelection = uiPresentation.resolveAppModelSelectionState(
     settings,
-    serverProviders,
+    serverProviders.filter(supportsNamingModel),
   );
   const textGenInstanceId = textGenerationModelSelection.instanceId;
   const lastCheckedAt =
@@ -1332,7 +1336,9 @@ export function ProviderSettingsPanel({
           pendingAutoLogin?.instanceId === row.instanceId
         }
         onAddAccount={
-          isFirstRowForDriver && driverOption ? () => openAddAccount(row.driver) : undefined
+          isFirstRowForDriver && driverOption && row.driver !== "muse"
+            ? () => openAddAccount(row.driver)
+            : undefined
         }
         onRestartRuntime={
           canRestartProviderRuntime(row.driver)

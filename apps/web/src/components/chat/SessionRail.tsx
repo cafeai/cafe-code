@@ -1,3 +1,4 @@
+import type { AccountQuotaStatus } from "~/lib/codexRateLimits";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ServerProviderAccountRateLimits } from "@cafecode/contracts";
@@ -169,7 +170,7 @@ interface SessionRailProps {
     | undefined;
   readonly usage: ContextWindowSnapshot | null;
   readonly rateLimits?: ServerProviderAccountRateLimits | null | undefined;
-  readonly showAntigravityQuotaStatus?: boolean | undefined;
+  readonly quotaStatus?: AccountQuotaStatus | undefined;
   readonly quotaContext?: ProviderQuotaContext | undefined;
   readonly sessionQuota?: ProviderQuotaState | undefined;
   readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
@@ -304,7 +305,7 @@ export const SessionRail = memo(
           <ContextWindowDetails
             usage={props.usage}
             rateLimits={props.rateLimits}
-            showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
+            quotaStatus={props.quotaStatus}
             sessionQuota={sessionQuota}
             geminiQuotaTarget={props.geminiQuotaTarget}
             selectedModel={props.quotaContext?.selectedModel}

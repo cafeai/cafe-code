@@ -259,6 +259,7 @@ function ScheduleCard(props: {
   context: ScheduledFollowupsContext;
   record: ScheduledFollowupRecord;
   pending: boolean;
+  canSchedule: boolean;
   readUnavailable?: boolean;
   onEdit: () => void;
   onStatus: (state: "active" | "paused" | "deleted") => void;
@@ -379,7 +380,7 @@ function ScheduleCard(props: {
           <Button
             size="xs"
             variant="ghost"
-            disabled={disabled || !accountMatches || Boolean(liveRun)}
+            disabled={disabled || !props.canSchedule || !accountMatches || Boolean(liveRun)}
             onClick={props.onRun}
           >
             {uiText("Run now", undefined, undefined, uiLocale)}
@@ -394,7 +395,7 @@ function ScheduleCard(props: {
           >
             {uiText("Pause", undefined, undefined, uiLocale)}
           </Button>
-        ) : record.state === "paused" && accountMatches ? (
+        ) : record.state === "paused" && accountMatches && props.canSchedule ? (
           <Button
             size="xs"
             variant="ghost"
@@ -406,9 +407,11 @@ function ScheduleCard(props: {
         ) : null}
         {record.state !== "deleted" ? (
           <Button size="xs" variant="ghost" disabled={disabled} onClick={props.onEdit}>
-            {record.state === "pending_confirmation" || record.state === "needs_attention"
-              ? uiText("Review & enable", undefined, undefined, uiLocale)
-              : uiText("Edit", undefined, undefined, uiLocale)}
+            {!props.canSchedule
+              ? uiText("Review schedule", undefined, undefined, uiLocale)
+              : record.state === "pending_confirmation" || record.state === "needs_attention"
+                ? uiText("Review & enable", undefined, undefined, uiLocale)
+                : uiText("Edit", undefined, undefined, uiLocale)}
           </Button>
         ) : null}
         <Button
@@ -479,6 +482,9 @@ export const ScheduledFollowups = memo(function ScheduledFollowups({
 }) {
   const uiLocale = useUiLocale();
 
+  // Muse has no scheduled delivery. Keep earlier schedules reachable
+  // for review, history, pausing and deletion after an account switch.
+  const canSchedule = context.provider?.driver !== "muse";
   const { schedules, loading, error, refresh } = useScheduledFollowups(
     context.environmentId,
     context.threadId,
@@ -604,7 +610,7 @@ export const ScheduledFollowups = memo(function ScheduledFollowups({
             )}
           </InfoTip>
         </div>
-        {!editor ? (
+        {!editor && canSchedule ? (
           <Button
             ref={createRef}
             size="xs"
@@ -627,8 +633,19 @@ export const ScheduledFollowups = memo(function ScheduledFollowups({
           </Button>
         ) : null}
       </div>
+      {!canSchedule ? (
+        <p className="mb-2 text-xs text-muted-foreground">
+          {uiText(
+            "Switch this chat to Codex, Claude, Gemini or Grok to schedule follow-ups.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+        </p>
+      ) : null}
       {editor ? (
         <ScheduledFollowupEditor
+          canSchedule={canSchedule}
           key={editor.record ? `${editor.record.id}:${editor.record.revision}` : "new"}
           context={context}
           record={editor.record}
@@ -638,7 +655,7 @@ export const ScheduledFollowups = memo(function ScheduledFollowups({
           onCancel={() => {
             setEditor(null);
             setMutationFailed(false);
-            window.requestAnimationFrame(() => createRef.current?.focus());
+            window.requestAnimationFrame(() => (createRef.current ?? headingRef.current)?.focus());
           }}
         />
       ) : (
@@ -692,6 +709,7 @@ export const ScheduledFollowups = memo(function ScheduledFollowups({
                   context={context}
                   record={record}
                   pending={pending}
+                  canSchedule={canSchedule}
                   readUnavailable={reviewReadUnavailable}
                   onEdit={() => {
                     setMutationFailed(false);

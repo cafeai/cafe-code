@@ -1,3 +1,4 @@
+import * as Equal from "effect/Equal";
 import { ProviderCompactThreadInput } from "@cafecode/contracts";
 import { sameForkWorkspace } from "../sameForkWorkspace.ts";
 /**
@@ -2804,6 +2805,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       if (
         routed.adapter.capabilities.liveSteer === "supported" &&
         admitsGeminiFollowUp &&
+        (routed.adapter.provider !== "muse" ||
+          (input.inputOrigin !== "scheduled" &&
+            (input.interactionMode ?? "default") === activeSession?.interactionMode &&
+            (input.modelSelection === undefined ||
+              Equal.equals(input.modelSelection, activeSession.modelSelection)))) &&
         input.allowActiveTurnSteerFallback !== false &&
         input.expectedCompletedRootTurnId === undefined &&
         input.expectedFailedRoot === undefined &&
@@ -3462,7 +3468,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
   const reapIdleSession = Effect.fn("reapIdleSession")(function* (
     rawInput: ProviderReapIdleSessionInput,
-    provider: "gemini" | "claudeAgent" | "codex" | undefined,
+    provider: "gemini" | "muse" | "claudeAgent" | "codex" | undefined,
     operation: string,
   ) {
     const input = yield* decodeInputOrValidationError({
@@ -4811,6 +4817,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         operation: "ProviderService.reapIdleCodexSession",
         threadId: input.threadId,
         effect: reapIdleSession(input, "codex", "ProviderService.reapIdleCodexSession"),
+      }),
+    reapIdleMuseSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleMuseSession",
+        threadId: input.threadId,
+        effect: reapIdleSession(input, "muse", "ProviderService.reapIdleMuseSession"),
       }),
     reapIdleGeminiSession: (input) =>
       whileThreadAcceptsProviderWork({

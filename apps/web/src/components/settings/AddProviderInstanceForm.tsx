@@ -25,6 +25,7 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS } from "./providerDriverMeta";
 import {
+  MuseLoginDescription,
   PrivateGeminiProfileDescription,
   ProviderAccentColorPicker,
   useHiddenProviderSettingsFieldKeys,
@@ -121,6 +122,7 @@ export function AddProviderInstanceForm({
   const { updateSettings } = useUpdateSettings();
   const isDebugDataProfile = useServerConfig()?.dataProfile === "debug";
   const [driver, setDriver] = useState(initialDriver ?? DEFAULT_DRIVER_KIND);
+  const [shareMuseState, setShareMuseState] = useState(false);
   const [label, setLabel] = useState("");
   const [accentColor, setAccentColor] = useState("");
   const [customId, setCustomId] = useState<string | null>(null);
@@ -143,6 +145,11 @@ export function AddProviderInstanceForm({
       ]),
     [settings.providerInstances, settings.providers],
   );
+  const museConfigured = Object.values(settings.providerInstances ?? {}).some(
+    (instance) => instance.driver === "muse",
+  );
+  const needsMuseConsent = driver === "muse" && isDebugDataProfile;
+  const cannotAdd = (driver === "muse" && museConfigured) || (needsMuseConsent && !shareMuseState);
   const instanceId = customId ?? deriveInstanceId(driver, label, existingIds);
   const instanceIdError = uiPresentation.validateInstanceId(instanceId, existingIds);
   const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
@@ -166,6 +173,7 @@ export function AddProviderInstanceForm({
   }, [advancedOpen, showInstanceIdError]);
 
   const handleSave = (startLogin: boolean) => {
+    if (cannotAdd) return;
     setHasAttemptedSubmit(true);
     if (instanceIdError !== null) {
       setAdvancedOpen(true);
@@ -177,13 +185,14 @@ export function AddProviderInstanceForm({
     if (privateHome) delete config.homePath;
     const normalizedAccentColor = normalizeProviderAccentColor(accentColor);
     const trimmedLabel = label.trim();
+    const sharedDebugState =
+      isDebugDataProfile &&
+      (driver === "muse" ? shareMuseState : supportsPrivateHome && !privateHome);
     const nextInstance: ProviderInstanceConfig = {
       driver,
       enabled: true,
       ...(supportsPrivateHome ? { nativeHomeMode: privateHome ? "private" : "existing" } : {}),
-      ...(supportsPrivateHome && !privateHome && isDebugDataProfile
-        ? { debugStateSharing: true }
-        : {}),
+      ...(sharedDebugState ? { debugStateSharing: true } : {}),
       ...(trimmedLabel ? { displayName: trimmedLabel } : {}),
       ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
       ...(Object.keys(config).length > 0 ? { config } : {}),
@@ -254,6 +263,44 @@ export function AddProviderInstanceForm({
         </RadioGroup>
       </div>
 
+      {driver === "muse" ? (
+        museConfigured ? (
+          <p className="text-xs text-muted-foreground">
+            {uiText(
+              "Muse Code already uses the server’s shared CLI login. Manage it in Accounts.",
+              undefined,
+              undefined,
+              uiLocale,
+            )}
+          </p>
+        ) : (
+          <>
+            <MuseLoginDescription />
+            {needsMuseConsent ? (
+              <div className="flex items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <label htmlFor="add-provider-muse-sharing" className="text-xs font-medium">
+                    {uiText("Allow shared native provider state", undefined, undefined, uiLocale)}
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {uiText(
+                      "Muse Code requires Debug to share the CLI sign-in, configuration and history with Production.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )}
+                  </p>
+                </div>
+                <Switch
+                  id="add-provider-muse-sharing"
+                  checked={shareMuseState}
+                  onCheckedChange={setShareMuseState}
+                />
+              </div>
+            ) : null}
+          </>
+        )
+      ) : null}
       {driver === "gemini" ? (
         <p className="text-xs text-muted-foreground">
           {privateHome ? (
@@ -404,6 +451,7 @@ export function AddProviderInstanceForm({
         <Button
           variant={canAddAndLogIn ? "outline" : "default"}
           size="sm"
+          disabled={cannotAdd}
           onClick={() => handleSave(false)}
         >
           {uiText("Add account", undefined, undefined, uiLocale)}

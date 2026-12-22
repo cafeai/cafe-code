@@ -39,6 +39,7 @@ import {
   type ProviderDiagnosticWorkLogRecord,
 } from "./providerDiagnostic";
 import {
+  MUSE_STEER_RECEIPT_ACTIVITY_KIND,
   isRoutineProviderWorkLogActivity,
   readWorkLogOperationIdentity,
 } from "@cafecode/shared/providerWorkLog";
@@ -1504,7 +1505,7 @@ function toDerivedWorkLogEntry(
   /** Accepted settings of the activity's own turn, when that record is loaded. */
   turnSettings?: ProviderTurnConfiguration,
 ): DerivedWorkLogEntry {
-  const deliveryLabel = steerDeliveryWorkLogLabel(activity.kind);
+  const deliveryLabel = steerDeliveryWorkLogLabel(activity.kind, activity.summary);
   if (deliveryLabel) {
     // Delivery observations contain only the fixed public phase. In particular,
     // don't let generic tool/detail extraction copy inputs, IDs, or raw provider
@@ -1514,7 +1515,10 @@ function toDerivedWorkLogEntry(
       turnId: activity.turnId,
       createdAt: activity.createdAt,
       ...deliveryLabel,
-      tone: "info",
+      tone:
+        activity.kind === MUSE_STEER_RECEIPT_ACTIVITY_KIND && activity.tone === "error"
+          ? "error"
+          : "info",
       activityKind: activity.kind,
     };
   }

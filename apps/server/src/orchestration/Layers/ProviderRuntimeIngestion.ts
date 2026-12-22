@@ -102,6 +102,7 @@ import { readProviderTaskOwnerPayload } from "@cafecode/shared/providerTaskOwner
 import {
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
   GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+  MUSE_STEER_RECEIPT_ACTIVITY_KIND,
   readWorkLogOperationId,
 } from "@cafecode/shared/providerWorkLog";
 import { readMatchingCodexCompactionObservationField } from "@cafecode/shared/codexCompactionDiagnostics";
@@ -114,6 +115,12 @@ const encodeJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.U
 const providerTurnKey = (threadId: ThreadId, turnId: TurnId) => `${threadId}:${turnId}`;
 const providerRuntimeEventKey = (event: ProviderRuntimeEvent) =>
   `${event.provider}:${event.threadId}:${event.eventId}`;
+const museSteerSummary = {
+  submitted: "Submitted to Muse Code",
+  cancelled: "Muse Code steer cancelled",
+  unconfirmed: "Muse Code delivery unconfirmed",
+} as const;
+
 const providerCommandId = (
   event: ProviderRuntimeEvent,
   tag: string,
@@ -2795,40 +2802,51 @@ const make = Effect.gen(function* () {
       }
 
       if (
+        event.type === "turn.steer.muse-receipt" ||
         event.type === "turn.steer.gemini-submitted" ||
         event.type === "turn.steer.gemini-settled"
       ) {
         // These receipts observe one exact adapter request independently of
         // the turn's lifecycle. Neither can trigger delivery or owner recovery.
         if (sameRuntimeBinding && runtimeGenerationVerified) {
+          const muse = event.type === "turn.steer.muse-receipt";
           const submitted = event.type === "turn.steer.gemini-submitted";
           const outcome = submitted ? undefined : event.payload.outcome;
-          const stopReason = submitted ? undefined : event.payload.stopReason;
+          const stopReason =
+            event.type === "turn.steer.gemini-settled" ? event.payload.stopReason : undefined;
           yield* orchestrationEngine
             .dispatch({
               type: "thread.activity.append",
               expectedSubagentRuntimeId: event.subagentRuntimeId,
               commandId: providerCommandId(
                 event,
-                submitted ? "gemini-steer-submitted" : "gemini-steer-settled",
+                muse
+                  ? "muse-steer-receipt"
+                  : submitted
+                    ? "gemini-steer-submitted"
+                    : "gemini-steer-settled",
               ),
               threadId: thread.id,
               activity: {
                 id: event.eventId,
                 createdAt: now,
                 tone: outcome === "unconfirmed" ? "error" : "info",
-                kind: submitted
-                  ? GEMINI_STEER_SUBMISSION_ACTIVITY_KIND
-                  : GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-                summary: submitted
-                  ? "Steer accepted"
-                  : outcome === "unconfirmed"
-                    ? "Gemini steer outcome unconfirmed"
-                    : outcome === "cancelled"
-                      ? "Gemini steer request cancelled"
-                      : stopReason === "refusal"
-                        ? "Gemini declined the steer request"
-                        : "Gemini steer request ended",
+                kind: muse
+                  ? MUSE_STEER_RECEIPT_ACTIVITY_KIND
+                  : submitted
+                    ? GEMINI_STEER_SUBMISSION_ACTIVITY_KIND
+                    : GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+                summary: muse
+                  ? museSteerSummary[event.payload.outcome]
+                  : submitted
+                    ? "Steer accepted"
+                    : outcome === "unconfirmed"
+                      ? "Gemini steer outcome unconfirmed"
+                      : outcome === "cancelled"
+                        ? "Gemini steer request cancelled"
+                        : stopReason === "refusal"
+                          ? "Gemini declined the steer request"
+                          : "Gemini steer request ended",
                 payload: {
                   provider: event.provider,
                   providerInstanceId: event.providerInstanceId,

@@ -844,6 +844,11 @@ export const ProviderDaemonRpcRequest = Schema.Union([
     payload: ProviderReapIdleCodexSessionInput,
   }),
   Schema.Struct({
+    method: Schema.Literal("reapIdleMuseSession"),
+    commandId: Schema.optional(ProviderDaemonCommandId),
+    payload: ProviderReapIdleSessionInput,
+  }),
+  Schema.Struct({
     method: Schema.Literal("reapIdleGeminiSession"),
     commandId: Schema.optional(ProviderDaemonCommandId),
     payload: ProviderReapIdleSessionInput,
@@ -953,6 +958,7 @@ export const ProviderDaemonRpcResultByMethod = {
   resolveInteractionUrl: Schema.String.check(Schema.isMaxLength(8192)),
   stopSession: Schema.Void,
   reapIdleCodexSession: Schema.Boolean,
+  reapIdleMuseSession: Schema.Boolean,
   reapIdleGeminiSession: Schema.Boolean,
   reapIdleClaudeSession: Schema.Boolean,
   quiesceThreadForHardDelete: Schema.Void,

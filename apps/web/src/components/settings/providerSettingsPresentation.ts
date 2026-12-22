@@ -2,6 +2,7 @@ import {
   CodexSettings,
   ClaudeSettings,
   GrokSettings,
+  MuseSettings,
   OpenCodeSettings,
 } from "@cafecode/contracts/settings";
 import { uiText } from "@cafecode/shared/i18n";
@@ -188,6 +189,17 @@ const ClaudeSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
   },
 };
 
+const MuseSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
+  binaryPath: {
+    get label() {
+      return uiText("Binary path");
+    },
+    get description() {
+      return uiText("Path to the Muse Code CLI on the server.");
+    },
+  },
+};
+
 const GrokSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
   binaryPath: {
     get label() {
@@ -246,11 +258,13 @@ export function localizeProviderSettingsField(
       ? CodexSettingsCopy
       : definition.settingsSchema === ClaudeSettings
         ? ClaudeSettingsCopy
-        : definition.settingsSchema === GrokSettings
-          ? GrokSettingsCopy
-          : definition.settingsSchema === OpenCodeSettings
-            ? OpenCodeSettingsCopy
-            : null;
+        : definition.settingsSchema === MuseSettings
+          ? MuseSettingsCopy
+          : definition.settingsSchema === GrokSettings
+            ? GrokSettingsCopy
+            : definition.settingsSchema === OpenCodeSettings
+              ? OpenCodeSettingsCopy
+              : null;
   const display = copy && Object.hasOwn(copy, field.key) ? copy[field.key] : undefined;
   return display ? { ...field, ...display } : field;
 }

@@ -55,8 +55,8 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
 } from "@cafecode/contracts";
 import {
-  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
-  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
+  STEER_RECEIPT_ACTIVITY_KINDS,
+  STEER_RECEIPT_RETENTION_LIMIT,
 } from "@cafecode/shared/providerWorkLog";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -1355,7 +1355,7 @@ export function projectEvent(
           const overflow = ordered.slice(0, -THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT);
           const retained = new Set<string>();
           // Each lane keeps the same creation/id order as the indexed snapshot.
-          for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+          for (const kind of STEER_RECEIPT_ACTIVITY_KINDS) {
             const isReceipt = (activity: (typeof ordered)[number]) =>
               activity.kind === kind && activity.turnId !== null;
             if (!overflow.some(isReceipt)) continue;
@@ -1365,7 +1365,7 @@ export function projectEvent(
                 (left, right) =>
                   left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
               )
-              .slice(-GEMINI_STEER_RECEIPT_RETENTION_LIMIT);
+              .slice(-STEER_RECEIPT_RETENTION_LIMIT);
             for (const receipt of receipts) retained.add(receipt.id);
           }
           const activities =

@@ -165,6 +165,9 @@ export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
 ): ServerProvider => {
+  // Each Muse observation replaces the complete CLI login, subscription
+  // and model list. Even matching labels do not identify the same account.
+  if (nextProvider.driver === "muse") return nextProvider;
   // Usage-only refreshes carry a new plan alongside the prior auth label. Use
   // only this incoming snapshot's metadata, before any cached quota retention,
   // so an account switch without fresh usage cannot inherit another tier.
@@ -1078,6 +1081,25 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
                     changed = true;
                     const { codexModelCatalogSource: _retiredSource, ...historical } = provider;
                     return historical;
+                  }
+                  if (
+                    provider.driver === "muse" &&
+                    (provider.auth.status !== "unknown" ||
+                      provider.accountRateLimits !== undefined ||
+                      provider.models.length > 0)
+                  ) {
+                    changed = true;
+                    const {
+                      accountRateLimits: _retiredQuota,
+                      message: _message,
+                      ...current
+                    } = provider;
+                    return {
+                      ...current,
+                      status: "warning" as const,
+                      auth: { status: "unknown" as const },
+                      models: [],
+                    };
                   }
                   if (
                     (provider.driver === "gemini" ||

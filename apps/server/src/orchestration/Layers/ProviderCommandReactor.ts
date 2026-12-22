@@ -171,7 +171,7 @@ const isProviderDriverKind = Schema.is(ProviderDriverKind);
  * seeded with Cafe's visible prior conversation transcript.
  */
 function isWorkspaceBoundResumeDriver(driver: ProviderDriverKind): boolean {
-  return driver === "gemini" || driver === "opencode" || driver === "axiom";
+  return driver === "gemini" || driver === "opencode" || driver === "axiom" || driver === "muse";
 }
 
 function readPersistedBindingCwd(binding: ProviderRuntimeBinding): string | undefined {
@@ -181,7 +181,7 @@ function readPersistedBindingCwd(binding: ProviderRuntimeBinding): string | unde
     return payloadCwd.trim();
   }
   const cursor = readRecord(binding.resumeCursor);
-  if (binding.provider === "gemini") {
+  if (binding.provider === "gemini" || binding.provider === "muse") {
     const cursorCwd = cursor?.cwd;
     if (typeof cursorCwd === "string" && cursorCwd.trim().length > 0) {
       return cursorCwd.trim();
@@ -542,9 +542,14 @@ function sanitizeProviderFailureDetail(detail: string, processFailure = false): 
 
 function isUnsupportedLiveSteerFailure(cause: Cause.Cause<unknown>): boolean {
   const providerError = findProviderAdapterRequestError(cause);
-  if (providerError?.remoteErrorTag === "gemini-follow-up-not-admitted") {
+  if (
+    providerError?.remoteErrorTag === "gemini-follow-up-not-admitted" ||
+    providerError?.remoteErrorTag === "muse-follow-up-not-admitted"
+  ) {
     return (
-      (providerError.provider === "gemini" && providerError.method === "steerTurn") ||
+      ((providerError.provider === "gemini" || providerError.provider === "muse") &&
+        providerError.remoteErrorTag === providerError.provider + "-follow-up-not-admitted" &&
+        providerError.method === "steerTurn") ||
       (providerError.provider === "provider-daemon" &&
         (providerError.method === "steerTurn" || providerError.method === "sendTurn"))
     );
@@ -4017,6 +4022,9 @@ const make = Effect.gen(function* () {
           runtimeActiveSession.runtimeMode !== thread.runtimeMode ||
           runtimeActiveSession.interactionMode === "auto" ||
           runtimeActiveSession.interactionMode === "plan" ||
+          (runtimeActiveSession.provider === "muse" &&
+            (!Equal.equals(runtimeActiveSession.modelSelection, desiredModelSelection) ||
+              runtimeActiveSession.interactionMode !== "default")) ||
           (runtimeActiveSession.provider === "gemini" &&
             ((runtimeActiveSession.interactionMode ?? "default") !==
               nativeChatInteractionMode(runtimeActiveSession.provider) ||
@@ -5513,6 +5521,35 @@ const make = Effect.gen(function* () {
           : projectedSession?.status === "running"
             ? projectedSession
             : undefined;
+
+    // A Muse steer must reach the same still-active owner with the same
+    // model and effort. Before an RPC exists a stale intent can safely
+    // use the ordinary queue. After a write only an exact receipt settles it.
+    if (
+      (projectedSession?.providerName === "muse" || activeSession?.providerName === "muse") &&
+      (runtimeActiveSession?.provider !== "muse" ||
+        runtimeActiveSession.status !== "running" ||
+        runtimeActiveSession.interactionMode !== "default" ||
+        runtimeActiveSession.activeTurnId !== expectedTurnId ||
+        runtimeActiveSession.providerInstanceId !== thread.modelSelection.instanceId ||
+        runtimeActiveSession.providerInstanceId !== projectedSession?.providerInstanceId ||
+        runtimeActiveSession.subagentRuntimeId === undefined ||
+        runtimeActiveSession.subagentRuntimeId !== projectedSession?.subagentRuntimeId ||
+        !Equal.equals(runtimeActiveSession.modelSelection, thread.modelSelection))
+    ) {
+      return yield* appendProviderFailureActivity({
+        threadId: event.payload.threadId,
+        kind: "provider.turn.steer.failed",
+        summary: "Provider steer queued",
+        detail: retryableFollowUpDetail(),
+        turnId: expectedTurnId,
+        createdAt: event.payload.createdAt,
+        messageId: event.payload.messageId,
+        intentSequence: event.sequence,
+        retryableFollowUp: true,
+        retryAfter: "active-turn",
+      });
+    }
 
     if (activeSession === undefined) {
       return yield* retrySteerAsNextTurn({

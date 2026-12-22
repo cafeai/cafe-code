@@ -980,13 +980,15 @@ function toRpcError(
     error instanceof ProviderAdapterRequestError
       ? Object.getOwnPropertyDescriptor(error, "method")
       : undefined;
-  // Only this exact Cafe-owned pre-admission refusal may requeue Gemini
+  // Only this exact Cafe-owned pre-admission refusal may requeue unsent
   // input. A native response or a missing RPC acknowledgement is ambiguous.
-  const geminiSteerNotAdmitted =
+  const steerNotAdmitted =
     (request?.method === "steerTurn" || request?.method === "sendTurn") &&
-    providerDescriptor?.value === "gemini" &&
     methodDescriptor?.value === "steerTurn" &&
-    refusalDescriptor?.value === "gemini-follow-up-not-admitted";
+    ((providerDescriptor?.value === "gemini" &&
+      refusalDescriptor?.value === "gemini-follow-up-not-admitted") ||
+      (providerDescriptor?.value === "muse" &&
+        refusalDescriptor?.value === "muse-follow-up-not-admitted"));
   // Only the exact local error class may authorize a native retirement witness; Schema decoding must not mint provenance.
   // @effect-diagnostics-next-line instanceOfSchema:off
   const refusal =
@@ -1050,9 +1052,9 @@ function toRpcError(
   return {
     ok: false,
     error: {
-      tag: geminiSteerNotAdmitted
-        ? "gemini-follow-up-not-admitted"
-        : tag === "gemini-follow-up-not-admitted"
+      tag: steerNotAdmitted
+        ? refusalDescriptor.value
+        : tag === "gemini-follow-up-not-admitted" || tag === "muse-follow-up-not-admitted"
           ? "ProviderAdapterRequestError"
           : tag,
       message,
@@ -1214,6 +1216,8 @@ const executeRpcRequest = (
       return providerService.stopSession(request.payload);
     case "reapIdleCodexSession":
       return providerService.reapIdleCodexSession?.(request.payload) ?? Effect.succeed(false);
+    case "reapIdleMuseSession":
+      return providerService.reapIdleMuseSession?.(request.payload) ?? Effect.succeed(false);
     case "reapIdleGeminiSession":
       return providerService.reapIdleGeminiSession?.(request.payload) ?? Effect.succeed(false);
     case "reapIdleClaudeSession":

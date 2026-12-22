@@ -540,6 +540,21 @@ describe("shouldResolvePendingSteerDispatch", () => {
     },
   );
 
+  it("keeps Muse pending through unrelated processing, recovery, responses and completion", () => {
+    const observation = {
+      provider: "muse",
+      terminalTurnAfterSteer: true,
+      steerProcessingStarted: true,
+      steerFailureRecorded: false,
+      steerRecoveryRecorded: true,
+      assistantResponseAfterSteer: true,
+    };
+    expect(shouldResolvePendingSteerDispatch(observation)).toBe(false);
+    expect(shouldResolvePendingSteerDispatch({ ...observation, steerFailureRecorded: true })).toBe(
+      true,
+    );
+  });
+
   it("resolves once the backend records Codex's no-active-turn recovery", () => {
     expect(
       shouldResolvePendingSteerDispatch({
@@ -624,6 +639,73 @@ describe("recent steer receipts", () => {
       intentSequence: pending.intentSequence,
     },
   };
+
+  it("requires the exact Muse insertion result after switching to another provider", () => {
+    const muse = { ...pending, providerInstanceId: "studio", snapshot: { provider: "muse" } };
+    const receipt = {
+      ...activity,
+      kind: "provider.turn.steer.muse-receipt",
+      payload: {
+        provider: "muse",
+        providerInstanceId: muse.providerInstanceId,
+        subagentRuntimeId: muse.subagentRuntimeId,
+        messageId: muse.messageId,
+        intentSequence: muse.intentSequence,
+        outcome: "submitted",
+        nextTurn: false,
+      },
+    };
+    const read = (row: OrchestrationThreadActivity) =>
+      readSettledSteerReceipt({ ...thread, activities: [row] }, muse);
+    expect(read(receipt)).toMatchObject({
+      provider: "muse",
+      phase: "submitted",
+      nextTurn: false,
+      turnStartedAt: muse.turnStartedAt,
+    });
+    expect(read({ ...receipt, payload: { ...receipt.payload, nextTurn: true } })).toMatchObject({
+      phase: "submitted",
+      nextTurn: true,
+      turnStartedAt: null,
+    });
+    expect(
+      read({ ...receipt, payload: { ...receipt.payload, outcome: "unconfirmed" } }),
+    ).toMatchObject({ phase: "unconfirmed" });
+    expect(
+      read({ ...receipt, payload: { ...receipt.payload, outcome: "cancelled" } }),
+    ).toMatchObject({ phase: "cancelled", nextTurn: false });
+    for (const change of [
+      { provider: "codex" },
+      { providerInstanceId: "wrong" },
+      { subagentRuntimeId: "retired" },
+      { messageId: "sibling" },
+      { intentSequence: 41 },
+      { intentSequence: undefined },
+      { outcome: "completed" },
+      { outcome: "cancelled", nextTurn: true },
+      { nextTurn: "false" },
+    ])
+      expect(read({ ...receipt, payload: { ...receipt.payload, ...change } })).toBeNull();
+    for (const row of [
+      activity,
+      acceptance,
+      { ...receipt, kind: "provider.turn.steer.gemini-submitted" },
+      { ...receipt, sequence: 42 },
+      { ...receipt, turnId: TurnId.make("sibling-turn") },
+    ])
+      expect(read(row)).toBeNull();
+    const detail = { ...thread, activities: [receipt] };
+    expect(
+      readSettledSteerReceipt(detail, {
+        ...muse,
+        intentSequence: null,
+        requiresIntentSequence: true,
+      }),
+    ).toBeNull();
+    expect(readSettledSteerReceipt(detail, { ...muse, intentSequence: null })?.phase).toBe(
+      "submitted",
+    );
+  });
 
   it("distinguishes exact pickup from acceptance, sibling, foreign and legacy markers", () => {
     expect(readSettledSteerReceipt({ ...thread, activities: [activity] }, pending)).toMatchObject({
@@ -1036,6 +1118,22 @@ describe("doesSteerFailureActivityMatchPending", () => {
     createdAt: "2026-03-29T00:01:01.000Z",
   };
 
+  it("requires an explicit intent sequence to release a Muse steer on failure", () => {
+    const pending = {
+      pendingMessageId: messageId,
+      pendingIntentSequence: 41,
+      dispatchedAt: failure.createdAt,
+      requireExplicitIntent: true,
+    };
+    expect(doesSteerFailureActivityMatchPending({ ...pending, activity: failure })).toBe(true);
+    expect(
+      doesSteerFailureActivityMatchPending({
+        ...pending,
+        activity: { ...failure, payload: { messageId } },
+      }),
+    ).toBe(false);
+  });
+
   it("does not let an older same-id failure settle a newer retry generation", () => {
     expect(
       doesSteerFailureActivityMatchPending({
@@ -1298,6 +1396,45 @@ describe("deriveRetryableSteerReplayCandidates", () => {
       }),
     ).toEqual([]);
   });
+
+  it.each(["submitted", "unconfirmed", "cancelled"])(
+    "never replays an earlier pre-I/O failure after a %s Muse result",
+    (outcome) => {
+      const read = (intentSequence: number) =>
+        deriveRetryableSteerReplayCandidates({
+          thread: {
+            messages: [canonicalMessage],
+            activities: [
+              {
+                ...retryableFailure,
+                sequence: 41,
+                payload: {
+                  messageId: sourceMessageId,
+                  intentSequence: 40,
+                  retryableFollowUp: true,
+                },
+              },
+              {
+                ...retryableFailure,
+                kind: "provider.turn.steer.muse-receipt",
+                sequence: 43,
+                payload: {
+                  provider: "muse",
+                  providerInstanceId: "studio",
+                  subagentRuntimeId: "active",
+                  messageId: sourceMessageId,
+                  intentSequence,
+                  outcome,
+                  nextTurn: false,
+                },
+              },
+            ],
+          },
+        });
+      expect(read(42)).toHaveLength(0);
+      expect(read(39)).toHaveLength(1);
+    },
+  );
 
   it("does not reconstruct an older failure after a same-id retry updated the message", () => {
     expect(

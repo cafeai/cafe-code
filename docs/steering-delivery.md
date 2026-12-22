@@ -18,6 +18,14 @@ or unconfirmed status. When available, the time identifies the receiving
 turn's start. Cafe keeps the latest 64 receipts per environment in memory
 across Desk panes. Reloading clears them and leaves the saved Work log intact.
 
+[Muse Code](muse-provider.md#live-steering) shows **Submitted to Muse Code**
+only when the exact steered user item appears. Muse may insert it at the
+next tool boundary or start its own continuation. The latter shows **New
+turn**. The receipt follows the original Cafe account, runtime, turn,
+message and intent even if another session takes over. A matching removal
+on Stop shows **Cancelled**. A missing insertion at retirement stays
+unconfirmed. No receipt grants permission to resend.
+
 The Work log also exposes the concise saved **Steer delivery attempted** and
 **Steer accepted** observations. They are available through the same bounded
 current and historical readers as other work. A former density cleanup filtered

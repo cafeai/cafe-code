@@ -111,14 +111,16 @@ function AccountQuota({
     );
     return () => window.clearTimeout(timer);
   }, [nextUpdate, clock]);
-  if (!summary && !claude && driverKind !== "gemini") return null;
+  if (!summary && !claude && driverKind !== "gemini" && driverKind !== "muse") return null;
   const fallback = !connected
     ? uiText("Offline", undefined, undefined, locale)
-    : !settled || session?.status === "loading"
-      ? uiText("Checking usage…", undefined, undefined, locale)
-      : claude
-        ? uiText("Claude limits are unavailable.", undefined, undefined, locale)
-        : uiText("Antigravity quota is unavailable.", undefined, undefined, locale);
+    : driverKind === "muse"
+      ? uiText("Usage unavailable", undefined, undefined, locale)
+      : !settled || session?.status === "loading"
+        ? uiText("Checking usage…", undefined, undefined, locale)
+        : claude
+          ? uiText("Claude limits are unavailable.", undefined, undefined, locale)
+          : uiText("Antigravity quota is unavailable.", undefined, undefined, locale);
   const low =
     summary &&
     !summary.stale &&

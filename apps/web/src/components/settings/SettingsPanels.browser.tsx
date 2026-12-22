@@ -2813,6 +2813,105 @@ describe("settings panels", () => {
     });
   });
 
+  it("adds Muse Code only after explicit Debug sharing consent and keeps the CLI login unique", async () => {
+    const config = createBaseServerConfig();
+    const updateSettings = installProviderAccountSettings({ ...config, dataProfile: "debug" });
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+
+    const add = page.getByRole("button", { name: "Add account", exact: true });
+    const muse = page.getByRole("radio", { name: "Muse Code", exact: true });
+    await add.click();
+    await muse.click();
+    await expect.element(page.getByText("muse login", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Add & log in" }))
+      .not.toBeInTheDocument();
+    await expect.element(add).toBeDisabled();
+    await page.getByRole("switch", { name: "Allow shared native provider state" }).click();
+    await page.getByRole("button", { name: "Advanced", exact: true }).click();
+    await expect.element(page.getByLabelText("Binary path")).toHaveAttribute("placeholder", "muse");
+    await expect
+      .element(page.getByRole("switch", { name: "Create a private provider home" }))
+      .not.toBeInTheDocument();
+    await add.click();
+    await expect
+      .element(page.getByRole("heading", { name: "Muse Code", exact: true }))
+      .toBeVisible();
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
+      providerInstances: {
+        ...config.settings.providerInstances,
+        muse: { driver: "muse", enabled: true, debugStateSharing: true },
+      },
+    });
+    await add.click();
+    await muse.click();
+    await expect.element(add).toBeDisabled();
+    await expect.element(page.getByText(/already uses the server/)).toBeVisible();
+  });
+
+  it("shows the Muse subscription without inventing quota or offering environment and model overrides", async () => {
+    const config = createBaseServerConfig();
+    const instanceId = ProviderInstanceId.make("muse_work");
+    const driver = ProviderDriverKind.make("muse");
+    const checkedAt = "2026-12-20T12:00:00.000Z";
+    installProviderAccountSettings({
+      ...config,
+      settings: {
+        ...config.settings,
+        providerInstances: {
+          ...config.settings.providerInstances,
+          [instanceId]: { driver, enabled: true, displayName: "Studio" },
+        },
+      },
+      providers: [
+        {
+          instanceId,
+          driver,
+          enabled: true,
+          installed: true,
+          version: "1.5.1",
+          checkedAt,
+          status: "ready",
+          auth: { status: "authenticated", label: "Studio tier" },
+          accountRateLimits: {
+            checkedAt,
+            rateLimits: { limitId: "muse", planType: "Studio tier" },
+          },
+          models: [
+            {
+              slug: "muse-ember-1.1",
+              name: "Ember 1.1",
+              isDefault: true,
+              isCustom: false,
+              capabilities: {},
+            },
+          ],
+          skills: [],
+          slashCommands: [],
+        },
+      ],
+    });
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(page.getByText("Authenticated · Studio tier")).toBeVisible();
+    await expect.element(page.getByText("Usage unavailable")).toBeVisible();
+    await page.getByRole("button", { name: "Open Studio settings", exact: true }).click();
+    await page.getByRole("tab", { name: "Models", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Add", exact: true }))
+      .not.toBeInTheDocument();
+    await page.getByRole("tab", { name: "Advanced", exact: true }).click();
+    await expect.element(page.getByLabelText("Binary path")).toBeVisible();
+    await expect.element(page.getByText("Environment variables")).not.toBeInTheDocument();
+  });
+
   it("opens the inline form for Gemini from its account row and launches login after Add & log in", async () => {
     const base = createBaseServerConfig();
     const existingGemini = {

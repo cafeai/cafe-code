@@ -2019,6 +2019,39 @@ describe("composerDraftStore provider-scoped option updates", () => {
     resetComposerDraftStore();
   });
 
+  it("keeps a saved Muse model across sign-out without substituting another provider’s default", () => {
+    const instanceId = ProviderInstanceId.make("muse_studio");
+    const driver = ProviderDriverKind.make("muse");
+    const read = (signedIn: boolean) =>
+      deriveEffectiveComposerModelState({
+        draft: null,
+        selectedProvider: driver,
+        selectedInstanceId: instanceId,
+        threadModelSelection: createModelSelection(instanceId, "muse-ember-1.1"),
+        projectModelSelection: null,
+        settings: DEFAULT_UNIFIED_SETTINGS,
+        providers: [
+          {
+            driver,
+            instanceId,
+            enabled: true,
+            installed: true,
+            version: "1.5.1",
+            status: signedIn ? "ready" : "warning",
+            checkedAt: "2026-12-20T12:00:00.000Z",
+            auth: { status: signedIn ? "authenticated" : "unauthenticated" },
+            models: signedIn
+              ? [{ slug: "replacement", name: "Replacement", isCustom: false, capabilities: {} }]
+              : [],
+            skills: [],
+            slashCommands: [],
+          },
+        ],
+      }).selectedModel;
+    expect(read(false)).toBe("muse-ember-1.1");
+    expect(read(true)).toBe("replacement");
+  });
+
   it("keeps Persistent on its saved model and account across hydration and model-only edits", () => {
     const store = useComposerDraftStore.getState();
     const model = "gpt-6.3-astra";

@@ -11699,6 +11699,105 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it.each(["admitted", "pre-write", "daemon-pre-write", "uncertain", "effort", "runtime"] as const)(
+    "binds a Muse steer to its exact session and only requeues unsent input (%s)",
+    async (variant) => {
+      const account = ProviderInstanceId.make("muse-personal");
+      const selection = {
+        instanceId: account,
+        model: "muse-ember-1.1",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      const harness = await createHarness({
+        liveSteer: "supported",
+        threadModelSelection: selection,
+      });
+      const threadId = ThreadId.make("thread-1");
+      const now = "2026-01-01T00:00:01.000Z";
+      const subagentRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000016");
+      const activeTurnId = asTurnId("muse-active");
+      const messageId = asMessageId("muse-steer");
+      const active = {
+        threadId,
+        providerInstanceId: account,
+        status: "running" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId,
+        updatedAt: now,
+        subagentRuntimeId,
+      };
+      harness.runtimeSessions.push({
+        ...active,
+        provider: ProviderDriverKind.make("muse"),
+        createdAt: now,
+        model: selection.model,
+        interactionMode: "default",
+        modelSelection:
+          variant === "effort"
+            ? { ...selection, options: [{ id: "reasoningEffort", value: "low" }] }
+            : selection,
+        subagentRuntimeId:
+          variant === "runtime"
+            ? SubagentRuntimeId.make("00000000-0000-4000-8000-000000000017")
+            : subagentRuntimeId,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("muse-session"),
+          threadId,
+          session: { ...active, providerName: "muse", lastError: null },
+          createdAt: now,
+        }),
+      );
+      if (variant === "pre-write" || variant === "daemon-pre-write" || variant === "uncertain") {
+        harness.steerTurn.mockImplementationOnce(() =>
+          Effect.fail(
+            new ProviderAdapterRequestError({
+              provider: variant === "daemon-pre-write" ? "provider-daemon" : "muse",
+              method: variant === "uncertain" ? "turn/steer" : "steerTurn",
+              detail: "Muse did not confirm this steer.",
+              ...(variant === "uncertain" ? {} : { remoteErrorTag: "muse-follow-up-not-admitted" }),
+            }),
+          ),
+        );
+      }
+      const result = await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.steer",
+          threadId,
+          commandId: CommandId.make("muse-steer"),
+          message: { messageId, role: "user", text: "adjust course", attachments: [] },
+          createdAt: now,
+        }),
+      );
+      if (variant === "admitted") await waitFor(() => harness.steerTurn.mock.calls.length === 1);
+      else {
+        const failure = async () =>
+          (await harness.readModel()).threads
+            .find((t) => t.id === threadId)
+            ?.activities.find((a) => a.kind === "provider.turn.steer.failed");
+        await waitFor(async () => !!(await failure()));
+        const payload = (await failure())?.payload;
+        expect(payload).toMatchObject({ messageId, intentSequence: result.sequence });
+        if (variant === "uncertain") expect(payload).not.toHaveProperty("retryableFollowUp");
+        else expect(payload).toMatchObject({ retryableFollowUp: true, retryAfter: "active-turn" });
+      }
+      if (variant === "effort" || variant === "runtime")
+        expect(harness.steerTurn).not.toHaveBeenCalled();
+      else {
+        expect(harness.steerTurn).toHaveBeenCalledTimes(1);
+        expect(harness.steerTurn.mock.calls[0]?.[0]).toMatchObject({
+          threadId,
+          expectedTurnId: activeTurnId,
+          messageId,
+          intentSequence: result.sequence,
+          input: "adjust course",
+        });
+      }
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+    },
+  );
   it("routes live steer requests to providers that support steering", async () => {
     const harness = await createHarness({ liveSteer: "supported" });
     const now = "2026-01-01T00:00:00.000Z";

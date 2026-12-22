@@ -1197,6 +1197,11 @@ export function deriveEffectiveComposerModelState(input: {
           { retainUnconfirmedCodexModel: modelInstanceId === lookupInstanceId },
         )
       : null) ??
+    // Muse has no bundled fallback. During sign-out or discovery, retain
+    // this account's saved choice for display without adding it to the picker.
+    (input.selectedProvider === "muse" && lookupInstanceId && modelInstanceId === lookupInstanceId
+      ? normalizeModelSlug(modelCandidate, input.selectedProvider)
+      : null) ??
     resolveAppModelSelection(
       input.selectedProvider,
       input.settings,

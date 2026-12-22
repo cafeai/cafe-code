@@ -2698,7 +2698,9 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
         label =
           receipt.provider === "gemini"
             ? uiText("Submitted to Gemini", undefined, undefined, uiLocale)
-            : uiText("Submitted to Codex", undefined, undefined, uiLocale);
+            : receipt.provider === "muse"
+              ? uiText("Submitted to Muse Code", undefined, undefined, uiLocale)
+              : uiText("Submitted to Codex", undefined, undefined, uiLocale);
         break;
       case "completed":
         label = uiText("Gemini request finished", undefined, undefined, uiLocale);
@@ -2708,6 +2710,13 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
       case "unconfirmed":
         icon = <CircleHelpIcon />;
         tone = "attention";
+        if (receipt.provider === "muse") {
+          label =
+            receipt.phase === "cancelled"
+              ? uiText("Cancelled", undefined, undefined, uiLocale)
+              : uiText("Muse Code delivery unconfirmed", undefined, undefined, uiLocale);
+          break;
+        }
         label =
           receipt.phase === "declined"
             ? uiText("Gemini declined this steer", undefined, undefined, uiLocale)

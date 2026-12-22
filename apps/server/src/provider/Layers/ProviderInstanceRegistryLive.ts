@@ -255,6 +255,7 @@ const buildEntry = <R>(input: {
   readonly parentScope: Scope.Scope;
   readonly instanceId: ProviderInstanceId;
   readonly rawInstanceId: string;
+  readonly duplicate: boolean;
   readonly entry: ProviderInstanceConfig;
   readonly profile?: ProviderDataProfile | undefined;
   readonly registerUnpublishedScope: (close: Effect.Effect<void>) => void;
@@ -267,7 +268,7 @@ const buildEntry = <R>(input: {
   Effect.gen(function* () {
     const { driversById, parentScope, instanceId, rawInstanceId, entry } = input;
     const driver = driversById.get(entry.driver);
-    if (!driver) {
+    if (!driver || input.duplicate) {
       return {
         kind: "unavailable" as const,
         snapshot: yield* buildUnavailableProviderSnapshot({
@@ -275,7 +276,9 @@ const buildEntry = <R>(input: {
           instanceId,
           displayName: entry.displayName,
           accentColor: entry.accentColor,
-          reason: `Driver '${entry.driver}' is not registered in this build.`,
+          reason: driver
+            ? `${driver.metadata.displayName} supports only one configured login. Remove duplicate entries in Settings.`
+            : `Driver '${entry.driver}' is not registered in this build.`,
         }),
       };
     }
@@ -484,6 +487,20 @@ const makeReconcile = <R>(input: {
         const previousOrder = [...previousEntries.keys()];
         const nextOrder: Array<ProviderInstanceId> = [];
 
+        // A shared native login cannot become a second account by changing
+        // the instance id. Keep an existing owner's reservation across entry
+        // reorder and settings changes. On initial load reserve the first
+        // configured entry even when it fails admission or is disabled.
+        const singleOwners = new Map<ProviderDriverKind, ProviderInstanceId>();
+        for (const [id, live] of previousEntries) {
+          const kind = live.entry.driver;
+          if (
+            driversById.get(kind)?.metadata.supportsMultipleInstances === false &&
+            configMap[id]?.driver === kind
+          ) {
+            singleOwners.set(kind, id);
+          }
+        }
         for (const [rawInstanceId, entry] of nextRaw) {
           const instanceId = ProviderInstanceId.make(rawInstanceId);
           nextOrder.push(instanceId);
@@ -501,7 +518,15 @@ const makeReconcile = <R>(input: {
             continue;
           }
 
+          if (
+            driversById.get(entry.driver)?.metadata.supportsMultipleInstances === false &&
+            !singleOwners.has(entry.driver)
+          ) {
+            singleOwners.set(entry.driver, instanceId);
+          }
           const result = yield* buildEntry({
+            duplicate:
+              singleOwners.has(entry.driver) && singleOwners.get(entry.driver) !== instanceId,
             profile: input.profile,
             driversById,
             parentScope,

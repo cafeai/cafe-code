@@ -327,6 +327,7 @@ export function ScheduledFollowupEditor(props: {
   context: ScheduledFollowupsContext;
   record: ScheduledFollowupRecord | null;
   saving: boolean;
+  canSchedule: boolean;
   error: string | null;
   onSave: (draft: ScheduledFollowupDraft) => void;
   onCancel: () => void;
@@ -521,7 +522,7 @@ export function ScheduledFollowupEditor(props: {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (props.saving) return;
+    if (props.saving || !props.canSchedule) return;
     // The server refuses this too; checking here keeps the value off the wire.
     if (containsCafeSecrets(name) || containsCafeSecrets(prompt)) {
       setValidationError(
@@ -1030,25 +1031,27 @@ export function ScheduledFollowupEditor(props: {
           </label>
         </div>
       </details>
-      {/* Billing disclosure stays visible; scope details live in the tip. */}
-      <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
-        <span>
-          <UiMessage
-            message={
-              "Account: <slot1></slot1>. This account will execute and pay for these follow-ups."
-            }
-            slots={{ slot1: scheduleAccountLabel(context.modelSelection, context.provider) }}
-          />
-        </span>{" "}
-        <InfoTip label={uiText("About the follow-up account", undefined, undefined, uiLocale)}>
-          {uiText(
-            "Scheduling never changes accounts or expands permissions; an account change requires reviewing and enabling the schedule again.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-        </InfoTip>
-      </p>
+      {/* Only a supported account can pay for a new or reviewed schedule. */}
+      {props.canSchedule ? (
+        <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <span>
+            <UiMessage
+              message={
+                "Account: <slot1></slot1>. This account will execute and pay for these follow-ups."
+              }
+              slots={{ slot1: scheduleAccountLabel(context.modelSelection, context.provider) }}
+            />
+          </span>{" "}
+          <InfoTip label={uiText("About the follow-up account", undefined, undefined, uiLocale)}>
+            {uiText(
+              "Scheduling never changes accounts or expands permissions; an account change requires reviewing and enabling the schedule again.",
+              undefined,
+              undefined,
+              uiLocale,
+            )}
+          </InfoTip>
+        </p>
+      ) : null}
       <p className="flex items-center gap-1 text-2xs text-muted-foreground">
         <UiMessage
           message={"Runs in this chat while its Cafe server is online.<slot1></slot1>"}
@@ -1078,7 +1081,9 @@ export function ScheduledFollowupEditor(props: {
         <Button
           type="submit"
           size="sm"
-          disabled={props.saving || Boolean(calendar.error) || context.unavailable}
+          disabled={
+            props.saving || !props.canSchedule || Boolean(calendar.error) || context.unavailable
+          }
         >
           {props.saving
             ? uiText("Saving…", undefined, undefined, uiLocale)

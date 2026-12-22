@@ -4,6 +4,7 @@ import {
   CodexSettings,
   GeminiSettings,
   GrokSettings,
+  MuseSettings,
   OpenCodeSettings,
   ProviderDriverKind,
 } from "@cafecode/contracts";
@@ -13,6 +14,7 @@ import {
   AxiomIcon,
   ClaudeAI,
   GrokIcon,
+  MuseIcon,
   type Icon,
   OpenAI,
   OpenCodeIcon,
@@ -61,6 +63,12 @@ export const PROVIDER_CLIENT_DEFINITIONS: readonly ProviderClientDefinition[] = 
     label: "Gemini",
     icon: AntigravityIcon,
     settingsSchema: GeminiSettings,
+  },
+  {
+    value: ProviderDriverKind.make("muse"),
+    label: "Muse Code",
+    icon: MuseIcon,
+    settingsSchema: MuseSettings,
   },
   {
     value: ProviderDriverKind.make("grok"),

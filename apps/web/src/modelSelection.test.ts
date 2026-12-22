@@ -90,6 +90,39 @@ describe("model selection before provider hydration", () => {
 });
 
 describe("instance-scoped model selection", () => {
+  it("uses only the live Muse catalog, preferring its default while respecting explicit choices", () => {
+    const instanceId = ProviderInstanceId.make("muse_studio");
+    const driver = ProviderDriverKind.make("muse");
+    const settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver, config: { customModels: ["undeclared"] } },
+      },
+    };
+    const snapshot = provider({
+      provider: driver,
+      instanceId,
+      models: ["another", "muse-ember-1.1"],
+    });
+    const providers = [
+      {
+        ...snapshot,
+        models: [snapshot.models[0]!, { ...snapshot.models[1]!, isDefault: true }],
+      },
+    ];
+    const [entry] = deriveProviderInstanceEntries(providers);
+    expect(getAppModelOptionsForInstance(settings, entry!).map((option) => option.slug)).toEqual([
+      "muse-ember-1.1",
+      "another",
+    ]);
+    expect(resolveAppModelSelectionForInstance(instanceId, settings, providers, null)).toBe(
+      "muse-ember-1.1",
+    );
+    expect(resolveAppModelSelectionForInstance(instanceId, settings, providers, "another")).toBe(
+      "another",
+    );
+  });
+
   it("keeps an unlisted saved Codex model until native discovery for that account", () => {
     const instanceId = ProviderInstanceId.make("codex_work");
     const startup = provider({ instanceId, models: ["gpt-6-astra"] });

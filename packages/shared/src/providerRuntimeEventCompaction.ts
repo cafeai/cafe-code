@@ -113,6 +113,9 @@ const PAYLOAD_RULES: Partial<Record<ProviderRuntimeEvent["type"], PayloadRules>>
     unknownFields: new Set(["resumeCursor", "usage"]),
     unknownRecordFields: new Set(["modelUsage"]),
   },
+  "turn.steer.muse-receipt": {
+    preservedStrings: new Set(["messageId", "outcome"]),
+  },
   "turn.steer.gemini-submitted": {
     preservedStrings: new Set(["messageId"]),
   },

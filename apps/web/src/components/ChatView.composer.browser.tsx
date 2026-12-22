@@ -2640,6 +2640,49 @@ describe("ChatView full app (composer)", () => {
                   },
                 },
               },
+              {
+                driver: ProviderDriverKind.make("muse"),
+                instanceId: ProviderInstanceId.make("muse_studio"),
+                displayName: "Studio",
+                enabled: true,
+                installed: true,
+                version: "1.5.1",
+                status: "ready",
+                auth: { status: "authenticated", label: "Studio tier" },
+                checkedAt: NOW_ISO,
+                models: [
+                  {
+                    slug: "muse-ember-1.1",
+                    name: "Ember 1.1",
+                    isCustom: false,
+                    isDefault: true,
+                    capabilities: createModelCapabilities({
+                      optionDescriptors: [
+                        {
+                          type: "select",
+                          id: "reasoningEffort",
+                          label: "Reasoning effort",
+                          options: [
+                            { id: "high", label: "High" },
+                            { id: "max", label: "Max", isDefault: true },
+                          ],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+                accountRateLimits: {
+                  checkedAt: new Date().toISOString(),
+                  rateLimits: {
+                    limitId: "muse",
+                    limitName: "Muse Code",
+                    primary: { usedPercent: 43, windowDurationMins: 300, resetsAt: futureReset },
+                    secondary: { usedPercent: 6, windowDurationMins: 10080, resetsAt: futureReset },
+                  },
+                },
+              },
             ],
           };
         },
@@ -2746,6 +2789,32 @@ describe("ChatView full app (composer)", () => {
         }),
       );
 
+      await pickProviderModel("muse_studio", "Ember 1.1", async () => {
+        await owner.own("picker", () =>
+          vi.waitFor(() => {
+            expect(
+              document.querySelector('[data-model-picker-quota="muse_studio"]')?.textContent,
+            ).toContain("57% left");
+            expect(findSessionRail()?.textContent).toContain("88% left");
+          }),
+        );
+      });
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("57% left");
+          expect(railText).toContain("94% left");
+          expect(document.querySelector('button[aria-label="Connectors"]')).toBeNull();
+          expect(railText).not.toContain("Gemini Models");
+          expect(
+            document.querySelector('[data-compact-composer-controls-label="true"]')?.textContent,
+          ).toBe("Max");
+          expect(
+            rpcHarness.activeStreamRequests(WS_METHODS.serverSubscribeGeminiQuotaRefresh),
+          ).toHaveLength(0);
+        }),
+      );
+
       await pickProviderModel("codex", "GPT-5.3 Codex");
 
       await owner.own("rail", () =>
@@ -2754,6 +2823,8 @@ describe("ChatView full app (composer)", () => {
           expect(railText).toContain("81% left");
           expect(railText).toContain("42,277.62");
           expect(railText).not.toContain("Gemini Models");
+          expect(railText).not.toContain("57% left");
+          expect(document.querySelector('button[aria-label="Connectors"]')).not.toBeNull();
           expect(activeClaudeQuota()).toHaveLength(0);
           expect(
             rpcHarness.activeStreamRequests(WS_METHODS.serverSubscribeGeminiQuotaRefresh),
@@ -5411,6 +5482,213 @@ describe("ChatView full app (composer)", () => {
       ).toHaveLength(1);
     });
   });
+
+  it.for([
+    ["submitted", "Submitted to Muse Code"],
+    ["cancelled", "Cancelled"],
+    ["unconfirmed", "Muse Code delivery unconfirmed"],
+  ] as const)(
+    "keeps a Muse steer pending through replacement until its exact %s result",
+    async ([outcome, label], testContext) => {
+      const owner = createChatViewCallerOwner(testContext, mountChatView, {
+        label: "pending-steer",
+      });
+      await owner.run(async () => {
+        const turnId = TurnId.make("muse-original");
+        const provider = ProviderDriverKind.make("muse");
+        const instanceId = ProviderInstanceId.make("muse_studio");
+        const model = "muse-ember-1.1";
+        const base = createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("muse-initial"),
+          targetText: "Run the checks",
+          sessionStatus: "running",
+          history: "essential",
+        });
+        const thread = {
+          ...base.threads[0]!,
+          modelSelection: { instanceId, model },
+          latestTurn: {
+            turnId,
+            state: "running",
+            requestedAt: isoAt(1000),
+            startedAt: isoAt(1001),
+            completedAt: null,
+            assistantMessageId: null,
+          },
+          session: {
+            ...base.threads[0]!.session!,
+            providerName: provider,
+            providerInstanceId: instanceId,
+            activeTurnId: turnId,
+            subagentRuntimeId: SUBAGENT_RUNTIME_ID,
+          },
+        } satisfies OrchestrationReadModel["threads"][number];
+        const intentSequence = base.snapshotSequence + 1;
+        await owner.mount({
+          viewport: DEFAULT_VIEWPORT,
+          snapshot: { ...base, threads: [thread] },
+          configureFixture: (fixture) => {
+            fixture.serverConfig = {
+              ...fixture.serverConfig,
+              providers: [
+                ...fixture.serverConfig.providers,
+                {
+                  driver: provider,
+                  instanceId,
+                  displayName: "Muse Code",
+                  enabled: true,
+                  installed: true,
+                  version: "1.0.0",
+                  status: "ready",
+                  auth: { status: "authenticated" },
+                  checkedAt: NOW_ISO,
+                  models: [
+                    {
+                      slug: model,
+                      name: "Ember 1.1",
+                      isCustom: false,
+                      isDefault: true,
+                      capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                    },
+                  ],
+                  slashCommands: [],
+                  skills: [],
+                  runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+                },
+              ],
+            };
+          },
+          resolveRpc: (body) =>
+            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
+              ? { sequence: intentSequence }
+              : undefined,
+        });
+        const prompt = "Also check the mobile layout";
+        useComposerDraftStore.getState().setPrompt(THREAD_REF, prompt);
+        await owner.own("controls", () =>
+          vi.waitFor(() => {
+            expect(
+              document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent,
+            ).toBe(prompt);
+            expect(
+              document.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]')
+                ?.disabled,
+            ).toBe(false);
+          }),
+        );
+        await owner.own("send", () =>
+          page.getByRole("button", { name: "Queue message", exact: true }).click(),
+        );
+        await owner.own("controls", () =>
+          vi.waitFor(() => expect(queuedSendButtons()).toHaveLength(1)),
+        );
+        await owner.own("steer", () =>
+          page.getByRole("button", { name: "Send", exact: true }).click(),
+        );
+        const pending = () => {
+          owner.assertActive();
+          return document.querySelector('[data-cafe-followup-steering="true"]');
+        };
+        const sends = () => {
+          owner.assertActive();
+          return wsRequests.filter(
+            (command) =>
+              command.type === "thread.turn.steer" || command.type === "thread.turn.start",
+          );
+        };
+        await owner.own("ack", () =>
+          vi.waitFor(() => {
+            expect(sends()).toMatchObject([
+              { type: "thread.turn.steer", message: { text: prompt } },
+            ]);
+            expect(pending()?.textContent).toContain(prompt);
+          }),
+        );
+        const message = sends()[0]?.message;
+        if (
+          !message ||
+          typeof message !== "object" ||
+          !("messageId" in message) ||
+          typeof message.messageId !== "string"
+        )
+          throw new Error("Missing steer message ID");
+        const messageId = MessageId.make(message.messageId);
+        const emit = (sequence: number, runtimeId: string) => {
+          owner.assertActive();
+          const nextThread = {
+            ...thread,
+            session: {
+              ...thread.session,
+              providerName: "codex",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              status: "ready",
+              activeTurnId: null,
+            },
+            latestTurn: {
+              ...thread.latestTurn,
+              state: "completed",
+              completedAt: new Date().toISOString(),
+            },
+            messages: [
+              ...thread.messages,
+              createUserMessage({ id: messageId, text: prompt, offsetSeconds: 1002 }),
+            ],
+            activities: [
+              {
+                id: EventId.make("muse-" + sequence),
+                turnId,
+                kind: "provider.turn.steer.muse-receipt",
+                tone: "info",
+                summary: "Steer result",
+                sequence,
+                createdAt: new Date().toISOString(),
+                payload: {
+                  provider,
+                  providerInstanceId: instanceId,
+                  subagentRuntimeId: runtimeId,
+                  intentSequence,
+                  messageId,
+                  outcome,
+                  nextTurn: outcome === "submitted",
+                },
+              },
+            ],
+          } satisfies OrchestrationReadModel["threads"][number];
+          chatViewFixture.fixture.snapshot = {
+            ...base,
+            snapshotSequence: sequence,
+            threads: [nextThread],
+          };
+          rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+            kind: "snapshot",
+            snapshot: { snapshotSequence: sequence, thread: nextThread },
+          });
+        };
+        emit(intentSequence + 1, "foreign-runtime");
+        await owner.own("canonical", () =>
+          vi.waitFor(() => {
+            expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.provider).toBe(
+              "codex",
+            );
+            expect(pending()?.textContent).toContain(prompt);
+            expect(document.querySelector("[data-steer-receipt]")).toBeNull();
+          }),
+        );
+        emit(intentSequence + 2, SUBAGENT_RUNTIME_ID);
+        await owner.own("processing", () =>
+          vi.waitFor(() => {
+            expect(pending()).toBeNull();
+            const receipts = document.querySelectorAll('[data-steer-receipt="' + outcome + '"]');
+            expect(receipts).toHaveLength(1);
+            expect(receipts[0]?.textContent).toContain(label);
+            expect(receipts[0]?.textContent?.includes("New turn")).toBe(outcome === "submitted");
+            expect(receipts[0]?.textContent).not.toContain("New turn at");
+          }),
+        );
+        expect(sends()).toHaveLength(1);
+      });
+    },
+  );
 
   it("settles exact Claude input after live consumption and a late new-turn admission", async (testContext) => {
     // Retain completion before any native input/RPC admission. A timeout may

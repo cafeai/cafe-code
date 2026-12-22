@@ -26,7 +26,7 @@ const DEFAULT_ALLOWED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   "image/webp",
 ]);
 
-const GEMINI_ALLOWED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+const GEMINI_AND_MUSE_ALLOWED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
@@ -41,13 +41,13 @@ export interface ProviderAttachmentPolicy {
   readonly allowedImageMimeTypes: ReadonlySet<string>;
 }
 
-const GEMINI_ATTACHMENT_POLICY: ProviderAttachmentPolicy = {
+const GEMINI_AND_MUSE_ATTACHMENT_POLICY: ProviderAttachmentPolicy = {
   maxAttachments: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   maxImageBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   maxTurnImageBytes: 20 * ONE_MIB,
   maxFileBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   maxTotalAttachmentBytes: PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
-  allowedImageMimeTypes: GEMINI_ALLOWED_IMAGE_MIME_TYPES,
+  allowedImageMimeTypes: GEMINI_AND_MUSE_ALLOWED_IMAGE_MIME_TYPES,
 };
 
 const AXIOM_ATTACHMENT_POLICY: ProviderAttachmentPolicy = {
@@ -73,7 +73,8 @@ export function getProviderAttachmentPolicy(
 ): ProviderAttachmentPolicy {
   switch (provider) {
     case "gemini":
-      return GEMINI_ATTACHMENT_POLICY;
+    case "muse":
+      return GEMINI_AND_MUSE_ATTACHMENT_POLICY;
     case "axiom":
       return AXIOM_ATTACHMENT_POLICY;
     default:

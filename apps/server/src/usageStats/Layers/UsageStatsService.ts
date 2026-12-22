@@ -896,6 +896,7 @@ const makeUsageStatsService = Effect.gen(function* () {
         if (
           event.provider === "claudeAgent" ||
           event.provider === "axiom" ||
+          event.provider === "muse" ||
           event.provider === "opencode"
         )
           return Effect.void;
@@ -970,6 +971,7 @@ const makeUsageStatsService = Effect.gen(function* () {
           if (
             event.provider !== "claudeAgent" &&
             event.provider !== "axiom" &&
+            event.provider !== "muse" &&
             !tracking.sawTokenUsageThisTurn
           ) {
             const outputTokens = turnCompletedOutputTokens(event.payload.usage);

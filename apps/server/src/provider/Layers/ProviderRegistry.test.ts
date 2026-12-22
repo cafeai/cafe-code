@@ -1966,7 +1966,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         );
       });
 
-      it.each(["grok", "gemini", "axiom"])(
+      it.each(["grok", "gemini", "axiom", "muse"])(
         "withdraws unavailable quota for the %s login",
         (provider) => {
           const previousProvider = {
@@ -2006,7 +2006,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             mergeProviderSnapshot(previousProvider, refreshedProvider).accountRateLimits,
             undefined,
           );
-          // Sign-out and account switch must also clear Axiom/Grok/Gemini quota.
+          // Sign-out and account switch must also clear the previous quota.
           assert.strictEqual(
             mergeProviderSnapshot(previousProvider, {
               ...refreshedProvider,
@@ -2428,10 +2428,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         ]);
       });
 
-      it("retires models omitted by a complete Gemini account discovery", () => {
+      it.each(["gemini", "muse"])("retires missing %s models", (provider) => {
         const previous = {
-          instanceId: ProviderInstanceId.make("gemini-account"),
-          driver: ProviderDriverKind.make("gemini"),
+          instanceId: ProviderInstanceId.make(provider + "-account"),
+          driver: ProviderDriverKind.make(provider),
           status: "ready",
           enabled: true,
           installed: true,

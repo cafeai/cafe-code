@@ -40,7 +40,9 @@ export function providerTurnAccountFallback(provider: string, instanceId: string
             ? "Grok"
             : provider === "gemini"
               ? "Gemini"
-              : provider;
+              : provider === "muse"
+                ? "Muse Code"
+                : provider;
   return instanceId === provider ? driver : `${driver} · ${instanceId}`;
 }
 
@@ -105,7 +107,10 @@ export function snapshotProviderTurnConfiguration(input: {
   // Provider-specific option ids are deliberately not interchangeable. In
   // particular, an OpenCode variant is not a Codex reasoning-effort override.
   const effortKey =
-    session.provider === "codex" || session.provider === "grok" || session.provider === "gemini"
+    session.provider === "codex" ||
+    session.provider === "grok" ||
+    session.provider === "gemini" ||
+    session.provider === "muse"
       ? "reasoningEffort"
       : session.provider === "opencode"
         ? "variant"

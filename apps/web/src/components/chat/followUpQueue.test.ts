@@ -5,6 +5,7 @@ import {
   canAutoStartQueuedFollowUpTurn,
   canDispatchRunningQueuedFollowUp,
   canStartQueuedFollowUpTurn,
+  canSteerMuseToThread,
   canSteerPriorityToSession,
   canExpandQueuedFollowUpText,
   decideQueuedFollowUpAction,
@@ -25,6 +26,82 @@ describe("followUpQueue", () => {
     blockedReason: string | null;
     promptText?: string;
   };
+
+  it("queues Muse input if the selection or the owner changes during preparation", () => {
+    const provider = ProviderDriverKind.make("muse");
+    const instanceId = ProviderInstanceId.make("studio");
+    const session = {
+      provider,
+      providerInstanceId: instanceId,
+      activeTurnId: TurnId.make("running"),
+      status: "running",
+      orchestrationStatus: "running",
+      createdAt: "opened",
+      updatedAt: "updated",
+      subagentRuntimeId: "primary",
+    } as const;
+    const snapshot = {
+      provider,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      modelSelection: {
+        instanceId,
+        model: "muse-ember-1.1",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    } as const;
+    const thread = {
+      ...snapshot,
+      session,
+      latestTurn: {
+        turnId: session.activeTurnId,
+        state: "running",
+        requestedAt: "requested",
+        startedAt: "started",
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    } as const;
+    expect(canSteerMuseToThread(snapshot, session, thread)).toBe(true);
+    for (const change of [
+      { provider: ProviderDriverKind.make("codex") },
+      { providerInstanceId: ProviderInstanceId.make("foreign") },
+      { subagentRuntimeId: null },
+      { subagentRuntimeId: "replacement" },
+      { activeTurnId: TurnId.make("replacement") },
+      { status: "ready" as const },
+    ]) {
+      expect(
+        canSteerMuseToThread(snapshot, session, { ...thread, session: { ...session, ...change } }),
+      ).toBe(false);
+    }
+    for (const change of [
+      { instanceId: ProviderInstanceId.make("other") },
+      { model: "another-model" },
+      { options: [{ id: "reasoningEffort", value: "max" }] },
+    ]) {
+      expect(
+        canSteerMuseToThread(
+          {
+            ...snapshot,
+            modelSelection: { ...snapshot.modelSelection, ...change },
+          },
+          session,
+          thread,
+        ),
+      ).toBe(false);
+    }
+    expect(canSteerMuseToThread({ ...snapshot, deliveryPriority: "now" }, session, thread)).toBe(
+      false,
+    );
+    expect(
+      canSteerMuseToThread(
+        { ...snapshot, provider: ProviderDriverKind.make("codex") },
+        session,
+        thread,
+      ),
+    ).toBe(false);
+  });
 
   describe("Claude priority account admission", () => {
     const selectedAccount = ProviderInstanceId.make("claude-personal");

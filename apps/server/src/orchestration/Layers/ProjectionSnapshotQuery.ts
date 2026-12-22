@@ -46,8 +46,8 @@ import {
   CODEX_STEER_PROGRESS_TASK_PREFIXES,
   CODEX_STEER_WAIT_MESSAGE,
   CODEX_TURN_RUNNING_MESSAGE,
-  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
-  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
+  STEER_RECEIPT_ACTIVITY_KINDS,
+  STEER_RECEIPT_RETENTION_LIMIT,
   HIDDEN_PROVIDER_WARNING_MESSAGES,
   PUBLIC_REASONING_SUMMARY_PROVIDERS,
 } from "@cafecode/shared/providerWorkLog";
@@ -3013,14 +3013,14 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           ORDER BY created_at DESC, activity_id DESC
           LIMIT 16
         ),
-        retained_gemini_steer_receipt_ids AS (
+        retained_steer_receipt_ids AS (
           -- Select each bounded receipt lane through the existing index
           -- before inspecting payloads, independent of ordinary tool activity.
           ${sql.join(
             " UNION ALL ",
             false,
           )(
-            GEMINI_STEER_RECEIPT_ACTIVITY_KINDS.map(
+            STEER_RECEIPT_ACTIVITY_KINDS.map(
               (kind) => sql`
                 SELECT activity_id FROM (
                   SELECT activity_id, turn_id, payload_json
@@ -3028,7 +3028,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                     INDEXED BY idx_projection_thread_activities_thread_kind_created_id
                   WHERE thread_id = ${threadId} AND kind = ${kind}
                   ORDER BY created_at DESC, activity_id DESC
-                  LIMIT ${GEMINI_STEER_RECEIPT_RETENTION_LIMIT}
+                  LIMIT ${STEER_RECEIPT_RETENTION_LIMIT}
                 ) WHERE turn_id IS NOT NULL
                   AND length(CAST(payload_json AS BLOB)) <= 8192
                   AND json_valid(payload_json)
@@ -3430,7 +3430,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           UNION
           SELECT activity_id FROM retained_subagent_limit_notice_ids
           UNION
-          SELECT activity_id FROM retained_gemini_steer_receipt_ids
+          SELECT activity_id FROM retained_steer_receipt_ids
           UNION
           SELECT work.activity_id
           FROM current_live_work_heads AS work WHERE work.active = 1

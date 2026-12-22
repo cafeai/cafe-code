@@ -19,6 +19,7 @@ import {
   CLAUDE_STEER_PROCESSING_TASK_PREFIX,
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
   GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+  MUSE_STEER_RECEIPT_ACTIVITY_KIND,
   readCodexRoutineWarningStatus,
 } from "@cafecode/shared/providerWorkLog";
 
@@ -192,6 +193,11 @@ export function shouldResolvePendingSteerDispatch(input: {
   readonly steerRecoveryRecorded: boolean;
   readonly assistantResponseAfterSteer: boolean;
 }): boolean {
+  // Muse only settles via its exact native receipt (checked separately)
+  // or an explicit failure. Other providers' processing markers and
+  // next-turn recovery cannot speak for the original Muse process.
+  if (input.provider === "muse") return input.steerFailureRecorded;
+
   if (input.steerFailureRecorded || input.steerRecoveryRecorded) {
     return true;
   }
@@ -360,50 +366,94 @@ function readIntentSequence(payload: Readonly<Record<string, unknown>> | null): 
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-/** Match the prompt's submission or terminal receipt independently of the group. */
-export function doesGeminiSteerReceiptMatchPending(input: {
-  readonly activity: OrchestrationThreadActivity;
+interface SteerWitness {
   readonly pendingMessageId: MessageId;
   readonly pendingTurnId: TurnId | null;
   readonly pendingProviderInstanceId: string | null;
   readonly pendingSubagentRuntimeId: string | null;
   readonly pendingIntentSequence: number | null;
   readonly requiresIntentSequence: boolean;
-}): boolean {
-  const { activity } = input;
-  const isSettlement = activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND;
-  if (
-    (!isSettlement && activity.kind !== GEMINI_STEER_SUBMISSION_ACTIVITY_KIND) ||
-    input.pendingTurnId === null ||
-    activity.turnId !== input.pendingTurnId ||
-    input.pendingProviderInstanceId === null ||
-    input.pendingSubagentRuntimeId === null
-  ) {
-    return false;
-  }
+}
+
+function readNativeSteerOwner(activity: OrchestrationThreadActivity) {
   const payload = readUnknownRecord(activity.payload);
   const intentSequence = readIntentSequence(payload);
+  const messageId = readNonEmptyString(payload?.messageId);
+  const providerInstanceId = readNonEmptyString(payload?.providerInstanceId);
+  const subagentRuntimeId = readNonEmptyString(payload?.subagentRuntimeId);
   if (
-    payload?.provider !== "gemini" ||
-    payload.messageId !== input.pendingMessageId ||
-    payload.providerInstanceId !== input.pendingProviderInstanceId ||
-    payload.subagentRuntimeId !== input.pendingSubagentRuntimeId ||
-    (isSettlement &&
-      payload.outcome !== "completed" &&
-      payload.outcome !== "cancelled" &&
-      payload.outcome !== "unconfirmed") ||
+    !activity.turnId ||
+    !payload ||
+    !messageId ||
+    !providerInstanceId ||
+    !subagentRuntimeId ||
     intentSequence === null ||
     activity.sequence === undefined ||
     !Number.isSafeInteger(activity.sequence) ||
     activity.sequence <= intentSequence
-  ) {
+  )
+    return null;
+  return {
+    payload,
+    turnId: activity.turnId,
+    messageId,
+    providerInstanceId,
+    subagentRuntimeId,
+    intentSequence,
+  };
+}
+
+function readMuseSteerResult(activity: OrchestrationThreadActivity) {
+  if (activity.kind !== MUSE_STEER_RECEIPT_ACTIVITY_KIND) return null;
+  const owner = readNativeSteerOwner(activity);
+  if (!owner) return null;
+  const { provider, outcome, nextTurn } = owner.payload;
+  if (
+    provider !== "muse" ||
+    (outcome !== "submitted" && outcome !== "unconfirmed" && outcome !== "cancelled") ||
+    typeof nextTurn !== "boolean" ||
+    (nextTurn && outcome !== "submitted")
+  )
+    return null;
+  return { owner, outcome, nextTurn } as const;
+}
+
+function matchesNativeSteerOwner(
+  owner: NonNullable<ReturnType<typeof readNativeSteerOwner>>,
+  input: SteerWitness,
+): boolean {
+  if (
+    owner.turnId !== input.pendingTurnId ||
+    owner.messageId !== input.pendingMessageId ||
+    owner.providerInstanceId !== input.pendingProviderInstanceId ||
+    owner.subagentRuntimeId !== input.pendingSubagentRuntimeId
+  )
     return false;
-  }
   // Unique messages can receive a receipt before the command ACK.
   // Reused IDs wait for that ACK so a previous attempt cannot clear the row.
   return input.pendingIntentSequence === null
     ? !input.requiresIntentSequence
-    : input.pendingIntentSequence === intentSequence;
+    : input.pendingIntentSequence === owner.intentSequence;
+}
+
+/** Match the prompt's submission or terminal receipt independently of the group. */
+export function doesGeminiSteerReceiptMatchPending(
+  input: SteerWitness & { readonly activity: OrchestrationThreadActivity },
+): boolean {
+  const { activity } = input;
+  const isSettlement = activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND;
+  if (!isSettlement && activity.kind !== GEMINI_STEER_SUBMISSION_ACTIVITY_KIND) return false;
+  const owner = readNativeSteerOwner(activity);
+  if (!owner) return false;
+  const { payload } = owner;
+  return (
+    payload.provider === "gemini" &&
+    (!isSettlement ||
+      payload.outcome === "completed" ||
+      payload.outcome === "cancelled" ||
+      payload.outcome === "unconfirmed") &&
+    matchesNativeSteerOwner(owner, input)
+  );
 }
 
 /**
@@ -535,6 +585,7 @@ export function doesSteerFailureActivityMatchPending(input: {
   readonly pendingMessageId: MessageId;
   readonly pendingIntentSequence: number | null;
   readonly dispatchedAt: string;
+  readonly requireExplicitIntent?: boolean;
 }): boolean {
   if (input.activity.kind !== "provider.turn.steer.failed") {
     return false;
@@ -544,6 +595,7 @@ export function doesSteerFailureActivityMatchPending(input: {
     return false;
   }
   const failureIntentSequence = readIntentSequence(payload);
+  if (input.requireExplicitIntent && failureIntentSequence === null) return false;
   if (input.pendingIntentSequence !== null && failureIntentSequence !== null) {
     return input.pendingIntentSequence === failureIntentSequence;
   }
@@ -647,6 +699,7 @@ export function deriveRetryableSteerReplayCandidates(input: {
   );
   const candidatesByMessageId = new Map<string, RetryableSteerReplayCandidate>();
   const deliveredMessageIds = new Set<string>();
+  const museResults = new Map<string, number>();
 
   // Scan backward once rather than searching the tail for every failure. A
   // long-running provider can accumulate many thousands of activities, so an
@@ -654,6 +707,14 @@ export function deriveRetryableSteerReplayCandidates(input: {
   for (let index = input.thread.activities.length - 1; index >= 0; index -= 1) {
     const activity = input.thread.activities[index];
     if (activity === undefined) {
+      continue;
+    }
+    // Even an unconfirmed native insertion bars replay of an older
+    // pre-submission failure. A late result cannot suppress a newer retry.
+    const result = readMuseSteerResult(activity);
+    if (result) {
+      const { messageId, intentSequence } = result.owner;
+      museResults.set(messageId, Math.max(museResults.get(messageId) ?? -1, intentSequence));
       continue;
     }
     const deliveredMessageId = readTrustedSteerDeliveryMessageId(activity);
@@ -668,6 +729,8 @@ export function deriveRetryableSteerReplayCandidates(input: {
       failureMessageId === null ||
       excluded.has(failureMessageId) ||
       deliveredMessageIds.has(failureMessageId) ||
+      (failure.intentSequence !== null &&
+        (museResults.get(failureMessageId) ?? -1) >= failure.intentSequence) ||
       candidatesByMessageId.has(failureMessageId)
     ) {
       continue;
@@ -980,11 +1043,10 @@ export function isSteerProcessingActivityTimely(input: {
 /** A small, content-free receipt for a locally admitted steer. A confirmed
  * submission can be weaker than provider consumption. Neither state permits
  * a replay or changes the shelf's independent delivery policy. */
-type SteerWitness = Omit<Parameters<typeof doesGeminiSteerReceiptMatchPending>[0], "activity">;
 export interface SteerMessageReceipt {
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
-  readonly provider: "codex" | "claudeAgent" | "gemini";
+  readonly provider: "codex" | "claudeAgent" | "gemini" | "muse";
   readonly phase:
     | "submitted"
     | "picked-up"
@@ -1074,6 +1136,7 @@ export function readSettledSteerReceipt(
       (activity.kind !== "task.progress" &&
         activity.kind !== GEMINI_STEER_SUBMISSION_ACTIVITY_KIND &&
         activity.kind !== GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND &&
+        activity.kind !== MUSE_STEER_RECEIPT_ACTIVITY_KIND &&
         activity.kind !== "provider.turn.steer.recovered" &&
         activity.kind !== "provider.turn.steer.delivered")
     )
@@ -1104,6 +1167,20 @@ export function readSettledSteerReceipt(
         provider,
         phase: "picked-up",
         nextTurn: activity.turnId !== pending.turnId,
+      };
+    }
+    if (provider === "muse") {
+      const result = readMuseSteerResult(activity);
+      if (!result || !matchesNativeSteerOwner(result.owner, witness)) continue;
+      // Native rollover remains on the original Cafe turn. Its start time
+      // cannot date the new native turn or establish an uncertain insertion.
+      const nextTurn = result.outcome === "submitted" && result.nextTurn;
+      return {
+        ...base,
+        provider,
+        phase: result.outcome,
+        nextTurn,
+        turnStartedAt: nextTurn ? null : base.turnStartedAt,
       };
     }
     if (provider === "gemini") {

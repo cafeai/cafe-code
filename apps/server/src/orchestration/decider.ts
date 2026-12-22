@@ -979,6 +979,19 @@ const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(funct
         });
       }
 
+      // A native steer cannot apply a new Muse model or effort. Preserve
+      // the original queue row and its settings for a later ordinary turn.
+      if (
+        activeTurnId !== null &&
+        targetThread.session?.providerName === "muse" &&
+        !isDeepStrictEqual(targetThread.modelSelection, item.modelSelection)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail:
+            "A Muse Code follow-up with different model settings must wait for the next turn.",
+        });
+      }
       if (command.mode === "steer") {
         if (
           activeTurnId === null ||

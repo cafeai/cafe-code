@@ -76,6 +76,37 @@ describe("ItemLifecyclePayload source text", () => {
 });
 
 describe("ProviderRuntimeEvent", () => {
+  it("preserves an exact Muse steer receipt and rejects missing or foreign ownership", () => {
+    const payload = {
+      messageId: "message",
+      intentSequence: 31,
+      outcome: "submitted",
+      nextTurn: true,
+    };
+    const event = {
+      type: "turn.steer.muse-receipt",
+      eventId: "receipt",
+      threadId: "thread",
+      provider: "muse",
+      providerInstanceId: "muse-studio",
+      subagentRuntimeId: "00000000-0000-4000-8000-000000000013",
+      turnId: "active",
+      createdAt: "2026-12-22T00:00:00.000Z",
+      payload,
+    };
+    const decoded = decodeRuntimeEvent(event);
+    expect(decodeRuntimeEventJson(encodeRuntimeEventJson(decoded))).toEqual(event);
+    for (const overrides of [
+      { provider: "codex" },
+      { subagentRuntimeId: undefined },
+      { turnId: undefined },
+      { providerInstanceId: undefined },
+      { payload: { ...payload, intentSequence: Number.MAX_SAFE_INTEGER + 1 } },
+      { payload: { ...payload, outcome: "picked-up" } },
+      { payload: { ...payload, outcome: "cancelled" } },
+    ])
+      expect(() => decodeRuntimeEvent({ ...event, ...overrides })).toThrow();
+  });
   it("preserves exact Claude task history identity through object and JSON codecs", () => {
     const historySessionId = "00000000-0000-4000-8000-000000000961";
     const base = {

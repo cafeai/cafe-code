@@ -1,3 +1,4 @@
+import type { AccountQuotaStatus } from "~/lib/codexRateLimits";
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ServerProviderAccountRateLimits } from "@cafecode/contracts";
@@ -37,7 +38,7 @@ function formatPercentage(value: number | null): string | null {
 export function ContextWindowMeter(props: {
   usage: ContextWindowSnapshot | null;
   accountRateLimits?: ServerProviderAccountRateLimits | null | undefined;
-  showAntigravityQuotaStatus?: boolean | undefined;
+  quotaStatus?: AccountQuotaStatus | undefined;
   quotaContext?: ProviderQuotaContext | undefined;
   geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   onShowOnSide?: () => void;
@@ -139,7 +140,7 @@ export function ContextWindowMeter(props: {
     <ContextWindowDetails
       usage={usage}
       rateLimits={props.accountRateLimits}
-      showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
+      quotaStatus={props.quotaStatus}
       sessionQuota={sessionQuota}
       geminiQuotaTarget={open ? props.geminiQuotaTarget : undefined}
       selectedModel={props.quotaContext?.selectedModel}

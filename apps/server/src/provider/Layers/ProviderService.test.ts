@@ -7008,6 +7008,88 @@ validation.layer("ProviderServiceLive validation", (it) => {
   );
 });
 
+it.effect("only redirects a matching manual send into an active Muse turn", () =>
+  Effect.gen(function* () {
+    const driver = ProviderDriverKind.make("muse");
+    const instanceId = ProviderInstanceId.make("muse");
+    const muse = makeFakeCodexAdapter(driver);
+    const registry = makeAdapterRegistryMock({
+      [driver]: {
+        ...muse.adapter,
+        capabilities: { ...muse.adapter.capabilities, liveSteer: "supported" },
+      },
+    });
+    const layer = makeProviderServiceLive().pipe(
+      Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+      Layer.provide(
+        ProviderSessionDirectoryLive.pipe(
+          Layer.provide(
+            ProviderSessionRuntimeRepositoryLive.pipe(Layer.provide(SqlitePersistenceTest)),
+          ),
+        ),
+      ),
+      Layer.provide(defaultServerSettingsLayer),
+      Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+    );
+    yield* Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("muse-live");
+      const modelSelection = {
+        instanceId,
+        model: "muse-ember-1.1",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      const activeTurnId = asTurnId("muse-root");
+      yield* provider.startSession(threadId, {
+        threadId,
+        provider: driver,
+        providerInstanceId: instanceId,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        modelSelection,
+      });
+      const input = {
+        threadId,
+        modelSelection,
+        input: "adjust course",
+        messageId: MessageId.make("follow-up"),
+        intentSequence: 41,
+      };
+      for (const variant of ["matching", "scheduled", "changed"]) {
+        muse.updateSession(threadId, (current) => ({
+          ...current,
+          status: "running",
+          activeTurnId,
+          interactionMode: "default",
+          model: modelSelection.model,
+          modelSelection,
+        }));
+        muse.steerTurn.mockClear();
+        yield* provider.sendTurn({
+          ...input,
+          ...(variant === "scheduled"
+            ? { inputOrigin: "scheduled" as const }
+            : variant === "changed"
+              ? {
+                  modelSelection: {
+                    ...modelSelection,
+                    options: [{ id: "reasoningEffort", value: "low" }],
+                  },
+                }
+              : {}),
+        });
+        assert.equal(muse.steerTurn.mock.calls.length, variant === "matching" ? 1 : 0);
+        if (variant === "matching")
+          assert.deepInclude(muse.steerTurn.mock.calls[0]?.[0], {
+            expectedTurnId: activeTurnId,
+            intentSequence: 41,
+            messageId: input.messageId,
+          });
+      }
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect(
   "routes active Gemini sendTurn through steerTurn when modelSelection options match and blocks changed options",
   () =>

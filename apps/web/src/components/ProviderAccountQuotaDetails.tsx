@@ -3,7 +3,7 @@ import { uiText } from "@cafecode/shared/i18n";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import type { CodexRateLimitPresentation } from "../lib/codexRateLimits";
+import type { CodexRateLimitPresentation, AccountQuotaStatus } from "../lib/codexRateLimits";
 import { formatQuotaObservedTime } from "../lib/quotaResetTime";
 import { cn } from "../lib/utils";
 import { scrollViewportOnEndKey } from "../lib/viewportKeyboardScroll";
@@ -74,7 +74,7 @@ export function UsageMeterBar(props: { readonly percent: number; readonly testId
  * the bottom outside that scroll region so account-wide availability is clear. */
 export function ProviderAccountQuotaDetails(props: {
   readonly presentation?: CodexRateLimitPresentation | null;
-  readonly showAntigravityQuotaStatus?: boolean | undefined;
+  readonly quotaStatus?: AccountQuotaStatus | undefined;
   readonly sessionQuota?: ProviderQuotaState | undefined;
   readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly selectedModel?: string | null | undefined;
@@ -238,8 +238,12 @@ export function ProviderAccountQuotaDetails(props: {
           )}
         </section>
       ) : null}
-      {!props.sessionQuota && !legacy && props.showAntigravityQuotaStatus ? (
-        <p>{uiText("Antigravity quota is unavailable.", undefined, undefined, uiLocale)}</p>
+      {!props.sessionQuota && !legacy && props.quotaStatus ? (
+        <p>
+          {props.quotaStatus === "muse"
+            ? uiText("Usage unavailable", undefined, undefined, uiLocale)
+            : uiText("Antigravity quota is unavailable.", undefined, undefined, uiLocale)}
+        </p>
       ) : null}
       {legacy?.buckets.length ? (
         <div

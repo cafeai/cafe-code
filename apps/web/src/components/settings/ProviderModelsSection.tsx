@@ -21,7 +21,7 @@ import { normalizeModelSlug } from "@cafecode/shared/model";
 
 import { cn } from "../../lib/utils";
 import { sortModelsForProviderInstance } from "../../modelOrdering";
-import { MAX_CUSTOM_MODEL_LENGTH } from "../../modelSelection";
+import { MAX_CUSTOM_MODEL_LENGTH, supportsCustomModels } from "../../modelSelection";
 import { Button } from "../ui/button";
 import { InfoTip } from "../ui/info-tip";
 import { Input } from "../ui/input";
@@ -444,7 +444,7 @@ export function ProviderModelsSection({
         })}
       </div>
 
-      {driverKind !== "gemini" ? (
+      {supportsCustomModels(driverKind) ? (
         <>
           <div className="mt-3 flex flex-col gap-2 sm:flex-row">
             <Input

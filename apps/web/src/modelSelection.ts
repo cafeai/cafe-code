@@ -30,6 +30,11 @@ const MAX_CUSTOM_MODEL_COUNT = 32;
 export const MAX_CUSTOM_MODEL_LENGTH = 256;
 const DEFAULT_TEXT_GENERATION_INSTANCE_ID = ProviderInstanceId.make("codex");
 
+/** These drivers accept only model IDs returned by their native catalogs. */
+export function supportsCustomModels(driver: ProviderDriverKind | null): boolean {
+  return driver !== "gemini" && driver !== "muse";
+}
+
 /**
  * Resolve the custom-model list for a given instance, preferring the
  * instance's own `providerInstances[id].config.customModels` blob when
@@ -51,8 +56,7 @@ function readInstanceCustomModels(
   instanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
 ): ReadonlyArray<string> {
-  // Antigravity only accepts model ids from its live native selector.
-  if (driverKind === "gemini") return [];
+  if (!supportsCustomModels(driverKind)) return [];
   const instance = settings.providerInstances?.[instanceId];
   const config = instance?.config;
   if (config !== null && typeof config === "object") {

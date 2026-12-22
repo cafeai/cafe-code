@@ -1,7 +1,8 @@
 import { EventId, ThreadId } from "@cafecode/contracts";
 import {
-  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
-  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
+  STEER_RECEIPT_ACTIVITY_KINDS,
+  MUSE_STEER_RECEIPT_ACTIVITY_KIND,
+  STEER_RECEIPT_RETENTION_LIMIT,
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
 } from "@cafecode/shared/providerWorkLog";
 import { assert, it } from "@effect/vitest";
@@ -93,7 +94,7 @@ const snapshotLayer = it.layer(
 );
 
 snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
-  it.effect("retains bounded Gemini steer submissions and outcomes through ordinary activity", () =>
+  it.effect("retains bounded Gemini and Muse steer receipts through ordinary activity", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const snapshot = yield* ProjectionSnapshotQuery;
@@ -104,8 +105,14 @@ snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
       const receiptId = (kind: string, index: number) =>
         EventId.make(`${kind}-${String(index).padStart(3, "0")}`);
       const payload = (kind: string, index: number) => ({
-        provider: "gemini",
-        providerInstanceId: "gemini-account",
+        ...(kind === MUSE_STEER_RECEIPT_ACTIVITY_KIND
+          ? {
+              provider: "muse",
+              providerInstanceId: "muse-account",
+              outcome: "submitted",
+              nextTurn: false,
+            }
+          : { provider: "gemini", providerInstanceId: "gemini-account" }),
         subagentRuntimeId: "ee006236-d466-457a-a546-a6c90475b73a",
         messageId: `user-message-${index}`,
         intentSequence: index,
@@ -113,8 +120,8 @@ snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
           ? { outcome: "completed", stopReason: "end_turn" }
           : {}),
       });
-      for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
-        for (let index = 1; index <= GEMINI_STEER_RECEIPT_RETENTION_LIMIT + 1; index += 1) {
+      for (const kind of STEER_RECEIPT_ACTIVITY_KINDS) {
+        for (let index = 1; index <= STEER_RECEIPT_RETENTION_LIMIT + 1; index += 1) {
           yield* insertActivity(
             sql,
             threadId,
@@ -139,13 +146,14 @@ snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
       const detail = Option.getOrThrow(yield* snapshot.getThreadDetailById(threadId));
       assert.equal(
         detail.activities.length,
-        THREAD_DETAIL_ACTIVITY_LIMIT + 2 * GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
+        THREAD_DETAIL_ACTIVITY_LIMIT +
+          STEER_RECEIPT_ACTIVITY_KINDS.length * STEER_RECEIPT_RETENTION_LIMIT,
       );
-      for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+      for (const kind of STEER_RECEIPT_ACTIVITY_KINDS) {
         const retained = detail.activities.filter((activity) => activity.kind === kind);
         assert.deepEqual(
           retained.map(({ id, payload }) => ({ id, payload })),
-          Array.from({ length: GEMINI_STEER_RECEIPT_RETENTION_LIMIT }, (_, index) => ({
+          Array.from({ length: STEER_RECEIPT_RETENTION_LIMIT }, (_, index) => ({
             id: receiptId(kind, index + 2),
             payload: payload(kind, index + 2),
           })),

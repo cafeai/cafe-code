@@ -37,6 +37,7 @@ import {
   queuedSendButtons,
   registerChatViewBrowserHooks,
   rpcHarness,
+  SUBAGENT_RUNTIME_ID,
   type TestFixture,
   THREAD_ID,
   THREAD_REF,
@@ -564,6 +565,93 @@ describe("ChatView server-side follow-up queue", () => {
             (req.type === "thread.turn.start" || req.type === "thread.follow-up.dispatch"),
         ),
       ).toBe(false);
+    });
+  });
+
+  it("offers Muse steering only for queued input matching the running model and effort", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "live-account-queue",
+    });
+    await owner.run(async () => {
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("muse-server-queue"),
+        targetText: "Run the checks",
+        sessionStatus: "running",
+        history: "essential",
+      });
+      const turnId = TurnId.make("muse-queue-turn");
+      const instanceId = ProviderInstanceId.make("muse_studio");
+      const model = "muse-ember-1.1";
+      const modelSelection = {
+        instanceId,
+        model,
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      const queuedFollowUps = [
+        makeServerQueuedItem("different-effort", 0, {
+          modelSelection: { ...modelSelection, options: [{ id: "reasoningEffort", value: "max" }] },
+        }),
+        makeServerQueuedItem("compatible", 1, { modelSelection }),
+      ];
+      const thread = {
+        ...base.threads[0]!,
+        modelSelection,
+        session: {
+          ...base.threads[0]!.session!,
+          providerName: "muse",
+          providerInstanceId: instanceId,
+          subagentRuntimeId: SUBAGENT_RUNTIME_ID,
+          activeTurnId: turnId,
+        },
+        latestTurn: {
+          turnId,
+          state: "running",
+          requestedAt: isoAt(0),
+          startedAt: isoAt(0),
+          completedAt: null,
+          assistantMessageId: null,
+        },
+        queuedFollowUps,
+      } satisfies OrchestrationReadModel["threads"][number];
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: { ...base, threads: [thread] },
+        configureFixture: (fixture) => {
+          enableServerFollowUpQueueCapability(fixture);
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            providers: fixture.serverConfig.providers.map((provider) => ({
+              ...provider,
+              driver: ProviderDriverKind.make("muse"),
+              instanceId,
+              models: [
+                {
+                  slug: model,
+                  name: "Ember 1.1",
+                  isCustom: false,
+                  capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                },
+              ],
+            })),
+          };
+        },
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
+      });
+      await owner.own("controls", () =>
+        vi.waitFor(() => {
+          expect(queuedSendButtons().map((button) => button.disabled)).toEqual([true, false]);
+        }),
+      );
+      owner.assertActive();
+      queuedSendButtons()[1]!.click();
+      await owner.own("ack", () =>
+        vi.waitFor(() => {
+          expect(
+            wsRequests.filter((req) => req.type === "thread.follow-up.send-now"),
+          ).toMatchObject([{ itemId: "compatible", mode: "steer" }]);
+        }),
+      );
     });
   });
 

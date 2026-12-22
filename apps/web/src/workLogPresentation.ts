@@ -1,6 +1,9 @@
 import type { OrchestrationThreadActivity } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
-import { GEMINI_STEER_SUBMISSION_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
+import {
+  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+  MUSE_STEER_RECEIPT_ACTIVITY_KIND,
+} from "@cafecode/shared/providerWorkLog";
 
 /**
  * These keys are the canonical Cafe-authored envelopes minted by runtime
@@ -412,8 +415,18 @@ export function contextCompactionDisplayLabel(label: string): string | undefined
  */
 export function steerDeliveryWorkLogLabel(
   kind: string,
+  summary: string,
 ): { readonly label: string; readonly displayLabel: string } | null {
   switch (kind) {
+    case MUSE_STEER_RECEIPT_ACTIVITY_KIND:
+      if (summary === "Submitted to Muse Code")
+        return { label: summary, displayLabel: uiText("Submitted to Muse Code") };
+      if (summary === "Muse Code steer cancelled")
+        return { label: summary, displayLabel: uiText("Cancelled") };
+      return {
+        label: "Muse Code delivery unconfirmed",
+        displayLabel: uiText("Muse Code delivery unconfirmed"),
+      };
     case "provider.turn.steer.delivery-attempted":
       return {
         label: "Steer delivery attempted",

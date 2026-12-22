@@ -17,7 +17,8 @@ type QuotaProvider = Pick<ServerProvider, "auth" | "driver"> &
   Partial<Pick<ServerProvider, "enabled" | "accountRateLimits">>;
 
 export function shouldSurfaceProviderAccountRateLimits(provider: QuotaProvider | null | undefined) {
-  if (provider?.driver === "gemini") return shouldShowAntigravityQuotaStatus(provider);
+  if (provider?.driver === "gemini" || provider?.driver === "muse")
+    return accountQuotaStatus(provider) !== undefined;
   return (
     provider?.auth.status === "authenticated" &&
     (provider.driver === "axiom" ||
@@ -27,13 +28,25 @@ export function shouldSurfaceProviderAccountRateLimits(provider: QuotaProvider |
   );
 }
 
-export function shouldShowAntigravityQuotaStatus(provider: QuotaProvider | null | undefined) {
-  return (
-    provider?.driver === "gemini" &&
+/** Providers that distinguish a missing reading from a missing account.
+ * Include the observation time even when a window has already reset. */
+export type AccountQuotaStatus = "gemini" | "muse";
+
+export function accountQuotaStatus(
+  provider: QuotaProvider | null | undefined,
+): AccountQuotaStatus | undefined {
+  if (
+    provider?.driver === "muse" &&
+    provider.enabled === true &&
+    provider.auth.status === "authenticated"
+  )
+    return "muse";
+  return provider?.driver === "gemini" &&
     provider.enabled === true &&
     (provider.auth.status === "authenticated" ||
       (provider.auth.status === "unknown" && provider.accountRateLimits?.stale === true))
-  );
+    ? "gemini"
+    : undefined;
 }
 
 export interface CodexRateLimitSummaryLine {

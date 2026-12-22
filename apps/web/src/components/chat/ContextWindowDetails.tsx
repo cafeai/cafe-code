@@ -8,7 +8,7 @@ import type { ServerProviderAccountRateLimits } from "@cafecode/contracts";
 import { cn } from "~/lib/utils";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "~/lib/contextWindow";
 import { formatTokensPerSecond } from "~/lib/generationRate";
-import { formatCodexRateLimitPresentation } from "~/lib/codexRateLimits";
+import { formatCodexRateLimitPresentation, type AccountQuotaStatus } from "~/lib/codexRateLimits";
 import { useUiStateStore } from "../../uiStateStore";
 import { ProviderAccountQuotaDetails, UsageMeterBar } from "../ProviderAccountQuotaDetails";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -48,7 +48,7 @@ function renderContextCapacity(parts: (string | ReactNode)[]): ReactNode {
 export function ContextWindowDetails(props: {
   readonly usage: ContextWindowSnapshot | null | undefined;
   readonly rateLimits?: ServerProviderAccountRateLimits | null | undefined;
-  readonly showAntigravityQuotaStatus?: boolean | undefined;
+  readonly quotaStatus?: AccountQuotaStatus | undefined;
   readonly sessionQuota?: ProviderQuotaState | undefined;
   readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly selectedModel?: string | null | undefined;
@@ -67,10 +67,11 @@ export function ContextWindowDetails(props: {
   const layout = props.layout ?? "popover";
   const quota = uiPresentation.formatCodexRateLimitPresentation(props.rateLimits, {
     compactDetails: true,
-    trackQuotaAge: props.showAntigravityQuotaStatus,
+    trackQuotaAge: props.quotaStatus !== undefined,
   });
-  const hasSessionQuota = props.sessionQuota !== undefined;
-  const hasAccountQuota = quota !== null || hasSessionQuota || props.showAntigravityQuotaStatus;
+  const useUsageHeading = props.sessionQuota !== undefined || props.quotaStatus === "muse";
+  const hasAccountQuota =
+    quota !== null || props.sessionQuota !== undefined || props.quotaStatus !== undefined;
   const hasSubagentLimit = formatSubagentConcurrencyLimit(props.subagentConcurrency) !== null;
   const hasContextOverride =
     formatCodexContextWindowOverride(props.codexContextWindow, uiLocale) !== null;
@@ -111,14 +112,14 @@ export function ContextWindowDetails(props: {
             <ContextWindowUsage usage={usage} layout={layout} />
           </CollapsiblePanel>
         </Collapsible>
-      ) : layout === "popover" && (!hasSessionQuota || props.headerAction) ? (
+      ) : layout === "popover" && (!useUsageHeading || props.headerAction) ? (
         <div className="flex items-center justify-between gap-2">
           <div className="label-overline">
-            {hasSessionQuota ? uiText("Usage", undefined, undefined, uiLocale) : contextLabel}
+            {useUsageHeading ? uiText("Usage", undefined, undefined, uiLocale) : contextLabel}
           </div>
           {props.headerAction}
         </div>
-      ) : !hasSessionQuota ? (
+      ) : !useUsageHeading ? (
         <div className={PANEL_SECTION_LABEL_CLASS_NAME}>{contextLabel}</div>
       ) : null}
 
@@ -133,7 +134,7 @@ export function ContextWindowDetails(props: {
         >
           <ProviderAccountQuotaDetails
             presentation={quota}
-            showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
+            quotaStatus={props.quotaStatus}
             sessionQuota={props.sessionQuota}
             geminiQuotaTarget={props.geminiQuotaTarget}
             selectedModel={props.selectedModel}

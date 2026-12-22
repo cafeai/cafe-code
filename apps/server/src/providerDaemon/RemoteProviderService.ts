@@ -118,6 +118,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "snoozeUserInput",
   "stopSession",
   "reapIdleCodexSession",
+  "reapIdleMuseSession",
   "reapIdleGeminiSession",
   "reapIdleClaudeSession",
   "quiesceThreadForHardDelete",
@@ -1401,6 +1402,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
             (existing.provider === "codex" ||
               existing.provider === "claudeAgent" ||
               existing.provider === "gemini" ||
+              existing.provider === "muse" ||
               explicitSwitchFrom.createdAt !== existing.createdAt)) ||
           !input.providerInstanceId ||
           input.providerInstanceId === existing.providerInstanceId ||
@@ -1553,12 +1555,18 @@ const makeRemoteProviderService = Effect.gen(function* () {
           );
         }
       } else if (
-        existing.provider === "gemini" &&
-        existing.providerInstanceId !== undefined &&
-        existing.subagentRuntimeId !== undefined
+        existing.provider === "muse" ||
+        (existing.provider === "gemini" &&
+          existing.providerInstanceId !== undefined &&
+          existing.subagentRuntimeId !== undefined)
       ) {
+        if (!existing.providerInstanceId || !existing.subagentRuntimeId)
+          return yield* new ProviderValidationError({
+            operation: "ProviderDaemonRemoteProviderService.startSession",
+            issue: "The draining provider has no current owner identity.",
+          });
         const reaped = yield* rpc(handle.config, {
-          method: "reapIdleGeminiSession",
+          method: existing.provider === "muse" ? "reapIdleMuseSession" : "reapIdleGeminiSession",
           payload: {
             threadId,
             providerInstanceId: existing.providerInstanceId,
@@ -1803,6 +1811,19 @@ const makeRemoteProviderService = Effect.gen(function* () {
       const owner = targetHandleForThread(input.threadId);
       return guardedRpcOn(owner?.config ?? daemonConfig, {
         method: "reapIdleCodexSession",
+        payload: input,
+      }).pipe(
+        Effect.tap((reaped) =>
+          Effect.sync(() => {
+            if (reaped && owner !== undefined) clearDrainingThreadOwnership(input.threadId, owner);
+          }),
+        ),
+      );
+    },
+    reapIdleMuseSession: (input) => {
+      const owner = targetHandleForThread(input.threadId);
+      return guardedRpcOn(owner?.config ?? daemonConfig, {
+        method: "reapIdleMuseSession",
         payload: input,
       }).pipe(
         Effect.tap((reaped) =>

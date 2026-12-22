@@ -133,6 +133,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         if (
           binding.provider === "codex" ||
           binding.provider === "gemini" ||
+          binding.provider === "muse" ||
           binding.provider === "claudeAgent"
         ) {
           const session = thread?.session;
@@ -170,10 +171,16 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
             const reapNativeIdleSession =
               binding.provider === "gemini"
                 ? providerService.reapIdleGeminiSession
-                : providerService.reapIdleClaudeSession;
+                : binding.provider === "muse"
+                  ? providerService.reapIdleMuseSession
+                  : providerService.reapIdleClaudeSession;
             if (!reapNativeIdleSession) continue;
             reapReason =
-              binding.provider === "gemini" ? "gemini_confirmed_idle" : "claude_confirmed_idle";
+              binding.provider === "gemini"
+                ? "gemini_confirmed_idle"
+                : binding.provider === "muse"
+                  ? "muse_confirmed_idle"
+                  : "claude_confirmed_idle";
             reapIdleSession = reapNativeIdleSession(target);
           }
         } else {

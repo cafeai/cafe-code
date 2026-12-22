@@ -48,6 +48,33 @@ describe("model picker allowance", () => {
     ).toBeNull();
   });
 
+  it("requires the enabled, signed-in Muse account and its actual usage windows", () => {
+    const provider = {
+      ...account,
+      driver: ProviderDriverKind.make("muse"),
+      accountRateLimits: {
+        checkedAt,
+        rateLimits: {
+          limitId: "muse",
+          primary: { usedPercent: 61, windowDurationMins: 300, resetsAt: reset },
+          secondary: { usedPercent: 31, windowDurationMins: 10080, resetsAt: reset + 3600 },
+        },
+      },
+    };
+    const model = "muse-ember-1.1";
+    const read = (snapshot: Parameters<typeof modelQuotaSummary>[0]) =>
+      modelQuotaSummary(snapshot, model, undefined, options);
+    expect(read(provider)).toMatchObject({ label: "5h", value: "39% left", stale: false });
+    expect(read({ ...provider, enabled: false })).toBeNull();
+    expect(read({ ...provider, auth: { status: "unknown" } })).toBeNull();
+    expect(
+      read({
+        ...provider,
+        accountRateLimits: { checkedAt, rateLimits: { planType: "Studio tier" } },
+      }),
+    ).toBeNull();
+  });
+
   it("selects Gemini and third-party buckets independently and omits unknown utilization", () => {
     const provider = {
       ...account,

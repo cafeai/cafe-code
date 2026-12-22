@@ -172,10 +172,7 @@ import { triggerHaptic } from "../lib/haptics";
 import { useOptionalSidebar } from "./ui/sidebar";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { deriveLatestContextWindowSnapshot } from "../lib/contextWindow";
-import {
-  shouldShowAntigravityQuotaStatus,
-  shouldSurfaceProviderAccountRateLimits,
-} from "../lib/codexRateLimits";
+import { accountQuotaStatus, shouldSurfaceProviderAccountRateLimits } from "../lib/codexRateLimits";
 import { resolveShortcutCommand } from "../keybindings";
 import PlanSidebar from "./PlanSidebar";
 import { ResizableRightPanel } from "./ResizableRightPanel";
@@ -256,6 +253,7 @@ import {
   canDispatchRunningQueuedFollowUp,
   canExpandQueuedFollowUpText,
   canStartQueuedFollowUpTurn,
+  canSteerMuseToThread,
   canSteerPriorityToSession,
   decideQueuedFollowUpAction,
   decideFollowUpDelivery,
@@ -971,6 +969,7 @@ function threadHasSteerFailureForPending(thread: Thread, pending: PendingSteerDi
         activity,
         pendingMessageId: pending.messageId,
         pendingIntentSequence: pending.intentSequence,
+        requireExplicitIntent: pending.snapshot.provider === "muse",
         dispatchedAt: pending.dispatchedAt,
       }) &&
       doesSteerActivityMatchPendingAttempt({
@@ -1099,6 +1098,10 @@ function threadHasConfirmedStopForPendingClaudeSteer(
 
 function threadHasResolvedPendingSteer(thread: Thread, pending: PendingSteerDispatch) {
   if (threadHasConfirmedStopForPendingClaudeSteer(thread, pending)) return true;
+  // Muse reports one final result for each input. Only the dispatch's
+  // captured owner can confirm it, even after a session replacement.
+  const isMuse = pending.snapshot.provider === "muse";
+  if (isMuse && readSettledSteerReceipt(thread, pending)) return true;
   // Submission or a terminal outcome can clear its own Gemini shelf row even
   // when the visible session has moved on. The message stays in the transcript.
   const isGemini = pending.snapshot.provider === "gemini";
@@ -1119,7 +1122,7 @@ function threadHasResolvedPendingSteer(thread: Thread, pending: PendingSteerDisp
     return true;
   }
   return shouldResolvePendingSteerDispatch({
-    provider: isGemini ? "gemini" : thread.session?.provider,
+    provider: isGemini || isMuse ? pending.snapshot.provider : thread.session?.provider,
     terminalTurnAfterSteer: threadHasTerminalTurnAfterSteer(thread, pending),
     steerProcessingStarted: threadHasSteerProcessingStarted(thread, pending),
     steerFailureRecorded: threadHasSteerFailureForPending(thread, pending),
@@ -2332,7 +2335,7 @@ export default function ChatView(props: ChatViewProps) {
         }
         if (!threadHasResolvedPendingSteer(thread, pending)) {
           const deliveryStatus = deriveSteeringDeliveryStatus({
-            provider: thread.session?.provider,
+            provider: pending.snapshot.provider === "muse" ? "muse" : thread.session?.provider,
             activities: thread.activities,
             pendingMessageId: pending.messageId,
             pendingIntentSequence: pending.intentSequence,
@@ -3735,7 +3738,12 @@ export default function ChatView(props: ChatViewProps) {
         !queueEditingItemId &&
         !sendInFlightRef.current &&
         !queueDispatchInFlightRef.current,
-      canDispatch: item.dispatchState !== "claimed" && !queueEditingItemId,
+      canDispatch:
+        item.dispatchState !== "claimed" &&
+        !queueEditingItemId &&
+        (followUpQueuePhase !== "running" ||
+          !activeProviderLiveSteerAvailable ||
+          canSteerMuseToThread(item, activeThread?.session ?? null, activeThread)),
       canRetryDelivery: canRetryAutomaticSteerItem(item),
       queuedAt: item.queuedAt,
       expanded: item.expanded,
@@ -3753,6 +3761,9 @@ export default function ChatView(props: ChatViewProps) {
     }));
   }, [
     activeFollowUpQueue,
+    activeThread,
+    activeProviderLiveSteerAvailable,
+    followUpQueuePhase,
     serverFollowUpItemById,
     queueEditingItemId,
     canRetryAutomaticSteerItem,
@@ -3776,7 +3787,7 @@ export default function ChatView(props: ChatViewProps) {
           files: pending.snapshot.files,
           environmentId: pending.environmentId,
           deliveryStatus: deriveSteeringDeliveryStatus({
-            provider: steeringProvider,
+            provider: pending.snapshot.provider === "muse" ? "muse" : steeringProvider,
             activities: threadActivities,
             pendingMessageId: pending.messageId,
             pendingIntentSequence: pending.intentSequence,
@@ -5536,6 +5547,15 @@ export default function ChatView(props: ChatViewProps) {
     removeLocalUnsentRow(messageId);
   };
 
+  // The server queue owns its items and their revision. Refuse to activate
+  // an incompatible Muse steer without removing the item from that queue.
+  const canActivateServerSteer = (thread: Thread, item: FollowUpQueueItem | ComposerSendSnapshot) =>
+    canSteerMuseToThread(
+      item,
+      thread.session,
+      selectThreadByRef(useStore.getState(), scopeThreadRef(thread.environmentId, thread.id)),
+    );
+
   const enqueueFollowUpSnapshot = async (
     snapshot: ComposerSendSnapshot,
     options: {
@@ -5604,6 +5624,12 @@ export default function ChatView(props: ChatViewProps) {
                   ? "steer"
                   : "interrupt-and-send"
                 : "auto";
+            if (mode === "steer") {
+              const queued = mappedServerFollowUpItems.find(
+                (item) => item.id === existingServer.id,
+              );
+              if (!queued || !canActivateServerSteer(activeThread, queued)) return true;
+            }
             try {
               await api.orchestration.dispatchCommand({
                 type: "thread.follow-up.send-now",
@@ -5740,6 +5766,7 @@ export default function ChatView(props: ChatViewProps) {
                 ? "steer"
                 : "interrupt-and-send"
               : "auto";
+          if (mode === "steer" && !canActivateServerSteer(activeThread, snapshot)) return true;
           try {
             await api.orchestration.dispatchCommand({
               type: "thread.follow-up.send-now",
@@ -6562,18 +6589,19 @@ export default function ChatView(props: ChatViewProps) {
       snapshot.provider,
     );
     if (
-      (snapshot.provider === "gemini" || currentSteerSession?.provider === "gemini") &&
-      (snapshot.provider !== "gemini" ||
-        currentSteerSession?.provider !== "gemini" ||
-        currentSteerSession.status !== "running" ||
-        currentSteerSession.providerInstanceId !== snapshot.modelSelection.instanceId ||
-        currentSteerThread?.runtimeMode !== snapshot.runtimeMode ||
-        (currentSteerThread.interactionMode !== expectedGeminiInteractionMode &&
-          !(
-            expectedGeminiInteractionMode === DEFAULT_PROVIDER_INTERACTION_MODE &&
-            currentSteerThread.interactionMode === "gemini-bypass"
-          )) ||
-        currentSteerThread.modelSelection.model !== snapshot.modelSelection.model)
+      !canSteerMuseToThread(snapshot, activeThread.session, currentSteerThread) ||
+      ((snapshot.provider === "gemini" || currentSteerSession?.provider === "gemini") &&
+        (snapshot.provider !== "gemini" ||
+          currentSteerSession?.provider !== "gemini" ||
+          currentSteerSession.status !== "running" ||
+          currentSteerSession.providerInstanceId !== snapshot.modelSelection.instanceId ||
+          currentSteerThread?.runtimeMode !== snapshot.runtimeMode ||
+          (currentSteerThread.interactionMode !== expectedGeminiInteractionMode &&
+            !(
+              expectedGeminiInteractionMode === DEFAULT_PROVIDER_INTERACTION_MODE &&
+              currentSteerThread.interactionMode === "gemini-bypass"
+            )) ||
+          currentSteerThread.modelSelection.model !== snapshot.modelSelection.model))
     ) {
       // A steer inherits the existing native policy. Preserve any different
       // composer choice as an immutable follow-up for an idle turn.
@@ -7878,7 +7906,7 @@ export default function ChatView(props: ChatViewProps) {
     const pendingSteers = pendingSteerDispatchesForThread(
       pendingSteerDispatchByMessageIdRef.current,
       thread.id,
-    );
+    ).filter((pending) => pending.snapshot.provider === "codex");
     if (pendingSteers.length === 0) {
       return;
     }
@@ -7975,13 +8003,17 @@ export default function ChatView(props: ChatViewProps) {
         }
         const api = readEnvironmentApi(activeThread.environmentId);
         if (!api) return;
-        updateManualStopBarrier(activeThread.id, null);
         const action = decideQueuedFollowUpAction({
           phase: followUpQueuePhase,
           liveSteerSupported:
             serverItem.axiomCommand === undefined && activeProviderLiveSteerAvailable,
           canDispatchNow: true,
         });
+        if (action === "steer") {
+          const queued = mappedServerFollowUpItems.find((item) => item.id === itemId);
+          if (!queued || !canActivateServerSteer(activeThread, queued)) return;
+        }
+        updateManualStopBarrier(activeThread.id, null);
         const mode =
           action === "steer"
             ? ("steer" as const)
@@ -10445,7 +10477,12 @@ export default function ChatView(props: ChatViewProps) {
             environmentId,
             threadId: scheduledThreadId,
             modelSelection: scheduledModelSelection,
-            provider: activeProviderStatus ?? null,
+            // Scheduling targets the persisted choice even while a prior
+            // provider still owns the running turn.
+            provider:
+              providerStatuses.find(
+                (provider) => provider.instanceId === scheduledModelSelection.instanceId,
+              ) ?? null,
             unavailable: activeEnvironmentUnavailable,
           }
         : undefined,
@@ -10453,7 +10490,7 @@ export default function ChatView(props: ChatViewProps) {
       environmentId,
       scheduledThreadId,
       scheduledModelSelection,
-      activeProviderStatus,
+      providerStatuses,
       activeEnvironmentUnavailable,
     ],
   );
@@ -11344,9 +11381,7 @@ export default function ChatView(props: ChatViewProps) {
                 onOpenSubagentDetail={openSubagentDetail}
                 usage={sessionRailUsage}
                 rateLimits={sessionRailRateLimits}
-                showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(
-                  sessionRailProviderStatus,
-                )}
+                quotaStatus={accountQuotaStatus(sessionRailProviderStatus)}
                 quotaContext={sessionRailQuotaContext}
                 sessionQuota={railQuota}
                 geminiQuotaTarget={
@@ -11413,9 +11448,7 @@ export default function ChatView(props: ChatViewProps) {
               onOpenSubagentDetail={openSubagentDetail}
               usage={sessionRailUsage}
               rateLimits={sessionRailRateLimits}
-              showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(
-                sessionRailProviderStatus,
-              )}
+              quotaStatus={accountQuotaStatus(sessionRailProviderStatus)}
               quotaContext={sessionRailQuotaContext}
               sessionQuota={railQuota}
               geminiQuotaTarget={

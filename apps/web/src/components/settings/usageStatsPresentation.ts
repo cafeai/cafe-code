@@ -109,6 +109,8 @@ export function formatUsageProviderLabel(provider: ProviderDriverKind): string {
       return "Codex";
     case "claudeAgent":
       return "Claude";
+    case "muse":
+      return "Muse Code";
     case "opencode":
       return "OpenCode";
     default:

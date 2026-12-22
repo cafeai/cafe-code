@@ -943,6 +943,56 @@ describe("ProviderDaemonServer", () => {
       ),
   );
 
+  it.effect(
+    "only carries pre-write Muse steering refusals over the authenticated daemon RPC",
+    () => {
+      const tag = "muse-follow-up-not-admitted";
+      const service: ProviderServiceShape = {
+        ...mockProviderService,
+        steerTurn: (input) =>
+          Effect.fail(
+            new ProviderAdapterRequestError({
+              provider: input.input === "foreign" ? "gemini" : "muse",
+              method: input.input === "written" ? "turn/steer" : "steerTurn",
+              ...(input.input !== "unknown" ? { remoteErrorTag: tag } : {}),
+              detail: "Synthetic " + tag,
+            }),
+          ),
+      };
+      return Effect.gen(function* () {
+        const port = yield* startProviderDaemonServerOnEphemeralPort({
+          host: "127.0.0.1",
+          token: TEST_TOKEN,
+          version: "0.0.0-test",
+        });
+        for (const input of ["unsent", "foreign", "written", "unknown"]) {
+          const response = yield* retirementHttp(
+            port,
+            "/api/provider-daemon/rpc",
+            TEST_TOKEN,
+            encodeProviderJsonString({
+              method: "steerTurn",
+              commandId: "synthetic-muse-steering-refusal-" + input,
+              payload: {
+                threadId: "muse-thread",
+                input,
+                expectedTurnId: "root",
+                messageId: "msg",
+                intentSequence: 41,
+              },
+            }),
+          );
+          const envelope = decodeProviderDaemonRpcEnvelopeJson(response.text);
+          if (envelope.ok) return yield* Effect.die("Expected a synthetic refusal");
+          assert.equal(
+            envelope.error.tag,
+            input === "unsent" ? tag : "ProviderAdapterRequestError",
+          );
+        }
+      }).pipe(Effect.scoped, Effect.provide(makeProviderDaemonServerTestLayer(service)));
+    },
+  );
+
   it.effect("preserves ordinary opaque cursor data and strips unrelated unknown extras", () => {
     const seen: unknown[] = [];
     const service: ProviderServiceShape = {

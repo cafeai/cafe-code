@@ -350,7 +350,7 @@ describe("ProviderAccountQuotaDetails bounds", () => {
     mounted = await render(
       <ProviderAccountQuotaDetails
         presentation={geminiPresentation}
-        showAntigravityQuotaStatus
+        quotaStatus="gemini"
         layout="panel"
       />,
     );
@@ -375,7 +375,7 @@ describe("ProviderAccountQuotaDetails bounds", () => {
     mounted = await render(
       <ProviderAccountQuotaDetails
         presentation={geminiPresentation}
-        showAntigravityQuotaStatus
+        quotaStatus="gemini"
         layout="panel"
       />,
     );
@@ -402,7 +402,7 @@ describe("ProviderAccountQuotaDetails bounds", () => {
     await mounted.rerender(
       <ProviderAccountQuotaDetails
         presentation={singlePresentation}
-        showAntigravityQuotaStatus
+        quotaStatus="gemini"
         layout="panel"
       />,
     );

@@ -318,6 +318,40 @@ describe("Debug profile provider construction boundary", () => {
 });
 
 describe("ProviderInstanceRegistryLive — non-runtime settings", () => {
+  it.effect(
+    "reserves a single-login driver for its existing owner across duplicate additions and reordering",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeLifecycleDriver;
+        const driver = {
+          ...fixture.driver,
+          metadata: { ...fixture.driver.metadata, supportsMultipleInstances: false },
+        };
+        const first = ProviderInstanceId.make("account-a");
+        const second = ProviderInstanceId.make("account-b");
+        const entry = { driver: driver.driverKind };
+        const { registry, mutator } = yield* makeProviderInstanceRegistry({
+          drivers: [driver],
+          configMap: { [first]: entry, [second]: entry },
+        });
+        const owner = yield* registry.getInstance(first);
+        expect(owner).toBeDefined();
+        expect(yield* registry.getInstance(second)).toBeUndefined();
+        expect(yield* registry.listUnavailable).toMatchObject([
+          { instanceId: second, availability: "unavailable" },
+        ]);
+        yield* mutator.reconcile({ [second]: entry, [first]: entry });
+        expect(yield* registry.getInstance(first)).toBe(owner);
+        expect(fixture.counters.created).toBe(1);
+        expect(fixture.counters.closed).toBe(0);
+        yield* mutator.reconcile({ [second]: entry });
+        expect(fixture.counters.closed).toBe(1);
+        expect(fixture.counters.created).toBe(2);
+        expect(yield* registry.getInstance(second)).toBeDefined();
+        expect(yield* registry.listUnavailable).toEqual([]);
+      }),
+  );
+
   it.effect("retires the previous runtime when its driver changes", () =>
     Effect.gen(function* () {
       const fixture = yield* makeLifecycleDriver;

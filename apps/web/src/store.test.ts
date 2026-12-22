@@ -3871,6 +3871,38 @@ describe("incremental orchestration updates", () => {
     });
   });
 
+  it("retains the latest 64 Muse steer results outside the ordinary activity tail", () => {
+    const turnId = TurnId.make("muse-steers");
+    const activities: Thread["activities"] = Array.from({ length: 566 }, (_, index) => ({
+      id: EventId.make("event-" + String(index).padStart(3, "0")),
+      tone: "info",
+      kind: index < 66 ? "provider.turn.steer.muse-receipt" : "tool.completed",
+      summary: "Activity",
+      payload: index < 66 ? { messageId: "steer-" + index } : {},
+      turnId,
+      sequence: index + 1,
+      createdAt: "2026-02-27T00:01:00.000Z",
+    }));
+    const thread = makeThread({ activities });
+    const next = applyOrchestrationEvent(
+      makeState(thread),
+      makeEvent(
+        "thread.activity-appended",
+        {
+          threadId: thread.id,
+          activity: { ...activities[565]!, id: EventId.make("last"), sequence: 567 },
+        },
+        { sequence: 567 },
+      ),
+      localEnvironmentId,
+    );
+    expect(
+      threadsOf(next)[0]?.activities.filter(
+        (row) => row.kind === "provider.turn.steer.muse-receipt",
+      ),
+    ).toEqual(activities.slice(2, 66));
+  });
+
   it("retains ambient visibility and consumption metadata through the tail and detail replacement", () => {
     const olderTurnId = TurnId.make("turn-ambient-background-child");
     const currentTurnId = TurnId.make("turn-after-ambient-child");

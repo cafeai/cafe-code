@@ -190,7 +190,8 @@ import type {
 import { deriveLatestContextWindowSnapshot } from "../../lib/contextWindow";
 import { deriveGenerationRate } from "../../lib/generationRate";
 import {
-  shouldShowAntigravityQuotaStatus,
+  accountQuotaStatus,
+  type AccountQuotaStatus,
   shouldSurfaceProviderAccountRateLimits,
 } from "../../lib/codexRateLimits";
 import { formatProviderSkillDisplayName } from "../../providerSkillPresentation";
@@ -282,7 +283,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   compact: boolean;
   activeContextWindow: ReturnType<typeof deriveLatestContextWindowSnapshot>;
   accountRateLimits: ServerProvider["accountRateLimits"] | null;
-  showAntigravityQuotaStatus: boolean;
+  quotaStatus: AccountQuotaStatus | undefined;
   quotaContext?: ProviderQuotaContext | undefined;
   geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   usageResetAction: ReactNode;
@@ -319,13 +320,13 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
     <>
       {(props.activeContextWindow ||
         props.accountRateLimits ||
-        props.showAntigravityQuotaStatus ||
+        props.quotaStatus ||
         props.quotaContext) &&
       !props.sessionRailVisible ? (
         <ContextWindowMeter
           usage={props.activeContextWindow}
           accountRateLimits={props.accountRateLimits}
-          showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
+          quotaStatus={props.quotaStatus}
           quotaContext={props.quotaContext}
           geminiQuotaTarget={props.geminiQuotaTarget}
           subagentConcurrency={props.subagentConcurrency}
@@ -4735,9 +4736,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   compact={isComposerPrimaryActionsCompact}
                   activeContextWindow={activeContextWindow}
                   accountRateLimits={selectedAccountRateLimits}
-                  showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(
-                    selectedProviderStatus,
-                  )}
+                  quotaStatus={accountQuotaStatus(selectedProviderStatus)}
                   quotaContext={quotaContext}
                   geminiQuotaTarget={
                     commandsConnected
