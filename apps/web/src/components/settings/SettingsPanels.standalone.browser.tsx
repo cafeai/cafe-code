@@ -16,6 +16,7 @@ import {
 } from "@tanstack/react-router";
 import { page } from "vitest/browser";
 import { ArchivedThreadsPanel, RecentlyDeletedThreadsPanel } from "./SettingsPanels";
+import { toastManager } from "../ui/toast";
 import { useStore } from "../../store";
 import { writePrimaryEnvironmentDescriptor } from "../../environments/primary";
 import {
@@ -345,6 +346,45 @@ describe("standalone history settings", () => {
       expect(mocks.restore).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
+    }
+  });
+  it("shows error toasts without refreshing when unarchiveThread or restoreThread rejects on a disconnected server", async () => {
+    const toastAdd = vi.spyOn(toastManager, "add").mockReturnValue("toast-err");
+    try {
+      mocks.unarchive.mockRejectedValueOnce(
+        new Error("Environment API not found for environment history-primary-fixture"),
+      );
+      const archivedScreen = await render(<ArchivedThreadsPanel />);
+      try {
+        await archivedScreen.getByRole("button", { name: "Unarchive", exact: true }).click();
+        await vi.waitFor(() =>
+          expect(toastAdd).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "error", title: "Could not unarchive chat" }),
+          ),
+        );
+        expect(mocks.refreshArchived).not.toHaveBeenCalled();
+      } finally {
+        await archivedScreen.unmount();
+      }
+
+      toastAdd.mockClear();
+      mocks.restore.mockRejectedValueOnce(
+        new Error("Environment API not found for environment history-primary-fixture"),
+      );
+      const deletedScreen = await render(<RecentlyDeletedThreadsPanel />);
+      try {
+        await deletedScreen.getByRole("button", { name: "Restore", exact: true }).click();
+        await vi.waitFor(() =>
+          expect(toastAdd).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "error", title: "Could not restore chat" }),
+          ),
+        );
+        expect(mocks.refreshDeleted).not.toHaveBeenCalled();
+      } finally {
+        await deletedScreen.unmount();
+      }
+    } finally {
+      toastAdd.mockRestore();
     }
   });
 });

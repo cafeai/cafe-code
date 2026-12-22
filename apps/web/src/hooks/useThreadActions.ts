@@ -442,27 +442,51 @@ export function useThreadActions() {
     [getCurrentRouteThreadRef, resolveThreadTarget, router, uiLocale],
   );
 
-  const unarchiveThread = useCallback(async (target: ScopedThreadRef) => {
-    const api = readEnvironmentApi(target.environmentId);
-    if (!api) return;
-    await api.orchestration.dispatchCommand({
-      type: "thread.unarchive",
-      commandId: newCommandId(),
-      threadId: target.threadId,
-    });
-    refreshArchivedThreadsForEnvironment(target.environmentId);
-  }, []);
+  const unarchiveThread = useCallback(
+    async (target: ScopedThreadRef) => {
+      const api = readEnvironmentApi(target.environmentId);
+      if (!api) {
+        throw new Error(
+          uiText(
+            "Environment API not found for environment {environmentId}",
+            { environmentId: target.environmentId },
+            undefined,
+            uiLocale,
+          ),
+        );
+      }
+      await api.orchestration.dispatchCommand({
+        type: "thread.unarchive",
+        commandId: newCommandId(),
+        threadId: target.threadId,
+      });
+      refreshArchivedThreadsForEnvironment(target.environmentId);
+    },
+    [uiLocale],
+  );
 
-  const restoreThread = useCallback(async (target: ScopedThreadRef) => {
-    const api = readEnvironmentApi(target.environmentId);
-    if (!api) return;
-    await api.orchestration.dispatchCommand({
-      type: "thread.restore",
-      commandId: newCommandId(),
-      threadId: target.threadId,
-    });
-    refreshDeletedThreadsForEnvironment(target.environmentId);
-  }, []);
+  const restoreThread = useCallback(
+    async (target: ScopedThreadRef) => {
+      const api = readEnvironmentApi(target.environmentId);
+      if (!api) {
+        throw new Error(
+          uiText(
+            "Environment API not found for environment {environmentId}",
+            { environmentId: target.environmentId },
+            undefined,
+            uiLocale,
+          ),
+        );
+      }
+      await api.orchestration.dispatchCommand({
+        type: "thread.restore",
+        commandId: newCommandId(),
+        threadId: target.threadId,
+      });
+      refreshDeletedThreadsForEnvironment(target.environmentId);
+    },
+    [uiLocale],
+  );
 
   const hardDeleteThread = useCallback(
     async (

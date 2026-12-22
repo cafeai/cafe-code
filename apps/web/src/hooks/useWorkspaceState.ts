@@ -19,9 +19,143 @@ import { useCallback, useMemo } from "react";
 
 import { readEnvironmentApi } from "~/environmentApi";
 import { readPrimaryEnvironmentDescriptor } from "~/environments/primary";
+import { useSavedEnvironmentRuntimeStore } from "~/environments/runtime/catalog";
 import { useWorkspaceEnvironmentId } from "~/environments/workspace";
 import { getWorkspaceServerConfig, patchWorkspaceServerConfig } from "~/environments/workspaceApi";
 import { applyWorkspaceStateUpdated, getServerConfig, useServerConfig } from "~/rpc/serverState";
+
+interface WorkspaceOptimisticEntry {
+  readonly id: number;
+  readonly patch: ClientSettingsPatch;
+  status: "pending" | "committed";
+}
+
+interface WorkspaceOptimisticChain {
+  readonly environmentId: EnvironmentId;
+  authoritativeBase: WorkspaceStateSnapshot;
+  lastPublished: WorkspaceStateSnapshot;
+  readonly entries: Array<WorkspaceOptimisticEntry>;
+}
+
+let nextWorkspaceOptimisticEntryId = 1;
+const activeWorkspaceOptimisticChains = new Map<EnvironmentId, WorkspaceOptimisticChain>();
+
+export function __resetWorkspaceOptimisticStateForTests(): void {
+  activeWorkspaceOptimisticChains.clear();
+  nextWorkspaceOptimisticEntryId = 1;
+}
+
+function readWorkspaceStateForTarget(targetId: EnvironmentId): WorkspaceStateSnapshot | null {
+  const primary = getServerConfig();
+  if (primary?.environment.environmentId === targetId) {
+    return primary.workspaceState ?? null;
+  }
+  return (
+    useSavedEnvironmentRuntimeStore.getState().byId[targetId]?.serverConfig?.workspaceState ?? null
+  );
+}
+
+function writeWorkspaceStateForTarget(
+  targetId: EnvironmentId,
+  snapshot: WorkspaceStateSnapshot,
+): void {
+  const primary = getServerConfig();
+  if (primary?.environment.environmentId === targetId) {
+    applyWorkspaceStateUpdated(snapshot);
+    return;
+  }
+  const runtime = useSavedEnvironmentRuntimeStore.getState();
+  if (runtime.byId[targetId]?.serverConfig) {
+    patchWorkspaceServerConfig(targetId, { workspaceState: snapshot });
+  }
+}
+
+function applyWorkspacePatchToSnapshot(
+  base: WorkspaceStateSnapshot,
+  patch: ClientSettingsPatch,
+): WorkspaceStateSnapshot {
+  return {
+    ...base,
+    preferences: {
+      sidebarProjectGroupingMode:
+        patch.sidebarProjectGroupingMode ?? base.preferences.sidebarProjectGroupingMode,
+      sidebarProjectSortOrder:
+        patch.sidebarProjectSortOrder ?? base.preferences.sidebarProjectSortOrder,
+      sidebarThreadSortOrder:
+        patch.sidebarThreadSortOrder ?? base.preferences.sidebarThreadSortOrder,
+    },
+    hiddenSidebarProjectKeys: patch.hiddenSidebarProjectKeys ?? base.hiddenSidebarProjectKeys,
+    sidebarProjectGroupingOverrides:
+      patch.sidebarProjectGroupingOverrides ?? base.sidebarProjectGroupingOverrides,
+    favorites: patch.favorites ?? base.favorites,
+    providerModelPreferences: patch.providerModelPreferences ?? base.providerModelPreferences,
+    modelPricingOverrides: patch.modelPricingOverrides ?? base.modelPricingOverrides,
+    dismissedTaskAtriumErrors: patch.dismissedTaskAtriumErrors ?? base.dismissedTaskAtriumErrors,
+    dismissedProviderUpdateNotificationKeys:
+      patch.dismissedProviderUpdateNotificationKeys ?? base.dismissedProviderUpdateNotificationKeys,
+  };
+}
+
+function computeWorkspaceChainEffectiveValue(
+  chain: WorkspaceOptimisticChain,
+): WorkspaceStateSnapshot {
+  let value = chain.authoritativeBase;
+  for (const entry of chain.entries) {
+    value = applyWorkspacePatchToSnapshot(value, entry.patch);
+  }
+  return value;
+}
+
+function foldLeadingCommittedWorkspaceEntries(chain: WorkspaceOptimisticChain): void {
+  while (chain.entries.length > 0 && chain.entries[0]?.status === "committed") {
+    chain.entries.shift();
+  }
+}
+
+function pickHighestRevisionSnapshot(
+  snapshots: readonly WorkspaceStateSnapshot[],
+): WorkspaceStateSnapshot | null {
+  let best: WorkspaceStateSnapshot | null = null;
+  for (const snapshot of snapshots) {
+    if (best === null || snapshot.revision >= best.revision) {
+      best = snapshot;
+    }
+  }
+  return best;
+}
+
+function applyAuthoritativeSnapshotToTarget(
+  targetId: EnvironmentId,
+  snapshot: WorkspaceStateSnapshot,
+): void {
+  const activeChain = activeWorkspaceOptimisticChains.get(targetId);
+  const live = readWorkspaceStateForTarget(targetId);
+  if (activeChain && live === activeChain.lastPublished) {
+    if (snapshot.revision >= activeChain.authoritativeBase.revision) {
+      activeChain.authoritativeBase = snapshot;
+      const next = computeWorkspaceChainEffectiveValue(activeChain);
+      activeChain.lastPublished = next;
+      writeWorkspaceStateForTarget(targetId, next);
+    }
+    return;
+  }
+  if (activeChain) {
+    activeWorkspaceOptimisticChains.delete(targetId);
+  }
+  if (live === null || snapshot.revision > live.revision) {
+    writeWorkspaceStateForTarget(targetId, snapshot);
+  }
+}
+
+function invokeWorkspaceCall(
+  fn: () => Promise<WorkspaceStateSnapshot>,
+): Promise<WorkspaceStateSnapshot> {
+  try {
+    return Promise.resolve(fn());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
 
 function isPrimaryTarget(environmentId: EnvironmentId | null | undefined): boolean {
   return (
@@ -114,7 +248,7 @@ export function dispatchAtomicWorkspacePatch(input: {
           : {}),
       },
     };
-    calls.push(workspaceApi.updatePreferences(prefInput));
+    calls.push(invokeWorkspaceCall(() => workspaceApi.updatePreferences(prefInput)));
   }
 
   if (patch.hiddenSidebarProjectKeys !== undefined) {
@@ -122,12 +256,16 @@ export function dispatchAtomicWorkspacePatch(input: {
     const nextSet = new Set(patch.hiddenSidebarProjectKeys);
     for (const projectKey of nextSet) {
       if (!prevSet.has(projectKey)) {
-        calls.push(workspaceApi.setProjectHidden({ projectKey, hidden: true }));
+        calls.push(
+          invokeWorkspaceCall(() => workspaceApi.setProjectHidden({ projectKey, hidden: true })),
+        );
       }
     }
     for (const projectKey of prevSet) {
       if (!nextSet.has(projectKey)) {
-        calls.push(workspaceApi.setProjectHidden({ projectKey, hidden: false }));
+        calls.push(
+          invokeWorkspaceCall(() => workspaceApi.setProjectHidden({ projectKey, hidden: false })),
+        );
       }
     }
   }
@@ -140,7 +278,11 @@ export function dispatchAtomicWorkspacePatch(input: {
       const prevMode = prev[projectKey] ?? null;
       const nextMode = next[projectKey] ?? null;
       if (prevMode !== nextMode) {
-        calls.push(workspaceApi.setProjectGroupingOverride({ projectKey, mode: nextMode }));
+        calls.push(
+          invokeWorkspaceCall(() =>
+            workspaceApi.setProjectGroupingOverride({ projectKey, mode: nextMode }),
+          ),
+        );
       }
     }
   }
@@ -153,22 +295,26 @@ export function dispatchAtomicWorkspacePatch(input: {
     for (const [key, item] of nextMap) {
       if (!prevMap.has(key)) {
         calls.push(
-          workspaceApi.toggleModelFavorite({
-            provider: item.provider,
-            model: item.model,
-            favorite: true,
-          }),
+          invokeWorkspaceCall(() =>
+            workspaceApi.toggleModelFavorite({
+              provider: item.provider,
+              model: item.model,
+              favorite: true,
+            }),
+          ),
         );
       }
     }
     for (const [key, item] of prevMap) {
       if (!nextMap.has(key)) {
         calls.push(
-          workspaceApi.toggleModelFavorite({
-            provider: item.provider,
-            model: item.model,
-            favorite: false,
-          }),
+          invokeWorkspaceCall(() =>
+            workspaceApi.toggleModelFavorite({
+              provider: item.provider,
+              model: item.model,
+              favorite: false,
+            }),
+          ),
         );
       }
     }
@@ -183,11 +329,13 @@ export function dispatchAtomicWorkspacePatch(input: {
       const nextPref = next[instanceId as keyof typeof next];
       if (JSON.stringify(prevPref) !== JSON.stringify(nextPref)) {
         calls.push(
-          workspaceApi.setProviderModelPreferences({
-            instanceId: instanceId as WorkspaceSetProviderModelPreferencesInput["instanceId"],
-            hiddenModels: nextPref?.hiddenModels ?? [],
-            modelOrder: nextPref?.modelOrder ?? [],
-          }),
+          invokeWorkspaceCall(() =>
+            workspaceApi.setProviderModelPreferences({
+              instanceId: instanceId as WorkspaceSetProviderModelPreferencesInput["instanceId"],
+              hiddenModels: nextPref?.hiddenModels ?? [],
+              modelOrder: nextPref?.modelOrder ?? [],
+            }),
+          ),
         );
       }
     }
@@ -202,10 +350,12 @@ export function dispatchAtomicWorkspacePatch(input: {
       const nextVal = next[modelKey];
       if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
       calls.push(
-        workspaceApi.setModelPricingOverride({
-          modelKey,
-          override: nextVal ?? null,
-        }),
+        invokeWorkspaceCall(() =>
+          workspaceApi.setModelPricingOverride({
+            modelKey,
+            override: nextVal ?? null,
+          }),
+        ),
       );
     }
   }
@@ -216,7 +366,7 @@ export function dispatchAtomicWorkspacePatch(input: {
     const prevSet = new Set(current.dismissedTaskAtriumErrors.map(errorKey));
     const added = patch.dismissedTaskAtriumErrors.filter((d) => !prevSet.has(errorKey(d)));
     if (added.length > 0) {
-      calls.push(workspaceApi.dismissErrors({ dismissals: added }));
+      calls.push(invokeWorkspaceCall(() => workspaceApi.dismissErrors({ dismissals: added })));
     }
   }
 
@@ -224,56 +374,103 @@ export function dispatchAtomicWorkspacePatch(input: {
     const prevSet = new Set(current.dismissedProviderUpdateNotificationKeys);
     for (const key of patch.dismissedProviderUpdateNotificationKeys) {
       if (!prevSet.has(key)) {
-        calls.push(workspaceApi.dismissProviderUpdate({ key }));
+        calls.push(invokeWorkspaceCall(() => workspaceApi.dismissProviderUpdate({ key })));
       }
     }
   }
 
   if (calls.length === 0) return true;
 
-  // Apply optimistic snapshot immediately on local store.
-  if (config.workspaceState) {
-    const optimistic: WorkspaceStateSnapshot = {
-      ...config.workspaceState,
-      preferences: {
-        sidebarProjectGroupingMode:
-          patch.sidebarProjectGroupingMode ??
-          config.workspaceState.preferences.sidebarProjectGroupingMode,
-        sidebarProjectSortOrder:
-          patch.sidebarProjectSortOrder ??
-          config.workspaceState.preferences.sidebarProjectSortOrder,
-        sidebarThreadSortOrder:
-          patch.sidebarThreadSortOrder ?? config.workspaceState.preferences.sidebarThreadSortOrder,
-      },
-      hiddenSidebarProjectKeys:
-        patch.hiddenSidebarProjectKeys ?? config.workspaceState.hiddenSidebarProjectKeys,
-      sidebarProjectGroupingOverrides:
-        patch.sidebarProjectGroupingOverrides ??
-        config.workspaceState.sidebarProjectGroupingOverrides,
-      favorites: patch.favorites ?? config.workspaceState.favorites,
-      providerModelPreferences:
-        patch.providerModelPreferences ?? config.workspaceState.providerModelPreferences,
-      modelPricingOverrides:
-        patch.modelPricingOverrides ?? config.workspaceState.modelPricingOverrides,
-      dismissedTaskAtriumErrors:
-        patch.dismissedTaskAtriumErrors ?? config.workspaceState.dismissedTaskAtriumErrors,
-      dismissedProviderUpdateNotificationKeys:
-        patch.dismissedProviderUpdateNotificationKeys ??
-        config.workspaceState.dismissedProviderUpdateNotificationKeys,
+  // Apply optimistic snapshot immediately on local store, bound to this exact
+  // target environment so later failures roll back without clobbering newer
+  // authoritative snapshots, overlapping committed writes, or another server.
+  let ownedChain: WorkspaceOptimisticChain | null = null;
+  let ownedEntryId: number | null = null;
+  const currentWorkspaceState = readWorkspaceStateForTarget(targetId);
+  if (currentWorkspaceState) {
+    const entryId = nextWorkspaceOptimisticEntryId++;
+    const entry: WorkspaceOptimisticEntry = {
+      id: entryId,
+      patch,
+      status: "pending",
     };
-    applyWorkspaceStateSnapshotToStore(input.environmentId, optimistic);
+    const existingChain = activeWorkspaceOptimisticChains.get(targetId);
+    if (existingChain && existingChain.lastPublished === currentWorkspaceState) {
+      ownedChain = existingChain;
+      ownedChain.entries.push(entry);
+    } else {
+      ownedChain = {
+        environmentId: targetId,
+        authoritativeBase: currentWorkspaceState,
+        lastPublished: currentWorkspaceState,
+        entries: [entry],
+      };
+      activeWorkspaceOptimisticChains.set(targetId, ownedChain);
+    }
+    ownedEntryId = entryId;
+    const optimistic = computeWorkspaceChainEffectiveValue(ownedChain);
+    ownedChain.lastPublished = optimistic;
+    writeWorkspaceStateForTarget(targetId, optimistic);
   }
 
-  void Promise.all(calls)
-    .then((snapshots) => {
-      const latest = snapshots.at(-1);
-      if (latest) {
-        applyWorkspaceStateSnapshotToStore(input.environmentId, latest);
+  void Promise.allSettled(calls).then((results) => {
+    const fulfilledSnapshots: WorkspaceStateSnapshot[] = [];
+    let hasRejection = false;
+    let firstRejection: unknown = undefined;
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        fulfilledSnapshots.push(result.value);
+      } else if (!hasRejection) {
+        hasRejection = true;
+        firstRejection = result.reason;
       }
-    })
-    .catch((error) => {
-      input.onError?.(error);
-    });
+    }
+    const bestSnapshot = pickHighestRevisionSnapshot(fulfilledSnapshots);
+
+    const activeChain = activeWorkspaceOptimisticChains.get(targetId);
+    const live = readWorkspaceStateForTarget(targetId);
+
+    if (
+      ownedChain !== null &&
+      ownedEntryId !== null &&
+      activeChain === ownedChain &&
+      live === ownedChain.lastPublished
+    ) {
+      if (bestSnapshot && bestSnapshot.revision >= ownedChain.authoritativeBase.revision) {
+        ownedChain.authoritativeBase = bestSnapshot;
+      }
+      const entryIndex = ownedChain.entries.findIndex((item) => item.id === ownedEntryId);
+      if (entryIndex !== -1) {
+        if (hasRejection) {
+          ownedChain.entries.splice(entryIndex, 1);
+        } else {
+          ownedChain.entries[entryIndex]!.status = "committed";
+        }
+        foldLeadingCommittedWorkspaceEntries(ownedChain);
+      }
+      if (ownedChain.entries.length === 0) {
+        activeWorkspaceOptimisticChains.delete(targetId);
+        writeWorkspaceStateForTarget(targetId, ownedChain.authoritativeBase);
+      } else {
+        const next = computeWorkspaceChainEffectiveValue(ownedChain);
+        ownedChain.lastPublished = next;
+        writeWorkspaceStateForTarget(targetId, next);
+      }
+    } else {
+      // Either no optimistic chain was started, an external authoritative
+      // snapshot superseded it, or a newer chain replaced it.
+      if (ownedChain !== null && activeChain === ownedChain) {
+        activeWorkspaceOptimisticChains.delete(targetId);
+      }
+      if (bestSnapshot) {
+        applyAuthoritativeSnapshotToTarget(targetId, bestSnapshot);
+      }
+    }
+
+    if (hasRejection) {
+      input.onError?.(firstRejection);
+    }
+  });
 
   return true;
 }
@@ -294,11 +491,11 @@ export function useWorkspaceState(options?: { readonly environmentId?: Environme
     ): Promise<WorkspaceStateSnapshot | null> => {
       const targetId = resolveTargetEnvironmentId(environmentId);
       const workspace = targetId ? readEnvironmentApi(targetId)?.workspace : undefined;
-      if (!workspace) return null;
+      if (!workspace || !targetId) return null;
       const promise = fn(workspace);
       if (!promise) return null;
       const next = await promise;
-      applyWorkspaceStateSnapshotToStore(environmentId, next);
+      applyAuthoritativeSnapshotToTarget(targetId, next);
       return next;
     },
     [environmentId],
