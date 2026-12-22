@@ -42,11 +42,31 @@ export function resolveThreadActionProjectRef(
   return context.defaultProjectRef;
 }
 
-function buildContextualThreadOptions(context: ChatThreadActionContext): NewThreadOptions {
+function resolveMatchingContextSource(
+  context: ChatThreadActionContext,
+  projectRef: ScopedProjectRef,
+): ThreadContextLike | null {
+  const source = context.activeThread ?? context.activeDraftThread;
+  if (
+    !source ||
+    source.environmentId !== projectRef.environmentId ||
+    source.projectId !== projectRef.projectId
+  ) {
+    return null;
+  }
+  return source;
+}
+
+function buildContextualThreadOptions(
+  context: ChatThreadActionContext,
+  projectRef: ScopedProjectRef,
+): NewThreadOptions {
+  const source = resolveMatchingContextSource(context, projectRef);
+  // Always return explicit nulls when no matching source exists so handleNewThread
+  // clears any stale cross-project branch/worktree on an existing project draft.
   return {
-    branch: context.activeThread?.branch ?? context.activeDraftThread?.branch ?? null,
-    worktreePath:
-      context.activeThread?.worktreePath ?? context.activeDraftThread?.worktreePath ?? null,
+    branch: source?.branch ?? null,
+    worktreePath: source?.worktreePath ?? null,
   };
 }
 
@@ -54,7 +74,7 @@ export async function startNewThreadInProjectFromContext(
   context: ChatThreadActionContext,
   projectRef: ScopedProjectRef,
 ): Promise<void> {
-  await context.handleNewThread(projectRef, buildContextualThreadOptions(context));
+  await context.handleNewThread(projectRef, buildContextualThreadOptions(context, projectRef));
 }
 
 export async function startNewThreadFromContext(
