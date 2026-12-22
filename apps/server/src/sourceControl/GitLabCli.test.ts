@@ -90,4 +90,35 @@ layer("GitLabCli.layer", (it) => {
       assert.equal(error.message.includes("repository not found"), true);
     }),
   );
+
+  it.effect("terminates options before passing the encoded repository endpoint", () =>
+    Effect.gen(function* () {
+      mockedRun.mockReturnValueOnce(
+        Effect.succeed(
+          processOutput(
+            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            JSON.stringify({
+              path_with_namespace: "-group/-repo",
+              web_url: "https://gitlab.com/-group/-repo",
+              http_url_to_repo: "https://gitlab.com/-group/-repo.git",
+              ssh_url_to_repo: "git@gitlab.com:-group/-repo.git",
+            }),
+          ),
+        ),
+      );
+
+      const glab = yield* GitLabCli.GitLabCli;
+      yield* glab.getRepositoryCloneUrls({
+        cwd: "/repo",
+        repository: "-group/-repo",
+      });
+
+      assert.strictEqual(mockedRun.mock.calls.length, 1);
+      assert.deepStrictEqual(mockedRun.mock.calls[0]?.[0].args, [
+        "api",
+        "--",
+        "projects/-group%2F-repo",
+      ]);
+    }),
+  );
 });

@@ -88,4 +88,40 @@ describe("AzureDevOpsCli.layer", () => {
       assert.equal(error.message.includes("not authenticated"), true);
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect("binds option-like repository names with --repository=", () =>
+    Effect.gen(function* () {
+      mockRun.mockReturnValueOnce(
+        Effect.succeed(
+          processOutput(
+            // @effect-diagnostics-next-line preferSchemaOverJson:off
+            JSON.stringify({
+              name: "--organization=https://evil.example",
+              webUrl: "https://dev.azure.com/acme/project/_git/repo",
+              remoteUrl: "https://dev.azure.com/acme/project/_git/repo",
+              sshUrl: "git@ssh.dev.azure.com:v3/acme/project/repo",
+            }),
+          ),
+        ),
+      );
+
+      const az = yield* AzureDevOpsCli.AzureDevOpsCli;
+      yield* az.getRepositoryCloneUrls({
+        cwd: "/repo",
+        repository: "--organization=https://evil.example",
+      });
+
+      assert.strictEqual(mockRun.mock.calls.length, 1);
+      assert.deepStrictEqual(mockRun.mock.calls[0]?.[0].args, [
+        "repos",
+        "show",
+        "--detect",
+        "true",
+        "--repository=--organization=https://evil.example",
+        "--only-show-errors",
+        "--output",
+        "json",
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
 });

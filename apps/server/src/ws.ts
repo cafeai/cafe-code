@@ -50,6 +50,7 @@ import {
   ServerProviderLoginError,
   ServerProviderUpdateError,
   ServerSystemPromptFileError,
+  SourceControlRepositoryError,
   WorkspaceStateError,
   DictationError,
   ProviderInteractionError,
@@ -3293,7 +3294,14 @@ const makeWsRpcLayer = (
         [WS_METHODS.sourceControlLookupRepository]: (input) =>
           observeRpcEffect(
             WS_METHODS.sourceControlLookupRepository,
-            sourceControlRepositories.lookupRepository(input),
+            requireActiveSession(
+              () =>
+                new SourceControlRepositoryError({
+                  provider: input.provider,
+                  operation: "lookupRepository",
+                  detail: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(sourceControlRepositories.lookupRepository(input))),
             {
               "rpc.aggregate": "source-control",
             },
@@ -3301,7 +3309,14 @@ const makeWsRpcLayer = (
         [WS_METHODS.sourceControlCloneRepository]: (input) =>
           observeRpcEffect(
             WS_METHODS.sourceControlCloneRepository,
-            sourceControlRepositories.cloneRepository(input),
+            requireActiveSession(
+              () =>
+                new SourceControlRepositoryError({
+                  provider: input.provider ?? "unknown",
+                  operation: "cloneRepository",
+                  detail: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(sourceControlRepositories.cloneRepository(input))),
             {
               "rpc.aggregate": "source-control",
             },

@@ -7521,6 +7521,123 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
+  it.effect(
+    "requires an active session for sourceControl.lookupRepository and sourceControl.cloneRepository while allowing active client sessions",
+    () =>
+      Effect.gen(function* () {
+        const liveClock = yield* Clock.Clock;
+        let now = TEST_EPOCH.epochMilliseconds;
+        const admissionClock: Clock.Clock = {
+          currentTimeMillisUnsafe: () => now,
+          currentTimeMillis: Effect.sync(() => now),
+          currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+          monotonicTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+          currentTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+          monotonicTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
+          sleep: (duration) => liveClock.sleep(duration),
+        };
+        let lookupCalls = 0;
+        let cloneCalls = 0;
+        yield* Effect.gen(function* () {
+          yield* buildAppUnderTest({
+            config: {
+              host: "0.0.0.0",
+            },
+            layers: {
+              sourceControlRepositoryService: {
+                lookupRepository: () =>
+                  Effect.sync(() => {
+                    lookupCalls += 1;
+                    return {
+                      provider: "github" as const,
+                      nameWithOwner: "octocat/repo",
+                      url: "https://github.com/octocat/repo",
+                      sshUrl: "git@github.com:octocat/repo.git",
+                    };
+                  }),
+                cloneRepository: (input) =>
+                  Effect.sync(() => {
+                    cloneCalls += 1;
+                    return {
+                      cwd: input.destinationPath,
+                      remoteUrl: input.remoteUrl ?? "https://github.com/octocat/repo",
+                      repository: null,
+                    };
+                  }),
+              },
+            },
+          });
+
+          const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+          const pairingResponse = yield* HttpClient.post("/api/auth/pairing-token", {
+            headers: { cookie: ownerCookie },
+          });
+          assert.equal(pairingResponse.status, 200);
+          const pairingBody = (yield* pairingResponse.json) as { readonly credential: string };
+          const clientBootstrap = yield* bootstrapBrowserSession(pairingBody.credential);
+          assert.equal(clientBootstrap.response.status, 200);
+          const clientCookie = clientBootstrap.cookie?.split(";")[0] ?? "";
+          assert.isNotEmpty(clientCookie);
+          const clientExpiresAt = Date.parse(clientBootstrap.body.expiresAt);
+          assert.isTrue(Number.isFinite(clientExpiresAt));
+          assert.isAbove(clientExpiresAt, now);
+
+          const clientWsUrl = appendSessionCookieToWsUrl(
+            yield* getWsServerUrl("/ws", { authenticated: false }),
+            clientCookie,
+          );
+
+          yield* Effect.scoped(
+            withWsRpcClient(clientWsUrl, (client) =>
+              Effect.gen(function* () {
+                // Active client session is allowed for both lookup and clone (not owner-only).
+                const lookupResult = yield* client[WS_METHODS.sourceControlLookupRepository]({
+                  provider: "github",
+                  repository: "octocat/repo",
+                });
+                assert.equal(lookupResult.nameWithOwner, "octocat/repo");
+                assert.equal(lookupCalls, 1);
+
+                const cloneResult = yield* client[WS_METHODS.sourceControlCloneRepository]({
+                  remoteUrl: "https://github.com/octocat/repo",
+                  destinationPath: "/tmp/cloned-repo",
+                });
+                assert.equal(cloneResult.cwd, "/tmp/cloned-repo");
+                assert.equal(cloneCalls, 1);
+
+                // Expire the client session while the WebSocket remains open.
+                now = clientExpiresAt;
+
+                const expiredLookup = yield* client[WS_METHODS.sourceControlLookupRepository]({
+                  provider: "github",
+                  repository: "octocat/repo",
+                }).pipe(Effect.result);
+                assertTrue(expiredLookup._tag === "Failure");
+                assertTrue(expiredLookup.failure._tag === "SourceControlRepositoryError");
+                assert.equal(
+                  expiredLookup.failure.detail,
+                  "The authenticated session is no longer active.",
+                );
+                assert.equal(lookupCalls, 1);
+
+                const expiredClone = yield* client[WS_METHODS.sourceControlCloneRepository]({
+                  remoteUrl: "https://github.com/octocat/repo",
+                  destinationPath: "/tmp/expired-clone",
+                }).pipe(Effect.result);
+                assertTrue(expiredClone._tag === "Failure");
+                assertTrue(expiredClone.failure._tag === "SourceControlRepositoryError");
+                assert.equal(
+                  expiredClone.failure.detail,
+                  "The authenticated session is no longer active.",
+                );
+                assert.equal(cloneCalls, 1);
+              }),
+            ),
+          );
+        }).pipe(Effect.provideService(Clock.Clock, admissionClock));
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
   it.effect("routes websocket rpc shell.openInEditor", () =>
     Effect.gen(function* () {
       let openedInput: { cwd: string; editor: EditorId } | null = null;

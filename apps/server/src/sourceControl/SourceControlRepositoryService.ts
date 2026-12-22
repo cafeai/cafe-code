@@ -221,7 +221,7 @@ export const make = Effect.fn("makeSourceControlRepositoryService")(function* ()
         operation: "SourceControlRepositoryService.cloneRepository",
         command: "git",
         cwd: preparedDestination.parentPath,
-        args: ["clone", remoteUrl, preparedDestination.directoryName],
+        args: ["clone", "--", remoteUrl, preparedDestination.directoryName],
         timeoutMs: 120_000,
         maxOutputBytes: 256 * 1024,
       })

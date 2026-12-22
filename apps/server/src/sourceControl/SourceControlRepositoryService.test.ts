@@ -122,7 +122,7 @@ for (const { protocol, repositoryInput, remoteUrl } of [
         assert.deepStrictEqual(cloneCalls, [
           {
             cwd: parent,
-            args: ["clone", remoteUrl, "t3code"],
+            args: ["clone", "--", remoteUrl, "t3code"],
           },
         ]);
       }).pipe(
@@ -189,7 +189,8 @@ for (const { stderrDetail, exitCode, detail } of [
         assert.strictEqual(error.cause, vcsError);
         assert.strictEqual(calls.length, 1);
         assert.strictEqual(calls[0]?.command, "git");
-        assert.deepStrictEqual(calls[0]?.args, ["clone", CLONE_URLS.sshUrl, "t3code"]);
+        assert.strictEqual(calls[0]?.args.length, 4);
+        assert.deepStrictEqual(calls[0]?.args, ["clone", "--", CLONE_URLS.sshUrl, "t3code"]);
         assert.strictEqual(calls[0]?.allowNonZeroExit, undefined);
         assert.strictEqual(calls[0]?.env, undefined);
       }).pipe(
@@ -209,3 +210,96 @@ for (const { stderrDetail, exitCode, detail } of [
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 }
+
+const realGitLayer = SourceControlRepositoryService.layer.pipe(
+  Layer.provide(
+    Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+      get: () => Effect.succeed(makeProvider()),
+    }),
+  ),
+  Layer.provide(VcsProcess.layer),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-source-control-real-git-" })),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const runIsolatedGit = (cwd: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    return yield* vcsProcess.run({
+      operation: "test.git",
+      command: "git",
+      cwd,
+      args,
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+  }).pipe(Effect.provide(VcsProcess.layer));
+
+it.effect("treats option-like destination names and remote URLs as positional git clone args", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tempRoot = yield* fs.makeTempDirectoryScoped({
+      prefix: "cafe-source-control-real-clone-",
+    });
+    const sourceRepo = path.join(tempRoot, "source-repo");
+    const cloneParent = path.join(tempRoot, "clones");
+    yield* fs.makeDirectory(sourceRepo, { recursive: true });
+    yield* fs.makeDirectory(cloneParent, { recursive: true });
+
+    yield* runIsolatedGit(sourceRepo, ["init"]);
+    yield* fs.writeFileString(path.join(sourceRepo, "README.md"), "hello from source\n");
+    yield* runIsolatedGit(sourceRepo, ["add", "README.md"]);
+    yield* runIsolatedGit(sourceRepo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "initial commit",
+    ]);
+
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+
+    // Leading-dash destination that looks like --upload-pack must create a directory, never execute.
+    const optionMarker = path.join(cloneParent, "option-marker");
+    const optionDestination = path.join(cloneParent, "--upload-pack=touch option-marker");
+    const optionClone = yield* service.cloneRepository({
+      remoteUrl: sourceRepo,
+      destinationPath: optionDestination,
+    });
+    assert.strictEqual(optionClone.cwd, optionDestination);
+    assert.strictEqual(yield* fs.exists(optionMarker), false);
+    assert.strictEqual(
+      yield* fs.readFileString(path.join(optionDestination, "README.md")),
+      "hello from source\n",
+    );
+
+    // Folder names with spaces and leading dashes still clone normally.
+    const dashedSpacedDestination = path.join(cloneParent, "-my cloned repo");
+    const dashedClone = yield* service.cloneRepository({
+      remoteUrl: sourceRepo,
+      destinationPath: dashedSpacedDestination,
+    });
+    assert.strictEqual(dashedClone.cwd, dashedSpacedDestination);
+    assert.strictEqual(
+      yield* fs.readFileString(path.join(dashedSpacedDestination, "README.md")),
+      "hello from source\n",
+    );
+
+    // Leading-dash remoteUrl must not be interpreted as a git option either.
+    const remoteMarker = path.join(cloneParent, "remote-marker");
+    const remoteError = yield* service
+      .cloneRepository({
+        remoteUrl: "--upload-pack=touch remote-marker",
+        destinationPath: path.join(cloneParent, "from-option-remote"),
+      })
+      .pipe(Effect.flip);
+    assert.instanceOf(remoteError, SourceControlRepositoryError);
+    assert.strictEqual(yield* fs.exists(remoteMarker), false);
+  }).pipe(Effect.provide(realGitLayer)),
+);
