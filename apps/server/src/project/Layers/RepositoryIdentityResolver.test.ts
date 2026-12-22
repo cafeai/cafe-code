@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
 
 import * as ProcessRunner from "../../processRunner.ts";
@@ -15,6 +16,8 @@ import {
   RepositoryIdentityResolverLive,
   repositoryIdentityFromRemoteOutput,
 } from "./RepositoryIdentityResolver.ts";
+
+const encodeIdentityJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -181,5 +184,134 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(refreshed?.name).toBe("t3code-next");
       expect(loadCount).toBe(2);
     }).pipe(Effect.provide(Layer.merge(TestClock.layer(), layer)));
+  });
+
+  it("strips embedded credentials from returned remoteUrl and canonicalKey across HTTPS, SSH, SCP, and malformed URLs", () => {
+    const cases = [
+      {
+        name: "HTTPS user and token",
+        rawUrl: "https://oauth2:ghp_syntheticSecret123@github.com/T3Tools/t3code.git",
+        expectedRemoteUrl: "https://github.com/T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: ["oauth2", "ghp_syntheticSecret123"],
+      },
+      {
+        name: "HTTPS token-only userinfo with query and fragment",
+        rawUrl:
+          "https://glpat_syntheticToken@gitlab.com/T3Tools/platform/t3code.git?private_token=syntheticQuery#frag",
+        expectedRemoteUrl: "https://gitlab.com/T3Tools/platform/t3code.git",
+        expectedCanonicalKey: "gitlab.com/t3tools/platform/t3code",
+        expectedProvider: "gitlab",
+        forbidden: ["glpat_syntheticToken", "syntheticQuery", "#frag"],
+      },
+      {
+        name: "Azure DevOps HTTPS with embedded PAT",
+        rawUrl: "https://syntheticUser:syntheticPat@dev.azure.com/acme/project/_git/repo",
+        expectedRemoteUrl: "https://dev.azure.com/acme/project/_git/repo",
+        expectedCanonicalKey: "dev.azure.com/acme/project/_git/repo",
+        expectedProvider: "azure-devops",
+        forbidden: ["syntheticUser", "syntheticPat"],
+      },
+      {
+        name: "standard SSH URL with git user preserved",
+        rawUrl: "ssh://git@github.com:2222/T3Tools/t3code.git",
+        expectedRemoteUrl: "ssh://git@github.com:2222/T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: [],
+      },
+      {
+        name: "SSH URL with embedded password",
+        rawUrl: "ssh://alice:syntheticSshPass@github.com:2222/T3Tools/t3code.git",
+        expectedRemoteUrl: "ssh://github.com:2222/T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: ["alice", "syntheticSshPass"],
+      },
+      {
+        name: "standard SCP SSH remote preserved",
+        rawUrl: "git@github.com:T3Tools/t3code.git",
+        expectedRemoteUrl: "git@github.com:T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: [],
+      },
+      {
+        name: "credential-bearing SCP SSH remote",
+        rawUrl: "alice:syntheticScpPass@github.com:T3Tools/t3code.git",
+        expectedRemoteUrl: "github.com:T3Tools/t3code.git",
+        expectedCanonicalKey: "github.com/t3tools/t3code",
+        expectedProvider: "github",
+        forbidden: ["alice", "syntheticScpPass"],
+      },
+      {
+        name: "single-segment path HTTPS remote with credentials",
+        rawUrl: "https://alice:syntheticSingleSecret@git.internal/repo.git",
+        expectedRemoteUrl: "https://git.internal/repo.git",
+        expectedCanonicalKey: "https://git.internal/repo",
+        expectedProvider: "unknown",
+        forbidden: ["alice", "syntheticSingleSecret"],
+      },
+      {
+        name: "malformed URL with unescaped @ and invalid port",
+        rawUrl: "https://alice:p@ss:syntheticBad@github.com:notaport/T3Tools/t3code.git",
+        expectedRemoteUrl: "https://github.com:notaport/T3Tools/t3code.git",
+        expectedCanonicalKey: "https://github.com:notaport/t3tools/t3code",
+        expectedProvider: undefined,
+        forbidden: ["alice", "syntheticBad", "p@ss"],
+      },
+      {
+        name: "degenerate credential-only URL",
+        rawUrl: "https://syntheticOnlySecret@",
+        expectedRemoteUrl: "https://redacted",
+        expectedCanonicalKey: "https://redacted",
+        expectedProvider: undefined,
+        forbidden: ["syntheticOnlySecret"],
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const identity = repositoryIdentityFromRemoteOutput(
+        `origin ${testCase.rawUrl} (fetch)`,
+        "/repo",
+      );
+      expect(identity, testCase.name).not.toBeNull();
+      expect(identity?.locator.remoteUrl, testCase.name).toBe(testCase.expectedRemoteUrl);
+      expect(identity?.canonicalKey, testCase.name).toBe(testCase.expectedCanonicalKey);
+      if (testCase.expectedProvider !== undefined) {
+        expect(identity?.provider, testCase.name).toBe(testCase.expectedProvider);
+      }
+      const serialized = encodeIdentityJson(identity);
+      for (const secret of testCase.forbidden) {
+        expect(serialized, `${testCase.name} leaked ${secret}`).not.toContain(secret);
+      }
+    }
+  });
+
+  it.effect("caches only scrubbed repository identities without raw remote credentials", () => {
+    let loadCount = 0;
+    const layer = makeRepositoryIdentityResolverTestLayer({
+      positiveCacheTtl: Duration.minutes(1),
+      resolveCacheKey: () => Effect.succeed("/repo"),
+      resolveFromCacheKey: (rootPath) =>
+        Effect.sync(() => {
+          loadCount += 1;
+          return repositoryIdentityFromRemoteOutput(
+            "origin https://oauth2:ghp_syntheticCachedSecret@github.com/T3Tools/t3code.git (fetch)",
+            rootPath,
+          );
+        }),
+    });
+
+    return Effect.gen(function* () {
+      const resolver = yield* RepositoryIdentityResolver;
+      const first = yield* resolver.resolve("/workspace");
+      const second = yield* resolver.resolve("/workspace");
+      expect(loadCount).toBe(1);
+      expect(first?.locator.remoteUrl).toBe("https://github.com/T3Tools/t3code.git");
+      expect(second?.locator.remoteUrl).toBe("https://github.com/T3Tools/t3code.git");
+      expect(encodeIdentityJson(second)).not.toContain("ghp_syntheticCachedSecret");
+    }).pipe(Effect.provide(layer));
   });
 });

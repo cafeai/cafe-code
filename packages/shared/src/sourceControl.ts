@@ -24,10 +24,72 @@ export function selectSourceControlCloneUrl(
 }
 
 /**
+ * Strip embedded credentials, query parameters, and fragments from a Git remote
+ * address while preserving clean HTTPS/SSH/SCP repository links and local paths.
+ */
+export function sanitizeGitRemoteUrl(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return trimmed;
+  }
+
+  const schemeMatch = /^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i.exec(trimmed);
+  if (schemeMatch) {
+    const [, schemePrefix = "", rest = ""] = schemeMatch;
+    try {
+      const url = new URL(trimmed);
+      const keepStandardSshGitUser =
+        url.protocol === "ssh:" && url.username === "git" && url.password === "";
+      if (!keepStandardSshGitUser) {
+        url.username = "";
+        url.password = "";
+      }
+      url.search = "";
+      url.hash = "";
+      if (url.protocol !== "file:" && url.hostname.length === 0) {
+        return `${schemePrefix}redacted`;
+      }
+      return url.toString();
+    } catch {
+      const withoutQuery = rest.split(/[?#]/, 1)[0] ?? "";
+      const slashIndex = withoutQuery.indexOf("/");
+      const authority = slashIndex >= 0 ? withoutQuery.slice(0, slashIndex) : withoutQuery;
+      const pathPart = slashIndex >= 0 ? withoutQuery.slice(slashIndex) : "";
+      const atIndex = authority.lastIndexOf("@");
+      const hostPort = atIndex >= 0 ? authority.slice(atIndex + 1) : authority;
+      if (hostPort.length === 0) {
+        return `${schemePrefix}redacted`;
+      }
+      return `${schemePrefix}${hostPort}${pathPart}`;
+    }
+  }
+
+  // SCP-style or schemeless host address (e.g. `git@github.com:org/repo.git` or
+  // `user:token@github.com:org/repo.git`), excluding local paths starting with `/`.
+  const slashIndex = trimmed.indexOf("/");
+  const authorityPrefix = slashIndex >= 0 ? trimmed.slice(0, slashIndex) : trimmed;
+  const atIndex = authorityPrefix.lastIndexOf("@");
+  if (atIndex >= 0) {
+    const userinfo = trimmed.slice(0, atIndex);
+    const afterAt = trimmed.slice(atIndex + 1);
+    const stripped = afterAt.split(/[?#]/, 1)[0] ?? "";
+    if (stripped.length === 0) {
+      return "redacted";
+    }
+    if (userinfo === "git" && /^[^:/\s]+:.+/.test(stripped)) {
+      return `git@${stripped}`;
+    }
+    return stripped;
+  }
+
+  return trimmed;
+}
+
+/**
  * Normalize a git remote URL into a stable comparison key.
  */
 export function normalizeGitRemoteUrl(value: string): string {
-  const normalized = value
+  const normalized = sanitizeGitRemoteUrl(value)
     .trim()
     .replace(/\/+$/g, "")
     .replace(/\.git$/i, "")
@@ -48,16 +110,19 @@ export function normalizeGitRemoteUrl(value: string): string {
     }
   }
 
-  const scpStyleHostAndPath = /^git@([^:/\s]+)[:/]([^/\s]+(?:\/[^/\s]+)+)$/i.exec(normalized);
-  if (scpStyleHostAndPath?.[1] && scpStyleHostAndPath[2]) {
-    return `${scpStyleHostAndPath[1]}/${scpStyleHostAndPath[2]}`;
+  const scpStyleHostAndPath = /^(?:git@([^:/\s]+)[:/]|([^:/\s]+):)([^/\s]+(?:\/[^/\s]+)+)$/i.exec(
+    normalized,
+  );
+  const scpHost = scpStyleHostAndPath?.[1] ?? scpStyleHostAndPath?.[2];
+  if (scpHost && scpStyleHostAndPath?.[3]) {
+    return `${scpHost}/${scpStyleHostAndPath[3]}`;
   }
 
   return normalized;
 }
 
 function parseRemoteHost(remoteUrl: string): string | null {
-  const trimmed = remoteUrl.trim();
+  const trimmed = sanitizeGitRemoteUrl(remoteUrl).trim();
   if (trimmed.length === 0) {
     return null;
   }
@@ -69,6 +134,13 @@ function parseRemoteHost(remoteUrl: string): string | null {
       return null;
     }
     return hostWithPath.slice(0, separatorIndex).toLowerCase();
+  }
+
+  if (!trimmed.includes("://")) {
+    const scpHostMatch = /^([^:/\s]+):[^/\s]+/.exec(trimmed);
+    if (scpHostMatch?.[1]) {
+      return scpHostMatch[1].toLowerCase();
+    }
   }
 
   try {
