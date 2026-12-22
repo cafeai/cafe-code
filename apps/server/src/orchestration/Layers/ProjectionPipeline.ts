@@ -2049,12 +2049,12 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             return;
           }
 
-          yield* projectionThreadMessageRepository.deleteByThreadId({
+          // Remove only the rewound rows. Kept messages own their saved reply
+          // images, and re-creating a row cascades those bytes away.
+          yield* projectionThreadMessageRepository.deleteUnretainedByThreadId({
             threadId: event.payload.threadId,
+            retainedMessageIds: keptRows.map((row) => row.messageId),
           });
-          yield* Effect.forEach(keptRows, projectionThreadMessageRepository.upsert, {
-            concurrency: 1,
-          }).pipe(Effect.asVoid);
           attachmentSideEffects.prunedThreadIds.add(event.payload.threadId);
           return;
         }

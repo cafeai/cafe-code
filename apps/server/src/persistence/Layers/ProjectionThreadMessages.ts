@@ -15,7 +15,7 @@ import {
   GetProjectionThreadMessageByThreadInput,
   ProjectionThreadMessageRepository,
   type ProjectionThreadMessageRepositoryShape,
-  DeleteProjectionThreadMessagesInput,
+  DeleteUnretainedProjectionThreadMessagesInput,
   ListProjectionThreadMessagesInput,
   ProjectionThreadMessage,
 } from "../Services/ProjectionThreadMessages.ts";
@@ -237,12 +237,14 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
       `,
   });
 
-  const deleteProjectionThreadMessageRows = SqlSchema.void({
-    Request: DeleteProjectionThreadMessagesInput,
-    execute: ({ threadId }) =>
+  const deleteUnretainedProjectionThreadMessageRows = SqlSchema.void({
+    Request: DeleteUnretainedProjectionThreadMessagesInput,
+    execute: ({ threadId, retainedMessageIds }) =>
+      // One JSON parameter keeps a long chat below SQLite's bound-variable cap.
       sql`
         DELETE FROM projection_thread_messages
         WHERE thread_id = ${threadId}
+          AND message_id NOT IN (SELECT value FROM json_each(${JSON.stringify(retainedMessageIds)}))
       `,
   });
 
@@ -305,12 +307,15 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
       ),
     );
 
-  const deleteByThreadId: ProjectionThreadMessageRepositoryShape["deleteByThreadId"] = (input) =>
-    deleteProjectionThreadMessageRows(input).pipe(
-      Effect.mapError(
-        toPersistenceSqlError("ProjectionThreadMessageRepository.deleteByThreadId:query"),
-      ),
-    );
+  const deleteUnretainedByThreadId: ProjectionThreadMessageRepositoryShape["deleteUnretainedByThreadId"] =
+    (input) =>
+      deleteUnretainedProjectionThreadMessageRows(input).pipe(
+        Effect.mapError(
+          toPersistenceSqlError(
+            "ProjectionThreadMessageRepository.deleteUnretainedByThreadId:query",
+          ),
+        ),
+      );
 
   return {
     upsert,
@@ -320,7 +325,7 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
     listByThreadId,
     getLatestUserMessageAtByThreadId,
     closeStreamingByTurnId,
-    deleteByThreadId,
+    deleteUnretainedByThreadId,
   } satisfies ProjectionThreadMessageRepositoryShape;
 });
 

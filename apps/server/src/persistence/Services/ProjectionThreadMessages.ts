@@ -51,10 +51,12 @@ export const GetProjectionThreadMessageByThreadInput = Schema.Struct({
 export type GetProjectionThreadMessageByThreadInput =
   typeof GetProjectionThreadMessageByThreadInput.Type;
 
-export const DeleteProjectionThreadMessagesInput = Schema.Struct({
+export const DeleteUnretainedProjectionThreadMessagesInput = Schema.Struct({
   threadId: ThreadId,
+  retainedMessageIds: Schema.Array(MessageId),
 });
-export type DeleteProjectionThreadMessagesInput = typeof DeleteProjectionThreadMessagesInput.Type;
+export type DeleteUnretainedProjectionThreadMessagesInput =
+  typeof DeleteUnretainedProjectionThreadMessagesInput.Type;
 
 export const AppendStreamingProjectionThreadMessageDeltaInput = Schema.Struct({
   messageId: MessageId,
@@ -145,10 +147,14 @@ export interface ProjectionThreadMessageRepositoryShape {
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 
   /**
-   * Delete projected thread messages by thread.
+   * Delete every projected message of a thread except the retained ones.
+   *
+   * Retained rows must stay in place. Saved reply images belong to their
+   * message row through a cascading foreign key, so deleting a row and
+   * inserting it again permanently destroys its image bytes.
    */
-  readonly deleteByThreadId: (
-    input: DeleteProjectionThreadMessagesInput,
+  readonly deleteUnretainedByThreadId: (
+    input: DeleteUnretainedProjectionThreadMessagesInput,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 }
 

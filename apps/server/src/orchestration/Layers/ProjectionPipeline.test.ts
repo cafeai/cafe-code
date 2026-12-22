@@ -2637,6 +2637,7 @@ it.layer(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
       const projectionPipeline = yield* OrchestrationProjectionPipeline;
       const eventStore = yield* OrchestrationEventStore;
       const { attachmentsDir } = yield* ServerConfig;
@@ -2828,6 +2829,14 @@ it.layer(
       assert.isTrue(yield* exists(removePath));
       assert.isTrue(yield* exists(otherThreadPath));
 
+      // Saved reply images belong to their message row by cascading foreign key.
+      for (const messageId of ["message-keep", "message-remove"]) {
+        yield* sql`INSERT INTO chat_image_assets (digest, bytes, metadata_json)
+          VALUES (${`digest-${messageId}`}, ${new Uint8Array([1, 2, 3])}, '{}')`;
+        yield* sql`INSERT INTO chat_message_images (thread_id, message_id, source, digest)
+          VALUES (${threadId}, ${messageId}, '/reply.png', ${`digest-${messageId}`})`;
+      }
+
       yield* appendAndProject({
         type: "thread.reverted",
         eventId: EventId.make("evt-revert-files-7"),
@@ -2844,6 +2853,15 @@ it.layer(
         },
       });
 
+      assert.deepEqual(yield* sql`SELECT message_id FROM projection_thread_messages`, [
+        { message_id: "message-keep" },
+      ]);
+      assert.deepEqual(yield* sql`SELECT message_id, digest FROM chat_message_images`, [
+        { message_id: "message-keep", digest: "digest-message-keep" },
+      ]);
+      assert.deepEqual(yield* sql`SELECT digest, length(bytes) AS size FROM chat_image_assets`, [
+        { digest: "digest-message-keep", size: 3 },
+      ]);
       assert.isTrue(yield* exists(keepPath));
       assert.isFalse(yield* exists(removePath));
       assert.isTrue(yield* exists(otherThreadPath));
