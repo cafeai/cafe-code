@@ -254,6 +254,29 @@ describe("useUpdateSettings primary rollback (S23-009)", () => {
     expect(toastAdd).toHaveBeenCalledExactlyOnceWith(EXPECTED_TOAST);
   });
 
+  it("sends a secret's previous name once and keeps it out of the local copy", () => {
+    setServerConfigSnapshot(createServerConfig(PRIMARY_ENV_ID));
+    const request = vi.fn<LocalApi["server"]["updateSettings"]>(
+      () => new Promise<ServerSettings>(() => {}),
+    );
+    installPrimaryNativeApi({ updateSettings: request });
+    const renamed = { name: "NEW_KEY", value: "", sensitive: true, valueRedacted: true };
+    const providerInstances = {
+      [CODEX_INSTANCE_ID]: {
+        driver: ProviderDriverKind.make("codex"),
+        environment: [{ ...renamed, previousName: "OLD_KEY" }],
+      },
+    };
+
+    readUpdateSettings()({ providerInstances });
+
+    expect(request).toHaveBeenCalledExactlyOnceWith({ providerInstances });
+    // The next save is built from this copy while the first is still pending.
+    expect(getServerConfig()?.settings.providerInstances[CODEX_INSTANCE_ID]?.environment).toEqual([
+      renamed,
+    ]);
+  });
+
   it("rolls back failed primary clientSettings write, logs, and notifies via translated toast", async () => {
     setServerConfigSnapshot(
       createServerConfig(PRIMARY_ENV_ID, {

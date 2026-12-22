@@ -110,6 +110,8 @@ export const ProviderInstanceEnvironmentVariable = Schema.Struct({
   value: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   sensitive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   valueRedacted: Schema.optionalKey(Schema.Boolean),
+  // One-shot rename source for a saved sensitive variable; consumed on persist and never stored.
+  previousName: Schema.optionalKey(ProviderInstanceEnvironmentVariableName),
 });
 export type ProviderInstanceEnvironmentVariable = typeof ProviderInstanceEnvironmentVariable.Type;
 

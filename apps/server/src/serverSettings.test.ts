@@ -1091,6 +1091,438 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect(
+    "moves sensitive provider environment secrets across rename, double rename, swap, overwrite, and replacement",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsService;
+        const serverConfig = yield* ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const instanceId = ProviderInstanceId.make("codex_rename_secrets");
+        const driver = ProviderDriverKind.make("codex");
+
+        yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                { name: "FIRST_KEY", value: "secret-one", sensitive: true },
+                { name: "SECOND_KEY", value: "secret-two", sensitive: true },
+              ],
+              config: {},
+            },
+          },
+        });
+
+        // Single rename keeps the stored value and drops previousName from disk and response.
+        const renamedOnce = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                {
+                  name: "FIRST_KEY_V2",
+                  previousName: "FIRST_KEY",
+                  value: "",
+                  sensitive: true,
+                  valueRedacted: true,
+                },
+                { name: "SECOND_KEY", value: "", sensitive: true, valueRedacted: true },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(renamedOnce.providerInstances[instanceId]?.environment, [
+          { name: "FIRST_KEY_V2", value: "secret-one", sensitive: true, valueRedacted: true },
+          { name: "SECOND_KEY", value: "secret-two", sensitive: true, valueRedacted: true },
+        ]);
+        const rawAfterFirstRename = yield* fileSystem.readFileString(serverConfig.settingsPath);
+        assert.notInclude(rawAfterFirstRename, "secret-one");
+        assert.notInclude(rawAfterFirstRename, "previousName");
+
+        // Rename twice (FIRST_KEY_V2 -> FIRST_KEY_V3).
+        const renamedTwice = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                {
+                  name: "FIRST_KEY_V3",
+                  previousName: "FIRST_KEY_V2",
+                  value: "",
+                  sensitive: true,
+                  valueRedacted: true,
+                },
+                { name: "SECOND_KEY", value: "", sensitive: true, valueRedacted: true },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(renamedTwice.providerInstances[instanceId]?.environment, [
+          { name: "FIRST_KEY_V3", value: "secret-one", sensitive: true, valueRedacted: true },
+          { name: "SECOND_KEY", value: "secret-two", sensitive: true, valueRedacted: true },
+        ]);
+
+        // Swap two names in one save (FIRST_KEY_V3 <-> SECOND_KEY).
+        const swapped = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                {
+                  name: "SECOND_KEY",
+                  previousName: "FIRST_KEY_V3",
+                  value: "",
+                  sensitive: true,
+                  valueRedacted: true,
+                },
+                {
+                  name: "FIRST_KEY_V3",
+                  previousName: "SECOND_KEY",
+                  value: "",
+                  sensitive: true,
+                  valueRedacted: true,
+                },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(swapped.providerInstances[instanceId]?.environment, [
+          { name: "SECOND_KEY", value: "secret-one", sensitive: true, valueRedacted: true },
+          { name: "FIRST_KEY_V3", value: "secret-two", sensitive: true, valueRedacted: true },
+        ]);
+
+        // Duplicate target name in the same update is rejected without losing either secret.
+        const duplicateFailure = yield* serverSettings
+          .updateSettings({
+            providerInstances: {
+              [instanceId]: {
+                driver,
+                environment: [
+                  {
+                    name: "FIRST_KEY_V3",
+                    previousName: "SECOND_KEY",
+                    value: "",
+                    sensitive: true,
+                    valueRedacted: true,
+                  },
+                  { name: "FIRST_KEY_V3", value: "", sensitive: true, valueRedacted: true },
+                ],
+                config: {},
+              },
+            },
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(duplicateFailure._tag, "ServerSettingsError");
+        assert.notInclude(duplicateFailure.detail, "secret-one");
+        assert.notInclude(duplicateFailure.detail, "secret-two");
+        const afterDuplicateReject = yield* serverSettings.getSettings;
+        assert.deepEqual(afterDuplicateReject.providerInstances[instanceId]?.environment, [
+          { name: "SECOND_KEY", value: "secret-one", sensitive: true, valueRedacted: true },
+          { name: "FIRST_KEY_V3", value: "secret-two", sensitive: true, valueRedacted: true },
+        ]);
+
+        // Renaming onto an existing name when replacing it moves the source secret and deletes the old key.
+        const replaced = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                {
+                  name: "FIRST_KEY_V3",
+                  previousName: "SECOND_KEY",
+                  value: "",
+                  sensitive: true,
+                  valueRedacted: true,
+                },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(replaced.providerInstances[instanceId]?.environment, [
+          { name: "FIRST_KEY_V3", value: "secret-one", sensitive: true, valueRedacted: true },
+        ]);
+
+        // Rename plus a new value stores the new value and removes the old secret.
+        const renamedWithNewValue = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                {
+                  name: "FINAL_KEY",
+                  previousName: "FIRST_KEY_V3",
+                  value: "secret-three",
+                  sensitive: true,
+                  valueRedacted: false,
+                },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(renamedWithNewValue.providerInstances[instanceId]?.environment, [
+          { name: "FINAL_KEY", value: "secret-three", sensitive: true, valueRedacted: true },
+        ]);
+
+        // Removing the variable deletes its secret; claiming valueRedacted later reports missing.
+        yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [],
+              config: {},
+            },
+          },
+        });
+        const missingAfterRemove = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                { name: "FINAL_KEY", value: "", sensitive: true, valueRedacted: true },
+                { name: "FIRST_KEY_V3", value: "", sensitive: true, valueRedacted: true },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(missingAfterRemove.providerInstances[instanceId]?.environment, [
+          { name: "FINAL_KEY", value: "", sensitive: true },
+          { name: "FIRST_KEY_V3", value: "", sensitive: true },
+        ]);
+        const redactedMissing = redactServerSettingsForClient(missingAfterRemove);
+        assert.deepEqual(redactedMissing.providerInstances[instanceId]?.environment, [
+          { name: "FINAL_KEY", value: "", sensitive: true },
+          { name: "FIRST_KEY_V3", value: "", sensitive: true },
+        ]);
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect("keeps a moved secret when the same rename is sent twice", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("codex_repeated_rename");
+      const save = (
+        environment: ReadonlyArray<{
+          name: string;
+          value: string;
+          sensitive: boolean;
+          valueRedacted?: boolean;
+          previousName?: string;
+        }>,
+      ) =>
+        serverSettings
+          .updateSettings({
+            providerInstances: {
+              [instanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                environment: [...environment],
+                config: {},
+              },
+            },
+          })
+          .pipe(Effect.map((next) => next.providerInstances[instanceId]?.environment));
+      yield* save([{ name: "OLD_KEY", value: "kept", sensitive: true }]);
+      const rename = [
+        {
+          name: "NEW_KEY",
+          previousName: "OLD_KEY",
+          value: "",
+          sensitive: true,
+          valueRedacted: true,
+        },
+      ];
+      const moved = [{ name: "NEW_KEY", value: "kept", sensitive: true, valueRedacted: true }];
+      assert.deepEqual(yield* save(rename), moved);
+      assert.deepEqual(yield* save(rename), moved);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect("still saves settings that already held a repeated variable name", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        // @effect-diagnostics-next-line preferSchemaOverJson:off - older settings file on disk.
+        JSON.stringify({
+          providerInstances: {
+            codex_repeated_name: {
+              driver: "codex",
+              environment: [
+                { name: "PLAIN", value: "one", sensitive: false },
+                { name: "PLAIN", value: "two", sensitive: false },
+              ],
+              config: {},
+            },
+          },
+        }),
+      );
+      const serverSettings = yield* ServerSettingsService;
+      const next = yield* serverSettings.updateSettings({ mcpEnabled: false });
+      assert.isFalse(next.mcpEnabled);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect(
+    "never claims a missing secret is saved when an older client omits previousName or a secret is absent",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsService;
+        const instanceId = ProviderInstanceId.make("codex_legacy_secret");
+        const driver = ProviderDriverKind.make("codex");
+
+        yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [{ name: "API_KEY", value: "legacy-secret", sensitive: true }],
+              config: {},
+            },
+          },
+        });
+
+        // An older client keeping the same name still preserves the secret.
+        const kept = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              displayName: "Updated label",
+              environment: [{ name: "API_KEY", value: "", sensitive: true, valueRedacted: true }],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(kept.providerInstances[instanceId]?.environment, [
+          { name: "API_KEY", value: "legacy-secret", sensitive: true, valueRedacted: true },
+        ]);
+
+        // An older client renaming without previousName must not claim the new name has a saved value.
+        const legacyRenamed = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              environment: [
+                { name: "API_KEY_RENAMED", value: "", sensitive: true, valueRedacted: true },
+              ],
+              config: {},
+            },
+          },
+        });
+        assert.deepEqual(legacyRenamed.providerInstances[instanceId]?.environment, [
+          { name: "API_KEY_RENAMED", value: "", sensitive: true },
+        ]);
+        const redacted = redactServerSettingsForClient(legacyRenamed);
+        assert.deepEqual(redacted.providerInstances[instanceId]?.environment, [
+          { name: "API_KEY_RENAMED", value: "", sensitive: true },
+        ]);
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
+  it.effect(
+    "preserves usable secret values and rolls back partial writes when a secret write fails mid-swap",
+    () =>
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        let failSecretWriteOnCount: number | null = null;
+        let secretRenameCount = 0;
+
+        const failingFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...baseFs,
+          rename: (oldPath, newPath) => {
+            if (newPath.endsWith(".bin") && failSecretWriteOnCount !== null) {
+              secretRenameCount += 1;
+              if (secretRenameCount === failSecretWriteOnCount) {
+                return Effect.fail(new Error("simulated secret store write failure") as never);
+              }
+            }
+            return baseFs.rename(oldPath, newPath);
+          },
+        });
+
+        const layer = ServerSettingsLive.pipe(
+          Layer.provideMerge(
+            Layer.fresh(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3code-server-settings-fail-test-",
+              }),
+            ),
+          ),
+          Layer.provide(failingFsLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const serverSettings = yield* ServerSettingsService;
+          const instanceId = ProviderInstanceId.make("codex_failure_safety");
+          const driver = ProviderDriverKind.make("codex");
+
+          yield* serverSettings.updateSettings({
+            providerInstances: {
+              [instanceId]: {
+                driver,
+                environment: [
+                  { name: "ALPHA_KEY", value: "alpha-secret-value", sensitive: true },
+                  { name: "BETA_KEY", value: "beta-secret-value", sensitive: true },
+                ],
+                config: {},
+              },
+            },
+          });
+
+          // Fail on the 2nd secret write of an A <-> B swap: rollback must restore both keys.
+          secretRenameCount = 0;
+          failSecretWriteOnCount = 2;
+          const swapFailure = yield* serverSettings
+            .updateSettings({
+              providerInstances: {
+                [instanceId]: {
+                  driver,
+                  environment: [
+                    {
+                      name: "BETA_KEY",
+                      previousName: "ALPHA_KEY",
+                      value: "",
+                      sensitive: true,
+                      valueRedacted: true,
+                    },
+                    {
+                      name: "ALPHA_KEY",
+                      previousName: "BETA_KEY",
+                      value: "",
+                      sensitive: true,
+                      valueRedacted: true,
+                    },
+                  ],
+                  config: {},
+                },
+              },
+            })
+            .pipe(Effect.flip);
+          failSecretWriteOnCount = null;
+
+          assert.strictEqual(swapFailure._tag, "ServerSettingsError");
+          assert.notInclude(swapFailure.detail, "alpha-secret-value");
+          assert.notInclude(swapFailure.detail, "beta-secret-value");
+
+          const recovered = yield* serverSettings.getSettings;
+          assert.deepEqual(recovered.providerInstances[instanceId]?.environment, [
+            {
+              name: "ALPHA_KEY",
+              value: "alpha-secret-value",
+              sensitive: true,
+              valueRedacted: true,
+            },
+            { name: "BETA_KEY", value: "beta-secret-value", sensitive: true, valueRedacted: true },
+          ]);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.effect("redacts OpenCode server passwords from client settings", () =>
     Effect.sync(() => {
       const instanceId = ProviderInstanceId.make("opencode_remote");

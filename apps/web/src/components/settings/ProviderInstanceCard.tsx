@@ -113,6 +113,7 @@ const nextEnvironmentVariableDraftId = () => `provider-env-${environmentVariable
 
 type EnvironmentDraftRow = {
   readonly id: string;
+  readonly savedName?: string;
   readonly name: string;
   readonly value: string;
   readonly sensitive: boolean;
@@ -125,11 +126,46 @@ function makeEnvironmentDraftRow(
 ): EnvironmentDraftRow {
   return {
     id: `${index}:${variable.name}`,
+    savedName: variable.name,
     name: variable.name,
     value: variable.value,
     sensitive: variable.sensitive,
     ...(variable.valueRedacted !== undefined ? { valueRedacted: variable.valueRedacted } : {}),
   };
+}
+
+function buildPublishedEnvironment(
+  nextRows: ReadonlyArray<EnvironmentDraftRow>,
+): ProviderInstanceEnvironmentVariable[] | null {
+  const published: ProviderInstanceEnvironmentVariable[] = [];
+  const seenNames = new Set<string>();
+  for (const row of nextRows) {
+    const name = row.name.trim();
+    if (!ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name)) {
+      if (
+        name.length > 0 ||
+        row.value.length > 0 ||
+        row.sensitive !== true ||
+        row.valueRedacted !== undefined
+      ) {
+        return null;
+      }
+      continue;
+    }
+    if (seenNames.has(name)) {
+      return null;
+    }
+    seenNames.add(name);
+    const { id: _id, savedName, ...rest } = row;
+    published.push({
+      ...rest,
+      name,
+      ...(row.sensitive && row.valueRedacted && savedName && savedName !== name
+        ? { previousName: savedName }
+        : {}),
+    });
+  }
+  return published;
 }
 
 /**
@@ -334,28 +370,27 @@ function ProviderEnvironmentSection(props: {
     setRows(props.environment.map(makeEnvironmentDraftRow));
   }, [props.environment]);
 
-  const publishRows = (nextRows: ReadonlyArray<EnvironmentDraftRow>) => {
-    const published: ProviderInstanceEnvironmentVariable[] = [];
-    for (const row of nextRows) {
-      const name = row.name.trim();
-      if (!ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name)) {
-        if (
-          name.length > 0 ||
-          row.value.length > 0 ||
-          row.sensitive !== true ||
-          row.valueRedacted !== undefined
-        ) {
-          return;
-        }
-        continue;
-      }
-      const { id: _id, ...rest } = row;
-      published.push({ ...rest, name });
+  const commitRows = (nextRows: ReadonlyArray<EnvironmentDraftRow>) => {
+    const published = buildPublishedEnvironment(nextRows);
+    if (!published) {
+      setRows(nextRows);
+      return;
     }
+    setRows(
+      nextRows.map((row) => {
+        const trimmed = row.name.trim();
+        return ENVIRONMENT_VARIABLE_NAME_PATTERN.test(trimmed)
+          ? { ...row, name: trimmed, savedName: trimmed }
+          : row;
+      }),
+    );
     props.onChange(published);
   };
 
-  const updateVariable = (id: string, patch: Partial<Omit<EnvironmentDraftRow, "id">>) => {
+  const updateVariable = (
+    id: string,
+    patch: Partial<Omit<EnvironmentDraftRow, "id" | "savedName">>,
+  ) => {
     const nextRows = rows.map((row) =>
       row.id === id
         ? {
@@ -365,14 +400,12 @@ function ProviderEnvironmentSection(props: {
           }
         : row,
     );
-    setRows(nextRows);
-    publishRows(nextRows);
+    commitRows(nextRows);
   };
 
   const removeVariable = (id: string) => {
     const nextRows = rows.filter((row) => row.id !== id);
-    setRows(nextRows);
-    publishRows(nextRows);
+    commitRows(nextRows);
   };
 
   return (

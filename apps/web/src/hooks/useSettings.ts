@@ -114,6 +114,32 @@ function reportRemoteSettingsWriteFailure(scope: "server" | "client"): void {
   notifySettingsWriteFailure();
 }
 
+/**
+ * `previousName` asks the server to move a saved secret once. Leave it out of the
+ * local copy, or the next save built from that copy would repeat the move.
+ */
+export function applyLocalServerSettingsPatch(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+): ServerSettings {
+  const next = applyServerSettingsPatch(current, patch);
+  if (patch.providerInstances === undefined) return next;
+  const providerInstances = Object.fromEntries(
+    Object.entries(next.providerInstances).map(([instanceId, instance]) => [
+      instanceId,
+      instance.environment
+        ? {
+            ...instance,
+            environment: instance.environment.map(
+              ({ previousName: _previousName, ...variable }) => variable,
+            ),
+          }
+        : instance,
+    ]),
+  ) as ServerSettings["providerInstances"];
+  return { ...next, providerInstances };
+}
+
 const primaryServerSettingsLane = createPrimaryOptimisticLane<
   ServerSettings,
   ServerSettingsPatch,
@@ -130,7 +156,7 @@ const primaryServerSettingsLane = createPrimaryOptimisticLane<
       meta: config.providerDataProfiles,
     };
   },
-  applyPatch: applyServerSettingsPatch,
+  applyPatch: applyLocalServerSettingsPatch,
   publish: (settings, providerDataProfiles) => {
     applySettingsUpdated(settings, providerDataProfiles);
   },
@@ -479,7 +505,9 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
         const api = ensureWorkspaceApi(environmentId);
         const current = getWorkspaceServerConfig(environmentId);
         if (hasKeys(serverPatch)) {
-          const settings = current ? applyServerSettingsPatch(current.settings, serverPatch) : null;
+          const settings = current
+            ? applyLocalServerSettingsPatch(current.settings, serverPatch)
+            : null;
           if (settings) {
             patchWorkspaceServerConfig(environmentId, {
               settings,

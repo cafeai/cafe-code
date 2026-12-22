@@ -232,17 +232,28 @@ function redactOpenCodeConfig(config: unknown): unknown {
   };
 }
 
+function duplicateNames(
+  environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of environment) {
+    (seen.has(name) ? duplicates : seen).add(name);
+  }
+  return duplicates;
+}
+
 function redactProviderEnvironmentVariable(
   variable: ProviderInstanceEnvironmentVariable,
 ): ProviderInstanceEnvironmentVariable {
-  if (!variable.sensitive) {
-    const { valueRedacted: _omit, ...rest } = variable;
-    return rest;
+  const { previousName: _previousName, valueRedacted: _valueRedacted, ...base } = variable;
+  if (!base.sensitive) {
+    return base;
   }
   return {
-    ...variable,
+    ...base,
     value: "",
-    ...(variable.value.length > 0 || variable.valueRedacted ? { valueRedacted: true } : {}),
+    ...(base.value.length > 0 || variable.valueRedacted ? { valueRedacted: true } : {}),
   };
 }
 
@@ -728,24 +739,34 @@ const makeServerSettings = Effect.gen(function* () {
         if (!instance.environment) continue;
         const environment: ProviderInstanceEnvironmentVariable[] = [];
         for (const variable of instance.environment) {
-          if (!variable.sensitive || !variable.valueRedacted) {
-            environment.push(variable);
+          const { previousName: _previousName, ...cleanVariable } = variable;
+          if (!cleanVariable.sensitive || !cleanVariable.valueRedacted) {
+            environment.push(cleanVariable);
             continue;
           }
           const secret = yield* secretStore
-            .get(providerEnvironmentSecretName({ instanceId, name: variable.name }))
+            .get(providerEnvironmentSecretName({ instanceId, name: cleanVariable.name }))
             .pipe(
               Effect.mapError((cause) =>
                 toSettingsError(
-                  `failed to read sensitive environment variable ${variable.name}`,
+                  `failed to read sensitive environment variable ${cleanVariable.name}`,
                   cause,
                 ),
               ),
             );
-          environment.push({
-            ...variable,
-            value: secret ? textDecoder.decode(secret) : "",
-          });
+          if (secret && secret.length > 0) {
+            environment.push({
+              ...cleanVariable,
+              value: textDecoder.decode(secret),
+              valueRedacted: true,
+            });
+          } else {
+            const { valueRedacted: _omit, ...withoutRedacted } = cleanVariable;
+            environment.push({
+              ...withoutRedacted,
+              value: "",
+            });
+          }
         }
         providerInstances[instanceId] = {
           ...instance,
@@ -761,56 +782,154 @@ const makeServerSettings = Effect.gen(function* () {
   const persistProviderEnvironmentSecrets = (
     current: ServerSettings,
     next: ServerSettings,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+  ): Effect.Effect<
+    {
+      readonly settings: ServerSettings;
+      readonly rollback: Effect.Effect<void>;
+      readonly cleanupStaleSecrets: Effect.Effect<void, ServerSettingsError>;
+    },
+    ServerSettingsError
+  > =>
     Effect.gen(function* () {
       const providerInstances: Record<string, ProviderInstanceConfig> = {
         ...next.providerInstances,
       };
 
       const nextSecretKeys = new Set<string>();
+      const readCache = new Map<string, Uint8Array | null>();
+      const plannedWrites: Array<{
+        readonly secretName: string;
+        readonly variableName: string;
+        readonly value: Uint8Array;
+        readonly priorValue: Uint8Array | null;
+      }> = [];
+      const plannedDeletes: Array<{
+        readonly secretName: string;
+        readonly variableName: string;
+        readonly stale: boolean;
+      }> = [];
+
+      const readCachedSecret = (secretName: string, variableName: string) => {
+        if (readCache.has(secretName)) {
+          return Effect.succeed(readCache.get(secretName) ?? null);
+        }
+        return secretStore.get(secretName).pipe(
+          Effect.mapError((cause) =>
+            toSettingsError(`failed to read sensitive environment variable ${variableName}`, cause),
+          ),
+          Effect.tap((secret) =>
+            Effect.sync(() => {
+              readCache.set(secretName, secret);
+            }),
+          ),
+        );
+      };
+
+      const currentInstancesById = new Map<string, ProviderInstanceConfig>(
+        Object.entries(current.providerInstances),
+      );
+
+      // Phase 1: validate names and read every source secret and rollback
+      // snapshot before writing anything so swaps (A <-> B) and failed writes
+      // cannot lose values.
       for (const [instanceId, instance] of Object.entries(next.providerInstances)) {
         if (!instance.environment) continue;
+        const currentEnvironment = currentInstancesById.get(instanceId)?.environment ?? [];
+        // Refuse only a repeated name this save introduces. Settings saved before
+        // this check may already hold one, and every later save would fail on it.
+        const savedDuplicates = duplicateNames(currentEnvironment);
+        for (const name of duplicateNames(instance.environment)) {
+          if (!savedDuplicates.has(name)) {
+            return yield* toSettingsError(
+              `duplicate environment variable name ${name}`,
+              new Error(`duplicate environment variable name ${name}`),
+            );
+          }
+        }
+
+        const currentSensitiveNames = new Set(
+          currentEnvironment.filter((entry) => entry.sensitive).map((entry) => entry.name),
+        );
+
         const environment: ProviderInstanceEnvironmentVariable[] = [];
         for (const variable of instance.environment) {
-          const secretName = providerEnvironmentSecretName({ instanceId, name: variable.name });
-          if (!variable.sensitive) {
-            yield* secretStore
-              .remove(secretName)
-              .pipe(
-                Effect.mapError((cause) =>
-                  toSettingsError(`failed to remove environment secret ${variable.name}`, cause),
-                ),
-              );
-            environment.push(redactProviderEnvironmentVariable(variable));
+          const { previousName, valueRedacted, ...baseVariable } = variable;
+          const targetSecretName = providerEnvironmentSecretName({
+            instanceId,
+            name: baseVariable.name,
+          });
+          if (!baseVariable.sensitive) {
+            plannedDeletes.push({
+              secretName: targetSecretName,
+              variableName: baseVariable.name,
+              stale: false,
+            });
+            environment.push(baseVariable);
             continue;
           }
 
-          nextSecretKeys.add(secretName);
-          if (!variable.valueRedacted) {
-            if (variable.value.length > 0) {
-              yield* secretStore
-                .set(secretName, textEncoder.encode(variable.value))
-                .pipe(
-                  Effect.mapError((cause) =>
-                    toSettingsError(`failed to persist environment secret ${variable.name}`, cause),
-                  ),
-                );
-              environment.push({ ...variable, value: "", valueRedacted: true });
+          if (!valueRedacted) {
+            if (baseVariable.value.length > 0) {
+              nextSecretKeys.add(targetSecretName);
+              const priorValue = yield* readCachedSecret(targetSecretName, baseVariable.name);
+              plannedWrites.push({
+                secretName: targetSecretName,
+                variableName: baseVariable.name,
+                value: textEncoder.encode(baseVariable.value),
+                priorValue,
+              });
+              environment.push({ ...baseVariable, value: "", valueRedacted: true });
             } else {
-              yield* secretStore
-                .remove(secretName)
-                .pipe(
-                  Effect.mapError((cause) =>
-                    toSettingsError(`failed to remove environment secret ${variable.name}`, cause),
-                  ),
-                );
-              const { valueRedacted: _omit, ...rest } = variable;
-              environment.push(rest);
+              plannedDeletes.push({
+                secretName: targetSecretName,
+                variableName: baseVariable.name,
+                stale: false,
+              });
+              environment.push({ ...baseVariable, value: "" });
             }
             continue;
           }
 
-          environment.push(redactProviderEnvironmentVariable(variable));
+          // A repeated or late rename names a source that is already gone. Its
+          // value then lives under the new name, so keep that one below.
+          if (
+            previousName !== undefined &&
+            previousName !== baseVariable.name &&
+            currentSensitiveNames.has(previousName)
+          ) {
+            const sourceSecretName = providerEnvironmentSecretName({
+              instanceId,
+              name: previousName,
+            });
+            const sourceSecret = yield* readCachedSecret(sourceSecretName, previousName);
+            if (sourceSecret && sourceSecret.length > 0) {
+              nextSecretKeys.add(targetSecretName);
+              const priorValue = yield* readCachedSecret(targetSecretName, baseVariable.name);
+              plannedWrites.push({
+                secretName: targetSecretName,
+                variableName: baseVariable.name,
+                value: sourceSecret,
+                priorValue,
+              });
+              environment.push({ ...baseVariable, value: "", valueRedacted: true });
+            } else {
+              plannedDeletes.push({
+                secretName: targetSecretName,
+                variableName: baseVariable.name,
+                stale: false,
+              });
+              environment.push({ ...baseVariable, value: "" });
+            }
+            continue;
+          }
+
+          const existingSecret = yield* readCachedSecret(targetSecretName, baseVariable.name);
+          if (existingSecret && existingSecret.length > 0) {
+            nextSecretKeys.add(targetSecretName);
+            environment.push({ ...baseVariable, value: "", valueRedacted: true });
+          } else {
+            environment.push({ ...baseVariable, value: "" });
+          }
         }
         providerInstances[instanceId] = {
           ...instance,
@@ -818,27 +937,86 @@ const makeServerSettings = Effect.gen(function* () {
         } satisfies ProviderInstanceConfig;
       }
 
+      const deleteKeySet = new Set(plannedDeletes.map((entry) => entry.secretName));
       for (const [instanceId, instance] of Object.entries(current.providerInstances)) {
         for (const variable of instance.environment ?? []) {
           if (!variable.sensitive) continue;
           const secretName = providerEnvironmentSecretName({ instanceId, name: variable.name });
-          if (nextSecretKeys.has(secretName)) continue;
-          yield* secretStore
-            .remove(secretName)
+          if (nextSecretKeys.has(secretName) || deleteKeySet.has(secretName)) continue;
+          deleteKeySet.add(secretName);
+          plannedDeletes.push({
+            secretName,
+            variableName: variable.name,
+            stale: true,
+          });
+        }
+      }
+
+      // Phase 2: write all new/moved secrets before removing any old key.
+      const completedWrites: Array<{
+        readonly secretName: string;
+        readonly priorValue: Uint8Array | null;
+      }> = [];
+
+      const rollback = Effect.suspend(() =>
+        Effect.forEach(
+          completedWrites.toReversed(),
+          ({ secretName, priorValue }) =>
+            (priorValue !== null
+              ? secretStore.set(secretName, priorValue)
+              : secretStore.remove(secretName)
+            ).pipe(Effect.ignore),
+          { discard: true },
+        ),
+      );
+
+      for (const write of plannedWrites) {
+        const writeExit = yield* secretStore.set(write.secretName, write.value).pipe(
+          Effect.mapError((cause) =>
+            toSettingsError(`failed to persist environment secret ${write.variableName}`, cause),
+          ),
+          Effect.exit,
+        );
+        if (writeExit._tag === "Failure") {
+          yield* rollback;
+          return yield* Effect.failCause(writeExit.cause);
+        }
+        completedWrites.push({
+          secretName: write.secretName,
+          priorValue: write.priorValue,
+        });
+      }
+
+      // Phase 3: remove stale secrets only after settings.json has been persisted.
+      const cleanupStaleSecrets = Effect.forEach(
+        plannedDeletes,
+        (entry) => {
+          if (nextSecretKeys.has(entry.secretName)) {
+            return Effect.void;
+          }
+          return secretStore
+            .remove(entry.secretName)
             .pipe(
               Effect.mapError((cause) =>
                 toSettingsError(
-                  `failed to remove stale environment secret ${variable.name}`,
+                  entry.stale
+                    ? `failed to remove stale environment secret ${entry.variableName}`
+                    : `failed to remove environment secret ${entry.variableName}`,
                   cause,
                 ),
               ),
             );
-        }
-      }
+        },
+        { discard: true },
+      );
 
       return {
-        ...next,
-        providerInstances: providerInstances as ServerSettings["providerInstances"],
+        settings: {
+          ...next,
+          providerInstances: providerInstances as ServerSettings["providerInstances"],
+        },
+        rollback,
+        cleanupStaleSecrets,
       };
     });
 
@@ -974,14 +1152,22 @@ const makeServerSettings = Effect.gen(function* () {
           settingsPath,
         );
         const nextWithProviderSecrets = yield* persistOpenCodeServerPasswords(current, candidate);
-        const nextPersisted = yield* persistProviderEnvironmentSecrets(
-          current,
-          nextWithProviderSecrets,
-        );
-        const next = yield* normalizeServerSettings(nextPersisted);
-        yield* writeSettingsAtomically(next);
-        yield* Cache.set(settingsCache, cacheKey, next);
-        yield* emitChange(next);
+        // Moved secrets and the settings naming them must change together, so a
+        // disconnecting client cannot stop between the two.
+        const next = yield* Effect.gen(function* () {
+          const preparedSecrets = yield* persistProviderEnvironmentSecrets(
+            current,
+            nextWithProviderSecrets,
+          );
+          const saved = yield* normalizeServerSettings(preparedSecrets.settings).pipe(
+            Effect.tap(writeSettingsAtomically),
+            Effect.tapError(() => preparedSecrets.rollback),
+          );
+          yield* Cache.set(settingsCache, cacheKey, saved);
+          yield* emitChange(saved);
+          yield* preparedSecrets.cleanupStaleSecrets;
+          return saved;
+        }).pipe(Effect.uninterruptible);
         const materialized = yield* materializeProviderEnvironmentSecrets(next);
         return resolveTextGenerationProvider(materialized);
       }),
