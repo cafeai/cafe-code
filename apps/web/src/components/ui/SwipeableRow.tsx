@@ -6,7 +6,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { useHasOnScreenKeyboard, useIsMobile } from "~/hooks/useMediaQuery";
+import { useIsTouchOrMobile } from "~/hooks/useMediaQuery";
 import { triggerHaptic } from "~/lib/haptics";
 import { cn } from "~/lib/utils";
 
@@ -111,7 +111,7 @@ export function SwipeableRow({
   className,
   children,
 }: SwipeableRowProps) {
-  const isTouchOrMobile = useHasOnScreenKeyboard() || useIsMobile();
+  const isTouchOrMobile = useIsTouchOrMobile();
   const enabled =
     (forceEnable || isTouchOrMobile) && !disabled && Boolean(leftAction || rightAction);
 

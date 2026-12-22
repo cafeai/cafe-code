@@ -35,6 +35,7 @@ import {
 } from "../serverClientSettings.ts";
 import { getUiLocale, getUiTranslator, setUiLocale } from "@cafecode/shared/i18n";
 import { webAppIconUrl } from "@cafecode/shared/webAppBranding";
+import { serverThreadNotificationTag } from "./NotificationCoordinator.ts";
 import {
   WebPushSubscriptionInput,
   makeWebPushNotifications,
@@ -63,6 +64,7 @@ const decodePushPayload = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
       body: Schema.String,
+      tag: Schema.String,
       threadPath: Schema.String,
       icon: Schema.String,
       badge: Schema.String,
@@ -771,6 +773,33 @@ describe("session-owned Web Push", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("labels web push payloads with the same tag as NotificationCoordinator", async () => {
+    await fixture(({ service, complete, askForInput }) =>
+      Effect.gen(function* () {
+        yield* service.getPublicKey();
+        yield* service.saveSubscription({
+          owner,
+          subscription: { ...subscription, notifyOnCompletion: true, notifyOnUserInput: true },
+        });
+        yield* service.start();
+        yield* Effect.yieldNow;
+        const expectedTag = serverThreadNotificationTag("fixture", ThreadId.make("fixture"));
+
+        yield* complete();
+        yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1)));
+        const completionPayload = decodePushPayload(send.mock.calls[0]?.[1]);
+        expect(completionPayload.tag).toBe(expectedTag);
+        expect(completionPayload.threadPath).toBe("/fixture/fixture");
+
+        yield* askForInput();
+        yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2)));
+        const inputPayload = decodePushPayload(send.mock.calls[1]?.[1]);
+        expect(inputPayload.tag).toBe(expectedTag);
+        expect(inputPayload.threadPath).toBe("/fixture/fixture");
+      }),
+    );
   });
 });
 

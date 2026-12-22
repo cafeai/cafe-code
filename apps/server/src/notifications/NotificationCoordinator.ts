@@ -39,6 +39,9 @@ import { ClientPresenceRegistry, type DesktopActivitySnapshot } from "./ClientPr
 import { NativeMobilePushTransport, NativePushRegistry } from "./NativePushRegistry.ts";
 import { ThreadReadStateService } from "./ThreadReadState.ts";
 import { WebPushNotifications } from "./WebPushNotifications.ts";
+import { serverThreadNotificationTag } from "./notificationTag.ts";
+
+export { serverThreadNotificationTag };
 
 /** Wait 15 minutes after Desktop becomes inactive/unfocused before notifying phones. */
 export const DEFAULT_DESKTOP_INACTIVITY_DELAY_MS = 15 * 60 * 1_000;
@@ -78,10 +81,6 @@ export class NotificationCoordinator extends Context.Service<
   NotificationCoordinator,
   NotificationCoordinatorShape
 >()("cafecode/notifications/NotificationCoordinator") {}
-
-export function serverThreadNotificationTag(environmentId: string, threadId: ThreadId): string {
-  return `cafe-code-thread:${environmentId.length}:${environmentId}:${threadId}`;
-}
 
 function defaultBodyForKind(kind: NotificationKind): string {
   switch (kind) {

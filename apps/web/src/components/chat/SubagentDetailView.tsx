@@ -40,7 +40,7 @@ import { cn } from "~/lib/utils";
 import { useChatPane } from "../../chatPaneContext";
 import { registerAndroidBackHandler } from "../../environments/android/backHandler";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
-import { useHasOnScreenKeyboard, useIsMobile } from "../../hooks/useMediaQuery";
+import { useIsTouchOrMobile } from "../../hooks/useMediaQuery";
 import { shouldYieldHorizontalSwipe, usePullToRefresh } from "../../hooks/useTouchGestures";
 import { triggerHaptic } from "../../lib/haptics";
 import { Button } from "../ui/button";
@@ -242,7 +242,7 @@ function BoundSubagentDetailView({
   );
   const [newUpdateCount, setNewUpdateCount] = useState(0);
   const [retryRevision, setRetryRevision] = useState(0);
-  const isTouchOrMobile = useHasOnScreenKeyboard() || useIsMobile();
+  const isTouchOrMobile = useIsTouchOrMobile();
   const [swipeDragX, setSwipeDragX] = useState(0);
   const [swipeDragging, setSwipeDragging] = useState(false);
   const swipeStateRef = useRef<{

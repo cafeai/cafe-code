@@ -5,7 +5,7 @@ import { uiText } from "@cafecode/shared/i18n";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
-import { useHasOnScreenKeyboard, useIsMobile } from "~/hooks/useMediaQuery";
+import { useIsTouchOrMobile } from "~/hooks/useMediaQuery";
 import { triggerHaptic } from "~/lib/haptics";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -81,7 +81,7 @@ function DialogPopup({
   bottomStickOnMobile?: boolean;
 }) {
   const uiLocale = useUiLocale();
-  const isMobileOrTouch = useHasOnScreenKeyboard() || useIsMobile();
+  const isMobileOrTouch = useIsTouchOrMobile();
   const swipeEnabled = bottomStickOnMobile && isMobileOrTouch;
   const swipeCloseRef = useRef<HTMLButtonElement | null>(null);
   const [dragY, setDragY] = useState(0);

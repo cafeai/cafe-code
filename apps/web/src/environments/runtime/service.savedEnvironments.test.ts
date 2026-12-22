@@ -616,4 +616,53 @@ describe("saved environment startup", () => {
     expect(readEnvironmentConnection(savedRecord.environmentId)).toBeNull();
     stop();
   });
+
+  it("ignores a pre-existing saved entry matching the primary id during sync while connecting valid remotes", async () => {
+    const badPrimaryRecord = {
+      environmentId: EnvironmentId.make("env-1"),
+      label: "Accidental self",
+      httpBaseUrl: "http://192.168.1.50:3000/",
+      wsBaseUrl: "ws://192.168.1.50:3000/",
+      createdAt: "2026-04-14T00:00:00.000Z",
+      lastConnectedAt: null,
+    };
+    mockListSavedEnvironmentRecords.mockReturnValue([badPrimaryRecord, savedRecord]);
+    mockGetSavedEnvironmentRecord.mockImplementation((environmentId: EnvironmentId) => {
+      if (environmentId === badPrimaryRecord.environmentId) return badPrimaryRecord;
+      if (environmentId === savedRecord.environmentId) return savedRecord;
+      return null;
+    });
+
+    const {
+      startEnvironmentConnectionService,
+      readEnvironmentConnection,
+      reconnectSavedEnvironment,
+    } = await import("./service");
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    try {
+      await vi.waitFor(() =>
+        expect(readEnvironmentConnection(savedRecord.environmentId)?.kind).toBe("saved"),
+      );
+      expect(readEnvironmentConnection(badPrimaryRecord.environmentId)?.kind).toBe("primary");
+      expect(mockReadSavedEnvironmentBearerToken).not.toHaveBeenCalledWith(
+        badPrimaryRecord.environmentId,
+      );
+      expect(
+        mockCreateEnvironmentConnection.mock.calls.filter(
+          ([input]) =>
+            input.kind === "saved" &&
+            input.knownEnvironment.environmentId === badPrimaryRecord.environmentId,
+        ),
+      ).toHaveLength(0);
+      await expect(reconnectSavedEnvironment(badPrimaryRecord.environmentId)).rejects.toThrow(
+        "This server is already connected as your primary server.",
+      );
+      expect(mockPatchSavedRuntime).not.toHaveBeenCalledWith(
+        badPrimaryRecord.environmentId,
+        expect.anything(),
+      );
+    } finally {
+      stop();
+    }
+  });
 });

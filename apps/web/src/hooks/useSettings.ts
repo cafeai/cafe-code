@@ -304,8 +304,12 @@ export function useSettings<T = UnifiedSettings>(
     readPrimaryEnvironmentDescriptor()?.environmentId ??
     getServerConfig()?.environment.environmentId ??
     null;
-  const isSavedRemote = Boolean(
-    environmentId && useSavedEnvironmentRegistryStore.getState().byId[environmentId],
+  const isSavedRemote = useSavedEnvironmentRegistryStore((state) =>
+    Boolean(
+      environmentId &&
+      (primaryEnvId === null || environmentId !== primaryEnvId) &&
+      state.byId[environmentId],
+    ),
   );
   const remote = Boolean(
     environmentId && (isSavedRemote || (primaryEnvId !== null && environmentId !== primaryEnvId)),
@@ -400,7 +404,9 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
         getServerConfig()?.environment.environmentId ??
         null;
       const isSavedRemote = Boolean(
-        environmentId && useSavedEnvironmentRegistryStore.getState().byId[environmentId],
+        environmentId &&
+        (primaryEnvId === null || environmentId !== primaryEnvId) &&
+        useSavedEnvironmentRegistryStore.getState().byId[environmentId],
       );
       const isPrimary =
         !environmentId ||

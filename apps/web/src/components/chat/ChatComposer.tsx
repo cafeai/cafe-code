@@ -1439,6 +1439,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : undefined;
 
   const composerTabCollapsed = useUiStateStore((state) => state.composerTabCollapsed);
+  const setComposerTabCollapsed = useUiStateStore((state) => state.setComposerTabCollapsed);
   // Provider-owned controls stay discoverable while their actions are blocked.
   // Eligibility still binds dispatch to the exact account and session above.
   const showAxiomComposerTools = selectedProvider === "axiom";
@@ -3932,7 +3933,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 minimizeLabel={uiText("Minimize composer tools", undefined, undefined, uiLocale)}
                 collapsed={composerTabCollapsed}
                 active={axiomInspectorOpen || axiomMcpOpen}
-                onCollapsedChange={useUiStateStore.getState().setComposerTabCollapsed}
+                onCollapsedChange={setComposerTabCollapsed}
               >
                 <AxiomSecurityControl
                   key={axiomInspectorKey}

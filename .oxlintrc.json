@@ -16,6 +16,7 @@
     "perf": "warn"
   },
   "rules": {
+    "react/hooks": "error",
     "react-in-jsx-scope": "off",
     "eslint/no-shadow": "off",
     "eslint/no-await-in-loop": "off",

@@ -61,7 +61,19 @@ function localizedNotificationBody(kind: ServerNotificationPayload["kind"]): str
   }
 }
 
-async function dismissNativeOrBrowserNotification(tag: string): Promise<void> {
+async function dismissNativeOrBrowserNotification(
+  tag: string,
+  pageNotifications: Map<string, Notification>,
+): Promise<void> {
+  const pageNotification = pageNotifications.get(tag);
+  if (pageNotification) {
+    pageNotifications.delete(tag);
+    try {
+      pageNotification.close();
+    } catch {
+      // Ignore browser Notification close errors.
+    }
+  }
   if (
     typeof window !== "undefined" &&
     typeof window.desktopBridge?.dismissNotification === "function"
@@ -91,6 +103,7 @@ async function deliverDeviceNotification(input: {
   readonly title: string;
   readonly body: string;
   readonly tag: string;
+  readonly pageNotifications: Map<string, Notification>;
   readonly onClick?: (tag: string) => void;
 }): Promise<void> {
   if (isElectron || hasNativeNotificationBridge()) {
@@ -107,11 +120,23 @@ async function deliverDeviceNotification(input: {
         body: input.body,
         tag: input.tag,
       });
+      const release = () => {
+        if (input.pageNotifications.get(input.tag) === notification) {
+          input.pageNotifications.delete(input.tag);
+        }
+      };
+      // The browser silently replaces a shown notification with the same tag.
+      // Closing the old one here would make every update alert again. Its late
+      // close event is ignored because `release` checks the exact instance.
+      input.pageNotifications.set(input.tag, notification);
+      notification.onclose = release;
+      notification.onerror = release;
       notification.onclick = () => {
         if (typeof window !== "undefined") {
           window.focus();
         }
         input.onClick?.(input.tag);
+        release();
         notification.close();
       };
     } catch {
@@ -212,6 +237,7 @@ export function DesktopNotificationWatcher() {
     >(),
   );
   const activeTagsByEnvRef = useRef(new Map<EnvironmentId, Set<string>>());
+  const pageNotificationsByTagRef = useRef(new Map<string, Notification>());
   const isMountedRef = useRef(true);
   const legacyWatcherActiveRef = useRef(true);
   const threadsRef = useRef(threads);
@@ -226,10 +252,25 @@ export function DesktopNotificationWatcher() {
 
   useEffect(() => {
     isMountedRef.current = true;
+    const pageNotifications = pageNotificationsByTagRef.current;
     return () => {
       isMountedRef.current = false;
+      pageNotifications.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      routeTarget?.kind === "server" &&
+      document.visibilityState === "visible" &&
+      document.hasFocus()
+    ) {
+      const tag = desktopThreadNotificationTag(routeTarget.threadRef);
+      if (pageNotificationsByTagRef.current.has(tag)) {
+        void dismissNativeOrBrowserNotification(tag, pageNotificationsByTagRef.current);
+      }
+    }
+  }, [routeTarget]);
 
   useEffect(() => {
     if (
@@ -418,10 +459,22 @@ export function DesktopNotificationWatcher() {
           activeTagsByEnvRef.current.set(envId, nextSet);
           // Dismiss any locally displayed banners for this server that were
           // already read/resolved while disconnected.
+          const staleTags = new Set<string>();
           for (const staleTag of prevSet) {
             if (!nextSet.has(staleTag)) {
-              void dismissNativeOrBrowserNotification(staleTag);
+              staleTags.add(staleTag);
             }
+          }
+          for (const tag of pageNotificationsByTagRef.current.keys()) {
+            if (
+              !nextSet.has(tag) &&
+              parseDesktopThreadNotificationTag(tag)?.environmentId === envId
+            ) {
+              staleTags.add(tag);
+            }
+          }
+          for (const staleTag of staleTags) {
+            void dismissNativeOrBrowserNotification(staleTag, pageNotificationsByTagRef.current);
           }
           const android = readAndroidBridge();
           if (typeof android?.reconcileActiveNotifications === "function") {
@@ -435,7 +488,7 @@ export function DesktopNotificationWatcher() {
           const envTags = activeTagsByEnvRef.current.get(envId);
           for (const tag of event.tags) {
             envTags?.delete(tag);
-            void dismissNativeOrBrowserNotification(tag);
+            void dismissNativeOrBrowserNotification(tag, pageNotificationsByTagRef.current);
           }
           return;
         }
@@ -475,6 +528,7 @@ export function DesktopNotificationWatcher() {
             title: notification.title.slice(0, 256),
             body: localizedNotificationBody(notification.kind),
             tag: notification.tag,
+            pageNotifications: pageNotificationsByTagRef.current,
             onClick: (tag) => handleNotificationClickRef.current(tag),
           });
         }
