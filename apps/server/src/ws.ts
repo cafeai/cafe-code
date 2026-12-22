@@ -31,7 +31,6 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { type AuthAccessStreamEvent, AuthSessionId } from "@cafecode/contracts/auth";
 import {
   CommandId,
-  ClaudeSettings,
   ClientSettingsError,
   type ClientOrchestrationCommand,
   ExternalLauncherError,
@@ -107,7 +106,7 @@ import {
   type ProviderQuotaAuthority,
 } from "./provider/providerQuotaSubscription.ts";
 import {
-  claudeCommandsConfigurationKey,
+  resolveEnabledClaudeCommandsConfigurationKey,
   UNAVAILABLE_COMMAND_CATALOG,
 } from "./provider/claudeCommands.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
@@ -200,7 +199,6 @@ import {
   type OpenAiRealtimeDictationShape,
 } from "./dictation/Services/OpenAiRealtimeDictation.ts";
 const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchCommandError);
-const decodeQuotaClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 const isWorkspacePathOutsideRootError = Schema.is(WorkspacePathOutsideRootError);
 const isServerProviderLoginError = Schema.is(ServerProviderLoginError);
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -1980,23 +1978,10 @@ const makeWsRpcLayer = (
             )
               return undefined;
             const settings = yield* serverSettings.getSettings;
-            const explicit = settings.providerInstances[input.instanceId];
-            const legacy =
-              !explicit && input.instanceId === "claudeAgent"
-                ? settings.providers.claudeAgent
-                : undefined;
-            if (
-              (!explicit && !legacy) ||
-              explicit?.enabled === false ||
-              legacy?.enabled === false ||
-              (explicit && explicit.driver !== "claudeAgent")
-            )
-              return undefined;
-            const configuration = claudeCommandsConfigurationKey({
-              config: explicit ? (explicit.config ?? {}) : legacy,
-              enabled: explicit?.enabled ?? legacy?.enabled,
-              ...(explicit?.environment ? { environment: explicit.environment } : {}),
-            });
+            const configuration = resolveEnabledClaudeCommandsConfigurationKey(
+              deriveProviderInstanceConfigMap(settings)[input.instanceId],
+            );
+            if (!configuration) return undefined;
             const project =
               thread.projectId === null
                 ? undefined
@@ -2169,28 +2154,9 @@ const makeWsRpcLayer = (
           const observeConfiguration = Effect.gen(function* () {
             yield* sessions.validateActiveSession(currentSession);
             const settings = yield* serverSettings.getSettings;
-            const explicit = settings.providerInstances[input.instanceId];
-            const legacy =
-              !explicit && input.instanceId === "claudeAgent"
-                ? settings.providers.claudeAgent
-                : undefined;
-            if (
-              (!explicit && !legacy) ||
-              explicit?.enabled === false ||
-              legacy?.enabled === false ||
-              (explicit && explicit.driver !== "claudeAgent")
-            )
-              return undefined;
-            // Instance envelopes can inherit enabled from their decoded
-            // driver config; an omitted envelope flag is not automatic consent.
-            const config = decodeQuotaClaudeSettings(explicit ? (explicit.config ?? {}) : legacy);
-            const enabled = explicit?.enabled ?? config.enabled;
-            if (!enabled) return undefined;
-            return claudeCommandsConfigurationKey({
-              config,
-              enabled,
-              ...(explicit?.environment ? { environment: explicit.environment } : {}),
-            });
+            return resolveEnabledClaudeCommandsConfigurationKey(
+              deriveProviderInstanceConfigMap(settings)[input.instanceId],
+            );
           });
           // Settings and queryless chats may read a native plan without any
           // session. Recheck the exact owner and selected configuration twice

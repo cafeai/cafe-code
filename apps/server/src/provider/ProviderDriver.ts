@@ -23,6 +23,7 @@
  */
 import type {
   ProviderDriverKind,
+  ProviderInstanceConfig,
   ProviderInstanceEnvironment,
   ProviderInstanceId,
   ProviderSkillsResult,
@@ -129,6 +130,8 @@ export interface ProviderDriverCreateInput<Config> {
   readonly processEnvironment?: NodeJS.ProcessEnv | undefined;
   /** Server-owned native state directory, prepared by the registry. */
   readonly nativeHome?: string | undefined;
+  /** Saved settings envelope prior to profile-admission rewrites. */
+  readonly savedEntry?: ProviderInstanceConfig | undefined;
   readonly enabled: boolean;
   readonly config: Config;
 }

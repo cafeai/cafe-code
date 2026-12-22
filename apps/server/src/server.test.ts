@@ -4690,6 +4690,162 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 
+  it.effect(
+    "streams Claude query catalog and passive quota for a private-home Claude account",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("claude_private");
+        const runtimeId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const now = "2026-10-05T00:00:00.000Z";
+        const path = yield* Path.Path;
+        const cwd = path.join(process.cwd(), "private-catalog-worktree");
+        const entry = {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          nativeHomeMode: "private" as const,
+          accountGeneration: "6d846290-0ad8-43b3-b761-208b4506d261",
+          environment: [{ name: "CAFE_TEST_MARKER", value: "alpha", sensitive: false }],
+          config: { binaryPath: "claude", homePath: "" },
+        };
+        let currentGeneration = entry.accountGeneration;
+        const sessionKey = claudeCommandsConfigurationKey({
+          config: entry.config,
+          enabled: entry.enabled,
+          environment: entry.environment,
+          nativeHomeMode: entry.nativeHomeMode,
+          accountGeneration: entry.accountGeneration,
+        });
+        const quotaReport = {
+          source: "claude-session" as const,
+          observedAt: now,
+          meters: [],
+        };
+        const project = {
+          ...makeDefaultOrchestrationReadModel().projects[0]!,
+          workspaceRoot: cwd,
+          additionalWorkspaceRoots: [],
+          repositoryIdentity: null,
+        };
+        yield* buildAppUnderTest({
+          layers: {
+            serverSettings: {
+              getSettings: Effect.sync(() => ({
+                ...DEFAULT_SERVER_SETTINGS,
+                providerInstances: {
+                  [instanceId]: { ...entry, accountGeneration: currentGeneration },
+                },
+              })),
+            },
+            providerService: {
+              listSessions: () =>
+                Effect.succeed([
+                  {
+                    threadId: defaultThreadId,
+                    provider: ProviderDriverKind.make("claudeAgent"),
+                    providerInstanceId: instanceId,
+                    subagentRuntimeId: runtimeId,
+                    cwd,
+                    status: "ready" as const,
+                    runtimeMode: "full-access" as const,
+                    createdAt: now,
+                    updatedAt: now,
+                    commandCatalog: {
+                      status: "available" as const,
+                      commands: [{ name: "plugin:Review" }],
+                    },
+                    quotaReport,
+                    commandCatalogConfigurationKey: sessionKey,
+                  },
+                ]),
+            },
+            projectionSnapshotQuery: {
+              getThreadShellById: (id) =>
+                Effect.succeed(
+                  id === defaultThreadId
+                    ? Option.some(
+                        makeDefaultOrchestrationThreadShell({
+                          worktreePath: cwd,
+                          modelSelection: { instanceId, model: "claude-sonnet-5" },
+                          session: {
+                            threadId: defaultThreadId,
+                            providerName: "claudeAgent",
+                            providerInstanceId: instanceId,
+                            subagentRuntimeId: runtimeId,
+                            status: "ready",
+                            runtimeMode: "full-access",
+                            activeTurnId: null,
+                            lastError: null,
+                            updatedAt: now,
+                          },
+                        }),
+                      )
+                    : Option.none(),
+                ),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  snapshotSequence: 1,
+                  projects: [project],
+                  threads: [
+                    makeDefaultOrchestrationThreadShell({
+                      projectId: project.id,
+                      worktreePath: cwd,
+                      modelSelection: { instanceId, model: "claude-sonnet-5" },
+                      session: {
+                        threadId: defaultThreadId,
+                        providerName: "claudeAgent",
+                        providerInstanceId: instanceId,
+                        subagentRuntimeId: runtimeId,
+                        status: "ready",
+                        runtimeMode: "full-access",
+                        activeTurnId: null,
+                        lastError: null,
+                        updatedAt: now,
+                      },
+                    }),
+                  ],
+                  updatedAt: now,
+                }),
+            },
+          },
+        });
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const wsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          ownerCookie,
+        );
+        yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.gen(function* () {
+              const commands = yield* client[WS_METHODS.serverSubscribeProviderCommands]({
+                threadId: defaultThreadId,
+                instanceId,
+                runtimeId,
+              }).pipe(Stream.take(1), Stream.runCollect);
+              assert.deepEqual(Array.from(commands), [
+                { status: "available", commands: [{ name: "plugin:Review" }] },
+              ]);
+              const quota = yield* client[WS_METHODS.serverSubscribeProviderQuota]({
+                instanceId,
+                session: { threadId: defaultThreadId, runtimeId },
+              }).pipe(Stream.take(1), Stream.runCollect);
+              assert.deepEqual(Array.from(quota), [{ report: quotaReport }]);
+
+              // Replacing the private account generation invalidates the stale session.
+              currentGeneration = "2b12685f-1d6d-4335-a564-2a305a1fbe33";
+              const staleCommands = yield* client[WS_METHODS.serverSubscribeProviderCommands]({
+                threadId: defaultThreadId,
+                instanceId,
+                runtimeId,
+              }).pipe(Stream.take(1), Stream.runCollect);
+              assert.deepEqual(Array.from(staleCommands), [
+                { status: "unavailable", commands: [] },
+              ]);
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
   it.effect("streams native Claude allowances for an owner before any chat exists", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("claudeAgent");

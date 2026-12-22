@@ -368,6 +368,7 @@ const buildEntry = <R>(input: {
         environment: entry.environment ?? [],
         processEnvironment: admission.processEnvironment,
         nativeHome: admission.nativeHome,
+        savedEntry: entry,
         enabled,
         config: admission.config,
       })

@@ -34,7 +34,10 @@ import {
   resolveClaudeConfigDirectory,
   claudeProjectDirectoryName,
 } from "../Layers/ClaudeAdapter.ts";
-import { claudeCommandsConfigurationKey } from "../claudeCommands.ts";
+import {
+  claudeCommandsConfigurationKey,
+  claudeCommandsConfigurationKeyFromEnvelope,
+} from "../claudeCommands.ts";
 import {
   checkClaudeProviderStatus,
   makePendingClaudeProvider,
@@ -142,6 +145,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
     accentColor,
     environment,
     processEnvironment,
+    savedEntry,
     enabled,
     config,
   }) =>
@@ -256,11 +260,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       });
       const adapterOptions = {
         nativeHistory,
-        commandCatalogConfigurationKey: claudeCommandsConfigurationKey({
-          config,
-          environment,
-          enabled,
-        }),
+        commandCatalogConfigurationKey: savedEntry
+          ? claudeCommandsConfigurationKeyFromEnvelope(savedEntry)
+          : claudeCommandsConfigurationKey({
+              config,
+              environment,
+              enabled,
+            }),
         getNativeVersion: () => observedCliVersion,
         getSubagentConcurrencySupport: () =>
           supportsSubagentConcurrency("claudeAgent", observedCliVersion),

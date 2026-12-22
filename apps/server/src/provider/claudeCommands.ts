@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import {
   ClaudeSettings,
   type ProviderCommandCatalog,
+  type ProviderInstanceConfig,
   type ProviderInstanceEnvironment,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
+
+const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
 /** Private commitment carried only between Cafe backend/daemon inventories.
  * Bind the query to admitted settings even during asynchronous registry
@@ -12,10 +15,13 @@ import * as Schema from "effect/Schema";
  * setting edits irrelevant. Never expose this commitment in the picker API. */
 export function claudeCommandsConfigurationKey(input: {
   readonly config: unknown;
-  readonly environment?: ProviderInstanceEnvironment;
+  readonly environment?: ProviderInstanceEnvironment | undefined;
   readonly enabled: boolean | undefined;
+  readonly nativeHomeMode?: ProviderInstanceConfig["nativeHomeMode"] | undefined;
+  readonly accountGeneration?: ProviderInstanceConfig["accountGeneration"] | undefined;
+  readonly debugStateSharing?: boolean | undefined;
 }): string {
-  const config = Schema.decodeUnknownSync(ClaudeSettings)(input.config);
+  const config = decodeClaudeSettings(input.config);
   const environment = (input.environment ?? [])
     .map(({ name, value }) => [name, value] as const)
     .toSorted(([left], [right]) => left.localeCompare(right));
@@ -26,9 +32,43 @@ export function claudeCommandsConfigurationKey(input: {
         input.enabled ?? config.enabled,
         Object.entries(config).toSorted(([a], [b]) => a.localeCompare(b)),
         environment,
+        // Only accounts with their own native home carry these, so a daemon
+        // that outlives an update still matches every other account's key.
+        ...(input.nativeHomeMode || input.accountGeneration || input.debugStateSharing
+          ? [
+              input.nativeHomeMode ?? null,
+              input.accountGeneration ?? null,
+              input.debugStateSharing === true,
+            ]
+          : []),
       ]),
     )
     .digest("hex");
+}
+
+/** Canonical configuration commitment derived from the saved settings envelope
+ * before profile-admission rewrites (such as private-home `homePath`). Both
+ * `ClaudeDriver` and `ws.ts` bind against this single definition. */
+export function claudeCommandsConfigurationKeyFromEnvelope(entry: ProviderInstanceConfig): string {
+  return claudeCommandsConfigurationKey({
+    config: entry.config ?? {},
+    enabled: entry.enabled,
+    ...(entry.environment ? { environment: entry.environment } : {}),
+    nativeHomeMode: entry.nativeHomeMode,
+    accountGeneration: entry.accountGeneration,
+    debugStateSharing: entry.debugStateSharing,
+  });
+}
+
+/** Resolve the configuration commitment for an enabled Claude settings envelope. */
+export function resolveEnabledClaudeCommandsConfigurationKey(
+  entry: ProviderInstanceConfig | undefined,
+): string | undefined {
+  if (!entry || entry.driver !== "claudeAgent") return undefined;
+  const config = decodeClaudeSettings(entry.config ?? {});
+  const enabled = entry.enabled ?? config.enabled;
+  if (!enabled) return undefined;
+  return claudeCommandsConfigurationKeyFromEnvelope(entry);
 }
 
 export const UNAVAILABLE_COMMAND_CATALOG: ProviderCommandCatalog = {
