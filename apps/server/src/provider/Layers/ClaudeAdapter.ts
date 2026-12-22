@@ -1000,6 +1000,8 @@ interface ClaudeSessionContext {
   queryClosureUncertain: boolean;
   /** Exact native exit remains required during recovery from an inconclusive close. */
   exactNativeExitRequired: boolean;
+  /** A checkpoint rewind reserved this owner; only its recovery or Stop may release it. */
+  reservedForRewind?: boolean;
   /** Serializes concurrent stop attempts for this exact context without re-running cleanup. */
   stopInFlight: Deferred.Deferred<void> | undefined;
   /** One-time per-context resource disposals already ran before any close retry. */
@@ -11349,19 +11351,30 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
       }
 
-      const existingContext = sessions.get(input.threadId);
-      // A failed native close is not proof of retirement. Keep its ownership
-      // fence until an explicit stop successfully closes that exact query;
-      // neither ordinary replacement nor a concurrency change may start a
-      // competing query while the old process could still be alive.
-      if (existingContext?.queryClosureUncertain) {
-        return yield* new ProviderAdapterRequestError({
-          provider: PROVIDER,
-          method: "session/reconfigure",
-          remoteErrorTag: "subagent-concurrency-retirement-uncertain",
-          detail: "The existing provider runtime could not be conclusively retired.",
-        });
+      // A failed native close is not proof of retirement, so its ownership
+      // fence stays until a later attempt closes that exact query. The chat has
+      // no Stop control once its session has failed, so a new start retries the
+      // close itself; otherwise every later message would be refused until Cafe
+      // restarts. A close that fails again still refuses: neither ordinary
+      // replacement nor a concurrency change may start a competing query while
+      // the old process could still be alive. An owner reserved by an unresolved
+      // checkpoint rewind is never released here, because a new writer could
+      // change the conversation that its recovery still has to compare.
+      const retainedContext = sessions.get(input.threadId);
+      if (retainedContext?.queryClosureUncertain) {
+        if (!retainedContext.reservedForRewind) {
+          yield* stopSessionInternal(retainedContext, { emitExitEvent: false });
+        }
+        if (retainedContext.queryClosureUncertain) {
+          return yield* new ProviderAdapterRequestError({
+            provider: PROVIDER,
+            method: "session/reconfigure",
+            remoteErrorTag: "subagent-concurrency-retirement-uncertain",
+            detail: "The existing provider runtime could not be conclusively retired.",
+          });
+        }
       }
+      const existingContext = sessions.get(input.threadId);
       const maxConcurrentSubagents = yield* Effect.try({
         try: () =>
           resolveConfiguredSubagentLimit(
@@ -13831,6 +13844,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         return yield* refused();
       liveContext.queryClosureUncertain = true;
       liveContext.exactNativeExitRequired = true;
+      liveContext.reservedForRewind = true;
       liveContext.session = { ...liveContext.session, status: "error" };
       const retire = Effect.tryPromise({
         try: async () => {

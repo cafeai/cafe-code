@@ -3878,6 +3878,40 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("starts again after an idle sweep could not close the retained Claude query", () => {
+    const harness = makeHarness({ newQueryPerSession: true, environment: {} });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      assert.ok(adapter.reapIdleSession);
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+      });
+      assert.ok(session.subagentRuntimeId);
+      harness.query.closeFailure = new Error("synthetic idle close failure");
+      const swept = yield* adapter
+        .reapIdleSession(THREAD_ID, SubagentRuntimeId.make(session.subagentRuntimeId))
+        .pipe(Effect.result);
+      assert.equal(swept._tag, "Failure");
+      assert.equal(yield* adapter.hasSession(THREAD_ID), false);
+
+      harness.query.closeFailure = undefined;
+      const next = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+      });
+      assert.equal(next.status, "ready");
+      // The sweep required the native exit, so the retry must observe it too.
+      assert.equal(harness.query.closeCalls, 2);
+      assert.equal(harness.query.waitForExitCalls, 1);
+      assert.equal(harness.createInputs.length, 2);
+      assert.lengthOf(yield* adapter.listSessions(), 1);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect(
     "refuses retirement while a consumed SDK child message is blocked before native status binding",
     () =>
@@ -3985,7 +4019,8 @@ describe("ClaudeAdapterLive", () => {
           .pipe(Effect.result);
         assert.equal(retry._tag, "Failure");
         assert.equal(harness.createInputs.length, 1);
-        assert.equal(harness.query.closeCalls, 1);
+        // The later start retried closing the same query before refusing.
+        assert.equal(harness.query.closeCalls, 2);
         // Explicit stop can retry the same query and discharge its ownership
         // fence only when native closure is finally conclusive.
         harness.query.closeFailure = undefined;
@@ -3995,7 +4030,7 @@ describe("ClaudeAdapterLive", () => {
           runtimeMode: "full-access",
           maxConcurrentSubagents: 4,
         });
-        assert.equal(harness.query.closeCalls, 2);
+        assert.equal(harness.query.closeCalls, 3);
         assert.equal(harness.createInputs.length, 2);
       }).pipe(
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -4025,9 +4060,16 @@ describe("ClaudeAdapterLive", () => {
         assert.equal(harness.createInputs.length, 1);
         assert.equal(harness.query.closeCalls, 1);
         harness.query.closeFailure = undefined;
-        yield* adapter.stopSession(THREAD_ID);
-        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        // A failed chat offers no Stop control. The next message's start closes
+        // the retained query itself and only then opens the replacement.
+        const recovered = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+        });
+        assert.equal(recovered.status, "ready");
+        assert.equal(harness.query.closeCalls, 2);
         assert.equal(harness.createInputs.length, 2);
+        assert.lengthOf(yield* adapter.listSessions(), 1);
       }).pipe(
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
         Effect.provide(harness.layer),
@@ -8108,9 +8150,12 @@ describe("ClaudeAdapterLive", () => {
           assert.equal((yield* adapter.listSessions())[0]?.status, "error");
           assert.equal(yield* adapter.hasSession(THREAD_ID), false);
           assert.equal(reader.returnCalls, failure === "close-refused" ? 0 : 1);
-          const replacement = yield* adapter
+          const replacing = yield* adapter
             .startSession({ threadId: THREAD_ID, runtimeMode: "full-access" })
-            .pipe(Effect.result);
+            .pipe(Effect.result, Effect.forkChild);
+          // The start retries the close within the same ten-second budget.
+          if (failure === "reader-held") yield* TestClock.adjust(10_000);
+          const replacement = yield* Fiber.join(replacing);
           assert.equal(replacement._tag, "Failure");
           if (replacement._tag === "Failure") {
             assert.equal(
@@ -8119,7 +8164,7 @@ describe("ClaudeAdapterLive", () => {
             );
           }
           assert.equal(harness.createInputs.length, 1);
-          assert.equal(harness.query.closeCalls, 1);
+          assert.equal(harness.query.closeCalls, 2);
           if (failure === "reader-held") {
             // A timeout must retain the same reader handle. Another explicit
             // Stop still cannot claim retirement while that return is held.
@@ -8127,7 +8172,7 @@ describe("ClaudeAdapterLive", () => {
             yield* TestClock.adjust(10_000);
             yield* Fiber.join(stopping);
             assert.equal((yield* adapter.listSessions())[0]?.status, "error");
-            assert.equal(harness.query.closeCalls, 2);
+            assert.equal(harness.query.closeCalls, 3);
           }
           harness.query.closeFailure = undefined;
           reader.release();
@@ -8187,13 +8232,18 @@ describe("ClaudeAdapterLive", () => {
         assert.equal(yield* Effect.promise(() => reader.returnEntered), 1);
         yield* Fiber.interrupt(replacing);
         assert.equal(yield* adapter.hasSession(THREAD_ID), false);
-        const competing = yield* adapter
+        const starting = yield* adapter
           .startSession({
             threadId: THREAD_ID,
             runtimeMode: "full-access",
             maxConcurrentSubagents: 4,
           })
-          .pipe(Effect.result);
+          .pipe(Effect.result, Effect.forkChild);
+        // Its close retry waits for the same held reader, then refuses. Let that
+        // retry reach the native close before its deadline can elapse.
+        yield* Effect.promise(() => vi.waitFor(() => assert.equal(harness.query.closeCalls, 2)));
+        yield* TestClock.adjust(10_000);
+        const competing = yield* Fiber.join(starting);
         assert.equal(competing._tag, "Failure");
         if (competing._tag === "Failure") {
           assert.equal(
@@ -8202,7 +8252,7 @@ describe("ClaudeAdapterLive", () => {
           );
         }
         assert.equal(harness.createInputs.length, 1);
-        assert.equal(harness.query.closeCalls, 1);
+        assert.equal(harness.query.closeCalls, 2);
         reader.release();
         yield* adapter.stopSession(THREAD_ID);
         assert.deepEqual(yield* adapter.listSessions(), []);

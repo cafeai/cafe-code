@@ -8048,7 +8048,7 @@ it.effect(
         yield* provider.stopSession({ threadId });
         assert.equal(firstQuery.closeCalls, 1);
 
-        // Starting a new session while fenced must be refused.
+        // Starting a new session retries the close and is refused while it fails.
         const blockedFirst = yield* provider
           .startSession(threadId, {
             provider: CLAUDE_AGENT_DRIVER,
@@ -8058,11 +8058,12 @@ it.effect(
           })
           .pipe(Effect.exit);
         assert.isTrue(Exit.isFailure(blockedFirst));
+        assert.equal(firstQuery.closeCalls, 2);
         assert.lengthOf(queries, 1);
 
         // Second Stop while close still fails retries close and keeps the fence.
         yield* provider.stopSession({ threadId });
-        assert.equal(firstQuery.closeCalls, 2);
+        assert.equal(firstQuery.closeCalls, 3);
         const blockedSecond = yield* provider
           .startSession(threadId, {
             provider: CLAUDE_AGENT_DRIVER,
@@ -8072,12 +8073,13 @@ it.effect(
           })
           .pipe(Effect.exit);
         assert.isTrue(Exit.isFailure(blockedSecond));
+        assert.equal(firstQuery.closeCalls, 4);
         assert.lengthOf(queries, 1);
 
         // Once close can succeed, Stop retires the fenced session and emits one exit.
         firstQuery.closeFailure = undefined;
         yield* provider.stopSession({ threadId });
-        assert.equal(firstQuery.closeCalls, 3);
+        assert.equal(firstQuery.closeCalls, 5);
         yield* advanceTestClock(50);
         assert.equal(
           events.filter((event) => event.threadId === threadId && event.type === "session.exited")
