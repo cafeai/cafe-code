@@ -68,7 +68,14 @@ export function ComposerInteractionCard({
           if (
             value === undefined ||
             (value === "" &&
-              (field.type === "number" || field.type === "integer" || field.type === "boolean"))
+              (field.type === "number" ||
+                field.type === "integer" ||
+                field.type === "boolean" ||
+                (!field.required && field.type === "string" && !field.options))) ||
+            (!field.required &&
+              field.type === "array" &&
+              Array.isArray(value) &&
+              value.length === 0)
           )
             continue;
           content[field.id] =
