@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { createMermaidRenderService } from "./renderService";
+import { createMermaidRenderService, renderInMermaidSandbox } from "./renderService";
 import { admitMermaidSource } from "./policy";
+
+vi.mock("./sanitizeSvg", () => ({
+  sanitizeMermaidSvg: vi.fn((svg: unknown) => ({
+    svg: String(svg),
+    width: 20,
+    height: 10,
+    title: "Diagram",
+  })),
+}));
 
 const result = { svg: "<svg/>", width: 10, height: 10, title: "Diagram" };
 
@@ -141,5 +150,69 @@ describe("Mermaid admission and bounded scheduler", () => {
     await service("graph TD\nA", "dark");
     await service("graph TD\nA", "dark");
     expect(renderer).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders in the sandbox when crypto.randomUUID is unavailable on plain HTTP", async () => {
+    const originalCrypto = globalThis.crypto;
+    const getRandomValues = vi.fn((array: Parameters<Crypto["getRandomValues"]>[0]) =>
+      originalCrypto.getRandomValues(array),
+    );
+    let capturedSrcdoc = "";
+    let removed = false;
+    let port2: MessagePort | undefined;
+    const fakeFrame = {
+      attributes: new Map<string, string>(),
+      setAttribute(name: string, value: string) {
+        this.attributes.set(name, value);
+      },
+      tabIndex: 0,
+      title: "",
+      style: { cssText: "" },
+      referrerPolicy: "",
+      srcdoc: "",
+      onload: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+      contentWindow: {
+        postMessage: (_message: unknown, _origin: string, transfer?: Transferable[]) => {
+          const port = transfer?.[0] as MessagePort | undefined;
+          port2 = port;
+          if (!port) return;
+          port.addEventListener("message", (event: MessageEvent<{ id: string }>) => {
+            port.postMessage({
+              id: event.data.id,
+              svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10"/></svg>',
+            });
+          });
+          port.start();
+        },
+      },
+      remove: () => {
+        removed = true;
+      },
+    };
+    vi.stubGlobal("crypto", { getRandomValues });
+    vi.stubGlobal("document", {
+      createElement: () => fakeFrame,
+      body: {
+        append: () => {
+          capturedSrcdoc = fakeFrame.srcdoc;
+          queueMicrotask(() => fakeFrame.onload?.());
+        },
+      },
+    });
+    try {
+      const rendered = await renderInMermaidSandbox("graph TD\nA-->B", "dark");
+      expect(rendered.width).toBe(20);
+      expect(rendered.height).toBe(10);
+      expect(rendered.svg).toContain("<svg");
+      expect(removed).toBe(true);
+      expect(getRandomValues).toHaveBeenCalledTimes(2);
+      expect(capturedSrcdoc).toMatch(
+        /script-src 'nonce-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'/,
+      );
+    } finally {
+      port2?.close();
+      vi.unstubAllGlobals();
+    }
   });
 });

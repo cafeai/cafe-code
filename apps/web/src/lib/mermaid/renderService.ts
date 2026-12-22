@@ -1,4 +1,5 @@
 import { uiText } from "@cafecode/shared/i18n";
+import { randomUUID } from "../utils";
 import { admitMermaidSource, getMERMAID_FAILURE, MERMAID_POLICY } from "./policy";
 import { sanitizeMermaidSvg, type MermaidResult } from "./sanitizeSvg";
 
@@ -25,7 +26,7 @@ export async function renderInMermaidSandbox(
 ): Promise<MermaidResult> {
   const { createMermaidSandboxDocument } = await import("./sandboxDocument");
   return new Promise((resolve, reject) => {
-    const id = crypto.randomUUID();
+    const id = randomUUID();
     const frame = document.createElement("iframe");
     const channel = new MessageChannel();
     // allow-same-origin is intentionally absent. Even a compromised Mermaid
@@ -75,7 +76,7 @@ export async function renderInMermaidSandbox(
       }
     };
     try {
-      frame.srcdoc = createMermaidSandboxDocument(crypto.randomUUID());
+      frame.srcdoc = createMermaidSandboxDocument(randomUUID());
       document.body.append(frame);
     } catch {
       finish();

@@ -1,5 +1,6 @@
 import type { ScopedThreadRef } from "@cafecode/contracts";
 import { create } from "zustand";
+import { randomUUID } from "./lib/utils";
 
 export interface ThreadMoveDialogTarget {
   readonly id: string;
@@ -14,7 +15,7 @@ export const useThreadMoveDialogStore = create<{
   readonly close: (target: ThreadMoveDialogTarget) => void;
 }>((set) => ({
   target: null,
-  open: (threadRef) => set({ target: { id: crypto.randomUUID(), threadRef } }),
+  open: (threadRef) => set({ target: { id: randomUUID(), threadRef } }),
   close: (target) => set((state) => (state.target === target ? { target: null } : state)),
 }));
 

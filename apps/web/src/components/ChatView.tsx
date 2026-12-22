@@ -200,7 +200,7 @@ import { persistExactAsyncQuestionAnswer, type AsyncQuestion } from "./chat/asyn
 import { TriangleAlertIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { toastManager } from "./ui/toast";
-import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
+import { newCommandId, newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import {
   claimMessageFork,
   messageForkAdmissionKey,
@@ -830,7 +830,7 @@ async function snapshotRevertedMessageAttachments(
         const previewUrl = URL.createObjectURL(file);
         images.push({
           type: "image",
-          id: crypto.randomUUID(),
+          id: randomUUID(),
           name: attachment.name,
           mimeType,
           sizeBytes: file.size || attachment.sizeBytes,

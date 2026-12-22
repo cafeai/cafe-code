@@ -1,5 +1,5 @@
 import { EnvironmentId, ProjectId, ProviderDriverKind, ThreadId } from "@cafecode/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Project, SidebarThreadSummary } from "../types";
 import { canMoveThread, threadMoveCandidates } from "./threadMove";
@@ -75,5 +75,30 @@ describe("chat project moves", () => {
     expect(useThreadMoveDialogStore.getState().target).toBe(current);
     useThreadMoveDialogStore.getState().close(current);
     expect(useThreadMoveDialogStore.getState().target).toBeNull();
+  });
+
+  it("opens a chooser when crypto.randomUUID is unavailable in a non-secure HTTP context", () => {
+    const originalCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", {
+      getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto),
+    });
+    try {
+      const ref = { environmentId, threadId: source.id };
+      openThreadMoveDialog(ref);
+      const first = useThreadMoveDialogStore.getState().target!;
+      openThreadMoveDialog(ref);
+      const second = useThreadMoveDialogStore.getState().target!;
+      expect(first.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(second.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(first.id).not.toBe(second.id);
+      useThreadMoveDialogStore.getState().close(second);
+      expect(useThreadMoveDialogStore.getState().target).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
