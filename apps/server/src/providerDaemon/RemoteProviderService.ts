@@ -39,6 +39,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { types as utilTypes } from "node:util";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1098,6 +1099,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
     ),
   );
   const runtimeEventPubSub = yield* PubSub.bounded<ProviderRuntimeEvent>(bridgeQueueCapacity);
+  // Publishing with nobody subscribed "succeeds" and drops the event, and an
+  // auxiliary subscriber (usage, notifications) makes that indistinguishable
+  // from real delivery. The daemon journal is the only other copy, so no event
+  // stream is opened until the durable consumer has subscribed.
+  const eventDeliveryStarted = yield* Deferred.make<void>();
   // The daemon owns provider processes, but this bridge owns delivery into the
   // backend ingestion worker. Fence locally before sending the daemon RPC so
   // a journal record already in flight cannot arrive after the backend has
@@ -1202,7 +1208,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
     });
   }
 
-  yield* retryRemoteProviderEventStream({
+  const readPrimaryEvents = retryRemoteProviderEventStream({
     afterCursor: () => eventCursor,
     read: Effect.tryPromise({
       try: () =>
@@ -1247,7 +1253,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
         }),
       catch: (cause) => toRemoteRequestError("streamEvents", cause),
     }),
-  }).pipe(Effect.forkScoped);
+  });
+  yield* Deferred.await(eventDeliveryStarted).pipe(
+    Effect.andThen(readPrimaryEvents),
+    Effect.forkScoped,
+  );
 
   for (const handle of drainingHandles) {
     if (handle.retired) {
@@ -1268,6 +1278,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
       });
     }
     yield* Effect.gen(function* () {
+      yield* Deferred.await(eventDeliveryStarted);
       while (!handle.retired) {
         const result = yield* Effect.tryPromise({
           try: () =>
@@ -1989,6 +2000,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
     get streamEvents(): ProviderServiceShape["streamEvents"] {
       return Stream.fromPubSub(runtimeEventPubSub);
     },
+    startEventDelivery: Deferred.succeed(eventDeliveryStarted, undefined).pipe(Effect.asVoid),
   };
 
   return service;

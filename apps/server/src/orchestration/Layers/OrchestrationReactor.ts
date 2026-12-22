@@ -24,9 +24,13 @@ export const makeOrchestrationReactor = Effect.gen(function* () {
   const notificationCoordinator = yield* Effect.serviceOption(NotificationCoordinator);
 
   const start: OrchestrationReactorShape["start"] = Effect.fn("start")(function* () {
+    // Starting ingestion releases a provider daemon's unread journal. Checkpoint
+    // capture watches the same live stream and never replays it, so it must
+    // already be subscribed or a turn that finished during the restart loses its
+    // completion checkpoint.
+    yield* checkpointReactor.start();
     yield* providerRuntimeIngestion.start();
     yield* providerCommandReactor.start();
-    yield* checkpointReactor.start();
     yield* threadDeletionReactor.start();
     yield* followUpQueueReactor.start();
     if (Option.isSome(notificationCoordinator)) {

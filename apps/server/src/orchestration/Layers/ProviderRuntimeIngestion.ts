@@ -4665,6 +4665,7 @@ const make = Effect.gen(function* () {
         Stream.runForEach(providerService.streamEvents, (event) =>
           worker.enqueue({ source: "runtime", event }),
         ),
+        { startImmediately: true },
       );
       yield* Effect.forkScoped(
         Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) => {
@@ -4677,7 +4678,12 @@ const make = Effect.gen(function* () {
           }
           return worker.enqueue({ source: "domain", event });
         }),
+        { startImmediately: true },
       );
+      // Both subscriptions above are live. Only now may a provider daemon's
+      // unread journal be read: anything delivered earlier would be skipped by
+      // the bridge cursor without ever reaching a projection.
+      yield* providerService.startEventDelivery ?? Effect.void;
     });
 
   return {

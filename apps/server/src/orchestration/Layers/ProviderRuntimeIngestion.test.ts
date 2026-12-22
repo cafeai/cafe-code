@@ -371,6 +371,8 @@ describe("ProviderRuntimeIngestion", () => {
     listSessionsGate?: (
       read: ReturnType<ProviderServiceShape["listSessions"]>,
     ) => ReturnType<ProviderServiceShape["listSessions"]>;
+    /** Released by ingestion like a daemon journal: delivers before start() returns. */
+    unreadEvent?: LegacyProviderRuntimeEvent;
   }) {
     const workspaceRoot = makeTempDir("t3-provider-project-");
     fs.mkdirSync(path.join(workspaceRoot, ".git"));
@@ -432,6 +434,9 @@ describe("ProviderRuntimeIngestion", () => {
             options?.listSessionsGate
               ? options.listSessionsGate(provider.service.listSessions())
               : provider.service.listSessions(),
+          startEventDelivery: Effect.sync(() => {
+            if (options?.unreadEvent) provider.emit(options.unreadEvent);
+          }),
         }),
       ),
       // These projection tests intentionally substitute only the required
@@ -604,6 +609,31 @@ describe("ProviderRuntimeIngestion", () => {
       retireThreadForHardDelete: ingestion.retireThreadForHardDelete,
     };
   }
+
+  it("is already subscribed when it lets a daemon's unread events flow", async () => {
+    const recorded: number[] = [];
+    const harness = await createHarness({
+      recordAccounting: (_provider, usage) =>
+        Effect.sync(() => {
+          recorded.push(usage.revision);
+        }),
+      unreadEvent: {
+        type: "thread.usage-accounting.updated",
+        eventId: asEventId("unread-before-start-returned"),
+        provider: ProviderDriverKind.make("claudeAgent"),
+        threadId: asThreadId("thread-1"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        payload: {
+          scopeId: "10000000-0000-4000-8000-000000000001",
+          revision: 7,
+          completeness: "complete",
+          models: [],
+        },
+      },
+    });
+    await harness.drain();
+    expect(recorded).toEqual([7]);
+  });
 
   it("records native review lifecycle without duplicating findings or finishing a still-active turn", async () => {
     const harness = await createHarness();

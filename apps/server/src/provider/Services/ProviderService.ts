@@ -346,6 +346,19 @@ export interface ProviderServiceShape {
    * Fan-out is owned by ProviderService (not by a standalone event-bus service).
    */
   readonly streamEvents: Stream.Stream<ProviderRuntimeEvent>;
+
+  /**
+   * Allow a remote owner's journal to start flowing into `streamEvents`.
+   *
+   * `streamEvents` is a live fan-out: an event published before a consumer has
+   * subscribed is gone. A provider daemon can already hold hours of unread
+   * events when the backend starts, so the bridge must not read (and advance
+   * its cursor past) any of them until the consumer that records them durably
+   * is subscribed. That consumer calls this once, after subscribing. Calling it
+   * again is harmless. Local services omit it because their provider processes
+   * cannot emit anything before a session is started.
+   */
+  readonly startEventDelivery?: Effect.Effect<void>;
 }
 
 /**

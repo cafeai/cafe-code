@@ -603,6 +603,15 @@ const retirementRequestFromHealth = (
   };
 };
 
+const lateCompletion = (threadId: string): ProviderRuntimeEvent => ({
+  type: "turn.completed",
+  eventId: asEventId(`late-event-${threadId}`),
+  provider: ProviderDriverKind.make("codex"),
+  threadId: ThreadId.make(threadId),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  payload: { state: "completed" },
+});
+
 describe("ProviderDaemonServer", () => {
   it.effect.skipIf(process.platform === "win32")(
     "retires only the exact root-authenticated profiled owner after its finite reply",
@@ -1319,6 +1328,7 @@ describe("ProviderDaemonServer", () => {
           const remoteLayer = RemoteProviderServiceLive.pipe(Layer.provide(remoteConfigLayer));
           yield* Effect.gen(function* () {
             const remote = yield* ProviderService;
+            yield* remote.startEventDelivery!;
             yield* Deferred.await(eventsRefused);
             for (current = 0; current < cases.length; current += 1) {
               const testCase = cases[current]!;
@@ -1605,6 +1615,7 @@ describe("ProviderDaemonServer", () => {
           const remoteLayer = RemoteProviderServiceLive.pipe(Layer.provide(remoteConfigLayer));
           yield* Effect.gen(function* () {
             const remote = yield* ProviderService;
+            yield* remote.startEventDelivery!;
             yield* Deferred.await(eventsRefused);
             for (current = 0; current < cases.length; current += 1) {
               const testCase = cases[current]!;
@@ -4115,6 +4126,74 @@ describe("ProviderDaemonServer", () => {
       }).pipe(Effect.scoped, Effect.provide(layer));
     }),
   );
+
+  it("drops a permanently deleted chat's late event without parking other chats", async (test) => {
+    const owner = makeStartupReadinessNativeOwner(test);
+    try {
+      await owner.run(
+        Effect.gen(function* () {
+          const events = yield* Deferred.make<ReadonlyArray<ProviderRuntimeEvent>>();
+          const settled = yield* Deferred.make<"journaled" | "blocked">();
+          const service: ProviderServiceShape = {
+            ...mockProviderService,
+            streamEvents: Stream.fromEffect(Deferred.await(events)).pipe(
+              Stream.flatMap(Stream.fromIterable),
+              Stream.concat(Stream.never),
+            ),
+          };
+          const logger = Logger.make<unknown, void>(({ message }) => {
+            if (
+              Array.isArray(message) &&
+              message[0] === "durable write blocked; storage repair is required"
+            )
+              Deferred.doneUnsafe(settled, Effect.succeed("blocked"));
+          });
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            owner.active();
+            const port = yield* startProviderDaemonServerOnEphemeralPort({
+              host: "127.0.0.1",
+              token: TEST_TOKEN,
+              version: "0.0.0-test",
+              onRuntimeEventJournaled: (event) => {
+                if (event.threadId === "living-chat")
+                  Deferred.doneUnsafe(settled, Effect.succeed("journaled"));
+              },
+            }).pipe(
+              Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+              Effect.uninterruptible,
+            );
+            owner.active();
+            // The real tombstone trigger refuses this chat's rows from here on.
+            yield* sql`INSERT INTO hard_deleted_threads (thread_id, deleted_at)
+              VALUES ('deleted-chat', '2026-01-01T00:00:00.000Z')`;
+            yield* Deferred.succeed(events, [
+              lateCompletion("deleted-chat"),
+              lateCompletion("living-chat"),
+            ]);
+
+            assert.equal(yield* Deferred.await(settled), "journaled");
+            assert.deepEqual(
+              yield* sql`SELECT json_extract(event_json, '$.eventId') AS event_id
+                FROM provider_daemon_events`,
+              [{ event_id: "late-event-living-chat" }],
+            );
+            for (const path of [
+              PROVIDER_DAEMON_STARTUP_READINESS_PATH,
+              PROVIDER_DAEMON_HEALTH_PATH,
+            ])
+              assert.equal((yield* Effect.promise(() => owner.request(port, path))).status, 200);
+          }).pipe(
+            Effect.ensuring(Effect.sync(owner.quiesce)),
+            Effect.scoped,
+            Effect.provide(makeProviderDaemonServerTestLayer(service)),
+          );
+        }).pipe(Effect.ensuring(Effect.sync(owner.quiesce)), Effect.scoped),
+      );
+    } finally {
+      await owner.close();
+    }
+  });
 
   it.effect("enforces root-only drain on POSIX and refuses draining on Windows", () =>
     Effect.gen(function* () {

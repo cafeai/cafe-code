@@ -43,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ServerConfig } from "../config.ts";
@@ -1867,6 +1868,7 @@ describe("RemoteProviderService", () => {
         if (finish === "codex" || explicitSwitch) {
           return yield* Effect.gen(function* () {
             const provider = yield* ProviderService;
+            yield* provider.startEventDelivery!;
             const repository = yield* ProviderSessionRuntimeRepository;
             const threadId = threadDrainBusy;
             const destination = ProviderInstanceId.make("codex-replacement");
@@ -2010,6 +2012,7 @@ describe("RemoteProviderService", () => {
         if (finish !== "stop") {
           return yield* Effect.gen(function* () {
             const provider = yield* ProviderService;
+            yield* provider.startEventDelivery!;
             const fresh = ThreadId.make("thread-rps-after-drain");
             const cached = yield* provider.getSession!(threadDrainBusy);
             assert.equal(Option.getOrThrow(cached).activeTurnId, TurnId.make("turn-busy-1"));
@@ -2106,6 +2109,7 @@ describe("RemoteProviderService", () => {
 
         yield* Effect.gen(function* () {
           const provider = yield* ProviderService;
+          yield* provider.startEventDelivery!;
 
           // 1. listSessions merges primary + draining sessions.
           const initialSessions = yield* provider.listSessions();
@@ -2218,6 +2222,101 @@ describe("RemoteProviderService", () => {
       }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(NodeServices.layer)),
     );
   }
+
+  it.effect("leaves unread daemon events in the journal until the durable consumer is ready", () =>
+    Effect.gen(function* () {
+      const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      const eventCount = 40;
+      const journal = Array.from({ length: eventCount }, (_, index) => ({
+        cursor: index + 1,
+        emittedAt: "2026-01-01T00:00:00.000Z",
+        event: {
+          type: "runtime.warning",
+          eventId: `event-unread-${index + 1}`,
+          provider: "codex",
+          threadId: "thread-unread",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          payload: { message: "unread" },
+        },
+      }));
+      const eventRequests: Array<string | null> = [];
+      const server = yield* Effect.acquireRelease(
+        Effect.promise(
+          () =>
+            new Promise<http.Server>((resolve, reject) => {
+              const listener = http.createServer((request, response) => {
+                const url = new URL(request.url ?? "/", "http://127.0.0.1");
+                if (request.headers.authorization !== `Bearer ${token}`) {
+                  response.writeHead(401).end();
+                } else if (url.pathname === PROVIDER_DAEMON_EVENTS_PATH) {
+                  const after = Number(url.searchParams.get("after"));
+                  eventRequests.push(url.searchParams.get("after"));
+                  // Like the real journal, replay then stay open for live events.
+                  response.writeHead(200, { "content-type": "application/x-ndjson" });
+                  for (const record of journal) {
+                    if (record.cursor > after) response.write(`${JSON.stringify(record)}\n`);
+                  }
+                } else {
+                  response.writeHead(404).end();
+                }
+              });
+              listener.once("error", reject);
+              listener.listen(0, "127.0.0.1", () => resolve(listener));
+            }),
+        ),
+        (listener) =>
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                listener.close(() => resolve());
+                listener.closeAllConnections();
+              }),
+          ),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("Expected a TCP port");
+      const providerDaemon: ProviderDaemonClientConfig = {
+        daemonId: "cccccccccccccccc",
+        httpBaseUrl: `http://127.0.0.1:${address.port}`,
+        token,
+      };
+      const configLayer = Layer.effect(
+        ServerConfig,
+        Effect.map(ServerConfig, (base) => ({ ...base, providerDaemon })),
+      ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "cafe-rps-unread-" })));
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        // Usage and notification consumers attach with their layers, long before
+        // ingestion has hydrated. Their presence must not count as delivery.
+        const auxiliary: string[] = [];
+        yield* Stream.runForEach(provider.streamEvents, (event) =>
+          Effect.sync(() => auxiliary.push(event.eventId)),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Effect.sleep("300 millis");
+        assert.deepEqual(eventRequests, []);
+
+        const recorded = yield* Stream.runCollect(
+          provider.streamEvents.pipe(Stream.take(eventCount)),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* provider.startEventDelivery!;
+        const events = yield* Fiber.join(recorded).pipe(Effect.timeout("10 seconds"));
+        assert.deepEqual(
+          events.map((event) => readProviderDaemonRuntimeEventCursor(event)),
+          journal.map((record) => record.cursor),
+        );
+        assert.deepEqual(eventRequests, ["0"]);
+        assert.isAbove(auxiliary.length, 0);
+      }).pipe(
+        Effect.provide(
+          RemoteProviderServiceLive.pipe(
+            Layer.provide(configLayer),
+            Layer.provide(SqlitePersistenceTest),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(NodeServices.layer)),
+  );
 
   it("attaches a non-enumerable provider daemon cursor to runtime events", () => {
     const event: ProviderRuntimeEvent = {

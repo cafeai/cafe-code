@@ -1885,7 +1885,10 @@ const runProviderDaemonServerInternal = (
         yield* Effect.sleep(Duration.millis(500));
       }
     });
-    yield* publishRuntimeEventsToJournal.pipe(Effect.forkScoped);
+    yield* publishRuntimeEventsToJournal.pipe(Effect.forkScoped({ startImmediately: true }));
+    // An upstream supervisor's unread events may flow only once the journal,
+    // this process's durable consumer, is subscribed.
+    yield* providerService.startEventDelivery ?? Effect.void;
 
     const providerRuntimeContext = yield* Effect.context<
       | ProviderService
