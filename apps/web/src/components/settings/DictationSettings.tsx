@@ -287,6 +287,23 @@ export function DictationSettings() {
     dictationStatusQueryOptions(isMacDesktop && remote ? localEnvironmentId : null),
   );
 
+  const globalDictationEnabled = globalSettings?.enabled === true;
+
+  const cancelShortcutCapture = useCallback(() => {
+    setCapturingShortcut(false);
+    setShortcutCaptureHintCode(null);
+  }, []);
+
+  const applyGlobalSettings = useCallback(
+    (settings: GlobalDictationSettingsState) => {
+      setGlobalSettings(settings);
+      if (!settings.enabled) {
+        cancelShortcutCapture();
+      }
+    },
+    [cancelShortcutCapture],
+  );
+
   useEffect(() => {
     if (!isMacDesktop) return;
     const bridge = window.desktopBridge;
@@ -297,7 +314,7 @@ export function DictationSettings() {
       .getGlobalDictationSettings()
       .then((settings) => {
         if (mounted) {
-          setGlobalSettings(settings);
+          applyGlobalSettings(settings);
           setGlobalSettingsErrorCode(null);
         }
       })
@@ -310,46 +327,53 @@ export function DictationSettings() {
     return () => {
       mounted = false;
     };
-  }, [isMacDesktop]);
+  }, [applyGlobalSettings, isMacDesktop]);
 
-  const updateGlobalEnabled = useCallback(async (enabled: boolean) => {
-    const bridge = window.desktopBridge;
-    if (!bridge) return;
-    setGlobalSettingsPending(true);
-    setGlobalSettingsErrorCode(null);
-    try {
-      setGlobalSettings(await bridge.setGlobalDictationEnabled(enabled));
-    } catch {
-      setGlobalSettingsErrorCode("global-update-failed");
-    } finally {
-      setGlobalSettingsPending(false);
-    }
-  }, []);
+  const updateGlobalEnabled = useCallback(
+    async (enabled: boolean) => {
+      const bridge = window.desktopBridge;
+      if (!bridge) return;
+      if (!enabled) {
+        cancelShortcutCapture();
+      }
+      setGlobalSettingsPending(true);
+      setGlobalSettingsErrorCode(null);
+      try {
+        applyGlobalSettings(await bridge.setGlobalDictationEnabled(enabled));
+      } catch {
+        setGlobalSettingsErrorCode("global-update-failed");
+      } finally {
+        setGlobalSettingsPending(false);
+      }
+    },
+    [applyGlobalSettings, cancelShortcutCapture],
+  );
 
-  const updateGlobalShortcut = useCallback(async (shortcut: string) => {
-    const bridge = window.desktopBridge;
-    if (!bridge) return;
-    setGlobalSettingsPending(true);
-    setGlobalSettingsErrorCode(null);
-    try {
-      setGlobalSettings(await bridge.setGlobalDictationShortcut(shortcut));
-      setCapturingShortcut(false);
-      setShortcutCaptureHintCode(null);
-    } catch {
-      setShortcutCaptureHintCode("shortcut-update-failed");
-    } finally {
-      setGlobalSettingsPending(false);
-    }
-  }, []);
+  const updateGlobalShortcut = useCallback(
+    async (shortcut: string) => {
+      const bridge = window.desktopBridge;
+      if (!bridge) return;
+      setGlobalSettingsPending(true);
+      setGlobalSettingsErrorCode(null);
+      try {
+        applyGlobalSettings(await bridge.setGlobalDictationShortcut(shortcut));
+        cancelShortcutCapture();
+      } catch {
+        setShortcutCaptureHintCode("shortcut-update-failed");
+      } finally {
+        setGlobalSettingsPending(false);
+      }
+    },
+    [applyGlobalSettings, cancelShortcutCapture],
+  );
 
   useEffect(() => {
-    if (!capturingShortcut) return;
+    if (!capturingShortcut || !globalDictationEnabled) return;
     const capture = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") {
-        setCapturingShortcut(false);
-        setShortcutCaptureHintCode(null);
+        cancelShortcutCapture();
         return;
       }
       if (event.repeat || ["Meta", "Shift", "Control", "Alt"].includes(event.key)) return;
@@ -362,7 +386,7 @@ export function DictationSettings() {
     };
     window.addEventListener("keydown", capture, true);
     return () => window.removeEventListener("keydown", capture, true);
-  }, [capturingShortcut, updateGlobalShortcut]);
+  }, [cancelShortcutCapture, capturingShortcut, globalDictationEnabled, updateGlobalShortcut]);
 
   const status = statusQuery.data;
   const configured = status?.configured === true;
@@ -744,11 +768,11 @@ export function DictationSettings() {
               ) : (
                 <Switch
                   aria-label={uiText("Enable Mac global dictation", undefined, undefined, uiLocale)}
-                  checked={globalSettings?.enabled ?? false}
+                  checked={globalDictationEnabled}
                   disabled={
                     !globalSettings ||
                     globalSettingsPending ||
-                    (remote ? localStatusQuery.data?.configured !== true : !configured)
+                    (!globalDictationEnabled && !globalKeyConfigured)
                   }
                   onCheckedChange={(enabled) => void updateGlobalEnabled(enabled)}
                 />

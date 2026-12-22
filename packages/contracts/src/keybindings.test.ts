@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 
+import { ServerRemoveKeybindingInput } from "./server.ts";
 import { KeybindingRule, ResolvedKeybindingRule } from "./keybindings.ts";
 
 const decode = <S extends Schema.Top>(
@@ -57,4 +58,19 @@ it.effect("drops unknown fields in resolved keybinding rules", () =>
       assert.strictEqual(view.command, "commandPalette.toggle");
     }),
   ),
+);
+
+it.effect("distinguishes an explicit command reset from deleting one shortcut", () =>
+  Effect.gen(function* () {
+    const target = { command: "chat.new", key: "mod+n", when: "composerFocused" } as const;
+    const reset = { command: "chat.new", resetToDefault: true } as const;
+    assert.deepEqual(yield* decode(ServerRemoveKeybindingInput, target), target);
+    assert.deepEqual(yield* decode(ServerRemoveKeybindingInput, reset), reset);
+    for (const incomplete of [{ command: "chat.new" }, { ...reset, resetToDefault: false }]) {
+      assert.strictEqual(
+        (yield* Effect.exit(decode(ServerRemoveKeybindingInput, incomplete)))._tag,
+        "Failure",
+      );
+    }
+  }),
 );

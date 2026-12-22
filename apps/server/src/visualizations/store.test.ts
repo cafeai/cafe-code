@@ -39,6 +39,7 @@ import { vi } from "vitest";
 import { ServerConfig } from "../config.ts";
 import { ServerEnvironment } from "../environment/Services/ServerEnvironment.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
+import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import * as TestSqliteClient from "../persistence/TestSqliteClient.ts";
 import { copyVisualizationHistory, reconcileVisualizationHistory } from "./history.ts";
 import {
@@ -531,6 +532,274 @@ it.layer(services)("immutable private visualization store", (it) => {
           true,
         );
         assert.equal(context.nativeRequests(), 0);
+      }),
+  );
+  it.effect(
+    "admits four or more concurrent inline heartbeats, reads, and retirements on worker-backed SQLite",
+    () =>
+      Effect.gen(function* () {
+        const baseConfig = yield* ServerConfig;
+        const workerSql = yield* Layer.build(
+          NodeSqliteClient.layer({
+            filename: path.join(baseConfig.stateDir, `concurrent-leases-${randomUUID()}.sqlite`),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const context = yield* fixture;
+          const tuple = yield* ownedVisualization(context);
+          const frames = [];
+          for (let index = 0; index < 7; index++) {
+            frames.push(yield* context.service.inline(tuple));
+          }
+          const heartbeatFrames = frames.slice(0, 6);
+          const retireFrame = frames[6]!;
+          const results = yield* Effect.all(
+            [
+              ...heartbeatFrames.map((frame) =>
+                context.service.touchInlineFrame({
+                  ...tuple,
+                  frameId: frame.frameId,
+                  ticket: frame.ticket,
+                }),
+              ),
+              context.service.readInlineFrame({
+                ...tuple,
+                leaseId: heartbeatFrames[0]!.frameId,
+                ticket: heartbeatFrames[0]!.ticket,
+              }),
+              context.service.readInlineFrame({
+                ...tuple,
+                leaseId: heartbeatFrames[1]!.frameId,
+                ticket: heartbeatFrames[1]!.ticket,
+              }),
+              context.service.retireInlineFrame({
+                ...tuple,
+                frameId: retireFrame.frameId,
+                ticket: retireFrame.ticket,
+              }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          for (let index = 0; index < heartbeatFrames.length; index++) {
+            const touched = results[index] as { frameId: string; expiresAtMs: number };
+            assert.equal(touched.frameId, heartbeatFrames[index]!.frameId);
+            assert.ok(touched.expiresAtMs >= heartbeatFrames[index]!.expiresAtMs);
+          }
+          const firstRead = results[6] as { documentGeneration: string };
+          const secondRead = results[7] as { documentGeneration: string };
+          const retired = results[8] as { retired: boolean };
+          assert.equal(firstRead.documentGeneration, heartbeatFrames[0]!.frameId);
+          assert.equal(secondRead.documentGeneration, heartbeatFrames[1]!.frameId);
+          assert.equal(retired.retired, true);
+        }).pipe(Effect.provide(workerSql));
+      }),
+  );
+  it.effect(
+    "isolates bounded fair cancelable lease admission from heavy work slots and enforces hard bounds",
+    () =>
+      Effect.gen(function* () {
+        const context = yield* fixture;
+        const tuple = yield* ownedVisualization(context);
+        let holdGate: Deferred.Deferred<void> | null = null;
+        let holdTarget = 0;
+        let holdArrivals = 0;
+        let holdReached: Deferred.Deferred<void> | null = null;
+        const controlledSql = new Proxy(context.sql, {
+          get(target, property, receiver) {
+            if (property !== "withTransaction") return Reflect.get(target, property, receiver);
+            return <A, E, R>(work: Effect.Effect<A, E, R>) =>
+              Effect.suspend(() => {
+                const gate = holdGate;
+                if (!gate) return target.withTransaction(work);
+                const reached = holdReached;
+                const targetCount = holdTarget;
+                return Effect.gen(function* () {
+                  holdArrivals += 1;
+                  if (reached && holdArrivals === targetCount) {
+                    yield* Deferred.succeed(reached, undefined);
+                  }
+                  yield* Deferred.await(gate);
+                  return yield* target.withTransaction(work);
+                });
+              });
+          },
+        });
+        const service = yield* makeVisualizationArtifactService().pipe(
+          Effect.provideService(SqlClient.SqlClient, controlledSql),
+          Effect.provideService(ServerConfig, context.config),
+        );
+        const frames = [];
+        for (let index = 0; index < 7; index++) {
+          frames.push(yield* service.inline(tuple));
+        }
+
+        // Part 1: Hold all 3 heavy work slots with inline loads. A 4th inline load
+        // still fails fast, while 4+ heartbeats, MCP reads, and retirement succeed.
+        const heavyReached = yield* Deferred.make<void>();
+        const heavyRelease = yield* Deferred.make<void>();
+        yield* Effect.addFinalizer(() => Deferred.succeed(heavyRelease, undefined));
+        holdArrivals = 0;
+        holdTarget = 3;
+        holdReached = heavyReached;
+        holdGate = heavyRelease;
+        const heavyFibers = [];
+        for (let index = 0; index < 3; index++) {
+          heavyFibers.push(yield* service.inline(tuple).pipe(Effect.forkScoped));
+        }
+        yield* Deferred.await(heavyReached);
+        holdGate = null;
+        assert.equal((yield* Effect.exit(service.inline(tuple)))._tag, "Failure");
+
+        const concurrentLeases = yield* Effect.all(
+          [
+            ...frames.slice(0, 5).map((frame) =>
+              service.touchInlineFrame({
+                ...tuple,
+                frameId: frame.frameId,
+                ticket: frame.ticket,
+              }),
+            ),
+            service.readInlineFrame({
+              ...tuple,
+              leaseId: frames[0]!.frameId,
+              ticket: frames[0]!.ticket,
+            }),
+            service.readInlineFrame({
+              ...tuple,
+              leaseId: frames[1]!.frameId,
+              ticket: frames[1]!.ticket,
+            }),
+            service.retireInlineFrame({
+              ...tuple,
+              frameId: frames[6]!.frameId,
+              ticket: frames[6]!.ticket,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.equal(
+          (concurrentLeases[concurrentLeases.length - 1] as { retired: boolean }).retired,
+          true,
+        );
+        for (const fiber of heavyFibers) yield* Fiber.interrupt(fiber);
+        yield* Deferred.succeed(heavyRelease, undefined);
+
+        // Part 2: Verify bounded fair cancelable lease admission (4 concurrent,
+        // 128 max pending), hard bound refusal, mid-queue retirement, and cancellation.
+        const leaseReached = yield* Deferred.make<void>();
+        const leaseRelease = yield* Deferred.make<void>();
+        yield* Effect.addFinalizer(() => Deferred.succeed(leaseRelease, undefined));
+        holdArrivals = 0;
+        holdTarget = 4;
+        holdReached = leaseReached;
+        holdGate = leaseRelease;
+
+        const activeLeaseFibers = [];
+        for (let index = 0; index < 4; index++) {
+          const frame = frames[index]!;
+          activeLeaseFibers.push(
+            yield* service
+              .touchInlineFrame({
+                ...tuple,
+                frameId: frame.frameId,
+                ticket: frame.ticket,
+              })
+              .pipe(Effect.forkScoped),
+          );
+        }
+        yield* Deferred.await(leaseReached);
+
+        // Queue 124 more valid lease operations to reach the 128 pending cap.
+        const retiredMidQueueFrame = frames[5]!;
+        const retiredMidQueueFiber = yield* service
+          .touchInlineFrame({
+            ...tuple,
+            frameId: retiredMidQueueFrame.frameId,
+            ticket: retiredMidQueueFrame.ticket,
+          })
+          .pipe(Effect.forkScoped);
+        const queuedFibers = [];
+        for (let index = 0; index < 123; index++) {
+          const frame = frames[index % 4]!;
+          queuedFibers.push(
+            yield* service
+              .readInlineFrame({
+                ...tuple,
+                leaseId: frame.frameId,
+                ticket: frame.ticket,
+              })
+              .pipe(Effect.forkScoped),
+          );
+        }
+        // Let forked fibers enter boundedLease and queue behind the semaphore.
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        // 129th pending lease operation must fail fast (hard bound).
+        assert.equal(
+          (yield* Effect.exit(
+            service.touchInlineFrame({
+              ...tuple,
+              frameId: frames[0]!.frameId,
+              ticket: frames[0]!.ticket,
+            }),
+          ))._tag,
+          "Failure",
+        );
+        assert.equal(
+          (yield* Effect.exit(
+            service.readInlineFrame({
+              ...tuple,
+              leaseId: frames[0]!.frameId,
+              ticket: frames[0]!.ticket,
+            }),
+          ))._tag,
+          "Failure",
+        );
+
+        // Retirement remains immediate even at the pending lease cap.
+        assert.equal(
+          (yield* service.retireInlineFrame({
+            ...tuple,
+            frameId: retiredMidQueueFrame.frameId,
+            ticket: retiredMidQueueFrame.ticket,
+          })).retired,
+          true,
+        );
+
+        // Canceling a queued waiter releases its pending slot immediately.
+        const canceledFiber = queuedFibers.pop()!;
+        yield* Fiber.interrupt(canceledFiber);
+        const replacementFiber = yield* service
+          .touchInlineFrame({
+            ...tuple,
+            frameId: frames[4]!.frameId,
+            ticket: frames[4]!.ticket,
+          })
+          .pipe(Effect.forkScoped);
+
+        holdGate = null;
+        yield* Deferred.succeed(leaseRelease, undefined);
+
+        for (const fiber of activeLeaseFibers) {
+          assert.equal((yield* Fiber.await(fiber))._tag, "Success");
+        }
+        assert.equal((yield* Fiber.await(retiredMidQueueFiber))._tag, "Failure");
+        assert.equal((yield* Fiber.await(replacementFiber))._tag, "Success");
+        for (const fiber of queuedFibers) {
+          assert.equal((yield* Fiber.await(fiber))._tag, "Success");
+        }
+        // Invalid/forged tickets still fail cleanly.
+        assert.equal(
+          (yield* Effect.exit(
+            service.touchInlineFrame({
+              ...tuple,
+              frameId: frames[0]!.frameId,
+              ticket: "0".repeat(64),
+            }),
+          ))._tag,
+          "Failure",
+        );
       }),
   );
   it.effect(

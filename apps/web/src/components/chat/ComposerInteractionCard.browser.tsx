@@ -1,11 +1,24 @@
 import "../../index.css";
 import { ApprovalRequestId, type ProviderInteraction } from "@cafecode/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import { ComposerInteractionCard } from "./ComposerInteractionCard";
 const requestId = ApprovalRequestId.make("request");
 describe("private provider interaction cards", () => {
+  let closeFixture: (() => Promise<void>) | null = null;
+  function interactionFixture(context: Pick<TestContext, "signal" | "onTestFinished">) {
+    const fixture = createScopedBrowserRender(context);
+    closeFixture = fixture.cleanup;
+    return fixture;
+  }
+
+  afterEach(async () => {
+    await closeFixture?.();
+    closeFixture = null;
+    document.body.innerHTML = "";
+  });
   it("requires valid form content and sends only the explicit typed response", async () => {
     const respond = vi.fn().mockResolvedValue(undefined);
     const interaction: ProviderInteraction = {
@@ -111,5 +124,108 @@ describe("private provider interaction cards", () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it("omits cleared optional string and array fields while preserving required errors, zero, false, formats, and real values", async (context) => {
+    const fixture = interactionFixture(context);
+    const respond = vi.fn().mockResolvedValue(undefined);
+    const interaction: ProviderInteraction = {
+      kind: "elicitation",
+      mode: "form",
+      serverName: "connector",
+      message: "Configure optional and required fields",
+      fields: [
+        { id: "title", title: "Title", type: "string", required: true, minLength: 2 },
+        { id: "email", title: "Email", type: "string", required: false, format: "email" },
+        { id: "notes", title: "Notes", type: "string", required: false, minLength: 3 },
+        {
+          id: "tags",
+          title: "Tags",
+          type: "array",
+          required: false,
+          minItems: 1,
+          options: [
+            { value: "alpha", label: "Alpha" },
+            { value: "beta", label: "Beta" },
+          ],
+        },
+        { id: "limit", title: "Limit", type: "integer", required: false, minimum: 0 },
+        { id: "enabled", title: "Enabled", type: "boolean", required: false },
+      ],
+    };
+
+    await fixture.render(
+      <ComposerInteractionCard
+        requestId={requestId}
+        interaction={interaction}
+        onRespondToInteraction={respond}
+      />,
+    );
+
+    const titleInput = page.getByRole("textbox", { name: "Title (required)" });
+    const emailInput = page.getByRole("textbox", { name: "Email (optional)" });
+    const notesInput = page.getByRole("textbox", { name: "Notes (optional)" });
+    const limitInput = page.getByRole("spinbutton", { name: "Limit (optional)" });
+    const alphaCheckbox = page.getByRole("checkbox", { name: "Alpha" });
+    const submitButton = page.getByRole("button", { name: "Submit response" });
+
+    // Clearing optional string and array fields omits them; zero and false remain included.
+    await fixture.run(() => titleInput.fill("Quarterly report"));
+    await fixture.run(() => emailInput.fill("user@example.com"));
+    await fixture.run(() => emailInput.fill(""));
+    await fixture.run(() => notesInput.fill("draft"));
+    await fixture.run(() => notesInput.fill(""));
+    await fixture.run(() => alphaCheckbox.click());
+    await fixture.run(() => alphaCheckbox.click());
+    await fixture.run(() => limitInput.fill("0"));
+    await fixture.run(() => page.getByRole("combobox", { name: "Enabled (optional)" }).click());
+    await fixture.run(() => page.getByRole("option", { name: "No", exact: true }).click());
+
+    await fixture.run(() => submitButton.click());
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenLastCalledWith(requestId, {
+      action: "accept",
+      content: {
+        title: "Quarterly report",
+        limit: 0,
+        enabled: false,
+      },
+    });
+
+    // Non-empty invalid optional format must still fail validation.
+    await fixture.run(() => emailInput.fill("not-an-email"));
+    await fixture.run(() => submitButton.click());
+    expect(respond).toHaveBeenCalledTimes(1);
+    await expect
+      .element(page.getByRole("alert"))
+      .toMatchTextContent("Complete the required fields");
+
+    // Clearing a required field must still fail validation.
+    await fixture.run(() => emailInput.fill(""));
+    await fixture.run(() => titleInput.fill(""));
+    await fixture.run(() => submitButton.click());
+    expect(respond).toHaveBeenCalledTimes(1);
+    await expect
+      .element(page.getByRole("alert"))
+      .toMatchTextContent("Complete the required fields");
+
+    // Real optional values remain included when filled.
+    await fixture.run(() => titleInput.fill("Quarterly report"));
+    await fixture.run(() => emailInput.fill("dev@example.com"));
+    await fixture.run(() => notesInput.fill("ready"));
+    await fixture.run(() => alphaCheckbox.click());
+    await fixture.run(() => submitButton.click());
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(respond).toHaveBeenLastCalledWith(requestId, {
+      action: "accept",
+      content: {
+        title: "Quarterly report",
+        email: "dev@example.com",
+        notes: "ready",
+        tags: ["alpha"],
+        limit: 0,
+        enabled: false,
+      },
+    });
   });
 });

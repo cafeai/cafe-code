@@ -656,6 +656,18 @@ function WhenExpressionBuilder({
   );
   const parseError = parseResult.ok ? null : parseResult.message;
   const unknownIdentifiers = parseResult.ok ? unknownWhenVariables(parseResult.value) : [];
+  const onValidityChangeRef = useRef(onValidityChange);
+  useEffect(() => {
+    onValidityChangeRef.current = onValidityChange;
+  }, [onValidityChange]);
+  useEffect(
+    () => () => {
+      // Unmounting discards any unapplied invalid draft and reverts to the last
+      // valid AST in parent state, so clear stale invalidity.
+      onValidityChangeRef.current?.(true);
+    },
+    [],
+  );
 
   const updateExpressionDraft = (nextExpression: string) => {
     setExpressionDraft(nextExpression);
@@ -815,7 +827,9 @@ function keybindingRowDraftReducer(
   return { ...state, ...patch };
 }
 
-function rowKeybindingTarget(row: KeybindingRow): ServerRemoveKeybindingInput {
+function rowKeybindingTarget(
+  row: KeybindingRow,
+): NonNullable<ServerUpsertKeybindingInput["replace"]> {
   return {
     command: row.command,
     key: row.key,
@@ -1220,9 +1234,14 @@ export function KeybindingsSettingsPanel() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [savingCommand, setSavingCommand] = useState<KeybindingCommand | null>(null);
   const [isAddingBinding, setIsAddingBinding] = useState(false);
+  const allRows = useMemo(
+    () => uiPresentation.buildKeybindingRows(keybindings, ""),
+    [keybindings, uiPresentation],
+  );
   const rows = useMemo(
-    () => uiPresentation.buildKeybindingRows(keybindings, query),
-    [keybindings, query, uiPresentation],
+    () =>
+      query.trim().length === 0 ? allRows : uiPresentation.buildKeybindingRows(keybindings, query),
+    [allRows, keybindings, query, uiPresentation],
   );
   const commandOptions = useMemo(
     () => uiPresentation.buildKeybindingCommandOptions(keybindings),
@@ -1325,48 +1344,47 @@ export function KeybindingsSettingsPanel() {
           setSavingCommand(null);
         });
     },
-    [uiLocale],
+    [hasDesktopLegacyOnlyStub, uiLocale],
+  );
+
+  const removeKeybindingTarget = useCallback(
+    async (target: ServerRemoveKeybindingInput) => {
+      setSavingCommand(target.command);
+      try {
+        if (hasDesktopLegacyOnlyStub) {
+          await ensureWorkspaceApi().server.removeKeybinding(target);
+        } else {
+          await removeDeviceKeybinding(target);
+        }
+      } catch (error) {
+        toastManager.add({
+          title: uiText("Unable to remove keybinding", undefined, undefined, uiLocale),
+          description:
+            error instanceof Error
+              ? error.message
+              : uiText("The keybinding was not removed.", undefined, undefined, uiLocale),
+          type: "error",
+        });
+      } finally {
+        setSavingCommand(null);
+      }
+    },
+    [hasDesktopLegacyOnlyStub, uiLocale],
   );
 
   const removeKeybinding = useCallback(
     (row: KeybindingRow) => {
-      setSavingCommand(row.command);
-      const removePromise = hasDesktopLegacyOnlyStub
-        ? ensureWorkspaceApi().server.removeKeybinding(rowKeybindingTarget(row))
-        : removeDeviceKeybinding(rowKeybindingTarget(row));
-      void removePromise
-        .catch((error: unknown) => {
-          toastManager.add({
-            title: uiText("Unable to remove keybinding", undefined, undefined, uiLocale),
-            description:
-              error instanceof Error
-                ? error.message
-                : uiText("The keybinding was not removed.", undefined, undefined, uiLocale),
-            type: "error",
-          });
-        })
-        .finally(() => {
-          setSavingCommand(null);
-        });
+      void removeKeybindingTarget(rowKeybindingTarget(row));
     },
-    [uiLocale],
+    [removeKeybindingTarget],
   );
 
   const resetKeybinding = useCallback(
     (row: KeybindingRow) => {
-      if (!row.defaultKey) return;
-      saveKeybinding({
-        command: row.command,
-        key: row.defaultKey,
-        when: row.defaultWhen.trim().length > 0 ? row.defaultWhen : undefined,
-        replace: {
-          command: row.command,
-          key: row.key,
-          ...(row.when.trim().length > 0 ? { when: row.when } : {}),
-        },
-      });
+      if (row.defaultKey)
+        void removeKeybindingTarget({ command: row.command, resetToDefault: true });
     },
-    [saveKeybinding],
+    [removeKeybindingTarget],
   );
 
   const bindingsCount = (
@@ -1473,7 +1491,7 @@ export function KeybindingsSettingsPanel() {
             {isAddingBinding ? (
               <NewKeybindingTableRow
                 commandOptions={commandOptions}
-                allRows={rows}
+                allRows={allRows}
                 variables={whenVariables}
                 isSaving={savingCommand !== null}
                 onSave={saveKeybinding}
@@ -1484,7 +1502,7 @@ export function KeybindingsSettingsPanel() {
               <KeybindingTableRow
                 key={row.id}
                 row={row}
-                allRows={rows}
+                allRows={allRows}
                 variables={whenVariables}
                 isSaving={savingCommand === row.command}
                 onSave={saveKeybinding}

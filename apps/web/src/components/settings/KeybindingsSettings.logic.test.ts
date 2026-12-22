@@ -218,6 +218,33 @@ describe("KeybindingsSettings.logic", () => {
     expect(rows.map((row) => row.source)).toEqual(["Default", "Default"]);
   });
 
+  it("marks a partial default set for a multi-binding command as Custom so reset remains available", () => {
+    const rows = buildKeybindingRows(
+      [
+        {
+          command: "chat.new",
+          shortcut: {
+            key: "n",
+            modKey: true,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            shiftKey: false,
+          },
+        },
+      ] satisfies ResolvedKeybindingsConfig,
+      "",
+    );
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        command: "chat.new",
+        key: "mod+n",
+        source: "Custom",
+      }),
+    ]);
+  });
+
   it("reports conflicting shortcuts that share an active when context", () => {
     const rows = buildKeybindingRows(
       [

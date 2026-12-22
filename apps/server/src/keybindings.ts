@@ -45,6 +45,7 @@ import { fromJsonStringPretty, fromLenientJson } from "@cafecode/shared/schemaJs
 import {
   DEFAULT_KEYBINDINGS,
   DEFAULT_RESOLVED_KEYBINDINGS,
+  applyRemoveKeybindingRule,
   compileResolvedKeybindingRule,
   compileResolvedKeybindingsConfig,
   parseKeybindingShortcut,
@@ -129,12 +130,6 @@ function replaceTargetFromUpsertInput(input: ServerUpsertKeybindingInput): Keybi
   return input.replace.when === undefined
     ? { key: input.replace.key, command: input.replace.command }
     : { key: input.replace.key, command: input.replace.command, when: input.replace.when };
-}
-
-function keybindingRuleFromRemoveInput(input: ServerRemoveKeybindingInput): KeybindingRule {
-  return input.when === undefined
-    ? { key: input.key, command: input.command }
-    : { key: input.key, command: input.command, when: input.when };
 }
 
 function encodeShortcut(shortcut: KeybindingShortcut): string | null {
@@ -280,7 +275,7 @@ export interface KeybindingsShape {
   ) => Effect.Effect<ResolvedKeybindingsConfig, KeybindingsConfigError>;
 
   /**
-   * Remove a single persisted keybinding rule by exact key/command/when match.
+   * Remove one exact persisted rule or reset all overrides for one command.
    */
   readonly removeKeybindingRule: (
     input: ServerRemoveKeybindingInput,
@@ -701,8 +696,7 @@ const makeKeybindings = Effect.gen(function* () {
       upsertSemaphore.withPermits(1)(
         Effect.gen(function* () {
           const customConfig = yield* loadWritableCustomKeybindingsConfig();
-          const target = keybindingRuleFromRemoveInput(input);
-          const nextConfig = customConfig.filter((entry) => !isSameKeybindingRule(entry, target));
+          const nextConfig = applyRemoveKeybindingRule(customConfig, input);
           yield* writeConfigAtomically(nextConfig);
           const nextResolved = mergeWithDefaultKeybindings(
             compileResolvedKeybindingsConfig(nextConfig),
