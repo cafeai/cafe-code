@@ -36,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
@@ -56,6 +57,8 @@ export const VISUALIZATION_STORE_MAX_BYTES = 256 * 1024 * 1024;
 export const VISUALIZATION_THREAD_MAX_BYTES = 64 * 1024 * 1024;
 export const VISUALIZATION_INVOCATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
+const INLINE_FRAME_LEASE_CONCURRENCY = 4;
+const INLINE_FRAME_LEASE_MAX_PENDING = 128;
 const decodeInput = Schema.decodeUnknownResult(GeneratedVisualizationInput);
 const decodeReference = Schema.decodeUnknownResult(VisualizationReference);
 const decodeDetails = Schema.decodeUnknownResult(VisualizationDetailsResult);
@@ -405,17 +408,38 @@ export const makeVisualizationArtifactService = () =>
     const config = yield* ServerConfig;
     let admittedWork = 0;
     const bounded = <A, E, R>(work: Effect.Effect<A, E, R>) =>
-      Effect.suspend((): Effect.Effect<A, E | VisualizationApiError, R> => {
-        if (admittedWork >= 3) return Effect.fail(failure());
-        admittedWork += 1;
-        return work.pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              admittedWork -= 1;
-            }),
-          ),
-        );
-      });
+      Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          if (admittedWork >= 3) return Effect.fail(failure());
+          admittedWork += 1;
+          return Effect.void;
+        }),
+        () => work,
+        () =>
+          Effect.sync(() => {
+            admittedWork -= 1;
+          }),
+      );
+    // Inline-frame heartbeats and MCP lease checks must not share the 3-slot
+    // heavy I/O cap (4+ visible charts overlap heartbeats on worker SQLite).
+    // Bound them separately with fair, cancelable FIFO admission and a hard cap.
+    const leaseSemaphore = yield* Semaphore.make(INLINE_FRAME_LEASE_CONCURRENCY);
+    let pendingLeaseWork = 0;
+    const boundedLease = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          if (pendingLeaseWork >= INLINE_FRAME_LEASE_MAX_PENDING) {
+            return Effect.fail(failure());
+          }
+          pendingLeaseWork += 1;
+          return Effect.void;
+        }),
+        () => leaseSemaphore.withPermits(1)(work),
+        () =>
+          Effect.sync(() => {
+            pendingLeaseWork -= 1;
+          }),
+      );
     type InlineFrame = {
       readonly frameId: string;
       readonly ticketDigest: string;
@@ -945,67 +969,73 @@ export const makeVisualizationArtifactService = () =>
         }),
       );
     const readInlineFrame = (input: InlineFrameLookup) =>
-      bounded(
-        Effect.gen(function* () {
-          const frame = findInlineFrame(input);
-          if (!frame) return yield* failure();
-          yield* sql.withTransaction(
-            Effect.gen(function* () {
-              yield* requireVisualizationFullAccess(sql, input.threadId);
-              yield* requireOwned(input);
-            }),
-          );
-          if (findInlineFrame(input) !== frame) return yield* failure();
-          return { documentGeneration: frame.frameId, expiresAtMs: frame.expiresAtMs };
-        }),
-      );
+      Effect.suspend(() => {
+        const initial = findInlineFrame(input);
+        if (!initial) return Effect.fail(failure());
+        return boundedLease(
+          Effect.gen(function* () {
+            const frame = findInlineFrame(input);
+            if (!frame || frame !== initial) return yield* failure();
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                yield* requireVisualizationFullAccess(sql, input.threadId);
+                yield* requireOwned(input);
+              }),
+            );
+            if (findInlineFrame(input) !== frame) return yield* failure();
+            return { documentGeneration: frame.frameId, expiresAtMs: frame.expiresAtMs };
+          }),
+        );
+      });
     const touchInlineFrame = (input: InlineFrameInput) =>
-      bounded(
-        Effect.gen(function* () {
-          const decoded = decodeInlineFrameInput(input);
-          if (Result.isFailure(decoded)) return yield* failure();
-          const owned = decoded.success;
-          const lookup = { ...owned, leaseId: owned.frameId };
-          const frame = findInlineFrame(lookup);
-          if (!frame) return yield* failure();
-          yield* sql.withTransaction(
-            Effect.gen(function* () {
-              yield* requireVisualizationFullAccess(sql, owned.threadId);
-              yield* requireOwned(owned);
-            }),
-          );
-          if (findInlineFrame(lookup) !== frame) return yield* failure();
-          const ttlMs = 30_000;
-          frame.expiresAtMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) + ttlMs;
-          return {
-            threadId: owned.threadId,
-            artifactId: owned.artifactId,
-            revisionId: owned.revisionId,
-            frameId: frame.frameId,
-            expiresAtMs: frame.expiresAtMs,
-            ttlMs,
-          };
-        }),
-      );
+      Effect.suspend(() => {
+        const decoded = decodeInlineFrameInput(input);
+        if (Result.isFailure(decoded)) return Effect.fail(failure());
+        const owned = decoded.success;
+        const lookup = { ...owned, leaseId: owned.frameId };
+        const initial = findInlineFrame(lookup);
+        if (!initial) return Effect.fail(failure());
+        return boundedLease(
+          Effect.gen(function* () {
+            const frame = findInlineFrame(lookup);
+            if (!frame || frame !== initial) return yield* failure();
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                yield* requireVisualizationFullAccess(sql, owned.threadId);
+                yield* requireOwned(owned);
+              }),
+            );
+            if (findInlineFrame(lookup) !== frame) return yield* failure();
+            const ttlMs = 30_000;
+            frame.expiresAtMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) + ttlMs;
+            return {
+              threadId: owned.threadId,
+              artifactId: owned.artifactId,
+              revisionId: owned.revisionId,
+              frameId: frame.frameId,
+              expiresAtMs: frame.expiresAtMs,
+              ttlMs,
+            };
+          }),
+        );
+      });
     const retireInlineFrame = (input: InlineFrameInput) =>
-      bounded(
-        Effect.gen(function* () {
-          const decoded = decodeInlineFrameInput(input);
-          if (Result.isFailure(decoded)) return yield* failure();
-          const owned = decoded.success;
-          const frame = findInlineFrame({ ...owned, leaseId: owned.frameId });
-          // Cleanup is exact-token/tuple-bound and remains allowed after a
-          // policy downgrade. Never revoke a replacement or whole revision.
-          const retired = frame ? inlineFrames.delete(frame.frameId) : false;
-          return {
-            threadId: owned.threadId,
-            artifactId: owned.artifactId,
-            revisionId: owned.revisionId,
-            frameId: owned.frameId,
-            retired,
-          };
-        }),
-      );
+      Effect.gen(function* () {
+        const decoded = decodeInlineFrameInput(input);
+        if (Result.isFailure(decoded)) return yield* failure();
+        const owned = decoded.success;
+        const frame = findInlineFrame({ ...owned, leaseId: owned.frameId });
+        // Cleanup is exact-token/tuple-bound and remains allowed after a
+        // policy downgrade. Never revoke a replacement or whole revision.
+        const retired = frame ? inlineFrames.delete(frame.frameId) : false;
+        return {
+          threadId: owned.threadId,
+          artifactId: owned.artifactId,
+          revisionId: owned.revisionId,
+          frameId: owned.frameId,
+          retired,
+        };
+      });
     // Wire compatibility is refusal-only. The retired native viewer architecture
     // must never read source, host markers, tickets or ledgers, and cannot send
     // native preparation/discard requests even when an old client invokes it.
