@@ -452,8 +452,8 @@ function captureClaudePermissionModeObservation(
   if (owner === undefined) {
     if (
       subtype !== "init" ||
-      (context.permissionModeInitialResumeSessionId !== undefined &&
-        sessionId !== context.permissionModeInitialResumeSessionId)
+      (context.permissionModeExpectedInitSessionId !== undefined &&
+        sessionId !== context.permissionModeExpectedInitSessionId)
     )
       return undefined;
   } else if (owner.nativeSessionId !== sessionId || owner.runtimeId !== context.subagentRuntimeId)
@@ -465,6 +465,36 @@ function captureClaudePermissionModeObservation(
     owner,
     intent: context.permissionModeIntent,
   };
+}
+
+function captureClaudePermissionModeReset(
+  context: ClaudeSessionContext,
+  message: SDKMessage,
+): { readonly nextSessionId: string } | undefined {
+  if (
+    context.stopped ||
+    context.authFailureSeen ||
+    ownClaudeData(message, "type") !== "conversation_reset" ||
+    !hasExactPrimaryClaudeAdvisoryScope(message)
+  )
+    return undefined;
+  const owner = context.permissionModeOwner;
+  if (owner !== undefined && owner.runtimeId !== context.subagentRuntimeId) return undefined;
+  const expectedSourceSessionId =
+    owner?.nativeSessionId ?? context.permissionModeExpectedInitSessionId;
+  if (
+    expectedSourceSessionId === undefined ||
+    ownClaudeData(message, "session_id") !== expectedSourceSessionId
+  )
+    return undefined;
+  const nextSessionId = ownClaudeData(message, "new_conversation_id");
+  if (
+    typeof nextSessionId !== "string" ||
+    nextSessionId.length > 1_024 ||
+    exactClaudeProviderIdentity(nextSessionId) !== nextSessionId
+  )
+    return undefined;
+  return { nextSessionId };
 }
 
 type ClaudeTextStreamKind = Extract<RuntimeContentStreamKind, "assistant_text" | "reasoning_text">;
@@ -995,9 +1025,9 @@ interface ClaudeSessionContext {
   streamFiber: Fiber.Fiber<void, Error> | undefined;
   readonly startedAt: string;
   readonly basePermissionMode: PermissionMode | undefined;
-  /** Frozen opening identity, independent of later legacy cursor adoption. */
-  readonly permissionModeInitialResumeSessionId: string | undefined;
-  /** Seeded once by a qualified primary SDK init, independently of history. */
+  /** Opening resume session, or the next native session id authorized by an accepted reset. */
+  permissionModeExpectedInitSessionId: string | undefined;
+  /** Seeded by a qualified primary SDK init, independently of history. */
   permissionModeOwner: ClaudePermissionModeOwner | undefined;
   permissionModeIntent: ClaudePermissionModeIntent;
   /** Exact current intent admitted by primary init/status or a native setter ACK. */
@@ -10376,6 +10406,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ? readClaudeSessionWriteLoss(incomingMessage)
         : undefined;
     const writeLossRuntimeId = context.subagentRuntimeId;
+    const permissionModeReset = currentQuery
+      ? captureClaudePermissionModeReset(context, incomingMessage)
+      : undefined;
+    if (permissionModeReset) {
+      // Withdraw the old owner and adopted mode synchronously before any
+      // logger/normalizer awaits so nothing auto-approves between reset and
+      // the new native session's primary init, and fence any in-flight setter.
+      context.permissionModeOwner = undefined;
+      context.permissionModeExpectedInitSessionId = permissionModeReset.nextSessionId;
+      context.permissionModeIntent = { mode: context.permissionModeIntent.mode };
+      context.adoptedPermissionModeIntent = undefined;
+      context.latestPermissionModeObservation = undefined;
+    }
     const permissionModeObservation =
       sessions.get(context.session.threadId) === context
         ? captureClaudePermissionModeObservation(context, incomingMessage)
@@ -12449,7 +12492,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         streamFiber: undefined,
         startedAt,
         basePermissionMode: permissionMode,
-        permissionModeInitialResumeSessionId: existingResumeSessionId,
+        permissionModeExpectedInitSessionId: existingResumeSessionId,
         permissionModeOwner: undefined,
         permissionModeIntent: { mode: initialPermissionMode ?? "default" },
         adoptedPermissionModeIntent: undefined,

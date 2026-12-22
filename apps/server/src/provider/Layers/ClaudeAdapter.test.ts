@@ -20209,6 +20209,261 @@ describe("ClaudeAdapterLive", () => {
       }),
   );
 
+  it.effect(
+    "re-establishes Full access permission-mode ownership after conversation_reset only on the new session's primary init",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        yield* Stream.take(adapter.streamEvents, 3).pipe(Stream.runDrain);
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "first",
+          interactionMode: "default",
+        });
+        yield* Stream.take(adapter.streamEvents, 1).pipe(Stream.runDrain);
+
+        const canUseTool = harness.getLastCreateQueryInput()?.options.canUseTool;
+        assert.ok(canUseTool);
+
+        const oldSessionId = "71000000-0000-4000-8000-000000000241";
+        const newSessionId = "71000000-0000-4000-8000-000000000242";
+        const foreignSessionId = "71000000-0000-4000-8000-000000000243";
+
+        // 1. Primary init adopts bypassPermissions for oldSessionId -> tool auto-approved.
+        emitWorkflowFixtureInit(harness.query, "2.1.318", oldSessionId, [], "bypassPermissions");
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "session.configured"),
+          Stream.runHead,
+        );
+        const beforeResetDecision = yield* Effect.promise(() =>
+          canUseTool!("Bash", { command: "echo before-reset" }, {
+            signal: new AbortController().signal,
+            toolUseID: "tool-before-reset",
+          } as Parameters<typeof canUseTool>[2]),
+        );
+        assert.ok(beforeResetDecision);
+        assert.equal(beforeResetDecision.behavior, "allow");
+
+        // Helper: verify a tool request asks (opens request.opened) instead of auto-approving.
+        const expectToolRequestAsks = (
+          toolUseID: string,
+          extra?: Partial<Parameters<typeof canUseTool>[2]>,
+        ) =>
+          Effect.gen(function* () {
+            const openedFiber = yield* adapter.streamEvents.pipe(
+              Stream.filter((event) => event.type === "request.opened"),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            const decisionPromise = canUseTool!("Bash", { command: `echo ${toolUseID}` }, {
+              signal: new AbortController().signal,
+              toolUseID,
+              ...extra,
+            } as Parameters<typeof canUseTool>[2]);
+            const race = yield* Effect.raceFirst(
+              Fiber.join(openedFiber).pipe(
+                Effect.map((event) => ({ kind: "opened" as const, event })),
+              ),
+              Effect.promise(() => decisionPromise).pipe(
+                Effect.map((decision) => ({ kind: "decided" as const, decision })),
+              ),
+            ).pipe(Effect.ensuring(Fiber.interrupt(openedFiber)));
+            assert.equal(race.kind, "opened");
+            if (race.kind === "opened" && race.event._tag === "Some") {
+              const requestId = race.event.value.requestId;
+              assert.ok(requestId);
+              yield* adapter.respondToRequest(
+                THREAD_ID,
+                ApprovalRequestId.make(requestId!),
+                "decline",
+              );
+            }
+            const decision = yield* Effect.promise(() => decisionPromise);
+            assert.ok(decision);
+            assert.equal(decision.behavior, "deny");
+          });
+
+        // Helper: verify a tool request auto-approves instead of opening request.opened.
+        const expectToolRequestAutoApproves = (toolUseID: string) =>
+          Effect.gen(function* () {
+            const openedFiber = yield* adapter.streamEvents.pipe(
+              Stream.filter((event) => event.type === "request.opened"),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            const decisionPromise = canUseTool!("Bash", { command: `echo ${toolUseID}` }, {
+              signal: new AbortController().signal,
+              toolUseID,
+            } as Parameters<typeof canUseTool>[2]);
+            const race = yield* Effect.raceFirst(
+              Effect.promise(() => decisionPromise).pipe(
+                Effect.map((decision) => ({ kind: "decided" as const, decision })),
+              ),
+              Fiber.join(openedFiber).pipe(
+                Effect.map((event) => ({ kind: "opened" as const, event })),
+              ),
+            ).pipe(Effect.ensuring(Fiber.interrupt(openedFiber)));
+            if (
+              race.kind === "opened" &&
+              race.event._tag === "Some" &&
+              race.event.value.requestId
+            ) {
+              yield* adapter.respondToRequest(
+                THREAD_ID,
+                ApprovalRequestId.make(race.event.value.requestId),
+                "decline",
+              );
+            }
+            assert.equal(race.kind, "decided");
+            if (race.kind === "decided") {
+              assert.ok(race.decision);
+              assert.equal(race.decision.behavior, "allow");
+            }
+          });
+
+        // 2. Accepted primary conversation_reset withdraws old owner and adopted mode immediately.
+        const resetEventFiber = yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "thread.state.changed"),
+          Stream.runHead,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        harness.query.emit({
+          type: "conversation_reset",
+          session_id: oldSessionId,
+          new_conversation_id: newSessionId,
+          trigger: "clear",
+          uuid: "71000000-0000-4000-8000-000000000244",
+        } as unknown as SDKMessage);
+        yield* Fiber.join(resetEventFiber);
+
+        // Between reset and new primary init, nothing may be auto-approved.
+        yield* expectToolRequestAsks("tool-between-reset-and-init");
+
+        // Late old-session init/status, foreign init, child init, and pre-init status grant nothing.
+        const rejectedEventsSettled = yield* adapter.streamEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "session.configured" && event.raw?.method === "claude/system/init",
+          ),
+          Stream.take(2),
+          Stream.runDrain,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        emitWorkflowFixtureInit(harness.query, "2.1.318", oldSessionId, [], "bypassPermissions");
+        harness.query.emit({
+          type: "system",
+          subtype: "status",
+          status: null,
+          permissionMode: "bypassPermissions",
+          session_id: oldSessionId,
+          uuid: "71000000-0000-4000-8000-000000000245",
+        });
+        emitWorkflowFixtureInit(
+          harness.query,
+          "2.1.318",
+          foreignSessionId,
+          [],
+          "bypassPermissions",
+        );
+        harness.query.emit({
+          type: "system",
+          subtype: "init",
+          session_id: newSessionId,
+          parent_tool_use_id: "child-tool-1",
+          permissionMode: "bypassPermissions",
+          claude_code_version: "2.1.318",
+          uuid: "71000000-0000-4000-8000-000000000246",
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "system",
+          subtype: "status",
+          status: null,
+          permissionMode: "bypassPermissions",
+          session_id: newSessionId,
+          uuid: "71000000-0000-4000-8000-000000000247",
+        });
+        yield* Fiber.join(rejectedEventsSettled);
+        yield* expectToolRequestAsks("tool-after-rejected-reports");
+
+        // 3. Primary init for newSessionId with bypassPermissions re-establishes ownership.
+        const newInitConfigured = yield* adapter.streamEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "session.configured" && event.raw?.method === "claude/system/init",
+          ),
+          Stream.runHead,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        emitWorkflowFixtureInit(harness.query, "2.1.318", newSessionId, [], "bypassPermissions");
+        yield* Fiber.join(newInitConfigured);
+
+        yield* expectToolRequestAutoApproves("tool-after-new-init");
+
+        // An explicit ask rule still asks even after re-adoption.
+        yield* expectToolRequestAsks("tool-explicit-ask-rule", {
+          matchedAskRule: { toolName: "Bash", ruleContent: "rm -rf" },
+        } as Partial<Parameters<typeof canUseTool>[2]>);
+
+        // A late downgrade status with the old session id and foreign/child resets
+        // do not disturb the new owner once the current session cursor aligns.
+        const ignoredFramesSettled = yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "thread.state.changed"),
+          Stream.take(2),
+          Stream.runDrain,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        harness.query.emit({
+          type: "system",
+          subtype: "status",
+          status: null,
+          permissionMode: "default",
+          session_id: oldSessionId,
+          uuid: "71000000-0000-4000-8000-000000000248",
+        });
+        harness.query.emit({
+          type: "conversation_reset",
+          session_id: foreignSessionId,
+          new_conversation_id: "71000000-0000-4000-8000-000000000249",
+          trigger: "clear",
+          uuid: "71000000-0000-4000-8000-00000000024a",
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "conversation_reset",
+          session_id: newSessionId,
+          parent_tool_use_id: "child-reset-1",
+          new_conversation_id: "71000000-0000-4000-8000-00000000024b",
+          trigger: "clear",
+          uuid: "71000000-0000-4000-8000-00000000024c",
+        } as unknown as SDKMessage);
+        yield* Fiber.join(ignoredFramesSettled);
+        yield* expectToolRequestAutoApproves("tool-after-old-status-and-ignored-resets");
+
+        // A primary downgrade status for the new session withdraws adoption immediately.
+        const downgradeSettled = yield* adapter.streamEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "session.state.changed" &&
+              event.raw?.method === "claude/system/status",
+          ),
+          Stream.runHead,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        harness.query.emit({
+          type: "system",
+          subtype: "status",
+          status: null,
+          permissionMode: "default",
+          session_id: newSessionId,
+          uuid: "71000000-0000-4000-8000-00000000024d",
+        });
+        yield* Fiber.join(downgradeSettled);
+        yield* expectToolRequestAsks("tool-after-new-session-downgrade");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
   it.effect("skips redundant or absent permission mode control requests on first sendTurn", () => {
     const harness = makeHarness({ newQueryPerSession: true });
     return Effect.gen(function* () {
