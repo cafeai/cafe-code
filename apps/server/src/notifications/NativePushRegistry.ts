@@ -7,6 +7,7 @@ import {
   type NativePushUnregisterInput,
   type ServerNotificationPayload,
 } from "@cafecode/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/Services/ServerAuth.ts";
 import { SessionCredentialService } from "../auth/Services/SessionCredentialService.ts";
+import { withSessionAdmission } from "../auth/sessionAdmission.ts";
 import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 
 export interface StoredNativePushSubscription {
@@ -99,39 +101,41 @@ export const makeNativePushRegistry = Effect.gen(function* () {
   const register: NativePushRegistryShape["register"] = Effect.fn(
     "notifications.nativePush.register",
   )(function* ({ owner, device }) {
-    yield* sessions.validateActiveSession(owner).pipe(
-      Effect.mapError(
-        () =>
-          new NotificationError({
-            message: "Push registration requires an active session.",
-          }),
-      ),
-    );
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const id = yield* nextUUIDv4;
-    const notifyOnCompletion = device.notifyOnCompletion === false ? 0 : 1;
-    const notifyOnUserInput = device.notifyOnUserInput === false ? 0 : 1;
-    const uiLocale = device.uiLocale ?? "en";
-
-    yield* withWriteTransaction(
-      sql,
+    yield* withSessionAdmission(
       Effect.gen(function* () {
-        const existing = yield* sql<{ readonly sessionId: string }>`
+        yield* sessions.validateActiveSession(owner).pipe(
+          Effect.mapError(
+            () =>
+              new NotificationError({
+                message: "Push registration requires an active session.",
+              }),
+          ),
+        );
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const id = yield* nextUUIDv4;
+        const notifyOnCompletion = device.notifyOnCompletion === false ? 0 : 1;
+        const notifyOnUserInput = device.notifyOnUserInput === false ? 0 : 1;
+        const uiLocale = device.uiLocale ?? "en";
+
+        yield* withWriteTransaction(
+          sql,
+          Effect.gen(function* () {
+            const existing = yield* sql<{ readonly sessionId: string }>`
             SELECT session_id AS "sessionId"
             FROM native_push_subscriptions
             WHERE token = ${device.token}
             LIMIT 1
           `;
-        if (existing.length === 0) {
-          const countRows = yield* sql<{ readonly total: number }>`
+            if (existing.length === 0) {
+              const countRows = yield* sql<{ readonly total: number }>`
               SELECT COUNT(*) AS "total" FROM native_push_subscriptions
             `;
-          if ((countRows[0]?.total ?? 0) >= MAX_NATIVE_PUSH_SUBSCRIPTIONS) {
-            return yield* new NotificationError({
-              message: "Native push subscription limit reached.",
-            });
-          }
-          yield* sql`
+              if ((countRows[0]?.total ?? 0) >= MAX_NATIVE_PUSH_SUBSCRIPTIONS) {
+                return yield* new NotificationError({
+                  message: "Native push subscription limit reached.",
+                });
+              }
+              yield* sql`
               INSERT INTO native_push_subscriptions (
                 id, session_id, platform, token,
                 notify_on_completion, notify_on_user_input, ui_locale,
@@ -142,12 +146,12 @@ export const makeNativePushRegistry = Effect.gen(function* () {
                 ${nowIso}, ${nowIso}
               )
             `;
-          return;
-        }
+              return;
+            }
 
-        // Rebind an existing device token to the new authenticated session on
-        // the same physical phone (e.g., after re-pairing or cookie rotation).
-        yield* sql`
+            // Rebind an existing device token to the new authenticated session on
+            // the same physical phone (e.g., after re-pairing or cookie rotation).
+            yield* sql`
             UPDATE native_push_subscriptions
             SET
               session_id = ${owner.sessionId},
@@ -158,6 +162,8 @@ export const makeNativePushRegistry = Effect.gen(function* () {
               updated_at = ${nowIso}
             WHERE token = ${device.token}
           `;
+          }),
+        );
       }),
     ).pipe(
       Effect.mapError((cause) =>
@@ -190,7 +196,7 @@ export const makeNativePushRegistry = Effect.gen(function* () {
     );
   });
 
-  const listActiveSubscriptions: NativePushRegistryShape["listActiveSubscriptions"] = () =>
+  const loadRawSubscriptions = () =>
     sql<{
       readonly id: string;
       readonly sessionId: string;
@@ -222,30 +228,6 @@ export const makeNativePushRegistry = Effect.gen(function* () {
           uiLocale: row.uiLocale === "ja" || row.uiLocale === "ko" ? row.uiLocale : "en",
         })),
       ),
-      Effect.mapError(
-        (cause) =>
-          new NotificationError({
-            message: "Failed to list native push subscriptions.",
-            cause,
-          }),
-      ),
-    );
-
-  const getStatus: NativePushRegistryShape["getStatus"] = () =>
-    sql<{ readonly total: number }>`
-      SELECT COUNT(*) AS "total" FROM native_push_subscriptions
-    `.pipe(
-      Effect.map((rows) => ({
-        fcmConfigured: transport.isConfigured,
-        registeredDeviceCount: Math.max(0, Math.trunc(rows[0]?.total ?? 0)),
-      })),
-      Effect.mapError(
-        (cause) =>
-          new NotificationError({
-            message: "Failed to query native push status.",
-            cause,
-          }),
-      ),
     );
 
   const pruneRevokedSession = (sessionId: string) =>
@@ -257,12 +239,84 @@ export const makeNativePushRegistry = Effect.gen(function* () {
       Effect.catch(() => Effect.void),
     );
 
-  const startSessionReconciliation: NativePushRegistryShape["startSessionReconciliation"] = () =>
-    Effect.forkScoped(
-      Stream.runForEach(sessions.streamChanges, (change) =>
-        change.type === "clientRemoved" ? pruneRevokedSession(change.sessionId) : Effect.void,
+  const resolveActiveSubscriptions = (errorMessage: string) =>
+    withSessionAdmission(
+      Effect.gen(function* () {
+        // Read subscriptions before listing active sessions so a concurrent
+        // registration for a brand-new session cannot be misclassified as stale.
+        const subscriptions = yield* loadRawSubscriptions();
+        if (subscriptions.length === 0) {
+          return [] as ReadonlyArray<StoredNativePushSubscription>;
+        }
+        // Fail closed before pruning if session lookup errors transiently so
+        // valid registrations are never destructively discarded.
+        const activeSessions = yield* sessions.listActive();
+        const nowMs = yield* Clock.currentTimeMillis;
+        const activeSessionIds = new Set<AuthSessionId>();
+        for (const session of activeSessions) {
+          if (session.expiresAt.epochMilliseconds > nowMs) {
+            activeSessionIds.add(session.sessionId);
+          }
+        }
+
+        const activeSubscriptions: StoredNativePushSubscription[] = [];
+        const staleSessionIds = new Set<AuthSessionId>();
+        for (const subscription of subscriptions) {
+          if (activeSessionIds.has(subscription.sessionId)) {
+            activeSubscriptions.push(subscription);
+          } else {
+            staleSessionIds.add(subscription.sessionId);
+          }
+        }
+
+        if (staleSessionIds.size > 0) {
+          yield* Effect.forEach(staleSessionIds, (sessionId) => pruneRevokedSession(sessionId), {
+            discard: true,
+          });
+        }
+
+        return activeSubscriptions;
+      }),
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new NotificationError({
+            message: errorMessage,
+            cause,
+          }),
       ),
-    ).pipe(Effect.asVoid);
+    );
+
+  const listActiveSubscriptions: NativePushRegistryShape["listActiveSubscriptions"] = () =>
+    resolveActiveSubscriptions("Failed to list native push subscriptions.");
+
+  const getStatus: NativePushRegistryShape["getStatus"] = () =>
+    resolveActiveSubscriptions("Failed to query native push status.").pipe(
+      Effect.map((subscriptions) => ({
+        fcmConfigured: transport.isConfigured,
+        registeredDeviceCount: subscriptions.length,
+      })),
+    );
+
+  const reconcileSubscriptions = resolveActiveSubscriptions(
+    "Failed to reconcile native push subscriptions.",
+  ).pipe(
+    Effect.asVoid,
+    Effect.catch(() => Effect.logWarning("Native push session reconciliation failed")),
+  );
+
+  const startSessionReconciliation: NativePushRegistryShape["startSessionReconciliation"] =
+    Effect.fn("notifications.nativePush.startSessionReconciliation")(function* () {
+      yield* reconcileSubscriptions;
+      yield* Effect.forkScoped(
+        Stream.runForEach(sessions.streamChanges, (change) =>
+          change.type === "clientRemoved" ? pruneRevokedSession(change.sessionId) : Effect.void,
+        ),
+      );
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.sleep("1 minute").pipe(Effect.andThen(reconcileSubscriptions))),
+      );
+    });
 
   return NativePushRegistry.of({
     register,
