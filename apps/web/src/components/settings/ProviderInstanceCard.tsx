@@ -19,7 +19,7 @@ import {
   UserPlusIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   isProviderDriverKind,
@@ -107,6 +107,7 @@ const ACCENT_COLOR_WHEEL_CLASS_NAME =
   "bg-[conic-gradient(from_40deg,#ef4444,#f97316,#facc15,#22c55e,#06b6d4,#3b82f6,#8b5cf6,#ef4444)]";
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const EMPTY_PROVIDER_ENVIRONMENT: ReadonlyArray<ProviderInstanceEnvironmentVariable> = [];
 
 let environmentVariableDraftId = 0;
 const nextEnvironmentVariableDraftId = () => `provider-env-${environmentVariableDraftId++}`;
@@ -114,6 +115,7 @@ const nextEnvironmentVariableDraftId = () => `provider-env-${environmentVariable
 type EnvironmentDraftRow = {
   readonly id: string;
   readonly savedName?: string;
+  readonly dirty?: boolean;
   readonly name: string;
   readonly value: string;
   readonly sensitive: boolean;
@@ -122,16 +124,97 @@ type EnvironmentDraftRow = {
 
 function makeEnvironmentDraftRow(
   variable: ProviderInstanceEnvironmentVariable,
-  index: number,
 ): EnvironmentDraftRow {
   return {
-    id: `${index}:${variable.name}`,
+    id: nextEnvironmentVariableDraftId(),
     savedName: variable.name,
+    dirty: false,
     name: variable.name,
     value: variable.value,
     sensitive: variable.sensitive,
     ...(variable.valueRedacted !== undefined ? { valueRedacted: variable.valueRedacted } : {}),
   };
+}
+
+function environmentVariableEquals(
+  a: ProviderInstanceEnvironmentVariable,
+  b: ProviderInstanceEnvironmentVariable,
+): boolean {
+  return (
+    a.name === b.name &&
+    a.value === b.value &&
+    a.sensitive === b.sensitive &&
+    Boolean(a.valueRedacted) === Boolean(b.valueRedacted)
+  );
+}
+
+function environmentListEquals(
+  a: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+  b: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+): boolean {
+  return (
+    a.length === b.length && a.every((entry, index) => environmentVariableEquals(entry, b[index]!))
+  );
+}
+
+function reconcileEnvironmentRows(
+  currentRows: ReadonlyArray<EnvironmentDraftRow>,
+  nextServerEnvironment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+): ReadonlyArray<EnvironmentDraftRow> {
+  const nextByName = new Map(nextServerEnvironment.map((entry) => [entry.name, entry] as const));
+  const matchedServerNames = new Set<string>();
+  const keptRows: EnvironmentDraftRow[] = [];
+
+  for (const row of currentRows) {
+    if (row.savedName === undefined) {
+      keptRows.push(row);
+      continue;
+    }
+    const serverEntry = nextByName.get(row.savedName);
+    if (serverEntry !== undefined) {
+      matchedServerNames.add(serverEntry.name);
+      if (row.dirty) {
+        keptRows.push(row);
+      } else {
+        keptRows.push({
+          id: row.id,
+          savedName: serverEntry.name,
+          dirty: false,
+          name: serverEntry.name,
+          value: serverEntry.value,
+          sensitive: serverEntry.sensitive,
+          ...(serverEntry.valueRedacted !== undefined
+            ? { valueRedacted: serverEntry.valueRedacted }
+            : {}),
+        });
+      }
+    } else if (row.dirty) {
+      keptRows.push(row);
+    }
+  }
+
+  const addedServerRows: EnvironmentDraftRow[] = [];
+  for (const serverEntry of nextServerEnvironment) {
+    if (!matchedServerNames.has(serverEntry.name)) {
+      addedServerRows.push(makeEnvironmentDraftRow(serverEntry));
+    }
+  }
+
+  if (addedServerRows.length === 0) {
+    return keptRows;
+  }
+
+  // Place externally added saved rows ahead of unsaved draft rows so in-progress
+  // drafts remain intact at the bottom without disturbing their React keys.
+  const firstDraftIndex = keptRows.findIndex((row) => row.savedName === undefined);
+  if (firstDraftIndex < 0) {
+    return [...keptRows, ...addedServerRows];
+  }
+  return [
+    ...keptRows.slice(0, firstDraftIndex),
+    ...addedServerRows,
+    ...keptRows.slice(firstDraftIndex),
+  ];
 }
 
 function buildPublishedEnvironment(
@@ -156,7 +239,7 @@ function buildPublishedEnvironment(
       return null;
     }
     seenNames.add(name);
-    const { id: _id, savedName, ...rest } = row;
+    const { id: _id, savedName, dirty: _dirty, ...rest } = row;
     published.push({
       ...rest,
       name,
@@ -365,9 +448,14 @@ function ProviderEnvironmentSection(props: {
   const [rows, setRows] = useState<ReadonlyArray<EnvironmentDraftRow>>(() =>
     props.environment.map(makeEnvironmentDraftRow),
   );
+  const previousServerEnvironmentRef = useRef(props.environment);
 
   useEffect(() => {
-    setRows(props.environment.map(makeEnvironmentDraftRow));
+    if (environmentListEquals(previousServerEnvironmentRef.current, props.environment)) {
+      return;
+    }
+    previousServerEnvironmentRef.current = props.environment;
+    setRows((currentRows) => reconcileEnvironmentRows(currentRows, props.environment));
   }, [props.environment]);
 
   const commitRows = (nextRows: ReadonlyArray<EnvironmentDraftRow>) => {
@@ -380,7 +468,7 @@ function ProviderEnvironmentSection(props: {
       nextRows.map((row) => {
         const trimmed = row.name.trim();
         return ENVIRONMENT_VARIABLE_NAME_PATTERN.test(trimmed)
-          ? { ...row, name: trimmed, savedName: trimmed }
+          ? { ...row, name: trimmed, savedName: trimmed, dirty: false }
           : row;
       }),
     );
@@ -389,13 +477,14 @@ function ProviderEnvironmentSection(props: {
 
   const updateVariable = (
     id: string,
-    patch: Partial<Omit<EnvironmentDraftRow, "id" | "savedName">>,
+    patch: Partial<Omit<EnvironmentDraftRow, "id" | "savedName" | "dirty">>,
   ) => {
     const nextRows = rows.map((row) =>
       row.id === id
         ? {
             ...row,
             ...patch,
+            dirty: true,
             ...(patch.value !== undefined ? { valueRedacted: false } : {}),
           }
         : row,
@@ -419,10 +508,11 @@ function ProviderEnvironmentSection(props: {
           size="xs"
           variant="outline"
           onClick={() =>
-            setRows([
-              ...rows,
+            setRows((currentRows) => [
+              ...currentRows,
               {
                 id: nextEnvironmentVariableDraftId(),
+                dirty: true,
                 name: "",
                 value: "",
                 sensitive: true,
@@ -2014,7 +2104,8 @@ export function ProviderInstanceCard({
                 />
               ) : null}
               <ProviderEnvironmentSection
-                environment={instance.environment ?? []}
+                key={instanceId}
+                environment={instance.environment ?? EMPTY_PROVIDER_ENVIRONMENT}
                 onChange={updateEnvironment}
               />
               {driverKind === "grok" ? (

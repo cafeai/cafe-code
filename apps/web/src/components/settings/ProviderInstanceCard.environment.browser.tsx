@@ -165,3 +165,147 @@ it("sends previousName when renaming or swapping saved secret environment variab
     },
   ]);
 });
+
+it("keeps focus in the value field after typing a name and pressing Tab on a new row", async () => {
+  const fixture = makeProviderFixture("codex-tab-focus");
+  const updates: ProviderInstanceConfig[] = [];
+
+  const renderCard = (instance: ProviderInstanceConfig) => (
+    <TooltipProvider>
+      <ProviderInstanceCard
+        instanceId={fixture.instanceId}
+        instance={instance}
+        driverOption={DRIVER_OPTION_BY_VALUE[instance.driver]}
+        liveProvider={fixture.provider}
+        isSettingsOpen
+        onSettingsOpenChange={vi.fn()}
+        isDefaultProvider={false}
+        onSetDefaultProvider={vi.fn()}
+        onUpdate={(next) => {
+          updates.push(next);
+          void mounted?.rerender(renderCard(next));
+        }}
+        hiddenModels={[]}
+        favoriteModels={[]}
+        modelOrder={[]}
+        onHiddenModelsChange={vi.fn()}
+        onFavoriteModelsChange={vi.fn()}
+        onModelOrderChange={vi.fn()}
+      />
+    </TooltipProvider>
+  );
+
+  mounted = await render(renderCard(fixture.instance));
+  await page.getByRole("tab", { name: "Advanced", exact: true }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+
+  const nameInput = page.getByLabelText("Environment variable name 1", { exact: true });
+  await nameInput.click();
+  await userEvent.type(nameInput, "OPENAI_BASE_URL");
+  await userEvent.keyboard("{Tab}");
+  await userEvent.keyboard("https://example.test/v1");
+
+  const valueInput = page
+    .getByLabelText("Environment variable value 1", { exact: true })
+    .element() as HTMLInputElement;
+  expect(document.activeElement).toBe(valueInput);
+  expect(valueInput.value).toBe("https://example.test/v1");
+
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => updates.at(-1)?.environment?.[0]?.value).toBe("https://example.test/v1");
+});
+
+it("preserves unfinished rows across parent re-renders and server updates, applies external changes, and switches accounts cleanly", async () => {
+  const accountA = makeProviderFixture("codex-account-a");
+  const accountB = makeProviderFixture("codex-account-b", [
+    { name: "ACCOUNT_B_VAR", value: "from-b", sensitive: false },
+  ]);
+
+  const renderCard = (
+    fixture: ReturnType<typeof makeProviderFixture>,
+    displayNameOverride?: string,
+  ) => (
+    <TooltipProvider>
+      <ProviderInstanceCard
+        instanceId={fixture.instanceId}
+        instance={{
+          ...fixture.instance,
+          ...(displayNameOverride !== undefined ? { displayName: displayNameOverride } : {}),
+        }}
+        driverOption={DRIVER_OPTION_BY_VALUE[fixture.instance.driver]}
+        liveProvider={fixture.provider}
+        isSettingsOpen
+        onSettingsOpenChange={vi.fn()}
+        isDefaultProvider={false}
+        onSetDefaultProvider={vi.fn()}
+        onUpdate={vi.fn()}
+        hiddenModels={[]}
+        favoriteModels={[]}
+        modelOrder={[]}
+        onHiddenModelsChange={vi.fn()}
+        onFavoriteModelsChange={vi.fn()}
+        onModelOrderChange={vi.fn()}
+      />
+    </TooltipProvider>
+  );
+
+  // Start with accountA where instance.environment is undefined (triggers fallback).
+  mounted = await render(renderCard(accountA));
+  await page.getByRole("tab", { name: "Advanced", exact: true }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+
+  const draftName = page.getByLabelText("Environment variable name 1", { exact: true });
+  await draftName.click();
+  await userEvent.type(draftName, "UNFINISHED_KEY");
+
+  // Unrelated parent re-render must not wipe the unfinished row or its draft text.
+  await mounted.rerender(renderCard(accountA, "Account A updated"));
+  await expect
+    .element(page.getByLabelText("Environment variable name 1", { exact: true }))
+    .toHaveValue("UNFINISHED_KEY");
+
+  // External server update adding a saved row must appear while keeping the unfinished draft row.
+  const accountAWithServerVar = {
+    ...accountA,
+    instance: {
+      ...accountA.instance,
+      environment: [{ name: "REMOTE_VAR", value: "v1", sensitive: false }],
+    },
+  };
+  await mounted.rerender(renderCard(accountAWithServerVar));
+  await expect
+    .element(page.getByLabelText("Environment variable name 1", { exact: true }))
+    .toHaveValue("REMOTE_VAR");
+  await expect
+    .element(page.getByLabelText("Environment variable value 1", { exact: true }))
+    .toHaveValue("v1");
+  await expect
+    .element(page.getByLabelText("Environment variable name 2", { exact: true }))
+    .toHaveValue("UNFINISHED_KEY");
+
+  // Real external change to the saved row shows up without touching the unfinished row.
+  const accountAUpdatedServerVar = {
+    ...accountA,
+    instance: {
+      ...accountA.instance,
+      environment: [{ name: "REMOTE_VAR", value: "v2", sensitive: false }],
+    },
+  };
+  await mounted.rerender(renderCard(accountAUpdatedServerVar));
+  await expect
+    .element(page.getByLabelText("Environment variable value 1", { exact: true }))
+    .toHaveValue("v2");
+  await expect
+    .element(page.getByLabelText("Environment variable name 2", { exact: true }))
+    .toHaveValue("UNFINISHED_KEY");
+
+  // Switching to a different account shows that account's rows.
+  await mounted.rerender(renderCard(accountB));
+  await expect
+    .element(page.getByLabelText("Environment variable name 1", { exact: true }))
+    .toHaveValue("ACCOUNT_B_VAR");
+  await expect
+    .element(page.getByLabelText("Environment variable value 1", { exact: true }))
+    .toHaveValue("from-b");
+  expect(document.querySelector('[aria-label="Environment variable name 2"]')).toBeNull();
+});
