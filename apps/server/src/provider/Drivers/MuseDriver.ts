@@ -16,6 +16,7 @@ import { ProviderDriverError } from "../Errors.ts";
 import { makeMuseAdapter } from "../Layers/MuseAdapter.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { makeMuseAccount } from "../muse/account.ts";
+import { isMuseAccountOverride, isMuseOverride } from "../muse/profile.ts";
 import { openMuseHost } from "../muse/transport.ts";
 import { defaultProviderContinuationIdentity, type ProviderDriver } from "../ProviderDriver.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
@@ -26,18 +27,25 @@ const NAME = "Muse Code";
 const decodeSettings = Schema.decodeSync(MuseSettings);
 const timestamp = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
-// Existing CLI login only. Do not permit individual hosts to select another
-// home, credential file, endpoint, provider or launcher through the ambient
-// shell or an instance override. Keep ordinary user/tool environment intact.
-const isMuseOverride = (name: string) => /^(?:META|MUSE)_/i.test(name);
-const homeSelector =
-  /^(?:HOME|USERPROFILE|XDG_(?:CONFIG|DATA|STATE|CACHE)_HOME|APPDATA|LOCALAPPDATA)$/i;
+// MSP AccountState.label is display metadata. Publish it only for a
+// rechecked browser login and never interpret it as a stable account ID.
+function loginDisplay(label?: string, plan?: string): ServerProvider["auth"] {
+  const identity = label && !/\p{Cf}/u.test(label) ? label : undefined;
+  const email =
+    identity && /^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+$/u.test(identity) ? identity : undefined;
+  return {
+    status: "authenticated",
+    type: "accountLogin",
+    ...(email ? { email } : {}),
+    label: (!email && identity) || plan || "Muse Code",
+  };
+}
 
 export type MuseDriverEnv = FileSystem.FileSystem | ServerConfig;
 
 export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
   driverKind: DRIVER,
-  metadata: { displayName: NAME, supportsMultipleInstances: false },
+  metadata: { displayName: NAME, supportsMultipleInstances: true },
   configSchema: MuseSettings,
   defaultConfig: () => decodeSettings({}),
   create: ({
@@ -47,14 +55,19 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
     enabled,
     environment,
     processEnvironment,
+    nativeHome,
     config,
     savedEntry,
   }) =>
     Effect.gen(function* () {
       const invalid = (detail: string) =>
         new ProviderDriverError({ driver: DRIVER, instanceId, detail });
-      if (savedEntry?.nativeHomeMode === "private") {
-        return yield* invalid("Muse Code requires explicit use of the existing CLI login.");
+      const privateProfile = savedEntry?.nativeHomeMode === "private";
+      if (
+        privateProfile !== (nativeHome !== undefined) ||
+        (privateProfile && (!savedEntry.accountGeneration || !processEnvironment))
+      ) {
+        return yield* invalid("Muse Code could not resolve this account's private profile.");
       }
       // The settings decoder drops excess keys. Inspect the original envelope
       // as well so a stored apiKey can never look like a configured login.
@@ -67,14 +80,17 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
           "Muse Code accepts only the CLI path and enabled setting. Remove API keys and other overrides.",
         );
       }
-      if (environment.some(({ name }) => isMuseOverride(name) || homeSelector.test(name))) {
+      if (environment.some(({ name }) => isMuseAccountOverride(name))) {
         return yield* invalid(
-          "Remove Meta or Muse environment variables and custom home overrides to use the existing Muse subscription.",
+          "Remove Meta or Muse environment variables and custom home overrides to use a Muse subscription.",
         );
       }
       const admitted = processEnvironment ?? mergeProviderInstanceEnvironment(environment);
       const env = Object.freeze({
         ...Object.fromEntries(Object.entries(admitted).filter(([name]) => !isMuseOverride(name))),
+        // Muse defaults to the system credential store even under a new HOME.
+        // The only allowed backend selector is Cafe's private file backend.
+        ...(privateProfile ? { TBH_CREDENTIAL_BACKEND: "file" } : {}),
         MUSE_NO_AUTO_UPDATE: "1",
       });
       const fs = yield* FileSystem.FileSystem;
@@ -93,6 +109,9 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
         version: null,
         status: enabled ? "warning" : "disabled",
         auth: { status: "unknown" },
+        ...(enabled && savedEntry?.accountGeneration
+          ? { authActions: { login: true, deviceCodeLogin: true } }
+          : {}),
         checkedAt,
         models: [],
         slashCommands: [],
@@ -112,6 +131,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
           const opened = yield* openMuseHost({
             binaryPath: config.binaryPath,
             env,
+            nativeHome,
             cwd,
             discovery: true,
             onNotification: (method) => {
@@ -130,22 +150,25 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
           const installed = { ...base, installed: true, version: opened.success.version };
           const current = account;
           return yield* Effect.gen(function* () {
-            yield* current.verify;
+            const observed = yield* current.inspect;
+            if (!observed.active)
+              return {
+                ...installed,
+                auth: loginDisplay(observed.label),
+                status: "error",
+                message: observed.message,
+              } satisfies ServerProvider;
             const catalog = yield* current.catalog.pipe(Effect.result);
             // Do not publish even a valid model list across sign-out or a
             // switch to a stored key during discovery.
-            const { tierName, accountRateLimits } = yield* current.verify;
+            const { label, tierName, accountRateLimits } = yield* current.verify;
             return {
               ...installed,
               runtimeCapabilities: {
                 liveSteer: catalog._tag === "Success" ? "supported" : "unsupported",
                 threadGoals: "unsupported",
               },
-              auth: {
-                status: "authenticated",
-                type: "accountLogin",
-                label: tierName ?? "Muse subscription",
-              },
+              auth: loginDisplay(label, tierName),
               ...(accountRateLimits ? { accountRateLimits } : {}),
               status: catalog._tag === "Success" ? "ready" : "error",
               models: catalog._tag === "Success" ? catalog.success.models : [],
@@ -154,7 +177,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
                   ? catalog.failure.message
                   : catalog.success.source === "bundledCatalog"
                     ? "Muse Code is using its bundled model list. Refresh to check for more models."
-                    : "Muse Code subscription verified.",
+                    : undefined,
             } satisfies ServerProvider;
           }).pipe(
             Effect.catch((error) =>
@@ -201,6 +224,10 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
         enabled,
         binaryPath: config.binaryPath,
         env,
+        nativeHome,
+        refresh: (snapshot.refreshAfterAccountChange ?? snapshot.refresh).pipe(
+          Effect.map((provider) => provider.auth),
+        ),
         instanceId,
         instanceGeneration: savedEntry?.accountGeneration,
       });

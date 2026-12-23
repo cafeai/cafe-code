@@ -93,11 +93,11 @@ const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings =>
 const unexpectedRegistryProviderOperation = () =>
   Effect.die(new Error("Unexpected provider operation in registry test"));
 
-const makeLifecycleDriver = Effect.gen(function* () {
+const makeNamedLifecycleDriver = Effect.fnUntraced(function* (name: string) {
   const counters = { created: 0, closed: 0, subscribers: 0, refreshes: 0 };
   const subscribed = yield* Deferred.make<void>();
   const publications = yield* Queue.unbounded<Effect.Effect<boolean>>();
-  const driverKind = ProviderDriverKind.make("registry_fixture");
+  const driverKind = ProviderDriverKind.make(name);
   const driver: ProviderDriver<{ readonly binaryPath: string }> = {
     driverKind,
     metadata: { displayName: "Registry fixture" },
@@ -205,6 +205,7 @@ const makeLifecycleDriver = Effect.gen(function* () {
   };
   return { driver, counters, subscribed, publications };
 });
+const makeLifecycleDriver = makeNamedLifecycleDriver("registry_fixture");
 
 describe("Debug profile provider construction boundary", () => {
   it.effect(
@@ -318,6 +319,78 @@ describe("Debug profile provider construction boundary", () => {
 });
 
 describe("ProviderInstanceRegistryLive — non-runtime settings", () => {
+  it.effect(
+    "reserves only the shared Muse login while independently reconciling private profiles",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig;
+        const { driver, counters } = yield* makeNamedLifecycleDriver("muse");
+        const personal = ProviderInstanceId.make("personal");
+        const work = ProviderInstanceId.make("work");
+        const existing = ProviderInstanceId.make("existing");
+        const duplicate = ProviderInstanceId.make("duplicate");
+        const shared = { driver: driver.driverKind, enabled: true, debugStateSharing: true };
+        const secondShared = { ...shared, nativeHomeMode: "existing" as const };
+        const privateEntry = {
+          driver: driver.driverKind,
+          enabled: true,
+          nativeHomeMode: "private",
+          accountGeneration: "2756f80e-e35c-4158-928a-c783d16df18d",
+        } satisfies ProviderInstanceConfig;
+        const configMap = {
+          [personal]: privateEntry,
+          [existing]: shared,
+          [duplicate]: secondShared,
+          [work]: privateEntry,
+        };
+        const { registry, mutator } = yield* makeProviderInstanceRegistry({
+          drivers: [driver],
+          profile: { baseDir: config.baseDir, dataProfile: "debug" },
+          configMap,
+        });
+        const owner = yield* registry.getInstance(existing);
+        const first = yield* registry.getInstance(personal);
+        const second = yield* registry.getInstance(work);
+        expect(owner).toBeDefined();
+        expect(first).toBeDefined();
+        expect(second).toBeDefined();
+        expect(second).not.toBe(first);
+        expect(counters.created).toBe(3);
+        expect(yield* registry.listUnavailable).toMatchObject([
+          { instanceId: duplicate, availability: "unavailable" },
+        ]);
+        yield* mutator.reconcile({
+          [duplicate]: secondShared,
+          [work]: privateEntry,
+          [existing]: shared,
+          [personal]: { ...privateEntry, debugStateSharing: true },
+        });
+        expect(yield* registry.getInstance(existing)).toBe(owner);
+        expect(yield* registry.getInstance(personal)).toBe(first);
+        expect(counters.closed).toBe(0);
+        expect(counters.created).toBe(3);
+
+        // Replacing a private profile cannot displace a live shared owner.
+        yield* mutator.reconcile({ ...configMap, [work]: secondShared });
+        expect(yield* registry.getInstance(work)).toBeUndefined();
+        expect(yield* registry.getInstance(existing)).toBe(owner);
+        expect(counters.closed).toBe(1);
+        expect(counters.created).toBe(3);
+        // Conversely, a move away from shared frees the single login.
+        yield* mutator.reconcile({ ...configMap, [existing]: privateEntry });
+        expect(yield* registry.getInstance(duplicate)).toBeDefined();
+        expect(yield* registry.getInstance(personal)).toBe(first);
+        expect(yield* registry.listUnavailable).toEqual([]);
+        expect(counters.closed).toBe(2);
+      }).pipe(
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "muse-registry-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
   it.effect(
     "reserves a single-login driver for its existing owner across duplicate additions and reordering",
     () =>

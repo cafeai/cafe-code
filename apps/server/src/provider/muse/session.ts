@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   type ProviderSessionStartInput,
+  type ServerProviderAuth,
 } from "@cafecode/contracts";
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import { createHash } from "node:crypto";
@@ -22,6 +23,8 @@ export interface MuseAdapterOptions {
   readonly enabled: boolean;
   readonly binaryPath: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly nativeHome?: string | undefined;
+  readonly refresh?: Effect.Effect<ServerProviderAuth> | undefined;
   readonly instanceId: ProviderInstanceId;
   readonly instanceGeneration?: string | undefined;
 }
@@ -131,7 +134,7 @@ export interface MuseBinding {
 }
 
 // The display label is only a change detector. The persistent scope is the
-// explicitly shared CLI profile under this particular Cafe account generation.
+// selected CLI profile under this particular Cafe account generation.
 // No credential, username, or subscription reading belongs in the cursor.
 function profileScope(options: MuseAdapterOptions, host: MuseHost, subscription: MuseSubscription) {
   return createHash("sha256")

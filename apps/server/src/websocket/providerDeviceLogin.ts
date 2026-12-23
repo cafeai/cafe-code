@@ -3,7 +3,7 @@ import {
   type ProviderInstanceConfig,
   type ServerProviderDeviceLoginEvent,
   type ServerProviderLoginCodeInput,
-  type ServerProviderLoginInput,
+  type ServerProviderDeviceLoginInput,
   type ProviderSession,
 } from "@cafecode/contracts";
 import * as Clock from "effect/Clock";
@@ -16,10 +16,13 @@ import { CLAUDE_LOGIN_ERRORS, claudeLoginFailureMessage } from "../provider/clau
 import { codexLoginFailureMessage } from "../provider/codexLogin.ts";
 import { GEMINI_LOGIN_ERRORS, geminiLoginFailureMessage } from "../provider/geminiLogin.ts";
 import { grokLoginFailureMessage } from "../provider/grokLogin.ts";
+import { museLoginFailureMessage } from "../provider/muse/login.ts";
 import type { ProviderAdapterError } from "../provider/Errors.ts";
 import { canLoginProviderDeviceCode } from "./providerLoginAccess.ts";
 
 function deniedReasonForDriver(driver: string | undefined): string {
+  if (driver === "muse")
+    return "Select an enabled Muse account over HTTPS or on the same machine. Only the server owner can sign out.";
   return driver === "gemini"
     ? "Provider sign-in requires the enabled Gemini account and a current authenticated connection over HTTPS or the same machine."
     : driver === "grok"
@@ -33,7 +36,7 @@ function deniedReasonForDriver(driver: string | undefined): string {
  * enters a shared snapshot, trace, native daemon command ledger, settings file
  * or reconnect cache. */
 export function providerDeviceLogin<AccountError, SessionError>(
-  input: ServerProviderLoginInput,
+  input: ServerProviderDeviceLoginInput,
   options: {
     readonly role: string;
     readonly secureSecretTransport: boolean;
@@ -52,7 +55,7 @@ export function providerDeviceLogin<AccountError, SessionError>(
   const denied = () =>
     new ServerProviderLoginError({
       instanceId: input.instanceId,
-      reason: deniedReasonForDriver(account?.driver),
+      reason: deniedReasonForDriver(input.museAction ? "muse" : account?.driver),
     });
   return Stream.unwrap(
     Effect.gen(function* () {
@@ -78,11 +81,14 @@ export function providerDeviceLogin<AccountError, SessionError>(
         )
           return yield* denied();
         if (
-          !canLoginProviderDeviceCode({
-            role: options.role,
-            secureSecretTransport: options.secureSecretTransport,
-            instance: current,
-          }) ||
+          !canLoginProviderDeviceCode(
+            {
+              role: options.role,
+              secureSecretTransport: options.secureSecretTransport,
+              instance: current,
+            },
+            input,
+          ) ||
           (account !== undefined && !Equal.equals(account, current))
         )
           return yield* denied();
@@ -107,13 +113,15 @@ export function providerDeviceLogin<AccountError, SessionError>(
         return yield* new ServerProviderLoginError({
           instanceId: input.instanceId,
           reason:
-            account?.driver === "gemini"
-              ? "Update the Cafe server to use remote Gemini sign-in."
-              : account?.driver === "grok"
-                ? "Update the Cafe server to use Grok device-code sign-in."
-                : account?.driver === "claudeAgent"
-                  ? "Update the Cafe server to use remote Claude sign-in."
-                  : "Update the Cafe server to use Codex device-code sign-in.",
+            account?.driver === "muse"
+              ? "Update the Cafe server to manage Muse sign-in."
+              : account?.driver === "gemini"
+                ? "Update the Cafe server to use remote Gemini sign-in."
+                : account?.driver === "grok"
+                  ? "Update the Cafe server to use Grok device-code sign-in."
+                  : account?.driver === "claudeAgent"
+                    ? "Update the Cafe server to use remote Claude sign-in."
+                    : "Update the Cafe server to use Codex device-code sign-in.",
         });
       const inventory = Effect.gen(function* () {
         yield* validate;
@@ -131,13 +139,15 @@ export function providerDeviceLogin<AccountError, SessionError>(
             new ServerProviderLoginError({
               instanceId: input.instanceId,
               reason:
-                account?.driver === "gemini"
-                  ? geminiLoginFailureMessage(error)
-                  : account?.driver === "grok"
-                    ? grokLoginFailureMessage(error)
-                    : account?.driver === "claudeAgent"
-                      ? claudeLoginFailureMessage(error)
-                      : codexLoginFailureMessage(error),
+                account?.driver === "muse"
+                  ? museLoginFailureMessage(error)
+                  : account?.driver === "gemini"
+                    ? geminiLoginFailureMessage(error)
+                    : account?.driver === "grok"
+                      ? grokLoginFailureMessage(error)
+                      : account?.driver === "claudeAgent"
+                        ? claudeLoginFailureMessage(error)
+                        : codexLoginFailureMessage(error),
             }),
         ),
         Stream.mapEffect((event) =>

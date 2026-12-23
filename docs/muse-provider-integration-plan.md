@@ -4,8 +4,9 @@ Research proposal · 2026-12-21 · Cafe source `042bd7e5` · macOS arm64 · Muse
 
 This document records the broader design and the experiments behind it.
 The [current implementation and support limits](muse-provider.md) take
-precedence. The initial integration uses one shared Muse subscription and
-Cafe-owned MSP over stdio. Advanced workflows below are future targets.
+precedence. Cafe creates private subscription profiles and preserves a
+previously configured shared CLI profile through MSP over stdio. Advanced
+workflows below are future targets.
 
 ## Full integration target
 
@@ -21,7 +22,7 @@ is visible and that the schedule cannot silently move to Claude.
 
 | Area                      | What the user should be able to do                                                                                                                                                                                                                                                                                  |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Settings → Agents         | Add and sign in to a private account on a local or remote server, or deliberately use the existing CLI login. Add a second account, rename it, set defaults, choose visible models, refresh, reauthenticate, disable or remove it. See the CLI path, version, update guidance and account-specific runtime restart. |
+| Settings → Agents         | Add and sign in to a private account on a local or remote server. Preserve previously shared CLI connections. Add a second account, rename it, set defaults, choose visible models, refresh, reauthenticate, disable or remove it. See the CLI path, version, update guidance and account-specific runtime restart. |
 | Chat and Desk             | Start from a project, standalone chat or worktree. Restore drafts and tabs, split panes, move between devices and switch provider or account in either direction. Preserve the visible conversation, record the switch and send only the normal Cafe handoff to the new owner.                                      |
 | Model picker              | Choose from that account’s live models and effort levels. Switch both in an existing chat, see what actually ran on each turn and get a clear recovery action if access changes. Prefer `muse-ember-1.1` for new chats only when available and no explicit choice exists.                                           |
 | Composer                  | Use Cafe instructions, keyboard shortcuts, file mentions, pasted or dropped images, source files, PDFs and documents. Discover workspace skills and supported slash commands. Preserve attachments through draft, queue, steer and retry. Explain unsupported inputs before sending.                                |
@@ -185,13 +186,13 @@ in [GeminiDriver.ts](../apps/server/src/provider/Drivers/GeminiDriver.ts).
 Gate the optional helper selector in
 [AgentsSettings.tsx](../apps/web/src/components/settings/AgentsSettings.tsx).
 
-- Default **Add & log in** to a new private profile. Implement Muse's native
+- Create a private profile for each new account. Implement Muse's native
   [device flow](https://meta-models.github.io/muse-code-sdk/1.4/generated/msp/methods/account-loginstart/)
   including cancel, expiry and completion on the owning backend. Extend
   Cafe's [device login contract](../packages/contracts/src/server.ts) with
   the confirmed Muse origin and path. Keep codes out of logs and require a
-  fresh account read after login. Offer **Use existing Muse login** explicitly
-  with shared-state consent in Debug. Keep credentials in Muse.
+  fresh account read after login. Require shared-state consent in Debug for
+  previously shared accounts. Keep credentials in Muse.
 - Follow the [Gemini account lifecycle](gemini-provider.md) and
   [data profile rules](data-profiles.md). Verify actual configuration, data,
   credential store and session locations across two private accounts and an

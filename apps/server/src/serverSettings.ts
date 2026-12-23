@@ -53,11 +53,13 @@ import { type DeepPartial, deepMerge } from "@cafecode/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@cafecode/shared/schemaJson";
 import {
   applyServerSettingsPatch,
+  isSharedMuseAccount,
   supportsPrivateProviderHome,
 } from "@cafecode/shared/serverSettings";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
 import { ServerSecretStore } from "./auth/Services/ServerSecretStore.ts";
 import { applyDebugProviderSettingsDefaults } from "./provider/debugProviderProfile.ts";
+import { MUSE_SHARED_LOGIN_CONFLICT } from "./provider/muse/profile.ts";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
 const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
@@ -79,9 +81,9 @@ function resolveProviderHomeMode(
   // A whole-map edit from an older client must preserve the saved selection,
   // including a legacy account with no explicit mode.
   if (previous?.driver === entry.driver) return previous.nativeHomeMode;
-  // Gemini has no homePath setting. A leftover field from another driver
-  // cannot select Antigravity's shared login for a new account.
-  if (entry.driver === "gemini") return "private";
+  // Neither driver accepts a custom homePath. A leftover field from another
+  // driver cannot select the terminal login for a new account.
+  if (entry.driver === "gemini" || entry.driver === "muse") return "private";
   const legacySlot =
     (entry.driver === "claudeAgent" || entry.driver === "grok") &&
     id === defaultInstanceIdForDriver(entry.driver);
@@ -107,16 +109,24 @@ function reconcileProviderAccounts(
     const previous = current.providerInstances[instanceId];
     const nativeHomeMode = resolveProviderHomeMode(id, entry, previous);
     // Materializing a permanent built-in card from its defaults is an edit.
-    // Gemini has no such card, even when its user-created ID is "gemini".
+    // Gemini and Muse have no such card, even for an ID matching the driver.
     const builtIn =
       (id === defaultInstanceIdForDriver(entry.driver) &&
         Object.hasOwn(DEFAULT_SERVER_SETTINGS.providers, entry.driver)) ||
       DEFAULT_SERVER_SETTINGS.providerInstances[instanceId]?.driver === entry.driver;
+    // No pre-generation private Muse homes existed. Repair an incomplete
+    // private envelope on save without ever adopting an unversioned login.
     const enteringPrivateHome =
-      nativeHomeMode === "private" && previous?.nativeHomeMode !== "private";
+      nativeHomeMode === "private" &&
+      (previous?.nativeHomeMode !== "private" ||
+        (entry.driver === "muse" && !previous.accountGeneration));
+    const leavingPrivateMuseHome =
+      entry.driver === "muse" &&
+      nativeHomeMode === "existing" &&
+      previous?.nativeHomeMode === "private";
     const newAccount = previous?.driver !== entry.driver && !builtIn;
     const accountGeneration =
-      newAccount || enteringPrivateHome
+      newAccount || enteringPrivateHome || leavingPrivateMuseHome
         ? globalThis.crypto.randomUUID()
         : previous?.driver === entry.driver
           ? previous.accountGeneration
@@ -131,6 +141,21 @@ function reconcileProviderAccounts(
     ] as const;
   });
   return { ...patch, providerInstances: Object.fromEntries(entries) };
+}
+
+// Check the reconciled selections under the writer lock. Unrelated edits
+// must still work when an older settings file already contains duplicates.
+function addsDuplicateMuseLogin(current: ServerSettings, next: ServerSettings): boolean {
+  const shared = Object.entries(next.providerInstances).filter(([, entry]) =>
+    isSharedMuseAccount(entry),
+  );
+  return (
+    shared.length > 1 &&
+    shared.some(([id]) => {
+      const previous = current.providerInstances[ProviderInstanceId.make(id)];
+      return !previous || !isSharedMuseAccount(previous);
+    })
+  );
 }
 
 /**
@@ -1151,6 +1176,12 @@ const makeServerSettings = Effect.gen(function* () {
           ),
           settingsPath,
         );
+        if (profilePatch.providerInstances && addsDuplicateMuseLogin(current, candidate)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            detail: MUSE_SHARED_LOGIN_CONFLICT,
+          });
+        }
         const nextWithProviderSecrets = yield* persistOpenCodeServerPasswords(current, candidate);
         // Moved secrets and the settings naming them must change together, so a
         // disconnecting client cannot stop between the two.

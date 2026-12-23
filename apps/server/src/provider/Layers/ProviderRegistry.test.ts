@@ -2738,7 +2738,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           );
 
           yield* Deferred.succeed(releaseRefreshes, undefined);
-          yield* Fiber.join(buildFiber);
+          const services = yield* Fiber.join(buildFiber);
+          const registry = Context.get(services, ProviderRegistry);
+          // A delayed Muse quota notification must not probe a different
+          // driver that now owns this instance ID.
+          yield* registry.refreshInstance(
+            instances[0]!.instanceId,
+            ProviderDriverKind.make("muse"),
+          );
           assert.strictEqual(yield* Ref.get(startedRefreshes), instances.length);
         }),
       );

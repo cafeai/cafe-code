@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROVIDER_INSTANCES,
+  type ProviderInstanceConfig,
   ServerSettings,
   type ServerSettingsPatch,
 } from "@cafecode/contracts";
@@ -13,7 +14,12 @@ const ServerSettingsJson = fromLenientJson(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownOption(ServerSettingsJson);
 
 export function supportsPrivateProviderHome(driver: string): boolean {
-  return driver === "gemini" || driver === "claudeAgent" || driver === "grok";
+  return driver === "gemini" || driver === "muse" || driver === "claudeAgent" || driver === "grok";
+}
+
+/** Existing Muse accounts predate the private mode and use the one native CLI login. */
+export function isSharedMuseAccount(entry: ProviderInstanceConfig): boolean {
+  return entry.driver === "muse" && entry.nativeHomeMode !== "private";
 }
 
 export interface PersistedServerObservabilitySettings {

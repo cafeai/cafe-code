@@ -1187,6 +1187,16 @@ export const ServerProviderLoginInput = Schema.Struct({
 });
 export type ServerProviderLoginInput = typeof ServerProviderLoginInput.Type;
 
+// Account changes are one-shot actions on the requester's private stream.
+// Never forward them to a browser launcher or the daemon's command ledger.
+export const ServerProviderDeviceLoginInput = Schema.Struct({
+  ...ServerProviderLoginInput.fields,
+  museAction: Schema.optionalKey(Schema.Literals(["login", "sign-out"])),
+  accountGeneration: Schema.optionalKey(ProviderAccountGeneration),
+  confirmSharedMuseAccount: Schema.optionalKey(Schema.Literal(true)),
+});
+export type ServerProviderDeviceLoginInput = typeof ServerProviderDeviceLoginInput.Type;
+
 export const ServerProviderLoginCodeInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   loginId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
@@ -1202,9 +1212,23 @@ const DeviceLoginVerificationUrl = Schema.Union([
   ),
 ]);
 
+// Muse 1.5.1 pre-fills the user code. Match the complete native URL literally
+// so a second code, a redirect or an alternate origin cannot reach the browser.
+export const MuseDeviceLoginInstructions = Schema.Struct({
+  type: Schema.Literal("device-code"),
+  verificationUrl: Schema.String,
+  userCode: Schema.String.check(Schema.isPattern(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/u)),
+}).check(
+  Schema.makeFilter(
+    ({ verificationUrl, userCode }) =>
+      verificationUrl === `https://auth.meta.com/oauth/device/?code=${userCode}`,
+  ),
+);
+
 // Ephemeral, requester-only instructions. Never include these in provider
 // snapshots, persisted settings or a replaying subscription.
 export const ServerProviderDeviceLoginEvent = Schema.Union([
+  MuseDeviceLoginInstructions,
   Schema.Struct({
     type: Schema.Literal("device-code"),
     verificationUrl: DeviceLoginVerificationUrl,
@@ -1221,6 +1245,7 @@ export const ServerProviderDeviceLoginEvent = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("checking-account") }),
   Schema.Struct({ type: Schema.Literal("authenticated") }),
+  Schema.Struct({ type: Schema.Literal("signed-out") }),
 ]);
 export type ServerProviderDeviceLoginEvent = typeof ServerProviderDeviceLoginEvent.Type;
 

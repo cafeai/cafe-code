@@ -9,13 +9,26 @@ import type {
   ProviderInstanceId,
   ServerProviderDataProfile,
 } from "@cafecode/contracts";
-import { CodexSettings, ClaudeSettings, GeminiSettings, GrokSettings } from "@cafecode/contracts";
+import {
+  CodexSettings,
+  ClaudeSettings,
+  GeminiSettings,
+  GrokSettings,
+  MuseSettings,
+} from "@cafecode/contracts";
 import { supportsPrivateProviderHome } from "@cafecode/shared/serverSettings";
 import * as Schema from "effect/Schema";
 
 import { mergeProviderInstanceEnvironment } from "./ProviderInstanceEnvironment.ts";
 import { resolveGrokHome } from "./acp/GrokAcpSupport.ts";
 import { CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV } from "./managedProviderRuntime.ts";
+import {
+  isAbsoluteMuseHome,
+  isMuseAccountOverride,
+  isMuseOverride,
+  musePrivateHomeEnvironment,
+  prepareMusePrivateHome,
+} from "./muse/profile.ts";
 
 /** Immutable startup metadata. The base directory is already profile-resolved. */
 export interface ProviderDataProfile {
@@ -29,6 +42,7 @@ const decodeCodexSettings = Schema.decodeUnknownExit(CodexSettings);
 const decodeClaudeSettings = Schema.decodeUnknownExit(ClaudeSettings);
 const decodeGeminiSettings = Schema.decodeUnknownExit(GeminiSettings);
 const decodeGrokSettings = Schema.decodeUnknownExit(GrokSettings);
+const decodeMuseSettings = Schema.decodeUnknownExit(MuseSettings);
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -169,14 +183,14 @@ export type ProviderProfileAdmission =
 
 /**
  * Older Debug cards could save both "private" and the generic sharing bit.
- * Antigravity has its own account selector, independent of the shell's HOME.
- * Never let that bit remove --gemini_dir, even for a stale settings update.
+ * Never let that bit remove --gemini_dir or replace a private Muse home,
+ * even for a stale settings update.
  * Existing-home and legacy accounts still need explicit consent in Debug.
  */
 export function usesSharedDebugNativeState(entry: ProviderInstanceConfig): boolean {
   return (
     entry.debugStateSharing === true &&
-    !(entry.driver === "gemini" && entry.nativeHomeMode === "private")
+    !((entry.driver === "gemini" || entry.driver === "muse") && entry.nativeHomeMode === "private")
   );
 }
 
@@ -208,7 +222,9 @@ export function describeProviderDataProfiles(
               ? decodeGrokSettings(entry.config ?? {})
               : entry.driver === "gemini"
                 ? decodeGeminiSettings(entry.config ?? {})
-                : undefined;
+                : entry.driver === "muse"
+                  ? decodeMuseSettings(entry.config ?? {})
+                  : undefined;
       if (!decoded || decoded._tag === "Failure") return [id, { scope: "unconfigured" }];
       const config = decoded.value;
       const enabled =
@@ -242,7 +258,7 @@ export function providerHome(
   instanceId: ProviderInstanceId,
   accountGeneration?: string,
 ): string {
-  if (!LOCAL_HOME_DRIVERS.has(driver) && driver !== "gemini") {
+  if (!LOCAL_HOME_DRIVERS.has(driver) && !supportsPrivateProviderHome(driver)) {
     throw new Error("Driver has no private native home policy.");
   }
   const identity = createHash("sha256").update(`${driver}\0${instanceId}`);
@@ -307,11 +323,33 @@ export function resolveProviderProfileAdmission(input: {
   readonly platform?: NodeJS.Platform | undefined;
 }): ProviderProfileAdmission {
   const { profile, entry } = input;
-  const baseEnvironment = input.baseEnvironment ?? process.env;
+  const muse = entry.driver === "muse";
+  if (muse && entry.environment?.some(({ name }) => isMuseAccountOverride(name))) {
+    return {
+      kind: "refused",
+      reason:
+        "Remove Meta or Muse environment variables and custom home overrides to use a Muse subscription.",
+    };
+  }
+  const inherited = input.baseEnvironment ?? process.env;
+  const baseEnvironment = muse
+    ? Object.fromEntries(
+        Object.entries(inherited).map(([key, value]) => [
+          key,
+          isMuseOverride(key) ? undefined : value,
+        ]),
+      )
+    : inherited;
   const platform = input.platform ?? process.platform;
   const isWindows = platform === "win32";
   const debug = profile?.dataProfile === "debug";
   const privateHome = entry.nativeHomeMode === "private";
+  if (muse && privateHome && !entry.accountGeneration) {
+    return {
+      kind: "refused",
+      reason: "Save this Muse Code account in Settings to allocate a private profile.",
+    };
+  }
   if (!debug && !privateHome) {
     return {
       kind: "admitted",
@@ -354,7 +392,7 @@ export function resolveProviderProfileAdmission(input: {
   if (
     !profile ||
     (privateHome && !debug && !supportsPrivateProviderHome(entry.driver)) ||
-    (!LOCAL_HOME_DRIVERS.has(entry.driver) && !(gemini && privateHome))
+    (!LOCAL_HOME_DRIVERS.has(entry.driver) && !((gemini || muse) && privateHome))
   ) {
     return {
       kind: "refused",
@@ -372,22 +410,24 @@ export function resolveProviderProfileAdmission(input: {
   // Preserve the server user's HOME, XDG and AppData for Git and other tools
   // while still filtering provider selectors and checking the account path.
   const relocateToolHome = !gemini;
-  const homeSelectors: Record<string, string> = relocateToolHome
-    ? {
-        HOME: home,
-        USERPROFILE: home,
-        XDG_CONFIG_HOME: NodePath.join(home, "config"),
-        XDG_DATA_HOME: NodePath.join(home, "data"),
-        XDG_CACHE_HOME: NodePath.join(home, "cache"),
-        XDG_STATE_HOME: NodePath.join(home, "state"),
-        APPDATA: NodePath.join(home, "AppData", "Roaming"),
-        LOCALAPPDATA: NodePath.join(home, "AppData", "Local"),
-        CODEX_HOME: home,
-        CODEX_SQLITE_HOME: home,
-        CLAUDE_CONFIG_DIR: NodePath.join(home, ".claude"),
-        GROK_HOME: home,
-      }
-    : {};
+  const homeSelectors: Record<string, string> = muse
+    ? musePrivateHomeEnvironment(home)
+    : relocateToolHome
+      ? {
+          HOME: home,
+          USERPROFILE: home,
+          XDG_CONFIG_HOME: NodePath.join(home, "config"),
+          XDG_DATA_HOME: NodePath.join(home, "data"),
+          XDG_CACHE_HOME: NodePath.join(home, "cache"),
+          XDG_STATE_HOME: NodePath.join(home, "state"),
+          APPDATA: NodePath.join(home, "AppData", "Roaming"),
+          LOCALAPPDATA: NodePath.join(home, "AppData", "Local"),
+          CODEX_HOME: home,
+          CODEX_SQLITE_HOME: home,
+          CLAUDE_CONFIG_DIR: NodePath.join(home, ".claude"),
+          GROK_HOME: home,
+        }
+      : {};
   // Never silently reinterpret a saved external native home as private state.
   // The UI exposes the explicit shared-state consent, with its real limits.
   const resolvedConfiguredHome = (rawHomePath: string): string =>
@@ -450,6 +490,7 @@ export function resolveProviderProfileAdmission(input: {
     if (
       AMBIENT_NATIVE_SELECTION_KEYS.has(canonical) ||
       (relocateToolHome && HOME_SELECTION_KEYS.has(canonical)) ||
+      (muse && isMuseAccountOverride(canonical)) ||
       (gemini && isGeminiAccountSelector(canonical)) ||
       /^(?:CODEX|OPENAI|ANTHROPIC|CLAUDE|GROK|XAI)_/.test(canonical)
     ) {
@@ -502,13 +543,14 @@ export function resolveProviderProfileAdmission(input: {
   setEnvironmentKeyForPlatform(environment, "CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined, platform);
   return {
     kind: "admitted",
-    config: gemini
-      ? config
-      : {
-          ...config,
-          homePath: home,
-          ...(entry.driver === "codex" ? { shadowHomePath: "" } : {}),
-        },
+    config:
+      gemini || muse
+        ? config
+        : {
+            ...config,
+            homePath: home,
+            ...(entry.driver === "codex" ? { shadowHomePath: "" } : {}),
+          },
     processEnvironment: environment,
     nativeHome: home,
     toolHome: relocateToolHome ? "profile-local" : "user",
@@ -532,6 +574,8 @@ export async function prepareProviderHome(
   if (!relative.startsWith(`provider-homes${NodePath.sep}`)) {
     throw new Error("Provider home escaped its data profile.");
   }
+  const muse = relative.startsWith(`provider-homes${NodePath.sep}muse${NodePath.sep}`);
+  if (muse && !isAbsoluteMuseHome(home)) throw new Error("Private Muse home must be absolute.");
   const components = [profile.baseDir];
   let current = profile.baseDir;
   for (const segment of relative.split(NodePath.sep)) {
@@ -558,6 +602,9 @@ export async function prepareProviderHome(
   // Private parent directories alone do not prove account isolation when an
   // existing native auth/config/history entry points back to another profile.
   // Inspect only fixed account roots; do not enumerate or read transcripts.
+  if (muse) {
+    return prepareMusePrivateHome(home);
+  }
   const antigravityDir = NodePath.join(home, "antigravity-cli");
   const antigravityToken = NodePath.join(antigravityDir, "antigravity-oauth-token");
   const stateEntries = [

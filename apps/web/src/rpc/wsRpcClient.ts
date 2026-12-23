@@ -381,7 +381,10 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
               Stream.provideService(References.TracerEnabled, false),
             ),
           (event) => {
-            settled ||= event.type === "authenticated" || event.type === "verification-required";
+            settled ||=
+              event.type === "authenticated" ||
+              event.type === "signed-out" ||
+              event.type === "verification-required";
             listener(event);
           },
           onError,

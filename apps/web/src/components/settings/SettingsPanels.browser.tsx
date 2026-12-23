@@ -2813,44 +2813,382 @@ describe("settings panels", () => {
     });
   });
 
-  it("adds Muse Code only after explicit Debug sharing consent and keeps the CLI login unique", async () => {
+  it("keeps new Muse accounts private after choosing an existing home for another provider in Debug", async (context) => {
+    const fixture = settingsFixture(context);
     const config = createBaseServerConfig();
     const updateSettings = installProviderAccountSettings({ ...config, dataProfile: "debug" });
-    mounted = await render(
+    await fixture.render(
       <AppAtomRegistryProvider>
         <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
     const add = page.getByRole("button", { name: "Add account", exact: true });
-    const muse = page.getByRole("radio", { name: "Muse Code", exact: true });
-    await add.click();
-    await muse.click();
-    await expect.element(page.getByText("muse login", { exact: true })).toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "Add & log in" }))
-      .not.toBeInTheDocument();
-    await expect.element(add).toBeDisabled();
-    await page.getByRole("switch", { name: "Allow shared native provider state" }).click();
-    await page.getByRole("button", { name: "Advanced", exact: true }).click();
+    const privateHome = page.getByRole("switch", { name: "Create a private provider home" });
+    const login = page.getByRole("button", { name: "Add & log in" });
+    await fixture.input(() => add.click());
+    await fixture.input(() => page.getByRole("radio", { name: "Claude" }).click());
+    await fixture.input(() => page.getByRole("button", { name: "Advanced", exact: true }).click());
+    await fixture.input(() => privateHome.click());
+    await expect.element(login).not.toBeInTheDocument();
+    await fixture.input(() => page.getByRole("radio", { name: "Muse Code" }).click());
     await expect.element(page.getByLabelText("Binary path")).toHaveAttribute("placeholder", "muse");
+    await expect.element(privateHome).not.toBeInTheDocument();
     await expect
-      .element(page.getByRole("switch", { name: "Create a private provider home" }))
+      .element(
+        page.getByRole("switch", { name: /Muse CLI profile|Allow shared native provider state/ }),
+      )
       .not.toBeInTheDocument();
-    await add.click();
+    await expect.element(login).toBeEnabled();
+    await fixture.input(() => add.click());
     await expect
       .element(page.getByRole("heading", { name: "Muse Code", exact: true }))
       .toBeVisible();
     expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
       providerInstances: {
         ...config.settings.providerInstances,
-        muse: { driver: "muse", enabled: true, debugStateSharing: true },
+        muse: {
+          driver: "muse",
+          enabled: true,
+          nativeHomeMode: "private",
+        },
       },
     });
-    await add.click();
-    await muse.click();
-    await expect.element(add).toBeDisabled();
-    await expect.element(page.getByText(/already uses the server/)).toBeVisible();
+    await fixture.input(() =>
+      page.getByRole("button", { name: "More actions for Muse Code" }).click(),
+    );
+    await fixture.input(() =>
+      page.getByRole("menuitem", { name: "Add another Muse Code account" }).click(),
+    );
+    await expect.element(login).toBeEnabled();
+    await fixture.input(() => add.click());
+    await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(2));
+    expect(updateSettings.mock.calls[1]?.[0].providerInstances).toMatchObject({
+      muse_2: { driver: "muse", enabled: true, nativeHomeMode: "private" },
+    });
+    expect(
+      updateSettings.mock.calls[1]?.[0].providerInstances?.[ProviderInstanceId.make("muse_2")],
+    ).not.toHaveProperty("debugStateSharing");
+  });
+
+  it.for(["original", "replacement"])(
+    "binds Add & log in to the saved private Muse profile when the %s reports signed out",
+    async (profile, context) => {
+      const fixture = settingsFixture(context);
+      const config = createBaseServerConfig();
+      const instanceId = ProviderInstanceId.make("muse_work");
+      const existing = {
+        [ProviderInstanceId.make("muse_personal")]: {
+          driver: ProviderDriverKind.make("muse"),
+          nativeHomeMode: "private",
+          enabled: true,
+        },
+      } satisfies ServerConfig["settings"]["providerInstances"];
+      const updateSettings = installProviderAccountSettings({
+        ...config,
+        dataProfile: "production",
+        settings: { ...config.settings, providerInstances: existing },
+      });
+      const cancel = vi.fn();
+      const subscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>(() => cancel);
+      window.nativeApi!.server.subscribeProviderDeviceLogin = subscribe;
+      const openExternal = vi.fn<LocalApi["shell"]["openExternal"]>().mockResolvedValue(undefined);
+      window.nativeApi!.shell = {
+        openExternal,
+        openInEditor: vi.fn(),
+        openTerminal: vi.fn(),
+        openPath: vi.fn(),
+        revealPath: vi.fn(),
+      };
+      const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+      context.onTestFinished(() => {
+        copy.mockRestore();
+      });
+      await fixture.render(
+        <AppAtomRegistryProvider>
+          <ProviderSettingsPanelWithQuery />
+        </AppAtomRegistryProvider>,
+      );
+      await fixture.input(() =>
+        page.getByRole("button", { name: "Add account", exact: true }).click(),
+      );
+      await fixture.input(() => page.getByRole("radio", { name: "Muse Code" }).click());
+      await fixture.input(() => page.getByLabelText(/Display name/).fill("Work"));
+      await fixture.input(() => page.getByRole("button", { name: "Add & log in" }).click());
+      expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
+        providerInstances: {
+          ...existing,
+          [instanceId]: {
+            driver: "muse",
+            enabled: true,
+            displayName: "Work",
+            nativeHomeMode: "private",
+          },
+        },
+      });
+      expect(subscribe).not.toHaveBeenCalled();
+
+      const accountGeneration = "12efd80a-396b-4189-ae40-fbbde0901c7a";
+      const current = getServerConfig()!;
+      const saved: ServerConfig = {
+        ...current,
+        settings: {
+          ...current.settings,
+          providerInstances: {
+            ...current.settings.providerInstances,
+            [instanceId]: {
+              ...current.settings.providerInstances[instanceId]!,
+              accountGeneration,
+              displayName: "Saved Work",
+            },
+          },
+        },
+      };
+      const live: ServerProvider = {
+        ...createOutdatedProvider("muse"),
+        instanceId,
+        accountGeneration,
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        authActions: { login: true, deviceCodeLogin: true },
+      };
+      setServerConfigSnapshot({
+        ...saved,
+        providers: [{ ...live, installed: false, auth: { status: "unknown" } }],
+      });
+      await expect.element(page.getByRole("heading", { name: "Saved Work" })).toBeVisible();
+      expect(subscribe).not.toHaveBeenCalled();
+      if (profile === "replacement") {
+        const replacement = "fec625fc-2f62-4c9a-8407-b44f3b54bb44";
+        setServerConfigSnapshot({
+          ...saved,
+          settings: {
+            ...saved.settings,
+            providerInstances: {
+              ...saved.settings.providerInstances,
+              [instanceId]: {
+                ...saved.settings.providerInstances[instanceId]!,
+                accountGeneration: replacement,
+              },
+            },
+          },
+          providers: [{ ...live, accountGeneration: replacement }],
+        });
+        await expect
+          .element(page.getByRole("button", { name: "Log in", exact: true }))
+          .toBeEnabled();
+        await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+        expect(subscribe).not.toHaveBeenCalled();
+        return;
+      }
+      setServerConfigSnapshot({ ...saved, providers: [live] });
+      await expect
+        .element(page.getByRole("dialog", { name: "Sign in to Saved Work" }))
+        .toBeVisible();
+      expect(subscribe).toHaveBeenCalledExactlyOnceWith(
+        { instanceId, accountGeneration, museAction: "login", supportsAccountCheckProgress: true },
+        expect.any(Function),
+        expect.any(Function),
+      );
+      const publish = subscribe.mock.calls[0]![1];
+      const userCode = "ABCD-1234";
+      const verificationUrl = "https://auth.meta.com/oauth/device/?code=ABCD-1234";
+      publish({ type: "device-code", userCode, verificationUrl });
+      await expect.element(page.getByText(userCode, { exact: true })).toBeVisible();
+      expect(openExternal).not.toHaveBeenCalled();
+      await fixture.input(() => page.getByRole("button", { name: "Copy code" }).click());
+      expect(copy).toHaveBeenCalledExactlyOnceWith(userCode);
+      await fixture.input(() =>
+        page.getByRole("button", { name: "Open verification page" }).click(),
+      );
+      expect(openExternal).toHaveBeenCalledExactlyOnceWith(verificationUrl);
+      publish({ type: "checking-account" });
+      await expect.element(page.getByText("Checking the Muse account…")).toBeVisible();
+      await expect.element(page.getByText(userCode)).not.toBeInTheDocument();
+      publish({ type: "authenticated" });
+      await expect
+        .element(page.getByText("Signed in. Provider status has been refreshed."))
+        .toBeVisible();
+      await fixture.input(() =>
+        page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).last().click(),
+      );
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      expect(subscribe).toHaveBeenCalledOnce();
+      expect(JSON.stringify(getServerConfig())).not.toContain(userCode);
+      expect(JSON.stringify(localStorage)).not.toContain(userCode);
+    },
+  );
+
+  it("rejects mismatched Muse instructions and drops an obsolete profile’s sign-in on replacement", async (context) => {
+    const fixture = settingsFixture(context);
+    const config = createBaseServerConfig();
+    const instanceId = ProviderInstanceId.make("muse");
+    const driver = ProviderDriverKind.make("muse");
+    const settingsFor = (accountGeneration: string): ServerConfig => ({
+      ...config,
+      settings: {
+        ...config.settings,
+        providerInstances: {
+          [instanceId]: { driver, enabled: true, nativeHomeMode: "private", accountGeneration },
+        },
+      },
+      providers: [
+        {
+          ...createOutdatedProvider("muse"),
+          accountGeneration,
+          auth: { status: "unauthenticated" },
+          authActions: { login: true, deviceCodeLogin: true },
+        },
+      ],
+    });
+    const original = settingsFor("12efd80a-396b-4189-ae40-fbbde0901c7a");
+    installProviderAccountSettings(original);
+    const cancel = vi.fn();
+    const subscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>(() => cancel);
+    window.nativeApi!.server.subscribeProviderDeviceLogin = subscribe;
+    await fixture.render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanelWithQuery />
+      </AppAtomRegistryProvider>,
+    );
+    const login = page.getByRole("button", { name: "Log in", exact: true });
+    await expect.element(login).toBeVisible();
+    expect(subscribe).not.toHaveBeenCalled();
+    await fixture.input(() => login.click());
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledOnce());
+    const publish = subscribe.mock.calls[0]![1];
+    const userCode = "ABCD-1234";
+    const verificationUrl = "https://auth.meta.com/oauth/device/?code=ABCD-1234";
+    publish({ type: "device-code", userCode: "WRNG-1234", verificationUrl });
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Cafe couldn’t confirm Muse sign-in. Refresh this account before trying again.",
+      );
+    expect(document.body.textContent).not.toContain("WRNG-1234");
+    expect(document.body.textContent).not.toContain(userCode);
+    await fixture.input(() => userEvent.keyboard("{Escape}"));
+    await fixture.input(() => login.click());
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2));
+    const retry = subscribe.mock.calls[1]![1];
+    retry({ type: "device-code", userCode, verificationUrl });
+    await expect.element(page.getByText(userCode, { exact: true })).toBeVisible();
+    setServerConfigSnapshot(settingsFor("fec625fc-2f62-4c9a-8407-b44f3b54bb44"));
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2));
+    retry({ type: "authenticated" });
+    setServerConfigSnapshot(original);
+    await expect.element(login).toBeVisible();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it("confirms shared Muse changes individually, keeps removal separate and shows only reported usage", async (context) => {
+    const fixture = settingsFixture(context);
+    const config = createBaseServerConfig();
+    const instanceId = ProviderInstanceId.make("muse");
+    const driver = ProviderDriverKind.make("muse");
+    const accountGeneration = "fec625fc-2f62-4c9a-8407-b44f3b54bb44";
+    const cancel = vi.fn();
+    const subscribe = vi.fn<LocalApi["server"]["subscribeProviderDeviceLogin"]>(() => cancel);
+    const loginProvider = vi.fn<LocalApi["server"]["loginProvider"]>();
+    const provider: ServerProvider = {
+      ...createOutdatedProvider("muse"),
+      accountGeneration,
+      auth: { status: "authenticated", email: "studio@example.org", label: "Studio tier" },
+      authActions: { login: true, deviceCodeLogin: true },
+      accountRateLimits: {
+        checkedAt: "2026-12-20T12:00:00.000Z",
+        rateLimits: {
+          limitId: "muse",
+          planType: "Studio tier",
+          primary: { windowDurationMins: 300, usedPercent: 42 },
+        },
+      },
+    };
+    const environmentId = installRemoteProviderAccountSettings(
+      {
+        ...config,
+        settings: {
+          ...config.settings,
+          providerInstances: {
+            // Older entries predate the home mode and still share the CLI.
+            [instanceId]: { driver, enabled: true, accountGeneration },
+          },
+        },
+        providers: [provider],
+      },
+      "owner",
+      { loginProvider, subscribeProviderDeviceLogin: subscribe },
+    );
+    await fixture.render(
+      <AppAtomRegistryProvider>
+        <WorkspaceEnvironmentProvider>
+          <ProviderSettingsPanelWithQuery />
+        </WorkspaceEnvironmentProvider>
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(page.getByText("58% left")).toBeVisible();
+    await expect.element(page.getByText("Usage unavailable")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Studio tier")).toBeVisible();
+    await expect.element(page.getByText("studio@example.org")).not.toBeInTheDocument();
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Toggle account email visibility" }).click(),
+    );
+    await expect.element(page.getByText("studio@example.org")).toBeVisible();
+    await fixture.input(() => page.getByRole("button", { name: "Sign in again" }).click());
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText(/changes the Muse login/)).toBeVisible();
+    expect(subscribe).not.toHaveBeenCalled();
+    await fixture.input(() => dialog.getByRole("button", { name: "Log in" }).click());
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledOnce());
+    expect(subscribe.mock.calls[0]?.[0]).toEqual({
+      instanceId,
+      accountGeneration,
+      museAction: "login",
+      forceLogin: true,
+      confirmSharedMuseAccount: true,
+      supportsAccountCheckProgress: true,
+    });
+    const publish = subscribe.mock.calls[0]![1];
+    publish({
+      type: "device-code",
+      userCode: "ABCD-1234",
+      verificationUrl: "https://auth.meta.com/oauth/device/?code=ABCD-1234",
+    });
+    await expect.element(page.getByText("ABCD-1234", { exact: true })).toBeVisible();
+    await fixture.input(() => dialog.getByRole("button", { name: "Cancel" }).click());
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    publish({ type: "authenticated" });
+    await expect.element(dialog).not.toBeInTheDocument();
+    const menu = page.getByRole("button", { name: "More actions for Muse Code" });
+    const signOut = page.getByRole("menuitem", { name: "Sign out" });
+    await fixture.input(() => menu.click());
+    await expect.element(page.getByRole("menuitem", { name: "Remove account" })).toBeVisible();
+    await fixture.input(() => signOut.click());
+    await expect
+      .element(dialog.getByText(/also signs Muse out in the server’s terminal/))
+      .toBeVisible();
+    await fixture.input(() => dialog.getByRole("button", { name: "Cancel" }).click());
+    expect(subscribe).toHaveBeenCalledOnce();
+    await fixture.input(() => menu.click());
+    await fixture.input(() => signOut.click());
+    await fixture.input(() => dialog.getByRole("button", { name: "Sign out" }).click());
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2));
+    expect(subscribe.mock.calls[1]?.[0]).toEqual({
+      instanceId,
+      accountGeneration,
+      museAction: "sign-out",
+      confirmSharedMuseAccount: true,
+    });
+    subscribe.mock.calls[1]![1]({ type: "signed-out" });
+    await expect.element(dialog.getByText("Signed out.")).toBeVisible();
+    await fixture.input(() => userEvent.keyboard("{Escape}"));
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2));
+    useSavedEnvironmentRuntimeStore.getState().patch(environmentId, { role: "client" });
+    await fixture.input(() => menu.click());
+    await expect.element(page.getByRole("menuitem", { name: "Remove account" })).toBeVisible();
+    await expect.element(signOut).not.toBeInTheDocument();
+    expect(loginProvider).not.toHaveBeenCalled();
   });
 
   it("shows the Muse subscription without inventing quota or offering environment and model overrides", async () => {
@@ -2876,7 +3214,7 @@ describe("settings panels", () => {
           version: "1.5.1",
           checkedAt,
           status: "ready",
-          auth: { status: "authenticated", label: "Studio tier" },
+          auth: { status: "authenticated", label: "Studio member" },
           accountRateLimits: {
             checkedAt,
             rateLimits: { limitId: "muse", planType: "Studio tier" },
@@ -2900,7 +3238,8 @@ describe("settings panels", () => {
         <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
-    await expect.element(page.getByText("Authenticated · Studio tier")).toBeVisible();
+    await expect.element(page.getByText("Authenticated · Studio member")).toBeVisible();
+    await expect.element(page.getByText("Studio tier")).toBeVisible();
     await expect.element(page.getByText("Usage unavailable")).toBeVisible();
     await page.getByRole("button", { name: "Open Studio settings", exact: true }).click();
     await page.getByRole("tab", { name: "Models", exact: true }).click();

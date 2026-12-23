@@ -1,45 +1,83 @@
 # Muse Code in Cafe Code
 
-Muse uses the existing Muse Code subscription on the machine running the Cafe
-server. One Cafe account can use that CLI profile. Each active chat has its
-own native process and conversation.
+Each new Muse Code account gets its own profile on the Cafe server. You
+can keep work and personal subscriptions signed in at the same time. Each
+active chat has its own native process and conversation.
 
 ## Set up
 
 1. Install [Muse Code](https://dev.meta.ai/docs/muse-code/auth) on the server.
-   The tested CLI is 1.5.1 on Apple silicon. Cafe checks the stable and
-   experimental protocol fingerprints. A CLI with a different protocol
-   needs a compatibility review before it can open chats.
-2. Run `muse login` there and select the browser sign-in for your
-   [subscription](https://dev.meta.ai/docs/muse-code/subscriptions). Remove
-   any stored pay-as-you-go key from the selected Muse profile. A stored
-   key can take precedence over your subscription.
-3. In **Settings → Agents → Add account**, select **Muse Code**. Debug
-   requires **Allow shared native provider state**. That shares your CLI
-   login, settings and history with the terminal and any other Cafe profile
-   using that login. Set the binary path if the CLI is outside the server's
-   PATH. Refresh the account after a sign-in or CLI change.
+   Private profiles require 1.5.1, tested on Apple silicon macOS. Cafe
+   checks the native version, both protocol fingerprints and the reported
+   data directory. Set the binary path under **Advanced** if needed.
+2. In **Settings → Agents → Add account**, select **Muse Code**. Give the
+   account a name and choose **Add & log in**. **Add account** alone
+   saves the profile without starting sign-in.
+3. Select **Open verification page** and confirm the displayed code in
+   your browser. Approve only a code you requested. Closing the dialog
+   cancels a pending request. The server checks the login and
+   [subscription](https://dev.meta.ai/docs/muse-code/subscriptions)
+   before confirming success. Repeat for another private profile.
 4. Select Muse in the composer. Cafe puts Ember 1.1 first when available.
    The selected login supplies the models, effort choices and defaults.
    A model or effort change can reopen the conversation in a fresh process.
+
+## Account management
+
+The account card shows the Muse display name or a click-to-reveal email
+and the plan when available. Use **Sign in again** to reauthenticate.
+The server owner can choose **Sign out** in the card menu. This clears
+the selected native login and keeps the Cafe account and its chats.
+**Remove account** leaves native files on disk. Sign out first if you want
+to clear the login. Adding the same name or ID again creates a fresh
+private directory.
+
+**Add account** always creates a private Muse profile. Cafe never searches
+for terminal logins. If a previously saved account shares the server’s CLI
+profile, it keeps that connection. Only one account per server can share it.
+Debug requires **Allow shared native provider state** for that account.
+Changing a shared login affects the terminal and other apps using it. Cafe
+asks for confirmation on each shared change. Very old entries without an
+account generation require managing the shared login in the terminal.
+Remove any stored API key in Muse before using a subscription. Cafe won't
+replace or clear that key.
+
+Close active native sessions for the selected account before changing its
+sign-in. The backend and chat daemon hold shared chat locks or an exclusive
+account-change lock until the native child closes. These locks coordinate
+the same Cafe data profile on local storage. They cannot lock other apps or
+another Cafe installation. Paired clients and owners can sign in over
+HTTPS or on the same machine. Only the requesting connection gets the
+device code and verification link. A disconnect never replays the command.
 
 ## Subscription and privacy
 
 Cafe launches Muse with automatic updates disabled and Contributor mode off.
 The latter can reduce the allowance compared with a terminal that opted in.
-Neither choice changes saved Muse settings. Cafe removes inherited Meta and
-Muse overrides, rejects configured key overrides and requires both browser
-login and active subscription evidence. Discovery does not send a model prompt.
-It runs on setup, manual refresh and a five-minute interval. A chat verifies
-the login separately. Each host uses at most one subscription refresh per
-minute and invalidates its prior reading on a failed account check.
+Neither choice changes saved Muse settings. Cafe removes inherited Meta,
+Muse and TBH overrides and rejects configured credential overrides. Private
+hosts set `TBH_CREDENTIAL_BACKEND=file` as in
+[Meta’s isolated host example](https://meta-models.github.io/muse-code-sdk/1.4/generated/examples/shared-harness/).
+Muse manages its own credential file under the private home. Its shell tools
+also use that home, so global Git and SSH configuration can differ. Full
+access still allows tools to access files available to the server user.
 
-An active plan can omit both usage windows. Cafe shows the plan and leaves
-missing percentages unavailable. Context usage and counted model tokens are
+Discovery uses an ephemeral host and sends no model prompt. Cafe checks on
+setup, after a sign-in change, on manual refresh and every five minutes.
+Live usage changes and terminal turns also request a fresh account check,
+at most once a minute per instance for these events. The daemon sends only
+a refresh signal. The backend reads the current profile again. Each chat
+verifies its login separately and each native host attempts at most one
+subscription refresh per minute.
+
+When Muse reports usage, Cafe shows the remaining allowance and reset times
+for the current window (usually five hours) and week. The timestamp comes
+from Muse. An active plan can omit both windows. Cafe shows the plan and
+leaves missing percentages unavailable. Context usage and counted model tokens are
 separate from the subscription allowance. Cafe has no separate API billing
 fallback or automatic Muse title generation.
 
-Resume follows the shared CLI profile, Cafe account generation, chat and
+Resume follows the selected Muse profile, Cafe account generation, chat and
 workspace. A changed account label invalidates continuation. Muse does not
 supply a stable individual identity through the inspected account response.
 Two external logins can have the same or missing label. Stop active chats
@@ -59,8 +97,7 @@ on the server.
   Questions support native choices and custom answers. Unsupported approval
   requests and missed native event ranges stop the turn safely.
 - Opening a saved conversation requires that exact session to resume.
-- This integration excludes private profiles, in-app login,
-  schedules, Cafe Secrets, Cafe-managed MCP connections, native branch
+- This integration excludes schedules, Cafe Secrets, Cafe-managed MCP connections, native branch
   management, goals and manual compaction. See the
   [integration research](muse-provider-integration-plan.md) for future work.
 
@@ -90,6 +127,15 @@ turn**. It never sends the prompt again to start that continuation.
   again. Cafe keeps the saved message and does not automatically resend it.
 
 ## Verification
+
+The opt-in profile test opens two temporary accounts, checks an invalid
+synthetic key is rejected only in its own profile and reopens the first.
+Set `CAFE_MUSE_DEVICE_BINARY` to the CLI path as well to contact Meta,
+start a real device flow and cancel it without approval.
+
+```sh
+CAFE_MUSE_PROFILES_BINARY="$(command -v muse)" nice -n 10 corepack yarn workspace @cafeai/cafe-code test --config vitest.e2e.config.ts integration/MuseProfiles.e2e.test.ts
+```
 
 The ordinary test suite uses a synthetic Node peer and needs no native
 account. The optional test below runs the installed CLI with fresh temporary

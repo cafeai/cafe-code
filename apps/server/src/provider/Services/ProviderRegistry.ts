@@ -20,6 +20,7 @@ import type {
   ProviderSession,
   ServerProviderLoginCodeInput,
   ServerProviderLoginInput,
+  ServerProviderDeviceLoginInput,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
 } from "@cafecode/contracts";
@@ -35,7 +36,7 @@ export type ProviderMaintenanceActionKind = "update";
 
 export interface ProviderRegistryShape {
   readonly loginProviderDeviceCode?: <SessionError>(
-    input: ServerProviderLoginInput,
+    input: ServerProviderDeviceLoginInput,
     listSessions: Effect.Effect<ReadonlyArray<ProviderSession>, SessionError>,
   ) => Stream.Stream<ServerProviderDeviceLoginEvent, ProviderAdapterError>;
   readonly submitProviderLoginCode?: (
@@ -98,6 +99,7 @@ export interface ProviderRegistryShape {
    */
   readonly refreshInstance: (
     instanceId: ProviderInstanceId,
+    expectedDriver?: ProviderDriverKind,
   ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
   /**

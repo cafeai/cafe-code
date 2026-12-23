@@ -33,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { parseClaudeRateLimitUpdate } from "../claudeRateLimits.ts";
@@ -46,6 +47,8 @@ const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const GEMINI_DRIVER = ProviderDriverKind.make("gemini");
 const GROK_DRIVER = ProviderDriverKind.make("grok");
+const MUSE_DRIVER = ProviderDriverKind.make("muse");
+const isMuseRefresh = Schema.is(Schema.Struct({ refresh: Schema.Literal(true) }));
 const TERMINAL_ACCOUNT_USAGE_REFRESH_THROTTLE_MS = 60_000;
 /** Daemon and backend share one host clock; replay overlap is older than this. */
 export const AUTHENTICATION_REFUSAL_FRESHNESS_MS = 60_000;
@@ -95,12 +98,18 @@ export function providerAccountRateLimitUpdateFromEvent(event: ProviderRuntimeEv
 }
 
 export function providerAccountUsageRefreshInstanceFromEvent(event: ProviderRuntimeEvent) {
+  if (event.provider === MUSE_DRIVER && event.type === "account.rate-limits.updated") {
+    return event.subagentRuntimeId && event.turnId && isMuseRefresh(event.payload.rateLimits)
+      ? (event.providerInstanceId ?? null)
+      : null;
+  }
   if (event.type !== "turn.completed" && event.type !== "turn.aborted") return null;
   if (event.providerInstanceId === undefined) return null;
   if (
     event.provider !== AXIOM_DRIVER &&
     event.provider !== CODEX_DRIVER &&
     event.provider !== GROK_DRIVER &&
+    event.provider !== MUSE_DRIVER &&
     event.provider !== GEMINI_DRIVER
   )
     return null;
@@ -143,6 +152,11 @@ export const ProviderAccountRateLimitsReactorLive = Layer.effectDiscard(
 
         const refreshInstanceId = providerAccountUsageRefreshInstanceFromEvent(event);
         if (refreshInstanceId === null) return;
+        if (event.provider === MUSE_DRIVER) {
+          const age = nowMs - Date.parse(event.createdAt);
+          if (!Number.isFinite(age) || Math.abs(age) > TERMINAL_ACCOUNT_USAGE_REFRESH_THROTTLE_MS)
+            return;
+        }
 
         // ProviderRegistry owns Gemini's single shared 60-second usage budget
         // across visible views and terminal turns; a separate reactor-side
@@ -166,7 +180,14 @@ export const ProviderAccountRateLimitsReactorLive = Layer.effectDiscard(
 
         // This consumer is independent of provider runtime ingestion. A usage
         // endpoint outage must never delay or change the terminal turn state.
-        yield* registry.refreshInstanceAccountUsage(refreshInstanceId).pipe(
+        // Muse has no immutable account ID on usage/changed. Re-observe
+        // login and subscription together on the backend's current instance.
+        // A daemon replay can never publish an old private profile's data.
+        const refresh =
+          event.provider === MUSE_DRIVER
+            ? registry.refreshInstance(refreshInstanceId, MUSE_DRIVER)
+            : registry.refreshInstanceAccountUsage(refreshInstanceId);
+        yield* refresh.pipe(
           Effect.catchCause(() =>
             Effect.logWarning("provider terminal usage refresh failed", {
               eventType: event.type,

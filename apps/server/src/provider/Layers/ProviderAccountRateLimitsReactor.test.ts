@@ -2,10 +2,12 @@ import {
   EventId,
   ProviderDriverKind,
   ProviderInstanceId,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
   type ProviderRuntimeEvent,
 } from "@cafecode/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -28,7 +30,7 @@ const settle = Effect.forEach(Array.from({ length: 32 }), () => Effect.yieldNow,
 
 function makeTurnEvent(input: {
   readonly type: "turn.started" | "turn.completed" | "turn.aborted";
-  readonly provider: "axiom" | "codex" | "gemini" | "grok" | "claudeAgent";
+  readonly provider: "axiom" | "codex" | "gemini" | "grok" | "claudeAgent" | "muse";
   readonly instanceId?: string;
   readonly eventId?: string;
 }): ProviderRuntimeEvent {
@@ -141,6 +143,57 @@ describe("providerAuthenticationRefusalInstanceFromEvent", () => {
 });
 
 describe("providerAccountUsageRefreshInstanceFromEvent", () => {
+  it("rechecks only the selected Muse instance on fresh usage hints or settlement, once per minute", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* PubSub.unbounded<ProviderRuntimeEvent>();
+          const requests: string[] = [];
+          const registry = Layer.mock(ProviderRegistry)({
+            refreshInstance: (id, driver) =>
+              Effect.sync(() => {
+                requests.push(`${driver}/${id}`);
+                return [];
+              }),
+          });
+          yield* Layer.build(
+            ProviderAccountRateLimitsReactorLive.pipe(
+              Layer.provide(
+                Layer.mock(ProviderService)({ streamEvents: Stream.fromPubSub(events) }),
+              ),
+              Layer.provide(registry),
+            ),
+          );
+          yield* settle;
+          const completion = {
+            ...makeTurnEvent({ type: "turn.completed", provider: "muse", instanceId: "work" }),
+            createdAt: DateTime.formatIso(yield* DateTime.now),
+          };
+          const hint = {
+            ...completion,
+            type: "account.rate-limits.updated",
+            subagentRuntimeId: SubagentRuntimeId.make("43855856-6cf5-4e85-912b-00bb3f57c338"),
+            payload: { rateLimits: { refresh: true } },
+          } satisfies ProviderRuntimeEvent;
+          yield* PubSub.publish(events, { ...hint, createdAt: "2020-01-01T00:00:00.000Z" });
+          yield* PubSub.publish(events, { ...hint, payload: { rateLimits: { usedPercent: 50 } } });
+          yield* settle;
+          expect(requests).toEqual([]);
+          yield* PubSub.publish(events, hint);
+          yield* settle;
+          expect(requests).toEqual(["muse/work"]);
+          yield* PubSub.publish(events, completion);
+          yield* PubSub.publish(events, {
+            ...completion,
+            providerInstanceId: ProviderInstanceId.make("personal"),
+          });
+          yield* settle;
+          expect(requests).toEqual(["muse/work", "muse/personal"]);
+        }),
+      ),
+    );
+  });
+
   it("selects Codex, Gemini and Grok only after a terminal turn event", () => {
     expect(
       providerAccountUsageRefreshInstanceFromEvent(

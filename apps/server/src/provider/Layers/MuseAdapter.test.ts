@@ -19,6 +19,7 @@ import * as Stream from "effect/Stream";
 import { fileURLToPath } from "node:url";
 import { ServerConfig } from "../../config.ts";
 import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
+import { musePrivateHomeEnvironment } from "../muse/profile.ts";
 import { makeMuseAdapter } from "./MuseAdapter.ts";
 
 // Redirect only the executable to a real, test-owned Node child. The adapter
@@ -51,16 +52,19 @@ const modelSelection = {
   options: [{ id: "reasoningEffort", value: "high" }],
 };
 const send = { threadId, modelSelection, input: "fixture" };
-const harness = Effect.fnUntraced(function* (mode = "normal") {
+const harness = Effect.fnUntraced(function* (mode = "normal", nativeHome?: string) {
   const { baseDir: cwd } = yield* ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const adapter = yield* makeMuseAdapter({
     enabled: true,
     instanceId,
+    nativeHome,
     binaryPath: process.execPath,
     env: {
       FIXTURE_MODE: mode,
-      META_API_KEY: "synthetic-override",
+      ...(nativeHome
+        ? musePrivateHomeEnvironment(nativeHome)
+        : { META_API_KEY: "synthetic-override" }),
       MUSE_NO_AUTO_UPDATE: "0",
       SystemRoot: process.env.SystemRoot,
     },
@@ -93,6 +97,42 @@ const harness = Effect.fnUntraced(function* (mode = "normal") {
   };
   return { start, adapter, events, next, calls };
 });
+
+it.live(
+  "rejects a mismatched native data directory before account access or session creation",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "muse-private-test-" });
+      const wrong = yield* harness("foreign-home", home);
+      const error = yield* Effect.flip(wrong.adapter.startSession(wrong.start));
+      assert.include(error.message, "private profile");
+      assert.notInclude(error.message, home);
+      assert.deepEqual(yield* wrong.calls, ["initialize", "closed"]);
+      const unqualified = yield* harness("private-newer", home);
+      yield* Effect.flip(unqualified.adapter.startSession(unqualified.start));
+      assert.deepEqual(yield* unqualified.calls, ["initialize", "closed", "initialize", "closed"]);
+      const isolated = yield* harness("private", home);
+      const opened = yield* isolated.adapter.startSession(isolated.start);
+      assert.equal(opened.providerInstanceId, instanceId);
+      yield* isolated.adapter.stopSession(threadId);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.live("projects only a refresh hint from a valid live usage observation", () =>
+  Effect.gen(function* () {
+    const { adapter, start, events, next } = yield* harness("usage");
+    const session = yield* adapter.startSession(start);
+    const turn = yield* adapter.sendTurn(send);
+    yield* next("turn.completed");
+    const hints = events.filter((e) => e.type === "account.rate-limits.updated");
+    assert.lengthOf(hints, 1);
+    assert.deepEqual(hints[0]?.payload, { rateLimits: { refresh: true } });
+    assert.equal(hints[0]?.subagentRuntimeId, session.subagentRuntimeId);
+    assert.equal(hints[0]?.turnId, turn.turnId);
+    assert.notInclude(encodeCursor(events), "internal-tier");
+  }).pipe(Effect.provide(layer)),
+);
 
 it.live("streams once, joins close and resumes the exact native conversation without replay", () =>
   Effect.gen(function* () {

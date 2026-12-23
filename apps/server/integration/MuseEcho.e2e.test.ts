@@ -10,6 +10,7 @@ import * as Stream from "effect/Stream";
 import { describe, vi } from "vitest";
 import { ServerConfig } from "../src/config.ts";
 import { makeMuseAdapter } from "../src/provider/Layers/MuseAdapter.ts";
+import { musePrivateHomeEnvironment } from "../src/provider/muse/profile.ts";
 
 // Opt-in, private HOME and no credentials. Production has no echo switch.
 // Run the real installed MSP binary while substituting only the billing and
@@ -110,20 +111,14 @@ describe.skipIf(!process.env.CAFE_MUSE_ECHO_BINARY)("Muse Code echo host", () =>
         enabled: true,
         instanceId,
         binaryPath: process.env.CAFE_MUSE_ECHO_BINARY!,
+        nativeHome: home,
         env: {
-          HOME: home,
-          CFFIXED_USER_HOME: home,
-          USERPROFILE: home,
+          ...musePrivateHomeEnvironment(home),
           PATH: process.env.PATH,
-          XDG_CONFIG_HOME: home + "/.config",
-          XDG_DATA_HOME: home + "/.local/share",
-          XDG_CACHE_HOME: home + "/.cache",
           TMPDIR: home,
           TEMP: home,
           TMP: home,
           SystemRoot: process.env.SystemRoot,
-          APPDATA: home + "/appdata",
-          LOCALAPPDATA: home + "/local",
         },
       });
       const events = yield* Queue.unbounded<ProviderRuntimeEvent>();

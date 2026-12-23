@@ -81,12 +81,16 @@ homes, including native history/index state and login helpers. Their account
 settings survive later Debug runs.
 
 New Gemini, Claude and Grok provider instances default to Cafe-owned native
-homes in both data profiles. The Add account wizard can select an existing
-native home explicitly. Existing instance records retain their saved native
+homes in both data profiles. For these providers, the Add account wizard lets
+you select an existing native home. Existing accounts keep their saved
 selection. The server records the default on creation and shows the private
 directory in the account's Settings. Antigravity's private mode requires
 Antigravity CLI 1.5.16 or newer and works across macOS, Linux, and Windows. See
 [Gemini setup](gemini-provider.md) for the exact launch policy and limits.
+
+For [Muse](muse-provider.md), Add account always creates a private home
+with Muse's file credential backend. Existing accounts that share the
+server's terminal login keep that choice.
 
 Deleting and re-adding an account creates a new server-assigned generation,
 even when the name and routing ID match. Cafe uses that generation to separate
@@ -100,7 +104,7 @@ Provider account configuration is not wholly inside SQLite: native CLIs also
 have their own homes and authentication stores. A separate Cafe DB alone would
 not separate those. Debug removes inherited provider-home/auth selectors from
 private launches; explicit account credentials remain a deliberate setup choice.
-For private Codex, Claude and Grok accounts, the provider child's
+For private Codex, Claude, Grok and Muse accounts, the provider child's
 `HOME`/`USERPROFILE`, XDG and AppData selectors are private too, so its Git and
 SSH defaults may differ. Private Gemini profiles use Antigravity's own account
 directory and keep the server user's ordinary home for tools. All Gemini

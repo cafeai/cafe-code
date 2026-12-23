@@ -11,6 +11,7 @@ import {
   CopyIcon,
   DownloadIcon,
   LogInIcon,
+  LogOutIcon,
   MoreHorizontalIcon,
   PinIcon,
   PlusIcon,
@@ -1140,7 +1141,7 @@ function renderLoginCommand(parts: ReactNode[]) {
   return <code className="font-mono text-foreground">{parts}</code>;
 }
 
-export function MuseLoginDescription() {
+function MuseLoginDescription() {
   return (
     <p className="text-xs text-muted-foreground">
       <UiMessage
@@ -1190,6 +1191,13 @@ function ProviderHomeHelp(props: {
           undefined,
           uiLocale,
         )
+      );
+    case "muse":
+      return uiText(
+        "Muse and its shell tools use this profile’s home directory. Sign in from this account in Cafe.",
+        undefined,
+        undefined,
+        uiLocale,
       );
     case "grok":
       return uiText(
@@ -1244,6 +1252,7 @@ interface ProviderInstanceCardProps {
   readonly onRunUpdate?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
   readonly onLogIn?: (() => void) | undefined;
+  readonly onSignOut?: (() => void) | undefined;
   readonly onLogInWithOptions?: (() => void) | undefined;
   readonly loginDisabledReason?: string | undefined;
   readonly isLoggingIn?: boolean | undefined;
@@ -1299,6 +1308,7 @@ export function ProviderInstanceCard({
   onRunUpdate,
   isUpdating = false,
   onLogIn,
+  onSignOut,
   onLogInWithOptions,
   loginDisabledReason,
   isLoggingIn = false,
@@ -1311,11 +1321,14 @@ export function ProviderInstanceCard({
   const serverConfiguration = useServerConfig();
   const isDebugDataProfile = serverConfiguration?.dataProfile === "debug";
   const providerDataProfile = serverConfiguration?.providerDataProfiles?.[instanceId];
+  const privateMuse = instance.driver === "muse" && instance.nativeHomeMode === "private";
   const privateGemini = instance.driver === "gemini" && instance.nativeHomeMode === "private";
   // A legacy server may still report a shared login for a private Gemini
   // card. Keep its opt-out available until it reports a private target.
   const showDebugSharing =
-    isDebugDataProfile && (!privateGemini || providerDataProfile?.scope === "shared");
+    isDebugDataProfile &&
+    !privateMuse &&
+    (!privateGemini || providerDataProfile?.scope === "shared");
   const sharesNativeState = showDebugSharing && instance.debugStateSharing === true;
   const nativeHome =
     !sharesNativeState && (isDebugDataProfile || instance.nativeHomeMode === "private")
@@ -1362,6 +1375,10 @@ export function ProviderInstanceCard({
   const authenticatedDetail = hasAuthenticatedEmail
     ? (liveProvider?.auth.label ?? liveProvider?.auth.type ?? null)
     : null;
+  const musePlan =
+    liveProvider?.driver === "muse" && liveProvider.auth.status === "authenticated"
+      ? liveProvider.accountRateLimits?.rateLimits.planType
+      : undefined;
   const quotaStatus = accountQuotaStatus(liveProvider);
   const accountQuota = shouldSurfaceProviderAccountRateLimits(liveProvider)
     ? uiPresentation.formatCodexRateLimitPresentation(liveProvider?.accountRateLimits, {
@@ -1569,6 +1586,7 @@ export function ProviderInstanceCard({
           <ProviderAuthEmail email={authEmail} separator prefix="Email" />
         </>
       )}
+      {musePlan && musePlan !== liveProvider?.auth.label ? <span>· {musePlan}</span> : null}
       {summary.detail ? <span>· {summary.detail}</span> : null}
     </p>
   );
@@ -1741,7 +1759,9 @@ export function ProviderInstanceCard({
                 )}
                 {liveProvider?.authActions?.verificationRequired
                   ? uiText("Verify account", undefined, undefined, uiLocale)
-                  : uiText("Log in", undefined, undefined, uiLocale)}
+                  : driverKind === "muse" && liveProvider?.auth.status === "authenticated"
+                    ? uiText("Sign in again", undefined, undefined, uiLocale)
+                    : uiText("Log in", undefined, undefined, uiLocale)}
               </Button>
             ) : null}
             {onLogIn && loginDisabledReason ? (
@@ -1843,19 +1863,31 @@ export function ProviderInstanceCard({
                       )}
                     </MenuItem>
                   ) : null}
+                  {onSignOut ? (
+                    <MenuItem onClick={onSignOut}>
+                      <LogOutIcon aria-hidden />
+                      {uiText("Sign out", undefined, undefined, uiLocale)}
+                    </MenuItem>
+                  ) : null}
                   {onDelete ? (
                     <MenuItem
                       variant="destructive"
-                      aria-label={uiText(
-                        "Delete provider instance {value0}",
-                        { value0: instanceId },
-                        undefined,
-                        uiLocale,
-                      )}
+                      aria-label={
+                        driverKind === "muse"
+                          ? uiText("Remove account", undefined, undefined, uiLocale)
+                          : uiText(
+                              "Delete provider instance {value0}",
+                              { value0: instanceId },
+                              undefined,
+                              uiLocale,
+                            )
+                      }
                       onClick={onDelete}
                     >
                       <Trash2Icon aria-hidden />
-                      {uiText("Delete account", undefined, undefined, uiLocale)}
+                      {driverKind === "muse"
+                        ? uiText("Remove account", undefined, undefined, uiLocale)
+                        : uiText("Delete account", undefined, undefined, uiLocale)}
                     </MenuItem>
                   ) : null}
                 </MenuPopup>
@@ -1874,10 +1906,26 @@ export function ProviderInstanceCard({
         <div className="mt-2 min-w-0 space-y-2" data-provider-card-details>
           {authRowNode}
           {driverKind === "muse" &&
+          !privateMuse &&
+          !onLogIn &&
           enabled &&
           (liveProvider?.auth.status === "unauthenticated" ||
             (isSettingsOpen && liveProvider?.auth.status === "unknown")) ? (
             <MuseLoginDescription />
+          ) : null}
+          {driverKind === "muse" &&
+          isSettingsOpen &&
+          !privateMuse &&
+          !instance.accountGeneration &&
+          liveProvider?.auth.status === "authenticated" ? (
+            <p className="text-xs text-muted-foreground">
+              {uiText(
+                "This older account shares the server’s Muse CLI profile. Manage sign-in in the terminal or add a private account.",
+                undefined,
+                undefined,
+                uiLocale,
+              )}
+            </p>
           ) : null}
           <ProviderUpdateFailureDetails
             instanceId={instanceId}
@@ -2085,7 +2133,7 @@ export function ProviderInstanceCard({
                     <p className="mt-2 text-xs text-muted-foreground">
                       {driverKind === "muse"
                         ? uiText(
-                            "Muse Code requires Debug to share the CLI sign-in, configuration and history with Production.",
+                            "Turn this off to block Debug from using this shared Muse profile. Add a new account for a private profile.",
                             undefined,
                             undefined,
                             uiLocale,

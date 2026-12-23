@@ -4,7 +4,11 @@ import {
   useWorkspaceEnvironmentId,
   useIsSavedRemoteEnvironment,
 } from "../../environments/workspace";
-import { usePrimaryEnvironmentId } from "../../environments/primary";
+import {
+  getPrimarySessionRole,
+  subscribePrimarySessionRole,
+  usePrimaryEnvironmentId,
+} from "../../environments/primary";
 import { useSavedEnvironmentRuntimeStore } from "../../environments/runtime";
 import { useWsConnectionStatus } from "../../rpc/wsConnectionState";
 import { providerSkillsScopeRevision } from "../chat/useProviderSkills";
@@ -17,7 +21,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   defaultInstanceIdForDriver,
   DEFAULT_PROVIDER_INSTANCES,
@@ -34,6 +38,7 @@ import {
 import { ClaudeLoginDialog } from "./ClaudeLoginDialog";
 import { CodexDeviceLoginDialog } from "./CodexDeviceLoginDialog";
 import { GeminiRemoteLoginDialog } from "./GeminiRemoteLoginDialog";
+import { MuseAccountDialog, type MuseAccountTarget } from "./MuseAccountDialog";
 import { GrokDeviceLoginDialog } from "./GrokDeviceLoginDialog";
 import { DEFAULT_UNIFIED_SETTINGS } from "@cafecode/contracts/settings";
 import { createModelSelection } from "@cafecode/shared/model";
@@ -98,6 +103,39 @@ function canRestartProviderRuntime(driver: ProviderDriverKind): boolean {
 
 function supportsNamingModel(provider: ServerProvider): boolean {
   return provider.driver !== "gemini" && provider.driver !== "muse";
+}
+
+function museProfile(instance: ProviderInstanceConfig | undefined, debug: boolean) {
+  if (
+    instance?.driver !== "muse" ||
+    instance.enabled === false ||
+    !instance.accountGeneration ||
+    (instance.nativeHomeMode !== "private" && debug && !instance.debugStateSharing)
+  )
+    return undefined;
+  return {
+    accountGeneration: instance.accountGeneration,
+    shared: instance.nativeHomeMode !== "private",
+  };
+}
+
+function museAccountTarget(
+  instance: ProviderInstanceConfig,
+  provider: ServerProvider | undefined,
+  debug: boolean,
+) {
+  const profile = museProfile(instance, debug);
+  if (
+    !profile ||
+    provider?.driver !== "muse" ||
+    !provider.enabled ||
+    !provider.installed ||
+    provider.accountGeneration !== profile.accountGeneration ||
+    !provider.authActions?.login ||
+    !provider.authActions.deviceCodeLogin
+  )
+    return undefined;
+  return { ...profile, instanceId: provider.instanceId };
 }
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -525,16 +563,62 @@ export function ProviderSettingsPanel({
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
   const providers = useServerProviders();
+  const primaryRole = useSyncExternalStore(
+    subscribePrimarySessionRole,
+    getPrimarySessionRole,
+    getPrimarySessionRole,
+  );
+  const isOwner = (remote ? remoteRole : primaryRole) === "owner";
+  const museConnected =
+    !remote ||
+    (quotaSavedConnectionState === "connected" &&
+      (remoteRole === "owner" || remoteRole === "client"));
+  const debug = useServerConfig()?.dataProfile === "debug";
+  const [museAction, setMuseAction] = useState<
+    | (MuseAccountTarget & {
+        readonly environmentId: EnvironmentId | null;
+      })
+    | null
+  >(null);
+  const currentMuse =
+    museAction && museProfile(settings.providerInstances[museAction.instanceId], debug);
+  const museActionCurrent =
+    museAction &&
+    currentMuse &&
+    museConnected &&
+    museAction.environmentId === environmentId &&
+    museAction.accountGeneration === currentMuse.accountGeneration &&
+    museAction.shared === currentMuse.shared &&
+    (museAction.action !== "sign-out" || isOwner);
+  // Discard the intent before a later settings snapshot could make it match again.
+  if (museAction && !museActionCurrent) setMuseAction(null);
+  const openMuseAction = useCallback(
+    (target: Omit<MuseAccountTarget, "api">) => {
+      setMuseAction({ ...target, environmentId, api: ensureWorkspaceApi(environmentId) });
+    },
+    [environmentId],
+  );
   const [addingAccount, setAddingAccount] = useState<AddedProviderAccount>();
   // A legacy account and an optimistic add both lack a generation. Withhold
   // status for the exact local draft until the server supplies its own entry,
   // even if the deleted account's first status arrives after the click.
   const serverProviders = useMemo(
     () =>
-      addingAccount &&
-      settings.providerInstances[addingAccount.instanceId] === addingAccount.instance
-        ? providers.filter((provider) => provider.instanceId !== addingAccount.instanceId)
-        : providers,
+      providers.filter((provider) => {
+        if (
+          addingAccount?.instanceId === provider.instanceId &&
+          settings.providerInstances[provider.instanceId] === addingAccount.instance
+        )
+          return false;
+        // Muse publishes this placeholder before the first check. It is neither
+        // a missing install nor a reason to consume an Add & log in request.
+        return !(
+          provider.driver === "muse" &&
+          provider.status === "warning" &&
+          !provider.installed &&
+          provider.auth.status === "unknown"
+        );
+      }),
     [addingAccount, providers, settings.providerInstances],
   );
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
@@ -548,6 +632,7 @@ export function ProviderSettingsPanel({
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
     readonly displayName: string;
+    readonly museGeneration?: string;
   } | null>(null);
   const { busyKeys: updatingProviderDrivers, run: runUpdateOnce } =
     useBusyKeys<ProviderDriverKind>();
@@ -788,6 +873,9 @@ export function ProviderSettingsPanel({
   const getProviderLoginDisabledReason = useCallback(
     (driver: ProviderDriverKind, liveProvider: ServerProvider | undefined): string | undefined => {
       if (!remote) return undefined;
+      if (driver === "muse" && !museConnected) {
+        return uiText("Connect to this server before signing in.", undefined, undefined, uiLocale);
+      }
       if (driver === "gemini") {
         if (remoteRole !== "owner" && remoteRole !== "client") {
           return uiText(
@@ -862,7 +950,7 @@ export function ProviderSettingsPanel({
       }
       return undefined;
     },
-    [remote, remoteRole, uiLocale],
+    [remote, remoteRole, museConnected, uiLocale],
   );
 
   const startProviderLogin = useCallback(
@@ -933,6 +1021,20 @@ export function ProviderSettingsPanel({
       return;
     }
     const configured = settings.providerInstances?.[pendingAutoLogin.instanceId];
+    // A rollback or a second account reusing the ID must not inherit the
+    // first user's Add & log in gesture while its initial check is pending.
+    if (
+      pendingAutoLogin.driver === "muse" &&
+      (!museConnected ||
+        museAction ||
+        deviceLogin ||
+        configured?.nativeHomeMode !== "private" ||
+        (pendingAutoLogin.museGeneration &&
+          pendingAutoLogin.museGeneration !== configured.accountGeneration))
+    ) {
+      setPendingAutoLogin(null);
+      return;
+    }
     if (!configured) return;
     if (configured.driver !== pendingAutoLogin.driver || configured.enabled === false) {
       setPendingAutoLogin(null);
@@ -943,7 +1045,33 @@ export function ProviderSettingsPanel({
         candidate.instanceId === pendingAutoLogin.instanceId &&
         candidate.driver === pendingAutoLogin.driver,
     );
-    if (!liveProvider) return;
+    if (!liveProvider) {
+      if (
+        pendingAutoLogin.driver === "muse" &&
+        configured.accountGeneration &&
+        !pendingAutoLogin.museGeneration
+      ) {
+        setPendingAutoLogin({ ...pendingAutoLogin, museGeneration: configured.accountGeneration });
+      }
+      return;
+    }
+    if (pendingAutoLogin.driver === "muse") {
+      const profile = museAccountTarget(configured, liveProvider, debug);
+      setPendingAutoLogin(null);
+      if (
+        profile &&
+        !profile.shared &&
+        liveProvider.auth.status === "unauthenticated" &&
+        !getProviderLoginDisabledReason(pendingAutoLogin.driver, liveProvider)
+      ) {
+        openMuseAction({
+          ...profile,
+          displayName: configured.displayName?.trim() || pendingAutoLogin.displayName,
+          action: "login",
+        });
+      }
+      return;
+    }
     const canLogIn =
       liveProvider.authActions?.login === true &&
       liveProvider.installed &&
@@ -973,6 +1101,11 @@ export function ProviderSettingsPanel({
   }, [
     environmentId,
     getProviderLoginDisabledReason,
+    debug,
+    museAction,
+    museConnected,
+    deviceLogin,
+    openMuseAction,
     pendingAutoLogin,
     serverProviders,
     settings.providerInstances,
@@ -1210,7 +1343,10 @@ export function ProviderSettingsPanel({
     const resetLabel = driverOption?.label ?? String(row.driver);
     const providerDisplayName =
       row.instance.displayName?.trim() || driverOption?.label || String(row.driver);
+    const muse = museAccountTarget(row.instance, liveProvider, debug);
+    const museTarget = muse && { ...muse, displayName: providerDisplayName };
     const canLogInProvider =
+      row.driver !== "muse" &&
       liveProvider?.authActions?.login === true &&
       liveProvider.installed &&
       liveProvider.auth.status !== "authenticated" &&
@@ -1301,18 +1437,30 @@ export function ProviderSettingsPanel({
             : undefined
         }
         isUpdating={showInlineUpdateButton ? isDriverUpdateRunning : undefined}
-        onLogIn={
-          canLogInProvider
-            ? () =>
-                startProviderLogin({
-                  driver: row.driver,
-                  instanceId: row.instanceId,
-                  displayName: providerDisplayName,
-                  ...(liveProvider?.authActions?.verificationRequired
-                    ? { verificationMode: true }
-                    : {}),
-                })
+        onSignOut={
+          museTarget && museConnected && isOwner && liveProvider?.auth.status === "authenticated"
+            ? () => openMuseAction({ ...museTarget, action: "sign-out" })
             : undefined
+        }
+        onLogIn={
+          museTarget
+            ? () =>
+                openMuseAction({
+                  ...museTarget,
+                  action:
+                    liveProvider?.auth.status === "authenticated" ? "reauthenticate" : "login",
+                })
+            : canLogInProvider
+              ? () =>
+                  startProviderLogin({
+                    driver: row.driver,
+                    instanceId: row.instanceId,
+                    displayName: providerDisplayName,
+                    ...(liveProvider?.authActions?.verificationRequired
+                      ? { verificationMode: true }
+                      : {}),
+                  })
+              : undefined
         }
         onLogInWithOptions={
           row.driver === "claudeAgent" &&
@@ -1329,16 +1477,16 @@ export function ProviderSettingsPanel({
             : undefined
         }
         loginDisabledReason={
-          canLogInProvider ? getProviderLoginDisabledReason(row.driver, liveProvider) : undefined
+          museTarget || canLogInProvider
+            ? getProviderLoginDisabledReason(row.driver, liveProvider)
+            : undefined
         }
         isLoggingIn={
           loggingInProviderInstanceIds.has(row.instanceId) ||
           pendingAutoLogin?.instanceId === row.instanceId
         }
         onAddAccount={
-          isFirstRowForDriver && driverOption && row.driver !== "muse"
-            ? () => openAddAccount(row.driver)
-            : undefined
+          isFirstRowForDriver && driverOption ? () => openAddAccount(row.driver) : undefined
         }
         onRestartRuntime={
           canRestartProviderRuntime(row.driver)
@@ -1354,7 +1502,7 @@ export function ProviderSettingsPanel({
     );
   });
 
-  return (
+  const settingsPage = (
     <SettingsPageContainer
       key={selectedAccount ? `account:${selectedAccount.instanceId}` : "accounts"}
       title={selectedAccount ? undefined : uiText("Agents", undefined, undefined, uiLocale)}
@@ -1473,6 +1621,20 @@ export function ProviderSettingsPanel({
           />
         ))}
     </SettingsPageContainer>
+  );
+  // Switching between the list and account detail remounts the keyed settings
+  // page. A browser sign-in belongs to the original gesture, never the page key.
+  return (
+    <>
+      {settingsPage}
+      {museAction && museActionCurrent && (
+        <MuseAccountDialog
+          key={museAction.accountGeneration}
+          target={museAction}
+          onClose={() => setMuseAction(null)}
+        />
+      )}
+    </>
   );
 }
 

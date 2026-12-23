@@ -4,6 +4,7 @@ import type {
   ServerProviderLoginMethod,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
+  ServerProviderDeviceLoginInput,
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -68,20 +69,21 @@ export const loginBoundProviderAccount = Effect.fn("loginBoundProviderAccount")(
 });
 
 /** A one-shot subscriber owns the temporary login, never the daemon ledger. */
-export const loginBoundProviderDeviceAccount = <SessionError>(input: {
-  readonly instanceId: ProviderInstanceId;
-  readonly forceLogin?: boolean;
-  readonly loginMethod?: ServerProviderLoginMethod;
-  readonly getInstance: () => Effect.Effect<ProviderInstance | undefined>;
-  readonly listSessions: Effect.Effect<ReadonlyArray<ProviderSession>, SessionError>;
-}) =>
+export const loginBoundProviderDeviceAccount = <SessionError>(
+  input: ServerProviderDeviceLoginInput & {
+    readonly getInstance: () => Effect.Effect<ProviderInstance | undefined>;
+    readonly listSessions: Effect.Effect<ReadonlyArray<ProviderSession>, SessionError>;
+  },
+) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const instance = yield* input.getInstance();
       if (
         !instance?.enabled ||
         instance.instanceId !== input.instanceId ||
+        (instance.driverKind === "muse") !== (input.museAction !== undefined) ||
         (instance.driverKind !== "codex" &&
+          instance.driverKind !== "muse" &&
           instance.driverKind !== "gemini" &&
           instance.driverKind !== "grok" &&
           instance.driverKind !== "claudeAgent") ||
@@ -102,6 +104,9 @@ export const loginBoundProviderDeviceAccount = <SessionError>(input: {
         );
       });
       const loginOptions = {
+        ...(input.museAction ? { museAction: input.museAction } : {}),
+        ...(input.accountGeneration ? { accountGeneration: input.accountGeneration } : {}),
+        ...(input.confirmSharedMuseAccount ? { confirmSharedMuseAccount: true as const } : {}),
         ...(input.forceLogin ? { forceLogin: true } : {}),
         ...(input.loginMethod ? { loginMethod: input.loginMethod } : {}),
       };

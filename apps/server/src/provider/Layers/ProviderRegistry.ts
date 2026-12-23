@@ -905,10 +905,14 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
 
     const refreshInstance = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
+      expectedDriver?: ProviderDriverKind,
     ) {
       const sources = yield* getLiveSources;
       const providerSource = sources.find((candidate) => candidate.instanceId === instanceId);
-      if (!providerSource) {
+      if (
+        !providerSource ||
+        (expectedDriver !== undefined && providerSource.driverKind !== expectedDriver)
+      ) {
         return yield* Ref.get(providersRef);
       }
       return yield* refreshOneSource(providerSource);
@@ -1377,9 +1381,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
       getProviders: Ref.get(providersRef),
       loginProviderDeviceCode: (input, listSessions) =>
         loginBoundProviderDeviceAccount({
-          instanceId: input.instanceId,
-          ...(input.forceLogin ? { forceLogin: true } : {}),
-          ...(input.loginMethod ? { loginMethod: input.loginMethod } : {}),
+          ...input,
           getInstance: () => instanceRegistry.getInstance(input.instanceId),
           listSessions,
         }),
@@ -1415,8 +1417,8 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
       usageReset,
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshInstance: (instanceId: ProviderInstanceId) =>
-        refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshInstance: (instanceId, expectedDriver) =>
+        refreshInstance(instanceId, expectedDriver).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstanceAccountUsage: (instanceId, expectedDriver) => {
         const refresh = refreshInstanceAccountUsage(instanceId, expectedDriver);
         const admitted =

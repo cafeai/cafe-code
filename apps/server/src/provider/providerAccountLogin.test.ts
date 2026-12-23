@@ -119,6 +119,50 @@ const fixture = Effect.fn("accountLogin.fixture")(function* (driver = "axiom") {
 });
 
 describe("backend-owned account login", () => {
+  it.effect(
+    "forwards Muse sign-out only to its bound device adapter with live daemon inventory",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture("muse");
+        const action = {
+          museAction: "sign-out",
+          accountGeneration: "98b35b04-8242-4db6-82d7-627934f927f0",
+          confirmSharedMuseAccount: true,
+        } as const;
+        const calls: unknown[] = [];
+        const instance: ProviderInstance = {
+          ...f.instance,
+          adapter: {
+            ...f.instance.adapter,
+            loginDeviceCode: (inventory, options) =>
+              Stream.fromEffect(
+                Effect.gen(function* () {
+                  const busy = yield* inventory.pipe(Effect.orDie);
+                  calls.push({ options, busy });
+                  return { type: "signed-out" as const };
+                }),
+              ),
+          },
+        };
+        const run = (selected: ProviderInstance, sessions: ProviderSession[]) =>
+          loginBoundProviderDeviceAccount({
+            ...action,
+            instanceId: instance.instanceId,
+            getInstance: () => Effect.succeed(selected),
+            listSessions: Effect.succeed(sessions),
+          }).pipe(Stream.runCollect);
+        yield* Effect.flip(run({ ...instance, driverKind: ProviderDriverKind.make("codex") }, []));
+        yield* Effect.flip(run({ ...instance, enabled: false }, []));
+        expect(calls).toEqual([]);
+        yield* run(instance, [f.session]);
+        yield* run(instance, []);
+        expect(calls).toEqual([
+          { options: action, busy: true },
+          { options: action, busy: false },
+        ]);
+      }),
+  );
+
   it.effect("binds device login to the exact backend instance across daemon inventory waits", () =>
     Effect.gen(function* () {
       const f = yield* fixture("codex");

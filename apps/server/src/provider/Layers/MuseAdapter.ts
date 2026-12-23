@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -32,8 +33,15 @@ import {
 } from "../Errors.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import { makeSessionLock } from "../sessionLock.ts";
-import { makeMuseAccount, selectMuseModel, type MuseCatalog } from "../muse/account.ts";
+import { holdMuseAccount } from "../muse/accountGuard.ts";
+import {
+  isMuseUsageObservation,
+  makeMuseAccount,
+  selectMuseModel,
+  type MuseCatalog,
+} from "../muse/account.ts";
 import { makeMuseTurnProjection, type MuseTurnProjection } from "../muse/events.ts";
+import { makeMuseLogin } from "../muse/login.ts";
 import { prepareMuseInput } from "../muse/prompt.ts";
 import {
   MUSE,
@@ -49,7 +57,12 @@ import {
   type MuseAccount,
 } from "../muse/session.ts";
 import { makeMuseSteering, type MuseSteering, type MuseSteerReceipt } from "../muse/steering.ts";
-import { openMuseHost, museCommandId, type MuseFrame } from "../muse/transport.ts";
+import {
+  openMuseHost,
+  museCommandId,
+  MuseTransportError,
+  type MuseFrame,
+} from "../muse/transport.ts";
 
 type Adapter = ProviderAdapterShape<ProviderAdapterError>;
 interface Owner {
@@ -112,11 +125,34 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
 ) {
   const { instanceId } = options;
   const config = yield* ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
   const lifetime = yield* Scope.Scope;
   const events = yield* PubSub.bounded<ProviderRuntimeEvent>(2048);
   const sessions = new Map<ThreadId, Owner>();
   const locked = makeSessionLock();
   let disposing = false;
+  let opening = 0;
+  const { loginDeviceCode, isChangingAccount } = yield* makeMuseLogin({
+    accountGeneration: options.enabled && options.refresh ? options.instanceGeneration : undefined,
+    shared: options.nativeHome === undefined,
+    refresh: options.refresh ?? Effect.succeed({ status: "unknown" } as const),
+    hasLocalSessions: () => disposing || opening > 0 || sessions.size > 0,
+    openHost: (callbacks) =>
+      Effect.gen(function* () {
+        yield* holdMuseAccount(config.baseDir, options.nativeHome, "change");
+        const cwd = yield* fs
+          .makeTempDirectoryScoped({ prefix: "cafecode-muse-login-" })
+          .pipe(Effect.mapError(() => new MuseTransportError({ reason: "closed" })));
+        return yield* openMuseHost({
+          binaryPath: options.binaryPath,
+          env: options.env,
+          nativeHome: options.nativeHome,
+          cwd,
+          discovery: true,
+          ...callbacks,
+        });
+      }),
+  });
   const emit = (event: ProviderRuntimeEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
   const emitAll = (items: readonly ProviderRuntimeEvent[]) =>
     Effect.forEach(items, emit, { discard: true });
@@ -257,6 +293,19 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     if (!frame || ctx.revoked()) return yield* retire(ctx, "error");
     const { method, params, reply } = frame;
     const turnId = ctx.session.activeTurnId;
+    // Host-wide usage/changed has no session ID. Only the exact admitted
+    // owner can request a read. Never journal its account data or authorize
+    // a different backend instance to adopt this process's observation.
+    if (method === "usage/changed" && !reply) {
+      if (turnId && isMuseUsageObservation(params) && !("sessionId" in params))
+        yield* emit({
+          ...ctx.base(),
+          type: "account.rate-limits.updated",
+          turnId,
+          payload: { rateLimits: { refresh: true } },
+        });
+      return;
+    }
     if (!isRecord(params) || params.sessionId !== ctx.binding.sessionId) {
       reply?.(false);
       return;
@@ -322,7 +371,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     }
   });
 
-  const open: Adapter["startSession"] = (input) =>
+  const startSession: Adapter["startSession"] = (input) =>
     locked(
       input.threadId,
       Effect.gen(function* () {
@@ -365,6 +414,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const scope = yield* Scope.make();
         let adopted = false;
         const start = Effect.gen(function* () {
+          yield* holdMuseAccount(config.baseDir, options.nativeHome, "chat");
           const inbox = yield* Queue.unbounded<MuseFrame | null>();
           let pending = 0,
             bytes = 0,
@@ -374,6 +424,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           const host = yield* openMuseHost({
             binaryPath: options.binaryPath,
             env: options.env,
+            nativeHome: options.nativeHome,
             cwd,
             onNotification(method, params) {
               if (method === "account/changed") {
@@ -505,6 +556,26 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           Effect.mapError(nativeError("startSession")),
         );
       }),
+    );
+
+  const open: Adapter["startSession"] = (input) =>
+    Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        if (isChangingAccount())
+          return Effect.fail(
+            invalid(
+              "startSession",
+              "Finish signing in or out of Muse Code before starting a chat.",
+            ),
+          );
+        opening++;
+        return Effect.void;
+      }),
+      () => startSession(input),
+      () =>
+        Effect.sync(() => {
+          opening--;
+        }),
     );
 
   const verify = (ctx: Owner) =>
@@ -798,6 +869,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       conversationRollback: "unsupported",
     },
     startSession: open,
+    loginDeviceCode,
     sendTurn,
     interruptTurn,
     respondToRequest,

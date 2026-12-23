@@ -69,7 +69,7 @@ export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
 }): ServerProvider => {
-  // Muse uses the external CLI login. A reused instance id cannot tie any
+  // Muse owns the browser login. A reused instance id cannot tie any
   // historical status, model or quota evidence to the current browser login.
   if (input.fallbackProvider.driver === "muse" || !isCachedProviderCorrelated(input)) {
     return input.fallbackProvider;

@@ -3,6 +3,7 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type ServerProviderDeviceLoginEvent,
+  type ServerProviderDeviceLoginInput,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -102,6 +103,71 @@ const fixture = Effect.fn("deviceLoginAccess.fixture")(function* (
 });
 
 describe("private device login access", () => {
+  it.effect(
+    "binds Muse actions to the selected generation, account mode and requester authority",
+    () =>
+      Effect.gen(function* () {
+        const museId = ProviderInstanceId.make("muse_work");
+        const accountGeneration = "98b35b04-8242-4db6-82d7-627934f927f0";
+        const instance: ProviderInstanceConfig = {
+          driver: ProviderDriverKind.make("muse"),
+          enabled: true,
+          nativeHomeMode: "private",
+          accountGeneration,
+        };
+        const login = { instanceId: museId, accountGeneration, museAction: "login" } as const;
+        const logout = { ...login, museAction: "sign-out" } as const;
+        let starts = 0;
+        const run = (
+          request: ServerProviderDeviceLoginInput,
+          role = "owner",
+          account = instance,
+          secureSecretTransport = true,
+        ) =>
+          providerDeviceLogin(request, {
+            role,
+            secureSecretTransport,
+            validateSession: Effect.void,
+            getAccount: Effect.succeed(account),
+            invalidations: [],
+            listSessions: Effect.succeed([]),
+            login: () => {
+              starts++;
+              return request.museAction === "sign-out"
+                ? Stream.make({ type: "signed-out" as const })
+                : Stream.make({ type: "authenticated" as const });
+            },
+          }).pipe(Stream.runCollect);
+        const shared: ProviderInstanceConfig = { ...instance, nativeHomeMode: "existing" };
+        const legacy: ProviderInstanceConfig = { driver: instance.driver, accountGeneration };
+        yield* Effect.flip(run(logout, "client"));
+        yield* Effect.flip(run(login, "owner", instance, false));
+        yield* Effect.flip(run(login, "owner", { ...instance, enabled: false }));
+        yield* Effect.flip(
+          run(login, "owner", { ...instance, driver: ProviderDriverKind.make("codex") }),
+        );
+        yield* Effect.flip(
+          run({ ...login, accountGeneration: "8cf5cb63-236c-460c-81a2-82216ac0eda4" }),
+        );
+        yield* Effect.flip(run({ instanceId: museId, museAction: "sign-out" }));
+        yield* Effect.flip(run({ ...logout, forceLogin: true }));
+        yield* Effect.flip(run({ ...logout, confirmSharedMuseAccount: true }));
+        yield* Effect.flip(run({ ...login, loginMethod: "console" }));
+        yield* Effect.flip(run(login, "owner", legacy));
+        yield* Effect.flip(run(logout, "owner", shared));
+        expect(starts).toBe(0);
+        expect(yield* run(login, "client")).toEqual([{ type: "authenticated" }]);
+        expect(yield* run(logout)).toEqual([{ type: "signed-out" }]);
+        expect(yield* run({ ...logout, confirmSharedMuseAccount: true }, "owner", shared)).toEqual([
+          { type: "signed-out" },
+        ]);
+        expect(yield* run({ ...login, confirmSharedMuseAccount: true }, "owner", legacy)).toEqual([
+          { type: "authenticated" },
+        ]);
+        expect(starts).toBe(4);
+      }),
+  );
+
   for (const supportsProgress of [true, false]) {
     it.effect(
       `keeps Grok account checks private to supported clients (progress=${supportsProgress})`,

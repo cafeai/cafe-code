@@ -59,6 +59,7 @@ import type {
   ServerProcessResourceHistoryResult,
   ServerProviderLoginCodeInput,
   ServerProviderLoginInput,
+  ServerProviderDeviceLoginInput,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
   ServerProviderUpdateInput,
@@ -667,7 +668,7 @@ export interface LocalApi {
     loginProvider: (input: ServerProviderLoginInput) => Promise<ServerProviderLoginResult>;
     /** One user gesture, no reconnect/replay; unsubscribe cancels native login. */
     subscribeProviderDeviceLogin: (
-      input: ServerProviderLoginInput,
+      input: ServerProviderDeviceLoginInput,
       listener: (event: ServerProviderDeviceLoginEvent) => void,
       onError: (error: unknown) => void,
     ) => () => void;

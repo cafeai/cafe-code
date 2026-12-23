@@ -1,4 +1,4 @@
-import type { ProviderInstanceConfig } from "@cafecode/contracts";
+import type { ProviderInstanceConfig, ServerProviderDeviceLoginInput } from "@cafecode/contracts";
 
 type ProviderLoginAccess = {
   readonly role: string;
@@ -24,18 +24,42 @@ export function canLoginProvider(input: ProviderLoginAccess): boolean {
 }
 
 /** Paired clients and owners may explicitly authenticate the selected
- * server-side Codex, Gemini, Grok, or Claude account through their own private
- * login stream. This grants neither settings authority nor access to another
+ * server-side account through their own private login stream. Muse sign-out
+ * is owner-only. This grants neither settings authority nor access to another
  * connection's pending login. The caller must revalidate its persisted session
  * and exact account throughout. */
-export function canLoginProviderDeviceCode(input: ProviderLoginAccess): boolean {
+export function canLoginProviderDeviceCode(
+  input: ProviderLoginAccess,
+  request?: ServerProviderDeviceLoginInput,
+): boolean {
+  if (
+    !input.secureSecretTransport ||
+    (input.role !== "owner" && input.role !== "client") ||
+    !isEnabledProvider(input.instance)
+  )
+    return false;
+  if (input.instance?.driver === "muse") {
+    if (
+      !request ||
+      request.loginMethod !== undefined ||
+      !input.instance.accountGeneration ||
+      input.instance.accountGeneration !== request.accountGeneration ||
+      // Omitted mode is the original shared CLI selection, never a private home.
+      (input.instance.nativeHomeMode !== "private") !== (request.confirmSharedMuseAccount === true)
+    )
+      return false;
+    return (
+      request.museAction === "login" ||
+      (input.role === "owner" && request.museAction === "sign-out" && !request.forceLogin)
+    );
+  }
   return (
-    (input.role === "owner" || input.role === "client") &&
-    input.secureSecretTransport &&
+    request?.museAction === undefined &&
+    request?.accountGeneration === undefined &&
+    request?.confirmSharedMuseAccount === undefined &&
     (input.instance?.driver === "codex" ||
       input.instance?.driver === "gemini" ||
       input.instance?.driver === "grok" ||
-      input.instance?.driver === "claudeAgent") &&
-    isEnabledProvider(input.instance)
+      input.instance?.driver === "claudeAgent")
   );
 }

@@ -134,6 +134,7 @@ import {
   ServerProviderLoginCodeInput,
   ServerProviderLoginError,
   ServerProviderLoginInput,
+  ServerProviderDeviceLoginInput,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
   ServerProviderUpdateError,
@@ -480,7 +481,7 @@ export const WsServerLoginProviderRpc = Rpc.make(WS_METHODS.serverLoginProvider,
 export const WsServerLoginProviderDeviceCodeRpc = Rpc.make(
   WS_METHODS.serverLoginProviderDeviceCode,
   {
-    payload: ServerProviderLoginInput,
+    payload: ServerProviderDeviceLoginInput,
     success: ServerProviderDeviceLoginEvent,
     error: ServerProviderLoginError,
     stream: true,

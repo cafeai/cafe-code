@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { link, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as NodePath from "node:path";
 import { tmpdir } from "node:os";
 
@@ -16,6 +16,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
+import { isAbsoluteMuseHome, museDataDirectory, prepareMusePrivateHome } from "./muse/profile.ts";
 
 import {
   applyDebugProviderSettingsDefaults,
@@ -445,6 +446,166 @@ describe("Debug provider profile admission", () => {
       expect(resolveProviderProfileAdmission({ ...options, entry, enabled: false }).kind).toBe(
         "refused",
       );
+    }
+  });
+
+  it("pins Muse private homes even with stale Debug consent and ambient selection overrides", () => {
+    const driver = ProviderDriverKind.make("muse");
+    const accountGeneration = "87522196-8456-4792-be0f-9148d2bd370c";
+    const baseEnvironment = {
+      PATH: "fixture-bin",
+      HOME: "ordinary-tools-home",
+      HomePath: "foreign",
+      HomeDrive: "foreign",
+      HomeShare: "foreign",
+      UserProfile: "ordinary-profile",
+      CFFIXED_USER_HOME: "ordinary-apple-home",
+      XDG_CONFIG_HOME: "ordinary-config",
+      xdg_data_home: "ordinary-data",
+      AppData: "ordinary-appdata",
+      localAppData: "ordinary-localappdata",
+      MUSE_HOME: "foreign",
+      MuSe_CreDentials: "foreign",
+      META_API_KEY: "ambient-key",
+      meta_base_url: "foreign",
+      TBH_CREDENTIAL_BACKEND: "keychain",
+      TbH_Credential_Backend: "foreign",
+      tbh_endpoint: "foreign",
+    };
+    const options = { instanceId, config: {}, enabled: true, baseEnvironment };
+    for (const dataProfile of ["production", "debug"] as const) {
+      const target = { ...profile, dataProfile };
+      const entry = {
+        driver,
+        nativeHomeMode: "private" as const,
+        accountGeneration,
+        debugStateSharing: true,
+      };
+      const home = providerHome(target, driver, instanceId, accountGeneration);
+      for (const platform of ["win32", "darwin", "linux"] as const) {
+        const admission = resolveProviderProfileAdmission({
+          ...options,
+          profile: target,
+          entry,
+          platform,
+        });
+        if (admission.kind !== "admitted") throw new Error(admission.reason);
+        expect(admission.nativeHome).toBe(home);
+        expect(admission.config).toEqual({});
+        expect(admission.processEnvironment).toMatchObject({
+          PATH: "fixture-bin",
+          TBH_CREDENTIAL_BACKEND: "file",
+          HOME: home,
+          CFFIXED_USER_HOME: home,
+          USERPROFILE: home,
+          XDG_CONFIG_HOME: NodePath.join(home, ".config"),
+          XDG_DATA_HOME: NodePath.join(home, ".local", "share"),
+          XDG_STATE_HOME: NodePath.join(home, ".local", "state"),
+          XDG_CACHE_HOME: NodePath.join(home, ".cache"),
+          APPDATA: NodePath.join(home, "AppData", "Roaming"),
+          LOCALAPPDATA: NodePath.join(home, "AppData", "Local"),
+        });
+        expect(JSON.stringify(admission.processEnvironment)).not.toMatch(
+          /ambient-key|foreign|keychain|ordinary-(?:tools|data|profile|apple|config|appdata)/,
+        );
+        if (platform === "win32") {
+          expect(
+            Object.keys(admission.processEnvironment).filter(
+              (name) => name.toUpperCase() === "TBH_CREDENTIAL_BACKEND",
+            ),
+          ).toEqual(["TBH_CREDENTIAL_BACKEND"]);
+        }
+        expect(museDataDirectory(home)).toBe(NodePath.join(home, ".local", "share", "muse"));
+      }
+      expect(
+        resolveProviderProfileAdmission({ ...options, profile: target, entry, enabled: false })
+          .kind,
+      ).toBe("refused");
+      for (const name of [
+        "XDG_DATA_HOME",
+        "cFfixed_user_home",
+        "HOMEPATH",
+        "MUSE_CREDENTIALS",
+        "meta_api_key",
+        "TbH_Credential_Backend",
+        "TBH_ENDPOINT",
+      ]) {
+        const override = { ...entry, environment: [{ name, value: "sensitive", sensitive: true }] };
+        const result = resolveProviderProfileAdmission({
+          ...options,
+          profile: target,
+          entry: override,
+        });
+        expect(result.kind).toBe("refused");
+        expect(JSON.stringify(result)).not.toContain("sensitive");
+      }
+    }
+    expect(baseEnvironment.META_API_KEY).toBe("ambient-key");
+    for (const entry of [{ driver }, { driver, nativeHomeMode: "existing" as const }]) {
+      expect(resolveProviderProfileAdmission({ ...options, profile, entry }).kind).toBe("refused");
+      expect(
+        resolveProviderProfileAdmission({
+          ...options,
+          profile,
+          entry: { ...entry, debugStateSharing: true },
+        }),
+      ).toMatchObject({
+        kind: "admitted",
+        processEnvironment: {
+          HOME: baseEnvironment.HOME,
+          META_API_KEY: undefined,
+          MUSE_HOME: undefined,
+          TBH_CREDENTIAL_BACKEND: undefined,
+          TbH_Credential_Backend: undefined,
+          tbh_endpoint: undefined,
+        },
+      });
+    }
+  });
+
+  it("requires a Windows Muse home independent of the child workspace's current drive", () => {
+    expect(isAbsoluteMuseHome("D:\\Cafe Code\\profile", "win32")).toBe(true);
+    expect(isAbsoluteMuseHome("\\\\server\\share\\profile", "win32")).toBe(true);
+    for (const home of ["D:profile", "\\profile", "/profile", "D:\\", "profile"]) {
+      expect(isAbsoluteMuseHome(home, "win32")).toBe(false);
+    }
+  });
+
+  it("refuses redirected Muse configuration, history and account roots at admission and later launches", async () => {
+    const temporary = await mkdtemp(NodePath.join(tmpdir(), "cafe-muse-profiles-"));
+    try {
+      const target = { dataProfile: "debug" as const, baseDir: temporary };
+      const home = providerHome(target, "muse", instanceId);
+      const sibling = providerHome(target, "muse", ProviderInstanceId.make("work"));
+      await prepareProviderHome(target, home);
+      await prepareProviderHome(target, sibling);
+      const settings = NodePath.join(home, ".config", "muse", "settings.json");
+      await writeFile(settings, "sentinel", { mode: 0o600 });
+      for (const filename of ["auth.json", ".auth.json.lock", "settings.json"]) {
+        const linked = NodePath.join(sibling, ".config", "muse", filename);
+        await link(settings, linked);
+        await expect(prepareProviderHome(target, sibling)).rejects.toThrow("unsafe alias");
+        await rm(linked);
+      }
+      if (process.platform !== "win32") {
+        const credentials = NodePath.join(sibling, ".config", "muse", "auth.json");
+        await writeFile(credentials, "synthetic", { mode: 0o600 });
+        await prepareMusePrivateHome(sibling);
+        await chmod(credentials, 0o644);
+        await expect(prepareMusePrivateHome(sibling)).rejects.toThrow("private credentials");
+        await rm(credentials);
+      }
+      const type = process.platform === "win32" ? "junction" : "dir";
+      const sessions = NodePath.join(museDataDirectory(sibling), "sessions");
+      await symlink(museDataDirectory(home), sessions, type);
+      await expect(prepareMusePrivateHome(sibling)).rejects.toThrow("unsafe alias");
+      await rm(sessions);
+      await rm(NodePath.join(sibling, ".local"), { recursive: true });
+      await symlink(NodePath.join(home, ".local"), NodePath.join(sibling, ".local"), type);
+      await expect(prepareMusePrivateHome(sibling)).rejects.toThrow("Unsafe private Muse");
+      expect(await readFile(settings, "utf8")).toBe("sentinel");
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
     }
   });
 

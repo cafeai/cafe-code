@@ -1,4 +1,9 @@
-import { DEFAULT_SERVER_SETTINGS, ServerSettings, WS_METHODS } from "@cafecode/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  ServerSettings,
+  WS_METHODS,
+} from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +23,11 @@ import { computeNonTransportSubscriptionRetryDelayMs, WsTransport } from "./wsTr
 import { createWsRpcClient } from "./wsRpcClient";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const decodeRequest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ id: Schema.String, tag: Schema.String, payload: Schema.Unknown }),
+  ),
+);
 
 type WsEventType = "open" | "message" | "close" | "error";
 type WsEvent = { code?: number; data?: unknown; reason?: string; type?: string };
@@ -1419,6 +1429,49 @@ describe("WsTransport", () => {
     await reconnect;
     expect(replacement.sent).toEqual([]);
     expect(listener).toHaveBeenCalledOnce();
+    cancel();
+  });
+
+  it("accepts a Muse sign-out acknowledgement as the terminal event on its one-shot stream", async () => {
+    const transport = createTransport("ws://localhost:3020");
+    const client = createWsRpcClient(transport);
+    const listener = vi.fn();
+    const onError = vi.fn();
+    const completed = vi.fn();
+    const subscribe = transport.subscribeOnce.bind(transport);
+    vi.spyOn(transport, "subscribeOnce").mockImplementation((connect, receive, fail, finish) =>
+      subscribe(connect, receive, fail, () => {
+        finish();
+        completed();
+      }),
+    );
+    const input = {
+      instanceId: ProviderInstanceId.make("muse"),
+      museAction: "sign-out",
+      accountGeneration: "fec625fc-2f62-4c9a-8407-b44f3b54bb44",
+    } satisfies Parameters<typeof client.server.subscribeProviderDeviceLogin>[0];
+    const cancel = client.server.subscribeProviderDeviceLogin(input, listener, onError);
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = getSocket();
+    socket.open();
+    await waitFor(() => expect(socket.sent).toHaveLength(1));
+    const request = decodeRequest(socket.sent[0]);
+    expect(request).toMatchObject({
+      tag: WS_METHODS.serverLoginProviderDeviceCode,
+      payload: input,
+    });
+    const event = { type: "signed-out" };
+    socket.serverMessage(JSON.stringify({ _tag: "Chunk", requestId: request.id, values: [event] }));
+    socket.serverMessage(
+      JSON.stringify({
+        _tag: "Exit",
+        requestId: request.id,
+        exit: { _tag: "Success", value: null },
+      }),
+    );
+    await waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    expect(listener).toHaveBeenCalledExactlyOnceWith(event);
+    expect(onError).not.toHaveBeenCalled();
     cancel();
   });
 

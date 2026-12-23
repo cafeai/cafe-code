@@ -15,6 +15,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { describe, type TestContext, vi } from "vitest";
 import { ServerConfig } from "../src/config.ts";
 import { makeMuseAdapter } from "../src/provider/Layers/MuseAdapter.ts";
+import { musePrivateHomeEnvironment } from "../src/provider/muse/profile.ts";
 
 const binary = process.env.CAFE_MUSE_STEER_BINARY;
 const model = "muse-ember-1.1";
@@ -465,20 +466,14 @@ describe.skipIf(!binary)("Native Muse Code steering against loopback", () => {
           enabled: true,
           instanceId,
           binaryPath: binary!,
+          nativeHome: home,
           env: {
-            HOME: home,
-            USERPROFILE: home,
-            CFFIXED_USER_HOME: home,
+            ...musePrivateHomeEnvironment(home),
             PATH: process.env.PATH,
-            XDG_CONFIG_HOME: home + "/.config",
-            XDG_CACHE_HOME: home + "/.cache",
-            XDG_DATA_HOME: home + "/.local/share",
             TMPDIR: home,
             TMP: home,
             TEMP: home,
             SystemRoot: process.env.SystemRoot,
-            APPDATA: home + "/appdata",
-            LOCALAPPDATA: home + "/local",
             HTTP_PROXY: origin,
             HTTPS_PROXY: origin,
             ALL_PROXY: origin,

@@ -1,6 +1,7 @@
 // Test-only MSP peer. No Muse binary, user home, model, or credentials.
 const { createInterface } = require("node:readline");
 const { appendFileSync, realpathSync } = require("node:fs");
+const { join } = require("node:path");
 const { strict: assert } = require("node:assert");
 
 const mode = process.env.FIXTURE_MODE;
@@ -63,8 +64,8 @@ input.on("line", (line) => {
     case "initialize": {
       assert.equal(p.capabilities.experimentalApi, true);
       const hello = {
-        serverInfo: { name: "muse", version: "1.5.1" },
-        museHome: root,
+        serverInfo: { name: "muse", version: mode === "private-newer" ? "1.5.2" : "1.5.1" },
+        museHome: mode.startsWith("private") ? join(process.env.XDG_DATA_HOME, "muse") : root,
         experimentalApi: true,
         sessionDurability: "durable",
         schema: {
@@ -169,6 +170,17 @@ input.on("line", (line) => {
         disposition: "started",
       });
       event("turn/started", { turnId, commandId: turnId });
+      if (mode === "usage") {
+        const observation = {
+          observedAtMs: 1800000000123,
+          tier: "internal-tier",
+          window: { usedPercent: 18, windowDurationMins: 300, resetsAtMs: 1800000010000 },
+          weekly: { usedPercent: 36, resetsAtMs: 1801000000000 },
+        };
+        send({ method: "usage/changed", params: { ...observation, weekly: null } });
+        event("usage/changed", { ...observation, sessionId: "foreign" });
+        send({ method: "usage/changed", params: observation });
+      }
       event("turn/completed", { turnId: "wrong", terminal: "failed" });
       if (mode.startsWith("steer")) return;
       if (mode === "hold") {

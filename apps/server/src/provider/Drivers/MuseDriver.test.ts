@@ -5,9 +5,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { vi } from "vitest";
 import { ServerConfig } from "../../config.ts";
 import { resolveProviderProfileAdmission } from "../debugProviderProfile.ts";
+import { musePrivateHomeEnvironment } from "../muse/profile.ts";
 import * as transport from "../muse/transport.ts";
 import { MuseDriver } from "./MuseDriver.ts";
 
@@ -30,6 +32,8 @@ const input = {
     MUSE_NO_AUTO_UPDATE: "0",
     MUSE_ENDPOINT: "foreign",
     META_BASE_URL: "foreign",
+    TBH_CREDENTIAL_BACKEND: "keychain",
+    tbh_auth_path: "foreign",
   },
 };
 const meta = { providerId: "meta", profileId: "fixture" };
@@ -44,6 +48,9 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const calls: string[] = [];
       let login = "accountLogin";
+      let label = "work@example.test";
+      let catalogSource = "bundledCatalog";
+      let subscribed = true;
       let changeDuringList = false;
       const opened = vi.spyOn(transport, "openMuseHost").mockImplementation((options) =>
         Effect.succeed({
@@ -54,13 +61,14 @@ it.effect(
             Effect.sync(() => {
               calls.push(method);
               if (method === "account/read")
-                return { state: login, credentialRequired: true, label: "private display label" };
-              if (method === "usage/refresh") return { subscriptionActive: true, tierName: "Pro" };
+                return { state: login, credentialRequired: true, label };
+              if (method === "usage/refresh")
+                return { subscriptionActive: subscribed, tierName: "Pro" };
               if (method === "model/list") {
                 if (changeDuringList) options.onNotification?.("account/changed", {});
                 return {
                   ...meta,
-                  source: "bundledCatalog",
+                  source: catalogSource,
                   models: [
                     {
                       ...meta,
@@ -95,7 +103,7 @@ it.effect(
         limitName: "Muse Code",
         planType: "Pro",
       });
-      assert.notInclude(encodeProvider(ready), "private display label");
+      assert.equal(ready.auth.email, "work@example.test");
       const options = opened.mock.calls[0]?.[0];
       if (!options) throw new Error("Expected a discovery launch.");
       assert.isTrue(options.discovery);
@@ -123,15 +131,36 @@ it.effect(
       );
       assert.equal(opened.mock.calls.length, 1);
 
+      label = "Personal account";
+      catalogSource = "providerCatalog";
+      const named = yield* instance.snapshot.refresh;
+      assert.equal(named.status, "ready");
+      assert.isUndefined(named.message);
+      assert.isUndefined(named.auth.email);
+      assert.equal(named.auth.label, label);
+      assert.equal(named.accountRateLimits?.rateLimits.planType, "Pro");
+
+      subscribed = false;
+      const inactive = yield* instance.snapshot.refresh;
+      assert.equal(inactive.status, "error");
+      assert.equal(inactive.auth.status, "authenticated");
+      assert.equal(inactive.auth.label, label);
+      assert.isUndefined(inactive.accountRateLimits);
+      assert.deepEqual(inactive.models, []);
+      assert.deepEqual(calls.slice(-3), ["account/read", "usage/refresh", "account/read"]);
+
+      subscribed = true;
       changeDuringList = true;
       const stale = yield* instance.snapshot.refresh;
       assert.equal(stale.auth.status, "unknown");
+      assert.notInclude(encodeProvider(stale), label);
       assert.isUndefined(stale.accountRateLimits);
       assert.deepEqual(stale.models, []);
 
       login = "loggedOut";
       const signedOut = yield* instance.snapshot.refresh;
       assert.equal(signedOut.auth.status, "unauthenticated");
+      assert.notInclude(encodeProvider(signedOut), label);
       assert.equal(signedOut.runtimeCapabilities?.liveSteer, "unsupported");
       assert.isUndefined(signedOut.accountRateLimits);
       assert.deepEqual(signedOut.models, []);
@@ -143,6 +172,56 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("binds discovery and account actions to the same private, file-only Muse profile", () =>
+  Effect.gen(function* () {
+    const nativeHome = "/test-owned/muse-private";
+    const accountGeneration = "c16f2794-d868-4093-8583-a39d4db1c62c";
+    const selectors = musePrivateHomeEnvironment(nativeHome);
+    const opened = vi.spyOn(transport, "openMuseHost").mockImplementation(() =>
+      Effect.succeed({
+        home: selectors.XDG_DATA_HOME + "/muse",
+        version: "1.5.1",
+        closed: false,
+        request: (method) => {
+          assert.equal(method, "account/read");
+          return Effect.succeed({ credentialRequired: true, state: "loggedOut" });
+        },
+      }),
+    );
+    const instance = yield* MuseDriver.create({
+      ...input,
+      nativeHome,
+      savedEntry: { driver: MuseDriver.driverKind, accountGeneration, nativeHomeMode: "private" },
+      processEnvironment: { ...input.processEnvironment, ...selectors },
+    });
+    assert.isEmpty(opened.mock.calls);
+    const signedOut = yield* instance.snapshot.refresh;
+    assert.deepEqual(signedOut.authActions, { login: true, deviceCodeLogin: true });
+    assert.equal(signedOut.auth.status, "unauthenticated");
+    const change = instance.adapter.loginDeviceCode;
+    if (!change) throw new Error("Missing device login.");
+    const terminal = yield* Stream.runCollect(
+      change(Effect.succeed(false), {
+        museAction: "sign-out",
+        accountGeneration,
+      }),
+    );
+    assert.deepEqual(Array.from(terminal), [{ type: "signed-out" }]);
+    // Initial discovery, sign-out check and post-change discovery.
+    assert.lengthOf(opened.mock.calls, 3);
+    for (const [launch] of opened.mock.calls) {
+      assert.equal(launch.nativeHome, nativeHome);
+      assert.isTrue(launch.discovery);
+      assert.deepEqual(launch.env, {
+        ...selectors,
+        PATH: "/test-owned/bin",
+        MUSE_NO_AUTO_UPDATE: "1",
+      });
+      assert.equal(launch.env.TBH_CREDENTIAL_BACKEND, "file");
+    }
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "rejects credential and profile overrides before launch and never probes disabled accounts",
   () =>
@@ -152,7 +231,15 @@ it.effect(
         .mockImplementation(() =>
           Effect.fail(new transport.MuseTransportError({ reason: "missing" })),
         );
-      for (const name of ["META_API_KEY", "meta_api_key", "MUSE_HOME", "HOME", "MUSE_ENDPOINT"]) {
+      for (const name of [
+        "META_API_KEY",
+        "meta_api_key",
+        "MUSE_HOME",
+        "HOME",
+        "MUSE_ENDPOINT",
+        "TBH_CREDENTIAL_BACKEND",
+        "tbh_auth_path",
+      ]) {
         const problem = yield* Effect.flip(
           MuseDriver.create({
             ...input,

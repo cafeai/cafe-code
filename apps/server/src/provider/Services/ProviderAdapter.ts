@@ -27,6 +27,7 @@ import type {
   ProviderFailedRootRecoveryPreparation,
   ProviderSession,
   ServerProviderDeviceLoginEvent,
+  ServerProviderDeviceLoginInput,
   ServerProviderLoginMethod,
   ProviderSessionForkInput,
   ProviderSessionForkResult,
@@ -167,10 +168,7 @@ export interface ProviderAdapterShape<TError> {
   ) => Effect.Effect<"authenticated" | "started", TError>;
   readonly loginDeviceCode?: <SessionError>(
     hasOwnedSessions: Effect.Effect<boolean, SessionError>,
-    options?: {
-      readonly forceLogin?: boolean;
-      readonly loginMethod?: ServerProviderLoginMethod;
-    },
+    options?: Omit<ServerProviderDeviceLoginInput, "instanceId" | "supportsAccountCheckProgress">,
   ) => Stream.Stream<ServerProviderDeviceLoginEvent, TError>;
   readonly submitLoginCode?: (input: {
     readonly loginId: string;

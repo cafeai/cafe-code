@@ -28,19 +28,22 @@ const Window = {
   // Muse can report overage above 100. Keep the native percentage.
   usedPercent: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 };
+const Observation = Schema.Struct({
+  observedAtMs: Milliseconds,
+  window: Schema.Struct({
+    ...Window,
+    windowDurationMins: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+  weekly: Schema.Struct(Window),
+});
+// usage/changed has a required machine tier. It is never a display name.
+export const isMuseUsageObservation = Schema.is(
+  Schema.Struct({ ...Observation.fields, tier: Text }),
+);
 const Usage = Schema.Struct({
   subscriptionActive: Schema.Boolean,
   tierName: Schema.optionalKey(Text),
-  usage: Schema.optionalKey(
-    Schema.Struct({
-      observedAtMs: Milliseconds,
-      window: Schema.Struct({
-        ...Window,
-        windowDurationMins: Schema.Int.check(Schema.isGreaterThan(0)),
-      }),
-      weekly: Schema.Struct(Window),
-    }),
-  ),
+  usage: Schema.optionalKey(Observation),
 });
 const Effort = Schema.Literals([
   "none",
@@ -75,7 +78,7 @@ const Catalog = Schema.Struct({
 
 const messages = {
   account: "Muse Code could not verify the selected login. Check your CLI sign-in and refresh.",
-  signedOut: "Sign in through the browser in Muse Code, then refresh this provider.",
+  signedOut: "Sign in to Muse Code with a subscription to start chatting.",
   key: "Muse Code selected an API key. Remove the key in Muse and sign in through the browser to use a subscription.",
   changed: "The Muse Code login changed. Refresh this provider and reopen the session.",
   subscription: "Muse Code could not verify an active subscription. Check the plan and refresh.",
@@ -234,29 +237,40 @@ export function makeMuseAccount(host: Pick<MuseHost, "request">) {
     return account.label;
   });
 
-  const verify = Effect.gen(function* () {
+  // Settings can distinguish a verified browser login with no subscription
+  // from a signed-out profile. Only verify can admit a session or a command.
+  const inspect = Effect.gen(function* () {
     const label = yield* login;
     const now = yield* Clock.monotonicTimeNanos;
     if (retired) return yield* fail("changed");
     if (attemptedAt !== undefined && now - attemptedAt < REFRESH_INTERVAL_NS) {
-      return verified ?? (yield* fail("subscription"));
+      if (!verified) return yield* fail("subscription");
+      return { active: true as const, subscription: verified };
     }
     attemptedAt = now;
     const result = yield* host.request("usage/refresh", {}).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Usage)),
       Effect.mapError(() => new MuseAccountError({ reason: "subscription" })),
     );
-    if (!result.subscriptionActive) return yield* fail("inactive");
     const received = yield* Clock.currentTimeMillis;
     const after = yield* login;
     if (retired || after !== label) return yield* fail("changed");
+    if (!result.subscriptionActive) {
+      invalidate();
+      return { active: false as const, label, message: messages.inactive };
+    }
     verified = subscription(label, result, received);
-    return verified;
+    return { active: true as const, subscription: verified };
   }).pipe(
     // Invalidate before releasing the permit. A queued caller must never
     // borrow an old successful read after a failed check or sign-out.
     Effect.onError(() => Effect.sync(invalidate)),
     permit.withPermits(1),
+  );
+  const verify = inspect.pipe(
+    Effect.flatMap((account) =>
+      account.active ? Effect.succeed(account.subscription) : fail("inactive"),
+    ),
   );
 
   const catalog: Effect.Effect<MuseCatalog, MuseAccountError> = Effect.gen(function* () {
@@ -281,5 +295,5 @@ export function makeMuseAccount(host: Pick<MuseHost, "request">) {
     }
     return { source, models: models.toSorted((a, b) => priority(a) - priority(b)).map(toModel) };
   });
-  return { verify, catalog, invalidate };
+  return { inspect, verify, catalog, invalidate };
 }

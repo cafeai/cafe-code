@@ -40,6 +40,7 @@ import {
   type ProviderDriverKind,
   type ServerProvider,
 } from "@cafecode/contracts";
+import { isSharedMuseAccount } from "@cafecode/shared/serverSettings";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -54,6 +55,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { buildUnavailableProviderSnapshot } from "../unavailableProviderSnapshot.ts";
+import { MUSE_SHARED_LOGIN_CONFLICT } from "../muse/profile.ts";
 import {
   ProviderInstanceRegistry,
   type ProviderInstanceRegistryShape,
@@ -276,9 +278,11 @@ const buildEntry = <R>(input: {
           instanceId,
           displayName: entry.displayName,
           accentColor: entry.accentColor,
-          reason: driver
-            ? `${driver.metadata.displayName} supports only one configured login. Remove duplicate entries in Settings.`
-            : `Driver '${entry.driver}' is not registered in this build.`,
+          reason: !driver
+            ? `Driver '${entry.driver}' is not registered in this build.`
+            : isSharedMuseAccount(entry)
+              ? MUSE_SHARED_LOGIN_CONFLICT
+              : `${driver.metadata.displayName} supports only one configured login. Remove duplicate entries in Settings.`,
         }),
       };
     }
@@ -422,6 +426,9 @@ const makeReconcile = <R>(input: {
   readonly profile?: ProviderDataProfile | undefined;
 }): ((configMap: ProviderInstanceConfigMap) => Effect.Effect<void, never, R>) => {
   const { state, driversById, parentScope } = input;
+  const reservesSingleLogin = (entry: ProviderInstanceConfig) =>
+    isSharedMuseAccount(entry) ||
+    driversById.get(entry.driver)?.metadata.supportsMultipleInstances === false;
   return (configMap: ProviderInstanceConfigMap) =>
     state.reconcileSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -493,12 +500,13 @@ const makeReconcile = <R>(input: {
         // configured entry even when it fails admission or is disabled.
         const singleOwners = new Map<ProviderDriverKind, ProviderInstanceId>();
         for (const [id, live] of previousEntries) {
-          const kind = live.entry.driver;
+          const next = configMap[id];
           if (
-            driversById.get(kind)?.metadata.supportsMultipleInstances === false &&
-            configMap[id]?.driver === kind
+            next?.driver === live.entry.driver &&
+            reservesSingleLogin(live.entry) &&
+            reservesSingleLogin(next)
           ) {
-            singleOwners.set(kind, id);
+            singleOwners.set(next.driver, id);
           }
         }
         for (const [rawInstanceId, entry] of nextRaw) {
@@ -518,15 +526,12 @@ const makeReconcile = <R>(input: {
             continue;
           }
 
-          if (
-            driversById.get(entry.driver)?.metadata.supportsMultipleInstances === false &&
-            !singleOwners.has(entry.driver)
-          ) {
+          const single = reservesSingleLogin(entry);
+          if (single && !singleOwners.has(entry.driver)) {
             singleOwners.set(entry.driver, instanceId);
           }
           const result = yield* buildEntry({
-            duplicate:
-              singleOwners.has(entry.driver) && singleOwners.get(entry.driver) !== instanceId,
+            duplicate: single && singleOwners.get(entry.driver) !== instanceId,
             profile: input.profile,
             driversById,
             parentScope,

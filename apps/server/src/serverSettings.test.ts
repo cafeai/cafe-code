@@ -70,15 +70,21 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         Effect.gen(function* () {
           const service = yield* ServerSettingsService;
           const config = yield* ServerConfig;
-          const accounts = ["codex", "claudeAgent", "grok", "gemini", "opencode", "axiom"].map(
-            (driver) => ({
-              id: ProviderInstanceId.make(`${driver}_personal`),
-              driver: ProviderDriverKind.make(driver),
-              privateHome:
-                ["claudeAgent", "grok", "gemini"].includes(driver) ||
-                (profile === "debug" && driver === "codex"),
-            }),
-          );
+          const accounts = [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "gemini",
+            "muse",
+            "opencode",
+            "axiom",
+          ].map((driver) => ({
+            id: ProviderInstanceId.make(`${driver}_personal`),
+            driver: ProviderDriverKind.make(driver),
+            privateHome:
+              ["claudeAgent", "grok", "gemini", "muse"].includes(driver) ||
+              (profile === "debug" && driver === "codex"),
+          }));
           const providerInstances = Object.fromEntries(
             accounts.map(({ id, driver }) => [
               id,
@@ -120,6 +126,89 @@ it.layer(NodeServices.layer)("server settings", (it) => {
               if (profile === "debug") assert.strictEqual(after?.[id]?.scope, "shared");
             }
           }
+        }).pipe(Effect.provide(makeServerSettingsLayer(profile))),
+    );
+
+    it.effect(
+      `keeps the saved ${profile} Muse login and defaults additional accounts to separate private profiles`,
+      () =>
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const config = yield* ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const shared = ProviderInstanceId.make("muse-existing");
+          const first = ProviderInstanceId.make("muse");
+          const second = ProviderInstanceId.make("muse-work");
+          const muse = { driver: ProviderDriverKind.make("muse"), enabled: true };
+          const legacy = { ...muse, debugStateSharing: true };
+          yield* fs.writeFileString(
+            config.settingsPath,
+            encodeJsonText({
+              providerInstances: {
+                [shared]: legacy,
+                [second]: { ...muse, nativeHomeMode: "private" },
+              },
+            }),
+          );
+          // A private entry without a server generation was never usable.
+          const prior = yield* service.getSettings;
+          assert.strictEqual(
+            describeProviderDataProfiles(config, prior.providerInstances)?.[second]?.scope,
+            "unconfigured",
+          );
+          const providerInstances = {
+            [shared]: legacy,
+            [first]: muse,
+            [second]: { ...muse, debugStateSharing: true },
+          };
+          const created = yield* service.updateSettings({ providerInstances });
+          const firstGeneration = created.providerInstances[first]?.accountGeneration;
+          assert.isDefined(firstGeneration);
+          assert.isUndefined(created.providerInstances[shared]?.nativeHomeMode);
+          assert.isUndefined(created.providerInstances[shared]?.accountGeneration);
+          const profiles = describeProviderDataProfiles(config, created.providerInstances);
+          assert.strictEqual(profiles?.[shared]?.scope, profile === "debug" ? "shared" : undefined);
+          for (const id of [first, second]) {
+            assert.strictEqual(created.providerInstances[id]?.nativeHomeMode, "private");
+            assert.isDefined(created.providerInstances[id]?.accountGeneration);
+            assert.strictEqual(profiles?.[id]?.scope, "profile-local");
+            assert.strictEqual(
+              profiles?.[id]?.nativeHome,
+              providerHome(config, "muse", id, created.providerInstances[id]?.accountGeneration),
+            );
+          }
+          assert.notStrictEqual(profiles?.[first]?.nativeHome, profiles?.[second]?.nativeHome);
+
+          const existing = { ...legacy, nativeHomeMode: "existing" as const };
+          const before = yield* fs.readFileString(config.settingsPath);
+          const duplicate = yield* service
+            .updateSettingsWith(() =>
+              Effect.succeed({ providerInstances: { ...providerInstances, [first]: existing } }),
+            )
+            .pipe(Effect.flip);
+          assert.include(duplicate.detail, "Only one Muse Code account");
+          assert.strictEqual(yield* fs.readFileString(config.settingsPath), before);
+          yield* service.start;
+          const reloaded = yield* service.updateSettings({ providerInstances });
+          assert.deepEqual(reloaded.providerInstances, created.providerInstances);
+
+          // Changing account scope in place must also change its resume identity.
+          const switched = yield* service.updateSettings({
+            providerInstances: { [first]: existing, [second]: muse },
+          });
+          assert.strictEqual(switched.providerInstances[first]?.nativeHomeMode, "existing");
+          assert.notStrictEqual(
+            switched.providerInstances[first]?.accountGeneration,
+            firstGeneration,
+          );
+          const fresh = yield* service.updateSettings({
+            providerInstances: { [first]: { ...muse, nativeHomeMode: "private" } },
+          });
+          assert.notStrictEqual(fresh.providerInstances[first]?.accountGeneration, firstGeneration);
+          assert.notStrictEqual(
+            fresh.providerInstances[first]?.accountGeneration,
+            switched.providerInstances[first]?.accountGeneration,
+          );
         }).pipe(Effect.provide(makeServerSettingsLayer(profile))),
     );
 

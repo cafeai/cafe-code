@@ -12,12 +12,21 @@ import { isAbsolute } from "node:path";
 import { APPLICATION_VERSION } from "../../applicationVersion.ts";
 import { expandHomePath } from "../../pathExpansion.ts";
 import { deletePlatformEnvKey, setPlatformEnvValue } from "../ProviderInstanceEnvironment.ts";
+import {
+  isAbsoluteMuseHome,
+  isMuseAccountOverride,
+  museDataDirectory,
+  musePrivateHomeEnvironment,
+  prepareMusePrivateHome,
+} from "./profile.ts";
 
 export const museCommandId = Effect.sync((): string => randomUUIDv7());
 
 const messages = {
   missing: "Install Muse Code or select its executable in Settings.",
   incompatible: "This Muse CLI does not match Cafe's supported Muse Code 1.5.1 protocol.",
+  profile: "Muse could not verify the selected private profile. Check this account in Settings.",
+  busy: "Could not reserve this Muse profile. Finish signing in or out before starting a chat.",
   closed: "The Muse process ended before completing the request.",
   rejected: "Muse declined the request.",
   timeout: "Muse did not confirm the request in time. Check the conversation before retrying.",
@@ -52,6 +61,7 @@ export interface MuseFrame {
 export interface MuseHostOptions {
   readonly binaryPath: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly nativeHome?: string | undefined;
   readonly cwd: string;
   readonly discovery?: boolean;
   readonly onNotification?: (method: string, params: unknown) => void;
@@ -271,6 +281,28 @@ function connect(options: MuseHostOptions) {
 }
 
 export const openMuseHost = Effect.fn("openMuseHost")(function* (options: MuseHostOptions) {
+  const { nativeHome, env } = options;
+  if (nativeHome !== undefined) {
+    // No fallback to the terminal's login, even if the CLI would otherwise
+    // finish initialization. Check the selectors before it can touch state.
+    const selectors = musePrivateHomeEnvironment(nativeHome);
+    if (
+      !isAbsoluteMuseHome(nativeHome) ||
+      Object.entries(selectors).some(([key, value]) => env[key] !== value) ||
+      Object.keys(env).some(
+        (key) =>
+          env[key] !== undefined &&
+          isMuseAccountOverride(key) &&
+          !Object.hasOwn(selectors, key) &&
+          key !== "MUSE_NO_AUTO_UPDATE",
+      )
+    )
+      return yield* error("profile");
+    yield* Effect.tryPromise({
+      try: () => prepareMusePrivateHome(nativeHome),
+      catch: () => error("profile"),
+    });
+  }
   const rpc = yield* Effect.acquireRelease(
     Effect.try({
       try: () => connect(options),
@@ -284,10 +316,15 @@ export const openMuseHost = Effect.fn("openMuseHost")(function* (options: MuseHo
   });
   if (
     !isHello(hello) ||
+    // MSP fingerprints don't attest the CLI's separate file backend.
+    // Qualify that selector again before extending private profile support.
+    (nativeHome !== undefined && hello.serverInfo.version !== "1.5.1") ||
     !isAbsolute(hello.museHome) ||
     hello.sessionDurability !== (options.discovery ? "ephemeral" : "durable")
   )
     return yield* error("incompatible");
+  if (nativeHome !== undefined && hello.museHome !== museDataDirectory(nativeHome))
+    return yield* error("profile");
   if (!rpc.write({ method: "initialized" })) return yield* error("closed");
   return {
     request: rpc.request,
