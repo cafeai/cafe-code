@@ -450,9 +450,12 @@ const makeWsRpcLayer = (
 ) =>
   WsRpcGroup.toLayer(
     Effect.gen(function* () {
+      // History review constructs an owner guard while the socket is being
+      // wired. Bind its service first. The guard still reads live credentials
+      // on every use, including after the connection has been established.
+      const sessions = yield* SessionCredentialService;
       const currentSessionId = currentSession.sessionId;
       const sameMachineTransport = sameMachineVisualizationTransport;
-      const sessions = yield* SessionCredentialService;
       const requireActiveSession = <E>(onInvalid: () => E): Effect.Effect<void, E> =>
         sessions.validateActiveSession(currentSession).pipe(Effect.mapError(onInvalid));
       const requireActiveOwnerSession = <E>(

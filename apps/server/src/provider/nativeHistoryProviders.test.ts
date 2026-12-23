@@ -1,6 +1,7 @@
+// Use the SDK's native Windows path resolution as an independent check.
 // Effect's two-argument symlink cannot request an unprivileged Windows junction.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { symlink } from "node:fs/promises";
+import { realpath, symlink } from "node:fs/promises";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -10,7 +11,7 @@ import * as Stream from "effect/Stream";
 import * as Sink from "effect/Sink";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { deleteClaudeHistory } from "./claudeNativeHistory.ts";
-import { claudeCanonicalProjectPath, claudeProjectDirectoryName } from "./Layers/ClaudeAdapter.ts";
+import { claudeDiskHistoryCwd, claudeProjectDirectoryName } from "./Layers/ClaudeAdapter.ts";
 import { removeIdleCodexThread } from "./Layers/CodexSessionRuntime.ts";
 import { confirmAxiomHistoryDeletion } from "./Drivers/AxiomDriver.ts";
 import { axiomAccountKey } from "./acp/AxiomAcpSupport.ts";
@@ -46,7 +47,11 @@ it.effect("Claude SDK removes the exact profile's transcript and child history",
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const temp = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-history-" });
-    const cwd = yield* fs.realPath(temp);
+    // The Windows runner may expose a short temp path. Generate the fixture
+    // from the SDK's native resolution, independently of Cafe's preflight.
+    const nativePath = yield* Effect.promise(() => realpath(temp));
+    const cwd = claudeDiskHistoryCwd(path, temp);
+    assert.equal(cwd, process.platform === "darwin" ? nativePath.normalize("NFC") : nativePath);
     const project = claudeProjectDirectoryName(path, cwd);
     const root = path.join(cwd, "one");
     const other = path.join(cwd, "two");
@@ -75,7 +80,7 @@ it.effect("Claude never follows a redirected workspace to another project's same
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const temp = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-history-alias-" });
-    const base = yield* fs.realPath(temp);
+    const base = yield* Effect.promise(() => realpath(temp));
     const root = path.join(base, "profile");
     const alias = path.join(base, "alias");
     const original = path.join(base, "original");
@@ -88,7 +93,7 @@ it.effect("Claude never follows a redirected workspace to another project's same
       yield* fs.writeFileString(file(workspace), "{}\n");
     }
     yield* linkWorkspace(alias, original);
-    const cwd = claudeCanonicalProjectPath(path, alias);
+    const cwd = claudeDiskHistoryCwd(path, alias);
     assert.equal(cwd, original);
     yield* fs.remove(original, { recursive: true });
     yield* linkWorkspace(original, other);

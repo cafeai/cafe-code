@@ -540,7 +540,6 @@ const buildAppUnderTest = (options?: {
   relayIO?: RelayRuntimeIOShape;
   layers?: {
     sqlClient?: SqlClient.SqlClient;
-    providerInstanceRegistry?: Partial<ProviderInstanceRegistry["Service"]>;
     keybindings?: Partial<KeybindingsShape>;
     providerRegistry?: Partial<ProviderRegistryShape>;
     providerService?: Partial<ProviderServiceShape>;
@@ -664,6 +663,13 @@ const buildAppUnderTest = (options?: {
             }),
             streamChanges: Stream.empty,
             ...options?.layers?.keybindings,
+          }),
+        ),
+        // A desktop connection has both SQLite and a provider instance registry.
+        // Omitting either skips history setup and masks owner handshake errors.
+        Layer.provide(
+          Layer.mock(ProviderInstanceRegistry)({
+            getInstance: () => Effect.succeed(undefined),
           }),
         ),
         Layer.provide(
@@ -1026,11 +1032,6 @@ const buildAppUnderTest = (options?: {
       Layer.provide(
         options?.layers?.followUpQueueReactor
           ? Layer.succeed(FollowUpQueueReactor, options.layers.followUpQueueReactor)
-          : Layer.empty,
-      ),
-      Layer.provide(
-        options?.layers?.providerInstanceRegistry
-          ? Layer.mock(ProviderInstanceRegistry)(options.layers.providerInstanceRegistry)
           : Layer.empty,
       ),
       Layer.provide(
@@ -6034,6 +6035,44 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 
+  it.effect("boots the owner workspace and reviews provider history on the same socket", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("workspace-history-review");
+      const now = "2026-12-22T00:00:00.000Z";
+      yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at)
+        VALUES(${threadId},NULL,'Review',${now},${now})`;
+      yield* buildAppUnderTest({ layers: { sqlClient: sql } });
+      const wsUrl = yield* getWsServerUrl("/ws");
+      yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          Effect.gen(function* () {
+            // A successful HTTP readiness probe alone cannot prove the renderer
+            // can subscribe. Exercise the real authenticated WebSocket upgrade.
+            const config = yield* client[WS_METHODS.serverGetConfig]({});
+            assert.equal(config.environment.environmentId, testEnvironmentDescriptor.environmentId);
+            const [shell] = yield* client[ORCHESTRATION_WS_METHODS.subscribeShell]({}).pipe(
+              Stream.take(1),
+              Stream.runCollect,
+            );
+            assert.equal(shell?.kind, "snapshot");
+            const preview = yield* client[ORCHESTRATION_WS_METHODS.previewThreadDeletion]({
+              threadId,
+              trashCommandId: CommandId.make("workspace-trash"),
+            });
+            assert.isTrue(preview.enabled);
+            assert.deepEqual(preview.providers, []);
+            assert.isNotEmpty(preview.ticket);
+          }),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        SqlitePersistenceTest.pipe(Layer.provideMerge(makeProductionHttpServerTestLayer())),
+      ),
+    ),
+  );
+
   it.effect("orders the hard-delete RPC across provider, ingestion, and engine barriers", () =>
     Effect.gen(function* () {
       const calls: string[] = [];
@@ -8475,7 +8514,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("opens the owner shell with provider history deletion services available", () =>
     Effect.gen(function* () {
-      yield* buildAppUnderTest({ layers: { providerInstanceRegistry: {} } });
+      yield* buildAppUnderTest();
       const wsUrl = yield* getWsServerUrl("/ws");
       const initial = yield* withWsRpcClient(wsUrl, (client) =>
         client[ORCHESTRATION_WS_METHODS.subscribeShell]({}).pipe(Stream.runHead),
