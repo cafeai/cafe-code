@@ -34,6 +34,11 @@ import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { getLocalizedProviderOptionDescriptors } from "../../providerOptionPresentation";
 import { cn } from "~/lib/utils";
+import {
+  orderThinkingLevels,
+  type ThinkingLevel,
+  type ThinkingLevelControl,
+} from "./thinkingLevelDial.logic";
 
 type ProviderOptions = ReadonlyArray<ProviderOptionSelection>;
 
@@ -192,6 +197,20 @@ const NON_EFFORT_SELECT_DESCRIPTOR_IDS = new Set([
   "serviceTier",
 ]);
 
+function findEffortDescriptor(descriptors: ReadonlyArray<ProviderOptionDescriptor>) {
+  return descriptors.find(
+    (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
+      descriptor.type === "select" && !NON_EFFORT_SELECT_DESCRIPTOR_IDS.has(descriptor.id),
+  );
+}
+
+function findThinkingToggle(descriptors: ReadonlyArray<ProviderOptionDescriptor>) {
+  return descriptors.find(
+    (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "boolean" }> =>
+      descriptor.type === "boolean" && descriptor.id === "thinking",
+  );
+}
+
 /**
  * The composer button names only the thinking level. Every other option
  * (context size, speed, Ultracode, Daybreak and so on) stays inside its menu.
@@ -201,10 +220,7 @@ export function getTraitsTriggerEffortLabel(
   ultrathinkPromptControlled: boolean,
 ): string {
   if (ultrathinkPromptControlled) return uiText("Ultrathink");
-  const effort = descriptors.find(
-    (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
-      descriptor.type === "select" && !NON_EFFORT_SELECT_DESCRIPTOR_IDS.has(descriptor.id),
-  );
+  const effort = findEffortDescriptor(descriptors);
   if (effort) {
     const label = getProviderOptionCurrentLabel(effort);
     if (!label && effort.id === "reasoningEffort" && effort.currentValue === "persistent") {
@@ -212,9 +228,7 @@ export function getTraitsTriggerEffortLabel(
     }
     return label ?? "";
   }
-  const thinking = descriptors.find(
-    (descriptor) => descriptor.type === "boolean" && descriptor.id === "thinking",
-  );
+  const thinking = findThinkingToggle(descriptors);
   return thinking
     ? uiText("{label} {state, select, on {On} other {Off}}", {
         label: thinking.label,
@@ -238,7 +252,8 @@ export interface TraitsMenuContentProps {
   triggerClassName?: string;
 }
 
-export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
+/** Reads the selected options and saves changes, for both the menu and the dial. */
+function useTraitsEditor({
   provider,
   providerInstanceId,
   models,
@@ -248,11 +263,8 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   modelOptions,
   allowPromptInjectedEffort = true,
   section = "all",
-  persistentCheck,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
-  const uiLocale = useUiLocale();
-
   const setProviderModelOptions = useComposerDraftStore((store) => store.setProviderModelOptions);
   const updateModelOptions = useCallback(
     (nextOptions: ProviderOptions | undefined) => {
@@ -272,16 +284,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
     },
     [model, persistence, provider, providerInstanceId, setProviderModelOptions],
   );
-  const {
-    descriptors,
-    selectDescriptors,
-    booleanDescriptors,
-    primarySelectDescriptor,
-    ultrathinkPromptControlled,
-    ultrathinkInBodyText,
-    hasUnavailableDaybreak,
-    hasAnyControls,
-  } = getTraitsSectionVisibility({
+  const selected = getTraitsSectionVisibility({
     provider,
     models,
     model,
@@ -290,6 +293,8 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
     allowPromptInjectedEffort,
     section,
   });
+  const { descriptors, primarySelectDescriptor, ultrathinkPromptControlled, ultrathinkInBodyText } =
+    selected;
   const updateDescriptors = (nextDescriptors: ReadonlyArray<ProviderOptionDescriptor>) => {
     const nextOptions = buildProviderOptionSelectionsFromDescriptors(nextDescriptors);
     const retained =
@@ -323,6 +328,93 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
     }
     updateDescriptors(replaceDescriptorCurrentValue(descriptors, descriptor.id, value));
   };
+
+  return { ...selected, updateModelOptions, updateDescriptors, handleSelectChange };
+}
+
+/**
+ * The thinking level as an ordered dial, or null when there is nothing to
+ * turn. Levels that work by editing the message (Ultrathink) stay in the menu:
+ * scrolling past one must never rewrite what the user typed.
+ */
+export function useThinkingLevelControl(
+  input: TraitsMenuContentProps & TraitsPersistence,
+): ThinkingLevelControl | null {
+  const uiLocale = useUiLocale();
+  const { descriptors, ultrathinkPromptControlled, updateDescriptors, handleSelectChange } =
+    useTraitsEditor(input);
+  const target =
+    "onModelOptionsChange" in input
+      ? null
+      : (input.draftId ??
+        (input.threadRef ? [input.threadRef.environmentId, input.threadRef.threadId] : null));
+  if (target === null || ultrathinkPromptControlled) return null;
+  const createControl = (
+    levels: ReadonlyArray<ThinkingLevel>,
+    value: string,
+    onChange: (id: string) => void,
+  ): ThinkingLevelControl => ({
+    levels,
+    value,
+    onChange,
+    ownerKey: JSON.stringify([
+      target,
+      input.providerInstanceId,
+      input.model,
+      levels.map((level) => [level.id, level.label]),
+    ]),
+  });
+
+  const effort = findEffortDescriptor(descriptors);
+  if (effort) {
+    const levels = effort.options.filter(
+      (option) => !effort.promptInjectedValues?.includes(option.id),
+    );
+    const value = getDescriptorStringValue(effort);
+    // A saved level the provider has not confirmed has no place on the dial.
+    if (value === null || levels.length < 2 || !levels.some((level) => level.id === value)) {
+      return null;
+    }
+    return createControl(orderThinkingLevels(levels), value, (id) =>
+      handleSelectChange(effort, id),
+    );
+  }
+
+  const thinking = findThinkingToggle(descriptors);
+  if (!thinking) return null;
+  return createControl(
+    (["off", "on"] as const).map((state) => ({
+      id: state,
+      label: uiText(
+        "{label} {state, select, on {On} other {Off}}",
+        { label: thinking.label, state },
+        undefined,
+        uiLocale,
+      ),
+    })),
+    thinking.currentValue === true ? "on" : "off",
+    (id) => updateDescriptors(replaceDescriptorCurrentValue(descriptors, thinking.id, id === "on")),
+  );
+}
+
+export const TraitsMenuContent = memo(function TraitsMenuContentImpl(
+  props: TraitsMenuContentProps & TraitsPersistence,
+) {
+  const uiLocale = useUiLocale();
+  const { provider, persistentCheck } = props;
+  const {
+    descriptors,
+    selectDescriptors,
+    booleanDescriptors,
+    primarySelectDescriptor,
+    ultrathinkPromptControlled,
+    ultrathinkInBodyText,
+    hasUnavailableDaybreak,
+    hasAnyControls,
+    updateModelOptions,
+    updateDescriptors,
+    handleSelectChange,
+  } = useTraitsEditor(props);
 
   if (!hasAnyControls) {
     return null;

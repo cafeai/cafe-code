@@ -122,6 +122,7 @@ import {
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
 } from "./composerProviderState";
+import { useThinkingLevelControl } from "./TraitsPicker";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { SubagentConcurrencyControl } from "./SubagentConcurrencyControl";
 import { CodexContextWindowControl } from "./CodexContextWindowControl";
@@ -2338,6 +2339,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ...providerTraitsInput,
     section: "daybreak",
   });
+  const thinkingLevel = useThinkingLevelControl(providerTraitsInput);
   const pendingPrimaryAction = useMemo(
     () =>
       activePendingProgress
@@ -4681,6 +4683,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       ? composerProviderState.traitsTriggerLabel
                       : null
                   }
+                  thinkingLevel={thinkingLevel}
                   onTogglePlanSidebar={togglePlanSidebar}
                   onOpenGoal={onOpenGoalDialog}
                   open={isComposerControlsMenuOpen}

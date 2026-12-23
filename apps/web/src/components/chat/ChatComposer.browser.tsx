@@ -646,6 +646,71 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
+  it("sends the thinking level reached by scrolling, never turning into a prompt-based level", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const statuses = providers.map((entry) =>
+      entry.instanceId === instanceId
+        ? {
+            ...entry,
+            models: [
+              {
+                slug: "scrolling-model",
+                name: "Scrolling model",
+                isCustom: false,
+                capabilities: createModelCapabilities({
+                  optionDescriptors: [
+                    {
+                      id: "effort",
+                      label: "Thinking",
+                      type: "select",
+                      // Highest first, as some providers report them.
+                      options: [
+                        { id: "ultrathink", label: "Ultrathink" },
+                        { id: "max", label: "Max" },
+                        { id: "high", label: "High", isDefault: true },
+                        { id: "low", label: "Low" },
+                      ],
+                      promptInjectedValues: ["ultrathink"],
+                    },
+                  ],
+                }),
+              },
+            ],
+          }
+        : entry,
+    );
+    const activeThread = thread();
+    activeThread.modelSelection = createModelSelection(instanceId, "scrolling-model", [
+      { id: "effort", value: "high" },
+    ]);
+    await using fixture = await mountComposer(1100, {
+      providerStatuses: statuses,
+      activeThread,
+      activeThreadModelSelection: activeThread.modelSelection,
+    });
+    const controls = page.getByRole("button", { name: "More composer controls", exact: true });
+    const effort = () =>
+      fixture.composerRef.current
+        ?.getSendContext()
+        .selectedModelSelection.options?.find((option) => option.id === "effort")?.value;
+    expect(effort()).toBe("high");
+    for (const [deltaY, label, value] of [
+      [100, "Max", "max"],
+      [100, "Max", "max"],
+      [-100, "High", "high"],
+      [-100, "Low", "low"],
+    ] as const) {
+      await controls.wheel({ delta: { y: deltaY } });
+      await expect.element(controls).not.toHaveAttribute("data-dial-turning");
+      expect(controls.element().textContent).toBe(label);
+      expect(effort()).toBe(value);
+    }
+    expect(fixture.composerRef.current?.readSnapshot().value).toBe(
+      "Unsent prompt must remain here",
+    );
+    await expect.element(controls).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("saves Daybreak Off when switching to an unsupported model and keeps it Off when switching back", async () => {
     const instanceId = ProviderInstanceId.make("codex");
     const effort = {

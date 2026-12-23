@@ -225,6 +225,7 @@ The entrance utilities `animate-enter-rise`, `animate-enter-fade`,
 | Expand/collapse                           | Rotate the chevron; revealed content `animate-enter-rise`                                                                                                                                                  |
 | Settings search                           | Results replace the menu with `animate-enter-rise`, the menu returns with `animate-enter-fade`; typing never animates. An opened setting gets a colour-only accent tint (base in, 1.2s hold, emphasis out) |
 | Live activity elapsed time                | Hover/focus expands a clipped grid column and fades its text using base/ease-out; keep the line height steady and disable transitions under reduced motion                                                 |
+| Thinking level in the composer            | The label sits on a small cylinder that turns with scrolling and vertical dragging: it follows the fingers or pointer directly, then settles with slow/ease-out. Hover reveals the neighbouring levels     |
 | Segmented control, tabs                   | Indicator slides with `transform`                                                                                                                                                                          |
 | Toast                                     | Slide + fade: emphasis in, fast out                                                                                                                                                                        |
 | New chat message                          | `animate-enter-rise`, only for rows appended live — never for rows a virtualized list re-mounts while scrolling                                                                                            |
@@ -238,6 +239,17 @@ The entrance utilities `animate-enter-rise`, `animate-enter-fade`,
   exception: expanding its intrinsic horizontal space on explicit hover/focus
   makes the requested counter discoverable without an always-visible gap or
   changing composer height. Never animate its per-second text updates.
+- The composer's thinking-level button may animate width (base, `ease-out`): it
+  fits the current level at rest and holds its widest level while hovered or
+  turning, so it cannot shrink away from the pointer. A press without a drag
+  opens the menu. Higher levels sit below lower ones, so dragging up always
+  means more. Prompt-based levels stay in the menu because turning must not edit
+  a message. Reduced motion swaps the label without turning it.
+- That button turns without rendering and saves the level once: when it stops,
+  or as soon as a key or button is pressed, so a message sent straight away uses
+  the level shown. Saving on every step renders the whole chat and makes the
+  scroll stutter. The scrolling macOS adds after the fingers leave the trackpad
+  is ignored, so an ordinary swipe moves about one level and a longer one more.
 - A minimized composer tools tab is a shallow lip. Its decoration may animate
   height and its caret may lower; keep the larger click area and editor steady.
 - Mac content-header leading padding coordinates with the sidebar's own 200ms

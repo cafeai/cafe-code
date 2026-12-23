@@ -4,6 +4,7 @@ import type { ProviderThreadGoalStatus } from "@cafecode/contracts";
 import { memo, useState, type ReactNode } from "react";
 import { ChevronDownIcon, EllipsisIcon, ListTodoIcon, TargetIcon } from "lucide-react";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
+import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import {
   Drawer,
@@ -15,6 +16,8 @@ import {
   DrawerTrigger,
 } from "../ui/drawer";
 import { Menu, MenuItem, MenuPopup, MenuSeparator as MenuDivider, MenuTrigger } from "../ui/menu";
+import { ThinkingLevelDial, useThinkingLevelDial } from "./ThinkingLevelDial";
+import type { ThinkingLevelControl } from "./thinkingLevelDial.logic";
 import { threadGoalStatusLabel } from "./ThreadGoalControl";
 
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
@@ -29,6 +32,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   /** Provider-specific actions stay inside this menu in every footer layout. */
   providerActions?: ReactNode;
   traitsTriggerLabel?: string | null;
+  /** Lets the button itself be scrolled or dragged between thinking levels. */
+  thinkingLevel?: ThinkingLevelControl | null;
   onTogglePlanSidebar: () => void;
   onOpenGoal?: () => void;
   /** Optional controlled state so explicit shortcuts can open this menu. */
@@ -47,6 +52,13 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
     }
   };
 
+  const thinkingLevel = props.thinkingLevel ?? null;
+  const dialProps = useThinkingLevelDial({
+    control: thinkingLevel,
+    menuOpen: isOpen,
+    opensOnMouseDown: !useBottomDrawer,
+  });
+
   const hasTraits = props.traitsMenuContent !== null && props.traitsMenuContent !== undefined;
   const hasDaybreak = props.daybreakMenuContent !== null && props.daybreakMenuContent !== undefined;
   const hasSecondaryControls = Boolean(
@@ -63,13 +75,32 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
 
   const triggerButton = (
     <Button
+      {...dialProps}
       size="sm"
       variant="ghost"
-      className="max-w-40 shrink-0 justify-start gap-1.5 px-2 text-muted-foreground hover:text-foreground"
+      className={cn(
+        "max-w-40 shrink-0 justify-start gap-1.5 px-2 text-muted-foreground hover:text-foreground",
+        thinkingLevel &&
+          "select-none data-dial-turning:text-foreground data-[dial-turning=drag]:cursor-grabbing",
+      )}
       aria-label={uiText("More composer controls", undefined, undefined, uiLocale)}
-      title={props.traitsTriggerLabel ?? undefined}
+      title={
+        thinkingLevel && props.traitsTriggerLabel
+          ? uiText(
+              "{level}. Scroll or drag to change it, or click for all options.",
+              { level: props.traitsTriggerLabel },
+              undefined,
+              uiLocale,
+            )
+          : (props.traitsTriggerLabel ?? undefined)
+      }
     >
-      {props.traitsTriggerLabel ? (
+      {thinkingLevel ? (
+        <>
+          <ThinkingLevelDial key={thinkingLevel.ownerKey} control={thinkingLevel} />
+          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+        </>
+      ) : props.traitsTriggerLabel ? (
         <>
           <span data-compact-composer-controls-label="true" className="min-w-0 truncate">
             {props.traitsTriggerLabel}
