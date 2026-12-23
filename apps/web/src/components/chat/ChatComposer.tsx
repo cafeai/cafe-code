@@ -563,10 +563,10 @@ function automaticSteerRetryStatus(item: FollowUpQueueViewItem): {
   const kind = item.automaticSteerRetry?.nonSteerableTurnKind ?? null;
   if (kind === null && item.automaticSteerRetry != null) {
     return {
-      ariaLabel: uiText("Follow-up requeued after provider steer rejection"),
+      ariaLabel: uiText("Follow-up requeued for the next turn"),
       label: uiText("Requeued"),
       title: uiText(
-        "The provider did not accept this live steer. Cafe Code preserved it and will send it automatically when the active turn is ready.",
+        "This follow-up is queued. Cafe Code will send it automatically when the current turn ends.",
       ),
     };
   }

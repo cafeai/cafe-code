@@ -930,6 +930,8 @@ Codex 0.166 structured model-provider refusal tags prohibit blank-thread fallbac
 
 ## Claude Integration
 
+- When the initialized primary Claude query wakes between prompts, publish its synthetic `turn.started` before projecting `status:requesting` as running. Bind the status, live inventory and following output to the same turn. Keep first-assistant fallback for older streams. A concurrent ordinary send may join only that exact live owner, preserving start-only, scheduled and priority restrictions. A task-notification result without input correlation must leave unstarted queued input intact. Neither a status nor a queue admission proves native consumption.
+
 - Newly added Claude instances default to a distinct Cafe-owned `HOME` and `CLAUDE_CONFIG_DIR`. Native query, health, history, quota, login and generation use the same effective account environment. Preserve existing selections and allow a custom home during explicit existing-home setup. See `docs/claude-authentication.md`.
 
 Cafe Secrets uses the same private session-bound runner and query-bound input guidance. Exact-query `SessionStart` and `UserPromptSubmit` context hooks refresh its current invocation independently of a cached resumed system prompt; they read no vault value and grant no tool permission. Stable known CLI 2.1.321+ enables shape-preserving native output hooks as an additional best-effort layer, with exact-owner fences and bounded retained old values. Native arguments remain opaque; ordinary permission callbacks remain authoritative, and stopping a query synchronously retires its secret hook owner. Older/unknown runtimes use the runner. See `docs/cafe-secrets.md` for native telemetry and live-qualification limits.

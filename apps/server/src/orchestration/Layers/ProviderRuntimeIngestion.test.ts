@@ -5119,6 +5119,41 @@ describe("ProviderRuntimeIngestion", () => {
         thread.session?.activeTurnId === "turn-claude-placeholder",
     );
 
+    // A background notification can wake Claude several seconds before its
+    // first assistant block. Even a client still displaying ready must commit
+    // its ordinary send to that exact turn throughout this interval.
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("turn-claude-placeholder");
+    const messageId = asMessageId("early-background-follow-up");
+    harness.emit({
+      type: "session.state.changed",
+      eventId: asEventId("evt-claude-requesting"),
+      provider: ProviderDriverKind.make("claudeAgent"),
+      createdAt: seededAt,
+      threadId,
+      turnId,
+      payload: { state: "running", reason: "status:requesting" },
+    });
+    await harness.drain();
+    const receipt = await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-claude-early-follow-up"),
+        threadId,
+        message: { messageId, role: "user", text: "Continue", attachments: [] },
+        runtimeMode: "approval-required",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: seededAt,
+      }),
+    );
+    const committed = await Effect.runPromise(
+      harness.engine.readEvents(receipt.sequence - 1, 1).pipe(Stream.runHead),
+    );
+    expect(Option.getOrUndefined(committed)).toMatchObject({
+      type: "thread.turn-steer-requested",
+      payload: { messageId, expectedTurnId: turnId },
+    });
+
     harness.emit({
       type: "turn.completed",
       eventId: asEventId("evt-turn-completed-claude-placeholder"),

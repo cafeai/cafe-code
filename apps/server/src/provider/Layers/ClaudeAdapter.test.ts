@@ -6319,6 +6319,392 @@ describe("ClaudeAdapterLive", () => {
   });
 
   it.effect(
+    "ignores unowned requesting statuses across primary init, reset and replacement",
+    () => {
+      const harness = makeHarness({ newQueryPerSession: true });
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const session = { threadId: THREAD_ID, runtimeMode: "full-access" } as const;
+        const events: ProviderRuntimeEvent[] = [];
+        const barriers = yield* Effect.forEach([0, 1], () => Deferred.make<void>());
+        let boundary = 0;
+        yield* Stream.runForEach(adapter.streamEvents, (event) => {
+          events.push(event);
+          if (event.type === "session.state.changed" && event.payload.reason === "status:active")
+            return Deferred.succeed(barriers[boundary++]!, undefined);
+          return Effect.void;
+        }).pipe(Effect.forkChild);
+        const native = "71000000-0000-4000-8000-000000000355";
+        const next = "71000000-0000-4000-8000-000000000356";
+        const request = {
+          type: "system",
+          subtype: "status",
+          status: "requesting",
+          session_id: native,
+          uuid: "71000000-0000-4000-8000-000000000357",
+        } satisfies SDKMessage;
+        yield* adapter.startSession(session);
+        const query = harness.queries[0]!;
+        query.emit(request);
+        emitWorkflowFixtureInit(query, "2.1.353", native);
+        for (const scope of [
+          { parent_tool_use_id: "child" },
+          { task_id: "child" },
+          { agent_id: "child" },
+          { parent_task_id: "child" },
+          { run_id: "child" },
+          { subagent_id: "child" },
+          { session_id: "foreign" },
+        ])
+          query.emit({ ...request, ...scope });
+        query.emit({
+          type: "conversation_reset",
+          session_id: native,
+          new_conversation_id: next,
+          uuid: "71000000-0000-4000-8000-000000000358",
+        } as unknown as SDKMessage);
+        query.emit(request);
+        query.emit({ ...request, session_id: next });
+        query.emit({ ...request, status: null, session_id: next });
+        yield* Deferred.await(barriers[0]!);
+        assert.isUndefined((yield* adapter.listSessions())[0]?.activeTurnId);
+        yield* adapter.stopSession(THREAD_ID);
+        yield* adapter.startSession(session);
+        const replacement = harness.queries[1]!;
+        replacement.emit(request);
+        replacement.emit({ ...request, status: null });
+        yield* Deferred.await(barriers[1]!);
+        assert.isUndefined((yield* adapter.listSessions())[0]?.activeTurnId);
+        assert.isFalse(
+          events.some(
+            (event) =>
+              event.type === "turn.started" ||
+              (event.type === "session.state.changed" &&
+                (event.payload.reason === "status:requesting" ||
+                  event.payload.state === "running")),
+          ),
+        );
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("reconciles only ordinary sends against an already awake Claude query", () => {
+    const harness = makeHarness({ nativeVersion: "2.1.353", environment: {} });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+      });
+      const started = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "turn.started"),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      emitWorkflowFixtureInit(harness.query, "2.1.353");
+      emitWorkflowFixtureSystemMessage(harness.query, "status", { status: "requesting" });
+      const first = yield* Fiber.join(started);
+      if (first._tag === "None" || !first.value.turnId) throw new Error("Missing background turn.");
+      const target = first.value.turnId;
+      for (const policy of [
+        { allowActiveTurnSteerFallback: false },
+        { inputOrigin: "scheduled" },
+        { deliveryPriority: "now" },
+      ] as const) {
+        const result = yield* adapter
+          .sendTurn({
+            threadId: THREAD_ID,
+            input: "Must not join a background turn",
+            ...policy,
+          })
+          .pipe(Effect.result);
+        assert.equal(result._tag, "Failure");
+        assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, target);
+      }
+      const accepted = yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Ordinary input" });
+      assert.equal(accepted.turnId, target);
+      assert.equal(accepted.claudeBackgroundSteerRuntimeId, session.subagentRuntimeId);
+      const prompt = yield* Effect.promise(() =>
+        readFirstPromptMessage(harness.getLastCreateQueryInput()),
+      );
+      assert.equal(promptMessageText(prompt), "Ordinary input");
+      assert.deepEqual(harness.query.interruptCalls, []);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("keeps a single target when Claude wakes during attachment preparation", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-background-" });
+      const reading = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        baseDir,
+        cwd: baseDir,
+        readAttachmentFile: () =>
+          Deferred.succeed(reading, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(Uint8Array.from([1, 2, 3, 4])),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const initialized = yield* Deferred.make<void>();
+        const requesting = yield* Deferred.make<ProviderRuntimeEvent>();
+        const starts: ProviderRuntimeEvent[] = [];
+        yield* Stream.runForEach(adapter.streamEvents, (event) => {
+          if (event.type === "turn.started") starts.push(event);
+          if (event.type === "session.configured") return Deferred.succeed(initialized, undefined);
+          if (
+            event.type === "session.state.changed" &&
+            event.payload.reason === "status:requesting"
+          )
+            return Deferred.succeed(requesting, event);
+          return Effect.void;
+        }).pipe(Effect.forkChild);
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        emitWorkflowFixtureInit(harness.query, "2.1.353");
+        yield* Deferred.await(initialized);
+        const pending = yield* adapter
+          .sendTurn({
+            threadId: THREAD_ID,
+            input: "Continue with this image",
+            messageId: MessageId.make("early-image"),
+            intentSequence: 24,
+            attachments: [
+              {
+                type: "image",
+                id: "thread-claude-1-12345678-1234-1234-1234-123456789abc",
+                name: "fixture.png",
+                mimeType: "image/png",
+                sizeBytes: 4,
+              },
+            ],
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(reading);
+        emitWorkflowFixtureSystemMessage(harness.query, "status", { status: "requesting" });
+        const running = yield* Deferred.await(requesting);
+        assert.isDefined(running.turnId);
+        yield* Deferred.succeed(release, undefined);
+        const accepted = yield* Fiber.join(pending);
+        assert.equal(accepted.turnId, running.turnId);
+        assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, running.turnId);
+        const prompt = yield* Effect.promise(() =>
+          readFirstPromptMessage(harness.getLastCreateQueryInput()),
+        );
+        assert.equal(promptMessageText(prompt), "Continue with this image");
+        assert.isDefined(prompt?.uuid);
+        assert.notEqual(String(prompt?.uuid), running.turnId);
+        assert.lengthOf(starts, 1);
+        assert.deepEqual(harness.query.interruptCalls, []);
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a user turn that starts while Claude's requesting status is being logged", () =>
+    Effect.gen(function* () {
+      const logging = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let hold = false;
+      const harness = makeHarness({
+        nativeEventLogger: {
+          filePath: "memory://claude-background-request",
+          write: () =>
+            hold
+              ? Deferred.succeed(logging, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          close: () => Effect.void,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const initialized = yield* Deferred.make<void>();
+        const cleared = yield* Deferred.make<void>();
+        const starts: ProviderRuntimeEvent[] = [];
+        const statuses: ProviderRuntimeEvent[] = [];
+        yield* Stream.runForEach(adapter.streamEvents, (event) => {
+          if (event.type === "session.configured") return Deferred.succeed(initialized, undefined);
+          if (event.type === "turn.started") starts.push(event);
+          if (
+            event.type === "session.state.changed" &&
+            event.payload.reason === "status:requesting"
+          )
+            statuses.push(event);
+          if (event.type === "session.state.changed" && event.payload.reason === "status:active")
+            return Deferred.succeed(cleared, undefined);
+          return Effect.void;
+        }).pipe(Effect.forkChild);
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        emitWorkflowFixtureInit(harness.query, "2.1.357");
+        yield* Deferred.await(initialized);
+        hold = true;
+        emitWorkflowFixtureSystemMessage(harness.query, "status", { status: "requesting" });
+        yield* Deferred.await(logging);
+        const user = yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Continue" });
+        hold = false;
+        yield* Deferred.succeed(release, undefined);
+        harness.query.emit({
+          ...makeSuccessfulClaudeResult(WORKFLOW_FIXTURE_SESSION_ID),
+          origin: { kind: "task-notification" },
+          result: "Background output",
+        });
+        emitWorkflowFixtureSystemMessage(harness.query, "status", { status: null });
+        yield* Deferred.await(cleared);
+        assert.deepEqual(
+          starts.map((e) => e.turnId),
+          [user.turnId],
+        );
+        assert.deepEqual(
+          statuses.map((e) => e.turnId),
+          [user.turnId],
+        );
+        assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, user.turnId);
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("binds a background request before publishing running so early input can steer", () => {
+    const harness = makeHarness({ nativeVersion: "2.1.357", environment: {} });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const events: ProviderRuntimeEvent[] = [];
+      const requesting = yield* Deferred.make<ProviderRuntimeEvent>();
+      const firstReply = yield* Deferred.make<void>();
+      const segmentEnd = yield* Deferred.make<void>();
+      const finished = yield* Deferred.make<void>();
+      const consumed = yield* Deferred.make<void>();
+      const receipts = () =>
+        events.filter(
+          (event) =>
+            event.type === "task.progress" &&
+            String(event.payload.taskId).startsWith("claude-turn-steer-processing:"),
+        );
+      yield* Stream.runForEach(adapter.streamEvents, (event) => {
+        events.push(event);
+        if (event.type === "session.state.changed" && event.payload.reason === "status:requesting")
+          return Deferred.succeed(requesting, event);
+        if (event.type === "session.state.changed" && event.payload.reason === "status:active")
+          return Deferred.succeed(segmentEnd, undefined);
+        if (event.type === "content.delta") return Deferred.succeed(firstReply, undefined);
+        if (event.type === "task.progress" && receipts().length > 0)
+          return Deferred.succeed(consumed, undefined);
+        if (
+          event.type === "turn.completed" &&
+          events.filter((e) => e.type === "turn.started").length === 2
+        )
+          return Deferred.succeed(finished, undefined);
+        return Effect.void;
+      }).pipe(Effect.forkChild);
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+      });
+      const original = yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Start a background job",
+      });
+      const query = harness.query;
+      const native = WORKFLOW_FIXTURE_SESSION_ID;
+      emitWorkflowFixtureInit(query, "2.1.357");
+      emitWorkflowFixtureSystemMessage(query, "task_started", {
+        task_id: "background-job",
+        task_type: "local_bash",
+        description: "Background job",
+        is_backgrounded: true,
+      });
+      query.emit({ ...makeSuccessfulClaudeResult(native), user_message_uuid: original.turnId });
+      emitWorkflowFixtureSystemMessage(query, "task_notification", {
+        task_id: "background-job",
+        status: "completed",
+        summary: "Background job completed",
+      });
+      emitWorkflowFixtureSystemMessage(query, "background_tasks_changed", { tasks: [] });
+      emitWorkflowFixtureInit(query, "2.1.357");
+      const status = {
+        type: "system",
+        subtype: "status",
+        status: "requesting",
+        session_id: native,
+        uuid: "71000000-0000-4000-8000-000000000350",
+      } satisfies SDKMessage;
+      query.emit(status);
+
+      // The client submitted between this status and the first assistant block.
+      // The event stream and live inventory must already name the same target.
+      const running = yield* Deferred.await(requesting);
+      const starts = () => events.filter((event) => event.type === "turn.started");
+      assert.lengthOf(starts(), 2);
+      const target = starts()[1]?.turnId;
+      if (!target) throw new Error("Expected a steerable background turn before first output.");
+      assert.notEqual(target, original.turnId);
+      assert.equal(running.turnId, target);
+      assert.equal(running.subagentRuntimeId, session.subagentRuntimeId);
+      assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, target);
+      const messageId = MessageId.make("early-follow-up");
+      yield* adapter.steerTurn({
+        threadId: THREAD_ID,
+        expectedTurnId: target,
+        messageId,
+        intentSequence: 23,
+        input: "Continue",
+      });
+      const prompts = yield* Effect.promise(() =>
+        readPromptMessages(harness.getLastCreateQueryInput(), 2),
+      );
+      const followUp = prompts[1]?.uuid;
+      if (!followUp) throw new Error("Expected a UUID-stamped follow-up.");
+      assert.equal(promptMessageText(prompts[1]), "Continue");
+      query.emit({ ...status, uuid: "71000000-0000-4000-8000-000000000351" });
+      query.emit(
+        makeClaudeResponseLimitAssistant({ sessionId: native, text: "Background output" }),
+      );
+      yield* Deferred.await(firstReply);
+      assert.lengthOf(starts(), 2);
+      assert.lengthOf(receipts(), 0);
+      assert.deepEqual(query.interruptCalls, []);
+      query.emit({
+        ...makeSuccessfulClaudeResult(native),
+        origin: { kind: "task-notification" },
+        uuid: "71000000-0000-4000-8000-000000000352",
+        result: "Background work finished",
+      });
+      query.emit({ ...status, status: null });
+      yield* Deferred.await(segmentEnd);
+      assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, target);
+      assert.lengthOf(receipts(), 0);
+      query.emit(
+        makeClaudeResponseLimitAssistant({
+          sessionId: native,
+          text: "Follow-up output",
+          uuid: "71000000-0000-4000-8000-000000000354",
+          userMessageUuid: followUp,
+        }),
+      );
+      yield* Deferred.await(consumed);
+      assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, target);
+      query.emit({ ...makeSuccessfulClaudeResult(native), user_message_uuid: followUp });
+      yield* Deferred.await(finished);
+      assert.lengthOf(receipts(), 1);
+      const receipt = receipts()[0];
+      if (receipt?.type !== "task.progress") throw new Error("Missing Claude processing receipt.");
+      assert.equal(receipt.turnId, target);
+      assert.deepEqual(receipt.payload.usage, {
+        provider: "claudeAgent",
+        messageId,
+        intentSequence: 23,
+        providerInstanceId: "claudeAgent",
+        subagentRuntimeId: session.subagentRuntimeId,
+      });
+      assert.deepEqual(
+        (yield* adapter.readThread(THREAD_ID)).turns.map((turn) => turn.id),
+        [original.turnId, target],
+      );
+      assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect(
     "tracks successive synthetic-turn answer switches across assistant and stream_event frames",
     () => {
       const harness = makeHarness({ newQueryPerSession: true });

@@ -2217,21 +2217,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             activeTurnId,
           };
         }
-        // The renderer can submit from an older ready snapshot while the
-        // authoritative aggregate has already moved to `starting`. Claude can
-        // also remain live while briefly projecting `running` without an
-        // active turn id as SDK response segments cross a terminal-looking
-        // boundary. Rejecting here loses the renderer's only durable handoff
-        // and exposes a recoverable projection race to the user.
-        //
-        // Ordinary input persists one steer intent even when `activeTurnId`
-        // is null; explicit priority was bound more narrowly above. The
-        // ProviderCommandReactor resolves that intent against live provider
-        // state in sequence: it steers a materialized active turn, or submits
-        // the same message as the next turn when no active provider turn
-        // remains. Command receipts keep exact retries idempotent, while the
-        // original message id and attachments remain bound to one accepted
-        // orchestration command.
+        // A stale ready snapshot may race a session still starting. Persist
+        // one ordinary intent even without a target, retaining the original
+        // message and attachments. An unbound Claude intent must wait for
+        // the next turn. It cannot borrow an active turn discovered later.
         const userMessageEvent: Omit<OrchestrationEvent, "sequence"> = {
           ...withEventBase({
             aggregateKind: "thread",

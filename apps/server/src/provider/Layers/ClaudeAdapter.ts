@@ -62,8 +62,10 @@ import {
   type PermissionMode,
   type PermissionResult,
   type PermissionUpdate,
+  type SDKAssistantMessage,
   type SDKMessage,
   type SDKResultMessage,
+  type SDKStatusMessage,
   type SettingSource,
   type SDKUserMessage,
   type ModelUsage,
@@ -696,11 +698,12 @@ interface ClaudeTurnState {
   readonly startedAt: string;
   /**
    * User turns may only be extended through `steerTurn`; a second `sendTurn`
-   * must never silently terminalize them. Synthetic turns are the exception:
-   * they represent provider-initiated background output that arrived between
-   * user prompts and may be closed before the next explicit user turn starts.
+   * must never silently terminalize them. Only a legacy output-only turn
+   * with no outstanding input can close before an explicit start.
    */
   readonly origin: "user" | "synthetic";
+  /** An idle primary requesting status opened this turn before first output. */
+  readonly backgroundRequestOwner?: ClaudePrimaryQueryOwner;
   readonly items: Array<unknown>;
   readonly assistantTextBlocks: Map<number, AssistantTextBlockState>;
   readonly assistantTextBlockOrder: Array<AssistantTextBlockState>;
@@ -935,7 +938,7 @@ interface ClaudeTaskBinding {
 type RuntimeFork = <A, E>(effect: Effect.Effect<A, E, never>) => Fiber.Fiber<A, E>;
 
 /** Fresh, non-persisted primary-init authority for one query/conversation. */
-interface ClaudeSteerReceiptOwner {
+interface ClaudePrimaryQueryOwner {
   readonly query: ClaudeQueryRuntime;
   readonly runtimeId: string;
   readonly expectedNativeSessionId: string | undefined;
@@ -943,7 +946,7 @@ interface ClaudeSteerReceiptOwner {
 }
 
 interface ClaudeSteerReceipt {
-  readonly owner: ClaudeSteerReceiptOwner;
+  readonly owner: ClaudePrimaryQueryOwner;
   readonly turn: ClaudeTurnState;
   readonly messageId: string;
   readonly intentSequence: number | undefined;
@@ -953,7 +956,7 @@ interface ClaudeSteerReceipt {
 
 interface ClaudeForegroundCompletion {
   readonly turnId: TurnId;
-  readonly owner: ClaudeSteerReceiptOwner;
+  readonly owner: ClaudePrimaryQueryOwner;
   readonly nativeSessionId: string;
 }
 
@@ -1103,7 +1106,7 @@ interface ClaudeSessionContext {
   readonly promptLifecycleByUuid: Map<string, ClaudePromptLifecycleState>;
   /** At most the existing 64-input correlation window; never a native-input queue. */
   readonly steerReceiptsByUuid: Map<string, ClaudeSteerReceipt>;
-  steerReceiptOwner: ClaudeSteerReceiptOwner;
+  primaryQueryOwner: ClaudePrimaryQueryOwner;
   readonly capabilities: Set<string>;
   /** A replacement init invalidates all prior unanswered-callback witnesses. */
   unansweredCapability?: { readonly nativeSessionId: string } | undefined;
@@ -3169,6 +3172,10 @@ function consumeClaudeResultPrompt(
   const started = Array.from(context.promptLifecycleByUuid).find(
     ([, state]) => state === "started",
   );
+  // A background response may finish before concurrent input has left the
+  // queue, regardless of which side opened the Cafe turn. Never apply the
+  // legacy first-submitted fallback to a known notification.
+  if (!started && result.origin?.kind === "task-notification") return 0;
   const fallback = started ?? context.promptLifecycleByUuid.entries().next().value;
   if (fallback === undefined) {
     return 0;
@@ -3269,8 +3276,8 @@ function ownClaudeData(message: object, key: string): unknown {
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
 }
 
-/** Copy only inert SDK envelope slots needed by new steer presentation proof. */
-function readClaudeSteerFrame(value: unknown): Record<string, unknown> | undefined {
+/** Copy inert primary SDK envelope slots for query ownership and input correlation. */
+function readClaudePrimaryFrame(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || nodeUtilTypes.isProxy(value) || Array.isArray(value))
     return undefined;
   const prototype = Object.getPrototypeOf(value);
@@ -4905,11 +4912,10 @@ function makeClaudeTurnState(input: {
   readonly turnId: TurnId;
   readonly startedAt: string;
   readonly origin: "user" | "synthetic";
+  readonly backgroundRequestOwner?: ClaudePrimaryQueryOwner;
 }): ClaudeTurnState {
   return {
-    turnId: input.turnId,
-    startedAt: input.startedAt,
-    origin: input.origin,
+    ...input,
     items: [],
     assistantTextBlocks: new Map(),
     assistantTextBlockOrder: [],
@@ -5830,23 +5836,52 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const offerRuntimeEvent = (context: ClaudeSessionContext, event: ProviderRuntimeEvent) =>
     Queue.offer(runtimeEventQueue, decorateRuntimeEvent(context, event)).pipe(Effect.asVoid);
 
-  const hasCurrentSteerReceiptOwner = (
+  const hasCurrentPrimaryQueryOwner = (
     context: ClaudeSessionContext,
-    owner: ClaudeSteerReceiptOwner,
+    owner: ClaudePrimaryQueryOwner,
   ): boolean =>
     sessions.get(context.session.threadId) === context &&
     !context.stopped &&
     !context.authFailureSeen &&
     !context.queryClosureUncertain &&
-    context.steerReceiptOwner === owner &&
+    context.primaryQueryOwner === owner &&
     context.query === owner.query &&
     context.subagentRuntimeId === owner.runtimeId;
+
+  // SDKStatusMessage in the pinned SDK includes "requesting". Only the
+  // independently initialized primary query can open a background turn.
+  // A status cannot bind its own session through ensureThreadId, and no
+  // stored history or input processing receipt establishes this ownership.
+  // https://code.claude.com/docs/en/agent-sdk/typescript#sdkstatusmessage
+  const hasCurrentBackgroundOwner = (
+    context: ClaudeSessionContext,
+    owner: ClaudePrimaryQueryOwner,
+  ): boolean =>
+    hasCurrentPrimaryQueryOwner(context, owner) &&
+    !context.sdkStreamEnded &&
+    owner.nativeSessionId !== undefined &&
+    owner.nativeSessionId === context.resumeSessionId &&
+    owner.nativeSessionId === context.lastThreadStartedId;
+
+  const canStartBackgroundRequest = (
+    context: ClaudeSessionContext,
+    owner: ClaudePrimaryQueryOwner,
+    message: SDKStatusMessage,
+  ): boolean =>
+    hasCurrentBackgroundOwner(context, owner) &&
+    context.session.status === "ready" &&
+    context.session.activeTurnId === undefined &&
+    context.turnState === undefined &&
+    ownClaudeData(message, "type") === "system" &&
+    ownClaudeData(message, "subtype") === "status" &&
+    ownClaudeData(message, "status") === "requesting" &&
+    readClaudePrimaryFrame(message)?.session_id === owner.nativeSessionId;
 
   const canStartAfterForegroundCompletion = (
     context: ClaudeSessionContext,
     completion: ClaudeForegroundCompletion,
   ): boolean =>
-    hasCurrentSteerReceiptOwner(context, completion.owner) &&
+    hasCurrentPrimaryQueryOwner(context, completion.owner) &&
     context.completedForeground === completion &&
     context.resumeSessionId === completion.nativeSessionId &&
     context.lastThreadStartedId === completion.nativeSessionId &&
@@ -5862,7 +5897,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     messageUuid: string,
     receipt: ClaudeSteerReceipt,
   ): boolean =>
-    hasCurrentSteerReceiptOwner(context, receipt.owner) &&
+    hasCurrentPrimaryQueryOwner(context, receipt.owner) &&
     receipt.owner.nativeSessionId !== undefined &&
     context.resumeSessionId === receipt.owner.nativeSessionId &&
     context.lastThreadStartedId === receipt.owner.nativeSessionId &&
@@ -5877,10 +5912,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     turn: ClaudeTurnState,
     deliveryKind: ClaudeSteerReceipt["deliveryKind"],
   ): void => {
-    const owner = context.steerReceiptOwner;
+    const owner = context.primaryQueryOwner;
     const sequence = input.intentSequence;
     if (
-      !hasCurrentSteerReceiptOwner(context, owner) ||
+      !hasCurrentPrimaryQueryOwner(context, owner) ||
       context.turnState !== turn ||
       context.session.activeTurnId !== turn.turnId ||
       typeof input.messageId !== "string" ||
@@ -5909,9 +5944,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   };
 
   const captureClaudeSteerEvidence = (context: ClaudeSessionContext, message: SDKMessage) => {
-    const frame = readClaudeSteerFrame(message);
-    const owner = context.steerReceiptOwner;
-    if (!frame || !hasCurrentSteerReceiptOwner(context, owner)) return undefined;
+    const frame = readClaudePrimaryFrame(message);
+    const owner = context.primaryQueryOwner;
+    if (!frame || !hasCurrentPrimaryQueryOwner(context, owner)) return undefined;
     const sessionId = frame.session_id;
     if (
       typeof sessionId !== "string" ||
@@ -5944,7 +5979,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       // Revoke old conversation authority synchronously before native logging
       // or any other await. A later init must independently bind the new root.
       context.steerReceiptsByUuid.clear();
-      context.steerReceiptOwner = {
+      context.primaryQueryOwner = {
         query: context.query,
         runtimeId: context.subagentRuntimeId,
         expectedNativeSessionId: nextId,
@@ -6021,7 +6056,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     context: ClaudeSessionContext,
     evidence: NonNullable<ReturnType<typeof captureClaudeSteerEvidence>>,
   ) {
-    if (!hasCurrentSteerReceiptOwner(context, evidence.owner)) return;
+    if (!hasCurrentPrimaryQueryOwner(context, evidence.owner)) return;
     if (evidence.initialization !== undefined) {
       evidence.owner.nativeSessionId = evidence.initialization;
       return;
@@ -7376,7 +7411,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     context.completedForeground =
       status === "completed" &&
       completion?.turnId === turnState.turnId &&
-      hasCurrentSteerReceiptOwner(context, completion.owner) &&
+      hasCurrentPrimaryQueryOwner(context, completion.owner) &&
       context.resumeSessionId === completion.nativeSessionId &&
       context.lastThreadStartedId === completion.nativeSessionId
         ? completion
@@ -8231,6 +8266,87 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
   });
 
+  // Claude can resume on its own after a background task. Publish one local
+  // turn before its first running status so the decider and the adapter agree
+  // on the exact steer target. Older streams can still begin with assistant
+  // output. Neither observation acknowledges any Cafe input.
+  const startSyntheticTurn = Effect.fnUntraced(function* (
+    context: ClaudeSessionContext,
+    message: SDKAssistantMessage | SDKStatusMessage,
+  ) {
+    const owner = context.primaryQueryOwner;
+    const turnId = TurnId.make(yield* nextUUIDv4);
+    const turnStartedStamp = yield* makeEventStamp();
+    const startedAt = turnStartedStamp.createdAt;
+    if (
+      context.turnState ||
+      context.stopped ||
+      sessions.get(context.session.threadId) !== context ||
+      (message.type === "system" && !canStartBackgroundRequest(context, owner, message))
+    )
+      return;
+    context.turnState = makeClaudeTurnState({
+      turnId,
+      startedAt,
+      origin: "synthetic",
+      ...(message.type === "system" ? { backgroundRequestOwner: owner } : {}),
+    });
+    if (
+      message.type === "assistant" &&
+      claudeParentToolUseId(message, context) === undefined &&
+      context.activeStreamMessageUsage
+    ) {
+      const active = context.activeStreamMessageUsage;
+      const sessionId = claudeMessageSessionId(message);
+      const assistantMessageId = claudeAssistantMessageId(message);
+      const sameStreamMessage =
+        !context.stopped &&
+        sessions.get(context.session.threadId) === context &&
+        active.query === context.query &&
+        active.turnId === undefined &&
+        sessionId.valid &&
+        active.sessionId === sessionId.value &&
+        assistantMessageId.valid &&
+        (active.messageId === undefined ||
+          assistantMessageId.value === undefined ||
+          active.messageId === assistantMessageId.value);
+      context.activeStreamMessageUsage = sameStreamMessage
+        ? {
+            ...active,
+            turnId,
+            ...(active.messageId === undefined && assistantMessageId.value !== undefined
+              ? { messageId: assistantMessageId.value }
+              : {}),
+          }
+        : undefined;
+    }
+    context.completedForeground = undefined;
+    context.session = {
+      ...context.session,
+      status: "running",
+      activeTurnId: turnId,
+      updatedAt: startedAt,
+    };
+    yield* offerRuntimeEvent(context, {
+      type: "turn.started",
+      eventId: turnStartedStamp.eventId,
+      provider: PROVIDER,
+      createdAt: turnStartedStamp.createdAt,
+      threadId: context.session.threadId,
+      turnId,
+      payload: {},
+      providerRefs: {
+        ...nativeProviderRefs(context),
+        providerTurnId: turnId,
+      },
+      raw: {
+        source: "claude.sdk.message",
+        method: "claude/synthetic-turn-start",
+        payload: { trigger: message.type === "system" ? "requesting" : "assistant" },
+      },
+    });
+  });
+
   const handleAssistantMessage = Effect.fn("handleAssistantMessage")(function* (
     context: ClaudeSessionContext,
     message: SDKMessage,
@@ -8320,66 +8436,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       return;
     }
 
-    // Auto-start a synthetic turn for assistant messages that arrive without
-    // an active turn (e.g., background agent/subagent responses between user prompts).
     if (!context.turnState) {
-      const turnId = TurnId.make(yield* nextUUIDv4);
-      const startedAt = yield* nowIso;
-      context.turnState = makeClaudeTurnState({
-        turnId,
-        startedAt,
-        origin: "synthetic",
-      });
-      if (parentToolUseId === undefined && context.activeStreamMessageUsage) {
-        const active = context.activeStreamMessageUsage;
-        const sessionId = claudeMessageSessionId(message);
-        const assistantMessageId = claudeAssistantMessageId(message);
-        const sameStreamMessage =
-          !context.stopped &&
-          sessions.get(context.session.threadId) === context &&
-          active.query === context.query &&
-          active.turnId === undefined &&
-          sessionId.valid &&
-          active.sessionId === sessionId.value &&
-          assistantMessageId.valid &&
-          (active.messageId === undefined ||
-            assistantMessageId.value === undefined ||
-            active.messageId === assistantMessageId.value);
-        context.activeStreamMessageUsage = sameStreamMessage
-          ? {
-              ...active,
-              turnId,
-              ...(active.messageId === undefined && assistantMessageId.value !== undefined
-                ? { messageId: assistantMessageId.value }
-                : {}),
-            }
-          : undefined;
-      }
-      context.session = {
-        ...context.session,
-        status: "running",
-        activeTurnId: turnId,
-        updatedAt: startedAt,
-      };
-      const turnStartedStamp = yield* makeEventStamp();
-      yield* offerRuntimeEvent(context, {
-        type: "turn.started",
-        eventId: turnStartedStamp.eventId,
-        provider: PROVIDER,
-        createdAt: turnStartedStamp.createdAt,
-        threadId: context.session.threadId,
-        turnId,
-        payload: {},
-        providerRefs: {
-          ...nativeProviderRefs(context),
-          providerTurnId: turnId,
-        },
-        raw: {
-          source: "claude.sdk.message",
-          method: "claude/synthetic-turn-start",
-          payload: {},
-        },
-      });
+      yield* startSyntheticTurn(context, message);
+      if (!context.turnState) return;
     }
 
     if (parentToolUseId !== undefined) {
@@ -9014,7 +9073,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ...base,
           type: "session.state.changed",
           payload: {
-            state: message.status === "compacting" ? "waiting" : "running",
+            // A status clear can arrive after the result. Keep an idle
+            // session idle instead of projecting running without a target.
+            state: message.status === "compacting" ? "waiting" : base.turnId ? "running" : "ready",
             reason: `status:${message.status ?? "active"}`,
             detail: message,
           },
@@ -10360,11 +10421,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     const currentQuery = sessions.get(context.session.threadId) === context;
     const resultFrame =
       sdkMessageType(incomingMessage) === "result"
-        ? readClaudeSteerFrame(incomingMessage)
+        ? readClaudePrimaryFrame(incomingMessage)
         : undefined;
     const foregroundTurn = context.turnState;
-    const resultOwner = context.steerReceiptOwner;
-    const resultNativeId = resultOwner.nativeSessionId;
+    const primaryOwner = context.primaryQueryOwner;
+    const resultNativeId = primaryOwner.nativeSessionId;
     const foregroundCompletion =
       resultFrame !== undefined &&
       foregroundTurn?.origin === "user" &&
@@ -10372,11 +10433,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       resultFrame.session_id === resultNativeId &&
       context.resumeSessionId === resultNativeId &&
       context.lastThreadStartedId === resultNativeId &&
-      hasCurrentSteerReceiptOwner(context, resultOwner) &&
+      hasCurrentPrimaryQueryOwner(context, primaryOwner) &&
       readClaudeSteerCorrelationUuids(resultFrame)?.some(
         (uuid) => uuid === foregroundTurn.turnId || context.promptLifecycleByUuid.has(uuid),
       )
-        ? { turnId: foregroundTurn.turnId, owner: resultOwner, nativeSessionId: resultNativeId }
+        ? { turnId: foregroundTurn.turnId, owner: primaryOwner, nativeSessionId: resultNativeId }
         : undefined;
     const steerEvidence = currentQuery
       ? captureClaudeSteerEvidence(context, incomingMessage)
@@ -10439,6 +10500,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       if (permissionModeObservation.mode !== "bypassPermissions")
         context.adoptedPermissionModeIntent = undefined;
     }
+    const idleStatus =
+      !foregroundTurn && incomingMessage.type === "system" && incomingMessage.subtype === "status"
+        ? incomingMessage
+        : undefined;
+    if (idleStatus && ownClaudeData(idleStatus, "status") === undefined) return;
+    const backgroundRequest = idleStatus?.status === "requesting" ? idleStatus : undefined;
+    if (backgroundRequest && !canStartBackgroundRequest(context, primaryOwner, backgroundRequest))
+      return;
     const identityFrame = incomingMessage as unknown as Record<string, unknown>;
     const extensionRecords = [identityFrame];
     if (
@@ -10822,6 +10891,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       // retain only the existing protected native log, without rebinding the
       // session or publishing the title as a canonical event or warning.
       return;
+    }
+    // Logging can yield to a user send or to retirement. Preserve a user
+    // turn that won the race and never publish a stale, unbound running edge.
+    if (backgroundRequest) {
+      if (!hasCurrentBackgroundOwner(context, primaryOwner)) return;
+      if (!context.turnState) yield* startSyntheticTurn(context, backgroundRequest);
+      if (!context.turnState) return;
     }
     // Command telemetry cannot establish or replace native conversation
     // identity. In particular a pre-init push must await the authoritative
@@ -12566,7 +12642,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         failClosedTaskVisibilityOverflow: false,
         promptLifecycleByUuid: new Map(),
         steerReceiptsByUuid: new Map(),
-        steerReceiptOwner: {
+        primaryQueryOwner: {
           query: queryRuntime,
           runtimeId: subagentRuntimeId,
           expectedNativeSessionId: existingResumeSessionId,
@@ -13045,6 +13121,62 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       });
     });
 
+  // The exact-turn checks in each caller, the unbounded queue offer and all
+  // accounting must run synchronously. Only a later SDK frame can acknowledge
+  // processing. A closed queue retains neither a prompt nor a receipt.
+  const offerPreparedClaudeSteer = (
+    context: ClaudeSessionContext,
+    admittedTurnState: ClaudeTurnState,
+    input: Pick<
+      ProviderSteerTurnInput,
+      "messageId" | "intentSequence" | "input" | "attachments" | "deliveryPriority"
+    >,
+    messageUuid: string,
+    message: SDKUserMessage,
+  ) => {
+    const activeTurnId = admittedTurnState.turnId;
+    context.promptLifecycleByUuid.set(messageUuid, "submitted");
+    rememberClaudeSteerReceipt(context, messageUuid, input, admittedTurnState, "live-steer");
+    if (!Queue.offerUnsafe(context.promptQueue, { type: "message", message })) {
+      context.promptLifecycleByUuid.delete(messageUuid);
+      context.steerReceiptsByUuid.delete(messageUuid);
+      return Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: "turn/steer",
+          ...(input.deliveryPriority === undefined
+            ? {
+                remoteErrorTag: "claude-steer-not-submitted",
+                detail: "The observed Claude prompt stream closed before follow-up admission.",
+              }
+            : { detail: "The observed Claude prompt stream closed before priority delivery." }),
+        }),
+      );
+    }
+    // No await may separate the accepted offer from the same turn's
+    // accounting. This ACK remains queue admission, never native consumption.
+    context.hasSubmittedUserPrompt = true;
+    rememberClaudeForkMessage({
+      ids: context.forkMessageIds,
+      messageId: input.messageId,
+      nativeId: messageUuid,
+      turnId: activeTurnId,
+      turnCount: context.resumeBaseTurnCount + context.turns.length + 1,
+    });
+    admittedTurnState.promptTextBytes =
+      (admittedTurnState.promptTextBytes ?? 0) +
+      Buffer.byteLength(input.input?.trim() ?? "", "utf8");
+    admittedTurnState.promptAttachmentCount =
+      (admittedTurnState.promptAttachmentCount ?? 0) + (input.attachments?.length ?? 0);
+    return Effect.succeed({
+      threadId: context.session.threadId,
+      turnId: activeTurnId,
+      ...(context.session.resumeCursor !== undefined
+        ? { resumeCursor: context.session.resumeCursor }
+        : {}),
+    });
+  };
+
   const startClaudeTurn = Effect.fn("sendTurn")(function* (
     input: ProviderSendTurnInput,
     continuation?: {
@@ -13080,11 +13212,35 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ? input.modelSelection
         : undefined;
 
+    const primaryOwner = context.primaryQueryOwner;
+    const canJoinBackground =
+      !continuation &&
+      input.inputOrigin !== "scheduled" &&
+      input.deliveryPriority === undefined &&
+      input.allowActiveTurnSteerFallback !== false &&
+      input.expectedCompletedRootTurnId === undefined &&
+      input.expectedFailedRoot === undefined &&
+      input.expectedSubagentPolicySession === undefined;
     if (context.turnState) {
-      if (context.turnState.origin === "synthetic") {
-        // Auto-close provider-initiated background output before beginning the
-        // user's next explicit turn. A real user turn is never eligible for
-        // this path because closing it would drop or split a queued follow-up.
+      if (canJoinBackground && context.turnState.backgroundRequestOwner === primaryOwner) {
+        // The primary woke between ProviderService's inventory read and this
+        // call. Use the identical target checks as an explicit live steer.
+        const accepted = yield* steerTurn({
+          threadId: input.threadId,
+          expectedTurnId: context.turnState.turnId,
+          messageId: input.messageId,
+          intentSequence: input.intentSequence,
+          input: input.input,
+          attachments: input.attachments,
+        });
+        return { ...accepted, claudeBackgroundSteerRuntimeId: context.subagentRuntimeId };
+      }
+      if (
+        context.turnState.origin === "synthetic" &&
+        !context.turnState.backgroundRequestOwner &&
+        context.promptLifecycleByUuid.size === 0
+      ) {
+        // Preserve auto-close only for legacy output-only turns.
         yield* completeTurn(context, "completed");
       } else {
         return yield* new ProviderAdapterRequestError({
@@ -13094,6 +13250,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
       }
     }
+    const admittedTurnCount = context.turns.length;
 
     // Withdraw automatic permission before model/configuration IO. Returning to
     // the same mode later creates a new intent; an older observation/ACK cannot
@@ -13294,6 +13451,34 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     };
     if (continuation && !canStartAfterForegroundCompletion(context, continuation.completion)) {
       return yield* continuationRefused();
+    }
+    // SDK input and output run independently. A verified background request
+    // can open while the user's attachments are being prepared. Never replace
+    // that turn or read/submit the input twice. A different query, reset,
+    // intervening turn or start-only policy cannot inherit this admission.
+    if (
+      context.turnState ||
+      !hasCurrentPrimaryQueryOwner(context, primaryOwner) ||
+      context.sdkStreamEnded
+    ) {
+      const active = context.turnState;
+      if (
+        canJoinBackground &&
+        active?.backgroundRequestOwner === primaryOwner &&
+        hasCurrentBackgroundOwner(context, primaryOwner) &&
+        context.turns.length === admittedTurnCount &&
+        context.session.status === "running" &&
+        context.session.activeTurnId === active.turnId
+      ) {
+        const accepted = yield* offerPreparedClaudeSteer(context, active, input, turnId, message);
+        return { ...accepted, claudeBackgroundSteerRuntimeId: context.subagentRuntimeId };
+      }
+      return yield* new ProviderAdapterRequestError({
+        provider: PROVIDER,
+        method: "turn/start",
+        detail:
+          "The Claude session changed during turn preparation. The message was not delivered.",
+      });
     }
     const previousSession = context.session;
     context.turnState = turnState;
@@ -14250,6 +14435,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           context.sdkStreamEnded ||
           context.session.status !== "running" ||
           context.turnState !== admittedTurnState ||
+          (admittedTurnState.backgroundRequestOwner !== undefined &&
+            !hasCurrentBackgroundOwner(context, admittedTurnState.backgroundRequestOwner)) ||
           context.turnState.turnId !== input.expectedTurnId ||
           context.session.activeTurnId !== input.expectedTurnId ||
           (expectedSession !== undefined &&
@@ -14266,44 +14453,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
         }
 
-        // This queue is unbounded. Its synchronous offer either accepts one
-        // message or reports a closed queue; no scheduler boundary may separate
-        // the final identity check, lifecycle registration and prompt admission.
-        // Keep accounting in the same critical section so completion cannot
-        // clear/replace turnState before the accepted prompt is attributed.
-        context.promptLifecycleByUuid.set(messageUuid, "submitted");
-        rememberClaudeSteerReceipt(context, messageUuid, input, admittedTurnState, "live-steer");
-        if (!Queue.offerUnsafe(context.promptQueue, { type: "message", message })) {
-          context.promptLifecycleByUuid.delete(messageUuid);
-          context.steerReceiptsByUuid.delete(messageUuid);
-          return Effect.fail(
-            new ProviderAdapterRequestError({
-              provider: PROVIDER,
-              method: "turn/steer",
-              detail: "The observed Claude prompt stream closed before priority delivery.",
-            }),
-          );
-        }
-        context.hasSubmittedUserPrompt = true;
-        rememberClaudeForkMessage({
-          ids: context.forkMessageIds,
-          messageId: input.messageId,
-          nativeId: messageUuid,
-          turnId: activeTurnId,
-          turnCount: context.resumeBaseTurnCount + context.turns.length + 1,
-        });
-        admittedTurnState.promptTextBytes =
-          (admittedTurnState.promptTextBytes ?? 0) +
-          Buffer.byteLength(input.input?.trim() ?? "", "utf8");
-        admittedTurnState.promptAttachmentCount =
-          (admittedTurnState.promptAttachmentCount ?? 0) + (input.attachments?.length ?? 0);
-        return Effect.succeed({
-          threadId: context.session.threadId,
-          turnId: activeTurnId,
-          ...(context.session.resumeCursor !== undefined
-            ? { resumeCursor: context.session.resumeCursor }
-            : {}),
-        });
+        return offerPreparedClaudeSteer(context, admittedTurnState, input, messageUuid, message);
       });
     }
 
@@ -14332,6 +14482,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         context.sdkStreamEnded ||
         context.session.status !== "running" ||
         context.turnState !== admittedTurnState ||
+        (admittedTurnState.backgroundRequestOwner !== undefined &&
+          !hasCurrentBackgroundOwner(context, admittedTurnState.backgroundRequestOwner)) ||
         context.session.activeTurnId !== input.expectedTurnId
       ) {
         return Effect.fail(
@@ -14345,42 +14497,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         );
       }
 
-      context.promptLifecycleByUuid.set(messageUuid, "submitted");
-      rememberClaudeSteerReceipt(context, messageUuid, input, admittedTurnState, "live-steer");
-      if (!Queue.offerUnsafe(context.promptQueue, { type: "message", message })) {
-        context.promptLifecycleByUuid.delete(messageUuid);
-        context.steerReceiptsByUuid.delete(messageUuid);
-        return Effect.fail(
-          new ProviderAdapterRequestError({
-            provider: PROVIDER,
-            method: "turn/steer",
-            remoteErrorTag: "claude-steer-not-submitted",
-            detail: "The observed Claude prompt stream closed before follow-up admission.",
-          }),
-        );
-      }
-      // No await may separate the accepted offer from the same turn's
-      // accounting. This ACK remains queue admission, never native consumption.
-      context.hasSubmittedUserPrompt = true;
-      rememberClaudeForkMessage({
-        ids: context.forkMessageIds,
-        messageId: input.messageId,
-        nativeId: messageUuid,
-        turnId: activeTurnId,
-        turnCount: context.resumeBaseTurnCount + context.turns.length + 1,
-      });
-      admittedTurnState.promptTextBytes =
-        (admittedTurnState.promptTextBytes ?? 0) +
-        Buffer.byteLength(input.input?.trim() ?? "", "utf8");
-      admittedTurnState.promptAttachmentCount =
-        (admittedTurnState.promptAttachmentCount ?? 0) + (input.attachments?.length ?? 0);
-      return Effect.succeed({
-        threadId: context.session.threadId,
-        turnId: activeTurnId,
-        ...(context.session.resumeCursor !== undefined
-          ? { resumeCursor: context.session.resumeCursor }
-          : {}),
-      });
+      return offerPreparedClaudeSteer(context, admittedTurnState, input, messageUuid, message);
     });
   });
 

@@ -6770,9 +6770,9 @@
     "message": "Follow-up questions",
     "locations": ["apps/web/src/workLogPresentation.ts:206"]
   },
-  "Follow-up requeued after provider steer rejection": {
-    "message": "Follow-up requeued after provider steer rejection",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:566"]
+  "Follow-up requeued for the next turn": {
+    "message": "Follow-up requeued for the next turn",
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:568"]
   },
   "Follow-up saved.": {
     "message": "Follow-up saved.",
@@ -14530,10 +14530,6 @@
     "message": "The provider declined this request under its usage policy. Try rephrasing it.",
     "locations": ["apps/web/src/providerDiagnostic.ts:212"]
   },
-  "The provider did not accept this live steer. Cafe Code preserved it and will send it automatically when the active turn is ready.": {
-    "message": "The provider did not accept this live steer. Cafe Code preserved it and will send it automatically when the active turn is ready.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:568"]
-  },
   "The provider didn't report which model served these tokens. They're counted but not priced.": {
     "message": "The provider didn't report which model served these tokens. They're counted but not priced.",
     "locations": ["apps/web/src/components/settings/usageStatsPresentation.ts:137"]
@@ -15049,6 +15045,10 @@
   "This file was removed before its upload finished.": {
     "message": "This file was removed before its upload finished.",
     "locations": ["apps/web/src/attachments/fileAttachments.ts:161"]
+  },
+  "This follow-up is queued. Cafe Code will send it automatically when the current turn ends.": {
+    "message": "This follow-up is queued. Cafe Code will send it automatically when the current turn ends.",
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:570"]
   },
   "This image could not be exported.": {
     "message": "This image could not be exported.",

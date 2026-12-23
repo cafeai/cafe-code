@@ -5052,7 +5052,7 @@ describe("ChatView full app (composer)", () => {
       };
       const steers = () => wsRequests.filter((request) => request.type === "thread.turn.steer");
       const requeued = () =>
-        document.querySelector('[aria-label="Follow-up requeued after provider steer rejection"]');
+        document.querySelector('[aria-label="Follow-up requeued for the next turn"]');
       await owner.mount({
         viewport: DEFAULT_VIEWPORT,
         snapshot,

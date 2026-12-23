@@ -214,9 +214,14 @@ export interface ProviderAdapterShape<TError> {
   /**
    * Send a turn to an active provider session.
    */
-  readonly sendTurn: (
-    input: ProviderSendTurnInput,
-  ) => Effect.Effect<ProviderTurnStartResult, TError>;
+  readonly sendTurn: (input: ProviderSendTurnInput) => Effect.Effect<
+    ProviderTurnStartResult & {
+      /** Cafe-local queue admission if Claude woke after the service's idle read.
+       * Never sourced from native messages or forwarded across the daemon boundary. */
+      readonly claudeBackgroundSteerRuntimeId?: SubagentRuntimeId;
+    },
+    TError
+  >;
 
   /** Never submits input: only prepares one exact failed-root continuation. */
   readonly prepareFailedRootRecovery?: (

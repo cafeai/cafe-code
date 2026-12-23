@@ -2894,7 +2894,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             readPersistedModelSelection(routed.binding.runtimePayload)?.model,
           "ProviderService.sendTurn",
         );
-      const turn = yield* routed.adapter.sendTurn({
+      const { claudeBackgroundSteerRuntimeId, ...turn } = yield* routed.adapter.sendTurn({
         // The private permit commits the literal decoded request. Ordinary
         // normalization must not change an omitted empty attachments field
         // after that commitment was issued.
@@ -2906,6 +2906,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           ? { expectedCompletedRootTurnId: completedRoot.turnId }
           : {}),
       });
+      // The local Claude adapter can see a primary background request during
+      // attachment preparation, after the inventory read above. Only the
+      // matching runtime can report that it queued this send as a steer.
+      const joinedClaudeTurn =
+        routed.adapter.provider === "claudeAgent" &&
+        claudeBackgroundSteerRuntimeId !== undefined &&
+        claudeBackgroundSteerRuntimeId === activeSession?.subagentRuntimeId;
       const recoverySession =
         input.expectedFailedRoot?.restartSession === true ? turn.recoverySession : undefined;
       if (
@@ -3013,12 +3020,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           turnId: turn.turnId,
           ...(turn.resumeCursor !== undefined ? { resumeCursor: turn.resumeCursor } : {}),
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
-          lastRuntimeEvent: "provider.sendTurn",
+          lastRuntimeEvent: joinedClaudeTurn ? "provider.steerTurn" : "provider.sendTurn",
         });
       }
       // This service-owned discriminator is additive daemon metadata, not a
       // native provider request setting or independent execution confirmation.
-      return { ...turn, deliveryKind: "start" as const };
+      return { ...turn, deliveryKind: joinedClaudeTurn ? ("steer" as const) : ("start" as const) };
     }).pipe(
       withMetrics({
         counter: providerTurnsTotal,

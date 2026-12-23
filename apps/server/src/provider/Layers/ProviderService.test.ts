@@ -4327,6 +4327,35 @@ routing.layer("ProviderServiceLive routing", (it) => {
       }),
   );
 
+  it.effect("reports Claude input queued during a start only for the observed runtime", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-claude-waking");
+      yield* provider.startSession(threadId, {
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        threadId,
+        cwd: "/tmp/project",
+        runtimeMode: "full-access",
+      });
+      const turnId = asTurnId("claude-background");
+      for (const runtime of [
+        SubagentRuntimeId.make("00000000-0000-4000-8000-000000000953"),
+        CLAUDE_HISTORY_RUNTIME,
+      ]) {
+        routing.claude.sendTurn.mockImplementationOnce(() =>
+          Effect.succeed({ threadId, turnId, claudeBackgroundSteerRuntimeId: runtime }),
+        );
+        const accepted = yield* provider.sendTurn({ threadId, input: "Continue" });
+        assert.deepEqual(accepted, {
+          threadId,
+          turnId,
+          deliveryKind: runtime === CLAUDE_HISTORY_RUNTIME ? "steer" : "start",
+        });
+      }
+    }),
+  );
+
   it.effect("recovers stale persisted sessions for rollback by resuming thread identity", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
