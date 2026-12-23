@@ -1,4 +1,4 @@
-import { CHAT_IMAGES_PATH } from "@cafecode/contracts";
+import { CHAT_IMAGES_PATH, CHAT_VIDEOS_PATH } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
@@ -13,24 +13,48 @@ const headers = {
   "x-content-type-options": "nosniff",
   "content-security-policy": "default-src 'none'; sandbox",
 };
-let activeReads = 0;
-export const handleChatImageRequest = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-  // Guests already have read-only chat access. Both cookie and saved-server
-  // bearer sessions use the same authenticated transport and ownership query.
-  yield* (yield* ServerAuth).authenticateHttpRequest(request);
-  const url = HttpServerRequest.toURL(request);
-  if (Option.isNone(url)) return HttpServerResponse.empty({ status: 400, headers });
-  const { searchParams } = url.value;
-  const threadId = searchParams.get("threadId");
-  const messageId = searchParams.get("messageId");
-  if (!threadId || !messageId || threadId.length > 512 || messageId.length > 1024)
-    return HttpServerResponse.empty({ status: 400, headers });
-  if (activeReads >= 4) return HttpServerResponse.empty({ status: 429, headers });
-  activeReads++;
-  return yield* Effect.gen(function* () {
-    const images = yield* ChatImages;
+const refuse = (status: number) => HttpServerResponse.empty({ status, headers });
+type Media = typeof ChatImages.Service;
+
+/** Both kinds share authentication, ownership input and failure handling. Each
+ * has its own admission count, so a long video cannot make images fail. */
+const mediaRequest = <E, R>(
+  serve: (
+    media: Media,
+    owner: { threadId: string; messageId: string; source: string | null },
+    params: URLSearchParams,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) => {
+  let activeReads = 0;
+  return Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    // Guests already have read-only chat access. Both cookie and saved-server
+    // bearer sessions use the same authenticated transport and ownership query.
+    yield* (yield* ServerAuth).authenticateHttpRequest(request);
+    const url = HttpServerRequest.toURL(request);
+    if (Option.isNone(url)) return refuse(400);
+    const { searchParams } = url.value;
+    const threadId = searchParams.get("threadId");
+    const messageId = searchParams.get("messageId");
     const source = searchParams.get("source");
+    if (!threadId || !messageId || threadId.length > 512 || messageId.length > 1024)
+      return refuse(400);
+    if (source !== null && source.length > 32_768) return refuse(400);
+    if (activeReads >= 4) return refuse(429);
+    activeReads++;
+    return yield* serve(yield* ChatImages, { threadId, messageId, source }, searchParams).pipe(
+      Effect.catch(() => Effect.succeed(refuse(503))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          activeReads--;
+        }),
+      ),
+    );
+  }).pipe(Effect.catchTag("AuthError", respondToAuthError));
+};
+
+export const handleChatImageRequest = mediaRequest((images, { threadId, messageId, source }) =>
+  Effect.gen(function* () {
     if (source === null) {
       // An image can be visible before the reply finishes. Resolve complete
       // nodes from the current saved text here, without putting a parser on
@@ -40,21 +64,35 @@ export const handleChatImageRequest = Effect.gen(function* () {
         headers,
       });
     }
-    if (source.length > 32_768) return HttpServerResponse.empty({ status: 400, headers });
     const image = yield* images.read(threadId, messageId, source);
     return image
       ? HttpServerResponse.uint8Array(image.bytes, {
           contentType: image.metadata.mimeType,
           headers,
         })
-      : HttpServerResponse.empty({ status: 404, headers });
-  }).pipe(
-    Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503, headers }))),
-    Effect.ensuring(
-      Effect.sync(() => {
-        activeReads--;
-      }),
-    ),
-  );
-}).pipe(Effect.catchTag("AuthError", respondToAuthError));
+      : refuse(404);
+  }),
+);
+
+export const handleChatVideoRequest = mediaRequest(
+  (media, { threadId, messageId, source }, params) =>
+    Effect.gen(function* () {
+      if (source === null) {
+        yield* media.publishVideos(threadId, messageId);
+        return HttpServerResponse.jsonUnsafe(yield* media.videoManifest(threadId, messageId), {
+          headers,
+        });
+      }
+      const offset = params.get("offset") ?? "";
+      if (!/^\d{1,9}$/u.test(offset)) return refuse(400);
+      const part = yield* media.readVideoPart(threadId, messageId, source, Number(offset));
+      return part
+        ? HttpServerResponse.uint8Array(part.bytes, {
+            contentType: part.metadata.mimeType,
+            headers,
+          })
+        : refuse(404);
+    }),
+);
 export const chatImageRouteLayer = HttpRouter.add("GET", CHAT_IMAGES_PATH, handleChatImageRequest);
+export const chatVideoRouteLayer = HttpRouter.add("GET", CHAT_VIDEOS_PATH, handleChatVideoRequest);

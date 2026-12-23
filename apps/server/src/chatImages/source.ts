@@ -76,8 +76,18 @@ function inside(root: string, target: string) {
 
 const descriptorPath = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
 
-/** Read only regular raster files below explicit workspace roots. */
-export async function readWorkspaceImage(source: string, roots: readonly string[]) {
+/**
+ * Open one regular file below an explicit workspace root and lend its held
+ * descriptor to `use`. The file, its size and timestamps, and every parent
+ * directory must be the same before and after that read, so a result is only
+ * returned for bytes that really belonged to this path.
+ */
+export async function withWorkspaceFile<A>(
+  source: string,
+  roots: readonly string[],
+  maxBytes: number,
+  use: (handle: FileHandle, size: number) => Promise<A>,
+): Promise<A> {
   if (!source || source.length > 32_768 || /[\p{Cc}]/u.test(source) || !path.isAbsolute(source))
     throw new Error("image unavailable");
   if (process.platform === "win32" && (/^\\\\[?.]/u.test(source) || source.slice(2).includes(":")))
@@ -127,7 +137,7 @@ export async function readWorkspaceImage(source: string, roots: readonly string[
     }
     const name = path.join(root, relative);
     const before = await lstat(name, { bigint: true });
-    if (!before.isFile() || before.isSymbolicLink() || before.size > BigInt(CHAT_IMAGE_MAX_BYTES))
+    if (!before.isFile() || before.isSymbolicLink() || before.size > BigInt(maxBytes))
       throw new Error("image unavailable");
     const handle = await open(
       process.platform === "linux"
@@ -145,19 +155,11 @@ export async function readWorkspaceImage(source: string, roots: readonly string[
     )
       throw new Error("image unavailable");
     await checkIdentities();
-    const bytes = Buffer.alloc(Number(info.size) + 1);
-    let length = 0;
-    while (length < bytes.length) {
-      const read = await handle.read(bytes, length, bytes.length - length, length);
-      if (!read.bytesRead) break;
-      length += read.bytesRead;
-    }
+    const result = await use(handle, Number(info.size));
     const after = await handle.stat({ bigint: true });
     await checkIdentities();
     const current = await lstat(name, { bigint: true });
     if (
-      length !== Number(info.size) ||
-      length > CHAT_IMAGE_MAX_BYTES ||
       after.size !== info.size ||
       after.mtimeNs !== info.mtimeNs ||
       after.ctimeNs !== info.ctimeNs ||
@@ -166,6 +168,30 @@ export async function readWorkspaceImage(source: string, roots: readonly string[
       current.ino !== info.ino
     )
       throw new Error("image unavailable");
+    return result;
+  } finally {
+    for (const handle of handles.toReversed()) await handle.close();
+  }
+}
+
+/** Fill `target` from `offset`, returning fewer bytes only at end of file. */
+export async function readFully(handle: FileHandle, target: Uint8Array, offset: number) {
+  let length = 0;
+  while (length < target.length) {
+    const read = await handle.read(target, length, target.length - length, offset + length);
+    if (!read.bytesRead) break;
+    length += read.bytesRead;
+  }
+  return length;
+}
+
+/** Read only regular raster files below explicit workspace roots. */
+export const readWorkspaceImage = (source: string, roots: readonly string[]) =>
+  withWorkspaceFile(source, roots, CHAT_IMAGE_MAX_BYTES, async (handle, size) => {
+    // One extra byte detects a file that grew after its size was admitted.
+    const bytes = Buffer.alloc(size + 1);
+    const length = await readFully(handle, bytes, 0);
+    if (length !== size) throw new Error("image unavailable");
     const data = bytes.subarray(0, length);
     const metadata = parseImageHeader(data);
     if (
@@ -176,7 +202,4 @@ export async function readWorkspaceImage(source: string, roots: readonly string[
     )
       throw new Error("image unavailable");
     return { bytes: data, ...metadata, sizeBytes: length };
-  } finally {
-    for (const handle of handles.toReversed()) await handle.close();
-  }
-}
+  });

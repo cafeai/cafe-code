@@ -189,6 +189,8 @@ it.layer(NodeServices.layer)("durable Cafe relay auth", (it) => {
         expect(demotedResume.result.role).toBe("client");
         expect(demotedResume.session.role).toBe("client");
         expect(isRelayAppRoute("POST", "/api/auth/clients/role")).toBe(true);
+        expect(isRelayAppRoute("GET", "/api/chat-videos?threadId=t&messageId=m")).toBe(true);
+        expect(isRelayAppRoute("POST", "/api/chat-videos")).toBe(false);
       }).pipe(Effect.provide(dependencies)),
   );
 });

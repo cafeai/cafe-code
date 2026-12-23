@@ -155,6 +155,7 @@ export function isRelayAppRoute(method: string, path: string, rpc = false): bool
     (pathname === "/.well-known/cafe-code/environment" ||
       pathname === "/api/project-favicon" ||
       pathname === "/api/chat-images" ||
+      pathname === "/api/chat-videos" ||
       /^\/api\/branding\/app-icon\/v1\/[^/]+\/[^/]+\.png$/.test(pathname) ||
       /^\/api\/branding\/sidebar-image\/[^/]+$/.test(pathname) ||
       /^\/api\/visualizations\/poster\/[^/]+\/[^/]+$/.test(pathname) ||

@@ -5,7 +5,10 @@ import * as Stream from "effect/Stream";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ChatImages } from "./service.ts";
 
-/** This subscriber never does image I/O on the provider ingestion path. */
+const VIDEO_SWEEP_DELAY = "30 seconds";
+const VIDEO_SWEEP_INTERVAL = "5 minutes";
+
+/** This subscriber never does image or video I/O on the provider ingestion path. */
 export const ChatImagePublicationLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const engine = yield* OrchestrationEngineService;
@@ -29,7 +32,24 @@ export const ChatImagePublicationLive = Layer.effectDiscard(
           yield* images
             .publish(item.threadId, item.messageId)
             .pipe(Effect.catch(() => Effect.logWarning("chat image publication unavailable")));
+          yield* images
+            .publishVideos(item.threadId, item.messageId)
+            .pipe(Effect.catch(() => Effect.logWarning("chat video publication unavailable")));
         }),
+      ),
+    );
+    // Permanent deletion sweeps at once. This pass covers rewinds and files
+    // left by a stopped process, after startup has had time to settle.
+    yield* Effect.forkScoped(
+      Effect.sleep(VIDEO_SWEEP_DELAY).pipe(
+        Effect.andThen(
+          Effect.forever(
+            images.sweepVideos.pipe(
+              Effect.catch(() => Effect.logWarning("chat video cleanup remains pending")),
+              Effect.andThen(Effect.sleep(VIDEO_SWEEP_INTERVAL)),
+            ),
+          ),
+        ),
       ),
     );
   }),

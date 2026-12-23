@@ -6037,7 +6037,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
   it.effect("orders the hard-delete RPC across provider, ingestion, and engine barriers", () =>
     Effect.gen(function* () {
       const calls: string[] = [];
-      yield* buildAppUnderTest({
+      const config = yield* buildAppUnderTest({
         layers: {
           providerService: {
             quiesceThreadForHardDelete: () =>
@@ -6073,6 +6073,16 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         },
       });
 
+      // The purge released this chat's last claim on a saved video. No timer
+      // may be needed before the owner's deleted recording leaves the disk.
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const released = path.join(config.stateDir, "chat-videos", "a".repeat(64));
+      yield* fileSystem.makeDirectory(path.dirname(released), { recursive: true });
+      yield* fileSystem.writeFileString(released, "released video");
+      const videos = yield* HttpClient.get("/api/chat-videos?threadId=t&messageId=m");
+      assert.equal(videos.status, 401);
+
       const wsUrl = yield* getWsServerUrl("/ws");
       const result = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
@@ -6091,6 +6101,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         "engine-purged",
         "ingestion-confirmed",
       ]);
+      assert.isFalse(yield* fileSystem.exists(released));
     }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 

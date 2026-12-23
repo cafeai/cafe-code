@@ -1,7 +1,7 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { CheckIcon, CopyIcon, LayoutTemplateIcon, MonitorIcon } from "lucide-react";
-import type { ServerProviderSkill } from "@cafecode/contracts";
+import { CHAT_VIDEO_SOURCE_PATTERN, type ServerProviderSkill } from "@cafecode/contracts";
 import React, {
   Children,
   Suspense,
@@ -62,6 +62,7 @@ import { normalizeCodexFileCitations } from "../lib/codexFileCitations";
 import { MermaidBlock } from "./MermaidBlock";
 import { MarkdownTable } from "./MarkdownTableViewer";
 import { MarkdownImage, type MarkdownImageContext } from "./chat/MarkdownImage";
+import { MarkdownVideo } from "./chat/MarkdownVideo";
 
 class CodeHighlightErrorBoundary extends React.Component<
   { fallback: ReactNode; children: ReactNode },
@@ -388,8 +389,9 @@ function MarkdownImageElement({
 }: ComponentProps<"img"> & ExtraProps) {
   const rendering = useContext(MarkdownRenderingContext);
   const source = typeof src === "string" ? src : "";
+  const Media = CHAT_VIDEO_SOURCE_PATTERN.test(source) ? MarkdownVideo : MarkdownImage;
   return rendering?.imageContext && (source.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(source)) ? (
-    <MarkdownImage source={source} alt={alt ?? ""} context={rendering.imageContext} />
+    <Media source={source} alt={alt ?? ""} context={rendering.imageContext} />
   ) : (
     <img {...props} src={src} alt={alt ?? ""} loading="lazy" />
   );

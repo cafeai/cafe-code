@@ -1,8 +1,8 @@
-# Inline images and custom instructions
+# Inline images, videos and custom instructions
 
-Last updated: 2026-12-12 23:03:54 JST (UTC+0900)
+Last updated: 2026-12-23 18:58:02 JST (UTC+0900)
 
-Cafe enables assistant-local image publication for Codex, Claude, and Gemini. Other providers keep their existing behavior.
+Cafe enables assistant-local image and video publication for Codex, Claude, and Gemini. Other providers keep their existing behavior.
 
 Codex's native `imageGeneration` items may contain inline bytes or an opaque
 attachment `fileId`. Cafe retains their lifecycle presentation but does not
@@ -55,6 +55,34 @@ determines which formats it can paste and whether it preserves animation. The
 regression tests qualify the original bytes, bounded reads and menu ownership
 with synthetic clipboard/session APIs; they do not qualify every native paste
 destination. This path does not read the clipboard or create temporary files.
+
+## Inline videos
+
+Videos use the same Markdown syntax:
+
+```markdown
+![Demo](/absolute/workspace/path/demo.mp4)
+```
+
+|         |                                                                                          |
+| ------- | ---------------------------------------------------------------------------------------- |
+| Formats | MP4 (`.mp4`, `.m4v`), QuickTime (`.mov`) and WebM (`.webm`), identified from their bytes |
+| Size    | 64 MiB per video                                                                         |
+| Count   | Eight images and videos together per message                                             |
+| Loading | Up to 8 MiB loads automatically; larger clips show **Play video** with their size        |
+
+The player has the browser's own controls, including fullscreen, speed and
+download. Sound never starts by itself. Whether a codec plays depends on the
+viewer: H.264 MP4 works almost everywhere, while HEVC recordings may not play in
+every browser. If one cannot play, Cafe offers **Download** instead.
+
+Workspace checks, chat ownership, forks, rewinds, deletion and guest access work
+as they do for images below. Cafe refuses incomplete files, audio-only files and
+renamed files of another type. Saved videos are private files in Cafe's data
+folder rather than database rows, and they are removed once no chat uses them.
+A video must finish downloading before it plays, and scrolling far away stops it.
+Videos you attach to your own messages remain file pills. See
+[the decision](decisions/inline-videos.md).
 
 ## Publication, ownership and delivery
 

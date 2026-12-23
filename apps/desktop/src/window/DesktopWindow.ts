@@ -253,7 +253,7 @@ const make = Effect.gen(function* () {
     window.webContents.on("will-redirect", (event, destination, _inPlace, isMainFrame) => {
       if (isMainFrame) guardNavigation(event, destination);
     });
-    trustAudioWebContents(window.webContents, rendererUrl);
+    trustAudioWebContents(window.webContents, rendererUrl, { fullscreen: true });
 
     // Native macOS fullscreen is distinct from document.fullscreenElement.
     // Electron 43 does not reliably expose it through display-mode media

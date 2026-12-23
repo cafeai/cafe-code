@@ -1,6 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { createHash } from "node:crypto";
-import { CHAT_IMAGE_MAX_PER_MESSAGE, ChatImageMetadata, ThreadId } from "@cafecode/contracts";
+import path from "node:path";
+import {
+  CHAT_IMAGE_MAX_PER_MESSAGE,
+  CHAT_VIDEO_SOURCE_PATTERN,
+  ChatImageMetadata,
+  ChatVideoMetadata,
+  ThreadId,
+} from "@cafecode/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,21 +15,42 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { ServerConfig } from "../config.ts";
 import { makeStandaloneWorkspaceStore } from "../orchestration/standaloneWorkspace.ts";
 import { withWriteTransaction } from "../persistence/sqliteTransaction.ts";
 import { markdownImageSources, readWorkspaceImage } from "./source.ts";
+import {
+  importWorkspaceVideo,
+  readStoredVideoPart,
+  removeStoredVideo,
+  settleStoredVideos,
+} from "./videoFiles.ts";
 
-const decodeMetadata = Schema.decodeUnknownSync(ChatImageMetadata);
+const decodeImageMetadata = Schema.decodeUnknownSync(ChatImageMetadata);
+const decodeVideoMetadata = Schema.decodeUnknownSync(ChatVideoMetadata);
 // Assets omit only the message-specific Markdown source. The existing public
 // metadata bounds still qualify every stored field before source is attached.
-const storedMetadata = ChatImageMetadata.mapFields(Struct.omit(["source"]));
+const storedMetadata = Schema.Union([
+  ChatImageMetadata.mapFields(Struct.omit(["source"])),
+  ChatVideoMetadata.mapFields(Struct.omit(["source"])),
+]);
 const decodeStoredMetadata = Schema.decodeUnknownSync(Schema.fromJsonString(storedMetadata));
 const encodeStoredMetadata = Schema.encodeSync(Schema.fromJsonString(storedMetadata));
+const isVideo = (metadata: typeof storedMetadata.Type) => metadata.mimeType.startsWith("video/");
+// A video's asset row carries ownership and metadata only. Its bytes are the
+// private file of the same digest; forks, rewinds and deletion need no second
+// set of ownership tables or triggers.
+const NO_BYTES = new Uint8Array();
+const SWEEP_BATCH = 200;
 const decodeRoots = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 export const makeChatImages = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const permits = yield* Semaphore.make(2);
-  const manifest = (threadId: string, messageId: string) =>
+  const videoDirectory = path.join((yield* ServerConfig).stateDir, "chat-videos");
+  const imagePermits = yield* Semaphore.make(2);
+  // One permit covers a video's copy, its commit and orphan removal, so the
+  // sweep can never delete a file whose ownership is about to be written.
+  const videoPermit = yield* Semaphore.make(1);
+  const owned = (threadId: string, messageId: string) =>
     Effect.gen(function* () {
       const rows = yield* sql<{ source: string; metadata: string }>`
       SELECT images.source, assets.metadata_json AS metadata
@@ -31,12 +59,29 @@ export const makeChatImages = Effect.gen(function* () {
         AND EXISTS (SELECT 1 FROM projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})
     `;
-      return rows.map((row) =>
-        decodeMetadata({ ...decodeStoredMetadata(row.metadata), source: row.source }),
-      );
+      return rows.map(({ source, metadata }) => ({
+        source,
+        metadata: decodeStoredMetadata(metadata),
+      }));
     });
-  const publish = (threadId: string, messageId: string) =>
-    permits
+  const manifest = (threadId: string, messageId: string) =>
+    owned(threadId, messageId).pipe(
+      Effect.map((rows) =>
+        rows
+          .filter((row) => !isVideo(row.metadata))
+          .map((row) => decodeImageMetadata({ ...row.metadata, source: row.source })),
+      ),
+    );
+  const videoManifest = (threadId: string, messageId: string) =>
+    owned(threadId, messageId).pipe(
+      Effect.map((rows) =>
+        rows
+          .filter((row) => isVideo(row.metadata))
+          .map((row) => decodeVideoMetadata({ ...row.metadata, source: row.source })),
+      ),
+    );
+  const publishKind = (threadId: string, messageId: string, kind: "image" | "video") =>
+    (kind === "video" ? videoPermit : imagePermits)
       .withPermits(1)(
         Effect.gen(function* () {
           // The first viewer of a complete Markdown image can arrive while
@@ -63,10 +108,14 @@ export const makeChatImages = Effect.gen(function* () {
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})`;
           const [row] = yield* owner;
           if (!row) return;
-          const sources = markdownImageSources(row.text);
+          // Images and videos share the per-message limit but publish on
+          // separate lanes: a large copy must not delay a screenshot.
+          const sources = markdownImageSources(row.text).filter(
+            ({ source }) => CHAT_VIDEO_SOURCE_PATTERN.test(source) === (kind === "video"),
+          );
           if (sources.length === 0) return;
           const existing = new Set(
-            (yield* manifest(threadId, messageId)).map((entry) => entry.source),
+            (yield* owned(threadId, messageId)).map((entry) => entry.source),
           );
           if (sources.every(({ source }) => existing.has(source))) return;
           let roots = row.root ? [row.root] : [];
@@ -78,17 +127,22 @@ export const makeChatImages = Effect.gen(function* () {
             const additional = decodeRoots(row.additional);
             roots.push(...additional);
           }
-          for (const { source, path } of sources) {
+          for (const { source, path: filePath } of sources) {
             if (existing.has(source)) continue;
             if (existing.size >= CHAT_IMAGE_MAX_PER_MESSAGE) break;
             // File reads run on this independent, bounded publication lane. Failures
             // neither fail the provider turn nor reveal filesystem diagnostics.
-            const result = yield* Effect.tryPromise(() => readWorkspaceImage(path, roots)).pipe(
-              Effect.result,
-            );
+            const result = yield* Effect.tryPromise(async () => {
+              if (kind === "video")
+                return {
+                  ...(await importWorkspaceVideo(videoDirectory, filePath, roots)),
+                  bytes: NO_BYTES,
+                };
+              const { bytes, ...metadata } = await readWorkspaceImage(filePath, roots);
+              return { bytes, metadata, digest: createHash("sha256").update(bytes).digest("hex") };
+            }).pipe(Effect.result);
             if (result._tag === "Failure") continue;
-            const { bytes, ...metadata } = result.success;
-            const digest = createHash("sha256").update(bytes).digest("hex");
+            const { bytes, metadata, digest } = result.success;
             yield* withWriteTransaction(
               sql,
               Effect.gen(function* () {
@@ -111,7 +165,7 @@ export const makeChatImages = Effect.gen(function* () {
                   (!row.streaming ||
                     !current.text.startsWith(row.text) ||
                     !markdownImageSources(current.text).some(
-                      (entry) => entry.source === source && entry.path === path,
+                      (entry) => entry.source === source && entry.path === filePath,
                     ))
                 )
                   return;
@@ -126,10 +180,20 @@ export const makeChatImages = Effect.gen(function* () {
               }),
             );
             existing.add(source);
+            if (kind === "video") {
+              // The transaction can refuse a rewritten or deleted message.
+              const kept = yield* sql`SELECT 1 FROM chat_image_assets WHERE digest = ${digest}`;
+              if (kept.length === 0)
+                yield* Effect.tryPromise(() => removeStoredVideo(videoDirectory, digest));
+            }
           }
         }),
       )
       .pipe(Effect.uninterruptible);
+  const publish = (threadId: string, messageId: string) =>
+    publishKind(threadId, messageId, "image");
+  const publishVideos = (threadId: string, messageId: string) =>
+    publishKind(threadId, messageId, "video");
   const read = (threadId: string, messageId: string, source: string) =>
     Effect.gen(function* () {
       const rows = yield* sql<{ bytes: Uint8Array; digest: string; metadata: string }>`
@@ -142,10 +206,44 @@ export const makeChatImages = Effect.gen(function* () {
       if (!row || createHash("sha256").update(row.bytes).digest("hex") !== row.digest) return null;
       return {
         bytes: row.bytes,
-        metadata: decodeMetadata({ ...decodeStoredMetadata(row.metadata), source }),
+        metadata: decodeImageMetadata({ ...decodeStoredMetadata(row.metadata), source }),
       };
     });
-  return { publish, manifest, read };
+  const readVideoPart = (threadId: string, messageId: string, source: string, offset: number) =>
+    Effect.gen(function* () {
+      const [row] = yield* sql<{ digest: string; metadata: string }>`
+      SELECT assets.digest, assets.metadata_json AS metadata
+      FROM chat_message_images AS images JOIN chat_image_assets AS assets ON assets.digest = images.digest
+      WHERE images.thread_id = ${threadId} AND images.message_id = ${messageId} AND images.source = ${source}
+        AND EXISTS (SELECT 1 FROM projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})`;
+      if (!row) return null;
+      const stored = decodeStoredMetadata(row.metadata);
+      if (!isVideo(stored) || offset >= stored.sizeBytes) return null;
+      const bytes = yield* Effect.tryPromise(() =>
+        readStoredVideoPart(videoDirectory, row.digest, stored.sizeBytes, offset),
+      );
+      return { bytes, metadata: decodeVideoMetadata({ ...stored, source }) };
+    });
+  /** SQLite triggers release ownership on rewind, message removal and hard
+   * deletion. Remove the files no asset row names any more. */
+  const sweepVideos = videoPermit
+    .withPermits(1)(
+      Effect.gen(function* () {
+        const digests = yield* Effect.tryPromise(() => settleStoredVideos(videoDirectory));
+        for (let start = 0; start < digests.length; start += SWEEP_BATCH) {
+          const batch = digests.slice(start, start + SWEEP_BATCH);
+          const rows = yield* sql<{ digest: string }>`
+            SELECT digest FROM chat_image_assets WHERE digest IN ${sql.in(batch)}`;
+          const kept = new Set(rows.map((row) => row.digest));
+          for (const digest of batch)
+            if (!kept.has(digest))
+              yield* Effect.tryPromise(() => removeStoredVideo(videoDirectory, digest));
+        }
+      }),
+    )
+    .pipe(Effect.uninterruptible);
+  return { publish, publishVideos, manifest, videoManifest, read, readVideoPart, sweepVideos };
 });
 
 export class ChatImages extends Context.Service<

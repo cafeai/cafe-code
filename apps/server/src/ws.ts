@@ -162,6 +162,7 @@ import * as SourceControlProviderRegistry from "./sourceControl/SourceControlPro
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { ProviderInstanceRegistry } from "./provider/Services/ProviderInstanceRegistry.ts";
 import { makeNativeHistoryDeletion } from "./provider/nativeHistoryDeletion.ts";
+import { ChatImages } from "./chatImages/service.ts";
 import { OrchestrationThreadHardDeleteError } from "./orchestration/Errors.ts";
 import { hardDeleteThreadLocalData } from "./orchestration/threadHardDelete.ts";
 import {
@@ -481,6 +482,7 @@ const makeWsRpcLayer = (
       const config = yield* ServerConfig;
       const threadSecrets = getThreadSecretsStore(config.secretsDir);
       const secretSql = yield* Effect.serviceOption(SqlClient.SqlClient);
+      const chatImages = Option.getOrUndefined(yield* Effect.serviceOption(ChatImages));
       const admitSecretThread = (threadId: ThreadId, allowDraft: boolean) =>
         Effect.gen(function* () {
           if (Option.isNone(secretSql))
@@ -1526,6 +1528,16 @@ const makeWsRpcLayer = (
                     : Effect.void,
                 ),
                 Effect.tap(() => providerRuntimeIngestion.completeThreadHardDelete(input)),
+                // The chat's saved videos lost their last owner in that purge.
+                // The chat is already gone, so a file that cannot be removed
+                // now waits for the regular sweep instead of failing this.
+                Effect.tap(() =>
+                  chatImages
+                    ? chatImages.sweepVideos.pipe(
+                        Effect.catch(() => Effect.logWarning("chat video cleanup remains pending")),
+                      )
+                    : Effect.void,
+                ),
               );
               if (!result.deleted || !cleanup) return result;
               return { ...result, history: yield* cleanup };

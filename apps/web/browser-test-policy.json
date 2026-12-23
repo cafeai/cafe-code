@@ -21,6 +21,7 @@
     "src/components/chat/ProviderModelPicker.browser.tsx",
     "src/components/chat/MessagesTimelineRealList.browser.tsx",
     "src/components/chat/MarkdownImage.browser.tsx",
+    "src/components/chat/MarkdownVideo.browser.tsx",
     "src/components/chat/MessagesTimeline.browser.tsx",
     "src/components/chat/MessagesTimeline.touch.browser.tsx",
     "src/components/chat/ProviderOperationWorkEntry.browser.tsx",

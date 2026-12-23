@@ -34,6 +34,7 @@ describe("external HTTPS policy before route execution", () => {
         "/api/client-debug-log",
         "/attachments/private.png",
         "/api/chat-images",
+        "/api/chat-videos",
         "/ws",
         "/mcp",
         "/mcp/scheduling",

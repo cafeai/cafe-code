@@ -92,4 +92,50 @@ describe("TrustedAudioPermissionPolicy", () => {
     main.destroy();
     assert.isFalse(check(main.webContents, "media", origin.origin, details));
   });
+
+  it("allows fullscreen only for the registered window's own top-level page", () => {
+    const { session, setPermissionCheckHandler, setPermissionRequestHandler } = makeSession();
+    const main = makeWebContents(session);
+    const panel = makeWebContents(session);
+    const untrusted = makeWebContents(session);
+    const origin = "http://127.0.0.1:3773";
+    trustAudioWebContents(main.webContents, new URL(origin), { fullscreen: true });
+    trustAudioWebContents(panel.webContents, new URL(`${origin}/?cafeDictationOverlay=1`));
+
+    const check = setPermissionCheckHandler.mock.calls[0]?.[0] as NonNullable<
+      Parameters<Electron.Session["setPermissionCheckHandler"]>[0]
+    >;
+    const request = setPermissionRequestHandler.mock.calls[0]?.[0] as NonNullable<
+      Parameters<Electron.Session["setPermissionRequestHandler"]>[0]
+    >;
+    const decide = (
+      webContents: Electron.WebContents,
+      permission: Parameters<typeof request>[1] = "fullscreen",
+      details = { isMainFrame: true, requestingUrl: `${origin}/thread` },
+    ) => {
+      const result = vi.fn();
+      request(webContents, permission, result, details);
+      assert.equal(result.mock.calls.length, 1);
+      return result.mock.calls[0]?.[0] as boolean;
+    };
+
+    assert.isTrue(decide(main.webContents));
+    assert.isTrue(check(main.webContents, "fullscreen", origin, { isMainFrame: true }));
+    // The dictation panel shares this session but never asked for fullscreen.
+    assert.isFalse(decide(panel.webContents));
+    assert.isFalse(decide(untrusted.webContents));
+    assert.isFalse(
+      decide(main.webContents, "fullscreen", { isMainFrame: false, requestingUrl: `${origin}/` }),
+    );
+    assert.isFalse(
+      decide(main.webContents, "fullscreen", {
+        isMainFrame: true,
+        requestingUrl: "https://other.example/",
+      }),
+    );
+    assert.isFalse(decide(main.webContents, "geolocation"));
+    assert.isFalse(check(main.webContents, "notifications", origin, { isMainFrame: true }));
+    main.destroy();
+    assert.isFalse(decide(main.webContents));
+  });
 });
