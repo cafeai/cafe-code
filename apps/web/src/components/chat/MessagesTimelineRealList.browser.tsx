@@ -18,10 +18,18 @@ import {
 } from "@cafecode/contracts/visualizations";
 import type { LegendListRef } from "@legendapp/list/react";
 import * as Schema from "effect/Schema";
-import { createRef, useCallback, useRef, useState, type ComponentProps } from "react";
+import {
+  createRef,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { cdp, page } from "vitest/browser";
+import { create } from "zustand";
 
 import {
   __resetEnvironmentApiOverridesForTests,
@@ -1512,6 +1520,126 @@ describe("MessagesTimeline with real LegendList", () => {
         await view.unmount();
         host.remove();
         __resetEnvironmentApiOverridesForTests();
+      }
+    },
+  );
+
+  it.for(["arrive", "expire"])(
+    "keeps the latest replies between tool groups when earlier work rows %s during a refresh",
+    async (change, context) => {
+      const owner = createScrollControlOwner(context);
+      const scope = "work-window";
+      const listRef = createRef<LegendListRef>();
+      const host = createHost();
+      owner.setHost(host);
+      host.style.height = "640px";
+      const turnId = TurnId.make(scope);
+      const work = (id: string, turn = turnId): TimelineEntries[number] => ({
+        id,
+        kind: "work",
+        createdAt: CREATED_AT,
+        entry: { id, label: id, tone: "tool", turnId: turn, createdAt: CREATED_AT },
+      });
+      const reply = (id: string): TimelineEntries[number] => ({
+        id,
+        kind: "message",
+        createdAt: CREATED_AT,
+        message: {
+          id: MessageId.make(id),
+          text: `Update ${id}`,
+          role: "assistant",
+          createdAt: CREATED_AT,
+          turnId,
+          streaming: false,
+        },
+      });
+
+      const earlier = messages(scope, 6);
+      const withWork = earlier.flatMap((row, index) =>
+        index === earlier.length - 1
+          ? [row]
+          : [row, work(`old-work-${index}`, TurnId.make(`old-turn-${index}`))],
+      );
+      const initialHistory = change === "arrive" ? earlier : withWork;
+      const nextHistory = change === "arrive" ? withWork : earlier;
+      const exchange = () => [
+        work("start"),
+        reply("one"),
+        work("calls"),
+        reply("two"),
+        work("end"),
+      ];
+      const useTimeline = create(() => ({ entries: [...initialHistory, ...exchange()] }));
+      const refreshed = exchange();
+      const snapshot = [...initialHistory, ...refreshed];
+      const settled = [
+        ...nextHistory,
+        ...refreshed.flatMap((row) =>
+          row.kind === "work" ? [row, work(`${row.id}-more`)] : [row],
+        ),
+      ];
+      let loaded = false;
+
+      function Refresh() {
+        const { entries } = useTimeline();
+        // Publish the work window while the list's snapshot updates are still
+        // pending. Only the tool groups change again. A stale lookup for
+        // either shared reply can stick indefinitely.
+        useLayoutEffect(() => {
+          if (entries === snapshot) useTimeline.setState({ entries: settled });
+        }, [entries]);
+        return (
+          <TimelineFixture
+            scope={scope}
+            entries={entries}
+            listRef={listRef}
+            liveTurn={turnId}
+            onDebugScrollEvent={(event) => {
+              if (event.reason === "initial-list-load") loaded = true;
+            }}
+          />
+        );
+      }
+
+      try {
+        await owner.own(() => {
+          const rendering = render(<Refresh />, { container: host });
+          owner.setRendering(rendering);
+          return rendering;
+        });
+        const scroller = readScroller(listRef);
+        const checkExchange = (history: TimelineEntries) => {
+          const state = listRef.current!.getState();
+          expect(state.data).toHaveLength(history.length + refreshed.length);
+          const viewport = scroller.getBoundingClientRect();
+          for (const [offset, row] of refreshed.entries()) {
+            const index = history.length + offset;
+            const cell = state.elementAtIndex(index);
+            expect(state.data[index].id).toBe(row.id);
+            const rendered = cell?.querySelector("[data-timeline-row-id]");
+            expect(rendered?.getAttribute("data-timeline-row-id")).toBe(row.id);
+            if (row.kind !== "message") continue;
+            const message = readMessage(host, row.message.id);
+            expect(cell?.contains(message)).toBe(true);
+            expect(message.textContent).toContain(row.message.text);
+            // A mounted reply still disappears if the list reserves no space
+            // for it between the two adjacent work groups.
+            expect(state.sizeAtIndex(index)).toBeGreaterThan(0);
+            const bounds = message.getBoundingClientRect();
+            expect(bounds.height).toBeGreaterThan(0);
+            expect(bounds.top).toBeGreaterThanOrEqual(viewport.top);
+            expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom);
+          }
+        };
+        await owner.waitFor(() => {
+          expect(loaded).toBe(true);
+          checkExchange(initialHistory);
+        });
+        owner.assertActive();
+        useTimeline.setState({ entries: snapshot });
+        await owner.waitFor(() => checkExchange(nextHistory));
+      } finally {
+        await owner.cleanup();
       }
     },
   );

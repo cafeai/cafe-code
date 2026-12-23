@@ -199,6 +199,7 @@ import { formatProviderSkillDisplayName } from "../../providerSkillPresentation"
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { triggerHaptic } from "../../lib/haptics";
+import { composerRingFrameRef } from "../../ambiance/composerRing";
 import { useSettings } from "../../hooks/useSettings";
 import { useComposerDictation } from "../../hooks/useComposerDictation";
 import { readDictationBrowserCapability } from "../../dictation/realtimeTranscription";
@@ -1787,7 +1788,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
   // Ambiance composer surface: tint the frame ring with the current weather
-  // state color (via CSS variables owned by AmbianceLayer). Ultrathink's
+  // state color, which AmbianceLayer sends through composerRing. Ultrathink's
   // rainbow frame intentionally wins when both want the frame.
   const ambianceComposerRing = useSettings(
     (appSettings) => appSettings.ambianceEnabled && appSettings.ambianceSurfaceComposer,
@@ -3900,6 +3901,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onChange={onComposerFileInputChange}
       />
       <div
+        ref={ambianceComposerRing ? composerRingFrameRef : undefined}
         className={cn(
           "group relative isolate rounded-2xl p-px transition-[color,background-color,border-color] duration-(--duration-slow) motion-reduce:transition-none",
           showAxiomComposerTools ? "mt-9 pointer-coarse:mt-12" : activity ? "mt-6" : undefined,

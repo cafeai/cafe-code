@@ -7796,6 +7796,30 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
 
+  // One changed callback re-renders every timeline row, and the functions above
+  // are new on each render, so the timeline gets fixed ones that call the latest.
+  const failedMessageActionsRef = useRef({
+    onResendUserMessage,
+    onEditFailedMessage,
+    onDeleteFailedMessage,
+  });
+  failedMessageActionsRef.current = {
+    onResendUserMessage,
+    onEditFailedMessage,
+    onDeleteFailedMessage,
+  };
+  const failedMessageActions = useMemo(
+    () => ({
+      onResendUserMessage: (messageId: MessageId) =>
+        void failedMessageActionsRef.current.onResendUserMessage(messageId),
+      onEditFailedMessage: (messageId: MessageId) =>
+        failedMessageActionsRef.current.onEditFailedMessage(messageId),
+      onDeleteFailedMessage: (messageId: MessageId) =>
+        failedMessageActionsRef.current.onDeleteFailedMessage(messageId),
+    }),
+    [],
+  );
+
   const onSteer = async (e?: { preventDefault: () => void }) => {
     e?.preventDefault();
     if (
@@ -10998,16 +11022,18 @@ export default function ChatView(props: ChatViewProps) {
       ref={paneElementRef}
       data-visual-running={phase === "running"}
       data-visual-state={paneVisualState}
-      className="group/chat-view flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
     >
       {/* Top bar — hidden while the mobile composer has the on-screen keyboard
-          open (data attribute set by ChatComposer) to maximize vertical room. */}
+          open (data attribute set by ChatComposer) to maximize vertical room.
+          The header itself must own :has(). As a group on the root, any label
+          changing in the chat restyled every element of the whole transcript. */}
       <header
         data-chat-view-header="true"
         data-cafe-swipe-ignore={isMobile ? "true" : undefined}
         data-mac-titlebar={!props.navigationSlot && isMacDesktopTitlebar}
         className={cn(
-          "group-has-[[data-chat-composer-keyboard-open=true]]/chat-view:hidden",
+          "has-[~*_[data-chat-composer-keyboard-open=true]]:hidden",
           props.navigationSlot
             ? "shrink-0"
             : isElectron
@@ -11141,9 +11167,7 @@ export default function ChatView(props: ChatViewProps) {
               revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}
               onRevertUserMessage={onRevertUserMessage}
               failedUserMessageIds={failedUserMessageIds}
-              onResendUserMessage={(messageId) => void onResendUserMessage(messageId)}
-              onEditFailedMessage={onEditFailedMessage}
-              onDeleteFailedMessage={onDeleteFailedMessage}
+              {...failedMessageActions}
               failedMessageEditDisabled={!composerDraftEmpty}
               resentMessageIds={resentMessageIds}
               awaitingDeliveryMessageIds={awaitingDeliveryMessageIds}

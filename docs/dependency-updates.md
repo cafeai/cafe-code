@@ -425,7 +425,7 @@ native request/stream cleanup and existing deadlines; a patch-text assertion is
 not transport or integrity proof. Installation, test and final build results are
 recorded separately; this note alone claims none of them.
 
-## LegendList review-anchor compatibility patch
+## LegendList timeline compatibility patch
 
 The web workspace pins `@legendapp/list` 3.0.0-beta.44 through a checked-in Yarn
 patch. It changes only the ESM and CommonJS `@legendapp/list/react` entrypoints
@@ -441,6 +441,15 @@ The patch rebases only this pass's synchronous scroll delta, retaining captured
 initial-scroll/pending-padding semantics, existing clamps, sticky-header updates,
 draw distance and anchor-lock budgets. It does not add polling or Cafe-side
 compensating scroll loops.
+
+The patch also keeps the row array and its key-to-index map together.
+React can render a pending cell after the list receives new data but before
+its layout effect rebuilds the map. Reading the new array at the old index
+can render an unrelated row or leave a reply empty. When the same reply
+object survives the update, the cell can reuse that result indefinitely.
+The list keeps one reference to the array it indexed, with no copy or scan.
+When rebasing, run both refresh cases in `MessagesTimelineRealList.browser.tsx`.
+They check the actual cells and visible replies as earlier work arrives or expires.
 
 The real-list browser regression in `MessagesTimelineRealList.browser.tsx`
 retains an exact visible anchor while a bounded 1,000-artifact history window

@@ -273,6 +273,10 @@ The entrance utilities `animate-enter-rise`, `animate-enter-fade`,
   turning. On a high-density display the browser runs a rotation on an svg on
   the main thread and recalculates styles on every screen refresh. For the
   same reason, loop `opacity` or `transform` rather than colour.
+- Keep style changes local. Put `:has()` on the element it changes, never on a
+  chat-wide ancestor or `group`, and set a CSS variable that changes while a chat
+  works on the elements that use it, never on the page root. Otherwise each
+  change restyles the whole transcript, which freezes a long chat for a moment.
 
 ## 9. Loading and waiting
 

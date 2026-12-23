@@ -3315,7 +3315,9 @@ function AssistantCompletionDivider({ completionSummary }: { completionSummary: 
 }
 
 function AssistantCopyButton({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
-  const ctx = use(TimelineRowCtx);
+  // Only these: preparing a long reply is slow and must not repeat for others.
+  const { activeProvider, markdownCwd } = use(TimelineRowCtx);
+  const { streaming } = row.message;
   const assistantCopyState = resolveAssistantMessageCopyState({
     text: row.displayMarkdown ?? row.message.text ?? null,
     showCopyButton: row.showAssistantCopyButton,
@@ -3326,9 +3328,9 @@ function AssistantCopyButton({ row }: { row: Extract<TimelineRow, { kind: "messa
   }
 
   const copyText = prepareChatMessageMarkdownCopyText(assistantCopyState.text ?? "", {
-    provider: ctx.activeProvider,
-    cwd: ctx.markdownCwd,
-    streaming: row.message.streaming,
+    provider: activeProvider,
+    cwd: markdownCwd,
+    streaming,
   });
   if (!copyText) return null;
   return (

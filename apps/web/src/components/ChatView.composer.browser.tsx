@@ -6652,6 +6652,8 @@ describe("ChatView full app (composer)", () => {
         () => document.querySelector<HTMLButtonElement>('button[aria-label="Expand composer"]'),
         "Unable to find the compact running composer expand button.",
       );
+      const header = document.querySelector<HTMLElement>('[data-chat-view-header="true"]')!;
+      expect(getComputedStyle(header).display).not.toBe("none");
       expandButton.click();
 
       const footerQueueButton = await waitForElement(
@@ -6664,6 +6666,8 @@ describe("ChatView full app (composer)", () => {
       expect(
         document.querySelector<HTMLButtonElement>('button[aria-label="Stop generation"]'),
       ).toBeNull();
+      // The on-screen keyboard leaves no room for the top bar.
+      expect(getComputedStyle(header).display).toBe("none");
 
       // Let the synchronous expand gesture release before exercising the
       // next touch gesture, matching a real user tap after the keyboard has
@@ -6679,6 +6683,7 @@ describe("ChatView full app (composer)", () => {
         () => document.querySelector<HTMLElement>('[data-chat-composer-mobile-collapsed="true"]'),
         "The mobile composer did not collapse after queuing.",
       );
+      expect(getComputedStyle(header).display).not.toBe("none");
       expect(document.querySelector('[data-chat-composer-footer="true"]')).toBeNull();
       expect(useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.prompt ?? "").toBe("");
       expect(

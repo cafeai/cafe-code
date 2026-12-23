@@ -2287,8 +2287,14 @@ code {
    Settings-tab tile previews and the composer frame ring. The live weather
    itself is canvas-drawn by src/ambiance/; these styles only cover the CSS
    side: tiny looping effect previews (ported from the approved mockup) and
-   the state-colored composer ring fed by CSS variables that AmbianceLayer
-   maintains (--cafe-ambiance-state-color / --cafe-ambiance-composer-ring). */
+   the state-colored composer ring, whose color src/ambiance/composerRing.ts
+   sets on each composer frame. */
+
+/* Not inherited, so a new color restyles the frame alone. */
+@property --cafe-ambiance-composer-ring {
+  syntax: "*";
+  inherits: false;
+}
 
 @keyframes cafe-ambiance-fall {
   to {
@@ -2592,8 +2598,8 @@ code {
 
 /* Composer frame ring: the 1px padding area of the composer frame carries a
    state-colored gradient while the ambiance composer surface is enabled.
-   AmbianceLayer owns the variable; when it is absent the frame stays
-   transparent exactly like the default composer. */
+   Without the variable the frame stays transparent, exactly like the default
+   composer. */
 .cafe-ambiance-composer-frame {
   background: var(--cafe-ambiance-composer-ring, transparent);
   transition: background 400ms ease;

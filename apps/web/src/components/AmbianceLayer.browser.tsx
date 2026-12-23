@@ -77,6 +77,7 @@ vi.mock("../store", () => ({
 
 import { AmbianceLayer } from "../ambiance/AmbianceLayer";
 import { AmbianceEngine } from "../ambiance/ambianceEngine";
+import { composerRingFrameRef } from "../ambiance/composerRing";
 
 /**
  * Lets a test change the mocked settings and push a re-render, so effect
@@ -359,8 +360,38 @@ afterEach(async () => {
   ambianceHarness.settings.ambianceReactMode = "off";
   ambianceHarness.settings.continueBackgroundAnimations = true;
   ambianceHarness.notify();
-  document.documentElement.style.removeProperty("--cafe-ambiance-state-color");
-  document.documentElement.style.removeProperty("--cafe-ambiance-composer-ring");
+});
+
+const ringOf = (frame: HTMLElement) => getComputedStyle(frame).backgroundImage;
+
+function composerFrame(context: TestContext) {
+  const frame = document.createElement("div");
+  frame.className = "cafe-ambiance-composer-frame";
+  document.body.append(frame);
+  context.onTestFinished(() => frame.remove());
+  return frame;
+}
+
+// A variable on the page root restyles every element of a long chat each time.
+it("colours the composer frames and leaves the page root alone", async (context) => {
+  await withAmbianceFixture(context, async (fixture) => {
+    const early = composerFrame(context);
+    const late = composerFrame(context);
+    const rootStyle = document.documentElement.getAttribute("style");
+    const release = [composerRingFrameRef(early)];
+    try {
+      expect(ringOf(early)).toBe("none");
+      await fixture.render();
+      expect(ringOf(early)).toContain("linear-gradient");
+      release.push(composerRingFrameRef(late));
+      expect(ringOf(late)).toBe(ringOf(early));
+      expect(document.documentElement.getAttribute("style")).toBe(rootStyle);
+      await fixture.cleanup();
+      expect(ringOf(early)).toBe("none");
+    } finally {
+      for (const stop of release) stop?.();
+    }
+  });
 });
 
 describe("AmbianceLayer effect switching", () => {

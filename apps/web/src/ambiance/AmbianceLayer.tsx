@@ -16,6 +16,7 @@ import { useTheme } from "../hooks/useTheme";
 import { normalizeAccentColor } from "../themeAccent";
 import { selectAnyThreadRunning, useStore, type AppState } from "../store";
 import { AmbianceEngine, normalizeAmbianceTint } from "./ambianceEngine";
+import { setComposerRing } from "./composerRing";
 
 /**
  * AmbianceLayer mounts the decorative weather canvas over the whole window
@@ -39,13 +40,11 @@ import { AmbianceEngine, normalizeAmbianceTint } from "./ambianceEngine";
  */
 
 const SIDEBAR_CONTAINER_SELECTOR = '[data-slot="sidebar-container"]';
-const STATE_COLOR_VARIABLE = "--cafe-ambiance-state-color";
-const COMPOSER_RING_VARIABLE = "--cafe-ambiance-composer-ring";
 /** Aggregate/background signal poll. Slow on purpose: it is a fallback. */
 const AGGREGATE_POLL_INTERVAL_MS = 2_000;
 /** Geometry + tint safety resync (sidebar mount/unmount, theme var flips). */
 const GEOMETRY_SYNC_INTERVAL_MS = 1_000;
-/** Composer ring/state-color CSS var refresh; CSS transitions smooth steps. */
+/** Composer ring refresh; the CSS transition smooths the steps. */
 const RING_SYNC_INTERVAL_MS = 250;
 
 type FocusedThreadSignals = {
@@ -136,12 +135,6 @@ function resolveAmbianceTint(appAccentColor: string): string {
   return normalizeAmbianceTint(readCssVariable("--cafe-sidebar-accent"));
 }
 
-function clearAmbianceCssVariables(): void {
-  if (typeof document === "undefined") return;
-  document.documentElement.style.removeProperty(STATE_COLOR_VARIABLE);
-  document.documentElement.style.removeProperty(COMPOSER_RING_VARIABLE);
-}
-
 type AmbianceConfigInputs = {
   effect: AmbianceEffect;
   intensity: number;
@@ -229,7 +222,6 @@ function AmbianceCanvas() {
       engine.dispose();
       engine.clear();
       engineRef.current = null;
-      clearAmbianceCssVariables();
     };
   }, [engineKey]);
 
@@ -462,27 +454,14 @@ function AmbianceCanvas() {
     };
   }, [engineKey, focusedThreadId, reactMode, workspaceEnvironmentId]);
 
-  // State color + composer ring CSS variables. Written at a slow cadence and
-  // only on change; the CSS side owns the smoothing transition.
+  // Composer ring. Written at a slow cadence and only on change; the CSS side
+  // owns the smoothing transition.
   useEffect(() => {
     const engine = engineRef.current;
-    if (!engine) return;
+    if (!engine || !surfaceComposer) return;
 
-    let lastRing = "";
-    let lastColor = "";
     const syncRing = () => {
       const color = engine.stateColor();
-      if (color !== lastColor) {
-        lastColor = color;
-        document.documentElement.style.setProperty(STATE_COLOR_VARIABLE, color);
-      }
-      if (!surfaceComposer) {
-        if (lastRing !== "") {
-          lastRing = "";
-          document.documentElement.style.removeProperty(COMPOSER_RING_VARIABLE);
-        }
-        return;
-      }
       // Quantize drive so the generated gradient string is stable between
       // small eases and the style write is skipped most ticks.
       const drive = Math.round(engine.currentDrive() * 20) / 20;
@@ -490,13 +469,11 @@ function AmbianceCanvas() {
         Number.parseInt(color.slice(offset, offset + 2), 16),
       );
       const stop = (alpha: number) => `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-      const ring = `linear-gradient(115deg,${stop(0.14 + drive * 0.5)},${stop(0.05)} 60%,${stop(
-        0.2 + drive * 0.35,
-      )})`;
-      if (ring !== lastRing) {
-        lastRing = ring;
-        document.documentElement.style.setProperty(COMPOSER_RING_VARIABLE, ring);
-      }
+      setComposerRing(
+        `linear-gradient(115deg,${stop(0.14 + drive * 0.5)},${stop(0.05)} 60%,${stop(
+          0.2 + drive * 0.35,
+        )})`,
+      );
     };
 
     const syncRingWhenVisible = () => {
@@ -510,7 +487,7 @@ function AmbianceCanvas() {
     return () => {
       document.removeEventListener("visibilitychange", syncRingWhenVisible);
       window.clearInterval(interval);
-      clearAmbianceCssVariables();
+      setComposerRing("");
     };
   }, [engineKey, surfaceComposer]);
 
@@ -546,15 +523,6 @@ function AmbianceCanvas() {
 
 export function AmbianceLayer() {
   const enabled = useSettings((settings) => settings.ambianceEnabled);
-
-  // Clear any leftover composer-ring variables when ambiance turns off while
-  // the app stays mounted (the canvas subtree unmounts with it).
-  useEffect(() => {
-    if (!enabled) {
-      clearAmbianceCssVariables();
-    }
-  }, [enabled]);
-
   if (!enabled) {
     return null;
   }

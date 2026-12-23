@@ -1613,7 +1613,7 @@ __metadata:
 
 "@legendapp/list@patch:@legendapp/list@npm%3A3.0.0-beta.44#~/.yarn/patches/@legendapp-list-npm-3.0.0-beta.44-3d8b008deb.patch":
   version: 3.0.0-beta.44
-  resolution: "@legendapp/list@patch:@legendapp/list@npm%3A3.0.0-beta.44#~/.yarn/patches/@legendapp-list-npm-3.0.0-beta.44-3d8b008deb.patch::version=3.0.0-beta.44&hash=93f4d7"
+  resolution: "@legendapp/list@patch:@legendapp/list@npm%3A3.0.0-beta.44#~/.yarn/patches/@legendapp-list-npm-3.0.0-beta.44-3d8b008deb.patch::version=3.0.0-beta.44&hash=6c5fc9"
   dependencies:
     use-sync-external-store: "npm:^1.5.0"
   peerDependencies:
@@ -1623,7 +1623,7 @@ __metadata:
       optional: true
     react-native:
       optional: true
-  checksum: 10c0/78e85692d66a1d8b0aacd84dd82e75b0725a9cbc088f360ffdfc40bbf103aa96b58b975bad9e10c9f923af2458b61abbb955fdb1aa329e5eabf5469a75fb50b7
+  checksum: 10c0/cb2199a3b68e625496df4c648bb161dfd9abad45d3437d69507aed98b47444794fbd62d15fa5443771d5d49ef4f42a919e6b480dd55b4075a3d6e0cb2cef3d5d
   languageName: node
   linkType: hard
 
