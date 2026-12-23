@@ -451,6 +451,7 @@ const makeWsRpcLayer = (
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const sameMachineTransport = sameMachineVisualizationTransport;
+      const sessions = yield* SessionCredentialService;
       const requireActiveSession = <E>(onInvalid: () => E): Effect.Effect<void, E> =>
         sessions.validateActiveSession(currentSession).pipe(Effect.mapError(onInvalid));
       const requireActiveOwnerSession = <E>(
@@ -624,7 +625,6 @@ const makeWsRpcLayer = (
       const sourceControlDiscovery = yield* SourceControlDiscoveryLayer.SourceControlDiscovery;
       const sourceControlRepositories = yield* SourceControlRepositoryService;
       const bootstrapCredentials = yield* BootstrapCredentialService;
-      const sessions = yield* SessionCredentialService;
       // Ordinary server seams need not construct a renderer host/store. Missing
       // capability refuses only these methods; production provides the actual
       // single shared private artifact service, never a successful substitute.

@@ -540,6 +540,7 @@ const buildAppUnderTest = (options?: {
   relayIO?: RelayRuntimeIOShape;
   layers?: {
     sqlClient?: SqlClient.SqlClient;
+    providerInstanceRegistry?: Partial<ProviderInstanceRegistry["Service"]>;
     keybindings?: Partial<KeybindingsShape>;
     providerRegistry?: Partial<ProviderRegistryShape>;
     providerService?: Partial<ProviderServiceShape>;
@@ -1025,6 +1026,11 @@ const buildAppUnderTest = (options?: {
       Layer.provide(
         options?.layers?.followUpQueueReactor
           ? Layer.succeed(FollowUpQueueReactor, options.layers.followUpQueueReactor)
+          : Layer.empty,
+      ),
+      Layer.provide(
+        options?.layers?.providerInstanceRegistry
+          ? Layer.mock(ProviderInstanceRegistry)(options.layers.providerInstanceRegistry)
           : Layer.empty,
       ),
       Layer.provide(
@@ -8453,6 +8459,17 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       if (items[1]?.kind === "event") {
         assert.equal(items[1].event.sequence, 11);
       }
+    }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect("opens the owner shell with provider history deletion services available", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest({ layers: { providerInstanceRegistry: {} } });
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const initial = yield* withWsRpcClient(wsUrl, (client) =>
+        client[ORCHESTRATION_WS_METHODS.subscribeShell]({}).pipe(Stream.runHead),
+      );
+      assert.equal(Option.getOrThrow(initial).kind, "snapshot");
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
