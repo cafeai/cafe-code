@@ -16,6 +16,14 @@
       "types": "./src/desktopPlugins.ts",
       "import": "./src/desktopPlugins.ts"
     },
+    "./codexFileCitations": {
+      "types": "./src/codexFileCitations.ts",
+      "import": "./src/codexFileCitations.ts"
+    },
+    "./videoContainer": {
+      "types": "./src/videoContainer.ts",
+      "import": "./src/videoContainer.ts"
+    },
     "./rasterImageHeader": {
       "types": "./src/rasterImageHeader.ts",
       "import": "./src/rasterImageHeader.ts"

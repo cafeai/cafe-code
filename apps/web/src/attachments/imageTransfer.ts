@@ -35,3 +35,5 @@ function createTransferLane(limit: number) {
 export const admitImageTransfer = createTransferLane(2);
 /** Separate from images, so one long video never holds up screenshots. */
 export const admitVideoTransfer = createTransferLane(2);
+// Drawer downloads may be large. They must not compete with inline media.
+export const admitChatFileTransfer = createTransferLane(2);

@@ -1,5 +1,6 @@
 export * from "./chatImages.ts";
 export * from "./chatVideos.ts";
+export * from "./chatFiles.ts";
 export * from "./baseSchemas.ts";
 export * from "./auth.ts";
 export * from "./environment.ts";

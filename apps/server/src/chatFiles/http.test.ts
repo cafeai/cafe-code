@@ -1,0 +1,164 @@
+// Native fixtures exercise real file identity, link boundaries and replacement.
+// @effect-diagnostics nodeBuiltinImport:off
+import { link, mkdir, symlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { CHAT_FILE_PART_BYTES, CHAT_FILES_PATH, ThreadId } from "@cafecode/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { vi } from "vitest";
+import { ServerAuth } from "../auth/Services/ServerAuth.ts";
+import { ServerConfig } from "../config.ts";
+import { makeStandaloneWorkspaceStore } from "../orchestration/standaloneWorkspace.ts";
+import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
+import { handleChatFileRequest } from "./http.ts";
+
+// Leave native identity lookup to its dedicated host tests. The directory
+// registrations, file descriptors, projections and HTTP bodies here are real.
+vi.mock("../orchestration/standaloneFilesystemIdentity.ts", async (original) => ({
+  ...(await original<typeof import("../orchestration/standaloneFilesystemIdentity.ts")>()),
+  readStandaloneDeviceIdentity: async (_dir: string, device: bigint) =>
+    process.platform === "darwin"
+      ? "darwin-volume:11111111-2222-4333-8444-555555555555"
+      : String(device),
+}));
+
+const config = ServerConfig.layerTest(process.cwd(), { prefix: "chat-files-test-" }).pipe(
+  Layer.provide(NodeServices.layer),
+);
+const time = "2026-01-30T00:00:00.000Z";
+const request = (
+  threadId: string,
+  source: string,
+  options: {
+    part?: { revision: string; offset: number };
+    role?: "owner" | "guest";
+    rotated?: boolean;
+    messageId?: string;
+  } = {},
+) => {
+  let checks = 0;
+  return handleChatFileRequest.pipe(
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(
+        new Request(`http://localhost${CHAT_FILES_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            threadId,
+            messageId: options.messageId ?? threadId,
+            source,
+            part: options.part,
+          }),
+        }),
+      ),
+    ),
+    Effect.provideService(ServerAuth, {
+      authenticateHttpRequest: () =>
+        Effect.succeed({
+          role: options.role ?? "owner",
+          subject: "test",
+          sessionId: options.rotated ? String(++checks) : "same",
+        }),
+    } as never),
+    Effect.map((response) => HttpServerResponse.toWeb(response)),
+  );
+};
+const insert = (id: string, projectId: string | null, text: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO projection_threads (thread_id,project_id,title,created_at,updated_at) VALUES (${id},${projectId},'Chat',${time},${time})`;
+    yield* sql`INSERT INTO projection_thread_messages (message_id,thread_id,role,text,is_streaming,created_at,updated_at) VALUES (${id},${id},'assistant',${text},0,${time},${time})`;
+  });
+
+it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links", (it) => {
+  it.effect(
+    "opens old standalone links without a current provider and refuses stale versions",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const source = "notes%20one.md#L2C3";
+        yield* insert("old", null, "[Handoff][doc]\n\n[doc]: <notes one.md#L2C3>");
+        assert.equal((yield* request("old", source)).status, 404);
+        const store = yield* makeStandaloneWorkspaceStore;
+        assert.isNull(yield* store.readExisting(ThreadId.make("old")));
+        const cwd = yield* store.resolve(ThreadId.make("old"));
+        const file = path.join(cwd, "notes one.md");
+        yield* Effect.promise(() => writeFile(file, "# Report\nHello"));
+        assert.equal((yield* request("old", source, { role: "guest" })).status, 403);
+        assert.equal((yield* request("old", source, { rotated: true })).status, 403);
+        assert.equal((yield* request("old", source, { messageId: "missing" })).status, 404);
+        const response = yield* request("old", source);
+        assert.equal(response.status, 200);
+        const info = yield* Effect.promise(() => response.json());
+        assert.equal(info.path, file);
+        assert.equal(info.line, 2);
+        assert.equal(info.column, 3);
+        const part = { revision: info.revision, offset: 0 };
+        const data = yield* request("old", source, { part });
+        assert.equal(data.headers.get("cache-control"), "no-store");
+        assert.equal(data.headers.get("content-type"), "application/octet-stream");
+        assert.equal(yield* Effect.promise(() => data.text()), "# Report\nHello");
+        yield* Effect.promise(() => writeFile(file, "# Replacement"));
+        assert.equal((yield* request("old", source, { part })).status, 404);
+        assert.equal((yield* request("old", source)).status, 200);
+        yield* sql`UPDATE projection_threads SET deleted_at=${time} WHERE thread_id='old'`;
+        assert.equal((yield* request("old", source)).status, 404);
+      }),
+  );
+
+  it.effect(
+    "only serves saved assistant links inside a registered workspace, in bounded parts",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const base = (yield* ServerConfig).baseDir;
+        const dir = path.join(base, "project");
+        const external = path.join(base, "external.md");
+        const archive = path.join(dir, "archive.zip");
+        yield* Effect.promise(async () => {
+          await mkdir(dir);
+          await writeFile(external, "outside");
+          await writeFile(archive, new Uint8Array(CHAT_FILE_PART_BYTES + 1).fill(42));
+          await writeFile(path.join(dir, "example.md"), "sample");
+          await writeFile(path.join(dir, ".env"), "test");
+          await link(external, path.join(dir, "hard.md"));
+          if (process.platform !== "win32") await symlink(external, path.join(dir, "linked.md"));
+        });
+        const fileUrl = pathToFileURL(archive);
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES ('p','Project',${dir},'[]',${time},${time})`;
+        const forbidden = [
+          ".env",
+          "../external.md",
+          "%2E%2E/external.md",
+          "hard.md",
+          "linked.md",
+          "https://example.org/archive.zip",
+        ];
+        const text =
+          [...forbidden, "archive.zip", fileUrl.href]
+            .map((value) => `[File](<${value}>)`)
+            .join("\n") + '\n``[Sample](example.md)``\n:codex-file-citation{path="archive.zip:3"}';
+        yield* insert("project", "p", text);
+        for (const bad of [...forbidden, "example.md", "not-linked.md"])
+          assert.equal((yield* request("project", bad)).status, 404);
+        const source = fileUrl.pathname.replace(/^\/([a-z]:\/)/iu, "$1");
+        assert.equal((yield* request("project", source)).status, 200);
+        assert.equal((yield* request("project", "archive.zip:3")).status, 200);
+        const metadata = yield* request("project", "archive.zip");
+        const { revision } = yield* Effect.promise(() => metadata.json());
+        const part = { revision, offset: CHAT_FILE_PART_BYTES };
+        const last = yield* request("project", "archive.zip", { part });
+        assert.equal(yield* Effect.promise(() => last.text()), "*");
+        assert.equal((yield* request("project", source, { part })).status, 404);
+        yield* sql`UPDATE projection_thread_messages SET role='user' WHERE thread_id='project'`;
+        assert.equal((yield* request("project", "archive.zip", { part })).status, 404);
+      }),
+  );
+});

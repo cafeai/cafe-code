@@ -2,6 +2,17 @@
 
 Drop files into the composer, paste files, or use the attachment picker. Images keep their thumbnail previews; other files appear as compact filename/size pills in the composer, queue and conversation history. A message can contain files without any accompanying text.
 
+## Files linked in assistant replies
+
+Click a workspace file link to preview the current file beside the conversation. Drag the divider to resize the preview, expand it for more room, or press Escape while the preview has focus to return to the chat. On narrow screens the preview takes the whole chat pane. The Tasks rail returns when you close it.
+
+Choose **Settings → General → Open file links in** to use an external editor by default on the desktop. Cafe preserves a previously selected editor. Right-click a link to choose a different action for one file. You can also use the drawer toolbar to copy the path, download the file, or open or reveal it on the local computer. A remote workspace never sends its path to a local application.
+
+- Switch between **Preview** and **Source** for Markdown and HTML. HTML is a static, sandboxed rendering. Scripts, forms, navigation and external resources are disabled. Source code and SVG open as text.
+- PDF pages render locally. Supported images and videos open in the drawer. Archives and other binaries wait for **Download**. Transfers are limited to 64 MiB, text previews to 512 KiB and raster previews to 8 MiB.
+- Existing chats use the saved assistant link and its chat’s registered workspace. A moved, replaced or deleted file can make a link unavailable. Reopen the link to read the latest version. Cafe never rewrites old messages or creates a missing workspace for a preview.
+- Only an owner can fetch linked files. The server checks the saved message and workspace for each read. Hidden paths, parent traversal, symbolic links below the workspace, multiply linked files and common credential filenames are excluded. Ordinary web links continue to open in the browser.
+
 ## Files and previews
 
 All file extensions are accepted, including HTML, code, TeX, PDF, DOCX and unknown binary formats. Cafe uploads a snapshot to the selected environment, so the provider reads that copy even if the original file later changes. Existing workspace `@` references still point to workspace files.

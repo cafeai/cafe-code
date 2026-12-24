@@ -248,6 +248,10 @@ export const DevicePreferencesSchema = Schema.Struct({
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
+  // A missing device preference keeps an explicitly chosen desktop editor.
+  previewChatFiles: Schema.NullOr(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   chatCopyFormat: ChatCopyFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
   ),
@@ -287,6 +291,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   ambianceAtriumColor: Schema.optionalKey(TrimmedString),
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
   timestampFormat: Schema.optionalKey(TimestampFormat),
+  previewChatFiles: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
 });
 export type DevicePreferencesPatch = typeof DevicePreferencesPatch.Type;
@@ -352,6 +357,7 @@ export function extractDevicePreferences(
     ambianceAtriumColor: source.ambianceAtriumColor,
     sidebarThreadPreviewCount: source.sidebarThreadPreviewCount,
     timestampFormat: source.timestampFormat,
+    previewChatFiles: source.previewChatFiles,
     chatCopyFormat: source.chatCopyFormat,
   };
 }

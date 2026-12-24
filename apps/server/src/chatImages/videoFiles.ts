@@ -9,7 +9,7 @@ import {
   type ChatVideoMetadata,
 } from "@cafecode/contracts";
 import { readFully, withWorkspaceFile } from "./source.ts";
-import { parseVideoContainer } from "./videoContainer.ts";
+import { parseVideoContainer } from "@cafecode/shared/videoContainer";
 
 const COPY_BYTES = 1024 * 1024;
 const DIGEST = /^[0-9a-f]{64}$/u;

@@ -106,7 +106,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     section: section.newChats,
     keywords: (locale) =>
       uiText(
-        "default editor, VS Code, IDE, open files",
+        "default editor, VS Code, IDE, open files, preview, drawer",
         undefined,
         "settings search keywords",
         locale,

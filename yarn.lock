@@ -863,6 +863,7 @@ __metadata:
     micromark-util-decode-string: "npm:^2.0.1"
     micromark-util-types: "npm:^2.0.2"
     msw: "npm:2.15.0"
+    pdfjs-dist: "npm:6.3.289"
     playwright: "npm:^1.58.2"
     react: "npm:19.3.0"
     react-dom: "npm:19.3.0"

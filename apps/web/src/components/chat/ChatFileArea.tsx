@@ -1,0 +1,169 @@
+import type { EnvironmentId } from "@cafecode/contracts";
+import { uiText } from "@cafecode/shared/i18n";
+import { ChatFileContext, type OpenFile } from "./ChatFileLink";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useUiLocale } from "~/i18n";
+import { getLocalShellCapabilities } from "../../localCapabilities";
+import { ResizableRightPanel } from "../ResizableRightPanel";
+import { toastManager } from "../ui/toast";
+import { inspectFile, chooseFileAction, type ChatFileSelection } from "./chatFileAccess";
+
+const ChatFileDrawer = lazy(() => import("./ChatFileDrawer"));
+
+interface OpenPreview {
+  file: ChatFileSelection;
+  trigger: HTMLElement;
+  id: number;
+}
+
+export function ChatFileArea({
+  environmentId,
+  threadId,
+  visible,
+  preview,
+  children,
+}: {
+  environmentId: EnvironmentId;
+  threadId: string;
+  visible: boolean;
+  preview: boolean;
+  children: ReactNode;
+}) {
+  const locale = useUiLocale();
+  const [selected, setSelected] = useState<OpenPreview | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+  const next = useRef(0);
+  const active =
+    selected &&
+    visible &&
+    selected.file.environmentId === environmentId &&
+    selected.file.request.threadId === threadId
+      ? selected
+      : null;
+  // Retire pending menus and transfers on pane reuse, even when the visible
+  // chat has the same thread ID on another server. Never key the chat itself.
+  const [scope, setScope] = useState({ environmentId, threadId, visible });
+  const current = useRef<typeof scope | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  if (
+    scope.environmentId !== environmentId ||
+    scope.threadId !== threadId ||
+    scope.visible !== visible
+  ) {
+    setScope({ environmentId, threadId, visible });
+    setSelected(null);
+    setExpanded(false);
+  }
+  useLayoutEffect(() => {
+    current.current = scope;
+    return () => {
+      current.current = null;
+      pending.current?.abort();
+    };
+  }, [scope]);
+  useLayoutEffect(() => {
+    const node = area.current;
+    if (!node || !active) return;
+    const measure = () => setNarrow(node.getBoundingClientRect().width < 760);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active]);
+  const open = useCallback<OpenFile>(
+    (file, trigger, action) => {
+      if (
+        current.current !== scope ||
+        !visible ||
+        file.environmentId !== environmentId ||
+        file.request.threadId !== threadId
+      )
+        return;
+      pending.current?.abort();
+      const choice =
+        action ??
+        (preview || !getLocalShellCapabilities(environmentId).canOpenLocalEditor
+          ? "preview"
+          : "external");
+      if (choice === "preview") {
+        setSelected({ file, trigger, id: ++next.current });
+        return;
+      }
+      // Menu actions run exactly once on the original click, never from a
+      // mounting effect or a speculative render.
+      const controller = new AbortController();
+      pending.current = controller;
+      void inspectFile(file, controller.signal)
+        .then((info) => chooseFileAction(choice, file, info, controller.signal))
+        .then(() => {
+          if (choice === "copy" && !controller.signal.aborted)
+            toastManager.add({
+              type: "success",
+              title: uiText("Full path copied", undefined, undefined, locale),
+            });
+        })
+        .catch(() => {
+          if (!controller.signal.aborted)
+            toastManager.add({
+              type: "error",
+              title: uiText("File action unavailable", undefined, undefined, locale),
+              description: uiText(
+                "Preview the file to check its location and availability.",
+                undefined,
+                undefined,
+                locale,
+              ),
+            });
+        });
+    },
+    [scope, visible, environmentId, threadId, preview, locale],
+  );
+  const full = expanded || narrow;
+  return (
+    <ChatFileContext.Provider value={open}>
+      <div
+        ref={area}
+        className={`flex min-h-0 min-w-0 flex-1 ${active ? "[&>[data-chat-right-column]]:hidden" : ""} ${active && full ? "[&>[data-chat-column]]:hidden" : ""}`}
+      >
+        {children}
+        {active ? (
+          <ResizableRightPanel defaultWidth={520} preview={{ expanded: full }}>
+            <Suspense
+              fallback={
+                <div role="status" className="p-4 text-sm text-muted-foreground">
+                  {uiText("Loading file…", undefined, undefined, locale)}
+                </div>
+              }
+            >
+              <ChatFileDrawer
+                key={active.id}
+                file={active.file}
+                expanded={expanded}
+                narrow={narrow}
+                toggleExpanded={() => setExpanded((value) => !value)}
+                close={() => {
+                  setSelected(null);
+                  setExpanded(false);
+                  requestAnimationFrame(() => {
+                    if (current.current === scope && active.id === next.current)
+                      active.trigger.focus({ preventScroll: true });
+                  });
+                }}
+              />
+            </Suspense>
+          </ResizableRightPanel>
+        ) : null}
+      </div>
+    </ChatFileContext.Provider>
+  );
+}

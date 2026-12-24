@@ -1052,6 +1052,9 @@ function DefaultEditorSettingsRow() {
     () => uiPresentation.resolveEditorOpenOptions(navigator.platform, availableEditors),
     [availableEditors, uiPresentation],
   );
+  const preview =
+    settings.previewChatFiles ?? settings.defaultEditor === DEFAULT_EDITOR_SYSTEM_VALUE;
+  const previewLabel = uiText("Cafe Code preview", undefined, undefined, uiLocale);
   const defaultEditorOption =
     settings.defaultEditor === DEFAULT_EDITOR_SYSTEM_VALUE
       ? null
@@ -1066,24 +1069,36 @@ function DefaultEditorSettingsRow() {
       searchId="general.defaultEditor"
       title={uiText("Open file links in", undefined, undefined, uiLocale)}
       resetAction={
-        settings.defaultEditor !== DEFAULT_UNIFIED_SETTINGS.defaultEditor ? (
+        settings.defaultEditor !== DEFAULT_UNIFIED_SETTINGS.defaultEditor ||
+        settings.previewChatFiles !== null ? (
           <SettingResetButton
             label={uiText("default editor", undefined, undefined, uiLocale)}
             onClick={() =>
-              updateSettings({ defaultEditor: DEFAULT_UNIFIED_SETTINGS.defaultEditor })
+              updateSettings({
+                defaultEditor: DEFAULT_UNIFIED_SETTINGS.defaultEditor,
+                previewChatFiles: null,
+              })
             }
           />
         ) : null
       }
       control={
         <Select
-          value={settings.defaultEditor}
+          value={preview ? "cafe-preview" : settings.defaultEditor}
           onValueChange={(value) => {
+            if (value === "cafe-preview") {
+              // Retain the external editor for Open externally in the preview.
+              updateSettings({ previewChatFiles: true });
+              return;
+            }
             if (
               value === DEFAULT_EDITOR_SYSTEM_VALUE ||
               editorOptions.some((option) => option.value === value)
             ) {
-              updateSettings({ defaultEditor: value as DefaultEditorSelection });
+              updateSettings({
+                defaultEditor: value as DefaultEditorSelection,
+                previewChatFiles: false,
+              });
             }
           }}
         >
@@ -1093,13 +1108,19 @@ function DefaultEditorSettingsRow() {
           >
             <SelectValue>
               <DefaultEditorOptionLabel
-                Icon={defaultEditorOption?.Icon}
-                label={defaultEditorLabel}
+                Icon={preview ? undefined : defaultEditorOption?.Icon}
+                label={preview ? previewLabel : defaultEditorLabel}
                 testId="default-editor-selected-option"
               />
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="cafe-preview">
+              <DefaultEditorOptionLabel
+                label={previewLabel}
+                testId="default-editor-option-preview"
+              />
+            </SelectItem>
             <SelectItem hideIndicator value={DEFAULT_EDITOR_SYSTEM_VALUE}>
               <DefaultEditorOptionLabel
                 label={uiText("System default", undefined, undefined, uiLocale)}

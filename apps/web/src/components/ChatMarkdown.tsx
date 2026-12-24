@@ -38,6 +38,7 @@ import {
   decodeMarkdownLinkDestination,
   extractMarkdownLinkDestinations,
   remarkNativeFileDestinations,
+  parseMarkdownFileLink,
   resolveMarkdownFileLinkMeta,
   resolveMarkdownFileLinkTarget,
   rewriteMarkdownFileUriHref,
@@ -62,6 +63,7 @@ import { normalizeCodexFileCitations } from "../lib/codexFileCitations";
 import { MermaidBlock } from "./MermaidBlock";
 import { MarkdownTable } from "./MarkdownTableViewer";
 import { MarkdownImage, type MarkdownImageContext } from "./chat/MarkdownImage";
+import { ChatFileContext, ChatFileLink } from "./chat/ChatFileLink";
 import { MarkdownVideo } from "./chat/MarkdownVideo";
 
 class CodeHighlightErrorBoundary extends React.Component<
@@ -86,6 +88,7 @@ class CodeHighlightErrorBoundary extends React.Component<
 }
 
 interface ChatMarkdownProps {
+  documentPreview?: boolean;
   imageContext?: MarkdownImageContext | undefined;
   text: string;
   cwd: string | undefined;
@@ -328,6 +331,7 @@ interface UncachedShikiCodeBlockProps {
 }
 
 interface MarkdownRenderingContextValue {
+  documentPreview: boolean;
   directives: ReadonlyMap<string, CodexDirective> | undefined;
   diffThemeName: DiffThemeName;
   resolvedTheme: "dark" | "light";
@@ -388,6 +392,9 @@ function MarkdownImageElement({
   ...props
 }: ComponentProps<"img"> & ExtraProps) {
   const rendering = useContext(MarkdownRenderingContext);
+  // A preview is a document, not authority to fetch another local or
+  // remote resource. Preserve useful alt text without network access.
+  if (rendering?.documentPreview) return alt ? <span>{alt}</span> : null;
   const source = typeof src === "string" ? src : "";
   const Media = CHAT_VIDEO_SOURCE_PATTERN.test(source) ? MarkdownVideo : MarkdownImage;
   return rendering?.imageContext && (source.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(source)) ? (
@@ -399,10 +406,34 @@ function MarkdownImageElement({
 
 function MarkdownAnchor({ node: _node, href, ...props }: ComponentProps<"a"> & ExtraProps) {
   const rendering = useContext(MarkdownRenderingContext);
+  const openFile = useContext(ChatFileContext);
+  if (rendering?.documentPreview && (!href || !/^https?:\/\//iu.test(href))) {
+    return <span className={props.className}>{props.children}</span>;
+  }
   const fileLinkMeta =
     href && rendering
       ? resolveMarkdownFileLinkMeta(href, rendering.cwd, rendering.additionalWorkspaceRoots)
       : null;
+  const owner = rendering?.imageContext;
+  if (
+    href &&
+    openFile &&
+    owner &&
+    parseMarkdownFileLink(href) &&
+    !(rendering.cwd && fileLinkMeta?.openPolicy === "confirm")
+  ) {
+    return (
+      <ChatFileLink
+        open={openFile}
+        file={{
+          environmentId: owner.environmentId,
+          request: { threadId: owner.threadId, messageId: owner.messageId, source: href },
+        }}
+      >
+        {props.children}
+      </ChatFileLink>
+    );
+  }
   if (!fileLinkMeta || !rendering) {
     if (!href) {
       return <span className={props.className}>{props.children}</span>;
@@ -930,6 +961,7 @@ const MarkdownPiece = memo(function MarkdownPiece({
 const NO_PARENT_SUFFIXES: ReadonlyMap<string, string> = new Map();
 
 function ChatMarkdown({
+  documentPreview = false,
   imageContext,
   text,
   cwd,
@@ -942,6 +974,7 @@ function ChatMarkdown({
 }: ChatMarkdownProps) {
   const { resolvedTheme } = useTheme();
   const diffThemeName = resolveDiffThemeName(resolvedTheme);
+  const previewEnabled = useContext(ChatFileContext) !== null && !!imageContext;
   const { normalizedText, directives } = useMemo(() => {
     const projected = codexAssistantPhase
       ? prepareCodexDirectives(text, { phase: codexAssistantPhase, streaming: isStreaming })
@@ -949,8 +982,12 @@ function ChatMarkdown({
     // The optional final result footer is scheduler metadata, not transcript
     // prose. Strip only a fully validated marker from this derived rendering;
     // canonical message bytes remain available for exact-run reconciliation.
-    const source = stripScheduledFollowupResultForDisplay(projected?.text ?? text);
-    const withFileLinks = renderFileCitations ? normalizeCodexFileCitations(source, cwd) : source;
+    const source = documentPreview
+      ? text
+      : stripScheduledFollowupResultForDisplay(projected?.text ?? text);
+    const withFileLinks = renderFileCitations
+      ? normalizeCodexFileCitations(source, cwd, previewEnabled)
+      : source;
     const normalizedText = normalizeAroundMermaidFences(withFileLinks, (source) => {
       const citationNormalizedText = normalizeCodexCitations
         ? normalizeCodexCitationMarkers(source, { mode: "display" })
@@ -958,7 +995,16 @@ function ChatMarkdown({
       return normalizeChatMarkdownMath(citationNormalizedText);
     });
     return { normalizedText, directives: projected?.directives };
-  }, [codexAssistantPhase, cwd, isStreaming, normalizeCodexCitations, renderFileCitations, text]);
+  }, [
+    codexAssistantPhase,
+    cwd,
+    documentPreview,
+    isStreaming,
+    normalizeCodexCitations,
+    previewEnabled,
+    renderFileCitations,
+    text,
+  ]);
   const markdownFileLinkMetaByHref = useMemo(() => {
     const metaByHref = new Map<
       string,
@@ -980,6 +1026,7 @@ function ChatMarkdown({
   }, [markdownFileLinkMetaByHref]);
   const renderingContext = useMemo(
     () => ({
+      documentPreview,
       directives,
       diffThemeName,
       resolvedTheme,
@@ -991,6 +1038,7 @@ function ChatMarkdown({
       fileLinkParentSuffixByPath,
     }),
     [
+      documentPreview,
       directives,
       diffThemeName,
       resolvedTheme,

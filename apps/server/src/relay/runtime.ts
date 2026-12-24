@@ -167,6 +167,7 @@ export function isRelayAppRoute(method: string, path: string, rpc = false): bool
     /^\/api\/attachments(?:\/[^/]+(?:\/(?:retain|discard))?)?$/.test(pathname)
   )
     return true;
+  if (pathname === "/api/chat-files" && method === "POST") return true;
   if (pathname === "/api/branding/sidebar-image" && method === "POST") return true;
   const authRoutes = new Set([
     "GET /api/auth/session",

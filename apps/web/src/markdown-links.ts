@@ -1,3 +1,4 @@
+import { encodeCitationPath } from "@cafecode/shared/codexFileCitations";
 import { decodeString } from "micromark-util-decode-string";
 
 import { formatWorkspaceRelativePath } from "./filePathDisplay";
@@ -405,10 +406,9 @@ function hasExternalScheme(path: string): boolean {
   return !POSITION_ONLY_PATTERN.test(rest);
 }
 
-export function resolveMarkdownFileLinkTarget(
-  href: string | undefined,
-  cwd?: string,
-): string | null {
+/** Recognize a file before resolving its base. Standalone chats deliberately
+ * keep the base on the server, so lack of a renderer cwd is not a web URL. */
+export function parseMarkdownFileLink(href: string | undefined): string | null {
   if (!href) return null;
   const rawHref = normalizeMarkdownLinkDestination(href);
   if (rawHref.length === 0 || rawHref.startsWith("#")) return null;
@@ -434,9 +434,20 @@ export function resolveMarkdownFileLinkTarget(
     return null;
   }
 
-  if (!isLikelyPathCandidate(decodedPath)) return null;
+  if (
+    !isLikelyPathCandidate(decodedPath) &&
+    !/^[\p{L}\p{N}\p{M}._() /-]+\.[\p{L}\p{N}_-]+(?::\d+){0,2}$/u.test(decodedPath)
+  )
+    return null;
+  return appendLineColumnFromHash(decodedPath, decodedHash);
+}
 
-  const pathWithPosition = appendLineColumnFromHash(decodedPath, decodedHash);
+export function resolveMarkdownFileLinkTarget(
+  href: string | undefined,
+  cwd?: string,
+): string | null {
+  const pathWithPosition = parseMarkdownFileLink(href);
+  if (!pathWithPosition) return null;
   if (!isRelativePath(pathWithPosition)) {
     return pathWithPosition;
   }
@@ -458,7 +469,11 @@ function basenameOfPath(path: string): string {
 }
 
 /** Encode a literal native citation path for the ordinary Markdown link policy. */
-export function formatMarkdownFileCitation(path: string, cwd?: string): string | null {
+export function formatMarkdownFileCitation(
+  path: string,
+  cwd?: string,
+  standalone = false,
+): string | null {
   if (
     !path.trim() ||
     /[\p{Cc}\p{Cs}]/u.test(path) ||
@@ -467,9 +482,10 @@ export function formatMarkdownFileCitation(path: string, cwd?: string): string |
     return null;
   }
 
-  const encoded = encodeURIComponent(path).replaceAll("%2F", "/").replaceAll("%3A", ":");
+  const encoded = encodeCitationPath(path);
   const href = isRelativePath(path) && !isLikelyPathCandidate(path) ? `./${encoded}` : encoded;
-  const target = resolveMarkdownFileLinkTarget(href, cwd);
+  const target =
+    resolveMarkdownFileLinkTarget(href, cwd) ?? (standalone ? parseMarkdownFileLink(href) : null);
   if (!target) return null;
 
   const basename = basenameOfPath(splitPathAndPosition(target).path);

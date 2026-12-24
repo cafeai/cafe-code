@@ -43,14 +43,22 @@ function releaseResizeDrag(drag: ResizeDrag): void {
 /** One resize owner for the shared Tasks/plan column; its children keep their identity. */
 export const ResizableRightPanel = forwardRef<
   HTMLDivElement,
-  { children: ReactNode; defaultWidth?: number | undefined }
->(function ResizableRightPanel({ children, defaultWidth = DEFAULT_CHAT_RIGHT_PANEL_WIDTH }, ref) {
+  { children: ReactNode; defaultWidth?: number | undefined; preview?: { expanded: boolean } }
+>(function ResizableRightPanel(
+  { children, preview, defaultWidth = DEFAULT_CHAT_RIGHT_PANEL_WIDTH },
+  ref,
+) {
   const uiLocale = useUiLocale();
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   const drag = useRef<ResizeDrag | null>(null);
-  const preferredWidth = useUiStateStore((state) => state.chatRightPanelWidth);
-  const setPreferredWidth = useUiStateStore((state) => state.setChatRightPanelWidth);
+  // File previews borrow the resize behavior but never read or overwrite
+  // the saved Tasks width. Expanding keeps the same mounted scroll owner.
+  const sidebarWidth = useUiStateStore((state) => state.chatRightPanelWidth);
+  const setSidebarWidth = useUiStateStore((state) => state.setChatRightPanelWidth);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
+  const preferredWidth = preview ? previewWidth : sidebarWidth;
+  const setPreferredWidth = preview ? setPreviewWidth : setSidebarWidth;
   const [containerWidth, setContainerWidth] = useState(
     DEFAULT_CHAT_RIGHT_PANEL_WIDTH + MIN_CHAT_COLUMN_WIDTH,
   );
@@ -115,14 +123,20 @@ export const ResizableRightPanel = forwardRef<
       ref={panel}
       id={id}
       tabIndex={-1}
-      data-chat-right-column="true"
+      data-chat-right-column={preview ? undefined : "true"}
+      data-chat-file-panel={preview ? "true" : undefined}
       className="relative flex min-h-0 shrink-0 flex-col border-l border-border-subtle bg-card animate-enter-from-end"
-      style={{ width }}
+      style={{ width: preview?.expanded ? "100%" : width }}
     >
       <div
+        hidden={preview?.expanded}
         role="separator"
         tabIndex={0}
-        aria-label={uiText("Resize Sidebar", undefined, undefined, uiLocale)}
+        aria-label={
+          preview
+            ? uiText("Resize file preview", undefined, undefined, uiLocale)
+            : uiText("Resize Sidebar", undefined, undefined, uiLocale)
+        }
         aria-controls={id}
         aria-orientation="vertical"
         aria-valuemin={Math.round(bounds.min)}
