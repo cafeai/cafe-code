@@ -3,11 +3,12 @@
 import { link, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { CHAT_FILE_PART_BYTES, CHAT_FILES_PATH, ThreadId } from "@cafecode/contracts";
+import { CHAT_FILE_PART_BYTES, CHAT_FILES_PATH, ChatFileInfo, ThreadId } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { vi } from "vitest";
@@ -31,6 +32,9 @@ const config = ServerConfig.layerTest(process.cwd(), { prefix: "chat-files-test-
   Layer.provide(NodeServices.layer),
 );
 const time = "2026-01-30T00:00:00.000Z";
+// Validate the actual wire response, including the revision required for the next read.
+const readInfo = (response: Response) =>
+  Effect.promise(async () => Schema.decodeUnknownSync(ChatFileInfo)(await response.json()));
 const request = (
   threadId: string,
   source: string,
@@ -95,7 +99,7 @@ it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links",
         assert.equal((yield* request("old", source, { messageId: "missing" })).status, 404);
         const response = yield* request("old", source);
         assert.equal(response.status, 200);
-        const info = yield* Effect.promise(() => response.json());
+        const info = yield* readInfo(response);
         assert.equal(info.path, file);
         assert.equal(info.line, 2);
         assert.equal(info.column, 3);
@@ -152,7 +156,7 @@ it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links",
         assert.equal((yield* request("project", source)).status, 200);
         assert.equal((yield* request("project", "archive.zip:3")).status, 200);
         const metadata = yield* request("project", "archive.zip");
-        const { revision } = yield* Effect.promise(() => metadata.json());
+        const { revision } = yield* readInfo(metadata);
         const part = { revision, offset: CHAT_FILE_PART_BYTES };
         const last = yield* request("project", "archive.zip", { part });
         assert.equal(yield* Effect.promise(() => last.text()), "*");
