@@ -1718,13 +1718,20 @@ describe("MessagesTimeline with real LegendList", () => {
         expect(bounds().height).toBeGreaterThan(originalHeight);
         expect(state().sizeAtIndex(index)).toBe(Math.round(bounds().height));
       });
-      // A no-op at the current offset would not deliver a scroll event and
-      // could leave the list using its immediate data-change measurement path.
+      // A direct scrollTop assignment does not signal review intent. A pending
+      // tail alignment can undo it before the list observes the movement.
+      // Use the same native gesture as the other review fixtures and require
+      // both a physical scroll and the list's receipt before changing layout.
       const previousTop = scroller.scrollTop;
-      const offset = tailDistance(scroller) < 24 ? 48 : 12;
-      scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - offset;
+      await owner.own(() =>
+        reviewWithNativeWheel(scroller, -120, () => {
+          owner.assertActive();
+          expect(readScroller(listRef)).toBe(scroller);
+        }),
+      );
       await owner.waitFor(() => {
-        expect(scroller.scrollTop).not.toBe(previousTop);
+        expect(host.querySelector('[data-real-list-following="false"]')).not.toBeNull();
+        expect(scroller.scrollTop).toBeLessThan(previousTop);
         expect(state().scroll).toBe(scroller.scrollTop);
       });
       const wrappedHeight = bounds().height;
