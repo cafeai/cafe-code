@@ -39,6 +39,10 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
+// Keep every adapter scope *inside* this layer. The fixture child holds its
+// working directory until native close. If its finalizer belongs to the outer
+// test scope, Windows refuses the layer's earlier directory removal and POSIX
+// can unlink the trace while the child is still writing it.
 const layer = ServerConfig.layerTest(process.cwd(), { prefix: "cafe-muse-adapter-" }).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
@@ -116,7 +120,7 @@ it.live(
       const opened = yield* isolated.adapter.startSession(isolated.start);
       assert.equal(opened.providerInstanceId, instanceId);
       yield* isolated.adapter.stopSession(threadId);
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("projects only a refresh hint from a valid live usage observation", () =>
@@ -131,7 +135,7 @@ it.live("projects only a refresh hint from a valid live usage observation", () =
     assert.equal(hints[0]?.subagentRuntimeId, session.subagentRuntimeId);
     assert.equal(hints[0]?.turnId, turn.turnId);
     assert.notInclude(encodeCursor(events), "internal-tier");
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("streams once, joins close and resumes the exact native conversation without replay", () =>
@@ -169,7 +173,7 @@ it.live("streams once, joins close and resumes the exact native conversation wit
       events.filter((e) => e.type === "turn.completed"),
       1,
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("sends chat-owned image bytes once and rejects foreign files before turn admission", () =>
@@ -199,7 +203,7 @@ it.live("sends chat-owned image bytes once and rejects foreign files before turn
       (yield* calls).filter((x) => x === "turn/start"),
       1,
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("keeps foreground completion live and interrupts only the admitted turn", () =>
@@ -216,7 +220,7 @@ it.live("keeps foreground completion live and interrupts only the admitted turn"
       (yield* calls).filter((x) => x.startsWith("turn/")),
       ["turn/start", "turn/interrupt"],
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("answers a presented question once, with native settlement", () =>
@@ -235,7 +239,7 @@ it.live("answers a presented question once, with native settlement", () =>
       (yield* calls).filter((x) => x === "userInput/answer"),
       1,
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live(
@@ -258,7 +262,7 @@ it.live(
         assert.notInclude(batch, "turn/start");
         assert.isFalse(yield* adapter.hasSession(threadId));
       }
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("rejects mismatched resumes, unsupported effort and unconfirmed background idleness", () =>
@@ -289,7 +293,7 @@ it.live("rejects mismatched resumes, unsupported effort and unconfirmed backgrou
       (yield* calls).filter((x) => ["turn/start", "session/start", "session/resume"].includes(x)),
       ["session/start", "session/resume"],
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live(
@@ -315,7 +319,7 @@ it.live(
           ++count,
         );
       }
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 const steer = (expectedTurnId: TurnId, intentSequence = 31) => ({
@@ -357,7 +361,7 @@ it.live("matches one native insertion before the ACK and ignores a repeated item
       (yield* calls).filter((x) => x.startsWith("turn/")),
       ["turn/start", "turn/steer"],
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("groups two pending steers in the exact native successor and stops that successor", () =>
@@ -396,7 +400,7 @@ it.live("groups two pending steers in the exact native successor and stops that 
       (yield* calls).filter((x) => x.startsWith("turn/")),
       ["turn/start", "turn/steer", "turn/steer", "turn/interrupt"],
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live("reclaims unconsumed steers before Stop and requires individual unqueue events", () =>
@@ -421,7 +425,7 @@ it.live("reclaims unconsumed steers before Stop and requires individual unqueue 
       (yield* calls).filter((x) => x.startsWith("turn/")),
       ["turn/start", "turn/steer", "turn/steer", "turn/unqueue", "turn/unqueue", "turn/interrupt"],
     );
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live(
@@ -454,7 +458,7 @@ it.live(
         );
         yield* adapter.stopSession(threadId);
       }
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.live(
@@ -495,5 +499,5 @@ it.live(
           events.some((e) => e.type === receiptKind && e.payload.outcome === "submitted"),
         );
       }
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
