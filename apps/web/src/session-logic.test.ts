@@ -3048,6 +3048,32 @@ describe("deriveWorkLogEntries", () => {
     );
   });
 
+  it("shows an OpenCode command instead of the output it saves as its detail", () => {
+    const [entry] = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "opencode-command",
+          kind: "tool.completed",
+          summary: "bash",
+          payload: {
+            itemType: "command_execution",
+            detail: "total 24\nREADME.md",
+            data: {
+              tool: "bash",
+              state: {
+                status: "completed",
+                input: { command: "ls -la" },
+                output: "total 24\nREADME.md",
+              },
+            },
+          },
+        }),
+      ],
+      undefined,
+    );
+    expect(entry?.command).toBe("ls -la");
+  });
+
   it("extracts command text from command detail when structured command metadata is missing", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({
@@ -3522,6 +3548,184 @@ describe("deriveWorkLogEntries", () => {
     expect(entries.find((entry) => entry.id === "codex-dynamic-complete")).toMatchObject({
       detail: 'workspace.read_file: {"path":"/workspace/README.md"}',
       itemType: "dynamic_tool_call",
+    });
+  });
+
+  it("recovers Gemini/Antigravity call_mcp_tool details from both legacy command_execution and mcp_tool_call rows", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "legacy-mcp-updated",
+        kind: "tool.updated",
+        sequence: 1,
+        summary: "Ran command",
+        payload: {
+          itemId: "call_colab_1",
+          itemType: "command_execution",
+          status: "inProgress",
+          title: "Ran command",
+          data: {
+            toolCallId: "call_colab_1",
+            kind: "execute",
+            rawInput: {
+              ServerName: "colaboratory",
+              ToolName: "create_runtime",
+              Arguments: { runtime: { accelerator: "A100" }, token: "secret-token-value" },
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "legacy-mcp-failed",
+        kind: "tool.completed",
+        sequence: 2,
+        summary: "Ran command",
+        payload: {
+          itemId: "call_colab_1",
+          itemType: "command_execution",
+          status: "failed",
+          title: "Ran command",
+          data: {
+            toolCallId: "call_colab_1",
+            kind: "execute",
+            rawInput: {
+              ServerName: "colaboratory",
+              ToolName: "create_runtime",
+              Arguments: { runtime: { accelerator: "A100" }, token: "secret-token-value" },
+            },
+            rawOutput: 'calling "tools/call": Bad Gateway',
+          },
+        },
+      }),
+      makeActivity({
+        id: "legacy-mcp-running-only",
+        kind: "tool.updated",
+        sequence: 3,
+        summary: "Ran command",
+        payload: {
+          itemId: "call_colab_2",
+          itemType: "command_execution",
+          status: "inProgress",
+          title: "Ran command",
+          data: {
+            toolCallId: "call_colab_2",
+            kind: "execute",
+            rawInput: {
+              ServerName: "colaboratory",
+              ToolName: "list_runtimes",
+              Arguments: {},
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "legacy-cafe-mcp",
+        kind: "tool.completed",
+        sequence: 4,
+        summary: "Ran command",
+        payload: {
+          itemId: "call_cafe_1",
+          itemType: "command_execution",
+          status: "completed",
+          title: "Ran command",
+          data: {
+            toolCallId: "call_cafe_1",
+            kind: "execute",
+            rawInput: {
+              ServerName: "cafe-code-0852bda219dd4d79",
+              ToolName: "get_cafe_context",
+              Arguments: {},
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "new-cafe-mcp",
+        kind: "tool.completed",
+        sequence: 5,
+        summary: "MCP tool call",
+        payload: {
+          itemId: "call_cafe_2",
+          itemType: "mcp_tool_call",
+          status: "completed",
+          title: "MCP tool call",
+          detail: 'cafe-code-7c4fe63770524b23.get_thread: {"messageLimit":20}',
+          data: {
+            toolCallId: "call_cafe_2",
+            kind: "execute",
+            rawInput: {
+              ServerName: "cafe-code-7c4fe63770524b23",
+              ToolName: "get_thread",
+              Arguments: { messageLimit: 20 },
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "real-shell-command",
+        kind: "tool.completed",
+        sequence: 6,
+        summary: "Ran command",
+        payload: {
+          itemId: "call_shell_1",
+          itemType: "command_execution",
+          status: "completed",
+          title: "Ran command",
+          detail: "colab usage",
+          data: {
+            toolCallId: "call_shell_1",
+            kind: "execute",
+            command: "colab usage",
+            rawInput: {
+              CommandLine: "colab usage",
+            },
+          },
+        },
+      }),
+    ];
+
+    const entries = deriveWorkLogEntries(activities, undefined);
+    expect(entries).toHaveLength(5);
+
+    const failedColab = entries.find((entry) => entry.toolCallId === "call_colab_1");
+    expect(failedColab).toMatchObject({
+      itemType: "mcp_tool_call",
+      toolTitle: "MCP tool call",
+      detail:
+        'colaboratory.create_runtime: {"runtime":{"accelerator":"A100"},"token":"[redacted]"}',
+      failed: true,
+      failureDetail: 'calling "tools/call": Bad Gateway',
+    });
+    expect(failedColab?.command).toBeUndefined();
+    expect(failedColab?.displayLabel).toBeUndefined();
+
+    const runningColab = entries.find((entry) => entry.toolCallId === "call_colab_2");
+    expect(runningColab).toMatchObject({
+      itemType: "mcp_tool_call",
+      label: "MCP tool call",
+      toolTitle: "MCP tool call",
+      detail: "colaboratory.list_runtimes",
+    });
+
+    const cafeContext = entries.find((entry) => entry.toolCallId === "call_cafe_1");
+    expect(cafeContext).toMatchObject({
+      itemType: "mcp_tool_call",
+      cafeMcp: { tool: "get_cafe_context", state: "completed" },
+      detail: "cafe-code-0852bda219dd4d79.get_cafe_context",
+    });
+    expect(workLogDisplayToolTitle(cafeContext!)).toBe("Viewed Cafe Code chat context");
+
+    const cafeThread = entries.find((entry) => entry.toolCallId === "call_cafe_2");
+    expect(cafeThread).toMatchObject({
+      itemType: "mcp_tool_call",
+      cafeMcp: { tool: "get_thread", state: "completed" },
+      detail: 'cafe-code-7c4fe63770524b23.get_thread: {"messageLimit":20}',
+    });
+    expect(workLogDisplayToolTitle(cafeThread!)).toBe("Viewed Cafe Code thread");
+
+    const shellCmd = entries.find((entry) => entry.toolCallId === "call_shell_1");
+    expect(shellCmd).toMatchObject({
+      itemType: "command_execution",
+      command: "colab usage",
     });
   });
 

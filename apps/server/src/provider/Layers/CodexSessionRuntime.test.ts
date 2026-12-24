@@ -341,15 +341,17 @@ function makeInMemoryGoalPeer(config?: {
                         : opened
                       : request.method === "thread/read"
                         ? { thread }
-                        : request.method === "thread/turns/list"
-                          ? { data: [], nextCursor: null }
-                          : request.method === "thread/goal/get"
-                            ? { goal: defaultGoalRecord }
-                            : request.method === "thread/goal/set"
-                              ? { goal: { ...defaultGoalRecord, ...request.params } }
-                              : request.method === "thread/goal/clear"
-                                ? { cleared: true }
-                                : {};
+                        : request.method === "turn/start"
+                          ? { turn: { id: "secret-test-turn", status: "inProgress", items: [] } }
+                          : request.method === "thread/turns/list"
+                            ? { data: [], nextCursor: null }
+                            : request.method === "thread/goal/get"
+                              ? { goal: defaultGoalRecord }
+                              : request.method === "thread/goal/set"
+                                ? { goal: { ...defaultGoalRecord, ...request.params } }
+                                : request.method === "thread/goal/clear"
+                                  ? { cleared: true }
+                                  : {};
                 yield* Queue.offer(
                   output,
                   encoder.encode(
@@ -1270,6 +1272,7 @@ for (const scenario of ["fresh", "resume", "active-resume", "stop", "refused"] a
     Effect.gen(function* () {
       const stopDuringSecretRefresh = scenario === "stop";
       const secretRefreshRefused = scenario === "refused";
+      const runnerInstructions = "Current exact runner: /synthetic/current/connection.json";
       const peer = yield* makeInMemoryGoalPeer({
         activeResume: scenario === "active-resume",
         stopDuringSecretRefresh,
@@ -1288,7 +1291,8 @@ for (const scenario of ["fresh", "resume", "active-resume", "stop", "refused"] a
         cwd: process.cwd(),
         runtimeMode: "full-access",
         ...(scenario !== "fresh" ? { resumeCursor: { threadId: nativeGoalThreadId } } : {}),
-        secretRunnerInstructions: "Current exact runner: /synthetic/current/connection.json",
+        customInstructions: runnerInstructions,
+        secretRunnerInstructions: runnerInstructions,
       }).pipe(
         Effect.provideService(Scope.Scope, fixtureRuntimeScope),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
@@ -1345,6 +1349,23 @@ for (const scenario of ["fresh", "resume", "active-resume", "stop", "refused"] a
           false,
         );
       }
+      if (scenario === "active-resume") return;
+      const opening = peer.calls.find(
+        (call) => call.method === "thread/start" || call.method === "thread/resume",
+      );
+      assert.ok(String(opening?.params?.developerInstructions).includes(runnerInstructions));
+      yield* runtime.sendTurn({ input: "Continue", interactionMode: "default", effort: "medium" });
+      const turn = peer.calls.find((call) => call.method === "turn/start");
+      assert.ok(turn?.params?.collaborationMode);
+      assert.equal(
+        encodeProviderJsonString(turn.params.collaborationMode).includes(runnerInstructions),
+        scenario !== "fresh",
+      );
+      assert.equal(encodeProviderJsonString(turn.params.input).includes(runnerInstructions), false);
+      assert.equal(
+        peer.calls.filter((call) => call.method === "thread/inject_items").length,
+        refresh.length,
+      );
     }),
   );
 }

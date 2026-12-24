@@ -1,5 +1,5 @@
 import { uiText } from "@cafecode/shared/i18n";
-import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import { extractAcpMcpToolCall, summarizeToolArguments } from "@cafecode/shared/toolActivity";
 import { isMcpToolPayloadFailed } from "./codexMcpPresentation";
 
 /** Presentation only. Recognizing an invocation name never authenticates its
@@ -110,7 +110,11 @@ function readVisualizationTitlePreview(
   data: unknown,
   rawInput: unknown,
 ): string | undefined {
-  let args = own(item, "arguments") ?? own(data, "input") ?? own(rawInput, "tool_input");
+  let args =
+    own(item, "arguments") ??
+    own(data, "input") ??
+    own(rawInput, "tool_input") ??
+    own(rawInput, "Arguments");
   if (typeof args === "string") {
     try {
       args = args.length <= 65_536 ? JSON.parse(args) : null;
@@ -138,11 +142,15 @@ export function readCafeMcpInvocation(
   const rawServer = own(item, "server") ?? own(item, "namespace");
   const server = text(rawServer);
   const itemTool = text(own(item, "tool"));
+  const acpMcp =
+    rawServer === undefined && itemTool === undefined ? extractAcpMcpToolCall(data) : undefined;
   const name =
     text(own(data, "toolName")) ?? text(own(data, "tool")) ?? text(own(rawInput, "tool_name"));
   let resolved: CafeMcpTool | null = null;
   if (server && itemTool) {
     resolved = resolveCafeToolForServer(server, itemTool);
+  } else if (acpMcp) {
+    resolved = resolveCafeToolForServer(acpMcp.server, acpMcp.tool);
   } else if (rawServer === undefined && itemTool === undefined && name) {
     const match =
       encodedManagement.exec(name) ??
@@ -152,7 +160,14 @@ export function readCafeMcpInvocation(
       resolved = resolveCafeToolForServer(match.groups.server, match.groups.tool);
     }
   }
-  if (server === undefined && itemTool === undefined && name === undefined) return undefined;
+  if (
+    server === undefined &&
+    itemTool === undefined &&
+    acpMcp === undefined &&
+    name === undefined
+  ) {
+    return undefined;
+  }
   const preview =
     resolved === "publish_visualization"
       ? readVisualizationTitlePreview(item, data, rawInput)
@@ -160,7 +175,7 @@ export function readCafeMcpInvocation(
   return {
     tool: resolved,
     ...(preview ? { preview } : {}),
-    failed: isMcpToolPayloadFailed(payload, item, server),
+    failed: isMcpToolPayloadFailed(payload, item, server ?? acpMcp?.server),
   };
 }
 

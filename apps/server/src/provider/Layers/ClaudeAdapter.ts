@@ -43,7 +43,6 @@ import {
   readVisualizationSessionBroker,
   type VisualizationSessionBinding,
 } from "../../visualizations/sessionRuntime.ts";
-import { GENERATED_VISUALIZATION_INSTRUCTIONS } from "../../visualizations/mcp.ts";
 import {
   deleteSession,
   forkSession,
@@ -916,6 +915,8 @@ interface ClaudeTaskBinding {
   readonly historyId?: string;
   /** First observed native conversation for this task incarnation, never a live-slot fallback. */
   readonly historyResumeSessionId?: string;
+  /** The assignment from task_started survives changing progress descriptions. */
+  readonly assignmentLabel?: string;
   readonly description?: string;
   /** A fallback/recovery description cannot supersede a native lifecycle title. */
   readonly provisionalDescription: boolean;
@@ -1554,6 +1555,7 @@ function upsertClaudeTaskBinding(
     readonly historyId?: string | undefined;
     /** Explicit retained root; null preserves known-unknown ownership on restoration. */
     readonly historyResumeSessionId?: string | null;
+    readonly assignmentLabel?: string | undefined;
     readonly description?: string | undefined;
     readonly provisionalDescription?: boolean | undefined;
     readonly provisionalTaskIdentity?: boolean | undefined;
@@ -1698,6 +1700,9 @@ function upsertClaudeTaskBinding(
     (previous !== undefined &&
       input.nativeRunId !== undefined &&
       input.nativeRunId !== previous.nativeRunId);
+  const assignmentLabel =
+    claudeSubagentDisplayLine(input.assignmentLabel, CLAUDE_SUBAGENT_LABEL_LIMIT) ??
+    (taskOwnerRevoked ? undefined : previous?.assignmentLabel);
   const taskOwner =
     !isSubagent && !taskOwnerRevoked && (!previous || previous.taskId === input.taskId)
       ? previous !== undefined
@@ -1739,6 +1744,7 @@ function upsertClaudeTaskBinding(
     ...(toolUseKey ? { toolUseKey } : {}),
     ...(historyId ? { historyId } : {}),
     ...(historyResumeSessionId ? { historyResumeSessionId } : {}),
+    ...(assignmentLabel ? { assignmentLabel } : {}),
     ...(description ? { description } : {}),
     provisionalDescription,
     provisionalTaskIdentity,
@@ -1822,6 +1828,7 @@ function restoreClaudeRetainedTaskBinding(
     // Generic map eviction is not a new task incarnation. Carry the original
     // root explicitly, including unknown, instead of borrowing the live slot.
     historyResumeSessionId: retained.historyResumeSessionId ?? null,
+    assignmentLabel: retained.assignmentLabel,
     ...(retained.description ? { description: retained.description } : {}),
     provisionalDescription: retained.provisionalDescription,
     provisionalTaskIdentity: retained.provisionalTaskIdentity,
@@ -2867,6 +2874,7 @@ function claudeSubagentStartedAtFromUsage(createdAt: string, usage: unknown): st
 }
 
 function claudeSubagentLabel(binding: ClaudeTaskBinding): string | undefined {
+  if (binding.assignmentLabel) return binding.assignmentLabel;
   const description = claudeSubagentDisplayLine(binding.description, CLAUDE_SUBAGENT_LABEL_LIMIT);
   if (description) return description;
   const role = claudeSubagentDisplayLine(binding.subagentType, CLAUDE_SUBAGENT_ROLE_LIMIT);
@@ -3710,7 +3718,7 @@ export function resolveClaudeModelSessionOptions(
     apiModelId: modelSelection ? resolveClaudeApiModelId(modelSelection) : undefined,
     selectedContextWindowTokens: resolveClaudeSelectedContextWindowTokens(modelSelection),
     effectiveEffort: getEffectiveClaudeAgentEffort(effort),
-    agentProgressSummaries: agentProgressSummaries !== false,
+    agentProgressSummaries: agentProgressSummaries === true,
     settings: {
       ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
       // An explicit false must override a persisted Claude fast-mode setting.
@@ -9698,6 +9706,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         }
         startedBinding = upsertClaudeTaskBinding(context, {
           awaitingRunStart: false,
+          assignmentLabel: startedBinding.isSubagent ? nativeDescription : undefined,
           retiredToolUseKeys,
           incarnationRequiresToolUseId:
             reusedNativeTaskId || priorBinding?.incarnationRequiresToolUseId === true,
@@ -12272,7 +12281,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             command: binding.launch.command,
             args: [...binding.launch.args],
             env: { ...binding.launch.env },
-            alwaysLoad: true,
+            // Leave the large management catalog eligible for native tool
+            // search. Keep scheduling and the visualization guide on turn one.
+            ...(binding === managementBinding ? {} : { alwaysLoad: true }),
           },
         ]),
       );
@@ -12323,6 +12334,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         threadId,
         nativeVersion,
         runnerInvocation: secretRunner.invocation,
+        resuming: existingResumeSessionId !== undefined,
         isCurrent: () =>
           startedContext === undefined
             ? !sessionTransferred
@@ -12389,15 +12401,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           preset: "claude_code",
           append:
             cafeInstructions +
-            secretRunner.instructions +
-            (visualizationBinding ? `\n\n${GENERATED_VISUALIZATION_INSTRUCTIONS}` : ""),
+            (managementBinding
+              ? "\n\nIf needed, search for Cafe management tools for chats, projects, provider usage, settings, plugins or schedules in other chats."
+              : "") +
+            secretRunner.instructions,
         },
         settingSources: [...CLAUDE_SETTING_SOURCES],
         // SDK 0.3.288 supports per-query stdio MCP configuration. Leave
         // strictMcpConfig and permission allowlists unset: user/project MCP
         // sources and the existing permission callback remain authoritative.
-        // alwaysLoad makes this small built-in catalog discoverable on the
-        // first turn without granting permission to invoke any of its tools.
         // https://code.claude.com/docs/en/agent-sdk/mcp
         ...(Object.keys(claudeMcpServers).length > 0
           ? {
@@ -12453,10 +12465,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // main assistant transcript. Agent SDK 0.3.225 also fixes the matching
         // headless worker-resume path after background Bash/Monitor completion.
         forwardSubagentText: true,
-        // Upstream documents this as the CLI-supported way to receive
-        // periodic AI-written summaries for long-running subagents. Without it,
-        // Claude can be doing real background work while Cafe only sees sparse
-        // task/tool lifecycle frames, which makes long turns look silent.
+        // Periodic AI summaries incur separate model calls. Native task,
+        // tool and child text events continue independently of this opt-in.
         agentProgressSummaries,
         canUseTool,
         onElicitation,

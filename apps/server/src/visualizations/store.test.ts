@@ -1394,8 +1394,8 @@ it.layer(services)("immutable private visualization store", (it) => {
         assert.deepEqual(tools.tools.map((tool) => tool.name).toSorted(), [
           "publish_visualization",
         ]);
-        // Discovery must carry the same authoring and privacy guidance as the
-        // supported provider instruction channels, without a divergent copy.
+        // Keep even the end of the guide within Claude's description budget.
+        assert.ok(Buffer.byteLength(GENERATED_VISUALIZATION_INSTRUCTIONS, "utf8") <= 4096);
         assert.deepEqual(
           tools.tools.map((tool) => tool.description),
           [GENERATED_VISUALIZATION_INSTRUCTIONS],

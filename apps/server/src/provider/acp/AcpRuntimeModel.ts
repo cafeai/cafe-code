@@ -7,6 +7,8 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 import {
   classifySearchToolActivity,
   deriveToolActivityPresentation,
+  extractAcpMcpToolCall,
+  formatMcpToolCallDetail,
 } from "@cafecode/shared/toolActivity";
 import type { ToolLifecycleItemType } from "@cafecode/contracts";
 
@@ -246,6 +248,9 @@ function extractToolCallCommand(rawInput: unknown, title: string | undefined): s
     if (executable) {
       return executable;
     }
+    if (extractAcpMcpToolCall({ rawInput }) !== undefined) {
+      return undefined;
+    }
   }
   return extractCommandFromTitle(title);
 }
@@ -289,6 +294,16 @@ function canonicalItemTypeFromAcpToolKind(kind: string | undefined): ToolLifecyc
     default:
       return "dynamic_tool_call";
   }
+}
+
+export function canonicalItemTypeFromAcpToolCall(input: {
+  readonly kind?: string | undefined;
+  readonly data?: Record<string, unknown> | undefined;
+}): ToolLifecycleItemType {
+  if (extractAcpMcpToolCall(input.data) !== undefined) {
+    return "mcp_tool_call";
+  }
+  return canonicalItemTypeFromAcpToolKind(input.kind);
 }
 
 function makeToolCallState(
@@ -352,15 +367,17 @@ function makeToolCallState(
     data.locations = input.locations;
   }
   const fallbackDetail = command ?? normalizedTitle ?? textContent;
+  const acpMcpTool = extractAcpMcpToolCall(data);
   const hasPresentationSeed =
     title !== undefined ||
     kind !== undefined ||
     command !== undefined ||
+    acpMcpTool !== undefined ||
     normalizedTitle !== undefined ||
     textContent !== undefined;
   const presentation = hasPresentationSeed
     ? deriveToolActivityPresentation({
-        itemType: canonicalItemTypeFromAcpToolKind(kind),
+        itemType: canonicalItemTypeFromAcpToolCall({ kind, data }),
         title,
         detail: fallbackDetail,
         data,
@@ -411,6 +428,16 @@ export function mergeToolCallState(
     ...previous?.data,
     ...next.data,
   };
+  // A sparse ACP completion update can send `rawInput: {}` while repeating
+  // `kind: "execute"`. Keep the structured MCP invocation from the initial call
+  // so completion cannot downgrade an MCP call back into a blank shell command.
+  if (
+    extractAcpMcpToolCall(previous?.data) !== undefined &&
+    isRecord(next.data.rawInput) &&
+    Object.keys(next.data.rawInput).length === 0
+  ) {
+    mergedData.rawInput = previous?.data.rawInput;
+  }
   if (
     options?.appendContent === true &&
     Array.isArray(previous?.data.content) &&
@@ -419,12 +446,16 @@ export function mergeToolCallState(
     mergedData.content = [...previous.data.content, ...next.data.content].slice(0, 64);
   }
   let title = next.title ?? previous?.title;
+  const mergedMcp = extractAcpMcpToolCall(mergedData);
+  if (mergedMcp && (!title || title === "Ran command")) {
+    title = "MCP tool call";
+  }
   if (
     (previous?.title === "Searched the web" || previous?.title === "Opened web page") &&
     next.title === "Searched files"
   ) {
     const mergedCategory = classifySearchToolActivity({
-      itemType: canonicalItemTypeFromAcpToolKind(kind),
+      itemType: canonicalItemTypeFromAcpToolCall({ kind, data: mergedData }),
       title: previous.title,
       data: mergedData,
     });
@@ -436,7 +467,8 @@ export function mergeToolCallState(
   }
   const status = next.status ?? previous?.status;
   const command = next.command ?? previous?.command;
-  const detail = next.detail ?? previous?.detail;
+  const detail =
+    next.detail ?? previous?.detail ?? (mergedMcp ? formatMcpToolCallDetail(mergedMcp) : undefined);
   return {
     toolCallId: next.toolCallId,
     ...(kind ? { kind } : {}),

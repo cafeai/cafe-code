@@ -14,6 +14,11 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import {
+  makeManagementMcpSession,
+  toMcpAttachmentProcessError,
+} from "../../mcp/sessionConnection.ts";
+import type { ManagementSessionBroker } from "../../mcp/sessionRuntime.ts";
 import { ProviderAdapterValidationError } from "../Errors.ts";
 import { type MuseSubscription, makeMuseAccount, selectMuseModel } from "./account.ts";
 import { museCommandId, type MuseHost } from "./transport.ts";
@@ -191,6 +196,7 @@ export const bindMuseSession = Effect.fn("bindMuseSession")(function* (
   roots: readonly string[],
   host: MuseHost,
   account: MuseAccount,
+  management?: ManagementSessionBroker,
 ) {
   const root = roots[0];
   if (!root) return yield* mismatch();
@@ -228,15 +234,51 @@ export const bindMuseSession = Effect.fn("bindMuseSession")(function* (
     )
       return yield* mismatch();
   }
+  // Issue only after verifying the chat, account and any saved native history.
+  // The session scope revokes before host close, including a refused resume.
+  const bridge = management
+    ? yield* Effect.acquireRelease(
+        makeManagementMcpSession({
+          threadId: input.threadId,
+          providerInstanceId: options.instanceId,
+          sessionBroker: management,
+        }).pipe(
+          Effect.mapError((cause) =>
+            toMcpAttachmentProcessError({
+              provider: MUSE,
+              threadId: input.threadId,
+              cause,
+              fallbackDetail: "Cafe management tools are unavailable.",
+              fallbackCategory: "management-tools-attach",
+            }),
+          ),
+        ),
+        (binding) => binding?.dispose ?? Effect.void,
+      )
+    : undefined;
   yield* account.verify;
-  // MSP 1.5.1 treats approvalMode alone as independent of the filesystem and
-  // network axes. Require the native unrestricted profile on every opening.
+  // Workspace trust loads project configuration. Muse still needs the native
+  // unrestricted profile on every opening for filesystem, network and approvals.
   const opened = yield* host.request(resume == null ? "session/start" : "session/resume", {
     commandId: yield* museCommandId,
     workspaceRoots: roots,
     modelId: selected.slug,
     permissionProfile: ":unrestricted",
     recoveryMode: "off",
+    ...(bridge
+      ? {
+          config: {
+            mcpServers: {
+              [bridge.name]: {
+                transport: "stdio",
+                ...bridge.launch,
+                framing: "lineDelimitedJson",
+                mode: "optional",
+              },
+            },
+          },
+        }
+      : {}),
     ...(resume != null
       ? { sessionId: resume.sessionId, autoRecover: false, excludeItems: true }
       : {}),

@@ -7,7 +7,7 @@ import {
   supportsClaudeSecretHooks,
 } from "./claudeHooks.ts";
 import type { ThreadSecretsStore } from "./store.ts";
-import { secretRunnerInstructions } from "./instructions.ts";
+import { secretRunnerInstructions, secretRunnerReminder } from "./instructions.ts";
 import { parseSecretRequest } from "./runnerEntry.ts";
 
 const id = "0123456789abcdef0123456789abcdef";
@@ -24,12 +24,14 @@ const make = (
   snapshot = async () => new Map([[id, "synthetic-secret-key"]]),
   isCurrent = () => true,
   version = "2.1.321",
+  resuming = false,
 ) =>
   makeClaudeSecretHooks({
     store: { snapshot } as unknown as ThreadSecretsStore,
     threadId: "chat",
     nativeVersion: version,
     runnerInvocation: invocation,
+    resuming,
     isCurrent,
     retire: vi.fn(async () => undefined),
   });
@@ -52,7 +54,10 @@ it.each(["2.1.321", "2.1.1", "unknown"])(
       expect(await refresh(event, undefined, options())).toEqual({
         hookSpecificOutput: {
           hookEventName: eventName,
-          additionalContext: secretRunnerInstructions(invocation),
+          additionalContext:
+            eventName === "SessionStart"
+              ? secretRunnerInstructions(invocation)
+              : secretRunnerReminder(invocation),
         },
       });
       const aborted = new AbortController();
@@ -73,6 +78,63 @@ it.each(["2.1.321", "2.1.1", "unknown"])(
     expect(snapshot).not.toHaveBeenCalled();
   },
 );
+
+it("skips fresh and repeated ordinary prompts, refreshing only at history boundaries or on reference use", async () => {
+  const snapshot = vi.fn(async () => new Map<string, string>());
+  const owner = make(snapshot);
+  const start = (source: string) =>
+    owner.hooks.SessionStart[0]!.hooks[0]!(
+      hookInput({ hook_event_name: "SessionStart", source }),
+      undefined,
+      options(),
+    );
+  const submit = (prompt: string) =>
+    owner.hooks.UserPromptSubmit[0]!.hooks[0]!(
+      hookInput({ hook_event_name: "UserPromptSubmit", prompt }),
+      undefined,
+      options(),
+    );
+  const refreshed = {
+    hookSpecificOutput: {
+      hookEventName: "UserPromptSubmit",
+      additionalContext: secretRunnerReminder(invocation),
+    },
+  };
+  expect(await start("startup")).toEqual({});
+  for (let index = 0; index < 10; index++) expect(await submit("Continue")).toEqual({});
+  const reminder = refreshed.hookSpecificOutput.additionalContext;
+  expect(reminder).toContain(`${invocation} '<JSON request>'`);
+  expect(reminder).not.toContain(cafeSecretReference(id));
+  expect(reminder.length).toBeLessThan(secretRunnerInstructions(invocation).length);
+  expect(await submit(cafeSecretReference(id))).toEqual(refreshed);
+  expect(await submit(`Again with ${cafeSecretReference(id)}`)).toEqual(refreshed);
+  expect(await submit("Continue")).toEqual({});
+  for (const source of ["resume", "compact", "clear", "fork"]) {
+    expect(await start(source)).toMatchObject({
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: secretRunnerInstructions(invocation),
+      },
+    });
+    expect(await submit("Continue")).toEqual(refreshed);
+    expect(await submit("Continue")).toEqual({});
+  }
+  expect(snapshot).not.toHaveBeenCalled();
+});
+
+it("retains one current invocation when a resume omits SessionStart or cancels its first submit", async () => {
+  let current = false;
+  const owner = make(undefined, () => current, "2.1.321", true);
+  const submit = owner.hooks.UserPromptSubmit[0]!.hooks[0]!;
+  const event = hookInput({ hook_event_name: "UserPromptSubmit", prompt: "Continue" });
+  expect(await submit(event, undefined, options())).toEqual({});
+  current = true;
+  expect(await submit(event, undefined, { signal: AbortSignal.abort() })).toEqual({});
+  expect(await submit(event, undefined, options())).toMatchObject({
+    hookSpecificOutput: { additionalContext: secretRunnerInstructions(invocation) },
+  });
+  expect(await submit(event, undefined, options())).toEqual({});
+});
 
 it("keeps native arguments opaque and leaves exact runner calls to ordinary authorization", async () => {
   const owner = make();

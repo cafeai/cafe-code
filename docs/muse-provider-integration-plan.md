@@ -6,7 +6,9 @@ This document records the broader design and the experiments behind it.
 The [current implementation and support limits](muse-provider.md) take
 precedence. Cafe creates private subscription profiles and preserves a
 previously configured shared CLI profile through MSP over stdio. Advanced
-workflows below are future targets.
+workflows below are future targets. The [current chat policy](muse-provider.md#chat-behavior)
+supersedes the proposed separate trust decision below. Cafe automatically
+trusts every Muse chat workspace and runs the host with Full access.
 
 ## Full integration target
 

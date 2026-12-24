@@ -3,7 +3,7 @@
 Decision status: Accepted within the authorized Work log repair
 Implementation status: Complete
 Created: 2026-10-11 13:14:45 JST (UTC+0900)
-Last updated: 2026-12-14 (JST)
+Last updated: 2026-12-24 (JST)
 
 ## Context
 
@@ -28,10 +28,29 @@ The presence query accepts up to 24 chronological ranges at a time. Each
 range is scoped to one chat and turn. Inclusive starts and exclusive ends use
 canonical UTC timestamps from the displayed timeline after message repair.
 Unbounded ends stay inside the exact turn. Each response echoes the bounds,
-the logical count, failure count and up to six short labels. A tool's latest
+the logical count, failure count and up to six preview rows. A tool's latest
 receipt wins within a range by admitted operation identity. Identical labels
 alone never merge commands. Private diagnostic content stays behind its
 existing separate inspection path.
+
+A preview row carries a label and, when the work has one, a single line of up
+to 240 characters that says what was asked: a command or its description, a
+path, a search, a task's own text or a public summary. Without that line a
+command which left the live window reads only "Command run". The server turns
+control characters into spaces and masks bearer, `sk-` and `npm_` tokens. It
+never sends a tool's output or error, approval text or diagnostic payloads.
+OpenCode, Grok and Axiom can save output as a tool's `detail`; the query
+recognizes that and names the request instead. Whoever receives the line can
+already open the full row. The reader treats the line as text that may be cut
+short, so it offers no file action or failure details from it.
+
+A tool's preview row also carries its native tool id. Claude saves several
+receipts for one command. The live row keeps the id of the first, and the
+server reports the newest, so only the tool id proves that they are the same
+command. A card keeps every live row and adds saved rows only for work that is
+not live. An older server sends no tool id or line, so the card then adds no
+more rows than the count leaves room for. The count includes a public summary
+that has its own row above the card. The card leaves that one out.
 
 Expanding a card reveals up to 50 entries. Clicking the work-log failure count
 (or provider-error count on an inline card) toggles a Failures-only view backed

@@ -541,11 +541,36 @@ describe("selectAtriumSnapshot", () => {
       rowKey: "a1",
       id: "sub-1",
       label: "Tests",
-      detail: "Status unavailable",
+      detail: undefined,
       status: "unknown",
       running: false,
       startedAt: NOW - 1_000,
       completedAt: null,
+    });
+  });
+
+  it("uses a distinct objective when an older progress update repeats its label", () => {
+    const snapshot = selectAtriumSnapshot(
+      buildState({
+        provider: "claudeAgent",
+        activities: [
+          activity("task-progress", "task.progress", "Subagent update", {
+            taskId: "claude-task-1",
+            detail: "Checking activity projection",
+            subagent: {
+              threadId: "claude-task-1",
+              label: "Checking activity projection",
+              objective: "Audit the renderer for lifecycle gaps",
+              status: "active",
+            },
+          }),
+        ],
+      }),
+      NOW,
+    );
+    expect(snapshot.cards[0]?.subagents[0]).toMatchObject({
+      label: "Checking activity projection",
+      detail: "Audit the renderer for lifecycle gaps",
     });
   });
 

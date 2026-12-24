@@ -8,6 +8,14 @@ describe("Cafe MCP history presentation", () => {
     { toolName: "mcp__cafe_code_0123456789abcdef__list_threads" },
     { tool: "cafe-code-0123456789abcdef_list_threads" },
     { rawInput: { variant: "mcp", tool_name: "cafe-code__list_threads" } },
+    {
+      kind: "execute",
+      rawInput: {
+        ServerName: "cafe-code-0123456789abcdef",
+        ToolName: "list_threads",
+        Arguments: {},
+      },
+    },
   ])(
     "recognizes retained provider invocation metadata: $item $toolName $tool $rawInput",
     (data) => {
@@ -72,6 +80,19 @@ describe("Cafe MCP history presentation", () => {
     expect(
       readCafeMcpInvocation({
         itemType: "mcp_tool_call",
+        data: {
+          kind: "execute",
+          rawInput: {
+            ServerName: visualizationServer,
+            ToolName: "publish_visualization",
+            Arguments: { title: "GPU Throughput" },
+          },
+        },
+      }),
+    ).toEqual({ tool: "publish_visualization", preview: "GPU Throughput", failed: false });
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
         data: { item: { server: visualizationServer, tool: "list_threads" } },
       })?.tool,
     ).toBeNull();
@@ -124,6 +145,24 @@ describe("Cafe MCP history presentation", () => {
         data: { toolName: "cafe-code__list_threads" },
       }),
     ).toBeUndefined();
+    expect(
+      readCafeMcpInvocation({
+        itemType: "command_execution",
+        data: {
+          kind: "execute",
+          rawInput: { ServerName: "cafe-code-0123456789abcdef", ToolName: "list_threads" },
+        },
+      }),
+    ).toBeUndefined();
+    expect(
+      readCafeMcpInvocation({
+        itemType: "mcp_tool_call",
+        data: {
+          kind: "execute",
+          rawInput: { ServerName: "colaboratory", ToolName: "list_runtimes", Arguments: {} },
+        },
+      })?.tool,
+    ).toBeNull();
   });
 
   it("recognizes structured MCP refusal without interpreting result prose", () => {

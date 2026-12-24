@@ -2,11 +2,14 @@ import {
   WorkLogRange,
   WorkLogRangeSummary,
   WORK_LOG_PREVIEW_LIMIT,
+  isToolLifecycleItemType,
   type TurnId,
   type ThreadId,
   type OrchestrationThreadTurnWorkLogPresenceResult,
+  type WorkLogPreviewItem,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
+import { readCafeMcpInvocation } from "../../cafeMcpPresentation";
 import { messageTimelineTurnId, type WorkLogEntry } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -21,6 +24,8 @@ export type WorkSlot = {
   readonly key: string;
   readonly insertAt: number;
   readonly live: WorkRow | undefined;
+  /** This interval starts at a public summary with its own row above the card. */
+  readonly summaryAbove: boolean;
 };
 
 type TurnLayout = {
@@ -129,6 +134,7 @@ export function planWorkSlots(
         key: JSON.stringify([turnId, workRange.startAt, workRange.endAt]),
         insertAt: current ? at! : left + 1,
         live: current,
+        summaryAbove: k > 0 && rows[left]!.kind === "provider-summary",
       });
     }
     if (slots.length === bounds.length + 1 && next === live.length)
@@ -195,12 +201,49 @@ export function workEntryFailed(entry: WorkLogEntry) {
   );
 }
 
-/** Reuse rich live entries. A lightweight receipt never grants commands,
- * detail actions, provider status, permission callbacks or replay authority. */
+/** A live row can keep its first receipt's id while the server names the same
+ * tool by its latest receipt. Match on the native tool or summary identity too,
+ * so neither side mistakes one command for two. */
+export function isSameWork(entry: WorkLogEntry, item: WorkLogPreviewItem): boolean {
+  if (entry.id === item.id) return true;
+  const id = item.operationId ?? item.toolCallId;
+  return (
+    id !== undefined &&
+    entry.toolCallId === id &&
+    (entry.publicSummary === undefined) === (item.operationId === undefined)
+  );
+}
+
+/** Work outside the live window. A saved receipt names it but never grants
+ * commands, detail actions, provider status, callbacks or replay authority. */
+function savedWorkEntry(item: WorkLogPreviewItem, turnId: TurnId): WorkLogEntry {
+  // A task's own text is its title, and a failed tool is still a tool, as in
+  // a live row.
+  const isTask = item.kind.startsWith("task.");
+  const { itemType, toolName } = item;
+  const cafeTool = readCafeMcpInvocation({ itemType, data: { toolName } })?.tool;
+  const state = item.failed ? "failed" : item.kind === "tool.completed" ? "completed" : "running";
+  return {
+    id: item.id,
+    turnId,
+    createdAt: item.createdAt,
+    label: (isTask && item.detail) || item.label,
+    ...(item.detail && !isTask ? { detail: item.detail } : {}),
+    ...(itemType && isToolLifecycleItemType(itemType) ? { itemType } : {}),
+    ...(cafeTool ? { cafeMcp: { tool: cafeTool, state } } : {}),
+    ...(item.failed ? { failed: true } : {}),
+    tone: item.kind.startsWith("tool.") ? "tool" : item.failed ? "error" : "info",
+    savedPreview: true,
+  };
+}
+
+/** The newest rows of one card: every live row, plus saved rows for work which
+ * has left the live window or has not reached it yet. */
 export function workPreview(
   summary: WorkLogRangeSummary | undefined,
   live: readonly WorkLogEntry[],
   primary: ReadonlySet<string>,
+  summaryAbove = false,
 ) {
   if (!summary)
     return {
@@ -208,42 +251,40 @@ export function workPreview(
       total: live.length,
       failed: live.filter(workEntryFailed).length,
     };
-  const byId = new Map(live.map((entry) => [entry.id, entry]));
-  const preview: WorkLogEntry[] = [];
-  let omitted = 0;
-  for (const item of summary.preview) {
-    if (item.operationId && primary.has(JSON.stringify([summary.turnId, item.operationId]))) {
-      omitted++;
-      continue;
-    }
-    preview.push(
-      byId.get(item.id) ?? {
-        id: item.id,
-        turnId: summary.turnId,
-        createdAt: item.createdAt,
-        label: item.label,
-        tone: item.failed ? "error" : item.kind.startsWith("tool.") ? "tool" : "info",
-      },
-    );
-  }
+  const saved = summary.preview.filter(
+    ({ operationId }) =>
+      operationId === undefined || !primary.has(JSON.stringify([summary.turnId, operationId])),
+  );
   // While the next metadata read is in flight, the saved tail is a precise
   // join point. Older live receipts expiring must never decrement this total.
   const last = summary.preview.at(-1);
   const newer = last
     ? live
-        .slice(live.findIndex((entry) => entry.id === last.id) + 1)
+        .slice(live.findIndex((entry) => isSameWork(entry, last)) + 1)
         .filter(
           (entry) =>
             entry.createdAt >= last.createdAt &&
-            !summary.preview.some((item) => item.id === entry.id),
+            !summary.preview.some((item) => isSameWork(entry, item)),
         )
     : live;
+  // The server counts the summary above this card too, and in a longer card it
+  // is older than the preview rows.
+  const shownAbove = Math.max(summary.preview.length - saved.length, summaryAbove ? 1 : 0);
+  const total = Math.max(live.length, summary.totalCount - shownAbove + newer.length);
+  // An older server sends no tool identity, so its rows can look missing while
+  // they are live. Never add more than the count leaves room for. Work leaves
+  // the live window oldest first, so the oldest unmatched rows are the real gap.
+  const missing = saved
+    .filter((item) => !live.some((entry) => isSameWork(entry, item)))
+    .slice(0, total - live.length);
   return {
-    entries:
-      live.length >= WORK_LOG_PREVIEW_LIMIT
-        ? live.slice(-WORK_LOG_PREVIEW_LIMIT)
-        : [...preview, ...newer].slice(-WORK_LOG_PREVIEW_LIMIT),
-    total: Math.max(live.length, summary.totalCount - omitted + newer.length),
+    entries: (live.length >= WORK_LOG_PREVIEW_LIMIT
+      ? live
+      : [...missing.map((item) => savedWorkEntry(item, summary.turnId)), ...live].toSorted(
+          (a, b) => (a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? -1 : 1),
+        )
+    ).slice(-WORK_LOG_PREVIEW_LIMIT),
+    total,
     failed: Math.max(
       live.filter(workEntryFailed).length,
       summary.failedCount + newer.filter(workEntryFailed).length,
@@ -292,6 +333,7 @@ export function placeWorkSlots(
         createdAt: slot.live?.createdAt ?? summary!.preview[0]!.createdAt,
         groupedEntries: slot.live?.groupedEntries ?? [],
         ...(summary ? { workSummary: summary } : {}),
+        ...(slot.summaryAbove ? { summaryAbove: true } : {}),
       });
       insertions.set(slot.insertAt, at);
     }

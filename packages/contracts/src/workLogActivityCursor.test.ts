@@ -8,6 +8,8 @@ import {
   OrchestrationThreadTurnWorkLogPresenceInput,
   THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT,
   THREAD_TURN_ACTIVITY_PAGE_MAX_LIMIT,
+  WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
+  WorkLogPreviewItem,
 } from "./orchestration.ts";
 
 const before = {
@@ -259,6 +261,36 @@ describe("message-bounded work-log requests", () => {
     expect(() =>
       decodePage({ ...request, totalCount: 1, activities: [], failedOnly: true }),
     ).toThrow();
+  });
+
+  it("lets a preview row name its work in one bounded, inert line", () => {
+    const isPreviewItem = Schema.is(WorkLogPreviewItem);
+    const older = {
+      id: "completed-receipt",
+      createdAt: before.createdAt,
+      kind: "tool.completed",
+      failed: false,
+      label: "Command run",
+    };
+    const named = {
+      ...older,
+      toolCallId: "toolu_1",
+      itemType: "command_execution",
+      toolName: "Bash",
+      detail: "git status --short",
+    };
+    for (const item of [older, named, { ...named, itemType: "added_by_a_newer_server" }])
+      expect(isPreviewItem(item), JSON.stringify(item)).toBe(true);
+    for (const unsafe of [
+      { detail: "first line\nsecond line" },
+      { detail: "safe\u202Eunsafe" },
+      { detail: "x".repeat(WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH + 1) },
+      { toolName: "not a tool name" },
+      // Each identity belongs to one kind of work only.
+      { kind: "reasoning.summary" },
+      { operationId: "toolu_1" },
+    ])
+      expect(isPreviewItem({ ...named, ...unsafe }), JSON.stringify(unsafe)).toBe(false);
   });
 
   it("rejects invalid range dates, oversized batches and undeclared turns", () => {

@@ -4,11 +4,19 @@
 
 **Settings → Agents → Agent access → Let agents manage Cafe** controls the backend-authoritative management endpoint. It remains enabled by default. Off rejects new management requests immediately; accepted work may finish. Only an owner connection can change it. Scheduling and visualizations retain their separate credentials, permissions and approval rules.
 
-Cafe supplies management MCP at launch to Codex, Claude, Gemini, Grok, and local OpenCode chats it owns, including explicit account homes. There is no install/remove UI or registration RPC. Ordinary provider sessions started outside Cafe do not gain a connection. Existing Cafe sessions adopt changes through their normal stop/resume lifecycle; this change does not restart a running provider.
+Cafe supplies management MCP at launch to Codex, Claude, Gemini, Grok, local OpenCode and [Muse Code](muse-provider.md#cafe-management-tools), including explicit account homes. Ordinary provider sessions started outside Cafe do not gain a connection. Existing Cafe sessions adopt changes through their normal stop/resume lifecycle.
 
 Codex receives a private stdio server through the existing structured app-server configuration override. Claude receives the same private stdio specification through SDK query options, preserving user/project sources and permission callbacks. Antigravity receives it in the ACP request that opens or resumes a Gemini session. Local OpenCode receives a runtime-only inline configuration override in its Cafe-owned child process. Configured external OpenCode servers are unchanged. Grok retains its existing session-scoped authenticated ACP HTTP connection. Axiom remains unavailable until its native session MCP ownership/revision contract is implemented.
 
 Management tools have owner authority over Cafe projects, chats, providers and settings. Cafe adds no management approval prompt and does not modify provider approval policy. This is broader than scheduling's proposal/list/pause capability; enabling management never approves a recurring task.
+
+### Tool discovery
+
+Muse Code 1.5.1 gets a fresh private stdio connection through `config.mcpServers` on start and resume. It sends tool schemas with the model request. Cafe automatically trusts every Muse chat workspace and requests Full access independently of the management switch.
+
+Cafe registers the management connection at session startup. The native client chooses when to present tool schemas to the model. Claude can use [native tool search](https://code.claude.com/docs/en/agent-sdk/mcp) for management. The first management request may require a search. Configurations without search can still supply the catalog directly.
+
+Codex already supports deferred discovery. Cafe leaves [`omit_tools_from`](https://learn.chatgpt.com/docs/config-file/config-reference) unset to keep direct access available when the client does not offer search. The [ACP session specification](https://agentclientprotocol.com/protocol/v1/session-setup) used for Gemini and Grok and [OpenCode's local MCP options](https://opencode.ai/docs/mcp-servers/) supply connections without a shared per-server deferral control. No provider is required to defer schemas or delay starting the bridge.
 
 ### Manage desktop visual plugins
 
@@ -584,7 +592,7 @@ On desktop upgrade, Cafe recognizes its old private connection and retires match
 **Settings → Agents → MCP servers** lets an owner define local (`stdio`) and remote Streamable HTTP (`http`) MCP servers once in Cafe Code and attach them automatically across supported providers without modifying native provider config files. Only an owner connection over a secure transport can view or manage the list.
 
 - **Supported providers**: Claude (`claudeAgent`), Codex (`codex`), Gemini (`gemini`), Grok (`grok`), and Cafe-owned local OpenCode (`opencode` when no external `serverUrl` is configured). Servers can be disabled globally or per provider.
-- **Not attached automatically**: Axiom and external OpenCode servers do not receive global MCP servers.
+- Muse, Axiom and external OpenCode servers do not receive global MCP servers. Muse receives Cafe's private management connection separately.
 - **Session lifecycle**: Global MCP definitions are resolved fresh from disk when a provider session starts or resumes. Saving or disabling a server does not silently restart running chats; however, disabling, deleting, or disconnecting OAuth revokes active loopback proxy streams and rejects further proxied requests immediately.
 
 ### Connectors beside the prompt
@@ -609,7 +617,7 @@ For remote HTTP servers, Cafe Code supports OAuth 2.1 (`PKCE S256`, RFC 9728 Pro
 
 ### Provider delivery details
 
-- **Claude**: Built-in Cafe MCP servers retain `alwaysLoad: true`; global MCP servers are merged into `queryOptions.mcpServers` without `alwaysLoad`. On Claude CLI `< 2.1.326` (`argv` delivery), secret-bearing global stdio and authenticated remote servers are omitted with a warning so credentials never appear on command-line arguments.
+- **Claude** keeps `alwaysLoad: true` for session scheduling and visualization. Management and global servers use native discovery without `alwaysLoad`. On Claude CLI `< 2.1.326` (`argv` delivery), secret-bearing global stdio and authenticated remote servers are omitted with a warning so credentials never appear on command-line arguments.
 - **Codex**: Emits individual dotted `config["mcp_servers.<name>"]` keys with `enabled: true, required: false` on both `thread/start` and `thread/resume` (never a nested `mcp_servers` table, which in Codex replaces process-level `-c` built-in servers). A bounded `config/read` preflight skips global names that collide with the user's native `config.toml` `mcp_servers`, and protocol diagnostics redact `mcp_servers.*` payloads.
 - **Gemini and Grok (ACP)**: Passes `stdio` entries unconditionally and gates `McpServerHttp` entries on the runtime's `initialize` response advertising `agentCapabilities.mcpCapabilities.http === true`.
 - **Local OpenCode**: Merges local (`type: "local"`) and proxied remote (`type: "remote"`, `oauth: false`) entries into `OPENCODE_CONFIG_CONTENT` while preserving any inherited keys and user-defined MCPs of the same name.

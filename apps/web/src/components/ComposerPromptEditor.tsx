@@ -10,6 +10,7 @@ import {
   $applyNodeReplacement,
   $createRangeSelection,
   $getSelection,
+  $hasUpdateTag,
   $setSelection,
   $isElementNode,
   $isLineBreakNode,
@@ -28,6 +29,7 @@ import {
   KEY_BACKSPACE_COMMAND,
   $getRoot,
   HISTORY_MERGE_TAG,
+  PASTE_TAG,
   DecoratorNode,
   RootNode,
   type ElementNode,
@@ -644,15 +646,51 @@ function $setComposerEditorPrompt(
   }
 }
 
+function $separateChatReference(text: string): boolean {
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false;
+  const { anchor } = selection;
+  const node = anchor.getNode();
+
+  // Add the separator in the paste's undo step. Check the prefix so an
+  // existing word to the right can't hide the ID we just pasted.
+  if ($hasUpdateTag(PASTE_TAG)) {
+    const end = getExpandedAbsoluteOffsetForPoint(node, anchor.offset);
+    if (
+      (end === text.length || /\w/.test(text.charAt(end))) &&
+      findChatReferences(text.slice(0, end)).at(-1)?.end === end
+    ) {
+      selection.insertText(" ");
+      return true;
+    }
+  }
+
+  // Before whitespace or punctuation the caret stays next to the chip.
+  // Separate a word typed there, but keep commas and backspace adjacent.
+  if (
+    anchor.offset > 0 &&
+    $isTextNode(node) &&
+    node.getPreviousSibling() instanceof ComposerChatReferenceNode &&
+    /^\w/.test(node.getTextContent())
+  ) {
+    node.insertBefore($createTextNode(" "));
+    return true;
+  }
+  return false;
+}
+
 // Lexical inserts native edits and pastes directly, bypassing controlled
 // prompt replacement. Reconcile only when the set of chip boundaries changes.
 // A neighboring edit can also turn a reference back into a literal identifier.
 function $normalizeChatReferences(
   root: RootNode,
   skillMetadata: ReadonlyMap<string, ComposerSkillMetadata>,
+  maxLength: number | undefined,
 ) {
   const text = root.getTextContent();
   if (!text.includes(CAFE_THREAD_ID_PREFIX)) return;
+  // A text insertion schedules another transform pass with the updated caret.
+  if ((maxLength === undefined || text.length < maxLength) && $separateChatReference(text)) return;
   const references = findChatReferences(text);
   const paragraph = root.getFirstChild();
   if (!$isElementNode(paragraph)) return;
@@ -1270,9 +1308,10 @@ function ComposerPromptEditorInner({
   useLayoutEffect(
     () =>
       editor.registerNodeTransform(RootNode, (root) => {
-        if (!editor.isComposing()) $normalizeChatReferences(root, skillMetadataRef.current);
+        if (!editor.isComposing())
+          $normalizeChatReferences(root, skillMetadataRef.current, maxLength);
       }),
-    [editor],
+    [editor, maxLength],
   );
 
   useLayoutEffect(() => {

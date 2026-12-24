@@ -29,7 +29,13 @@ import {
   type ThreadId,
   type TurnId,
 } from "@cafecode/contracts";
-import { classifySearchToolActivity, summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import {
+  classifySearchToolActivity,
+  extractAcpMcpToolCall,
+  formatMcpToolCallDetail,
+  summarizeToolArguments,
+  unwrapKnownShellCommandWrapper,
+} from "@cafecode/shared/toolActivity";
 import { deriveCurrentNativeAgentStarts } from "@cafecode/shared/liveWork";
 import { codexRecoveryWorkLogLabel, nativeRetryWorkLogLabel } from "./codexRecovery";
 import {
@@ -156,6 +162,9 @@ export interface WorkLogEntry {
   providerDiagnostic?: ProviderDiagnosticWorkLogRecord;
   /** Operation identity is for folding/deduplication, never task authority. */
   toolCallId?: string;
+  /** Built from a saved receipt whose text can be cut short. Show it as text
+   * only: no file action, disclosure or failure report. */
+  savedPreview?: true;
   /** Frozen accepted-turn settings; never reconstructed from today's catalog. */
   turnConfiguration?: ProviderTurnConfiguration;
   subagent?: {
@@ -1564,19 +1573,47 @@ function toDerivedWorkLogEntry(
       activityKind: activity.kind,
     };
   }
-  const payload =
+  const rawPayload =
     activity.payload && typeof activity.payload === "object"
       ? (activity.payload as Record<string, unknown>)
       : null;
+  const rawItemType = extractWorkLogItemType(rawPayload);
+  const rawData = asRecord(rawPayload?.data);
+  // Older Gemini/Antigravity ACP builds saved `call_mcp_tool` as a blank
+  // `command_execution` (`kind: "execute"`, no command) because Antigravity
+  // tags lazy MCP wrappers with `kind: "execute"`. Normalize those retained
+  // records on read without rewriting the durable event store.
+  const legacyAcpMcp =
+    rawItemType === "command_execution" &&
+    asTrimmedString(rawData?.kind)?.toLowerCase() === "execute" &&
+    asTrimmedString(rawPayload?.detail) === null
+      ? extractAcpMcpToolCall(rawData)
+      : undefined;
+  const payload =
+    legacyAcpMcp && rawPayload
+      ? {
+          ...rawPayload,
+          itemType: "mcp_tool_call" as const,
+          title: "MCP tool call",
+        }
+      : rawPayload;
+  const effectiveSummary = legacyAcpMcp
+    ? activity.kind === "tool.started"
+      ? "MCP tool call started"
+      : "MCP tool call"
+    : activity.summary;
+  const effectiveActivity = legacyAcpMcp
+    ? { ...activity, summary: effectiveSummary, payload }
+    : activity;
   const commandPreview = extractToolCommand(payload);
   const changedFiles = extractChangedFiles(payload);
-  const compaction = isContextCompactionActivity(activity);
+  const compaction = isContextCompactionActivity(effectiveActivity);
   // Native titles are often identical at start and completion. The tool row
   // must communicate the lifecycle outcome, including a failed compaction.
   const title = compaction
     ? activity.kind === "tool.started"
       ? "Compacting context"
-      : activity.summary
+      : effectiveSummary
     : extractToolTitle(payload);
   const isTaskActivity = activity.kind === "task.progress" || activity.kind === "task.completed";
   const taskSummary =
@@ -1591,7 +1628,7 @@ function toDerivedWorkLogEntry(
       ? payload.detail
       : null;
   const taskLabel = taskSummary || taskDetailAsLabel;
-  const displayLabel = !taskLabel ? cafeWorkLogDisplayLabel(activity) : undefined;
+  const displayLabel = !taskLabel ? cafeWorkLogDisplayLabel(effectiveActivity) : undefined;
   const detail = isTaskActivity
     ? !taskDetailAsLabel &&
       payload &&
@@ -1599,9 +1636,9 @@ function toDerivedWorkLogEntry(
       payload.detail.length > 0
       ? stripTrailingExitCode(payload.detail).output
       : null
-    : extractActivityDetail(activity.kind, payload, title ?? activity.summary);
+    : extractActivityDetail(activity.kind, payload, title ?? effectiveSummary);
   const toolCallId =
-    readWorkLogOperationIdentity(activity)?.id ??
+    readWorkLogOperationIdentity(effectiveActivity)?.id ??
     (isTaskActivity ? null : extractToolCallId(payload));
   const itemType = extractWorkLogItemType(payload);
   const requestKind = extractWorkLogRequestKind(payload);
@@ -1643,7 +1680,7 @@ function toDerivedWorkLogEntry(
     id: activity.id,
     turnId: activity.turnId,
     createdAt: activity.createdAt,
-    label: taskLabel ?? activity.summary,
+    label: taskLabel ?? effectiveSummary,
     ...(displayLabel !== undefined ? { displayLabel } : {}),
     tone: entryTone,
     activityKind: activity.kind,
@@ -2249,116 +2286,6 @@ function safeJsonPreview(value: unknown): string | null {
   }
 }
 
-function trimMatchingOuterQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"'))
-  ) {
-    const unquoted = trimmed.slice(1, -1).trim();
-    return unquoted.length > 0 ? unquoted : trimmed;
-  }
-  return trimmed;
-}
-
-function executableBasename(value: string): string | null {
-  const trimmed = trimMatchingOuterQuotes(value);
-  if (trimmed.length === 0) {
-    return null;
-  }
-  const normalized = trimmed.replace(/\\/g, "/");
-  const segments = normalized.split("/");
-  const last = segments.at(-1)?.trim() ?? "";
-  return last.length > 0 ? last.toLowerCase() : null;
-}
-
-function splitExecutableAndRest(value: string): { executable: string; rest: string } | null {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-
-  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
-    const quote = trimmed.charAt(0);
-    const closeIndex = trimmed.indexOf(quote, 1);
-    if (closeIndex <= 0) {
-      return null;
-    }
-    return {
-      executable: trimmed.slice(0, closeIndex + 1),
-      rest: trimmed.slice(closeIndex + 1).trim(),
-    };
-  }
-
-  const firstWhitespace = trimmed.search(/\s/);
-  if (firstWhitespace < 0) {
-    return {
-      executable: trimmed,
-      rest: "",
-    };
-  }
-
-  return {
-    executable: trimmed.slice(0, firstWhitespace),
-    rest: trimmed.slice(firstWhitespace).trim(),
-  };
-}
-
-const SHELL_WRAPPER_SPECS = [
-  {
-    executables: ["pwsh", "pwsh.exe", "powershell", "powershell.exe"],
-    wrapperFlagPattern: /(?:^|\s)-command\s+/i,
-  },
-  {
-    executables: ["cmd", "cmd.exe"],
-    wrapperFlagPattern: /(?:^|\s)\/c\s+/i,
-  },
-  {
-    executables: ["bash", "sh", "zsh"],
-    wrapperFlagPattern: /(?:^|\s)-(?:l)?c\s+/i,
-  },
-] as const;
-
-function findShellWrapperSpec(shell: string) {
-  return SHELL_WRAPPER_SPECS.find((spec) =>
-    (spec.executables as ReadonlyArray<string>).includes(shell),
-  );
-}
-
-function unwrapCommandRemainder(value: string, wrapperFlagPattern: RegExp): string | null {
-  const match = wrapperFlagPattern.exec(value);
-  if (!match) {
-    return null;
-  }
-
-  const command = value.slice(match.index + match[0].length).trim();
-  if (command.length === 0) {
-    return null;
-  }
-
-  const unwrapped = trimMatchingOuterQuotes(command);
-  return unwrapped.length > 0 ? unwrapped : null;
-}
-
-function unwrapKnownShellCommandWrapper(value: string): string {
-  const split = splitExecutableAndRest(value);
-  if (!split || split.rest.length === 0) {
-    return value;
-  }
-
-  const shell = executableBasename(split.executable);
-  if (!shell) {
-    return value;
-  }
-
-  const spec = findShellWrapperSpec(shell);
-  if (!spec) {
-    return value;
-  }
-
-  return unwrapCommandRemainder(split.rest, spec.wrapperFlagPattern) ?? value;
-}
-
 function formatCommandArrayPart(value: string): string {
   return /[\s"'`]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
 }
@@ -2401,6 +2328,7 @@ function extractToolCommand(payload: Record<string, unknown> | null): {
   const item = asRecord(data?.item);
   const itemResult = asRecord(item?.result);
   const itemInput = asRecord(item?.input);
+  const openCodeInput = asRecord(asRecord(data?.state)?.input);
   const itemType = asTrimmedString(payload?.itemType);
   const detail = asTrimmedString(payload?.detail);
   const candidates: unknown[] = [
@@ -2408,6 +2336,8 @@ function extractToolCommand(payload: Record<string, unknown> | null): {
     itemInput?.command,
     itemResult?.command,
     data?.command,
+    // OpenCode's finished detail is the command's output, not the command.
+    openCodeInput?.command,
     itemType === "command_execution" && detail ? stripTrailingExitCode(detail).output : null,
   ];
 
@@ -2506,6 +2436,9 @@ function summarizeToolRawOutput(payload: Record<string, unknown> | null): string
 
 function isCommandToolDetail(payload: Record<string, unknown> | null, heading: string): boolean {
   const data = asRecord(payload?.data);
+  if (extractAcpMcpToolCall(data) !== undefined) {
+    return false;
+  }
   const kind = asTrimmedString(data?.kind)?.toLowerCase();
   const title = asTrimmedString(payload?.title ?? heading)?.toLowerCase();
   return (
@@ -2565,6 +2498,11 @@ function extractPersistedToolInvocationDetail(
       }
       return toolName || argumentsPreview || null;
     }
+  }
+
+  const acpMcp = extractAcpMcpToolCall(data);
+  if (acpMcp) {
+    return formatMcpToolCallDetail(acpMcp) ?? null;
   }
 
   const rawInput = asRecord(data?.rawInput);

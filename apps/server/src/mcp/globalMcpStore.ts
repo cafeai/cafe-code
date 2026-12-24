@@ -93,6 +93,7 @@ export interface StoredOAuthState {
 export interface StoredServerSecrets {
   readonly env?: Readonly<Record<string, string>> | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly oauthClientSecret?: string | undefined;
   readonly oauth?: StoredOAuthState | undefined;
 }
 
@@ -123,6 +124,7 @@ export interface ResolvedGlobalMcpHttpServer {
   readonly headers: Readonly<Record<string, string>>;
   readonly hasSensitiveHeaders: boolean;
   readonly oauthClientId?: string | undefined;
+  readonly oauthClientSecret?: string | undefined;
   readonly oauthScope?: string | undefined;
   readonly oauth?: StoredOAuthState | undefined;
 }
@@ -449,8 +451,10 @@ export class GlobalMcpStore {
   private async writeServerSecrets(serverId: string, secrets: StoredServerSecrets): Promise<void> {
     const hasEnv = secrets.env !== undefined && Object.keys(secrets.env).length > 0;
     const hasHeaders = secrets.headers !== undefined && Object.keys(secrets.headers).length > 0;
+    const hasOAuthClientSecret =
+      typeof secrets.oauthClientSecret === "string" && secrets.oauthClientSecret.length > 0;
     const hasOAuth = secrets.oauth !== undefined;
-    if (!hasEnv && !hasHeaders && !hasOAuth) {
+    if (!hasEnv && !hasHeaders && !hasOAuthClientSecret && !hasOAuth) {
       await this.deleteServerSecrets(serverId);
       return;
     }
@@ -606,6 +610,7 @@ export class GlobalMcpStore {
           : { name: entry.name, value: entry.value, sensitive: false },
       ),
       ...(record.oauthClientId ? { oauthClientId: record.oauthClientId } : {}),
+      ...(secrets.oauthClientSecret ? { oauthClientSecretConfigured: true } : {}),
       ...(record.oauthScope ? { oauthScope: record.oauthScope } : {}),
       ...oauthState,
     };
@@ -665,6 +670,7 @@ export class GlobalMcpStore {
       headers,
       hasSensitiveHeaders,
       ...(record.oauthClientId ? { oauthClientId: record.oauthClientId } : {}),
+      ...(secrets.oauthClientSecret ? { oauthClientSecret: secrets.oauthClientSecret } : {}),
       ...(record.oauthScope ? { oauthScope: record.oauthScope } : {}),
       ...(secrets.oauth ? { oauth: secrets.oauth } : {}),
     };
@@ -824,14 +830,24 @@ export class GlobalMcpStore {
         }
         const nextOAuthClientId = input.oauthClientId ?? undefined;
         const nextOAuthScope = input.oauthScope ?? undefined;
-        // Changing the remote destination, client ID, or auth mode invalidates
-        // any stored OAuth grant so tokens can never be replayed to another host.
+        // Tri-state client secret: omitted preserves the vaulted secret (while
+        // authMode stays oauth and a client ID remains configured); null clears;
+        // nonempty string replaces it inside the encrypted vault.
+        const nextOAuthClientSecret =
+          input.authMode !== "oauth" || !nextOAuthClientId
+            ? undefined
+            : input.oauthClientSecret === undefined
+              ? existingSecrets.oauthClientSecret
+              : (input.oauthClientSecret ?? undefined);
+        // Changing the remote destination, client credentials, scope, or auth mode
+        // invalidates any stored OAuth grant so tokens can never be replayed.
         const preserveOAuth =
           existing?.transport === "http" &&
           existing.url === input.url &&
           existing.authMode === "oauth" &&
           input.authMode === "oauth" &&
           existing.oauthClientId === nextOAuthClientId &&
+          existingSecrets.oauthClientSecret === nextOAuthClientSecret &&
           existing.oauthScope === nextOAuthScope;
         nextRecord = {
           id,
@@ -849,6 +865,7 @@ export class GlobalMcpStore {
         };
         nextSecrets = {
           ...(Object.keys(nextHeaderSecrets).length > 0 ? { headers: nextHeaderSecrets } : {}),
+          ...(nextOAuthClientSecret ? { oauthClientSecret: nextOAuthClientSecret } : {}),
           ...(preserveOAuth && existingSecrets.oauth ? { oauth: existingSecrets.oauth } : {}),
         };
       }
@@ -866,6 +883,7 @@ export class GlobalMcpStore {
         existing.authMode === "oauth" &&
         nextRecord.authMode === "oauth" &&
         existing.oauthClientId === nextRecord.oauthClientId &&
+        existingSecrets.oauthClientSecret === nextSecrets.oauthClientSecret &&
         existing.oauthScope === nextRecord.oauthScope
       ) {
         // Coordinate with any concurrent OAuth token refresh in the provider daemon
@@ -876,6 +894,9 @@ export class GlobalMcpStore {
           latestOAuth = latestSecrets.oauth;
           await this.writeServerSecrets(id, {
             ...(nextSecrets.headers ? { headers: nextSecrets.headers } : {}),
+            ...(nextSecrets.oauthClientSecret
+              ? { oauthClientSecret: nextSecrets.oauthClientSecret }
+              : {}),
             ...(latestOAuth ? { oauth: latestOAuth } : {}),
           });
         });
@@ -884,6 +905,9 @@ export class GlobalMcpStore {
           nextRecord,
           {
             ...(nextSecrets.headers ? { headers: nextSecrets.headers } : {}),
+            ...(nextSecrets.oauthClientSecret
+              ? { oauthClientSecret: nextSecrets.oauthClientSecret }
+              : {}),
             ...(latestOAuth ? { oauth: latestOAuth } : {}),
           },
           pendingIds,
@@ -1013,6 +1037,9 @@ export class GlobalMcpStore {
         await this.writeServerSecrets(id, {
           ...(currentSecrets.env ? { env: currentSecrets.env } : {}),
           ...(currentSecrets.headers ? { headers: currentSecrets.headers } : {}),
+          ...(currentSecrets.oauthClientSecret
+            ? { oauthClientSecret: currentSecrets.oauthClientSecret }
+            : {}),
           ...(next ? { oauth: next } : {}),
         });
       };

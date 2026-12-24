@@ -5,13 +5,17 @@ import {
   ThreadId,
   TurnId,
   WORK_LOG_OPERATION_ID_MAX_LENGTH,
+  WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
   WORK_LOG_PREVIEW_LABEL_MAX_LENGTH,
   WORK_LOG_PREVIEW_LIMIT,
   WorkLogPreviewItem,
   WorkLogRange,
+  WorkLogToolName,
+  isToolLifecycleItemType,
   type WorkLogRangeSummary,
 } from "@cafecode/contracts";
 import { CLAUDE_STEER_PROCESSING_TASK_PREFIX } from "@cafecode/shared/providerWorkLog";
+import { formatMcpToolCallDetail, toolActivityPreviewLine } from "@cafecode/shared/toolActivity";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -32,6 +36,31 @@ const PageRequest = Schema.Struct({
   failedOnly: Schema.optional(Schema.Boolean),
 });
 const counts = { totalCount: NonNegativeInt, failedCount: NonNegativeInt };
+// Saved commands and summaries are already bounded to this length. Read all of
+// it so a shell wrapper can be removed before the text is shortened.
+const PREVIEW_SOURCE_MAX_LENGTH = 4_096;
+const ACP_MCP_IDENTIFIER_MAX_LENGTH = 512;
+const ACP_MCP_ARGUMENTS_PREVIEW_MAX_BYTES = 16_384;
+// What String.prototype.trim removes from the start of common tool output.
+const TRIMMED_CHARACTERS = " \t\n\v\f\r\u00a0\ufeff";
+
+function parseBoundedMcpArguments(raw: unknown): unknown {
+  if (raw === null || raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw === "string") {
+    if (raw.length > ACP_MCP_ARGUMENTS_PREVIEW_MAX_BYTES) {
+      return undefined;
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  return typeof raw === "object" && !Array.isArray(raw) ? raw : undefined;
+}
+const isToolName = Schema.is(WorkLogToolName);
 const decodeConfiguration = Schema.decodeUnknownOption(
   Schema.fromJsonString(ProviderTurnConfiguration),
 );
@@ -256,9 +285,73 @@ export function makeWorkLogRangeQuery(
     `,
   });
 
-  // Select the public label only after taking the newest six. Newly saved
-  // diagnostic rows have safe summaries, but even a legacy diagnostic's
+  // Read the text of the newest six rows only after selecting them. Newly
+  // saved diagnostic rows have safe summaries, but even a legacy diagnostic's
   // summary may contain private provider text. Always use fixed copy there.
+  // The other fields are what each kind of work was asked to do. Output,
+  // results and diagnostic payloads are never selected here.
+  const textAt = (path: string) => sql`CASE WHEN json_type(a.payload_json, ${path}) = 'text'
+    THEN substr(json_extract(a.payload_json, ${path}), 1, ${PREVIEW_SOURCE_MAX_LENGTH}) END`;
+  const isTool = sql`s.kind IN ('tool.started','tool.updated','tool.completed')`;
+  // Codex names a file change only by its paths. Show the first and count the
+  // others, as in "/repo/README.md +2".
+  const changedFile = sql`${textAt("$.data.item.changes[0].path")} || CASE
+    WHEN json_array_length(a.payload_json, '$.data.item.changes') > 1
+    THEN ' +' || (json_array_length(a.payload_json, '$.data.item.changes') - 1) ELSE '' END`;
+  // OpenCode saves a finished tool's output as its detail, and a finished ACP
+  // tool can save the start of its result there. Name the request instead.
+  const isOpenCode = sql`json_type(a.payload_json, '$.data.state') = 'object'`;
+  const detailIsResult = sql`EXISTS (
+    SELECT 1 FROM json_each(a.payload_json, '$.data.content') AS part
+    WHERE instr(json_extract(a.payload_json, '$.detail'), NULLIF(substr(
+      trim(json_extract(a.payload_json, part.fullkey || '.content.text'), ${TRIMMED_CHARACTERS}),
+      1, 40), '')) = 1
+  )`;
+  // Claude's inspected commands show their description or command, and never
+  // fall back to an older unsanitized detail. Match readClaudeCommandInspection.
+  const isClaudeCommand = sql`(${isTool}
+    AND json_extract(a.payload_json, '$.data.inspectionProvider') = 'claudeAgent')`;
+  // Older Gemini/Antigravity ACP builds saved `call_mcp_tool` as a blank
+  // `command_execution` (`kind: "execute"`, no command). Match the same strict
+  // predicate used by extractAcpMcpToolCall so saved collapsed previews show
+  // server/tool names and redacted arguments instead of blank "Ran command".
+  const boundedIdentifierAt = (path: string) => sql`CASE
+    WHEN json_type(a.payload_json, ${path}) = 'text'
+      AND length(trim(json_extract(a.payload_json, ${path}))) BETWEEN 1 AND ${ACP_MCP_IDENTIFIER_MAX_LENGTH}
+    THEN trim(json_extract(a.payload_json, ${path})) END`;
+  const acpMcpServer = boundedIdentifierAt("$.data.rawInput.ServerName");
+  const acpMcpTool = boundedIdentifierAt("$.data.rawInput.ToolName");
+  const noCommandAt = (path: string) =>
+    sql`COALESCE(json_type(a.payload_json, ${path}), 'null') NOT IN ('text', 'array')`;
+  const noDirectCommand = sql`(
+    ${noCommandAt("$.data.command")}
+    AND ${noCommandAt("$.data.item.command")}
+    AND ${noCommandAt("$.data.item.input.command")}
+    AND ${noCommandAt("$.data.item.input.CommandLine")}
+    AND ${noCommandAt("$.data.item.result.command")}
+    AND ${noCommandAt("$.data.input.command")}
+    AND ${noCommandAt("$.data.state.input.command")}
+    AND ${noCommandAt("$.data.rawInput.command")}
+    AND ${noCommandAt("$.data.rawInput.CommandLine")}
+    AND ${noCommandAt("$.data.rawInput.commandLine")}
+    AND ${noCommandAt("$.data.rawInput.command_line")}
+    AND ${noCommandAt("$.data.rawInput.executable")}
+  )`;
+  const isLegacyAcpMcp = sql`(${isTool}
+    AND json_extract(a.payload_json, '$.itemType') = 'command_execution'
+    AND lower(COALESCE(${textAt("$.data.kind")}, '')) = 'execute'
+    AND NULLIF(trim(${textAt("$.detail")}), '') IS NULL
+    AND ${acpMcpServer} IS NOT NULL
+    AND ${acpMcpTool} IS NOT NULL
+    AND ${noDirectCommand})`;
+  const isAcpMcp = sql`(${isLegacyAcpMcp}
+    OR (${isTool}
+      AND json_extract(a.payload_json, '$.itemType') IN ('mcp_tool_call', 'dynamic_tool_call')
+      AND ${acpMcpServer} IS NOT NULL
+      AND ${acpMcpTool} IS NOT NULL
+      AND ${noDirectCommand}))`;
+  const needsAcpMcpFallbackDetail = sql`(${isAcpMcp}
+    AND (NULLIF(trim(${textAt("$.detail")}), '') IS NULL OR ${detailIsResult}))`;
   const preview = SqlSchema.findOne({
     Request: RangeRequest,
     Result: Schema.Struct({
@@ -272,6 +365,14 @@ export function makeWorkLogRangeQuery(
             failed: Schema.Literals([0, 1]),
             operationId: Schema.NullOr(Schema.String),
             label: Schema.String,
+            itemType: Schema.NullOr(Schema.String),
+            toolName: Schema.NullOr(Schema.String),
+            description: Schema.NullOr(Schema.String),
+            command: Schema.NullOr(Schema.String),
+            detail: Schema.NullOr(Schema.String),
+            mcpServer: Schema.NullOr(Schema.String),
+            mcpTool: Schema.NullOr(Schema.String),
+            mcpArguments: Schema.Unknown,
           }),
         ).check(Schema.isMaxLength(WORK_LOG_PREVIEW_LIMIT)),
       ),
@@ -281,8 +382,9 @@ export function makeWorkLogRangeQuery(
       SELECT totals.*, (
         SELECT json_group_array(json_object(
           'id', activity_id, 'kind', kind, 'createdAt', created_at, 'failed', failed,
-          'operationId', CASE WHEN kind = 'reasoning.summary' THEN operation_id END,
-          'label', label
+          'operationId', operation_id, 'label', label, 'itemType', item_type,
+          'toolName', tool_name, 'description', description, 'command', command, 'detail', detail,
+          'mcpServer', mcp_server, 'mcpTool', mcp_tool, 'mcpArguments', mcp_arguments
         ))
         FROM (
           SELECT s.*, CASE
@@ -291,8 +393,49 @@ export function makeWorkLogRangeQuery(
             WHEN s.kind = 'provider.turn.start.failed' THEN 'Provider turn start failed'
             WHEN s.kind = 'approval.requested' THEN 'Approval requested'
             WHEN s.kind = 'approval.resolved' THEN 'Approval resolved'
+            WHEN ${isLegacyAcpMcp} AND s.kind = 'tool.started' THEN 'MCP tool call started'
+            WHEN ${isLegacyAcpMcp} THEN 'MCP tool call'
             ELSE substr(a.summary, 1, ${WORK_LOG_PREVIEW_LABEL_MAX_LENGTH})
-            END AS label
+            END AS label,
+            CASE
+              WHEN ${isLegacyAcpMcp} THEN 'mcp_tool_call'
+              WHEN ${isTool} THEN ${textAt("$.itemType")}
+            END AS item_type,
+            CASE WHEN ${isTool} THEN COALESCE(
+              ${textAt("$.data.toolName")},
+              ${textAt("$.data.tool")},
+              ${textAt("$.data.rawInput.tool_name")},
+              ${textAt("$.data.item.server")} || '.' || ${textAt("$.data.item.tool")},
+              CASE WHEN ${isAcpMcp} THEN ${acpMcpServer} || '.' || ${acpMcpTool} END
+            ) END AS tool_name,
+            CASE WHEN ${isClaudeCommand} THEN ${textAt("$.data.input.description")} END AS description,
+            CASE WHEN ${isTool} THEN COALESCE(
+              ${textAt("$.data.item.command")},
+              ${textAt("$.data.item.input.command")},
+              ${textAt("$.data.item.result.command")},
+              ${textAt("$.data.command")},
+              ${textAt("$.data.input.command")},
+              ${textAt("$.data.state.input.command")}
+            ) END AS command,
+            CASE
+              WHEN ${isClaudeCommand} THEN NULL
+              WHEN ${isTool} AND ${isOpenCode} THEN ${textAt("$.data.state.title")}
+              WHEN ${isTool} AND ${detailIsResult} THEN COALESCE(
+                ${textAt("$.data.rawInput.pattern")},
+                ${textAt("$.data.rawInput.query")},
+                ${textAt("$.data.rawInput.url")}
+              )
+              WHEN ${isTool} THEN COALESCE(${textAt("$.detail")}, ${changedFile})
+              WHEN s.kind = 'reasoning.summary' THEN ${textAt("$.detail")}
+              WHEN s.kind IN ('task.started','task.progress','task.completed')
+                THEN COALESCE(${textAt("$.summary")}, ${textAt("$.detail")})
+              END AS detail,
+            CASE WHEN ${needsAcpMcpFallbackDetail} THEN ${acpMcpServer} END AS mcp_server,
+            CASE WHEN ${needsAcpMcpFallbackDetail} THEN ${acpMcpTool} END AS mcp_tool,
+            CASE WHEN ${needsAcpMcpFallbackDetail}
+              AND json_type(a.payload_json, '$.data.rawInput.Arguments') = 'object'
+              AND length(CAST(json_extract(a.payload_json, '$.data.rawInput.Arguments') AS BLOB)) <= ${ACP_MCP_ARGUMENTS_PREVIEW_MAX_BYTES}
+              THEN json_extract(a.payload_json, '$.data.rawInput.Arguments') END AS mcp_arguments
           FROM selection AS s
           CROSS JOIN projection_thread_activities AS a
           WHERE a.activity_id = s.activity_id
@@ -310,14 +453,53 @@ export function makeWorkLogRangeQuery(
         workRange: input.workRange,
         totalCount,
         failedCount,
-        preview: items.map(({ id, kind, createdAt, failed, label, operationId }) => ({
-          id,
-          kind,
-          createdAt,
-          failed: failed === 1,
-          label: previewLabel(label),
-          ...(operationId === null ? {} : { operationId }),
-        })),
+        preview: items.map(
+          ({
+            id,
+            kind,
+            createdAt,
+            failed,
+            label,
+            operationId,
+            itemType,
+            toolName,
+            mcpServer,
+            mcpTool,
+            mcpArguments,
+            ...invocation
+          }) => {
+            const mcpFallbackDetail =
+              mcpServer && mcpTool
+                ? formatMcpToolCallDetail({
+                    server: mcpServer,
+                    tool: mcpTool,
+                    arguments: parseBoundedMcpArguments(mcpArguments),
+                  })
+                : undefined;
+            const detail = toolActivityPreviewLine(
+              {
+                ...invocation,
+                detail: invocation.detail ?? mcpFallbackDetail ?? null,
+              },
+              WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
+            );
+            return {
+              id,
+              kind,
+              createdAt,
+              failed: failed === 1,
+              label: previewLabel(label),
+              ...(operationId === null
+                ? {}
+                : kind === "reasoning.summary"
+                  ? { operationId }
+                  : { toolCallId: operationId }),
+              ...(itemType !== null && isToolLifecycleItemType(itemType) ? { itemType } : {}),
+              ...(isToolName(toolName) ? { toolName } : {}),
+              ...(detail === undefined ? {} : { detail }),
+            };
+          },
+        ),
       })),
     );
 

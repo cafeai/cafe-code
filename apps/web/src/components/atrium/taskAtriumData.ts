@@ -19,8 +19,8 @@ import { readTurnConfiguration } from "../../turnConfiguration";
 import { deriveActiveSubagentWorkEntries } from "../../session-logic";
 import {
   deriveSubagentActivities,
-  isTerminalSubagentStatus,
   subagentStatusLabel,
+  subagentWorkText,
   subagentDisplayLabel,
   subagentDisplayDescription,
   type DerivedSubagentActivity,
@@ -61,7 +61,7 @@ export type AtriumSubagent = {
   /** Provider child identity, shared across turns and used only as the deterministic avatar seed. */
   id: string;
   label: string;
-  detail: string;
+  detail: string | undefined;
   status: SubagentRunStatus;
   running: boolean;
   /** Per-agent lifecycle clock, independent of the parent turn. */
@@ -244,25 +244,24 @@ function collectSubagents(
         }).map((entry) => entry.id),
   );
   const rows = deriveSubagentActivities(activities, { terminalTurnIds, runtimeSession }).map(
-    (subagent) => ({
-      activity: subagent,
-      rowKey: subagent.rowId,
-      id: subagent.id,
-      label: subagentDisplayLabel(subagent),
-      detail:
-        // Keep the live provider description visible in the card. The original
-        // objective remains the fallback before Codex/Claude reports progress;
-        // it must never be relegated to a hover-only affordance.
-        subagentDisplayDescription(subagent) ??
-        subagent.objective ??
-        (isTerminalSubagentStatus(subagent.status)
-          ? uiText("Done")
-          : subagentStatusLabel(subagent.status)),
-      status: subagent.status,
-      running: activeRowIds.has(subagent.rowId),
-      startedAt: toEpoch(subagent.startedAt),
-      completedAt: toEpoch(subagent.completedAt),
-    }),
+    (subagent) => {
+      const label = subagentDisplayLabel(subagent);
+      const { primaryDescription } = subagentWorkText(
+        { label, description: subagentDisplayDescription(subagent), objective: subagent.objective },
+        subagentStatusLabel(subagent.status),
+      );
+      return {
+        activity: subagent,
+        rowKey: subagent.rowId,
+        id: subagent.id,
+        label,
+        detail: primaryDescription,
+        status: subagent.status,
+        running: activeRowIds.has(subagent.rowId),
+        startedAt: toEpoch(subagent.startedAt),
+        completedAt: toEpoch(subagent.completedAt),
+      };
+    },
   );
   SUBAGENT_ROWS_BY_ACTIVITY_IDS.set(activityIds, {
     activityById,

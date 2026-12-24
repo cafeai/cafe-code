@@ -164,6 +164,12 @@ const GlobalMcpOAuthClientId = Schema.String.check(
   Schema.isPattern(/^[^\u0000-\u001f\u007f]+$/u),
 );
 
+const GlobalMcpOAuthClientSecret = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(4096),
+  Schema.isPattern(/^[^\u0000-\u001f\u007f]+$/u),
+);
+
 const GlobalMcpOAuthScope = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(1024),
@@ -199,6 +205,7 @@ export const GlobalMcpHttpServerSummary = Schema.Struct({
   authMode: GlobalMcpRemoteAuthMode,
   headers: GlobalMcpHeaderEntries,
   oauthClientId: Schema.optional(GlobalMcpOAuthClientId),
+  oauthClientSecretConfigured: Schema.optional(Schema.Boolean),
   oauthScope: Schema.optional(GlobalMcpOAuthScope),
   oauthStatus: GlobalMcpOAuthStatus,
   oauthExpiresAt: Schema.NullOr(IsoDateTime),
@@ -252,6 +259,7 @@ export const GlobalMcpSaveHttpInput = Schema.Struct({
   authMode: GlobalMcpRemoteAuthMode,
   headers: GlobalMcpHeaderEntries,
   oauthClientId: Schema.optional(Schema.NullOr(GlobalMcpOAuthClientId)),
+  oauthClientSecret: Schema.optional(Schema.NullOr(GlobalMcpOAuthClientSecret)),
   oauthScope: Schema.optional(Schema.NullOr(GlobalMcpOAuthScope)),
 });
 
@@ -288,6 +296,7 @@ export const GlobalMcpProbeResult = Schema.Struct({
   reachable: Schema.Boolean,
   authMode: GlobalMcpRemoteAuthMode,
   oauthDetected: Schema.Boolean,
+  oauthDynamicRegistrationSupported: Schema.optional(Schema.Boolean),
   suggestedName: Schema.NullOr(GlobalMcpServerName),
 });
 export type GlobalMcpProbeResult = typeof GlobalMcpProbeResult.Type;

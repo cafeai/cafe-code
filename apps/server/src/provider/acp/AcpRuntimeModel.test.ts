@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { EventId, ProviderDriverKind, ThreadId, TurnId } from "@cafecode/contracts";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
+import { makeAcpToolCallEvent } from "./AcpCoreRuntimeEvents.ts";
 import {
+  canonicalItemTypeFromAcpToolCall,
   extractModelConfigId,
   mergeToolCallState,
   parsePermissionRequest,
@@ -611,5 +614,149 @@ describe("AcpRuntimeModel", () => {
         ],
       },
     });
+  });
+
+  it("classifies Antigravity execute-kind call_mcp_tool calls as mcp_tool_call across lifecycle merges", () => {
+    const started = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_mcp_1",
+        title: "Run `call_mcp_tool`",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {
+          ServerName: "colaboratory",
+          ToolName: "create_runtime",
+          Arguments: { runtime: { accelerator: "L4" } },
+        },
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+
+    const startEvent = started.events[0];
+    expect(startEvent?._tag).toBe("ToolCallUpdated");
+    if (startEvent?._tag !== "ToolCallUpdated") return;
+
+    expect(startEvent.toolCall).toMatchObject({
+      toolCallId: "call_mcp_1",
+      kind: "execute",
+      title: "MCP tool call",
+      status: "inProgress",
+      detail: 'colaboratory.create_runtime: {"runtime":{"accelerator":"L4"}}',
+    });
+    expect(startEvent.toolCall.command).toBeUndefined();
+    expect(canonicalItemTypeFromAcpToolCall(startEvent.toolCall)).toBe("mcp_tool_call");
+
+    const runtimeEvent = makeAcpToolCallEvent({
+      stamp: { eventId: EventId.make("evt-1"), createdAt: "2026-12-24T17:00:00.000Z" },
+      provider: ProviderDriverKind.make("gemini"),
+      threadId: ThreadId.make("thread-1"),
+      turnId: TurnId.make("turn-1"),
+      toolCall: startEvent.toolCall,
+      rawPayload: startEvent.rawPayload,
+      started: true,
+    });
+    expect(runtimeEvent).toMatchObject({
+      type: "item.started",
+      payload: {
+        itemType: "mcp_tool_call",
+        title: "MCP tool call",
+        detail: 'colaboratory.create_runtime: {"runtime":{"accelerator":"L4"}}',
+      },
+    });
+
+    // Sparse completion repeating kind:"execute" (with omitted or empty rawInput)
+    // must keep MCP classification and detail instead of regressing to "Ran command".
+    for (const sparseRawInput of [undefined, {}]) {
+      const completed = parseSessionUpdateEvent({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_mcp_1",
+          kind: "execute",
+          status: "failed",
+          ...(sparseRawInput !== undefined ? { rawInput: sparseRawInput } : {}),
+          rawOutput: 'calling "tools/call": Bad Gateway',
+        },
+      } satisfies EffectAcpSchema.SessionNotification);
+      const completeEvent = completed.events[0];
+      expect(completeEvent?._tag).toBe("ToolCallUpdated");
+      if (completeEvent?._tag !== "ToolCallUpdated") return;
+
+      const merged = mergeToolCallState(startEvent.toolCall, completeEvent.toolCall);
+      expect(merged).toMatchObject({
+        toolCallId: "call_mcp_1",
+        kind: "execute",
+        title: "MCP tool call",
+        status: "failed",
+        detail: 'colaboratory.create_runtime: {"runtime":{"accelerator":"L4"}}',
+      });
+      expect(merged.command).toBeUndefined();
+      expect(canonicalItemTypeFromAcpToolCall(merged)).toBe("mcp_tool_call");
+    }
+
+    // Late-arriving MCP rawInput on tool_call_update upgrades an earlier sparse execute start.
+    const sparseStart = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_mcp_2",
+        title: "Terminal",
+        kind: "execute",
+        status: "in_progress",
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    const detailedDone = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_mcp_2",
+        kind: "execute",
+        status: "completed",
+        rawInput: {
+          ServerName: "colaboratory",
+          ToolName: "list_runtimes",
+          Arguments: {},
+        },
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    const sparseStartEvent = sparseStart.events[0];
+    const detailedDoneEvent = detailedDone.events[0];
+    if (
+      sparseStartEvent?._tag !== "ToolCallUpdated" ||
+      detailedDoneEvent?._tag !== "ToolCallUpdated"
+    ) {
+      return;
+    }
+    const upgraded = mergeToolCallState(sparseStartEvent.toolCall, detailedDoneEvent.toolCall);
+    expect(upgraded).toMatchObject({
+      title: "MCP tool call",
+      detail: "colaboratory.list_runtimes",
+      status: "completed",
+    });
+    expect(canonicalItemTypeFromAcpToolCall(upgraded)).toBe("mcp_tool_call");
+
+    // Permission requests for execute-kind MCP calls still keep command undefined
+    // so GeminiAdapter's fail-closed approval gate is not weakened.
+    const permission = parsePermissionRequest({
+      sessionId: "session-1",
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+      toolCall: {
+        toolCallId: "call_mcp_perm",
+        title: "Run `call_mcp_tool`",
+        kind: "execute",
+        status: "pending",
+        rawInput: {
+          ServerName: "colaboratory",
+          ToolName: "create_runtime",
+          Arguments: {},
+        },
+      },
+    });
+    expect(permission.kind).toBe("execute");
+    expect(permission.toolCall?.command).toBeUndefined();
   });
 });

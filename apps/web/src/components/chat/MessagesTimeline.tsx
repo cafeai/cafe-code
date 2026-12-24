@@ -10,7 +10,7 @@ import { TurnConfigurationWorkEntry } from "./TurnConfigurationWorkEntry";
 import { InspectableWorkEntry } from "./InspectableWorkEntry";
 import { ClaudeCommandWorkEntry, ProviderSummaryWorkEntry } from "./ProviderOperationWorkEntry";
 import { ProviderSummaryDialog } from "./ProviderSummaryDialog";
-import type { ProviderPublicSummary } from "./providerOperationVisibility";
+import { compactCommandPreview, type ProviderPublicSummary } from "./providerOperationVisibility";
 import { ProviderDiagnosticWorkEntry } from "./ProviderDiagnosticWorkEntry";
 import type { ProviderDiagnosticAction } from "../../providerDiagnostic";
 import {
@@ -141,6 +141,7 @@ import {
 
 import { ChatInlineText } from "./ChatInlineText";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
+import { isAbsolutePath } from "../../path-links";
 import { readLocalApi } from "../../localApi";
 import { getLocalShellCapabilities } from "../../localCapabilities";
 import { readEnvironmentApi } from "../../environmentApi";
@@ -4572,7 +4573,7 @@ const WorkGroupSection = memo(function WorkGroupSection({
     expandedWork,
     primarySummaryKeys,
   } = use(TimelineRowCtx);
-  const { groupedEntries, workSummary: summary } = row;
+  const { groupedEntries, workSummary: summary, summaryAbove } = row;
   const [bookmark] = useState<WorkLogBookmark>(
     () => expandedWork.get(row.id) ?? createWorkLogBookmark(),
   );
@@ -4595,7 +4596,7 @@ const WorkGroupSection = memo(function WorkGroupSection({
   const subagentEntries = groupedEntries.filter(
     (entry): entry is SubagentRosterEntry => entry.subagent !== undefined,
   );
-  const preview = workPreview(summary, ordinaryEntries, primarySummaryKeys);
+  const preview = workPreview(summary, ordinaryEntries, primarySummaryKeys, summaryAbove);
   // The local row can lose a prefix between the live snapshot and the
   // metadata receipt. Preserve only the last displayed count while waiting,
   // never deleted payloads or commands from a previous owner.
@@ -5045,7 +5046,14 @@ function workToneClass(tone: "thinking" | "tool" | "info" | "error"): string {
 function workEntryPreview(
   workEntry: Pick<
     TimelineWorkEntry,
-    "detail" | "command" | "changedFiles" | "cafeMcp" | "webMcp" | "codexMcp"
+    | "detail"
+    | "command"
+    | "changedFiles"
+    | "cafeMcp"
+    | "webMcp"
+    | "codexMcp"
+    | "itemType"
+    | "savedPreview"
   >,
   workspaceRoot: string | undefined,
 ) {
@@ -5060,7 +5068,18 @@ function workEntryPreview(
     return workEntry.codexMcp.preview ?? null;
   }
   if (workEntry.command) return workEntry.command;
-  if (workEntry.detail) return workEntry.detail;
+  if (workEntry.detail) {
+    // A saved row has one text field. Shorten it the way its live row does.
+    if (workEntry.savedPreview && workEntry.itemType === "command_execution")
+      return compactCommandPreview(workEntry.detail, workspaceRoot);
+    if (
+      workEntry.savedPreview &&
+      workEntry.itemType === "file_change" &&
+      isAbsolutePath(workEntry.detail)
+    )
+      return formatWorkspaceRelativePath(workEntry.detail, workspaceRoot);
+    return workEntry.detail;
+  }
   if ((workEntry.changedFiles?.length ?? 0) === 0) return null;
   const [firstPath] = workEntry.changedFiles ?? [];
   if (!firstPath) return null;
@@ -5170,6 +5189,13 @@ function openFileWithPreferredEditor(input: {
 }
 
 function toolWorkEntryHeading(workEntry: TimelineWorkEntry): string {
+  // Claude saves this title as "Command run"; its live row says "Ran command".
+  if (
+    workEntry.savedPreview &&
+    workEntry.itemType === "command_execution" &&
+    workEntry.label.startsWith("Command run")
+  )
+    return uiText("Ran command");
   if (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp)
     return workLogDisplayToolTitle(workEntry) ?? workEntry.label;
   // Compaction's canonical title carries its observed lifecycle phase. A
@@ -5286,12 +5312,21 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   // they no longer repeat as chips; the open/copy action stays available from
   // one revealed control. Changed files that are also listed below are skipped.
   const commandPathTokens = useMemo(() => {
+    // A saved preview can end in the middle of a path. Offer no file from it.
+    if (workEntry.savedPreview) return [];
     const changed = new Set(workEntry.changedFiles ?? []);
     return extractOpenablePathTokensFromFields(
       [workEntry.command, rawCommand, workEntry.detail],
       workspaceRoot,
     ).filter((filePath) => !changed.has(filePath));
-  }, [rawCommand, workEntry.changedFiles, workEntry.command, workEntry.detail, workspaceRoot]);
+  }, [
+    rawCommand,
+    workEntry.changedFiles,
+    workEntry.command,
+    workEntry.detail,
+    workEntry.savedPreview,
+    workspaceRoot,
+  ]);
   const openVerb = canOpenLocalEditor ? "Open" : "Copy";
   const extraChangedFiles = workEntry.changedFiles?.slice(1) ?? [];
   if (workEntry.commandInspection) {
@@ -5366,12 +5401,15 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
         ) : null}
       </div>
     ) : null;
-  const hasFailureDetails = Boolean(
-    workEntry.command ||
-    workEntry.detail ||
-    workEntry.failureDetail ||
-    workEntry.exitCode !== undefined,
-  );
+  // The saved failure details load with the card's own "Show details".
+  const hasFailureDetails =
+    !workEntry.savedPreview &&
+    Boolean(
+      workEntry.command ||
+      workEntry.detail ||
+      workEntry.failureDetail ||
+      workEntry.exitCode !== undefined,
+    );
   if (isFailed && hasFailureDetails) {
     const trimmedDetail = workEntry.detail?.trim();
     const distinctDetail =
@@ -5545,6 +5583,11 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
             </Tooltip>
           )}
         </div>
+        {workEntry.savedPreview && isFailed ? (
+          <span className="shrink-0 text-2xs text-destructive-foreground">
+            {uiText("Failed", undefined, undefined, uiLocale)}
+          </span>
+        ) : null}
         {commandPathTokens.length > 0 ? (
           <WorkEntryOpenPaths
             paths={commandPathTokens}

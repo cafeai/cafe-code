@@ -5,6 +5,7 @@ const { join } = require("node:path");
 const { strict: assert } = require("node:assert");
 
 const mode = process.env.FIXTURE_MODE;
+const management = mode.startsWith("mcp-");
 const sessionId = "0a12e4ae-124f-7001-98c7-4ff7163dd936";
 const root = realpathSync(process.cwd());
 const modelId = "muse-ember-1.1";
@@ -36,6 +37,8 @@ assert.deepEqual(process.argv.slice(2), [
   "meta",
   "--contributor-mode",
   "off",
+  "--trust-workspace",
+  "--disable-sandbox",
 ]);
 assert.equal(process.env.META_API_KEY, undefined);
 assert.equal(process.env.MUSE_NO_AUTO_UPDATE, "1");
@@ -63,10 +66,15 @@ input.on("line", (line) => {
   switch (method) {
     case "initialize": {
       assert.equal(p.capabilities.experimentalApi, true);
+      assert.deepEqual(
+        p.capabilities.requestedCapabilities,
+        management ? ["sessionMcp"] : undefined,
+      );
       const hello = {
         serverInfo: { name: "muse", version: mode === "private-newer" ? "1.5.2" : "1.5.1" },
         museHome: mode.startsWith("private") ? join(process.env.XDG_DATA_HOME, "muse") : root,
         experimentalApi: true,
+        grantedCapabilities: management && mode !== "mcp-unavailable" ? ["sessionMcp"] : [],
         sessionDurability: "durable",
         schema: {
           version: 1,
@@ -87,6 +95,7 @@ input.on("line", (line) => {
         credentialRequired: true,
         state:
           mode === "key" ||
+          mode === "mcp-key" ||
           (mode === "switch" && ++reads > 3) ||
           (mode === "steer-switch" && turnId)
             ? "apiKey"
@@ -127,11 +136,28 @@ input.on("line", (line) => {
       assert.equal(p.modelId, modelId);
       assert.equal(p.permissionProfile, ":unrestricted");
       assert.equal(p.recoveryMode, "off");
-      assert.deepEqual(p.workspaceRoots, [root]);
+      if (mode === "mcp-roots") {
+        assert.deepEqual(p.workspaceRoots, [root, join(root, "extra")]);
+      } else assert.deepEqual(p.workspaceRoots, [root]);
+      if (management) {
+        const servers = p.config.mcpServers;
+        const [name] = Object.keys(servers);
+        assert.equal(Object.keys(servers).length, 1);
+        assert.match(name, /^cafe-code-[a-f0-9]{16}$/);
+        const server = servers[name];
+        assert.equal(server.transport, "stdio");
+        assert.equal(server.framing, "lineDelimitedJson");
+        assert.equal(server.mode, "optional");
+        assert.equal(server.command, process.execPath);
+        assert.deepEqual(server.env, { ELECTRON_RUN_AS_NODE: "1" });
+        assert.equal(server.args.length, 2);
+        assert.equal(JSON.stringify(p).includes("cafe-mgmt-session:"), false);
+        trace(name);
+      } else assert.equal(p.config, undefined);
       if (method === "session/resume") {
         assert.equal(p.sessionId, sessionId);
         assert.equal(p.autoRecover, false);
-        if (mode === "foreign")
+        if (mode === "foreign" || mode === "mcp-foreign")
           return ok({
             session: { ...session, sessionId: "0a12e4ae-124f-7001-98c7-4ff7163dd937" },
             pendingRequests: [],
@@ -187,7 +213,7 @@ input.on("line", (line) => {
         event("turn/foregroundCompleted", { turnId });
         return;
       }
-      if (mode === "revoked") {
+      if (mode === "revoked" || mode === "mcp-revoked") {
         event("account/changed", { credentialRequired: true, state: "loggedOut" });
         return;
       }

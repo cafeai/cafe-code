@@ -41,6 +41,21 @@ const deliveryMode = z
   .describe(
     "When working, wait for idle (default) or steer the current turn if supported. Both start a new turn when idle. The owner reviews this choice before enabling.",
   );
+// The proposal is identical. Only management accepts a model-supplied target.
+const proposalFields = {
+  id: z.uuid().optional(),
+  expectedRevision: z.number().int().positive().optional(),
+  name: z.string().min(1).max(120),
+  prompt: z.string().min(1).max(16000),
+  recurrence,
+  deliveryMode,
+  notificationPolicy: z
+    .enum(["changes-and-errors", "all-runs", "errors-only"])
+    .default("changes-and-errors"),
+  endAt: z.string().max(24).nullable().default(null),
+  maxRuns: z.number().int().min(1).max(10000).nullable().default(null),
+  allowAutoFinish: z.boolean().default(false),
+};
 const result = (value: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
@@ -67,23 +82,8 @@ export function registerSessionSchedulingTools(
     {
       title: "Propose a follow-up in this chat",
       description:
-        "Use when the user asks to schedule, monitor or check back later in this Cafe chat. Scheduling is built in; no MCP installation or chat ID is needed. Creates a proposal only: tell the user to review the executing account and choose Approve & enable in Tasks. Never claim it is active before approval. Editing pauses future runs pending review.",
-      inputSchema: z
-        .object({
-          id: z.uuid().optional(),
-          expectedRevision: z.number().int().positive().optional(),
-          name: z.string().min(1).max(120),
-          prompt: z.string().min(1).max(16000),
-          recurrence,
-          deliveryMode,
-          notificationPolicy: z
-            .enum(["changes-and-errors", "all-runs", "errors-only"])
-            .default("changes-and-errors"),
-          endAt: z.string().max(24).nullable().default(null),
-          maxRuns: z.number().int().min(1).max(10000).nullable().default(null),
-          allowAutoFinish: z.boolean().default(false),
-        })
-        .strict(),
+        "For requested scheduling, monitoring or reminders here. No setup or chat ID needed. Edits pause future runs. Tell the owner to review the account and choose Approve & enable in Tasks. Never claim activation before approval.",
+      inputSchema: z.object(proposalFields).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (input) =>
@@ -102,7 +102,7 @@ export function registerSessionSchedulingTools(
     {
       title: "List this chat's follow-ups",
       description:
-        "Read this Cafe chat's schedules, proposals awaiting owner approval and recent run outcomes. This connection cannot read another chat or account.",
+        "Read schedules, pending proposals and recent outcomes for this chat and account only.",
       inputSchema: z.object({}).strict(),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
@@ -113,7 +113,7 @@ export function registerSessionSchedulingTools(
     {
       title: "Pause a follow-up in this chat",
       description:
-        "Pause future runs without interrupting an already running turn. Resuming or changing the executing account requires owner review in Tasks.",
+        "Pause future runs only. Resuming or changing the account requires owner review in Tasks.",
       inputSchema: z
         .object({ id: z.uuid(), expectedRevision: z.number().int().positive() })
         .strict(),
@@ -149,24 +149,10 @@ export function registerScheduledFollowupTools(
   server.registerTool(
     "request_scheduled_followup",
     {
-      title: "Propose a scheduled follow-up",
+      title: "Propose a follow-up by chat ID",
       description:
-        "Use only when the user asks to schedule or repeatedly check something. Creates or replaces a proposal in the exact Cafe chat; the owner must Approve & enable it in Tasks. Never claim it is running before approval. Updating an existing schedule pauses future runs pending review. Does not alter permissions or accounts.",
-      inputSchema: {
-        threadId: id,
-        id: z.uuid().optional(),
-        expectedRevision: z.number().int().positive().optional(),
-        name: z.string().min(1).max(120),
-        prompt: z.string().min(1).max(16000),
-        recurrence,
-        deliveryMode,
-        notificationPolicy: z
-          .enum(["changes-and-errors", "all-runs", "errors-only"])
-          .default("changes-and-errors"),
-        endAt: z.string().max(24).nullable().default(null),
-        maxRuns: z.number().int().min(1).max(10000).nullable().default(null),
-        allowAutoFinish: z.boolean().default(false),
-      },
+        "For requested schedules or checks in the specified chat. Edits pause future runs. Never claim activation until the owner chooses Approve & enable in Tasks. Permissions and accounts stay unchanged.",
+      inputSchema: { threadId: id, ...proposalFields },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (input) =>
@@ -182,9 +168,8 @@ export function registerScheduledFollowupTools(
   server.registerTool(
     "list_scheduled_followups",
     {
-      title: "List this chat's scheduled follow-ups",
-      description:
-        "Read schedules for an exact Cafe chat, including proposals awaiting owner approval and recent run outcomes.",
+      title: "List follow-ups by chat ID",
+      description: "Read the specified chat's schedules, pending proposals and recent outcomes.",
       inputSchema: { threadId: id },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
@@ -193,9 +178,8 @@ export function registerScheduledFollowupTools(
   server.registerTool(
     "pause_scheduled_followup",
     {
-      title: "Pause a scheduled follow-up",
-      description:
-        "Pause future runs without interrupting an already running turn. Resuming requires the owner in Tasks; this tool cannot enable recurring work.",
+      title: "Pause a follow-up by chat ID",
+      description: "Pause future runs in the specified chat. Only the owner can resume in Tasks.",
       inputSchema: { threadId: id, id: z.uuid(), expectedRevision: z.number().int().positive() },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },

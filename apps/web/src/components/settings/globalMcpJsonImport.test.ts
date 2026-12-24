@@ -237,4 +237,33 @@ describe("globalMcpJsonImport", () => {
       expect(json.drafts[0]?.name).toBe("docs");
     }
   });
+
+  it("parses nested oauth clientId, clientSecret, and scopes from pasted JSON", () => {
+    const parsed = parseGlobalMcpJsonSnippet(
+      JSON.stringify({
+        mcpServers: {
+          colab: {
+            serverUrl: "https://colaboratory.googleapis.com/mcp",
+            oauth: {
+              clientId: "cid.apps.googleusercontent.com",
+              clientSecret: "GOCSPX-secret",
+              scopes: ["https://www.googleapis.com/auth/colaboratory"],
+            },
+          },
+        },
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.drafts[0]).toMatchObject({
+        name: "colab",
+        transport: "http",
+        url: "https://colaboratory.googleapis.com/mcp",
+        authMode: "oauth",
+        oauthClientId: "cid.apps.googleusercontent.com",
+        oauthClientSecret: "GOCSPX-secret",
+        oauthScope: "https://www.googleapis.com/auth/colaboratory",
+      });
+    }
+  });
 });

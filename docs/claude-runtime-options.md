@@ -24,6 +24,17 @@ clamps to its own limit, and exhaustion can still occur before a final answer.
 See the [official environment reference](https://code.claude.com/docs/en/env-vars#claude_code_max_output_tokens)
 and [response-limit recovery](claude-response-limits.md).
 
+## Subagent progress summaries
+
+**Subagent Progress Summaries** defaults to **Off** for Claude. Turn it on in
+the composer's model options to request periodic AI-written updates. These
+updates can use additional model calls. Cafe honors an explicit saved choice.
+
+The Tasks list still receives native task, tool and child text updates. Long
+periods without a tool event can look quieter. When Claude supplies an assignment
+at task start, Cafe keeps it as the title as progress changes. A row shows
+distinct progress or the original objective and skips repeated text.
+
 ## Max and Ultracode are separate
 
 Use the composer's effort/model-options menu. **Max** is a native reasoning

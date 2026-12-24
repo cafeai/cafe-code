@@ -38,6 +38,8 @@ export type MessagesTimelineRow =
       createdAt: string;
       groupedEntries: WorkLogEntry[];
       workSummary?: WorkLogRangeSummary;
+      /** The public summary above this card, which its saved count includes. */
+      summaryAbove?: true;
     }
   | {
       kind: "historical-work";
@@ -767,6 +769,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "work":
       return (
         a.workSummary === (b as typeof a).workSummary &&
+        a.summaryAbove === (b as typeof a).summaryAbove &&
         Equal.equals(a.groupedEntries, (b as typeof a).groupedEntries)
       );
 

@@ -224,6 +224,16 @@ function sanitizedOAuthFailure(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function resolveConfiguredClientInformation(
+  server: ResolvedGlobalMcpHttpServer,
+): OAuthClientInformationMixed | undefined {
+  if (!server.oauthClientId) return undefined;
+  return {
+    client_id: server.oauthClientId,
+    ...(server.oauthClientSecret ? { client_secret: server.oauthClientSecret } : {}),
+  };
+}
+
 function minimalResourceProvider(server: ResolvedGlobalMcpHttpServer): OAuthClientProvider {
   return {
     get redirectUrl() {
@@ -236,7 +246,7 @@ function minimalResourceProvider(server: ResolvedGlobalMcpHttpServer): OAuthClie
       };
     },
     clientInformation: () =>
-      server.oauthClientId ? { client_id: server.oauthClientId } : server.oauth?.clientInformation,
+      resolveConfiguredClientInformation(server) ?? server.oauth?.clientInformation,
     tokens: () => server.oauth?.tokens,
     saveTokens: () => undefined,
     redirectToAuthorization: () => undefined,
@@ -308,9 +318,8 @@ export async function ensureFreshOAuthAccessToken(input: {
       });
     }
 
-    const clientInformation = server.oauthClientId
-      ? { client_id: server.oauthClientId }
-      : currentOAuth?.clientInformation;
+    const clientInformation =
+      resolveConfiguredClientInformation(server) ?? currentOAuth?.clientInformation;
     if (!clientInformation) {
       throw new GlobalMcpError({
         code: "oauth_failed",
@@ -508,8 +517,9 @@ export class GlobalMcpOAuthCoordinator {
         discovery.authorizationServerMetadata?.issuer ?? discovery.authorizationServerUrl;
 
       let clientInformation: OAuthClientInformationMixed;
-      if (server.oauthClientId) {
-        clientInformation = { client_id: server.oauthClientId };
+      const configuredClient = resolveConfiguredClientInformation(server);
+      if (configuredClient) {
+        clientInformation = configuredClient;
       } else if (
         server.oauth?.clientInformation &&
         server.oauth.redirectUrl === redirectUrl &&
@@ -565,6 +575,17 @@ export class GlobalMcpOAuthCoordinator {
         });
         authorizationUrl = started.authorizationUrl;
         codeVerifier = started.codeVerifier;
+        if (authorizationUrl.origin === "https://accounts.google.com") {
+          // Google OAuth only returns a refresh_token when access_type=offline is
+          // requested, and prompt=consent ensures a refresh_token is issued even
+          // when re-authorizing an already consented client.
+          if (!authorizationUrl.searchParams.has("access_type")) {
+            authorizationUrl.searchParams.set("access_type", "offline");
+          }
+          if (!authorizationUrl.searchParams.has("prompt")) {
+            authorizationUrl.searchParams.set("prompt", "consent");
+          }
+        }
       } catch (error) {
         throw new GlobalMcpError({
           code: "oauth_failed",
@@ -861,8 +882,16 @@ function extractInitializeServerName(text: string): GlobalMcpServerName | null {
     if (!candidate.startsWith("{")) continue;
     try {
       const parsed = JSON.parse(candidate) as {
-        result?: { serverInfo?: { name?: unknown } };
+        result?: { serverInfo?: { name?: unknown; version?: unknown } };
       };
+      // Google's ESF proxy reports a generic StatelessServer/ESF identity; fall
+      // back to deriving the display name from the server hostname instead.
+      if (
+        parsed.result?.serverInfo?.name === "StatelessServer" &&
+        parsed.result?.serverInfo?.version === "ESF"
+      ) {
+        continue;
+      }
       const name = sanitizeProbedServerName(parsed.result?.serverInfo?.name);
       if (name) return name;
     } catch {
@@ -882,18 +911,33 @@ export async function probeRemoteMcpUrl(input: {
   readonly fetchFn?: FetchLike;
 }): Promise<GlobalMcpProbeResult> {
   const boundedFetch = makeBoundedFetch(input.fetchFn, PROBE_URL_TIMEOUT_MS);
-  const tryDiscoverOAuth = async (resourceMetadataUrl?: URL): Promise<boolean> => {
+  const tryDiscoverOAuth = async (options?: {
+    readonly resourceMetadataUrl?: URL;
+    readonly requireResourceMetadata?: boolean;
+  }): Promise<{ readonly detected: boolean; readonly dynamicRegistrationSupported?: boolean }> => {
     try {
       const info = await discoverOAuthServerInfo(input.url, {
-        ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+        ...(options?.resourceMetadataUrl
+          ? { resourceMetadataUrl: options.resourceMetadataUrl }
+          : {}),
         fetchFn: boundedFetch,
       });
-      return Boolean(
+      if (options?.requireResourceMetadata && !info.resourceMetadata) {
+        return { detected: false };
+      }
+      const detected = Boolean(
         info.authorizationServerMetadata?.authorization_endpoint &&
         info.authorizationServerMetadata?.token_endpoint,
       );
+      if (!detected) return { detected: false };
+      return {
+        detected: true,
+        dynamicRegistrationSupported: Boolean(
+          info.authorizationServerMetadata?.registration_endpoint,
+        ),
+      };
     } catch {
-      return false;
+      return { detected: false };
     }
   };
 
@@ -919,11 +963,27 @@ export async function probeRemoteMcpUrl(input: {
 
     if (response.ok) {
       const bodyText = await readBoundedText(response, PROBE_MAX_RESPONSE_BYTES);
+      const suggestedName = extractInitializeServerName(bodyText);
+      // Some remote MCP servers (e.g. Google-hosted endpoints) allow unauthenticated
+      // `initialize` and `tools/list` while gating `tools/call` behind OAuth 2.1.
+      // Check RFC 9728 protected-resource metadata before assuming no auth is needed.
+      const oauthInfo = await tryDiscoverOAuth({ requireResourceMetadata: true });
+      if (oauthInfo.detected) {
+        return {
+          reachable: true,
+          authMode: "oauth",
+          oauthDetected: true,
+          ...(oauthInfo.dynamicRegistrationSupported !== undefined
+            ? { oauthDynamicRegistrationSupported: oauthInfo.dynamicRegistrationSupported }
+            : {}),
+          suggestedName,
+        };
+      }
       return {
         reachable: true,
         authMode: "none",
         oauthDetected: false,
-        suggestedName: extractInitializeServerName(bodyText),
+        suggestedName,
       };
     }
 
@@ -931,23 +991,36 @@ export async function probeRemoteMcpUrl(input: {
     await response.body?.cancel().catch(() => undefined);
 
     if (response.status === 401 || response.status === 403) {
-      const oauthDetected =
-        wwwAuth.resourceMetadataUrl !== undefined ||
-        (await tryDiscoverOAuth(wwwAuth.resourceMetadataUrl));
+      const oauthInfo = await tryDiscoverOAuth(
+        wwwAuth.resourceMetadataUrl
+          ? { resourceMetadataUrl: wwwAuth.resourceMetadataUrl }
+          : undefined,
+      );
+      const oauthDetected = wwwAuth.resourceMetadataUrl !== undefined || oauthInfo.detected;
       return {
         reachable: true,
         authMode: oauthDetected ? "oauth" : "headers",
         oauthDetected,
+        ...(oauthInfo.dynamicRegistrationSupported !== undefined
+          ? { oauthDynamicRegistrationSupported: oauthInfo.dynamicRegistrationSupported }
+          : {}),
         suggestedName: null,
       };
     }
 
-    const oauthDetected = await tryDiscoverOAuth(wwwAuth.resourceMetadataUrl);
-    if (oauthDetected) {
+    const oauthInfo = await tryDiscoverOAuth(
+      wwwAuth.resourceMetadataUrl
+        ? { resourceMetadataUrl: wwwAuth.resourceMetadataUrl }
+        : undefined,
+    );
+    if (oauthInfo.detected) {
       return {
         reachable: true,
         authMode: "oauth",
         oauthDetected: true,
+        ...(oauthInfo.dynamicRegistrationSupported !== undefined
+          ? { oauthDynamicRegistrationSupported: oauthInfo.dynamicRegistrationSupported }
+          : {}),
         suggestedName: null,
       };
     }

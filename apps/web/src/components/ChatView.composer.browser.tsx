@@ -3913,16 +3913,28 @@ describe("ChatView full app (composer)", () => {
           expect(chip()?.textContent).toBe(title);
         }),
       );
-      await caller.own("draft", () => page.getByTestId("composer-editor").fill("Compare  please"));
-      await caller.own("draft", () => waitForComposerText("Compare  please"));
-      // Transfer the generated reference through the real menu and native
-      // clipboard, with text on both sides of the insertion point.
+      await caller.own("draft", () => page.getByTestId("composer-editor").fill(""));
+      await caller.own("draft", () => waitForComposerText(""));
+      // Transfer the generated reference through the real menu and native clipboard.
       await caller.own("input", () =>
         page.elementLocator(transcript()[1]!).click({ button: "right" }),
       );
       await caller.own("input", () =>
         page.getByRole("menuitem", { name: "Copy chat reference", exact: true }).click(),
       );
+      editor.focus();
+      await caller.own("input", () => userEvent.paste());
+      await caller.own("draft", () => waitForComposerText(`${threadId} `));
+      await caller.own("input", () => pressComposerUndo());
+      await caller.own("draft", () => waitForComposerText(""));
+      await caller.own("input", () => userEvent.paste());
+      await caller.own("input", () => userEvent.keyboard("check this"));
+      await caller.own("draft", () => waitForComposerText(`${threadId} check this`));
+      expect(chip()?.textContent).toBe(title);
+
+      // A separator already follows the insertion point here.
+      await caller.own("draft", () => page.getByTestId("composer-editor").fill("Compare  please"));
+      await caller.own("draft", () => waitForComposerText("Compare  please"));
       const start = "Compare ".length;
       await caller.own("input", () => setComposerSelectionByTextOffsets({ start, end: start }));
       await caller.own("input", () => userEvent.paste());
@@ -3956,8 +3968,11 @@ describe("ChatView full app (composer)", () => {
       await caller.own("input", () => userEvent.paste());
       await caller.own("draft", () => waitForComposerText(pasted));
       await caller.own("input", () => userEvent.keyboard(","));
-      const expected = `Compare ${threadId}, please`;
+      await caller.own("draft", () => waitForComposerText(`Compare ${threadId}, please`));
+      await caller.own("input", () => userEvent.keyboard("{ArrowLeft}now"));
+      const expected = `Compare ${threadId} now, please`;
       await caller.own("draft", () => waitForComposerText(expected));
+      expect(chip()?.textContent).toBe(renamed);
       const send = await caller.own("send-target", () => waitForSendButton());
       send.click();
       await caller.own("receipt", () =>

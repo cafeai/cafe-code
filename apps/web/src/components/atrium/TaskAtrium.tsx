@@ -675,13 +675,15 @@ const TaskAtriumCardView = memo(function TaskAtriumCardView({
                     <span className="block truncate text-xs font-medium text-foreground">
                       {subagent.label}
                     </span>
-                    <span
-                      className="mt-0.5 line-clamp-2 break-words text-muted-foreground"
-                      data-cafe-atrium-subagent-detail="true"
-                      title={subagent.detail}
-                    >
-                      {subagent.detail}
-                    </span>
+                    {subagent.detail ? (
+                      <span
+                        className="mt-0.5 line-clamp-2 break-words text-muted-foreground"
+                        data-cafe-atrium-subagent-detail="true"
+                        title={subagent.detail}
+                      >
+                        {subagent.detail}
+                      </span>
+                    ) : null}
                   </span>
                   <span className="w-[5.5rem] min-w-0 shrink-0 pt-0.5 text-right break-words">
                     <span className={cn("block font-medium", subagentStatusClass(subagent.status))}>

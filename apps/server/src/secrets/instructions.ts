@@ -1,3 +1,8 @@
+/** Reassert the live binding without replaying the full operating guide. */
+export function secretRunnerReminder(invocation: string): string {
+  return `\n\nCafe Secrets: use only this chat's current helper through the ordinary authorized shell. It replaces all earlier invocations.\n${invocation} '<JSON request>'\nUse run (argv, env/stdin), write_file (path, content) or read_file (path). References go only in env, stdin or file content, never in argv or paths.`;
+}
+
 /** Session-owned guidance contains only the exact helper invocation, never a
  * vault value. Native resumes may retain earlier instructions, so every refresh
  * explicitly supersedes old paths without reviving their retired capabilities. */

@@ -1,11 +1,9 @@
 import { meterZip } from "@cafecode/shared/test/pluginZip";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
-  type OrchestrationThreadShell,
   type ServerProvider,
 } from "@cafecode/contracts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -42,82 +40,16 @@ import { installManagementSessionRuntime, makeManagementSessionRuntime } from ".
 import { MAX_STATUS_WAITERS } from "./statusWait.ts";
 import type { IssuedSession } from "../auth/Services/SessionCredentialService.ts";
 
-const threadId = ThreadId.make("http-launch-chat");
-const otherThreadId = ThreadId.make("http-other-chat");
-const instanceId = ProviderInstanceId.make("codex_http");
+import {
+  threadId,
+  otherThreadId,
+  instanceId,
+  now,
+  shell,
+  dependencies,
+} from "./http.test.fixture.ts";
+
 const launchNonce = "b1173a3e-8ad6-4707-8bca-7e4682a7d7be";
-const now = "2026-10-31T00:00:00.000Z";
-
-function shell(id: ThreadId): OrchestrationThreadShell {
-  return {
-    id,
-    projectId: null,
-    title: "PRIVATE_HTTP_THREAD_TITLE",
-    modelSelection: { instanceId, model: "gpt-6.1-sol" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    latestTurn: null,
-    createdAt: now,
-    updatedAt: now,
-    archivedAt: null,
-    deletedAt: null,
-    session: {
-      threadId: id,
-      providerInstanceId: instanceId,
-      providerName: "codex",
-      status: "ready",
-      runtimeMode: "full-access",
-      activeTurnId: null,
-      lastError: null,
-      updatedAt: now,
-    },
-    latestUserMessageAt: null,
-    hasPendingApprovals: false,
-    hasPendingUserInput: false,
-    hasActionableProposedPlan: false,
-  };
-}
-
-const dependencies = {
-  orchestrationEngine: { dispatch: () => Effect.die("Usage must not submit work.") },
-  projectionSnapshotQuery: {
-    getSnapshot: () => Effect.die("Usage must not load a transcript snapshot."),
-    getShellSnapshot: () => Effect.die("Usage must not scan all chats."),
-    getArchivedShellSnapshot: () => Effect.die("Usage must not scan archives."),
-    getDeletedShellSnapshot: () => Effect.die("Usage must not scan deleted chats."),
-    getActiveProjectByWorkspaceRoot: () => Effect.die("Usage must not inspect a workspace."),
-    getProjectShellById: () => Effect.die("Usage must not inspect a project."),
-    getThreadDetailById: () => Effect.die("Usage must not load messages."),
-    getThreadMessageTail: () => Effect.die("Usage must not load messages."),
-    getThreadWorkStatusById: () => Effect.die("Usage must not read work status."),
-    getThreadShellById: (id: ThreadId) =>
-      Effect.succeed(
-        id === threadId || id === otherThreadId ? Option.some(shell(id)) : Option.none(),
-      ),
-    getThreadContextWindowActivity: () => Effect.succeed(Option.none()),
-    getThreadAsyncQuestionActivitiesPage: () => Effect.die("unused"),
-    getThreadAsyncQuestionActivity: () => Effect.die("unused"),
-    getThreadQuestionContextById: () => Effect.die("unused"),
-  },
-  providerRegistry: {
-    getProviders: Effect.succeed([]),
-    refreshInstance: () => Effect.die("Usage must not refresh a provider."),
-  },
-  providerService: {
-    getInstanceInfo: () => Effect.die("Usage must not resolve a native provider."),
-    listSessions: () => Effect.die("Usage must not read native sessions."),
-    restartProviderRuntime: () => Effect.die("Usage must not restart a provider."),
-  },
-  serverSettings: {
-    getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, mcpEnabled: true }),
-    updateSettings: () => Effect.die("Usage must not update settings."),
-    updateSettingsWith: () => Effect.die("Usage must not update settings."),
-  },
-  startup: { enqueueCommand: () => Effect.die("Usage must not enqueue work.") },
-  workspacePaths: { normalizeWorkspaceRoot: () => Effect.die("Usage must not resolve files.") },
-} satisfies CafeMcpDependencies;
 
 /** Real signed credentials and production owner authentication, real MCP SDK
  * client/server HTTP transports. The fetch adapter routes Web Requests directly
@@ -130,6 +62,7 @@ async function harness(
   restart?: () => boolean,
   manage?: DesktopPluginHandler,
   overrides?: {
+    readonly getSettings?: CafeMcpDependencies["serverSettings"]["getSettings"];
     readonly getThreadWorkStatusById?: CafeMcpDependencies["projectionSnapshotQuery"]["getThreadWorkStatusById"];
     readonly getProviders?: CafeMcpDependencies["providerRegistry"]["getProviders"];
     readonly readInstanceAccountQuota?: NonNullable<
@@ -167,7 +100,10 @@ async function harness(
           : {}),
       }),
       Layer.mock(ProviderService)(dependencies.providerService),
-      Layer.mock(ServerSettingsService)(dependencies.serverSettings),
+      Layer.mock(ServerSettingsService)({
+        ...dependencies.serverSettings,
+        getSettings: overrides?.getSettings ?? dependencies.serverSettings.getSettings,
+      }),
       Layer.mock(ServerRuntimeStartup)(dependencies.startup),
       Layer.mock(WorkspacePaths)(dependencies.workspacePaths),
       Layer.mock(ScheduledFollowups)({}),
@@ -617,7 +553,12 @@ describe("management usage HTTP ownership", () => {
   });
 
   it("authenticates ephemeral daemon-owned management tokens without auth_sessions and revokes immediately on dispose or close", async (context) => {
-    const h = await harness(context);
+    let mcpEnabled = true;
+    const h = await harness(context, undefined, undefined, {
+      getSettings: dependencies.serverSettings.getSettings.pipe(
+        Effect.map((settings) => ({ ...settings, mcpEnabled })),
+      ),
+    });
     const ephemeralRuntime = makeManagementSessionRuntime();
     const uninstall = installManagementSessionRuntime(ephemeralRuntime);
     try {
@@ -644,6 +585,12 @@ describe("management usage HTTP ownership", () => {
         },
       });
       expect(JSON.stringify(current)).not.toContain(grant.token);
+
+      // Full access and workspace trust cannot override the server's live switch.
+      mcpEnabled = false;
+      expect((await h.raw(grant.token)).status).toBe(403);
+      mcpEnabled = true;
+      expect((await h.raw(grant.token)).status).toBe(200);
 
       const malformed = await h.raw("cafe-mgmt-session:not-hex");
       expect(malformed.status).toBe(401);

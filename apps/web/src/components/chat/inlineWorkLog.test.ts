@@ -3,9 +3,12 @@ import {
   MessageId,
   ThreadId,
   TurnId,
+  type OrchestrationThreadActivity,
+  type WorkLogPreviewItem,
   type WorkLogRangeSummary,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
+import { deriveWorkLogEntries } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import {
   checkedWorkSummaries,
@@ -128,6 +131,50 @@ describe("chronological history", () => {
       "op-43",
     ]);
   });
+  it("counts a public summary shown above its card only once, however long the card is", () => {
+    const summaryRow = {
+      kind: "provider-summary",
+      id: "provider-summary:above",
+      createdAt: time(5),
+      turnId,
+      operationKey: JSON.stringify([turnId, "above"]),
+      summary: {
+        provider: "claudeAgent",
+        text: "Comparing",
+        status: "completed",
+        truncated: false,
+      },
+    } satisfies MessagesTimelineRow;
+    const rows = [message(0), summaryRow];
+    const plans = planWorkSlots(rows, turnId);
+    const above: WorkLogPreviewItem = {
+      id: EventId.make("above-receipt"),
+      createdAt: time(5),
+      kind: "reasoning.summary",
+      operationId: "above",
+      label: "Claude summary",
+      failed: false,
+    };
+    const tools = Array.from({ length: 9 }, (_, n) => summary(5, null, 6 + n).preview[0]!);
+    for (const count of [3, 6, 9]) {
+      const receipt = {
+        ...summary(5, null, 6),
+        totalCount: count + 1,
+        preview: [above, ...tools.slice(0, count)].slice(-6),
+      };
+      const card = placeWorkSlots(rows, plans, new Map([[plans[0]!.slots[1]!.key, receipt]])).find(
+        (row) => row.kind === "work",
+      )!;
+      const shown = workPreview(
+        card.workSummary,
+        [],
+        new Set([summaryRow.operationKey]),
+        card.summaryAbove,
+      );
+      expect(shown.total).toBe(count);
+      expect(shown.entries).toHaveLength(Math.min(count, 6));
+    }
+  });
   it("keeps the legacy reader when message order cannot define safe half-open intervals", () => {
     expect(planWorkSlots([message(0), past, message(10), message(5)])).toEqual([]);
   });
@@ -152,5 +199,135 @@ describe("chronological history", () => {
         codexMcp: { action: "video_audio", icon: "audio", state: "completed" },
       }),
     ).toBe(false);
+  });
+});
+
+/** The first and the last receipt Claude saves for one command. */
+function claudeCommand(n: number): [OrchestrationThreadActivity, OrchestrationThreadActivity] {
+  const receipt = (kind: "tool.started" | "tool.completed", at: number) => ({
+    id: EventId.make(`${kind}-${n}`),
+    turnId,
+    sequence: at,
+    createdAt: time(at),
+    tone: "tool" as const,
+    kind,
+    summary: kind === "tool.started" ? "Command run started" : "Command run",
+    payload: {
+      itemId: `toolu_${n}`,
+      itemType: "command_execution",
+      status: kind === "tool.started" ? "inProgress" : "completed",
+      data: {
+        toolName: "Bash",
+        commandInspectionVersion: 1,
+        inspectionProvider: "claudeAgent",
+        input: { command: `echo ${n}`, description: `Print ${n}` },
+      },
+    },
+  });
+  return [receipt("tool.started", n * 2), receipt("tool.completed", n * 2 + 1)];
+}
+/** The server names a command by its newest receipt. */
+const savedCommand = (n: number, extra: Partial<WorkLogPreviewItem> = {}): WorkLogPreviewItem => ({
+  id: EventId.make(`tool.completed-${n}`),
+  createdAt: time(n * 2 + 1),
+  kind: "tool.completed",
+  label: "Command run",
+  failed: false,
+  toolCallId: `toolu_${n}`,
+  itemType: "command_execution",
+  toolName: "Bash",
+  detail: `Print ${n}`,
+  ...extra,
+});
+const cardSummary = (totalCount: number, preview: readonly WorkLogPreviewItem[]) => ({
+  ...summary(null, null, 0),
+  totalCount,
+  preview,
+});
+const liveCommands = (numbers: readonly number[]) =>
+  deriveWorkLogEntries(numbers.flatMap(claudeCommand), turnId);
+/** Servers from before saved rows had text send only these fields. */
+const fromOlderServer = ({ id, createdAt, kind, label, failed }: WorkLogPreviewItem) => ({
+  id,
+  createdAt,
+  kind,
+  label,
+  failed,
+});
+
+describe("collapsed card rows", () => {
+  const none = new Set<string>();
+
+  it("keeps a live Claude command instead of replacing it with its completed receipt", () => {
+    const live = liveCommands([1, 2]);
+    const shown = workPreview(cardSummary(2, [savedCommand(1), savedCommand(2)]), live, none);
+    expect(shown.entries).toEqual(live);
+    expect(shown.entries.map((entry) => entry.commandInspection?.command)).toEqual([
+      "echo 1",
+      "echo 2",
+    ]);
+    expect(shown.total).toBe(2);
+  });
+
+  it("names commands which left the live window beside those still in it", () => {
+    const shown = workPreview(
+      cardSummary(
+        9,
+        [4, 5, 6, 7, 8, 9].map((n) => savedCommand(n)),
+      ),
+      liveCommands([9]),
+      none,
+    );
+    expect(
+      shown.entries.map((entry) => entry.commandInspection?.description ?? entry.detail),
+    ).toEqual(["Print 4", "Print 5", "Print 6", "Print 7", "Print 8", "Print 9"]);
+    expect(shown.total).toBe(9);
+    expect(shown.entries[0]).toEqual({
+      id: "tool.completed-4",
+      turnId,
+      createdAt: time(9),
+      label: "Command run",
+      detail: "Print 4",
+      itemType: "command_execution",
+      tone: "tool",
+      savedPreview: true,
+    });
+    expect(shown.entries.at(-1)?.savedPreview).toBeUndefined();
+  });
+
+  it("does not repeat live commands when an older server sends no tool identity", () => {
+    const live = liveCommands([1, 2, 3]);
+    const items = [1, 2, 3].map((n) => fromOlderServer(savedCommand(n)));
+    expect(workPreview(cardSummary(3, items), live, none).entries).toEqual(live);
+    // One command left the window. Only the oldest row can be that one.
+    const shown = workPreview(cardSummary(3, items), live.slice(1), none);
+    expect(shown.entries.map((entry) => entry.id)).toEqual([
+      "tool.completed-1",
+      "tool.started-2",
+      "tool.started-3",
+    ]);
+  });
+
+  it("names other saved work the way its live row does", () => {
+    const [cafe, failed, task] = workPreview(
+      cardSummary(3, [
+        savedCommand(1, {
+          itemType: "mcp_tool_call",
+          label: "MCP tool call",
+          toolName: "mcp__cafe-code-802e6dc8cf484d81__get_thread",
+          detail: 'mcp__cafe-code-802e6dc8cf484d81__get_thread: {"threadId":"a"}',
+        }),
+        savedCommand(2, { failed: true }),
+        savedCommand(3, { kind: "task.completed", label: "Task completed", itemType: undefined }),
+      ]),
+      [],
+      none,
+    ).entries;
+    expect(cafe?.cafeMcp).toEqual({ tool: "get_thread", state: "completed" });
+    expect(failed).toMatchObject({ failed: true, tone: "tool", detail: "Print 2" });
+    expect(workEntryFailed(failed!)).toBe(true);
+    // A task's own words are its title, so they never repeat as its detail.
+    expect(task).toMatchObject({ label: "Print 3", tone: "info" });
+    expect(task?.detail).toBeUndefined();
   });
 });

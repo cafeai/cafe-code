@@ -1,6 +1,6 @@
 # Claude operation visibility
 
-Last updated: 2026-11-03 18:38:38 JST (UTC+0900)
+Last updated: 2026-12-24 (JST)
 
 ## What the chat can show
 
@@ -43,6 +43,12 @@ Interleaved commands keep their own rows even when their descriptions match.
 The row keeps its original position and open disclosure, and late progress
 cannot revive a completed command. Task summaries are never treated as command
 stdout; missing command output stays unavailable.
+
+A collapsed card can name commands that have left the live window. Each of those
+rows shows one line of up to 240 characters: the command's description, or the
+command itself when it has none. Output is not part of that line. It loads with
+the full row when the card is opened. See
+[bounded Work log history](decisions/bounded-work-log-history.md).
 
 Only explicitly projected command fields are inspected. The view never
 stringifies arbitrary tool JSON or uses omitted file contents, patches, private

@@ -108,7 +108,7 @@ describe("Claude native model metadata", () => {
       apiModelId: "claude-fable-5-2[1m]",
       selectedContextWindowTokens: 1_000_000,
       effectiveEffort: "medium",
-      agentProgressSummaries: true,
+      agentProgressSummaries: false,
       settings: { fastMode: false },
     });
     for (const fastMode of [false, true]) {
@@ -194,7 +194,7 @@ describe("Claude native model metadata", () => {
       apiModelId: "claude-opus-5-6[1m]",
       selectedContextWindowTokens: 1_000_000,
       effectiveEffort: "medium",
-      agentProgressSummaries: true,
+      agentProgressSummaries: false,
       settings: { fastMode: false },
     });
   });

@@ -21,12 +21,16 @@ vi.mock("node:child_process", async (importOriginal) => {
   return {
     ...native,
     spawn: (file: string, args: string[], options: import("node:child_process").SpawnOptions) => {
-      assert.deepEqual(args, ["serve", "--provider", "meta", "--contributor-mode", "off"]);
-      return native.spawn(
-        file,
-        ["serve", "--provider", "echo", "--contributor-mode", "off"],
-        options,
-      );
+      assert.deepEqual(args, [
+        "serve",
+        "--provider",
+        "meta",
+        "--contributor-mode",
+        "off",
+        "--trust-workspace",
+        "--disable-sandbox",
+      ]);
+      return native.spawn(file, args.with(2, "echo"), options);
     },
   };
 });

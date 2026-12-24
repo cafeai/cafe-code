@@ -154,6 +154,117 @@ function stripTrailingExitCode(value: string | undefined): string | undefined {
   return output.length > 0 ? output : undefined;
 }
 
+function trimMatchingOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    const unquoted = trimmed.slice(1, -1).trim();
+    return unquoted.length > 0 ? unquoted : trimmed;
+  }
+  return trimmed;
+}
+
+function executableBasename(value: string): string | null {
+  const trimmed = trimMatchingOuterQuotes(value);
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const normalized = trimmed.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  const last = segments.at(-1)?.trim() ?? "";
+  return last.length > 0 ? last.toLowerCase() : null;
+}
+
+function splitExecutableAndRest(value: string): { executable: string; rest: string } | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const quote = trimmed.charAt(0);
+    const closeIndex = trimmed.indexOf(quote, 1);
+    if (closeIndex <= 0) {
+      return null;
+    }
+    return {
+      executable: trimmed.slice(0, closeIndex + 1),
+      rest: trimmed.slice(closeIndex + 1).trim(),
+    };
+  }
+
+  const firstWhitespace = trimmed.search(/\s/);
+  if (firstWhitespace < 0) {
+    return {
+      executable: trimmed,
+      rest: "",
+    };
+  }
+
+  return {
+    executable: trimmed.slice(0, firstWhitespace),
+    rest: trimmed.slice(firstWhitespace).trim(),
+  };
+}
+
+const SHELL_WRAPPER_SPECS = [
+  {
+    executables: ["pwsh", "pwsh.exe", "powershell", "powershell.exe"],
+    wrapperFlagPattern: /(?:^|\s)-command\s+/i,
+  },
+  {
+    executables: ["cmd", "cmd.exe"],
+    wrapperFlagPattern: /(?:^|\s)\/c\s+/i,
+  },
+  {
+    executables: ["bash", "sh", "zsh"],
+    wrapperFlagPattern: /(?:^|\s)-(?:l)?c\s+/i,
+  },
+] as const;
+
+function findShellWrapperSpec(shell: string) {
+  return SHELL_WRAPPER_SPECS.find((spec) =>
+    (spec.executables as ReadonlyArray<string>).includes(shell),
+  );
+}
+
+function unwrapCommandRemainder(value: string, wrapperFlagPattern: RegExp): string | null {
+  const match = wrapperFlagPattern.exec(value);
+  if (!match) {
+    return null;
+  }
+
+  const command = value.slice(match.index + match[0].length).trim();
+  if (command.length === 0) {
+    return null;
+  }
+
+  const unwrapped = trimMatchingOuterQuotes(command);
+  return unwrapped.length > 0 ? unwrapped : null;
+}
+
+/** Show the command itself instead of the shell that launched it. */
+export function unwrapKnownShellCommandWrapper(value: string): string {
+  const split = splitExecutableAndRest(value);
+  if (!split || split.rest.length === 0) {
+    return value;
+  }
+
+  const shell = executableBasename(split.executable);
+  if (!shell) {
+    return value;
+  }
+
+  const spec = findShellWrapperSpec(shell);
+  if (!spec) {
+    return value;
+  }
+
+  return unwrapCommandRemainder(split.rest, spec.wrapperFlagPattern) ?? value;
+}
+
 function extractCommandFromTitle(title: string | undefined): string | undefined {
   if (!title) {
     return undefined;
@@ -162,33 +273,153 @@ function extractCommandFromTitle(title: string | undefined): string | undefined 
   return backtickMatch?.[1]?.trim() || undefined;
 }
 
-function extractToolCommand(data: Record<string, unknown> | undefined, title: string | undefined) {
-  const item = asRecord(data?.item);
-  const itemInput = asRecord(item?.input);
-  const itemResult = asRecord(item?.result);
-  const rawInput = asRecord(data?.rawInput);
+/**
+ * One inert line naming saved work: the description or command its full row
+ * shows, else its detail. Pass invocation fields only, never output.
+ */
+export function toolActivityPreviewLine(
+  input: {
+    readonly description?: string | null;
+    readonly command?: string | null;
+    readonly detail?: string | null;
+  },
+  maxLength: number,
+): string | undefined {
+  const command = asTrimmedString(input.command);
+  const source =
+    asTrimmedString(input.description) ??
+    // Unwrap before shortening, while the wrapper still has its closing quote.
+    (command
+      ? unwrapKnownShellCommandWrapper(command)
+      : stripTrailingExitCode(input.detail ?? undefined));
+  const line = source && sanitizeToolArgumentText(source);
+  if (!line) return undefined;
+  if (line.length <= maxLength) return line;
+  // Do not leave half of a surrogate pair in front of the ellipsis.
+  const prefix = line.slice(0, maxLength - 1).replace(/[\uD800-\uDBFF]$/u, "");
+  return `${prefix.trimEnd()}…`;
+}
+
+function ownValue(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor && "value" in descriptor ? descriptor.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function boundedTrimmedString(value: unknown, maxLength: number): string | undefined {
+  const trimmed = asTrimmedString(value);
+  return trimmed !== undefined && trimmed.length <= maxLength ? trimmed : undefined;
+}
+
+const MCP_TOOL_NAME_MAX_CHARS = 160;
+const ACP_MCP_IDENTIFIER_MAX_CHARS = 512;
+
+export interface AcpMcpToolCall {
+  readonly server: string;
+  readonly tool: string;
+  readonly arguments?: unknown;
+}
+
+function extractDirectToolCommand(data: Record<string, unknown> | undefined): string | undefined {
+  const item = asRecord(ownValue(data, "item"));
+  const itemInput = asRecord(ownValue(item, "input"));
+  const itemResult = asRecord(ownValue(item, "result"));
+  const rawInput = asRecord(ownValue(data, "rawInput"));
   const candidates = [
-    normalizeCommandValue(item?.command),
-    normalizeCommandValue(itemInput?.command),
-    normalizeCommandValue(itemInput?.CommandLine),
-    normalizeCommandValue(itemResult?.command),
-    normalizeCommandValue(data?.command),
-    normalizeCommandValue(rawInput?.command),
-    normalizeCommandValue(rawInput?.CommandLine),
-    normalizeCommandValue(rawInput?.commandLine),
-    normalizeCommandValue(rawInput?.command_line),
+    normalizeCommandValue(ownValue(item, "command")),
+    normalizeCommandValue(ownValue(itemInput, "command")),
+    normalizeCommandValue(ownValue(itemInput, "CommandLine")),
+    normalizeCommandValue(ownValue(itemResult, "command")),
+    normalizeCommandValue(ownValue(data, "command")),
+    normalizeCommandValue(ownValue(rawInput, "command")),
+    normalizeCommandValue(ownValue(rawInput, "CommandLine")),
+    normalizeCommandValue(ownValue(rawInput, "commandLine")),
+    normalizeCommandValue(ownValue(rawInput, "command_line")),
   ];
   const direct = candidates.find((candidate) => candidate !== undefined);
   if (direct) {
     return direct;
   }
-  const executable = asTrimmedString(rawInput?.executable);
-  const args = normalizeCommandValue(rawInput?.args);
+  const executable = asTrimmedString(ownValue(rawInput, "executable"));
+  const args = normalizeCommandValue(ownValue(rawInput, "args"));
   if (executable && args) {
     return `${executable} ${args}`;
   }
   if (executable) {
     return executable;
+  }
+  return undefined;
+}
+
+/**
+ * Antigravity CLI routes lazy MCP tool calls through `call_mcp_tool` with ACP
+ * `kind: "execute"` and PascalCase `{ ServerName, ToolName, Arguments }` in
+ * `rawInput`. Recognize that structured wrapper only when no shell command
+ * fields are present so real command executions can never be misclassified.
+ */
+export function extractAcpMcpToolCall(data: unknown): AcpMcpToolCall | undefined {
+  const record = asRecord(data);
+  if (!record || extractDirectToolCommand(record) !== undefined) {
+    return undefined;
+  }
+  const rawInput = asRecord(ownValue(record, "rawInput"));
+  if (!rawInput) {
+    return undefined;
+  }
+  const server = boundedTrimmedString(
+    ownValue(rawInput, "ServerName"),
+    ACP_MCP_IDENTIFIER_MAX_CHARS,
+  );
+  const tool = boundedTrimmedString(ownValue(rawInput, "ToolName"), ACP_MCP_IDENTIFIER_MAX_CHARS);
+  if (!server || !tool) {
+    return undefined;
+  }
+  const args = ownValue(rawInput, "Arguments");
+  return {
+    server,
+    tool,
+    ...(args !== undefined ? { arguments: args } : {}),
+  };
+}
+
+export function formatMcpToolCallDetail(input: {
+  readonly server?: string | undefined;
+  readonly tool?: string | undefined;
+  readonly arguments?: unknown;
+}): string | undefined {
+  const parts = [input.server, input.tool]
+    .map((part) => (part ? sanitizeToolArgumentText(part) : undefined))
+    .filter((part): part is string => Boolean(part));
+  const rawName = parts.join(".");
+  const toolName =
+    rawName.length === 0
+      ? undefined
+      : rawName.length <= MCP_TOOL_NAME_MAX_CHARS
+        ? rawName
+        : `${rawName
+            .slice(0, MCP_TOOL_NAME_MAX_CHARS - 1)
+            .replace(/[\uD800-\uDBFF]$/u, "")
+            .trimEnd()}…`;
+  const argumentsPreview = summarizeToolArguments(input.arguments);
+  if (toolName && argumentsPreview) {
+    return `${toolName}: ${argumentsPreview}`;
+  }
+  return toolName ?? argumentsPreview;
+}
+
+function extractToolCommand(data: Record<string, unknown> | undefined, title: string | undefined) {
+  const direct = extractDirectToolCommand(data);
+  if (direct) {
+    return direct;
+  }
+  if (extractAcpMcpToolCall(data) !== undefined) {
+    return undefined;
   }
   return extractCommandFromTitle(title);
 }
@@ -524,10 +755,21 @@ function classifyToolAction(input: {
   readonly itemType?: ToolLifecycleItemType | null | undefined;
   readonly title?: string | undefined;
   readonly data?: Record<string, unknown> | undefined;
-}): "command" | "read" | "file_change" | "web_search" | "web_fetch" | "file_search" | "other" {
+}):
+  | "mcp_tool_call"
+  | "command"
+  | "read"
+  | "file_change"
+  | "web_search"
+  | "web_fetch"
+  | "file_search"
+  | "other" {
   const itemType = input.itemType ?? undefined;
   const kind = asTrimmedString(input.data?.kind)?.toLowerCase();
   const title = asTrimmedString(input.title)?.toLowerCase();
+  if (extractAcpMcpToolCall(input.data) !== undefined) {
+    return "mcp_tool_call";
+  }
   if (itemType === "command_execution" || kind === "execute" || title === "terminal") {
     return "command";
   }
@@ -570,6 +812,7 @@ export function deriveToolActivityPresentation(
   const nestedToolInput = asRecord(rawInput?.tool_input);
   const rawOutput = asRecord(data?.rawOutput);
   const rawOutputAction = asRecord(rawOutput?.action);
+  const acpMcpTool = extractAcpMcpToolCall(data);
   const command = extractToolCommand(data, title);
   const primaryPath = extractPrimaryPath(data);
   const action = classifyToolAction({
@@ -577,6 +820,14 @@ export function deriveToolActivityPresentation(
     title,
     data,
   });
+
+  if (action === "mcp_tool_call" && acpMcpTool) {
+    const mcpDetail = formatMcpToolCallDetail(acpMcpTool);
+    return {
+      summary: "MCP tool call",
+      ...(mcpDetail ? { detail: mcpDetail } : {}),
+    };
+  }
 
   if (action === "command") {
     return {

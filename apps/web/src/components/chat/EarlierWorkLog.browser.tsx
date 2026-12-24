@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   TurnId,
+  WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
   WORK_LOG_PREVIEW_LIMIT,
   type EnvironmentApi,
   type OrchestrationEvent,
@@ -22,7 +23,11 @@ import {
   type WorkLogOperationIdentity,
   type WorkLogRange,
 } from "@cafecode/contracts";
-import { isExcludedWorkLogOperation } from "@cafecode/shared/providerWorkLog";
+import {
+  isExcludedWorkLogOperation,
+  readWorkLogOperationIdentity,
+} from "@cafecode/shared/providerWorkLog";
+import { toolActivityPreviewLine } from "@cafecode/shared/toolActivity";
 import type { LegendListRef } from "@legendapp/list/react";
 import { createRef, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,7 +95,7 @@ function toolActivity(
   sequence: number,
   label: string,
   itemId: string,
-  kind: "tool.updated" | "tool.completed" = "tool.completed",
+  kind: "tool.started" | "tool.updated" | "tool.completed" = "tool.completed",
   failed = false,
 ): OrchestrationThreadActivity {
   return {
@@ -120,6 +125,25 @@ function toolActivity(
           : { toolCallId: itemId, command: `echo ${label}` },
     },
   };
+}
+
+/** The first and last receipt Claude saves for a command. Both titles are generic. */
+function claudeCommand(n: number, failed = false): OrchestrationThreadActivity[] {
+  const receipt = (kind: "tool.started" | "tool.completed", sequence: number, summary: string) => ({
+    ...toolActivity(
+      "claudeAgent",
+      sequence,
+      `Print ${n}`,
+      `toolu_${n}`,
+      kind,
+      failed && kind === "tool.completed",
+    ),
+    summary,
+  });
+  return [
+    receipt("tool.started", n * 2 - 1, "Command run started"),
+    receipt("tool.completed", n * 2, "Command run"),
+  ];
 }
 
 function contextActivity(sequence: number): OrchestrationThreadActivity {
@@ -346,8 +370,8 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
     excludeActivityIds?: ReadonlyArray<EventId> | undefined;
     excludeOperations?: ReadonlyArray<WorkLogOperationIdentity> | undefined;
     excludeTurnStartAck?: boolean | undefined;
-  }) =>
-    data.allActivities.filter(
+  }) => {
+    const rows = data.allActivities.filter(
       (activity) =>
         activity.turnId === input.turnId &&
         (!input.workRange?.startAt || activity.createdAt >= input.workRange.startAt) &&
@@ -367,6 +391,16 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
         !isExcludedWorkLogOperation(activity, input.excludeOperations) &&
         !input.excludeActivityIds?.includes(activity.id),
     );
+    if (!input.workRange) return rows;
+    // A range counts each operation once and names it by its newest receipt.
+    const operations = new Map<string, OrchestrationThreadActivity>();
+    for (const row of rows) {
+      const key = readWorkLogOperationIdentity(row)?.id ?? row.id;
+      operations.delete(key);
+      operations.set(key, row);
+    }
+    return [...operations.values()];
+  };
   const isFailedActivity = (row: OrchestrationThreadActivity) => {
     const payload =
       row.payload && typeof row.payload === "object" && !Array.isArray(row.payload)
@@ -399,9 +433,32 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
             rawOutput.exit_code !== 0)))
     );
   };
-  // Range fixtures have one receipt per command. Only their public summaries
-  // can travel with presence, even when all the older detail is available here.
   const failures = (rows: OrchestrationThreadActivity[]) => rows.filter(isFailedActivity).length;
+  // Presence carries what each command was asked to do, never its output.
+  const previewItem = (row: OrchestrationThreadActivity) => {
+    const { itemType, data } = row.payload as {
+      itemType?: string;
+      data?: { command?: string; input?: { command?: string; description?: string } };
+    };
+    const id = readWorkLogOperationIdentity(row)?.id;
+    const detail = toolActivityPreviewLine(
+      {
+        description: data?.input?.description ?? null,
+        command: data?.input?.command ?? data?.command ?? null,
+      },
+      WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
+    );
+    return {
+      id: row.id,
+      createdAt: row.createdAt,
+      kind: row.kind,
+      failed: isFailedActivity(row),
+      label: row.summary,
+      ...(id ? { toolCallId: id } : {}),
+      ...(itemType ? { itemType } : {}),
+      ...(detail ? { detail } : {}),
+    };
+  };
   const getThreadTurnWorkLogPresence = vi.fn(
     async (
       input: OrchestrationThreadTurnWorkLogPresenceInput,
@@ -416,13 +473,7 @@ function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
                 ...lookup,
                 totalCount: rows.length,
                 failedCount: failures(rows),
-                preview: rows.slice(-WORK_LOG_PREVIEW_LIMIT).map((row) => ({
-                  id: row.id,
-                  createdAt: row.createdAt,
-                  kind: row.kind,
-                  failed: isFailedActivity(row),
-                  label: row.summary,
-                })),
+                preview: rows.slice(-WORK_LOG_PREVIEW_LIMIT).map(previewItem),
               };
             }),
           }
@@ -1404,6 +1455,69 @@ describe("Earlier work in a retained current turn", () => {
             input.before === undefined,
         ),
       ).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
+  });
+});
+
+const cardText = () => document.querySelector('[data-work-log="true"]')?.textContent ?? "";
+const rangeReads = (api: ReturnType<typeof installApi>) =>
+  api.getThreadTurnWorkLogPresence.mock.calls.filter(([input]) => input.workRanges).length;
+/** One open card, whose first commands the real store has already evicted. */
+function longCard(owner: string, evictedReceipts: number) {
+  const commands = [claudeCommand(1), claudeCommand(2, true), claudeCommand(3), claudeCommand(4)];
+  const receipts = commands.flat();
+  const contexts = Array.from({ length: 500 - receipts.length + evictedReceipts }, (_, index) =>
+    contextActivity(receipts.length + index + 1),
+  );
+  return seedFixture("claudeAgent", owner, [], [...receipts, ...contexts], { messageTimes: [0] });
+}
+
+describe("Collapsed Claude cards", () => {
+  // Five receipts also split the third command: only its completion is live.
+  it.each([4, 5])(
+    "still names every command after %i receipts leave the live window",
+    async (evicted) => {
+      const data = longCard(`evicted-${evicted}`, evicted);
+      const api = installApi(data, "ranges");
+      const screen = await render(<TimelineFixture data={data} />);
+      try {
+        await vi.waitFor(() => expect(cardText()).toContain("Print 1"));
+        for (const n of [1, 2, 3, 4]) expect(cardText().split(`Print ${n}`)).toHaveLength(2);
+        expect(cardText().match(/Ran command/g)).toHaveLength(4);
+        expect(cardText()).not.toContain("Command run");
+        // The failed second command is marked, and does not rename the card.
+        expect(cardText()).toMatch(/^Tool calls41 failed/);
+        expect(cardText()).toContain("Print 2Failed");
+        // A saved row is text only. Its details stay with the card.
+        expect(commandRows("Print 1")).toHaveLength(0);
+        expect(commandRows("Print 4")).toHaveLength(1);
+        expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+
+        await page.getByRole("button", { name: "Show details" }).click();
+        await vi.waitFor(() => expect(commandRows("Print 1")).toHaveLength(1));
+        for (const n of [2, 3, 4]) expect(commandRows(`Print ${n}`)).toHaveLength(1);
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
+
+  it("reads an open card once instead of again for every new command", async () => {
+    const data = longCard("steady", 0);
+    const api = installApi(data, "ranges");
+    const screen = await render(<TimelineFixture data={data} />);
+    try {
+      await vi.waitFor(() => expect(rangeReads(api)).toBe(1));
+      for (const n of [301, 302, 303]) {
+        for (const receipt of claudeCommand(n)) {
+          data.append(receipt);
+          await screen.rerender(<TimelineFixture data={data} thread={data.readThread()} />);
+        }
+        await vi.waitFor(() => expect(cardText()).toContain(`Print ${n}`));
+      }
+      expect(rangeReads(api)).toBe(1);
     } finally {
       await screen.unmount();
     }

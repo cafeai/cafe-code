@@ -5,7 +5,7 @@ import {
   redactCafeSecretText,
 } from "@cafecode/shared/cafeSecrets";
 import type { ThreadSecretsStore } from "./store.ts";
-import { secretRunnerInstructions } from "./instructions.ts";
+import { secretRunnerInstructions, secretRunnerReminder } from "./instructions.ts";
 
 const MAX_NODES = 100_000;
 const MAX_DEPTH = 64;
@@ -201,6 +201,7 @@ export function makeClaudeSecretHooks(input: {
   readonly threadId: string;
   readonly nativeVersion: string | null | undefined;
   readonly runnerInvocation: string;
+  readonly resuming?: boolean;
   readonly isCurrent: () => boolean;
   /** An unrepresentable result must close its exact query before it can be
    * submitted to a model, rather than return a replacement of an invalid shape. */
@@ -210,9 +211,11 @@ export function makeClaudeSecretHooks(input: {
   const seen = new Map<string, string>();
   const outputReplacement = supportsClaudeSecretHooks(input.nativeVersion);
   const current = () => !retired && input.isCurrent();
-  // Claude can retain the initial system-prompt append when resuming. Its
-  // supported context hooks refresh the exact query's helper independently of
-  // that cached prompt, without reading the vault or making a permission grant.
+  // Fresh queries already have the helper in systemPrompt.append. A resume
+  // can retain a retired invocation and SessionStart alone doesn't prove that
+  // its context reached the model. Keep one independent first-submit refresh
+  // across history changes, even on clients that omit SessionStart on resume.
+  let promptRefresh: "full" | "reminder" | undefined = input.resuming ? "full" : undefined;
   const context: HookCallback = async (event, _id, options) => {
     if (
       (event.hook_event_name !== "SessionStart" && event.hook_event_name !== "UserPromptSubmit") ||
@@ -220,10 +223,24 @@ export function makeClaudeSecretHooks(input: {
       options.signal.aborted
     )
       return {};
+    let guidance: "full" | "reminder";
+    if (event.hook_event_name === "SessionStart") {
+      if (event.source === "startup") return {};
+      guidance = "full";
+      promptRefresh = "reminder";
+    } else {
+      if (!promptRefresh && !hasCafeSecretReference(ownStringProperty(event, "prompt") ?? ""))
+        return {};
+      guidance = promptRefresh ?? "reminder";
+      promptRefresh = undefined;
+    }
     return {
       hookSpecificOutput: {
         hookEventName: event.hook_event_name,
-        additionalContext: secretRunnerInstructions(input.runnerInvocation),
+        additionalContext:
+          guidance === "full"
+            ? secretRunnerInstructions(input.runnerInvocation)
+            : secretRunnerReminder(input.runnerInvocation),
       },
     };
   };

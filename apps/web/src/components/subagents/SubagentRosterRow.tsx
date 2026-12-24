@@ -4,7 +4,11 @@ import { ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
 import { formatDuration, formatElapsed, type WorkLogEntry } from "../../session-logic";
-import { hasSubagentElapsedTime, subagentStatusLabel } from "../../subagent-activity";
+import {
+  hasSubagentElapsedTime,
+  subagentStatusLabel,
+  subagentWorkText,
+} from "../../subagent-activity";
 import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SubagentAvatar } from "./SubagentAvatar";
@@ -126,17 +130,7 @@ export const SubagentRosterRow = memo(function SubagentRosterRow(props: {
     timed && !live && subagent.completedAt
       ? uiPresentation.formatElapsed(subagent.startedAt, subagent.completedAt)
       : null;
-  const primaryDescription =
-    subagent.description ??
-    subagent.objective ??
-    uiPresentation.subagentStatusLabel(subagent.status);
-  const objectiveDescription =
-    subagent.objective &&
-    subagent.description &&
-    subagent.objective.toLocaleLowerCase() !== subagent.description.toLocaleLowerCase() &&
-    !/^working(?:\.{3})?$/iu.test(subagent.objective)
-      ? subagent.objective
-      : null;
+  const { primaryDescription, objectiveDescription } = subagentWorkText(subagent, status);
 
   const unknownStatus = subagent.status === "unknown";
   const tooltip =
@@ -163,16 +157,25 @@ export const SubagentRosterRow = memo(function SubagentRosterRow(props: {
       )}
       data-subagent-roster-row="true"
       data-subagent-work-row="true"
-      aria-label={uiText(
-        "{value0}, {value1}. {value2}. Open details",
-        {
-          value0: subagent.label,
-          value1: status,
-          value2: primaryDescription,
-        },
-        undefined,
-        uiLocale,
-      )}
+      aria-label={
+        primaryDescription
+          ? uiText(
+              "{value0}, {value1}. {value2}. Open details",
+              {
+                value0: subagent.label,
+                value1: status,
+                value2: primaryDescription,
+              },
+              undefined,
+              uiLocale,
+            )
+          : uiText(
+              "{value0}, {value1}. Open details",
+              { value0: subagent.label, value1: status },
+              undefined,
+              uiLocale,
+            )
+      }
       onClick={(event) => props.onOpen(props.entry, event.currentTarget)}
     >
       <SubagentAvatar
@@ -181,12 +184,14 @@ export const SubagentRosterRow = memo(function SubagentRosterRow(props: {
       />
       <div className="min-w-0 pt-0.5">
         <p className="truncate text-xs leading-4 font-medium text-foreground">{subagent.label}</p>
-        <p
-          className="mt-0.5 truncate text-2xs text-muted-foreground"
-          data-subagent-description="true"
-        >
-          {primaryDescription}
-        </p>
+        {primaryDescription ? (
+          <p
+            className="mt-0.5 truncate text-2xs text-muted-foreground"
+            data-subagent-description="true"
+          >
+            {primaryDescription}
+          </p>
+        ) : null}
       </div>
       <div className="flex shrink-0 items-start gap-1 pt-0.5">
         <div className="min-w-14 text-right tabular-nums">

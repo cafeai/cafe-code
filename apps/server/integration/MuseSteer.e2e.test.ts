@@ -1,4 +1,5 @@
 import { MessageId, ProviderInstanceId, ProviderRuntimeEvent, ThreadId } from "@cafecode/contracts";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -11,16 +12,24 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 // The native CLI owns the HTTP client. Hold its exact response and join the listener's close.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { describe, type TestContext, vi } from "vitest";
 import { ServerConfig } from "../src/config.ts";
+import { makeCafeMcpServer } from "../src/mcp/CafeMcpServer.ts";
+import { dependencies, shell } from "../src/mcp/http.test.fixture.ts";
+import {
+  installManagementSessionRuntime,
+  makeManagementSessionRuntime,
+} from "../src/mcp/sessionRuntime.ts";
 import { makeMuseAdapter } from "../src/provider/Layers/MuseAdapter.ts";
 import { musePrivateHomeEnvironment } from "../src/provider/muse/profile.ts";
 
 const binary = process.env.CAFE_MUSE_STEER_BINARY;
+const managementBinary = process.env.CAFE_MUSE_MANAGEMENT_BINARY;
 const model = "muse-ember-1.1";
 const initial = "SYNTHETIC_INITIAL";
 const steer = "SYNTHETIC_STEER";
+const workspaceRule = "SYNTHETIC_TRUSTED_WORKSPACE_RULE";
 const toolName = "synthetic_noop";
 const encode = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const check = Schema.decodeUnknownSync(ProviderRuntimeEvent);
@@ -33,10 +42,18 @@ const readBody = Schema.decodeUnknownOption(
           role: Schema.optionalKey(Schema.String),
           content: Schema.optionalKey(Schema.Unknown),
           call_id: Schema.optionalKey(Schema.String),
+          output: Schema.optionalKey(Schema.Unknown),
         }),
       ),
       tools: Schema.optionalKey(
-        Schema.Array(Schema.Struct({ name: Schema.optionalKey(Schema.String) })),
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.optionalKey(Schema.String),
+            tools: Schema.optionalKey(
+              Schema.Array(Schema.Struct({ name: Schema.optionalKey(Schema.String) })),
+            ),
+          }),
+        ),
       ),
     }),
   ),
@@ -45,15 +62,15 @@ const isText = Schema.is(
   Schema.Array(Schema.Struct({ type: Schema.Literal("input_text"), text: Schema.String })),
 );
 
-function sendResponse(res: ServerResponse, index: number, callTool: boolean) {
+function sendResponse(res: ServerResponse, index: number, callTool: boolean, name = toolName) {
   const text = "Step " + index;
   const item = callTool
     ? {
         type: "function_call",
-        id: "fc_1",
-        call_id: "call_1",
+        id: "fc_" + index,
+        call_id: "call_" + index,
         status: "completed",
-        name: toolName,
+        name,
         arguments: "{}",
       }
     : {
@@ -102,8 +119,124 @@ function sendResponse(res: ServerResponse, index: number, callTool: boolean) {
   res.end();
 }
 
-function makeEndpoint(test: TestContext) {
+const instanceId = ProviderInstanceId.make("muse-steer");
+const threadId = ThreadId.make("steer-chat");
+
+// Use the production catalog, grant and stateless SDK protocol. Only the
+// launch chat is synthetic. No real backend, model or login is contacted.
+function managementProbe() {
+  const runtime = makeManagementSessionRuntime();
+  const sessions = new Set<string>();
+  const namespaces = new Set<string>();
+  const results: boolean[] = [];
+  let pendingCall: string | undefined;
+  async function handle(req: IncomingMessage, res: ServerResponse, signal: AbortSignal) {
+    const auth = req.headers.authorization;
+    if (!auth?.startsWith("Bearer ")) throw new Error("Missing grant");
+    const { sessionId, managementLaunchContext } = await runtime.authorize(auth.slice(7));
+    signal.throwIfAborted();
+    if (
+      managementLaunchContext?.threadId !== threadId ||
+      managementLaunchContext.providerInstanceId !== instanceId
+    )
+      throw new Error("Wrong launch chat");
+    sessions.add(sessionId);
+    const server = makeCafeMcpServer(
+      {
+        ...dependencies,
+        projectionSnapshotQuery: {
+          ...dependencies.projectionSnapshotQuery,
+          getThreadShellById: (id) => {
+            const base = shell(id);
+            return Effect.succeed(
+              id === threadId
+                ? Option.some({
+                    ...base,
+                    modelSelection: { instanceId, model },
+                    session: base.session && {
+                      ...base.session,
+                      providerName: "muse",
+                      providerInstanceId: instanceId,
+                    },
+                  })
+                : Option.none(),
+            );
+          },
+        },
+      },
+      { managementLaunchContext, requestSignal: signal },
+    );
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      enableJsonResponse: true,
+    });
+    try {
+      await server.connect(transport);
+      let body = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) {
+        signal.throwIfAborted();
+        if (typeof chunk !== "string" || body.length + chunk.length > 1024 * 1024)
+          throw new Error("Invalid fixture request.");
+        body += chunk;
+      }
+      signal.throwIfAborted();
+      const headers = new Headers();
+      for (const key of ["content-type", "accept", "mcp-protocol-version"]) {
+        const value = req.headers[key];
+        if (typeof value === "string") headers.set(key, value);
+      }
+      const response = await transport.handleRequest(
+        new Request("http://127.0.0.1/mcp", { method: "POST", headers, body, signal }),
+      );
+      const result = await response.text();
+      if (!res.destroyed && !signal.aborted)
+        res.writeHead(response.status, { "content-type": "application/json" }).end(result);
+    } finally {
+      await server.close();
+    }
+  }
+  return {
+    runtime,
+    sessions,
+    namespaces,
+    results,
+    handle,
+    answer(
+      res: ServerResponse,
+      index: number,
+      request: Option.Option.Value<ReturnType<typeof readBody>>,
+    ) {
+      const name = request.tools?.find(
+        (namespace) =>
+          namespace.name?.startsWith("mcp__cafe_code_") &&
+          namespace.tools?.some((tool) => tool.name === "get_cafe_context"),
+      )?.name;
+      if (!name) return false;
+      namespaces.add(name);
+      if (!pendingCall) {
+        pendingCall = "call_" + index;
+        sendResponse(res, index, true, name + ".get_cafe_context");
+      } else {
+        const call = request.input.find(
+          (m) => m.type === "function_call_output" && m.call_id === pendingCall,
+        );
+        const output = encode(call?.output ?? null);
+        results.push(
+          output.includes("authenticated-launch") &&
+            output.includes(threadId) &&
+            output.includes(instanceId),
+        );
+        pendingCall = undefined;
+        sendResponse(res, index, false);
+      }
+      return true;
+    },
+  };
+}
+
+function makeEndpoint(test: TestContext, management?: ReturnType<typeof managementProbe>) {
   const first = Deferred.makeUnsafe<ServerResponse>();
+  const pending = new Set<Promise<void>>();
   const primary: Array<{ initial: number; steer: number; last: boolean; toolResult: boolean }> = [];
   let retired = false,
     catalog = false,
@@ -117,6 +250,15 @@ function makeEndpoint(test: TestContext) {
       res.writeHead(400).end();
     }
     if (retired) return res.destroy();
+    if (management && req.url === "/mcp" && req.method === "POST") {
+      const call = management.handle(req, res, test.signal).catch(() => {
+        invalid = true;
+        res.destroy();
+      });
+      pending.add(call);
+      void call.then(() => pending.delete(call));
+      return;
+    }
     if (req.headers.authorization || req.headers.cookie || req.headers["x-api-key"])
       return reject();
     const route = req.url?.split("?")[0];
@@ -160,10 +302,21 @@ function makeEndpoint(test: TestContext) {
     req.on("end", () => {
       if (retired || res.destroyed) return;
       const request = Option.getOrUndefined(readBody(body));
-      if (!request || request.tools?.some((t) => t.name === toolName)) return reject();
+      if (
+        !request ||
+        body.includes("cafe-mgmt-session:") ||
+        request.tools?.some((t) => t.name === toolName)
+      )
+        return reject();
       // Reminder children receive copies of the transcript in their own
       // prompt. Only root requests start with the developer instructions.
       if (request.input[0]?.role === "developer") {
+        // Require native project rule loading even with no Cafe MCP runtime.
+        if (!body.includes(workspaceRule)) return reject();
+        if (management) {
+          if (!management.answer(res, index, request)) reject();
+          return;
+        }
         const users = request.input.flatMap((m) => {
           if (m.role !== "user" || m.type !== "message") return [];
           if (typeof m.content === "string") return [m.content];
@@ -196,6 +349,7 @@ function makeEndpoint(test: TestContext) {
     return (joined ??= (async () => {
       test.signal.removeEventListener("abort", retire);
       await listening?.catch(() => undefined);
+      await Promise.allSettled(pending);
       if (server.listening)
         await new Promise<void>((resolve) => {
           server.close(() => resolve());
@@ -287,7 +441,15 @@ vi.mock("node:child_process", async (importOriginal) => {
     ...real,
     spawn: (file: string, args: string[], options: import("node:child_process").SpawnOptions) => {
       const probe = current();
-      assert.deepEqual(args, ["serve", "--provider", "meta", "--contributor-mode", "off"]);
+      assert.deepEqual(args, [
+        "serve",
+        "--provider",
+        "meta",
+        "--contributor-mode",
+        "off",
+        "--trust-workspace",
+        "--disable-sandbox",
+      ]);
       assert.equal(options.env?.MUSE_NO_AUTO_UPDATE, "1");
       assert.isUndefined(options.env?.META_API_KEY);
       const child = real.spawn(
@@ -361,10 +523,14 @@ vi.mock("../src/provider/muse/transport.ts", async (importOriginal) => {
                   });
                 }
                 case "session/start":
+                case "session/resume":
                   return host
                     .request(method, {
                       ...params,
                       config: {
+                        ...(params.config && typeof params.config === "object"
+                          ? params.config
+                          : {}),
                         modelEndpointTransportOverride: { baseUrl: probe.url, auth: "none" },
                       },
                     })
@@ -422,6 +588,123 @@ vi.mock("../src/provider/muse/transport.ts", async (importOriginal) => {
 const layer = ServerConfig.layerTest(process.cwd(), { prefix: "cafecode-muse-steer-" }).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
+const openFixture = Effect.fnUntraced(function* (
+  test: TestContext,
+  endpoint: ReturnType<typeof makeEndpoint>,
+  binaryPath: string,
+) {
+  const origin = yield* endpoint.start;
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "muse-steer-profile-" });
+  const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "muse-steer-work-" });
+  yield* fs.writeFileString(cwd + "/AGENTS.md", workspaceRule, { flag: "wx" });
+  const probe: Probe = {
+    url: origin + "/v1",
+    signal: test.signal,
+    ready: endpoint.ready,
+    started: [],
+    completed: [],
+    unqueued: [],
+    attempts: [],
+    controls: [],
+    inserted: [],
+    startCommands: [],
+    steerCommands: [],
+    closed: false,
+  };
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      await endpoint.close();
+      if (active === probe) active = undefined;
+    }),
+  );
+  test.signal.throwIfAborted();
+  active = probe;
+  const config = yield* ServerConfig;
+  const adapter = yield* makeMuseAdapter({
+    enabled: true,
+    instanceId,
+    binaryPath,
+    nativeHome: home,
+    env: {
+      ...musePrivateHomeEnvironment(home),
+      PATH: process.env.PATH,
+      TMPDIR: home,
+      TMP: home,
+      TEMP: home,
+      SystemRoot: process.env.SystemRoot,
+      HTTP_PROXY: origin,
+      HTTPS_PROXY: origin,
+      ALL_PROXY: origin,
+      NO_PROXY: "127.0.0.1",
+    },
+  }).pipe(
+    Effect.provideService(ServerConfig, { ...config, cafeMcpPort: Number(new URL(origin).port) }),
+  );
+  const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
+  yield* Stream.runForEach(adapter.streamEvents, (e) => Queue.offer(events, e)).pipe(
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const start = {
+    threadId,
+    cwd,
+    runtimeMode: "full-access" as const,
+    modelSelection: { instanceId, model },
+  };
+  return { probe, adapter, start, events };
+});
+
+describe.skipIf(!managementBinary)("Native Muse Code management against loopback", () => {
+  it.live("calls get_cafe_context through a fresh private bridge on start and resume", (test) => {
+    const management = managementProbe();
+    const endpoint = makeEndpoint(test, management);
+    return Effect.gen(function* () {
+      const release = installManagementSessionRuntime(management.runtime);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          release();
+          management.runtime.close();
+        }),
+      );
+      const { probe, adapter, start, events } = yield* openFixture(
+        test,
+        endpoint,
+        managementBinary!,
+      );
+      const turn = Effect.fnUntraced(function* () {
+        yield* adapter.sendTurn({ threadId, input: initial });
+        while (true) {
+          const event = check(yield* Queue.take(events).pipe(Effect.timeout("12 seconds")));
+          if (event.type === "turn.completed") {
+            assert.equal(event.payload.state, "completed");
+            break;
+          }
+        }
+        yield* adapter.stopSession(threadId);
+        assert.isTrue(probe.closed);
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const extra = yield* fs.makeTempDirectoryScoped({ prefix: "muse-extra-work-" });
+      const multiRoot = { ...start, additionalDirectories: [extra] };
+      const first = yield* adapter.startSession(multiRoot);
+      yield* turn();
+      assert.deepEqual(management.results, [true]);
+      test.signal.throwIfAborted();
+      probe.closed = false;
+      const resumed = yield* adapter.startSession({
+        ...multiRoot,
+        resumeCursor: first.resumeCursor,
+      });
+      assert.deepEqual(resumed.resumeCursor, first.resumeCursor);
+      yield* turn();
+      assert.deepEqual(management.results, [true, true]);
+      assert.equal(management.namespaces.size, 2);
+      assert.equal(management.sessions.size, 2);
+      assert.isTrue(endpoint.ready());
+    }).pipe(Effect.provide(layer));
+  });
+});
+
 describe.skipIf(!binary)("Native Muse Code steering against loopback", () => {
   const cases = {
     tool: "inserts once in the active native turn after an unknown tool",
@@ -434,62 +717,8 @@ describe.skipIf(!binary)("Native Muse Code steering against loopback", () => {
     it.live(title, (test) => {
       const endpoint = makeEndpoint(test);
       return Effect.gen(function* () {
-        const origin = yield* endpoint.start;
-        const fs = yield* FileSystem.FileSystem;
-        const home = yield* fs.makeTempDirectoryScoped({ prefix: "muse-steer-profile-" });
-        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "muse-steer-work-" });
-        const instanceId = ProviderInstanceId.make("muse-steer");
-        const threadId = ThreadId.make("steer-chat");
-        const probe: Probe = {
-          url: origin + "/v1",
-          signal: test.signal,
-          ready: endpoint.ready,
-          started: [],
-          completed: [],
-          unqueued: [],
-          attempts: [],
-          controls: [],
-          inserted: [],
-          startCommands: [],
-          steerCommands: [],
-          closed: false,
-        };
-        yield* Effect.addFinalizer(() =>
-          Effect.promise(async () => {
-            await endpoint.close();
-            if (active === probe) active = undefined;
-          }),
-        );
-        test.signal.throwIfAborted();
-        active = probe;
-        const adapter = yield* makeMuseAdapter({
-          enabled: true,
-          instanceId,
-          binaryPath: binary!,
-          nativeHome: home,
-          env: {
-            ...musePrivateHomeEnvironment(home),
-            PATH: process.env.PATH,
-            TMPDIR: home,
-            TMP: home,
-            TEMP: home,
-            SystemRoot: process.env.SystemRoot,
-            HTTP_PROXY: origin,
-            HTTPS_PROXY: origin,
-            ALL_PROXY: origin,
-            NO_PROXY: "127.0.0.1",
-          },
-        });
-        const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
-        yield* Stream.runForEach(adapter.streamEvents, (e) => Queue.offer(events, e)).pipe(
-          Effect.forkScoped({ startImmediately: true }),
-        );
-        yield* adapter.startSession({
-          threadId,
-          cwd,
-          runtimeMode: "full-access",
-          modelSelection: { instanceId, model },
-        });
+        const { probe, adapter, start, events } = yield* openFixture(test, endpoint, binary!);
+        yield* adapter.startSession(start);
         const sent = yield* adapter.sendTurn({ threadId, input: initial });
         const first = yield* Deferred.await(endpoint.first).pipe(Effect.timeout("10 seconds"));
         const messageId = MessageId.make("steer-message"),

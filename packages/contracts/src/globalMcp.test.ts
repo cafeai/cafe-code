@@ -120,9 +120,23 @@ describe("globalMcp contracts", () => {
       url: "https://mcp.linear.app/mcp",
       authMode: "oauth",
       headers: [],
+      oauthClientId: "client-123.apps.googleusercontent.com",
+      oauthClientSecret: "GOCSPX-secret-value",
       oauthScope: "read write",
     });
     expect(httpSaved.transport).toBe("http");
+
+    const httpClearedSecret = decodeSaveInput({
+      name: "linear",
+      enabled: true,
+      transport: "http",
+      url: "https://mcp.linear.app/mcp",
+      authMode: "oauth",
+      headers: [],
+      oauthClientId: "client-123.apps.googleusercontent.com",
+      oauthClientSecret: null,
+    });
+    expect(httpClearedSecret.transport).toBe("http");
 
     const stdioSaved = decodeSaveInput({
       name: "filesystem",

@@ -3,7 +3,6 @@ import { GlobalMcpStore } from "../../mcp/globalMcpStore.ts";
 import { installGlobalMcpProxyRuntime, startRemoteMcpProxy } from "../../mcp/remoteMcpProxy.ts";
 import { VisualizationGenerationId } from "@cafecode/contracts/visualizations";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
-import { GENERATED_VISUALIZATION_INSTRUCTIONS } from "../../visualizations/mcp.ts";
 import { installVisualizationSessionRuntime } from "../../visualizations/sessionRuntime.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import { readSecretRunnerConnection } from "../../secrets/session.ts";
@@ -2593,7 +2592,7 @@ describe("ClaudeAdapterLive", () => {
             providerInstanceId: configuredInstance ?? ProviderInstanceId.make("claudeAgent"),
           });
           assert.deepEqual(queryOptions.mcpServers, {
-            [management.name]: { type: "stdio", ...management.launch, alwaysLoad: true },
+            [management.name]: { type: "stdio", ...management.launch },
             "cafe-scheduling": {
               type: "stdio",
               command: process.execPath,
@@ -2602,6 +2601,9 @@ describe("ClaudeAdapterLive", () => {
               alwaysLoad: true,
             },
           });
+          const prompt = queryOptions.systemPrompt;
+          assert.ok(prompt && typeof prompt === "object" && "append" in prompt);
+          assert.include(prompt.append ?? "", "search for Cafe management tools");
           assert.deepEqual(queryOptions.settingSources, ["user", "project", "local"]);
           assert.equal(queryOptions.mcpServersDelivery, configuredInstance ? "initialize" : "argv");
           assert.equal(queryOptions.strictMcpConfig, undefined);
@@ -2745,11 +2747,10 @@ describe("ClaudeAdapterLive", () => {
               {
                 type: "preset",
                 preset: "claude_code",
-                append:
-                  buildCafeInstructions({
-                    cwd: directory,
-                    customInstructions: "Preserve fixture custom instructions.",
-                  }) + (enabled ? `\n\n${GENERATED_VISUALIZATION_INSTRUCTIONS}` : ""),
+                append: buildCafeInstructions({
+                  cwd: directory,
+                  customInstructions: "Preserve fixture custom instructions.",
+                }),
               },
             );
             assert.deepEqual(
@@ -4347,7 +4348,7 @@ describe("ClaudeAdapterLive", () => {
         testCase.expected.settings as unknown,
         testCase.name,
       );
-      assert.equal(resolved.agentProgressSummaries, true, testCase.name);
+      assert.equal(resolved.agentProgressSummaries, false, testCase.name);
     }
 
     const concise = resolveClaudeModelSessionOptions(
@@ -4552,7 +4553,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.equal(createInput?.options.includePartialMessages, true);
       assert.equal(createInput?.options.forwardSubagentText, true);
-      assert.equal(createInput?.options.agentProgressSummaries, true);
+      assert.equal(createInput?.options.agentProgressSummaries, false);
       assert.equal(createInput?.options.promptSuggestions, false);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -4598,28 +4599,31 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  it.effect("can disable Claude subagent progress summary model calls", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
-      yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: ProviderDriverKind.make("claudeAgent"),
-        modelSelection: createModelSelection(
-          ProviderInstanceId.make("claudeAgent"),
-          "claude-opus-5",
-          [{ id: "agentProgressSummaries", value: false }],
-        ),
-        runtimeMode: "full-access",
-      });
+  it.effect(
+    "opts in to Claude subagent progress summary model calls when explicitly enabled",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          modelSelection: createModelSelection(
+            ProviderInstanceId.make("claudeAgent"),
+            "claude-opus-5",
+            [{ id: "agentProgressSummaries", value: true }],
+          ),
+          runtimeMode: "full-access",
+        });
 
-      const createInput = harness.getLastCreateQueryInput();
-      assert.equal(createInput?.options.agentProgressSummaries, false);
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
+        const createInput = harness.getLastCreateQueryInput();
+        assert.equal(createInput?.options.agentProgressSummaries, true);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
 
   it.effect("sends and reports an explicit normal-speed Claude session", () => {
     const harness = makeHarness({ nativeVersion: "2.1.327" });
@@ -9927,7 +9931,7 @@ describe("ClaudeAdapterLive", () => {
           subtype: "task_progress",
           task_id: "task-structured-subagent",
           tool_use_id: "tool-structured-subagent",
-          description: "Audit the provider lifecycle",
+          description: "Checking terminal task status handling.",
           subagent_type: "code-reviewer",
           summary: "Checking terminal task status handling.",
           usage: {
@@ -10022,6 +10026,10 @@ describe("ClaudeAdapterLive", () => {
           (event) => event.payload.taskId === RuntimeTaskId.make("task-structured-subagent"),
         );
         assert.equal(structuredEvents.length, 4);
+        const progress = structuredEvents[1];
+        assert.ok(progress?.type === "task.progress");
+        assert.equal(progress.payload.description, "Checking terminal task status handling.");
+        assert.equal(progress.payload.summary, progress.payload.description);
 
         const expectedStartedAt = structuredEvents[0]?.payload.subagent?.startedAt;
         assert.ok(expectedStartedAt);

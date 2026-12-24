@@ -32,6 +32,7 @@ import {
   hasSubagentElapsedTime,
   isTerminalSubagentStatus,
   subagentStatusLabel,
+  subagentWorkText,
 } from "../../subagent-activity";
 import ChatMarkdown from "../ChatMarkdown";
 import { SubagentAvatar } from "../subagents/SubagentAvatar";
@@ -456,8 +457,10 @@ function BoundSubagentDetailView({
   const elapsed = timed
     ? formatElapsed(subagent.startedAt, live ? now : subagent.completedAt)
     : null;
-  const primaryDescription =
-    subagent.description ?? subagent.objective ?? uiPresentation.statusLabel(subagent.status);
+  const { primaryDescription, objectiveDescription } = subagentWorkText(
+    subagent,
+    uiPresentation.statusLabel(subagent.status),
+  );
   const lastObservation =
     isGeminiRecord && subagent.updatedAt ? Date.parse(subagent.updatedAt) : NaN;
   const messages =
@@ -713,22 +716,29 @@ function BoundSubagentDetailView({
                 </p>
               ) : null}
             </section>
-          ) : (
+          ) : primaryDescription || elapsed ? (
             <section className="min-w-0 rounded-xl border border-border-subtle bg-card p-3 sm:p-4">
-              <p className="label-overline">
-                {uiText("Current work", undefined, undefined, uiLocale)}
-              </p>
-              <p className="mt-1.5 text-sm leading-5 text-foreground break-words">
-                {primaryDescription}
-              </p>
-              {subagent.objective && subagent.objective !== primaryDescription ? (
+              {primaryDescription ? (
+                <>
+                  <p className="label-overline">
+                    {uiText("Current work", undefined, undefined, uiLocale)}
+                  </p>
+                  <p className="mt-1.5 text-sm leading-5 text-foreground break-words">
+                    {primaryDescription}
+                  </p>
+                </>
+              ) : null}
+              {objectiveDescription ? (
                 <p className="mt-2 text-xs leading-5 text-muted-foreground break-words">
-                  {subagent.objective}
+                  {objectiveDescription}
                 </p>
               ) : null}
               {elapsed ? (
                 <p
-                  className="mt-3 border-t border-border-subtle pt-2 font-mono text-2xs text-subtle-foreground tabular-nums"
+                  className={cn(
+                    "font-mono text-2xs text-subtle-foreground tabular-nums",
+                    primaryDescription && "mt-3 border-t border-border-subtle pt-2",
+                  )}
                   data-subagent-detail-elapsed="true"
                 >
                   {uiText(
@@ -740,7 +750,7 @@ function BoundSubagentDetailView({
                 </p>
               ) : null}
             </section>
-          )}
+          ) : null}
 
           {loadState.status === "loading" ? (
             <div role="status" data-subagent-detail-loading="true">

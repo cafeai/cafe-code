@@ -11,6 +11,7 @@ import type { WorkLogBookmark } from "./useWorkLogRangeReader";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import {
   checkedWorkSummaries,
+  isSameWork,
   placeWorkSlots,
   planWorkSlots,
   workAnchorTurnId,
@@ -107,7 +108,7 @@ export function useInlineWorkLog(input: {
           if (
             tail &&
             (last.createdAt <= tail.createdAt ||
-              live.slice(-32).some((entry) => entry.id === tail.id))
+              live.slice(-32).some((entry) => isSameWork(entry, tail)))
           )
             continue;
         }

@@ -157,6 +157,9 @@ describe("GlobalMcpSettings", () => {
               url: input.url,
               authMode: input.authMode,
               headers: input.headers,
+              ...(input.oauthClientId ? { oauthClientId: input.oauthClientId } : {}),
+              ...(input.oauthClientSecret ? { oauthClientSecretConfigured: true } : {}),
+              ...(input.oauthScope ? { oauthScope: input.oauthScope } : {}),
             })
           : {
               id: input.id ?? GlobalMcpServerId.make(`srv_${harness.servers.length + 1}`),
@@ -245,5 +248,49 @@ describe("GlobalMcpSettings", () => {
       )
       .toBeVisible();
     await expect.element(page.getByRole("button", { name: "Add server" })).not.toBeInTheDocument();
+  });
+
+  it("auto-expands Advanced and saves OAuth client ID and client secret when dynamic registration is unsupported", async () => {
+    harness.probeGlobalMcp.mockResolvedValue({
+      reachable: true,
+      authMode: "oauth",
+      oauthDetected: true,
+      oauthDynamicRegistrationSupported: false,
+      suggestedName: null,
+    });
+    await mount();
+
+    await fixture.run(() => page.getByRole("button", { name: "Add server" }).click());
+    await fixture.run(() =>
+      page.getByLabelText("URL, command, or JSON").fill("https://colaboratory.googleapis.com/mcp"),
+    );
+
+    await expect
+      .element(page.getByText("Remote HTTP · OAuth 2.1 detected (client ID & secret required)"))
+      .toBeVisible();
+    await expect.element(page.getByLabelText("Server name")).toHaveValue("colaboratory");
+    await expect.element(page.getByLabelText("OAuth client ID (optional)")).toBeVisible();
+    await expect.element(page.getByLabelText("OAuth client secret (optional)")).toBeVisible();
+
+    await fixture.run(() =>
+      page
+        .getByLabelText("OAuth client ID (optional)")
+        .fill("colab-client.apps.googleusercontent.com"),
+    );
+    await fixture.run(() =>
+      page.getByLabelText("OAuth client secret (optional)").fill("GOCSPX-colab-secret"),
+    );
+
+    await fixture.run(() => page.getByRole("button", { name: "Add & sign in" }).click());
+    expect(harness.saveGlobalMcp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "colaboratory",
+        transport: "http",
+        url: "https://colaboratory.googleapis.com/mcp",
+        authMode: "oauth",
+        oauthClientId: "colab-client.apps.googleusercontent.com",
+        oauthClientSecret: "GOCSPX-colab-secret",
+      }),
+    );
   });
 });

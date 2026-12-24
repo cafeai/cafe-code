@@ -116,12 +116,12 @@ readable. Prefer responsive actual-width chart coordinates, uniformly scaled
 text and finite animated data/filter/KPI transitions. Run an entrance once per
 document, not on every scroll, theme or resize event. Respect reduced motion.
 
-Codex's collaboration fragment carries a compact reminder to discover/read the
-complete publisher description before authoring. The full generation guidance
-remains the actual `publish_visualization` tool metadata, including deferred
-discovery and Code Mode. User visual requirements and access policy are unchanged;
-removing the duplicate fragment is not a measured per-turn billing claim. See
-[the provider review](provider-updates-2026-10-14.md).
+The `publish_visualization` description carries the complete authoring guide.
+Keep it under 4,096 UTF-8 bytes so Claude can display it in full. Claude loads
+this tool at startup and omits the duplicate system prompt. Codex's collaboration
+instructions briefly direct the model to read the description before authoring,
+including through deferred discovery and Code Mode. User requirements and
+access checks still apply.
 
 Generated documents receive the actual bundled DM Sans Variable faces used by
 chat, with semantic code left monospace. Font bytes, descriptors and OFL notice

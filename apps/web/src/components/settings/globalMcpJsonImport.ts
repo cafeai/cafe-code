@@ -26,6 +26,9 @@ export interface ParsedGlobalMcpDraft {
   readonly url: string;
   readonly authMode: GlobalMcpRemoteAuthMode;
   readonly headers: ReadonlyArray<GlobalMcpHeaderEntry>;
+  readonly oauthClientId?: string | undefined;
+  readonly oauthClientSecret?: string | undefined;
+  readonly oauthScope?: string | undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -87,6 +90,35 @@ function parseEntry(
         });
       }
     }
+    const oauthRecord = asRecord(raw.oauth);
+    const rawOAuthClientId =
+      typeof oauthRecord?.clientId === "string"
+        ? oauthRecord.clientId.trim()
+        : typeof oauthRecord?.client_id === "string"
+          ? oauthRecord.client_id.trim()
+          : typeof raw.oauthClientId === "string"
+            ? raw.oauthClientId.trim()
+            : "";
+    const rawOAuthClientSecret =
+      typeof oauthRecord?.clientSecret === "string"
+        ? oauthRecord.clientSecret.trim()
+        : typeof oauthRecord?.client_secret === "string"
+          ? oauthRecord.client_secret.trim()
+          : typeof raw.oauthClientSecret === "string"
+            ? raw.oauthClientSecret.trim()
+            : "";
+    const rawOAuthScope =
+      typeof oauthRecord?.scope === "string"
+        ? oauthRecord.scope.trim()
+        : Array.isArray(oauthRecord?.scopes)
+          ? oauthRecord.scopes
+              .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+              .map((item) => item.trim())
+              .join(" ")
+          : typeof raw.oauthScope === "string"
+            ? raw.oauthScope.trim()
+            : "";
+    const hasOAuthConfig = Boolean(rawOAuthClientId || rawOAuthClientSecret || rawOAuthScope);
     const hasAuthHeader = headers.some(
       (entry) => entry.name.toLowerCase() === "authorization" || entry.sensitive,
     );
@@ -94,7 +126,8 @@ function parseEntry(
       raw.authMode === "none" || raw.authMode === "headers" || raw.authMode === "oauth"
         ? raw.authMode
         : undefined;
-    const authMode: GlobalMcpRemoteAuthMode = explicitAuth ?? (hasAuthHeader ? "headers" : "oauth");
+    const authMode: GlobalMcpRemoteAuthMode =
+      explicitAuth ?? (hasOAuthConfig ? "oauth" : hasAuthHeader ? "headers" : "oauth");
     return {
       name: sanitizeDerivedName(fallbackName ?? deriveNameFromUrl(rawUrl)),
       transport: "http",
@@ -104,6 +137,9 @@ function parseEntry(
       url: rawUrl,
       authMode,
       headers,
+      ...(rawOAuthClientId ? { oauthClientId: rawOAuthClientId } : {}),
+      ...(rawOAuthClientSecret ? { oauthClientSecret: rawOAuthClientSecret } : {}),
+      ...(rawOAuthScope ? { oauthScope: rawOAuthScope } : {}),
     };
   }
 

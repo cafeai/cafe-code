@@ -26,6 +26,11 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ServerConfig } from "../../config.ts";
 import {
+  readManagementSessionBroker,
+  type ManagementSessionBroker,
+} from "../../mcp/sessionRuntime.ts";
+import {
+  ProviderAdapterProcessError,
   ProviderAdapterRequestError,
   ProviderAdapterSessionNotFoundError,
   ProviderAdapterValidationError,
@@ -85,7 +90,9 @@ const time = () => DateTime.formatIso(DateTime.nowUnsafe());
 const requestError = (method: string, detail: string) =>
   new ProviderAdapterRequestError({ provider: MUSE, method, detail });
 const nativeError = (method: string) => (cause: { readonly message: string }) =>
-  cause instanceof ProviderAdapterValidationError ? cause : requestError(method, cause.message);
+  cause instanceof ProviderAdapterValidationError || cause instanceof ProviderAdapterProcessError
+    ? cause
+    : requestError(method, cause.message);
 const ownerLost =
   "The Muse session ended or its subscription, model or permissions changed. Check its status before continuing.";
 const uncertain = "Muse did not confirm the command. Check the conversation before trying again.";
@@ -421,17 +428,33 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             withdrawn = false;
           let owner: Owner | undefined;
           let account: MuseAccount | undefined;
+          const broker = readManagementSessionBroker();
+          let revokeManagement: (() => void) | undefined;
+          const management: ManagementSessionBroker | undefined = broker && {
+            issue: (request) =>
+              broker.issue(request).pipe(
+                Effect.map((grant) => {
+                  // Native withdrawal can race bridge setup or a busy turn lock.
+                  revokeManagement = grant.revoke;
+                  if (withdrawn) grant.revoke();
+                  return grant;
+                }),
+              ),
+          };
           const host = yield* openMuseHost({
             binaryPath: options.binaryPath,
             env: options.env,
             nativeHome: options.nativeHome,
-            cwd,
+            cwd: roots[0] ?? cwd,
+            discovery: false,
+            sessionMcp: !!management,
             onNotification(method, params) {
               if (method === "account/changed") {
                 withdrawn = true;
                 account?.invalidate();
               }
               if (owner && revokes(owner.binding, method, params)) withdrawn = true;
+              if (withdrawn) revokeManagement?.();
               // Attachment and account IO hold the turn lock. A terminal
               // already observed on stdout must still veto a later write.
               if (
@@ -457,6 +480,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             },
             // A separate slot remains available even at the frame/byte limit.
             onClose() {
+              withdrawn = true;
+              revokeManagement?.();
               Queue.offerUnsafe(inbox, null);
             },
           });
@@ -467,7 +492,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             roots,
             host,
             account,
-          );
+            management,
+          ).pipe(Effect.provideService(ServerConfig, config));
           if (disposing || withdrawn || host.closed)
             return yield* invalid("startSession", ownerLost);
           const runtimeId = SubagentRuntimeId.make(randomUUID());

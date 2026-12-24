@@ -39,6 +39,14 @@ const fixtureLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
   Layer.provideMerge(NodeServices.layer),
 );
 
+const claudeCommandPayload = (input: Record<string, string>) => ({
+  itemId: "toolu_1",
+  itemType: "command_execution",
+  // An older row can keep text here which its inspector never shows.
+  detail: "private-legacy-detail",
+  data: { toolName: "Bash", inspectionProvider: "claudeAgent", input, output: "private" },
+});
+
 it.layer(fixtureLayer)("historical work-log presence", (it) => {
   it.effect("matches individual turns in first-request order and preserves cursor exclusions", () =>
     Effect.gen(function* () {
@@ -897,7 +905,7 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
           provider: "claudeAgent",
           summaryVersion: 1,
           itemId: "shared",
-          detail: "private-detail",
+          detail: "Comparing\nboth paths",
           streamKind: "reasoning_summary_text",
           truncated: false,
           status,
@@ -916,8 +924,8 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
           ('range-plain-b',${threadId},${turnId},'info','tool.updated','Unidentified','{}',3,${timestamp(3)}),
           ('range-tool',${threadId},${turnId},'tool','task.completed','Tool','{"workLogToolCallId":"shared","status":"failed"}',4,${timestamp(4)}),
           ('range-summary',${threadId},${turnId},'info','reasoning.summary','Thinking',${summary("completed")},5,${timestamp(5)}),
-          ('range-command',${threadId},${turnId},'tool','tool.completed','Command','{"itemType":"command_execution","data":{"exitCode":1,"command":"private-command"}}',6,${timestamp(6)}),
-          ('range-error',${threadId},${turnId},'error','runtime.error','private-diagnostic','{}',7,${timestamp(7)}),
+          ('range-command',${threadId},${turnId},'tool','tool.completed','Command','{"itemType":"command_execution","data":{"exitCode":1,"command":"git status","rawOutput":"private-output"}}',6,${timestamp(6)}),
+          ('range-error',${threadId},${turnId},'error','runtime.error','private-diagnostic','{"detail":"private-diagnostic"}',7,${timestamp(7)}),
           ('range-final',${threadId},${turnId},'info','task.completed',${"Final\n\u202e" + "🫖".repeat(160)},'{"taskId":"shared"}',8,${timestamp(8)}),
           ('range-hidden',${threadId},${turnId},'info','task.completed','Subagent','{"subagent":{}}',8,${timestamp(8)}),
           ('range-foreign',${threadId},'other','tool','tool.completed','Other','{}',8,${timestamp(8)}),
@@ -963,6 +971,14 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
       assert.deepStrictEqual(
         preview.flatMap((entry) => entry.operationId ?? []),
         ["shared"],
+      );
+      assert.deepStrictEqual(
+        preview.map((entry) => entry.toolCallId),
+        [undefined, "shared", undefined, undefined, undefined, undefined],
+      );
+      assert.deepStrictEqual(
+        preview.map((entry) => entry.detail),
+        [undefined, undefined, "Comparing both paths", "git status", undefined, undefined],
       );
       assert.isFalse(encodeJsonString(result).includes("private-"));
       assert.isAtMost(preview[5]!.label.length, 160);
@@ -1285,6 +1301,185 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
       }),
   );
 
+  it.effect("names each preview row by what it was asked to do, never by its output", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const query = yield* ProjectionSnapshotQuery;
+      const turnId = TurnId.make("range-invocations");
+      const command = { itemType: "command_execution", toolName: "Bash", toolCallId: "toolu_1" };
+      // Payloads copied from the shapes each provider saves.
+      const cases: ReadonlyArray<readonly [payload: object, expected: object]> = [
+        [
+          claudeCommandPayload({ command: "git status", description: "Check the tree" }),
+          { ...command, detail: "Check the tree" },
+        ],
+        [
+          claudeCommandPayload({ command: "git status\n--short" }),
+          { ...command, detail: "git status --short" },
+        ],
+        [claudeCommandPayload({}), command],
+        [
+          {
+            itemType: "command_execution",
+            data: {
+              item: { command: `/bin/zsh -lc "rg 'x'"`, aggregatedOutput: "private-output" },
+            },
+          },
+          { itemType: "command_execution", detail: "rg 'x'" },
+        ],
+        [
+          {
+            itemType: "file_change",
+            data: {
+              item: {
+                changes: [
+                  { path: "/repo/a.ts", diff: "private-diff" },
+                  { path: "/repo/b.ts", diff: "private-diff" },
+                  { path: "/repo/c.ts", diff: "private-diff" },
+                ],
+              },
+            },
+          },
+          { itemType: "file_change", detail: "/repo/a.ts +2" },
+        ],
+        [
+          {
+            itemType: "file_change",
+            data: { item: { changes: [{ path: "/repo/a.ts", diff: "private-diff" }] } },
+          },
+          { itemType: "file_change", detail: "/repo/a.ts" },
+        ],
+        [
+          {
+            itemType: "mcp_tool_call",
+            detail: 'cafe-code.get_thread: {"threadId":"a"}',
+            data: { item: { server: "cafe-code", tool: "get_thread", result: "private-result" } },
+          },
+          {
+            itemType: "mcp_tool_call",
+            toolName: "cafe-code.get_thread",
+            detail: 'cafe-code.get_thread: {"threadId":"a"}',
+          },
+        ],
+        // ACP repeats a command's output in its detail.
+        [
+          {
+            itemType: "dynamic_tool_call",
+            detail: "private-output",
+            data: { command: "yarn test", rawOutput: "private-output" },
+          },
+          { itemType: "dynamic_tool_call", detail: "yarn test" },
+        ],
+        // A last ACP update with only a result saves that result as the detail.
+        [
+          {
+            itemType: "web_search",
+            detail: "private-output\nprivate-line",
+            data: {
+              rawInput: { pattern: "needle", path: "/repo" },
+              content: [
+                { type: "content", content: { type: "text", text: "\n private-output" } },
+                { type: "content", content: { type: "text", text: "private-line" } },
+              ],
+            },
+          },
+          { itemType: "web_search", detail: "needle" },
+        ],
+        [
+          {
+            itemType: "dynamic_tool_call",
+            detail: "/repo/a.ts",
+            data: {
+              content: [
+                { type: "diff", path: "/repo/a.ts", newText: "private-diff" },
+                { type: "content", content: { type: "text", text: "private-output" } },
+              ],
+            },
+          },
+          { itemType: "dynamic_tool_call", detail: "/repo/a.ts" },
+        ],
+        [
+          {
+            itemType: "dynamic_tool_call",
+            detail: "Look up a page",
+            data: { content: "private-output" },
+          },
+          { itemType: "dynamic_tool_call", detail: "Look up a page" },
+        ],
+        // OpenCode saves every finished tool's output or error as its detail.
+        [
+          {
+            itemType: "command_execution",
+            detail: "private-output",
+            data: {
+              tool: "bash",
+              state: {
+                status: "completed",
+                title: "List files",
+                input: { command: "ls -la" },
+                output: "private-output",
+              },
+            },
+          },
+          { itemType: "command_execution", toolName: "bash", detail: "ls -la" },
+        ],
+        [
+          {
+            itemType: "dynamic_tool_call",
+            detail: "private-output",
+            data: {
+              tool: "read",
+              state: {
+                status: "completed",
+                title: "src/app.ts",
+                input: { filePath: "/repo/src/app.ts" },
+                output: "private-output",
+              },
+            },
+          },
+          { itemType: "dynamic_tool_call", toolName: "read", detail: "src/app.ts" },
+        ],
+        [
+          {
+            itemType: "dynamic_tool_call",
+            detail: "private-error",
+            data: { tool: "read", state: { status: "error", input: {}, error: "private-error" } },
+          },
+          { itemType: "dynamic_tool_call", toolName: "read" },
+        ],
+        [{ itemType: "added_later", data: { toolName: "not a name" } }, {}],
+      ];
+      for (const [index, [payload]] of cases.entries()) {
+        const id = `invocation-${index}`;
+        yield* sql`INSERT INTO projection_thread_activities
+          (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+          VALUES (${id},${threadId},${turnId},'tool','tool.completed','Work',${encodeJsonString(payload)},${index},${timestamp(index)})`;
+      }
+      const result = yield* query.getThreadTurnWorkLogPresence({
+        threadId,
+        turnIds: [turnId],
+        // One row for each range, so every shape is in its own preview.
+        workRanges: cases.map((_, index) => ({
+          turnId,
+          workRange: { startAt: timestamp(index), endAt: timestamp(index + 1) },
+        })),
+      });
+      const rows = result.workSummaries?.flatMap((summary) => summary.preview);
+      assert.lengthOf(rows ?? [], cases.length);
+      for (const [index, [, expected]] of cases.entries()) {
+        assert.deepStrictEqual<object | undefined>(rows?.[index], {
+          id: EventId.make(`invocation-${index}`),
+          createdAt: timestamp(index),
+          kind: "tool.completed",
+          failed: false,
+          label: "Work",
+          ...expected,
+        });
+      }
+      assert.isFalse(encodeJsonString(result).includes("private"));
+    }),
+  );
+
   it.effect("keeps invalid native ids separate even when a matching legacy item id exists", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1359,6 +1554,197 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
           (yield* page()).activities.map(({ id }) => id),
           ["range-other-ack"],
         );
+      }),
+  );
+
+  it.effect(
+    "recovers Antigravity/ACP call_mcp_tool labels, tool names, and redacted previews in saved work-log summaries",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const query = yield* ProjectionSnapshotQuery;
+        const turnId = TurnId.make("range-acp-mcp");
+        const rows: ReadonlyArray<[string, string, string, Record<string, unknown>]> = [
+          [
+            "acp-mcp-legacy-args",
+            "tool.completed",
+            "Ran command",
+            {
+              itemId: "call_1",
+              itemType: "command_execution",
+              status: "failed",
+              title: "Ran command",
+              data: {
+                toolCallId: "call_1",
+                kind: "execute",
+                rawInput: {
+                  ServerName: "colaboratory",
+                  ToolName: "create_runtime",
+                  Arguments: {
+                    runtime: { accelerator: "L4" },
+                    apiKey: "sk-example-secret-value-1234567890",
+                  },
+                },
+                rawOutput: "private-bad-gateway-output",
+              },
+            },
+          ],
+          [
+            "acp-mcp-legacy-empty",
+            "tool.completed",
+            "Ran command",
+            {
+              itemId: "call_2",
+              itemType: "command_execution",
+              status: "completed",
+              title: "Ran command",
+              data: {
+                toolCallId: "call_2",
+                kind: "execute",
+                rawInput: {
+                  ServerName: "colaboratory",
+                  ToolName: "list_runtimes",
+                  Arguments: {},
+                },
+              },
+            },
+          ],
+          [
+            "acp-mcp-legacy-cafe",
+            "tool.completed",
+            "Ran command",
+            {
+              itemId: "call_3",
+              itemType: "command_execution",
+              status: "completed",
+              title: "Ran command",
+              data: {
+                toolCallId: "call_3",
+                kind: "execute",
+                rawInput: {
+                  ServerName: "cafe-code-7c4fe63770524b23",
+                  ToolName: "get_thread",
+                  Arguments: { messageLimit: 20 },
+                },
+              },
+            },
+          ],
+          [
+            "acp-mcp-new",
+            "tool.completed",
+            "MCP tool call",
+            {
+              itemId: "call_4",
+              itemType: "mcp_tool_call",
+              status: "completed",
+              title: "MCP tool call",
+              detail: "cafe-code-7c4fe63770524b23.get_cafe_context",
+              data: {
+                toolCallId: "call_4",
+                kind: "execute",
+                rawInput: {
+                  ServerName: "cafe-code-7c4fe63770524b23",
+                  ToolName: "get_cafe_context",
+                  Arguments: {},
+                },
+              },
+            },
+          ],
+          [
+            "acp-shell-with-extra-keys",
+            "tool.completed",
+            "Ran command",
+            {
+              itemId: "call_5",
+              itemType: "command_execution",
+              status: "completed",
+              title: "Ran command",
+              detail: "colab usage",
+              data: {
+                toolCallId: "call_5",
+                kind: "execute",
+                command: "colab usage",
+                rawInput: {
+                  CommandLine: "colab usage",
+                  ServerName: "colaboratory",
+                  ToolName: "list_runtimes",
+                },
+              },
+            },
+          ],
+        ];
+        for (const [index, [id, kind, summary, payload]] of rows.entries()) {
+          yield* sql`INSERT INTO projection_thread_activities
+            (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+            VALUES (${id},${threadId},${turnId},'tool',${kind},${summary},${encodeJsonString(payload)},${index},${timestamp(index)})`;
+        }
+        const result = yield* query.getThreadTurnWorkLogPresence({
+          threadId,
+          turnIds: [turnId],
+          workRanges: [{ turnId, workRange: { startAt: null, endAt: null } }],
+        });
+        const summary = result.workSummaries?.[0];
+        assert.equal(summary?.totalCount, 5);
+        assert.equal(summary?.failedCount, 1);
+        assert.deepStrictEqual(summary?.preview, [
+          {
+            id: EventId.make("acp-mcp-legacy-args"),
+            kind: "tool.completed",
+            createdAt: timestamp(0),
+            failed: true,
+            label: "MCP tool call",
+            toolCallId: "call_1",
+            itemType: "mcp_tool_call",
+            toolName: "colaboratory.create_runtime",
+            detail:
+              'colaboratory.create_runtime: {"runtime":{"accelerator":"L4"},"apiKey":"[redacted]"}',
+          },
+          {
+            id: EventId.make("acp-mcp-legacy-empty"),
+            kind: "tool.completed",
+            createdAt: timestamp(1),
+            failed: false,
+            label: "MCP tool call",
+            toolCallId: "call_2",
+            itemType: "mcp_tool_call",
+            toolName: "colaboratory.list_runtimes",
+            detail: "colaboratory.list_runtimes",
+          },
+          {
+            id: EventId.make("acp-mcp-legacy-cafe"),
+            kind: "tool.completed",
+            createdAt: timestamp(2),
+            failed: false,
+            label: "MCP tool call",
+            toolCallId: "call_3",
+            itemType: "mcp_tool_call",
+            toolName: "cafe-code-7c4fe63770524b23.get_thread",
+            detail: 'cafe-code-7c4fe63770524b23.get_thread: {"messageLimit":20}',
+          },
+          {
+            id: EventId.make("acp-mcp-new"),
+            kind: "tool.completed",
+            createdAt: timestamp(3),
+            failed: false,
+            label: "MCP tool call",
+            toolCallId: "call_4",
+            itemType: "mcp_tool_call",
+            toolName: "cafe-code-7c4fe63770524b23.get_cafe_context",
+            detail: "cafe-code-7c4fe63770524b23.get_cafe_context",
+          },
+          {
+            id: EventId.make("acp-shell-with-extra-keys"),
+            kind: "tool.completed",
+            createdAt: timestamp(4),
+            failed: false,
+            label: "Ran command",
+            toolCallId: "call_5",
+            itemType: "command_execution",
+            detail: "colab usage",
+          },
+        ]);
+        assert.isFalse(encodeJsonString(summary).includes("sk-example-secret"));
+        assert.isFalse(encodeJsonString(summary).includes("private-bad-gateway-output"));
       }),
   );
 });

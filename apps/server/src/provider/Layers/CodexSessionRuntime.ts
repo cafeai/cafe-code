@@ -10212,11 +10212,19 @@ export const makeCodexSessionRuntime = (
                 ),
               )
             : undefined;
+          // Fresh threads already receive the current helper at thread/start.
+          // A resumed thread can retain a retired system prompt and lose an
+          // injected item to compaction. Keep its separate mode refresh even
+          // when the initial injection was acknowledged.
+          const resumeRunnerInstructions =
+            readResumeCursorThreadId(options.resumeCursor) === providerThreadId
+              ? options.secretRunnerInstructions
+              : undefined;
           // Recheck the effort and its model together after admission. A
           // concurrent settings change can replace both before the RPC.
           const buildParams = (snapshot: CodexReasoningEffortSnapshot | undefined) =>
             buildTurnStartParams({
-              secretRunnerInstructions: options.secretRunnerInstructions,
+              secretRunnerInstructions: resumeRunnerInstructions,
               ...(options.visualizationMcp ? { visualizationInstructions: true } : {}),
               threadId: providerThreadId,
               cwd: options.cwd,

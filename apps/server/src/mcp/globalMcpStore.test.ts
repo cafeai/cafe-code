@@ -351,4 +351,120 @@ describe("GlobalMcpStore", () => {
     expect((await debug.store.listSummaries()).length).toBe(0);
     expect(await debug.store.getResolved(saved.id)).toBeUndefined();
   });
+
+  it("encrypts oauthClientSecret in the vault, preserves it across OAuth updates, and clears grants on rotation", async () => {
+    const { stateDir, secretsDir, store } = makeStore();
+    const saved = await store.save({
+      name: GlobalMcpServerName.make("colab"),
+      enabled: true,
+      transport: "http",
+      url: "https://colaboratory.googleapis.com/mcp",
+      authMode: "oauth",
+      headers: [],
+      oauthClientId: "colab-client.apps.googleusercontent.com",
+      oauthClientSecret: "GOCSPX-super-secret-1",
+      oauthScope: "https://www.googleapis.com/auth/colaboratory",
+    });
+
+    expect(saved.transport).toBe("http");
+    if (saved.transport === "http") {
+      expect(saved.oauthClientSecretConfigured).toBe(true);
+    }
+
+    // Secret must never appear in plaintext in global-mcp.json or raw vault files.
+    const configRaw = readFileSync(join(stateDir, "global-mcp.json"), "utf8");
+    expect(configRaw).not.toContain("GOCSPX-super-secret-1");
+    for (const file of readdirSync(join(secretsDir, "global-mcp"))) {
+      const raw = readFileSync(join(secretsDir, "global-mcp", file)).toString("latin1");
+      expect(raw).not.toContain("GOCSPX-super-secret-1");
+    }
+
+    // Completing OAuth, benign edits (omitted oauthClientSecret), and clearOAuth must
+    // all preserve the configured oauthClientSecret.
+    await store.withOAuthLock(saved.id, async ({ updateOAuth }) => {
+      await updateOAuth({
+        tokens: { access_token: "at_colab_1", token_type: "Bearer", refresh_token: "rt_colab_1" },
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+    });
+
+    const benignEdit = await store.save({
+      id: saved.id,
+      name: GlobalMcpServerName.make("colab"),
+      enabled: true,
+      disabledProviders: ["grok"],
+      transport: "http",
+      url: "https://colaboratory.googleapis.com/mcp",
+      authMode: "oauth",
+      headers: [{ name: "x-goog-user-project", value: "my-gcp-project", sensitive: false }],
+      oauthClientId: "colab-client.apps.googleusercontent.com",
+      oauthScope: "https://www.googleapis.com/auth/colaboratory",
+    });
+    expect(benignEdit.transport === "http" && benignEdit.oauthStatus).toBe("connected");
+    expect(benignEdit.transport === "http" && benignEdit.oauthClientSecretConfigured).toBe(true);
+
+    const afterBenign = await store.getResolved(saved.id);
+    expect(afterBenign?.transport).toBe("http");
+    if (afterBenign?.transport === "http") {
+      expect(afterBenign.oauthClientSecret).toBe("GOCSPX-super-secret-1");
+      expect(afterBenign.oauth?.tokens?.access_token).toBe("at_colab_1");
+    }
+
+    // Disconnecting OAuth clears tokens while retaining the configured client secret.
+    const disconnected = await store.clearOAuth(saved.id);
+    expect(disconnected.transport === "http" && disconnected.oauthStatus).toBe("signed_out");
+    expect(disconnected.transport === "http" && disconnected.oauthClientSecretConfigured).toBe(
+      true,
+    );
+    const afterDisconnect = await store.getResolved(saved.id);
+    if (afterDisconnect?.transport === "http") {
+      expect(afterDisconnect.oauthClientSecret).toBe("GOCSPX-super-secret-1");
+      expect(afterDisconnect.oauth).toBeUndefined();
+    }
+
+    // Rotating the secret invalidates any stored OAuth grant; explicit null clears the secret.
+    await store.withOAuthLock(saved.id, async ({ updateOAuth }) => {
+      await updateOAuth({
+        tokens: { access_token: "at_colab_2", token_type: "Bearer" },
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+    });
+    const rotated = await store.save({
+      id: saved.id,
+      name: GlobalMcpServerName.make("colab"),
+      enabled: true,
+      transport: "http",
+      url: "https://colaboratory.googleapis.com/mcp",
+      authMode: "oauth",
+      headers: [],
+      oauthClientId: "colab-client.apps.googleusercontent.com",
+      oauthClientSecret: "GOCSPX-super-secret-2",
+      oauthScope: "https://www.googleapis.com/auth/colaboratory",
+    });
+    expect(rotated.transport === "http" && rotated.oauthStatus).toBe("signed_out");
+    const afterRotate = await store.getResolved(saved.id);
+    if (afterRotate?.transport === "http") {
+      expect(afterRotate.oauthClientSecret).toBe("GOCSPX-super-secret-2");
+      expect(afterRotate.oauth).toBeUndefined();
+    }
+
+    const cleared = await store.save({
+      id: saved.id,
+      name: GlobalMcpServerName.make("colab"),
+      enabled: true,
+      transport: "http",
+      url: "https://colaboratory.googleapis.com/mcp",
+      authMode: "oauth",
+      headers: [],
+      oauthClientId: "colab-client.apps.googleusercontent.com",
+      oauthClientSecret: null,
+      oauthScope: "https://www.googleapis.com/auth/colaboratory",
+    });
+    expect(cleared.transport === "http" && cleared.oauthClientSecretConfigured).toBeUndefined();
+    const afterClear = await store.getResolved(saved.id);
+    if (afterClear?.transport === "http") {
+      expect(afterClear.oauthClientSecret).toBeUndefined();
+    }
+  });
 });

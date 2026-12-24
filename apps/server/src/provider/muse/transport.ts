@@ -63,7 +63,8 @@ export interface MuseHostOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly nativeHome?: string | undefined;
   readonly cwd: string;
-  readonly discovery?: boolean;
+  readonly discovery: boolean;
+  readonly sessionMcp?: boolean;
   readonly onNotification?: (method: string, params: unknown) => void;
   readonly onFrame?: (frame: MuseFrame) => boolean;
   readonly onClose?: () => void;
@@ -75,6 +76,7 @@ const Hello = Schema.Struct({
   serverInfo: Schema.Struct({ name: Schema.Literal("muse"), version: Schema.NonEmptyString }),
   museHome: Schema.NonEmptyString,
   experimentalApi: Schema.Literal(true),
+  grantedCapabilities: Schema.optionalKey(Schema.Array(Schema.String)),
   sessionDurability: Schema.Literals(["durable", "ephemeral"]),
   schema: Schema.Struct({
     version: Schema.Literal(1),
@@ -116,7 +118,9 @@ function connect(options: MuseHostOptions) {
       "meta",
       "--contributor-mode",
       "off",
-      ...(options.discovery ? ["--no-session-log"] : []),
+      // The host fixes trust and shell confinement before the session's
+      // :unrestricted profile is selected. Probes and login have no workspace.
+      ...(options.discovery ? ["--no-session-log"] : ["--trust-workspace", "--disable-sandbox"]),
     ],
     {
       env,
@@ -310,12 +314,18 @@ export const openMuseHost = Effect.fn("openMuseHost")(function* (options: MuseHo
     }),
     (connection) => Effect.promise(() => connection.close()),
   );
+  const sessionMcp = !options.discovery && options.sessionMcp;
   const hello = yield* rpc.request("initialize", {
     clientInfo: { name: "cafe_code", version: APPLICATION_VERSION },
-    capabilities: { experimentalApi: true, userInputDialogs: !options.discovery },
+    capabilities: {
+      experimentalApi: true,
+      userInputDialogs: !options.discovery,
+      ...(sessionMcp ? { requestedCapabilities: ["sessionMcp"] } : {}),
+    },
   });
   if (
     !isHello(hello) ||
+    (sessionMcp && !hello.grantedCapabilities?.includes("sessionMcp")) ||
     // MSP fingerprints don't attest the CLI's separate file backend.
     // Qualify that selector again before extending private profile support.
     (nativeHome !== undefined && hello.serverInfo.version !== "1.5.1") ||

@@ -325,7 +325,8 @@ describe("ComposerTaskProgress", () => {
         subagent: {
           id: "provider-child-2",
           label: "Review Codex output",
-          description: "Waiting for a worker slot",
+          description: "Review Codex output",
+          objective: "Review Codex output",
           status: "waiting",
           startedAt: "2026-08-25T10:00:01.000Z",
           updatedAt: "2026-08-25T10:00:01.000Z",
@@ -364,6 +365,16 @@ describe("ComposerTaskProgress", () => {
         2,
       );
       expect(progressPopup()?.textContent).not.toContain("Historical");
+      expect(progressPopup()?.textContent?.match(/Review Codex output/g)).toHaveLength(1);
+      await expect
+        .element(
+          page.getByRole("button", {
+            name: "Review Codex output, Waiting. Open details",
+            exact: true,
+          }),
+        )
+        .toBeVisible();
+      expect(progressPopup()?.textContent).toContain("Checking the latest provider update");
       await page.getByRole("button", { name: /^Audit Claude history, Working\./ }).click();
       expect(onOpenSubagentDetail).toHaveBeenCalledWith(subagents[0], progressTrigger());
       await vi.waitFor(() => expect(progressPopup()).toBeNull());

@@ -119,6 +119,33 @@ export function subagentDisplayDescription(subagent: DerivedSubagentActivity): s
   return subagent.displayDescription ?? subagent.description;
 }
 
+/** Older activities can carry the same provider text in every field. Filter
+ * only for display, leaving lifecycle evidence and detail routing intact. */
+export function subagentWorkText(
+  {
+    label,
+    description,
+    objective,
+  }: {
+    readonly label: string;
+    readonly description?: string | undefined;
+    readonly objective?: string | undefined;
+  },
+  status: string,
+) {
+  const distinct = (text: string | undefined) =>
+    text && text !== label && text !== status && !isGenericWorkingDescription(text)
+      ? text
+      : undefined;
+  const progress = distinct(description);
+  const assignment = distinct(objective);
+  return {
+    primaryDescription: progress ?? assignment,
+    objectiveDescription:
+      progress && progress.toLowerCase() !== assignment?.toLowerCase() ? assignment : undefined,
+  };
+}
+
 const DISPLAY_TEXT_LIMIT = 240;
 const ID_TEXT_LIMIT = 512;
 

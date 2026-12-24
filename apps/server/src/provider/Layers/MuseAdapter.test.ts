@@ -13,11 +13,18 @@ import { vi } from "vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { fileURLToPath } from "node:url";
 import { ServerConfig } from "../../config.ts";
+import * as Management from "../../mcp/sessionConnection.ts";
+import {
+  installManagementSessionRuntime,
+  makeManagementSessionRuntime,
+  type ManagementSessionGrant,
+} from "../../mcp/sessionRuntime.ts";
 import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import { musePrivateHomeEnvironment } from "../muse/profile.ts";
 import { makeMuseAdapter } from "./MuseAdapter.ts";
@@ -97,6 +104,113 @@ const harness = Effect.fnUntraced(function* (mode = "normal", nativeHome?: strin
   };
   return { start, adapter, events, next, calls };
 });
+
+const managementFixture = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const runtime = makeManagementSessionRuntime();
+  const grants: ManagementSessionGrant[] = [];
+  const release = installManagementSessionRuntime({
+    ...runtime,
+    issue: (input) =>
+      runtime.issue(input).pipe(
+        Effect.map((grant) => {
+          grants.push(grant);
+          return grant;
+        }),
+      ),
+  });
+  const make = Management.makeManagementMcpSession;
+  // Exercise real private connection files without requiring a dist build.
+  // The MSP fixture inspects the launch and never executes the copied file.
+  const files: string[] = [];
+  const spy = vi.spyOn(Management, "makeManagementMcpSession").mockImplementation((input) =>
+    make({
+      ...input,
+      bridgeSource: fileURLToPath(new URL("../testUtils/museMspFixture.cjs", import.meta.url)),
+      port: 12345,
+      nativeBridgeBinary: null,
+    }).pipe(
+      Effect.map((binding) => {
+        if (binding) files.push(binding.launch.args[1]!);
+        return binding;
+      }),
+    ),
+  );
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      spy.mockRestore();
+      release();
+      runtime.close();
+    }),
+  );
+  const live = (index: number) =>
+    Effect.tryPromise(() => runtime.authorize(grants[index]!.token)).pipe(Effect.isSuccess);
+  return { fs, grants, files, live };
+});
+
+it.live(
+  "gives each opening a private management connection and retires even a refused resume",
+  () =>
+    Effect.gen(function* () {
+      const { grants, files, fs, live } = yield* managementFixture();
+      const { adapter, start, calls, events } = yield* harness("mcp-chat");
+      const first = yield* adapter.startSession(start);
+      assert.isTrue(yield* live(0));
+      assert.deepInclude(grants[0]?.managementLaunchContext, {
+        threadId,
+        providerInstanceId: instanceId,
+      });
+      assert.isTrue(yield* fs.exists(files[0]!));
+      const resume = { ...start, resumeCursor: first.resumeCursor };
+      const resumed = yield* adapter.startSession(resume);
+      assert.deepEqual(resumed.resumeCursor, first.resumeCursor);
+      assert.isFalse(yield* live(0));
+      assert.isFalse(yield* fs.exists(files[0]!));
+      assert.isTrue(yield* live(1));
+      assert.notEqual(files[0], files[1]);
+      assert.equal(new Set((yield* calls).filter((line) => line.startsWith("cafe-code-"))).size, 2);
+      yield* adapter.stopSession(threadId);
+      assert.isFalse(yield* live(1));
+      assert.isFalse(yield* fs.exists(files[1]!));
+      const refused = yield* harness("mcp-foreign");
+      yield* Effect.flip(refused.adapter.startSession(resume));
+      assert.lengthOf(grants, 3);
+      assert.isFalse(yield* live(2));
+      assert.isFalse(yield* fs.exists(files[2]!));
+      const projected = encodeCursor([events, first, resumed]);
+      assert.isFalse(grants.some(({ token }) => projected.includes(token)));
+      assert.isFalse(files.some((file) => projected.includes(file)));
+    }).pipe(Effect.provide(layer)),
+);
+
+it.live(
+  "opens multi-root chats automatically and requires native MCP support and an admitted account",
+  () =>
+    Effect.gen(function* () {
+      const { grants, fs, live } = yield* managementFixture();
+      const denied = yield* harness("mcp-unavailable");
+      yield* Effect.flip(denied.adapter.startSession(denied.start));
+      const signedOut = yield* harness("mcp-key");
+      yield* Effect.flip(signedOut.adapter.startSession(signedOut.start));
+      assert.lengthOf(grants, 0);
+      const all = yield* harness("mcp-roots");
+      const path = yield* Path.Path;
+      const extra = path.join(all.start.cwd, "extra");
+      yield* fs.makeDirectory(extra);
+      const start = { ...all.start, additionalDirectories: [extra] };
+      const first = yield* all.adapter.startSession(start);
+      assert.isTrue(yield* live(0));
+      yield* all.adapter.stopSession(threadId);
+      yield* all.adapter.startSession({ ...start, resumeCursor: first.resumeCursor });
+      assert.isTrue(yield* live(1));
+      yield* all.adapter.stopSession(threadId);
+      const revoked = yield* harness("mcp-revoked");
+      yield* revoked.adapter.startSession(revoked.start);
+      yield* revoked.adapter.sendTurn(send).pipe(Effect.result);
+      yield* revoked.next("session.exited");
+      assert.isFalse(yield* live(2));
+    }).pipe(Effect.provide(layer)),
+);
 
 it.live(
   "rejects a mismatched native data directory before account access or session creation",

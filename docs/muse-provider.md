@@ -87,9 +87,12 @@ on the server.
 
 ## Chat behavior
 
-- Chats use Cafe Full access. Muse must confirm unrestricted filesystem and
-  network access and the requested approval policy. Cafe does not turn on
-  workspace trust to load additional project hooks.
+- Every new or resumed Muse chat trusts its workspace and runs with **Full
+  access**. Cafe starts the chat host with `--trust-workspace` and
+  [`--disable-sandbox`](https://dev.meta.ai/docs/muse-code/permissions).
+  It requests `:unrestricted` on both start and resume and checks the native
+  filesystem, network, approval and reviewer settings before sending.
+  If Muse refuses Full access, Cafe leaves the message unsent.
 - Send text, workspace file references and stored file attachments. PNG,
   JPEG and WebP images are limited to 10 MiB each and 20 MiB per message.
 - Replies stream into the normal transcript. Work log entries use bounded
@@ -97,9 +100,31 @@ on the server.
   Questions support native choices and custom answers. Unsupported approval
   requests and missed native event ranges stop the turn safely.
 - Opening a saved conversation requires that exact session to resume.
-- This integration excludes schedules, Cafe Secrets, Cafe-managed MCP connections, native branch
+- This integration excludes the separate scheduling and visualization bridges,
+  Cafe Secrets, global MCP connectors, native branch
   management, goals and manual compaction. See the
   [integration research](muse-provider-integration-plan.md) for future work.
+
+**Only open projects whose code you trust.** Muse can run project hooks and
+load rules, skills and [MCP servers](https://meta-models.github.io/muse-code-sdk/next/guides/extend/mcp-servers/)
+automatically. Shell commands can access the network and files outside the
+workspace with the server user's permissions. Any folder opened as the
+primary workspace gets the same behavior. Muse allows access to
+[additional roots](https://meta-models.github.io/muse-code-sdk/1.4/generated/msp/methods/session-start/)
+but does not automatically load their project instructions as primary rules.
+The flags apply to the chat process only. Catalog checks and sign-in stay
+isolated, and Cafe leaves the CLI's saved trust settings alone.
+
+## Cafe management tools
+
+Cafe automatically supplies a new private [management connection](cafe-mcp.md)
+bound to the chat and Muse account on each start and resume. Ask Muse to
+identify its Cafe chat with `get_cafe_context`. Muse includes the tool
+definitions in the model request.
+
+Turning off **Settings → Agents → Agent access → Let agents manage Cafe**
+rejects new management requests immediately across all providers. Workspace
+trust and Full access remain in effect.
 
 ## Live steering
 
@@ -127,6 +152,15 @@ turn**. It never sends the prompt again to start that continuation.
   again. Cafe keeps the saved message and does not automatically resend it.
 
 ## Verification
+
+With the Cafe MCP bridge built, the opt-in management test uses the installed
+CLI, an isolated profile, a local model endpoint and the real Cafe tool
+catalog. It checks the result of `get_cafe_context` for a synthetic launch
+chat before and after resume, with distinct session grants.
+
+```sh
+CAFE_MUSE_MANAGEMENT_BINARY="$(command -v muse)" nice -n 10 corepack yarn workspace @cafeai/cafe-code test --config vitest.e2e.config.ts integration/MuseSteer.e2e.test.ts
+```
 
 The opt-in profile test opens two temporary accounts, checks an invalid
 synthetic key is rejected only in its own profile and reopens the first.

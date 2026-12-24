@@ -21,7 +21,7 @@
       "id": "agentProgressSummaries",
       "label": "Subagent Progress Summaries",
       "type": "boolean",
-      "currentValue": true
+      "currentValue": false
     }
   ],
   "models": [

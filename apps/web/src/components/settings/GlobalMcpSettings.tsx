@@ -103,6 +103,9 @@ interface EditorDraft {
   readonly authMode: GlobalMcpRemoteAuthMode;
   readonly headers: ReadonlyArray<KeyValueDraft>;
   readonly oauthClientId: string;
+  readonly oauthClientSecret: string;
+  readonly oauthClientSecretConfigured: boolean;
+  readonly oauthClientSecretCleared: boolean;
   readonly oauthScope: string;
   readonly command: string;
   readonly argsText: string;
@@ -119,6 +122,9 @@ function emptyDraft(transport: "http" | "stdio" = "http"): EditorDraft {
     authMode: "oauth",
     headers: [],
     oauthClientId: "",
+    oauthClientSecret: "",
+    oauthClientSecretConfigured: false,
+    oauthClientSecretCleared: false,
     oauthScope: "",
     command: "",
     argsText: "",
@@ -144,6 +150,9 @@ function draftFromServer(server: GlobalMcpServerSummary): EditorDraft {
         valueRedacted: entry.valueRedacted,
       })),
       oauthClientId: server.oauthClientId ?? "",
+      oauthClientSecret: "",
+      oauthClientSecretConfigured: Boolean(server.oauthClientSecretConfigured),
+      oauthClientSecretCleared: false,
       oauthScope: server.oauthScope ?? "",
       command: "",
       argsText: "",
@@ -160,6 +169,9 @@ function draftFromServer(server: GlobalMcpServerSummary): EditorDraft {
     authMode: "oauth",
     headers: [],
     oauthClientId: "",
+    oauthClientSecret: "",
+    oauthClientSecretConfigured: false,
+    oauthClientSecretCleared: false,
     oauthScope: "",
     command: server.command,
     argsText: editableArgs(server.args),
@@ -390,6 +402,14 @@ function McpWorkspace({
         .then((result) => {
           if (!active) return;
           setProbeState({ status: "done", url: probeTargetUrl, result });
+          if (
+            !authEdited &&
+            result.reachable &&
+            result.authMode === "oauth" &&
+            result.oauthDynamicRegistrationSupported === false
+          ) {
+            setShowAdvanced(true);
+          }
           setDraft((prev) => {
             if (prev.id || prev.transport !== "http" || prev.url !== probeTargetUrl) return prev;
             const nextName = !nameEdited && result.suggestedName ? result.suggestedName : prev.name;
@@ -448,6 +468,11 @@ function McpWorkspace({
         value: entry.value,
         sensitive: entry.sensitive,
       })),
+      oauthClientId: item.oauthClientId ?? "",
+      oauthClientSecret: item.oauthClientSecret ?? "",
+      oauthClientSecretConfigured: false,
+      oauthClientSecretCleared: false,
+      oauthScope: item.oauthScope ?? "",
       command: item.command,
       argsText: editableArgs(item.args),
       env: item.env.map((entry, idx) => ({
@@ -580,6 +605,15 @@ function McpWorkspace({
                     url: item.url,
                     authMode: item.authMode,
                     headers: item.headers,
+                    ...(item.authMode === "oauth"
+                      ? {
+                          ...(item.oauthClientId ? { oauthClientId: item.oauthClientId } : {}),
+                          ...(item.oauthClientSecret
+                            ? { oauthClientSecret: item.oauthClientSecret }
+                            : {}),
+                          ...(item.oauthScope ? { oauthScope: item.oauthScope } : {}),
+                        }
+                      : {}),
                   }
                 : {
                     name: GlobalMcpServerName.make(item.name),
@@ -668,6 +702,11 @@ function McpWorkspace({
         ...(draft.authMode === "oauth"
           ? {
               oauthClientId: draft.oauthClientId.trim() || null,
+              ...(draft.oauthClientSecret.trim()
+                ? { oauthClientSecret: draft.oauthClientSecret.trim() }
+                : draft.oauthClientSecretCleared
+                  ? { oauthClientSecret: null }
+                  : {}),
               oauthScope: draft.oauthScope.trim() || null,
             }
           : {}),
@@ -706,7 +745,9 @@ function McpWorkspace({
       payload.authMode === "oauth" &&
       probeState.status === "done" &&
       probeState.url === payload.url &&
-      probeState.result.oauthDetected;
+      probeState.result.oauthDetected &&
+      (probeState.result.oauthDynamicRegistrationSupported !== false ||
+        Boolean(draft.oauthClientId.trim()));
 
     setSaving(true);
     try {
@@ -1286,12 +1327,19 @@ function McpWorkspace({
                                   <>
                                     <GlobeIcon className="size-3 text-status-done-foreground" />
                                     <span>
-                                      {uiText(
-                                        "Remote HTTP · OAuth 2.1 sign-in detected",
-                                        undefined,
-                                        undefined,
-                                        uiLocale,
-                                      )}
+                                      {probeState.result.oauthDynamicRegistrationSupported === false
+                                        ? uiText(
+                                            "Remote HTTP · OAuth 2.1 detected (client ID & secret required)",
+                                            undefined,
+                                            undefined,
+                                            uiLocale,
+                                          )
+                                        : uiText(
+                                            "Remote HTTP · OAuth 2.1 sign-in detected",
+                                            undefined,
+                                            undefined,
+                                            uiLocale,
+                                          )}
                                     </span>
                                   </>
                                 ) : probeState.result.reachable &&
@@ -1668,35 +1716,110 @@ function McpWorkspace({
                               </div>
 
                               {draft.authMode === "oauth" ? (
-                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                  <div className="space-y-1">
-                                    <label
-                                      className="text-xs text-muted-foreground"
-                                      htmlFor="mcp-oauth-client-id"
-                                    >
+                                <div className="space-y-3">
+                                  {probeState.status === "done" &&
+                                  probeState.url === draft.url.trim() &&
+                                  probeState.result.oauthDetected &&
+                                  probeState.result.oauthDynamicRegistrationSupported === false ? (
+                                    <p className="text-xs text-muted-foreground">
                                       {uiText(
-                                        "OAuth client ID (optional)",
+                                        "This server does not support dynamic client registration. Enter your OAuth client ID and client secret.",
                                         undefined,
                                         undefined,
                                         uiLocale,
                                       )}
-                                    </label>
-                                    <Input
-                                      id="mcp-oauth-client-id"
-                                      placeholder={uiText(
-                                        "Auto (Dynamic registration)",
-                                        undefined,
-                                        undefined,
-                                        uiLocale,
-                                      )}
-                                      value={draft.oauthClientId}
-                                      onChange={(event) =>
-                                        setDraft((prev) => ({
-                                          ...prev,
-                                          oauthClientId: event.target.value,
-                                        }))
-                                      }
-                                    />
+                                    </p>
+                                  ) : null}
+                                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <div className="space-y-1">
+                                      <label
+                                        className="text-xs text-muted-foreground"
+                                        htmlFor="mcp-oauth-client-id"
+                                      >
+                                        {uiText(
+                                          "OAuth client ID (optional)",
+                                          undefined,
+                                          undefined,
+                                          uiLocale,
+                                        )}
+                                      </label>
+                                      <Input
+                                        id="mcp-oauth-client-id"
+                                        placeholder={uiText(
+                                          "Auto (Dynamic registration)",
+                                          undefined,
+                                          undefined,
+                                          uiLocale,
+                                        )}
+                                        value={draft.oauthClientId}
+                                        onChange={(event) =>
+                                          setDraft((prev) => ({
+                                            ...prev,
+                                            oauthClientId: event.target.value,
+                                          }))
+                                        }
+                                      />
+                                    </div>
+                                    <div className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <label
+                                          className="text-xs text-muted-foreground"
+                                          htmlFor="mcp-oauth-client-secret"
+                                        >
+                                          {uiText(
+                                            "OAuth client secret (optional)",
+                                            undefined,
+                                            undefined,
+                                            uiLocale,
+                                          )}
+                                        </label>
+                                        {draft.oauthClientSecretConfigured &&
+                                        !draft.oauthClientSecretCleared ? (
+                                          <button
+                                            type="button"
+                                            className="text-2xs text-muted-foreground underline hover:text-foreground"
+                                            onClick={() =>
+                                              setDraft((prev) => ({
+                                                ...prev,
+                                                oauthClientSecret: "",
+                                                oauthClientSecretCleared: true,
+                                              }))
+                                            }
+                                          >
+                                            {uiText("Clear", undefined, undefined, uiLocale)}
+                                          </button>
+                                        ) : null}
+                                      </div>
+                                      <Input
+                                        id="mcp-oauth-client-secret"
+                                        type="password"
+                                        autoComplete="off"
+                                        placeholder={
+                                          draft.oauthClientSecretConfigured &&
+                                          !draft.oauthClientSecretCleared
+                                            ? uiText(
+                                                "Saved (leave blank to keep)",
+                                                undefined,
+                                                undefined,
+                                                uiLocale,
+                                              )
+                                            : uiText(
+                                                "Optional (for confidential clients)",
+                                                undefined,
+                                                undefined,
+                                                uiLocale,
+                                              )
+                                        }
+                                        value={draft.oauthClientSecret}
+                                        onChange={(event) =>
+                                          setDraft((prev) => ({
+                                            ...prev,
+                                            oauthClientSecret: event.target.value,
+                                            oauthClientSecretCleared: false,
+                                          }))
+                                        }
+                                      />
+                                    </div>
                                   </div>
                                   <div className="space-y-1">
                                     <label
@@ -2068,7 +2191,9 @@ function McpWorkspace({
                             draft.authMode === "oauth" &&
                             probeState.status === "done" &&
                             probeState.url === smartParsed.url &&
-                            probeState.result.oauthDetected
+                            probeState.result.oauthDetected &&
+                            (probeState.result.oauthDynamicRegistrationSupported !== false ||
+                              Boolean(draft.oauthClientId.trim()))
                           ? uiText("Add & sign in", undefined, undefined, uiLocale)
                           : uiText("Add server", undefined, undefined, uiLocale)}
                   </Button>

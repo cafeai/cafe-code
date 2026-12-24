@@ -706,6 +706,7 @@ describe("GlobalMcpOAuthCoordinator & testGlobalMcpServer", () => {
       reachable: true,
       authMode: "oauth",
       oauthDetected: true,
+      oauthDynamicRegistrationSupported: true,
       suggestedName: null,
     });
 
@@ -856,5 +857,217 @@ describe("GlobalMcpOAuthCoordinator & testGlobalMcpServer", () => {
       expect(afterInvalidClient.oauth?.tokens).toBeUndefined();
       expect(afterInvalidClient.oauth?.clientInformation).toBeUndefined();
     }
+  });
+
+  it("detects OAuth on 200-OK initialize servers with RFC 9728 metadata, sends client_secret, and requests offline access for Google", async (context) => {
+    const store = makeTempStore(context);
+    const seenTokenAuthHeaders: Array<string | undefined> = [];
+    let refreshCounter = 0;
+
+    // Mock Google-style MCP endpoint: initialize returns 200 OK with StatelessServer/ESF,
+    // RFC 9728 metadata advertises an AS with no registration_endpoint that requires
+    // client_secret_basic/client_secret_post on token exchange and refresh.
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            resource: `${origin}/mcp`,
+            authorization_servers: [`${origin}/`],
+            bearer_methods_supported: ["header"],
+            scopes_supported: ["https://www.googleapis.com/auth/colaboratory"],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            issuer: origin,
+            authorization_endpoint: `${origin}/o/oauth2/v2/auth`,
+            token_endpoint: `${origin}/token`,
+            response_types_supported: ["code"],
+            grant_types_supported: ["authorization_code", "refresh_token"],
+            code_challenge_methods_supported: ["S256"],
+            token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic"],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/token" && req.method === "POST") {
+        const chunks: Array<Buffer> = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        const body = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+        const authHeader = req.headers.authorization;
+        seenTokenAuthHeaders.push(authHeader);
+        const expectedBasic = `Basic ${Buffer.from("colab-client:GOCSPX-colab-secret").toString("base64")}`;
+        const validPost =
+          body.get("client_id") === "colab-client" &&
+          body.get("client_secret") === "GOCSPX-colab-secret";
+        if (authHeader !== expectedBasic && !validPost) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: "invalid_request",
+              error_description: "client_secret is missing.",
+            }),
+          );
+          return;
+        }
+        refreshCounter += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            access_token: `goog_at_${refreshCounter}`,
+            refresh_token: "goog_rt_1",
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/mcp" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: { listChanged: false } },
+              serverInfo: { name: "StatelessServer", version: "ESF" },
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const closeServer = async () => {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => {
+        if (!server.listening) {
+          resolve();
+          return;
+        }
+        server.close(() => resolve());
+      });
+    };
+    context.onTestFinished(closeServer);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.once("listening", () => {
+        server.off("error", reject);
+        resolve();
+      });
+      server.listen(0, "127.0.0.1");
+    });
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const mcpUrl = `${origin}/mcp`;
+
+    // 1) Probe detects OAuth + no dynamic client registration despite 200 OK initialize,
+    //    and ignores the generic StatelessServer/ESF serverInfo name.
+    const probed = await probeRemoteMcpUrl({ url: mcpUrl });
+    expect(probed).toEqual({
+      reachable: true,
+      authMode: "oauth",
+      oauthDetected: true,
+      oauthDynamicRegistrationSupported: false,
+      suggestedName: null,
+    });
+
+    // 2) OAuth exchange + refresh both authenticate using the configured client_secret.
+    const saved = await store.save({
+      name: GlobalMcpServerName.make("colab"),
+      enabled: true,
+      transport: "http",
+      url: mcpUrl,
+      authMode: "oauth",
+      headers: [],
+      oauthClientId: "colab-client",
+      oauthClientSecret: "GOCSPX-colab-secret",
+    });
+    const coordinator = new GlobalMcpOAuthCoordinator(store);
+    const flow = await coordinator.startOAuth({
+      id: saved.id,
+      defaultOrigin: "http://127.0.0.1:3773",
+    });
+    expect(new URL(flow.authorizationUrl).searchParams.get("scope")).toBe(
+      "https://www.googleapis.com/auth/colaboratory",
+    );
+
+    await coordinator.handleCallback({
+      state: flow.state,
+      code: "auth_code_1",
+      iss: origin,
+    });
+    const refreshed = await ensureFreshOAuthAccessToken({
+      store,
+      serverId: saved.id,
+      forceRefresh: true,
+      failedAccessToken: "goog_at_1",
+    });
+    expect(refreshed.accessToken).toBe("goog_at_2");
+    expect(seenTokenAuthHeaders).toHaveLength(2);
+
+    // 3) Authorization URL targeting accounts.google.com adds access_type=offline & prompt=consent.
+    const googleSaved = await store.save({
+      name: GlobalMcpServerName.make("colab_google"),
+      enabled: true,
+      transport: "http",
+      url: "https://colaboratory.googleapis.com/mcp",
+      authMode: "oauth",
+      headers: [],
+      oauthClientId: "colab-client.apps.googleusercontent.com",
+      oauthClientSecret: "GOCSPX-colab-secret",
+    });
+    const googleFlow = await coordinator.startOAuth({
+      id: googleSaved.id,
+      defaultOrigin: "http://127.0.0.1:3773",
+      fetchFn: async (inputUrl) => {
+        const href = String(inputUrl);
+        if (href.endsWith("/.well-known/oauth-protected-resource/mcp")) {
+          return new Response(
+            JSON.stringify({
+              resource: "https://colaboratory.googleapis.com/mcp",
+              authorization_servers: ["https://accounts.google.com/"],
+              scopes_supported: ["https://www.googleapis.com/auth/colaboratory"],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (href.endsWith("/.well-known/oauth-authorization-server")) {
+          return new Response(
+            JSON.stringify({
+              issuer: "https://accounts.google.com",
+              authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+              token_endpoint: "https://oauth2.googleapis.com/token",
+              response_types_supported: ["code"],
+              code_challenge_methods_supported: ["S256"],
+              token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic"],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const parsedGoogleAuthUrl = new URL(googleFlow.authorizationUrl);
+    expect(parsedGoogleAuthUrl.origin).toBe("https://accounts.google.com");
+    expect(parsedGoogleAuthUrl.searchParams.get("access_type")).toBe("offline");
+    expect(parsedGoogleAuthUrl.searchParams.get("prompt")).toBe("consent");
+    expect(parsedGoogleAuthUrl.searchParams.get("scope")).toBe(
+      "https://www.googleapis.com/auth/colaboratory",
+    );
   });
 });

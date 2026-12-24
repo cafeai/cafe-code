@@ -788,25 +788,38 @@ export type WorkLogRange = typeof WorkLogRange.Type;
 export const WORK_LOG_RANGE_MAX_COUNT = 24;
 export const WORK_LOG_PREVIEW_LIMIT = 6;
 export const WORK_LOG_PREVIEW_LABEL_MAX_LENGTH = 160;
+export const WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH = 240;
 
-// Collapsed disclosures carry only bounded public text. A public summary's
-// item id lets the reader omit one already rendered inline. No payload,
-// private diagnostic or command input belongs on this path.
+const workLogPreviewLine = (maximum: number) =>
+  Schema.String.check(
+    Schema.isMaxLength(maximum),
+    Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u),
+  );
+
+export const WorkLogToolName = Schema.String.check(Schema.isPattern(/^[\w.-]{1,160}$/));
+
+// Collapsed cards carry bounded lines only: a label plus the start of the
+// command, path, query or public summary it names. Output, results, payloads
+// and private diagnostics never belong on this path.
 export const WorkLogPreviewItem = Schema.Struct({
   id: OrchestrationThreadActivityCursor.fields.activityId,
   createdAt: WorkLogTimestamp,
-  kind: Schema.String.check(
-    Schema.isMaxLength(128),
-    Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u),
-  ),
+  kind: workLogPreviewLine(128),
+  // A public summary's item id lets the reader omit one already shown inline.
   operationId: Schema.optional(WorkLogOperationIdentity.fields.id),
+  // Joins a saved tool to its live row, whose receipt id can differ. This is
+  // not operationId: saved clients reject that field on anything but summaries.
+  toolCallId: Schema.optional(WorkLogOperationIdentity.fields.id),
+  // Open text, so a type added later cannot invalidate a whole response.
+  itemType: Schema.optional(workLogPreviewLine(64)),
+  // Gives a known MCP action the same readable title as its live row.
+  toolName: Schema.optional(WorkLogToolName),
   failed: Schema.Boolean,
-  label: Schema.String.check(
-    Schema.isMaxLength(WORK_LOG_PREVIEW_LABEL_MAX_LENGTH),
-    Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u),
-  ),
+  label: workLogPreviewLine(WORK_LOG_PREVIEW_LABEL_MAX_LENGTH),
+  detail: Schema.optional(workLogPreviewLine(WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH)),
 }).check(
   Schema.makeFilter((item) => item.operationId === undefined || item.kind === "reasoning.summary"),
+  Schema.makeFilter((item) => item.toolCallId === undefined || /^(?:tool|task)\./u.test(item.kind)),
 );
 export type WorkLogPreviewItem = typeof WorkLogPreviewItem.Type;
 
