@@ -23,6 +23,7 @@ const labels = [
   "desk-context-rail",
   "composer-rail-docking",
   "composer-single-workflow",
+  "composer-chat-reference",
   "composer-opening-stop",
   "composer-stop-accepted",
   "composer-preparation-stop",

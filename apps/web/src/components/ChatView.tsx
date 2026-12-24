@@ -99,6 +99,7 @@ import { claudeChatQuotaScope, selectedQuotaDriver } from "../lib/claudeSessionQ
 import { readEnvironmentApi } from "../environmentApi";
 import { deskGroupForTab, deskTabKey } from "../deskModel";
 import { sortThreads } from "../lib/threadSort";
+import { ChatReferenceContext } from "./chat/ChatReference";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
 import { useDeskStore } from "../deskStore";
 import { getWorkspaceServerConfig } from "../environments/workspaceApi";
@@ -1297,6 +1298,18 @@ export default function ChatView(props: ChatViewProps) {
   const timestampFormat = settings.timestampFormat;
   const autoOpenPlanSidebar = settings.autoOpenPlanSidebar;
   const navigate = useNavigate();
+  const chatReferences = useMemo(
+    () => ({
+      environmentId,
+      openChat: (targetId: ThreadId) => {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(scopeThreadRef(environmentId, targetId)),
+        });
+      },
+    }),
+    [environmentId, navigate],
+  );
   // Granular store selectors — avoid subscribing to prompt changes.
   const composerSubagentLimits = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.subagentLimits,
@@ -11017,7 +11030,7 @@ export default function ChatView(props: ChatViewProps) {
     hasMessages: timelineEntries.length > 0,
   });
 
-  return (
+  const paneContent = (
     <div
       ref={paneElementRef}
       data-visual-running={phase === "running"}
@@ -11525,6 +11538,7 @@ export default function ChatView(props: ChatViewProps) {
       ) : null}
     </div>
   );
+  return <ChatReferenceContext value={chatReferences}>{paneContent}</ChatReferenceContext>;
 }
 
 // Finite source-owned labels/helpers only; no received or user data.

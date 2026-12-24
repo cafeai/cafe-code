@@ -186,3 +186,18 @@ describe("manual compaction commands", () => {
     },
   );
 });
+
+it("round-trips caret positions around chat references mixed with skills and punctuation", () => {
+  const id = "cafe_thread_b5c0a510-da1c-40eb-b079-a814b605a782";
+  const text = `$review ${id}, ${id}`;
+  const collapsed = "X X, X";
+  for (let i = 0; i <= collapsed.length; i++) {
+    const expanded = expandCollapsedComposerCursor(text, i);
+    expect(collapseExpandedComposerCursor(text, expanded)).toBe(i);
+  }
+  expect(expandCollapsedComposerCursor(text, 3)).toBe(`$review ${id}`.length);
+  expect(clampCollapsedComposerCursor(text, text.length)).toBe(collapsed.length);
+  expect(isCollapsedCursorAdjacentToInlineToken(text, 2, "right")).toBe(true);
+  expect(isCollapsedCursorAdjacentToInlineToken(text, 3, "left")).toBe(true);
+  expect(isCollapsedCursorAdjacentToInlineToken(text, 3, "right")).toBe(false);
+});

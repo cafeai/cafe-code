@@ -139,7 +139,7 @@ import {
   shouldUseMarkdownSelectionCopy,
 } from "../../lib/chatClipboard";
 
-import { SkillInlineText } from "./SkillInlineText";
+import { ChatInlineText } from "./ChatInlineText";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { readLocalApi } from "../../localApi";
 import { getLocalShellCapabilities } from "../../localCapabilities";
@@ -4934,7 +4934,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   let cursor = 0;
   for (const range of findCafeSecretRanges(props.text)) {
     parts.push(
-      <SkillInlineText
+      <ChatInlineText
         key={`text:${cursor}`}
         text={props.text.slice(cursor, range.start)}
         skills={props.skills}
@@ -4948,11 +4948,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     cursor = range.end;
   }
   parts.push(
-    <SkillInlineText
-      key={`text:${cursor}`}
-      text={props.text.slice(cursor)}
-      skills={props.skills}
-    />,
+    <ChatInlineText key={`text:${cursor}`} text={props.text.slice(cursor)} skills={props.skills} />,
   );
 
   return (

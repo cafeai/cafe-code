@@ -10,7 +10,7 @@ export async function copyThreadIdToClipboard(threadId: ThreadId, locale: UiLoca
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: uiText("Could not copy chat ID", undefined, undefined, locale),
+        title: uiText("Could not copy chat reference", undefined, undefined, locale),
       }),
     );
   }

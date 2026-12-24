@@ -171,7 +171,8 @@ vi.mock("../ui/toast", () => ({
   toastManager: { add: vi.fn() },
   stackedThreadToast: (value: unknown) => value,
 }));
-vi.mock("../../lib/utils", () => ({
+vi.mock("../../lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/utils")>()),
   cn: (...values: unknown[]) => values.flat().filter(Boolean).join(" "),
   newCommandId: () => "fixture-command",
   newThreadId: () => "fixture-duplicate-thread",
@@ -1160,6 +1161,10 @@ describe("Desk workspace navigation chrome", () => {
       // Dispatching contextmenu alone cannot reproduce the focus regression.
       await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
       expect(mocks.showMenu).toHaveBeenCalledOnce();
+      expect(mocks.showMenu.mock.lastCall?.[0]).toContainEqual({
+        id: "copy-thread-id",
+        label: "Copy chat reference",
+      });
       expect(useDeskStore.getState().desk).toBe(before);
       expect(mocks.params.threadId).toBe("three");
       await expect.element(composer).toHaveFocus();

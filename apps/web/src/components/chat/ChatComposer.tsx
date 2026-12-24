@@ -2,6 +2,7 @@ import { saveAcknowledgedPolicyOverlay } from "../../lib/acknowledgedPolicyOverl
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { providerSkillsScopeRevision, useProviderSkills } from "./useProviderSkills";
+import { ChatInlineText } from "./ChatInlineText";
 import { useProviderCommands } from "./useProviderCommands";
 import type { ProviderQuotaContext } from "./useProviderQuota";
 import { geminiQuotaTarget, type GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
@@ -720,7 +721,7 @@ export function FollowUpQueueShelf(props: {
                   className="min-w-0 truncate text-left text-muted-foreground"
                   title={item.promptText.trim().length > 0 ? item.promptText : item.preview}
                 >
-                  {item.preview}
+                  <ChatInlineText text={item.preview} composer />
                 </div>
                 <span
                   className="shrink-0 whitespace-nowrap text-muted-foreground text-xs"
@@ -854,7 +855,7 @@ export function FollowUpQueueShelf(props: {
                       }}
                       title={item.canExpand ? item.preview : undefined}
                     >
-                      {item.preview}
+                      <ChatInlineText text={item.preview} composer />
                     </button>
                     {rowStatus ? (
                       <span

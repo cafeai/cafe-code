@@ -209,7 +209,7 @@ describe("standalone Chats catalog", () => {
     );
     expect(mocks.copyText).not.toHaveBeenCalled();
     await owner.input(() =>
-      page.getByRole("menuitem", { name: "Copy chat ID", exact: true }).click(),
+      page.getByRole("menuitem", { name: "Copy chat reference", exact: true }).click(),
     );
     await owner.input(() => expect.poll(() => mocks.copyText.mock.calls).toEqual([[source.id]]));
     expect(onOpen).not.toHaveBeenCalled();

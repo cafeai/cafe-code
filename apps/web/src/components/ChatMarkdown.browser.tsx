@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@cafecode/contracts";
+import { EnvironmentId, makeCafeThreadId } from "@cafecode/contracts";
 import "../index.css";
 
 import { useState } from "react";
@@ -33,7 +33,8 @@ const {
 }));
 
 const workspaceFixture = vi.hoisted(() => ({ environmentId: null as EnvironmentId | null }));
-vi.mock("../environments/workspace", () => ({
+vi.mock("../environments/workspace", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../environments/workspace")>()),
   useWorkspaceEnvironmentId: () => workspaceFixture.environmentId,
 }));
 
@@ -144,6 +145,51 @@ describe("ChatMarkdown", () => {
     localStorage.clear();
     Reflect.deleteProperty(window, "desktopBridge");
     document.body.innerHTML = "";
+  });
+
+  it("renders complete streamed chat references while preserving links and literal code", async () => {
+    const id = makeCafeThreadId("b5c0a510-da1c-40eb-b079-a814b605a782");
+    const copyText = vi.fn(async () => undefined);
+    installDesktopCapabilityStub();
+    window.desktopBridge!.copyText = copyText;
+    const view = await render(<ChatMarkdown text={id.slice(0, -1)} cwd={undefined} isStreaming />);
+    try {
+      const chips = () => view.container.querySelectorAll<HTMLElement>("[data-chat-reference]");
+      expect(chips()).toHaveLength(0);
+      await view.rerender(<ChatMarkdown text={id} cwd={undefined} isStreaming />);
+      expect(chips()).toHaveLength(1);
+      const chip = chips()[0]!;
+      expect(chip.textContent).toBe("b5c0a510");
+      expect(chip.closest("button,a")).toBeNull();
+      showContextMenuMock.mockResolvedValueOnce("copy-thread-id");
+      await page.elementLocator(chip).click({ button: "right" });
+      await vi.waitFor(() => expect(copyText).toHaveBeenCalledWith(id));
+
+      const markdown = [
+        `## ${id}`,
+        "",
+        `- **${id}** and \`${id}\``,
+        "",
+        "| Chat |",
+        "| --- |",
+        `| ${id} |`,
+        "",
+        `[${id}](https://example.test/${id})`,
+        "",
+        `\`inspect ${id}\``,
+        "",
+        "```text",
+        id,
+        "```",
+      ].join("\n");
+      await view.rerender(<ChatMarkdown text={markdown} cwd={undefined} />);
+      expect(chips()).toHaveLength(4);
+      expect(view.container.querySelector("a")?.textContent).toBe(id);
+      expect(view.container.querySelector("p code")?.textContent).toBe(`inspect ${id}`);
+      expect(view.container.querySelector("pre code")?.textContent?.trim()).toBe(id);
+    } finally {
+      await view.unmount();
+    }
   });
 
   it("opens and reveals markdown file links in the local editor and file manager", async () => {

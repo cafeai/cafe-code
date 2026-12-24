@@ -5,7 +5,7 @@ import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary";
 import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
-import { type ServerProviderSkill } from "@cafecode/contracts";
+import { CAFE_THREAD_ID_PREFIX, type ServerProviderSkill } from "@cafecode/contracts";
 import {
   $applyNodeReplacement,
   $createRangeSelection,
@@ -29,6 +29,7 @@ import {
   $getRoot,
   HISTORY_MERGE_TAG,
   DecoratorNode,
+  RootNode,
   type ElementNode,
   type LexicalNode,
   type SerializedLexicalNode,
@@ -52,6 +53,7 @@ import {
   expandCollapsedComposerCursor,
   isCollapsedCursorAdjacentToInlineToken,
 } from "~/composer-logic";
+import { findChatReferences } from "~/chatReferences";
 import { splitPromptIntoComposerSegments } from "~/composer-editor-mentions";
 import { cn } from "~/lib/utils";
 import {
@@ -59,6 +61,10 @@ import {
   type CafeSecretHighlightTone,
 } from "./composerCafeSecretHighlight";
 import { ComposerCafeSecretNode } from "./composerCafeSecretNode";
+import {
+  $createComposerChatReferenceNode,
+  ComposerChatReferenceNode,
+} from "./composerChatReferenceNode";
 import {
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
   COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME,
@@ -243,10 +249,10 @@ function $createComposerSkillNode(
   return $applyNodeReplacement(new ComposerSkillNode(skillName, skillLabel, skillDescription));
 }
 
-type ComposerInlineTokenNode = ComposerSkillNode;
+type ComposerInlineTokenNode = ComposerSkillNode | ComposerChatReferenceNode;
 
 function isComposerInlineTokenNode(candidate: unknown): candidate is ComposerInlineTokenNode {
-  return candidate instanceof ComposerSkillNode;
+  return candidate instanceof ComposerSkillNode || candidate instanceof ComposerChatReferenceNode;
 }
 
 function skillSignature(skills: ReadonlyArray<ServerProviderSkill>): string {
@@ -619,6 +625,10 @@ function $setComposerEditorPrompt(
 
   const segments = splitPromptIntoComposerSegments(prompt);
   for (const segment of segments) {
+    if (segment.type === "chat") {
+      paragraph.append($createComposerChatReferenceNode(segment.threadId));
+      continue;
+    }
     if (segment.type === "skill") {
       const metadata = skillMetadata.get(segment.name);
       paragraph.append(
@@ -632,6 +642,42 @@ function $setComposerEditorPrompt(
     }
     $appendTextWithLineBreaks(paragraph, segment.text);
   }
+}
+
+// Lexical inserts native edits and pastes directly, bypassing controlled
+// prompt replacement. Reconcile only when the set of chip boundaries changes.
+// A neighboring edit can also turn a reference back into a literal identifier.
+function $normalizeChatReferences(
+  root: RootNode,
+  skillMetadata: ReadonlyMap<string, ComposerSkillMetadata>,
+) {
+  const text = root.getTextContent();
+  if (!text.includes(CAFE_THREAD_ID_PREFIX)) return;
+  const references = findChatReferences(text);
+  const paragraph = root.getFirstChild();
+  if (!$isElementNode(paragraph)) return;
+  let offset = 0;
+  let index = 0;
+  for (const node of paragraph.getChildren()) {
+    if (node instanceof ComposerChatReferenceNode) {
+      if (references[index]?.start !== offset) break;
+      index++;
+    }
+    offset += node.getTextContentSize();
+  }
+  if (offset === text.length && index === references.length) return;
+
+  const selection = $getSelection();
+  const range = $isRangeSelection(selection)
+    ? [selection.anchor, selection.focus].map((point) =>
+        collapseExpandedComposerCursor(
+          text,
+          getExpandedAbsoluteOffsetForPoint(point.getNode(), point.offset),
+        ),
+      )
+    : null;
+  $setComposerEditorPrompt(text, skillMetadata);
+  if (range) $setSelectionRangeAtComposerOffsets(range[0]!, range[1]!);
 }
 
 export interface ComposerPromptEditorHandle {
@@ -1221,6 +1267,14 @@ function ComposerPromptEditorInner({
     skillMetadataRef.current = skillMetadataByName(skills);
   }, [skills]);
 
+  useLayoutEffect(
+    () =>
+      editor.registerNodeTransform(RootNode, (root) => {
+        if (!editor.isComposing()) $normalizeChatReferences(root, skillMetadataRef.current);
+      }),
+    [editor],
+  );
+
   useLayoutEffect(() => {
     const normalizedCursor = clampCollapsedComposerCursor(value, cursor);
     const previousSnapshot = snapshotRef.current;
@@ -1522,7 +1576,7 @@ export function ComposerPromptEditor({
     () => ({
       namespace: "cafecode-composer-editor",
       editable: true,
-      nodes: [ComposerSkillNode, ComposerCafeSecretNode],
+      nodes: [ComposerSkillNode, ComposerChatReferenceNode, ComposerCafeSecretNode],
       editorState: () => {
         $setComposerEditorPrompt(initialValueRef.current, initialSkillMetadataRef.current);
       },

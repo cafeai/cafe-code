@@ -1327,7 +1327,10 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
             label: uiText("Move to project…", undefined, undefined, uiLocale),
             disabled: !canMoveThread(thread),
           },
-          { id: "copy-thread-id", label: uiText("Copy chat ID", undefined, undefined, uiLocale) },
+          {
+            id: "copy-thread-id",
+            label: uiText("Copy chat reference", undefined, undefined, uiLocale),
+          },
           {
             id: "archive",
             label: uiText("Archive", undefined, undefined, uiLocale),
@@ -2977,13 +2980,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       const threadKey = scopedThreadKey(threadRef);
       const thread = sidebarThreadByKeyRef.current.get(threadKey) ?? null;
       if (!thread) return;
-      const threadProject =
-        thread.projectId === null
-          ? undefined
-          : memberProjectByScopedKey.get(
-              scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)),
-            );
-      const threadWorkspacePath = thread.worktreePath ?? threadProject?.cwd ?? project.cwd ?? null;
       const duplicateAvailable =
         canDuplicateThread(thread) && !isThreadDuplicationPending(threadRef);
       const clicked = await api.contextMenu.show(
@@ -3022,25 +3018,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         if (canMoveThread(current)) openThreadMoveDialog(threadRef);
         return;
       }
-      if (clicked === "copy-path") {
-        if (!threadWorkspacePath) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: uiText("No folder to copy", undefined, undefined, uiLocale),
-              description: uiText(
-                "This chat has no workspace folder.",
-                undefined,
-                undefined,
-                uiLocale,
-              ),
-            }),
-          );
-          return;
-        }
-        copyPathToClipboard(threadWorkspacePath, { path: threadWorkspacePath });
-        return;
-      }
       if (clicked === "copy-thread-id") {
         await copyThreadIdToClipboard(threadRef.threadId, uiLocale);
         return;
@@ -3073,12 +3050,9 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     },
     [
       beginRename,
-      copyPathToClipboard,
       desktopDebugEnabled,
       duplicateThread,
-      memberProjectByScopedKey,
       moveThreadsToTrash,
-      project.cwd,
       startThreadRepair,
       threadRepairDialog?.phase,
       uiLocale,

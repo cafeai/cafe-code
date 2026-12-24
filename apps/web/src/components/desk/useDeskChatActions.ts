@@ -55,7 +55,7 @@ function items(target: ThreadRouteTarget): ContextMenuItem[] {
       disabled: pending || isThreadDuplicationPending(metadata.threadRef) || !metadata.canDuplicate,
     },
     { id: "move", label: uiText("Move to project…"), disabled: pending || !metadata.canMove },
-    { id: "copy-thread-id", label: uiText("Copy chat ID") },
+    { id: "copy-thread-id", label: uiText("Copy chat reference") },
     { id: "secrets", label: uiText("Secrets…") },
     { id: "archive", label: uiText("Archive chat"), disabled: pending || metadata.working },
     { id: "delete", label: uiText("Move to Trash"), destructive: true, disabled: pending },

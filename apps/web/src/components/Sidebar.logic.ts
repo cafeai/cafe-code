@@ -55,7 +55,6 @@ export type SidebarThreadContextMenuAction =
   | "edit-metadata"
   | "fork"
   | "move"
-  | "copy-path"
   | "copy-thread-id"
   | "secrets"
   | "repair-thread"
@@ -79,8 +78,7 @@ export function buildSidebarThreadContextMenuItems(input: {
     { id: "edit-metadata", label: uiText("Edit metadata…") },
     { id: "fork", label: uiText("Duplicate chat"), disabled: input.forkDisabled === true },
     { id: "move", label: uiText("Move to project…"), disabled: input.moveDisabled === true },
-    { id: "copy-path", label: uiText("Copy path") },
-    { id: "copy-thread-id", label: uiText("Copy chat ID") },
+    { id: "copy-thread-id", label: uiText("Copy chat reference") },
     { id: "secrets", label: uiText("Secrets…") },
   ];
 

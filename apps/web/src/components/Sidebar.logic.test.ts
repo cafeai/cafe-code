@@ -408,7 +408,6 @@ describe("buildSidebarThreadContextMenuItems", () => {
       "edit-metadata",
       "fork",
       "move",
-      "copy-path",
       "copy-thread-id",
       "secrets",
       "repair-thread",
@@ -458,12 +457,12 @@ describe("buildSidebarThreadContextMenuItems", () => {
     });
 
     expect(items.some((item) => item.id === "repair-thread")).toBe(false);
+    expect(items.find((item) => item.id === "copy-thread-id")?.label).toBe("Copy chat reference");
     expect(items.map((item) => item.id)).toEqual([
       "rename",
       "edit-metadata",
       "fork",
       "move",
-      "copy-path",
       "copy-thread-id",
       "secrets",
       "delete",

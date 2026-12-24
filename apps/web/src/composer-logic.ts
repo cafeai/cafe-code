@@ -1,4 +1,7 @@
-import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
+import {
+  splitPromptIntoComposerSegments,
+  type ComposerPromptSegment,
+} from "./composer-editor-mentions";
 
 export type ComposerTriggerKind = "slash-command" | "skill";
 export type ComposerSlashCommand = "model" | "goal" | "compact";
@@ -14,9 +17,9 @@ export interface ComposerTrigger {
   rangeEnd: number;
 }
 
-const isInlineTokenSegment = (
-  segment: { type: "text"; text: string } | { type: "skill" },
-): boolean => segment.type !== "text";
+function expandedTokenLength(segment: Exclude<ComposerPromptSegment, { type: "text" }>): number {
+  return segment.type === "chat" ? segment.threadId.length : segment.name.length + 1;
+}
 
 function clampCursor(text: string, cursor: number): number {
   if (!Number.isFinite(cursor)) return text.length;
@@ -46,8 +49,8 @@ export function expandCollapsedComposerCursor(text: string, cursorInput: number)
   let expandedCursor = 0;
 
   for (const segment of segments) {
-    if (segment.type === "skill") {
-      const expandedLength = segment.name.length + 1;
+    if (segment.type !== "text") {
+      const expandedLength = expandedTokenLength(segment);
       if (remaining <= 1) {
         return expandedCursor + (remaining === 0 ? 0 : expandedLength);
       }
@@ -66,9 +69,7 @@ export function expandCollapsedComposerCursor(text: string, cursorInput: number)
   return expandedCursor;
 }
 
-function collapsedSegmentLength(
-  segment: { type: "text"; text: string } | { type: "skill" },
-): number {
+function collapsedSegmentLength(segment: ComposerPromptSegment): number {
   if (segment.type === "text") {
     return segment.text.length;
   }
@@ -76,7 +77,7 @@ function collapsedSegmentLength(
 }
 
 function clampCollapsedComposerCursorForSegments(
-  segments: ReadonlyArray<{ type: "text"; text: string } | { type: "skill" }>,
+  segments: ReadonlyArray<ComposerPromptSegment>,
   cursorInput: number,
 ): number {
   const collapsedLength = segments.reduce(
@@ -107,8 +108,8 @@ export function collapseExpandedComposerCursor(text: string, cursorInput: number
   let collapsedCursor = 0;
 
   for (const segment of segments) {
-    if (segment.type === "skill") {
-      const expandedLength = segment.name.length + 1;
+    if (segment.type !== "text") {
+      const expandedLength = expandedTokenLength(segment);
       if (remaining === 0) {
         return collapsedCursor;
       }
@@ -136,7 +137,7 @@ export function isCollapsedCursorAdjacentToInlineToken(
   direction: "left" | "right",
 ): boolean {
   const segments = splitPromptIntoComposerSegments(text);
-  if (!segments.some(isInlineTokenSegment)) {
+  if (!segments.some((segment) => segment.type !== "text")) {
     return false;
   }
 
@@ -144,7 +145,7 @@ export function isCollapsedCursorAdjacentToInlineToken(
   let collapsedOffset = 0;
 
   for (const segment of segments) {
-    if (isInlineTokenSegment(segment)) {
+    if (segment.type !== "text") {
       if (direction === "left" && cursor === collapsedOffset + 1) {
         return true;
       }

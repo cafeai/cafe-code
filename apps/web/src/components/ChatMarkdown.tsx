@@ -26,7 +26,7 @@ import { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import { VscodeEntryIcon } from "./chat/VscodeEntryIcon";
-import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
+import { renderInlineMarkdownChildren } from "./chat/ChatInlineText";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { anchoredToastManager, stackedThreadToast, toastManager } from "./ui/toast";
 import { openInPreferredEditor } from "../editorPreferences";
@@ -376,7 +376,7 @@ function MarkdownParagraph({ node: _node, children, ...props }: ComponentProps<"
   // so loaded bytes and reserved geometry do not reset to a small placeholder.
   return (
     <p {...props}>
-      {renderSkillInlineMarkdownChildren(children, rendering?.skills ?? EMPTY_MARKDOWN_SKILLS)}
+      {renderInlineMarkdownChildren(children, rendering?.skills ?? EMPTY_MARKDOWN_SKILLS)}
     </p>
   );
 }
@@ -475,21 +475,34 @@ function MarkdownPre({ node: _node, children, ...props }: ComponentProps<"pre"> 
   );
 }
 
-function MarkdownListItem({ node: _node, children, ...props }: ComponentProps<"li"> & ExtraProps) {
-  const rendering = useContext(MarkdownRenderingContext);
-  // A stable pre component is insufficient when a surrounding list item is
-  // recreated. Preserve the ancestor identity for diagrams nested in lists,
-  // while retaining the same inline-skill handling as ordinary list prose.
-  return (
-    <li {...props}>
-      {renderSkillInlineMarkdownChildren(children, rendering?.skills ?? EMPTY_MARKDOWN_SKILLS)}
-    </li>
-  );
+// Stable component types preserve nested lists, tables and diagrams when
+// later streamed text extends a Markdown piece.
+function inlineBlock(tag: "li" | "th" | "td" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+  return function MarkdownInlineBlock({
+    node: _node,
+    children,
+    ...props
+  }: React.HTMLAttributes<HTMLElement> & ExtraProps) {
+    const rendering = useContext(MarkdownRenderingContext);
+    return React.createElement(
+      tag,
+      props,
+      renderInlineMarkdownChildren(children, rendering?.skills ?? EMPTY_MARKDOWN_SKILLS),
+    );
+  };
 }
 
 const MARKDOWN_COMPONENTS: Components = {
   p: MarkdownParagraph,
-  li: MarkdownListItem,
+  li: inlineBlock("li"),
+  th: inlineBlock("th"),
+  td: inlineBlock("td"),
+  h1: inlineBlock("h1"),
+  h2: inlineBlock("h2"),
+  h3: inlineBlock("h3"),
+  h4: inlineBlock("h4"),
+  h5: inlineBlock("h5"),
+  h6: inlineBlock("h6"),
   img: MarkdownImageElement,
   a: MarkdownAnchor,
   pre: MarkdownPre,

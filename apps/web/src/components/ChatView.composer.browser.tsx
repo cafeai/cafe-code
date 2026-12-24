@@ -51,8 +51,10 @@ import {
 } from "./ChatViewBrowser.shared";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
+  makeCafeThreadId,
   ORCHESTRATION_WS_METHODS,
   OrchestrationDispatchCommandError,
   type OrchestrationReadModel,
@@ -3861,6 +3863,120 @@ describe("ChatView full app (composer)", () => {
     } finally {
       await mounted.cleanup();
     }
+  });
+
+  it("pastes a chat reference as one editable unit and sends its exact ID", async (context) => {
+    const caller = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-chat-reference",
+    });
+    await caller.run(async () => {
+      const threadId = makeCafeThreadId("3d9f5711-e1c0-4598-9322-8c25a4c31f20");
+      const base = addThreadToSnapshot(
+        createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("msg-ref"),
+          targetText: `Can you check ${threadId}?`,
+          history: "essential",
+        }),
+        threadId,
+      );
+      const title = "Fix sidebar navigation";
+      const target = { ...base.threads[1]!, title };
+      const source = base.threads[0]!;
+      const snapshot = {
+        ...base,
+        threads: [
+          {
+            ...source,
+            messages: [
+              source.messages[0]!,
+              { ...source.messages[1]!, text: `I found the issue in \`${threadId}\`.` },
+            ],
+          },
+          target,
+        ],
+      };
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, threadId);
+      const mounted = await caller.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 3 } : undefined,
+      });
+      const editor = await caller.own("editor", () => waitForComposerEditor());
+      const chip = () => editor.querySelector<HTMLElement>("[data-chat-reference]");
+      const pane = editor.closest("[data-chat-column]")!;
+      const transcript = () =>
+        pane.querySelectorAll<HTMLElement>("[data-timeline-root] [data-chat-reference]");
+      await caller.own("layout", () =>
+        vi.waitFor(() => {
+          expect(Array.from(transcript(), (ref) => ref.textContent)).toEqual([title, title]);
+          expect(chip()?.textContent).toBe(title);
+        }),
+      );
+      await caller.own("draft", () => page.getByTestId("composer-editor").fill("Compare  please"));
+      await caller.own("draft", () => waitForComposerText("Compare  please"));
+      // Transfer the generated reference through the real menu and native
+      // clipboard, with text on both sides of the insertion point.
+      await caller.own("input", () =>
+        page.elementLocator(transcript()[1]!).click({ button: "right" }),
+      );
+      await caller.own("input", () =>
+        page.getByRole("menuitem", { name: "Copy chat reference", exact: true }).click(),
+      );
+      const start = "Compare ".length;
+      await caller.own("input", () => setComposerSelectionByTextOffsets({ start, end: start }));
+      await caller.own("input", () => userEvent.paste());
+      const pasted = `Compare ${threadId} please`;
+      await caller.own("draft", () => waitForComposerText(pasted));
+      await caller.own("layout", () => vi.waitFor(() => expect(chip()?.textContent).toBe(title)));
+      expect(chip()?.closest("button")).toBeNull();
+      useStore
+        .getState()
+        .syncServerThreadDetail(
+          { ...target, title: "Unrelated chat" },
+          EnvironmentId.make("other-server"),
+        );
+      useStore
+        .getState()
+        .syncServerThreadDetail({ ...target, archivedAt: NOW_ISO }, LOCAL_ENVIRONMENT_ID);
+      await caller.own("layout", () =>
+        vi.waitFor(() => {
+          expect(transcript()[1]?.textContent).toBe(title);
+          expect(transcript()[1]?.closest("button")).toBeNull();
+        }),
+      );
+      const renamed = "Sidebar keyboard shortcuts";
+      useStore
+        .getState()
+        .syncServerThreadDetail({ ...target, title: renamed }, LOCAL_ENVIRONMENT_ID);
+      await caller.own("layout", () => vi.waitFor(() => expect(chip()?.textContent).toBe(renamed)));
+      await caller.own("input", () => userEvent.keyboard("{ArrowLeft}{ArrowRight}{Backspace}"));
+      await caller.own("draft", () => waitForComposerText("Compare  please"));
+      expect(chip()).toBeNull();
+      await caller.own("input", () => userEvent.paste());
+      await caller.own("draft", () => waitForComposerText(pasted));
+      await caller.own("input", () => userEvent.keyboard(","));
+      const expected = `Compare ${threadId}, please`;
+      await caller.own("draft", () => waitForComposerText(expected));
+      const send = await caller.own("send-target", () => waitForSendButton());
+      send.click();
+      await caller.own("receipt", () =>
+        vi.waitFor(() => {
+          expect(wsRequests.find((body) => body.type === "thread.turn.start")).toMatchObject({
+            threadId: THREAD_ID,
+            message: { text: expected },
+          });
+        }),
+      );
+      await caller.own("input", () => page.elementLocator(transcript()[1]!).click());
+      await caller.own("route", () =>
+        vi.waitFor(() =>
+          expect(mounted.router.state.location.pathname).toBe(
+            `/${LOCAL_ENVIRONMENT_ID}/${threadId}`,
+          ),
+        ),
+      );
+    });
   });
 
   it("surrounds text after a skill token using the correct expanded offsets", async () => {

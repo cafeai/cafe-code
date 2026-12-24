@@ -23,3 +23,37 @@ describe("splitPromptIntoComposerSegments", () => {
     ]);
   });
 });
+
+describe("chat references", () => {
+  const uuid = "b5c0a510-da1c-40eb-b079-a814b605a782";
+  const first = `cafe_thread_${uuid}`;
+  const second = "cafe_thread_7dcb3142-18bb-8ea0-9669-9df6429ea281";
+
+  it("preserves surrounding text and recognizes complete IDs immediately, including at the end", () => {
+    expect(splitPromptIntoComposerSegments(`Use $review (${first}),\nthen ${second}`)).toEqual([
+      { type: "text", text: "Use " },
+      { type: "skill", name: "review" },
+      { type: "text", text: " (" },
+      { type: "chat", threadId: first },
+      { type: "text", text: "),\nthen " },
+      { type: "chat", threadId: second },
+    ]);
+  });
+
+  it("keeps incomplete IDs, other identifiers, paths, and secret syntax literal", () => {
+    for (const text of [
+      uuid,
+      "cafe_thread_<uuid>",
+      first.slice(0, -1),
+      `other_${first}`,
+      `${first}0`,
+      `${first}-suffix`,
+      `${first}.json`,
+      `https://example.test/${first}`,
+      `[sec:${first}]`,
+      `[sec:incomplete ${first}`,
+    ]) {
+      expect(splitPromptIntoComposerSegments(text)).toEqual([{ type: "text", text }]);
+    }
+  });
+});
