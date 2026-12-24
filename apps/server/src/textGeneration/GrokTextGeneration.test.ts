@@ -176,14 +176,16 @@ it.layer(GrokTextGenerationTestLayer)("GrokTextGeneration", (it) => {
           NodePath.join(NodeOS.tmpdir(), "cafecode-grok-tg-home-"),
         );
         const tempBin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cafecode-grok-tg-bin-"));
-        const previousHome = process.env.HOME;
-        process.env.HOME = tempHome;
+        // os.homedir reads USERPROFILE on Windows, even when HOME is present.
+        const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+        const previousHome = process.env[homeKey];
+        process.env[homeKey] = tempHome;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             if (previousHome === undefined) {
-              delete process.env.HOME;
+              delete process.env[homeKey];
             } else {
-              process.env.HOME = previousHome;
+              process.env[homeKey] = previousHome;
             }
             NodeFS.rmSync(tempHome, { recursive: true, force: true });
             NodeFS.rmSync(tempBin, { recursive: true, force: true });

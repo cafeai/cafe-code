@@ -391,7 +391,11 @@ describe("ClaudeDriver periodic capabilities probe TTL", () => {
         const path = yield* Path.Path;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-ttl-" });
         const customHome = path.join(tmpDir, "claude-home");
-        const mockBinary = path.join(tmpDir, "mock-claude");
+        // A native Windows path reaches the fake spawner without a PATH search for a real executable.
+        const mockBinary = path.join(
+          tmpDir,
+          process.platform === "win32" ? "mock-claude.exe" : "mock-claude",
+        );
         const instanceId = ProviderInstanceId.make("claude_periodic_ttl_test");
         const refreshIntervalMs = 5 * 60_000;
         const phaseOffsetMs = deterministicProviderProbePhaseOffsetMs(
@@ -545,7 +549,11 @@ describe("ClaudeDriver account changes", () => {
         const path = yield* Path.Path;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-login-" });
         const customHome = path.join(tmpDir, "claude-home");
-        const mockBinary = path.join(tmpDir, "mock-claude");
+        // A native Windows path reaches the fake spawner without a PATH search for a real executable.
+        const mockBinary = path.join(
+          tmpDir,
+          process.platform === "win32" ? "mock-claude.exe" : "mock-claude",
+        );
         const instanceId = ProviderInstanceId.make("claude_login_quota_test");
         const encoder = new TextEncoder();
 

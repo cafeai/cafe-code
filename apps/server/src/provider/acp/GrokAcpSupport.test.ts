@@ -1,3 +1,6 @@
+// Expected paths must use the host drive and separator, independent of the provider.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderDriverKind } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
@@ -105,9 +108,11 @@ describe("buildGrokAcpSpawnInput", () => {
   });
 
   it("expands ~/... in configured homePath and account GROK_HOME with the configured home taking precedence", () => {
-    const previousHome = process.env.HOME;
-    const tempHome = "/tmp/cafe-grok-home-unit";
-    process.env.HOME = tempHome;
+    // os.homedir reads USERPROFILE on Windows, even when HOME is present.
+    const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const previousHome = process.env[homeKey];
+    const tempHome = NodePath.resolve("/tmp/cafe-grok-home-unit");
+    process.env[homeKey] = tempHome;
     try {
       const fromConfig = buildGrokAcpSpawnInput(
         { binaryPath: "grok", homePath: "~/grok-work" },
@@ -115,7 +120,7 @@ describe("buildGrokAcpSpawnInput", () => {
         { GROK_HOME: "~/grok-env" },
         GrokSandboxProfile.ReadOnly,
       );
-      expect(fromConfig.env?.GROK_HOME).toBe(`${tempHome}/grok-work`);
+      expect(fromConfig.env?.GROK_HOME).toBe(NodePath.join(tempHome, "grok-work"));
 
       const fromEnv = buildGrokAcpSpawnInput(
         { binaryPath: "grok", homePath: "" },
@@ -123,7 +128,7 @@ describe("buildGrokAcpSpawnInput", () => {
         { GROK_HOME: "~/grok-env" },
         GrokSandboxProfile.ReadOnly,
       );
-      expect(fromEnv.env?.GROK_HOME).toBe(`${tempHome}/grok-env`);
+      expect(fromEnv.env?.GROK_HOME).toBe(NodePath.join(tempHome, "grok-env"));
 
       expect(
         resolveGrokHome({
@@ -132,8 +137,8 @@ describe("buildGrokAcpSpawnInput", () => {
           fallbackEnvironment: { GROK_HOME: "~/grok-server" },
         }),
       ).toEqual({
-        envOverride: `${tempHome}/grok-server`,
-        effectiveHome: `${tempHome}/grok-server`,
+        envOverride: NodePath.join(tempHome, "grok-server"),
+        effectiveHome: NodePath.join(tempHome, "grok-server"),
       });
 
       expect(
@@ -144,13 +149,13 @@ describe("buildGrokAcpSpawnInput", () => {
         }),
       ).toEqual({
         envOverride: undefined,
-        effectiveHome: `${tempHome}/.grok`,
+        effectiveHome: NodePath.join(tempHome, ".grok"),
       });
     } finally {
       if (previousHome === undefined) {
-        delete process.env.HOME;
+        delete process.env[homeKey];
       } else {
-        process.env.HOME = previousHome;
+        process.env[homeKey] = previousHome;
       }
     }
   });

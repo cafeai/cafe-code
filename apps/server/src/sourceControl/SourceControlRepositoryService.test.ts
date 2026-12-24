@@ -252,7 +252,9 @@ it.effect("treats option-like destination names and remote URLs as positional gi
 
     yield* runIsolatedGit(sourceRepo, ["init"]);
     yield* fs.writeFileString(path.join(sourceRepo, "README.md"), "hello from source\n");
-    yield* runIsolatedGit(sourceRepo, ["add", "README.md"]);
+    // Keep the expected checkout bytes identical even on hosts using core.autocrlf.
+    yield* fs.writeFileString(path.join(sourceRepo, ".gitattributes"), "README.md text eol=lf\n");
+    yield* runIsolatedGit(sourceRepo, ["add", "README.md", ".gitattributes"]);
     yield* runIsolatedGit(sourceRepo, [
       "-c",
       "user.name=Test",

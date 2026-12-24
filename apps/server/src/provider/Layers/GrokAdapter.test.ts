@@ -4396,14 +4396,16 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         const workspaceDir = yield* Effect.promise(() =>
           NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-chat-tilde-cwd-")),
         );
-        const previousHome = process.env.HOME;
-        process.env.HOME = tempHome;
+        // os.homedir reads USERPROFILE on Windows, even when HOME is present.
+        const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+        const previousHome = process.env[homeKey];
+        process.env[homeKey] = tempHome;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             if (previousHome === undefined) {
-              delete process.env.HOME;
+              delete process.env[homeKey];
             } else {
-              process.env.HOME = previousHome;
+              process.env[homeKey] = previousHome;
             }
           }),
         );

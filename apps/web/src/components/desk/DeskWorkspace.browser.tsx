@@ -171,7 +171,8 @@ vi.mock("../ui/toast", () => ({
   toastManager: { add: vi.fn() },
   stackedThreadToast: (value: unknown) => value,
 }));
-vi.mock("../../lib/utils", () => ({
+vi.mock("../../lib/utils", async (original) => ({
+  ...(await original<typeof import("../../lib/utils")>()),
   cn: (...values: unknown[]) => values.flat().filter(Boolean).join(" "),
   newCommandId: () => "fixture-command",
   newThreadId: () => "fixture-duplicate-thread",

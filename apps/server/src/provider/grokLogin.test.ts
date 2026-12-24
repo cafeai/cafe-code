@@ -1,3 +1,6 @@
+// Expected paths must use the host drive and separator, independent of the provider.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -185,15 +188,17 @@ describe("makeGrokLogin", () => {
   it.effect("expands ~/... homePath and account GROK_HOME in the login child environment", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const previousHome = process.env.HOME;
-        const tempHome = "/tmp/cafe-grok-login-home";
-        process.env.HOME = tempHome;
+        // os.homedir reads USERPROFILE on Windows, even when HOME is present.
+        const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+        const previousHome = process.env[homeKey];
+        const tempHome = NodePath.resolve("/tmp/cafe-grok-login-home");
+        process.env[homeKey] = tempHome;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             if (previousHome === undefined) {
-              delete process.env.HOME;
+              delete process.env[homeKey];
             } else {
-              process.env.HOME = previousHome;
+              process.env[homeKey] = previousHome;
             }
           }),
         );
@@ -237,9 +242,9 @@ describe("makeGrokLogin", () => {
         expect(spawned).toHaveLength(2);
         expect(spawned[0]?.command).toBe("grok");
         expect(spawned[0]?.args).toEqual(["--no-auto-update", "login", "--device-auth"]);
-        expect(spawned[0]?.env?.GROK_HOME).toBe(`${tempHome}/grok-login`);
+        expect(spawned[0]?.env?.GROK_HOME).toBe(NodePath.join(tempHome, "grok-login"));
         expect(spawned[1]?.args).toEqual(["--no-auto-update", "login", "--device-auth"]);
-        expect(spawned[1]?.env?.GROK_HOME).toBe(`${tempHome}/grok-env`);
+        expect(spawned[1]?.env?.GROK_HOME).toBe(NodePath.join(tempHome, "grok-env"));
       }),
     ),
   );
