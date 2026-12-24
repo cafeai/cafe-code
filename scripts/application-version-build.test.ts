@@ -140,9 +140,14 @@ describe("actual application version compilation", () => {
         join(root, "index.html"),
         '<!doctype html><script type="module" src="./renderer.ts"></script>\n',
       );
+      // Mirror the renderer's ?url import. Vite classifies this executable
+      // worker as an asset, even when it lives next to JavaScript chunks.
+      await writeFile(join(root, "fixture-worker.mjs"), "export const testWorker = 1;\n");
       await writeFile(
         join(root, "renderer.ts"),
         `import { APP_VERSION } from ${JSON.stringify(branding)};\n` +
+          'import workerUrl from "./fixture-worker.mjs?url";\n' +
+          "globalThis.__workerUrl = workerUrl;\n" +
           "globalThis.__cafeFixtureVersion = APP_VERSION;\n",
       );
       await writeFile(
@@ -162,6 +167,7 @@ describe("actual application version compilation", () => {
         plugins: [applicationVersionPlugin(webConfig)],
         build: {
           outDir: webOutput,
+          assetsInlineLimit: 0,
           emptyOutDir: true,
           sourcemap: false,
           minify: false,
@@ -171,7 +177,9 @@ describe("actual application version compilation", () => {
       verifyApplicationBuildVersionManifest(webOutput, "web", webVersion);
       const webManifest = await readManifest(webOutput);
       expect(webManifest.applicationVersion).toBe(webVersion);
-      const rendererChunks = webManifest.files.filter((entry) => /\.[cm]?js$/u.test(entry.file));
+      const worker = webManifest.files.find((entry) => entry.file.endsWith(".mjs"));
+      assert.ok(worker);
+      const rendererChunks = webManifest.files.filter((entry) => entry.file.endsWith(".js"));
       assert.equal(
         rendererChunks.length,
         1,
@@ -184,6 +192,9 @@ describe("actual application version compilation", () => {
         contextCodeGeneration: { strings: false, wasm: false },
       });
       expect(rendererGlobal.__cafeFixtureVersion).toBe(webVersion);
+      expect(rendererGlobal.__workerUrl).toBe("/" + worker.file);
+      await writeFile(join(webOutput, worker.file), "export const testWorker = 2;\n");
+      expect(() => verifyApplicationBuildVersionManifest(webOutput, "web", webVersion)).toThrow();
 
       await compile({
         configFile: false,
