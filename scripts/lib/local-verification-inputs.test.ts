@@ -347,6 +347,15 @@ async function fixture(context: TestContext) {
   };
 }
 
+// These checks exercise independent dependency sets. Keep each fixture's
+// full inventory walks bounded even on a host with slow filesystem probes.
+// An inconclusive fingerprint cannot prove that a key changed.
+async function snapshotKey(f: Awaited<ReturnType<typeof fixture>>) {
+  const snapshot = await f.snapshot();
+  if (!snapshot) throw new Error("Expected a complete test input inventory.");
+  return snapshot.key;
+}
+
 describe("local verification input evidence", () => {
   it("refuses unsupported runtime hooks and conflicting server Git profiles before inventory", async (context) => {
     const f = await fixture(context);
@@ -541,24 +550,26 @@ describe("local verification input evidence", () => {
     expect(f.store.publish).not.toHaveBeenCalled();
   });
 
-  it("keys server edits, dependencies and cross-root files without invalidating for unrelated browser bodies", async (context) => {
+  it("keys added and removed server files without invalidating for unrelated browser bodies", async (context) => {
     const f = await fixture(context);
-    const first = await f.snapshot();
-    expect(first).toBeDefined();
+    const first = await snapshotKey(f);
     await f.put("apps/web/src/unused.browser.tsx", "export const unrelatedBrowserCase = 2;\n");
-    expect((await f.snapshot())?.key).toBe(first?.key);
+    expect(await snapshotKey(f)).toBe(first);
 
     await f.put("apps/server/src/new-untracked.ts", "export const newInput = 1;\n");
-    const added = await f.snapshot();
-    expect(added?.key).not.toBe(first?.key);
+    expect(await snapshotKey(f)).not.toBe(first);
     await f.ownPreparation(() => rm(join(f.root, "apps/server/src/new-untracked.ts")));
-    expect((await f.snapshot())?.key).toBe(first?.key);
+    expect(await snapshotKey(f)).toBe(first);
+  });
 
+  it("keys installed dependencies and cross-root stylesheet inputs independently", async (context) => {
+    const f = await fixture(context);
+    const first = await snapshotKey(f);
     await f.put("node_modules/inert/index.js", "export const dependency = 2;\n");
-    const dependency = await f.snapshot();
-    expect(dependency?.key).not.toBe(first?.key);
+    const dependency = await snapshotKey(f);
+    expect(dependency).not.toBe(first);
     await f.put("apps/web/src/index.css", "body { color: blue; }\n");
-    expect((await f.snapshot())?.key).not.toBe(dependency?.key);
+    expect(await snapshotKey(f)).not.toBe(dependency);
   });
 
   it("keys exact command and environment inputs while keeping stripped caller markers invariant", async (context) => {

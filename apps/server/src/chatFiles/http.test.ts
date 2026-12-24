@@ -33,8 +33,9 @@ const config = ServerConfig.layerTest(process.cwd(), { prefix: "chat-files-test-
 );
 const time = "2026-01-30T00:00:00.000Z";
 // Validate the actual wire response, including the revision required for the next read.
+const decodeInfo = Schema.decodeUnknownSync(ChatFileInfo);
 const readInfo = (response: Response) =>
-  Effect.promise(async () => Schema.decodeUnknownSync(ChatFileInfo)(await response.json()));
+  Effect.promise(async () => decodeInfo(await response.json()));
 const request = (
   threadId: string,
   source: string,
