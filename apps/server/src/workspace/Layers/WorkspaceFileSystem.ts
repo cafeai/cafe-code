@@ -52,6 +52,25 @@ function isNotFoundError(error: PlatformError.PlatformError): boolean {
   return error.reason._tag === "NotFound";
 }
 
+// The Node Effect adapter uses callback realpath, which can leave 8.3
+// aliases in Windows paths. Normalize existing names with the same native
+// resolver as the descriptor check. Do this for roots and targets together,
+// before the containment check, never by relaxing the final identity check.
+const canonicalExisting = (cwd: string, relativePath: string, existing: string) =>
+  process.platform !== "win32"
+    ? Effect.succeed(existing)
+    : Effect.tryPromise({
+        try: () => realpath(existing),
+        catch: (cause) =>
+          new WorkspaceFileSystemError({
+            cwd,
+            relativePath,
+            operation: "workspaceFileSystem.realPath",
+            detail: "Could not verify the workspace path.",
+            cause,
+          }),
+      });
+
 export const makeWorkspaceFileSystem = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -74,6 +93,7 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
             cause,
           }),
       ),
+      Effect.flatMap((existing) => canonicalExisting(cwd, relativePath, existing)),
     );
   });
 
@@ -83,7 +103,6 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
     absolutePath: string,
   ) {
     return yield* fileSystem.realPath(absolutePath).pipe(
-      Effect.map((realPath) => realPath as string | null),
       Effect.catch((cause) =>
         isNotFoundError(cause)
           ? Effect.succeed(null)
@@ -96,6 +115,9 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
                 cause,
               }),
             ),
+      ),
+      Effect.flatMap((existing) =>
+        existing === null ? Effect.succeed(null) : canonicalExisting(cwd, relativePath, existing),
       ),
     );
   });
@@ -274,7 +296,21 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
         detail: "Could not write the workspace file.",
         cause,
       });
-    if (validatedTarget.createOnly) {
+    if (validatedTarget.createOnly && process.platform === "win32") {
+      // CREATE_NEW can follow a dangling Windows symlink that appeared after
+      // validation. Publish a complete file by inserting a new directory
+      // entry instead. CreateHardLink fails if the name already exists, even
+      // when its target is missing. Never fall back to an unsafe direct write.
+      yield* Effect.gen(function* () {
+        const stage = yield* fileSystem.makeTempDirectoryScoped({
+          directory: path.dirname(validatedTarget.writePath),
+          prefix: ".cafe-write-",
+        });
+        const source = path.join(stage, "contents");
+        yield* fileSystem.writeFileString(source, input.contents, { flag: "wx" });
+        yield* fileSystem.link(source, validatedTarget.writePath);
+      }).pipe(Effect.scoped, Effect.mapError(writeError));
+    } else if (validatedTarget.createOnly) {
       yield* fileSystem
         .writeFileString(validatedTarget.writePath, input.contents, { flag: "wx" })
         .pipe(Effect.mapError(writeError));

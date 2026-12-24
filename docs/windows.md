@@ -22,6 +22,7 @@ Windows is lower priority than macOS and Linux. Scope Windows fixes narrowly so 
   - Reject Windows device namespaces and alternate data streams (ADS) on file targets; never treat Windows path separators in uploaded filenames as server paths.
   - Use `fileURLToPath` instead of `URL.pathname` (which keeps a leading slash before the drive letter).
   - Resolve canonical directories with `node:fs/promises.realpath` (avoiding 8.3 short-name/case drift), compare stable bigint filesystem identity for safety checks without passing opaque IDs as working directories, and reject macOS volume-UUID tags on Windows.
+  - Workspace file creation publishes a completed temporary file via a non-replacing hard link. This requires hard-link support on the workspace volume. A dangling link appearing late must never redirect a write. Existing-file overwrites keep their descriptor identity checks.
 - **Inherited handles & cleanup races:**
   - Windows `Stats.isFIFO()`/`isSocket()` return `false` for inherited named-pipe bootstrap handles; match libuv's named-pipe stat tuple after fd4 admission. Windows has no `/proc/self/fd`, so descriptors handed to a stream become stream-owned.
   - Exited Windows children can briefly keep file/directory handles open (`EBUSY`/`EPERM`/`ENOTEMPTY`). Scoped Windows test/smoke cleanup helpers may perform bounded retries; keep macOS/Linux single-pass.
