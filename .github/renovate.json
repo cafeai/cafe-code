@@ -32,7 +32,7 @@
   ],
   "prBodyNotes": [
     "Human review and all applicable Linux/macOS/Windows quality and native artifact checks are required; do not merge a failed or incomplete update.",
-    "Provider, patched Effect, native-runtime, toolchain and security-resolution upgrades require the manual audits documented in AGENTS.md and docs/dependency-updates.md.",
+    "Provider, patched Effect, native-runtime, toolchain and security-resolution upgrades require the manual audits documented in docs/dependency-updates.md.",
     "Node.js LTS proposals must keep .node-version, mise, package engines, declarations and reviewed Windows archive hashes synchronized. Never substitute Current, guess LTS from an even major, or merge an unqualified runtime."
   ],
   "vulnerabilityAlerts": { "enabled": false },

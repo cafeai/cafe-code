@@ -44,7 +44,7 @@ import {
  * cannot read as the whole spend. Days recorded before token detail existed
  * carry output only, so their input reads as zero rather than as free.
  *
- * Currency is named once per surface (AGENTS.md usage-cost presentation): the
+ * Currency is named once per surface: the
  * headline estimate reads "Estimated cost (USD)" (the Settings cost card or
  * Atrium's hero). Individual values keep the familiar dollar sign without
  * repeating the currency code.
@@ -1215,7 +1215,7 @@ function CostQualityTerms({
 }
 
 /**
- * Priced share describes recorded volume only (AGENTS.md); the visible line
+ * Priced share describes recorded volume only; the visible line
  * keeps that caveat at the figures, details on demand.
  */
 function CostCoverageLine({

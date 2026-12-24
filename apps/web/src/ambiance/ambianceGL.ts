@@ -12,7 +12,7 @@ import type { AmbianceEffect } from "@cafecode/contracts";
  * decaying pulses. `u_tint` is already the resolved state colour (amber while
  * an approval holds, red on faults, settled grey when stopped).
  *
- * Reliability constraints (AGENTS.md):
+ * Reliability constraints:
  * - Renderer-only decoration. Nothing here reads or writes orchestration state.
  * - Per-frame work is bounded by the viewport, and the backing store is capped
  *   (`MAX_BACKING_PIXELS`) so a 5K display does not pay millions of fragments

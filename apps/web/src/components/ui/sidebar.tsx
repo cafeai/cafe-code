@@ -346,7 +346,7 @@ function Sidebar({
           className={cn(
             // The gap and the fixed container share one 200ms ease-out curve so
             // content and chrome stay in lockstep. This width/position slide is
-            // the documented exception to transform-only motion (AGENTS.md):
+            // the documented exception to transform-only motion:
             // the chrome stays mounted while it exits.
             "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-out",
             "group-data-[collapsible=offcanvas]:w-0",

@@ -2,10 +2,10 @@
 
 // Native checkout/fixture IO retains its existing descriptor, identity and lifetime semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 // Host-native path spelling must agree with the existing native file and tool boundary.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // This boundary retains exact native child handles and close/signal ownership.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -21,6 +21,40 @@ const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 // Assemble the classified retired-tool token so the audit policy does not
 // preserve the prohibited token in the maintained tree it verifies.
 const DEFAULT_DENIED_TERMS = [String.fromCharCode(98, 117, 110)] as const;
+// Keep root AGENTS.md well below coding-agent prompt truncation ceilings.
+export const MAX_AGENTS_MD_BYTES = 10 * 1024;
+const DOC_LINK_PATTERN = /\bdocs\/[A-Za-z0-9_./-]+\.md\b/gu;
+
+export function auditAgentsGuide(root: string, maxBytes: number = MAX_AGENTS_MD_BYTES): void {
+  const agentsPath = resolve(root, "AGENTS.md");
+  if (!existsSync(agentsPath)) return;
+
+  const content = readFileSync(agentsPath, "utf8");
+  const byteLength = Buffer.byteLength(content, "utf8");
+  if (byteLength > maxBytes) {
+    throw new Error(
+      `AGENTS.md is ${byteLength} bytes, exceeding the ${maxBytes}-byte budget. Keep root AGENTS.md concise and place subsystem specs in docs/ or code comments.`,
+    );
+  }
+
+  const docsRoot = resolve(root, "docs");
+  const missingDocs: string[] = [];
+  for (const reference of new Set(content.match(DOC_LINK_PATTERN) ?? [])) {
+    const target = resolve(root, reference);
+    const relativeToDocs = relative(docsRoot, target);
+    const escapesDocsRoot =
+      relativeToDocs === "" ||
+      relativeToDocs === ".." ||
+      relativeToDocs.startsWith(`..${sep}`) ||
+      isAbsolute(relativeToDocs);
+    if (escapesDocsRoot || !existsSync(target) || !statSync(target).isFile()) {
+      missingDocs.push(reference);
+    }
+  }
+  if (missingDocs.length > 0) {
+    throw new Error(`AGENTS.md references missing docs: ${missingDocs.toSorted().join(", ")}`);
+  }
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -145,6 +179,8 @@ export function auditRepository(
       `Expected yarn.lock to be the only root lockfile; found: ${rootLocks.join(", ")}`,
     );
   }
+
+  auditAgentsGuide(root);
 
   return listRepositoryFiles(root).flatMap((path) => {
     const absolutePath = resolve(root, path);

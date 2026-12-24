@@ -2261,7 +2261,7 @@ export function DiagnosticsSettingsPanel() {
           </>
         ) : (
           // An intentionally unconfigured supervisor is a neutral state, not an
-          // offline failure (AGENTS.md), so it collapses to one quiet line
+          // offline failure, so it collapses to one quiet line
           // instead of a grid of empty values.
           <div className="flex min-h-11 items-center gap-1.5 px-4 py-3 text-xs text-muted-foreground sm:px-5">
             {runtimeData ? (

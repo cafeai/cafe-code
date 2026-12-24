@@ -8,7 +8,7 @@ both cmd.exe parsing and the shim's `%*` forwarding. Extensionless Windows comma
 are resolved against the child's cwd, PATH and PATHEXT to select the corresponding
 native or batch policy. Supported explicit native/batch paths remain authoritative. It does not
 grant filesystem admission, change authentication or alter provider permissions. Platform
-rules and compatibility boundaries live in **AGENTS.md → Windows-Specific Notes**.
+rules and compatibility boundaries live in `docs/windows.md`.
 
 An unavailable or unsupported Windows command fails with fixed opaque text;
 it never falls back to raw shell argv. PATH parsing keeps semicolons inside
@@ -70,7 +70,7 @@ ownership must not replace the long-running session's existing cleanup policy.
   an explicit empty environment instead of inheriting real provider auth homes.
 - Azure CLI body fixtures use private scoped host-native temporary files. Existing
   symlink security tests remain enabled wherever the host can create symlinks;
-  unsupported privilege skips follow the narrow rule in AGENTS.md.
+  unsupported privilege skips follow the narrow rule in `docs/windows.md`.
 
 No installed provider, user profile, real credentials, paid inference or account
 network request participates in these fixtures. The environment filtering belongs

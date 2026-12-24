@@ -277,7 +277,7 @@ export async function savePngFile({
     // POSIX supplements the same named-chain fences with a no-follow held
     // directory descriptor. Windows retains inherited user ACLs and portable
     // bigint directory/file identity checks without requiring directory handles,
-    // chmod or privileged symlink creation. See AGENTS.md's Windows notes.
+    // chmod or privileged symlink creation. See docs/windows.md.
     if (process.platform !== "win32") {
       directoryHandle = await open(
         directory,

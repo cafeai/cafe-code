@@ -18,7 +18,7 @@ import { AmbianceGLRenderer } from "./ambianceGL";
  * reaction signals, a wind term fed by tool bursts, and per-surface clipping
  * (sidebar column vs. the rest of the window).
  *
- * Reliability/perf constraints (see AGENTS.md):
+ * Reliability/perf constraints:
  * - The engine is renderer-only decoration. It consumes projected thread
  *   state pushed in by the layer component; it must never synthesize
  *   lifecycle truth, and nothing here feeds back into orchestration.

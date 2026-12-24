@@ -9,8 +9,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  auditAgentsGuide,
   findDeniedReferences,
   listRepositoryFilesFromFilesystem,
+  MAX_AGENTS_MD_BYTES,
   readDeniedTerms,
 } from "./repository-audit.ts";
 
@@ -51,6 +53,34 @@ describe("repository audit", () => {
         "apps/server/src/server.ts",
         "package.json",
       ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces the AGENTS.md byte budget and validates referenced docs", () => {
+    const root = mkdtempSync(join(tmpdir(), "cafecode-agents-audit-"));
+    try {
+      // Absence is allowed for synthetic fixtures without an AGENTS.md file.
+      expect(() => auditAgentsGuide(root)).not.toThrow();
+
+      mkdirSync(join(root, "docs"), { recursive: true });
+      writeFileSync(join(root, "docs", "windows.md"), "# Windows\n");
+      writeFileSync(join(root, "AGENTS.md"), "# AGENTS.md\n\nSee `docs/windows.md`.\n");
+      expect(() => auditAgentsGuide(root)).not.toThrow();
+
+      writeFileSync(join(root, "AGENTS.md"), "# AGENTS.md\n\nSee `docs/missing.md`.\n");
+      expect(() => auditAgentsGuide(root)).toThrow(
+        "AGENTS.md references missing docs: docs/missing.md",
+      );
+
+      writeFileSync(join(root, "AGENTS.md"), "# AGENTS.md\n\nSee `docs/../README.md`.\n");
+      expect(() => auditAgentsGuide(root)).toThrow("AGENTS.md references missing docs");
+
+      writeFileSync(join(root, "AGENTS.md"), "a".repeat(MAX_AGENTS_MD_BYTES + 1));
+      expect(() => auditAgentsGuide(root)).toThrow(
+        `exceeding the ${MAX_AGENTS_MD_BYTES}-byte budget`,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

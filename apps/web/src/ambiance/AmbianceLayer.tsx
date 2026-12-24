@@ -31,9 +31,9 @@ import { setComposerRing } from "./composerRing";
  * 3. Thread signals — the focused thread's projected session status, pending
  *    approval/user-input flags, latest turn transitions, and new tool
  *    activity. These are read from existing store projections; the layer is
- *    display-only and never synthesizes lifecycle state (AGENTS.md renderer
- *    rule). With no focused thread, a slow poll aggregates "any thread
- *    running / any approval waiting" so background runs still stir the sky.
+ *    display-only and never synthesizes lifecycle state. With no focused
+ *    thread, a slow poll aggregates "any thread running / any approval
+ *    waiting" so background runs still stir the sky.
  *
  * The canvas sits at z-40: above app content, below dialogs/popovers (z-50)
  * and toasts, so modal work is never obscured.

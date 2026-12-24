@@ -1114,7 +1114,7 @@ const LEGACY_SUBAGENT_LIMIT_FIELD_KEY = "maxConcurrentSubagents";
 
 /**
  * Settings-form fields to hide for the current server. The bundled runtime is
- * Windows-only (AGENTS.md "Bundled mode is Windows-only"), so other servers
+ * Windows-only (see docs/windows.md), so other servers
  * hide the Runtime choice; an unknown platform keeps it. A stored "bundled"
  * value stays visible so it can be switched back. The legacy runtime
  * `maxConcurrentSubagents` key is always hidden: Defaults shows one merged
