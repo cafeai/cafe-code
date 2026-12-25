@@ -8,7 +8,7 @@ import {
 } from "@cafecode/contracts";
 import { setUiLocale } from "@cafecode/shared/i18n";
 import { afterEach, beforeEach, expect, it, vi, type TestContext } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { applyInterfaceScalePercent } from "../../interfaceScale";
 import { __resetDevicePreferencesForTests } from "../../hooks/devicePreferencesState";
 import {
@@ -28,17 +28,31 @@ vi.mock("../../attachments/fileAttachments", async (original) => ({
   fileRequest: request,
 }));
 
-// Use the actual PDF worker, with two blank pages and no network resources.
-function pdf() {
+// Exercise the bundled worker with a real page tree, searchable text and
+// one landscape page. Every byte is local, including the fixture's text.
+function pdf(count = 2) {
   let doc = "%PDF-1.4\n";
   const offsets: number[] = [];
-  for (const content of [
+  const ids = Array.from({ length: count }, (_, i) => 4 + 2 * i);
+  const objects = [
     "/Type /Catalog /Pages 2 0 R",
-    "/Type /Pages /Kids [3 0 R 4 0 R] /Count 2",
-    ...Array<string>(2).fill("/Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Resources << >>"),
-  ]) {
+    "/Type /Pages /Kids [" + ids.map((id) => id + " 0 R").join(" ") + "] /Count " + count,
+    "/Type /Font /Subtype /Type1 /BaseFont /Helvetica",
+    ...ids.flatMap((id, index) => {
+      const commands = "BT /F1 18 Tf 50 500 Td (Chapter " + (index + 1) + ") Tj ET\n";
+      return [
+        "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
+          (index === 2 ? "/Rotate 90 " : "") +
+          "/Resources << /Font << /F1 3 0 R >> >> /Contents " +
+          (id + 1) +
+          " 0 R",
+        "/Length " + commands.length + " >>\nstream\n" + commands + "endstream",
+      ];
+    }),
+  ];
+  for (const content of objects) {
     offsets.push(doc.length);
-    doc += `${offsets.length} 0 obj\n<< ${content} >>\nendobj\n`;
+    doc += `${offsets.length} 0 obj\n<< ${content}${content.endsWith("endstream") ? "" : " >>"}\nendobj\n`;
   }
   const start = doc.length;
   return (
@@ -103,8 +117,8 @@ beforeEach(() => {
           ? "# Notes\n\n  " + longToken + "\nEnd"
           : name === "large.txt"
             ? longToken + "\n".repeat(12000)
-            : name === "two.pdf"
-              ? pdf()
+            : name === "two.pdf" || name === "book.pdf"
+              ? pdf(name === "book.pdf" ? 12 : 2)
               : "# Report\n\n**Completed**\n\n![External](https://example.org/track.png)\n\n[Other](other.md)";
     if (!input.part)
       return Response.json({
@@ -527,6 +541,92 @@ it("renders and pages a PDF inside the drawer", async (context) => {
   );
   await f.click("Next page");
   await expect.element(page.getByText("Page 2 of 2")).toBeVisible();
+});
+
+it("scrolls continuously, jumps to a typed page and retains the page while expanding", async (context) => {
+  const f = fixture(context);
+  appearance("dark", 130);
+  await f.render(view({ text: "[Book](book.pdf)" }));
+  await f.click("Book");
+  const pages = page.getByRole("region", { name: "PDF pages" });
+  const field = page.getByRole("textbox", { name: "Page number" });
+  await expect.element(field).toHaveValue("1");
+  await expect
+    .element(page.getByRole("button", { name: "Fit width" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByText("Chapter 1", { exact: true })).toBeInTheDocument();
+  const scroller = pages.element();
+  // Scrolling alone must update the page indicator, and free distant canvases.
+  scroller.scrollTop = scroller.scrollHeight;
+  await expect.element(field).toHaveValue("12");
+  await expect.element(page.getByText("Chapter 12", { exact: true })).toBeInTheDocument();
+  expect(scroller.querySelectorAll("canvas").length).toBeLessThan(12);
+  expect(page.getByText("Chapter 1", { exact: true }).query()).toBeNull();
+  await f.run(() => field.fill("6"));
+  await f.run(() => userEvent.keyboard("{Enter}"));
+  await expect.element(page.getByText("Chapter 6", { exact: true })).toBeInTheDocument();
+  await f.click("Expand preview");
+  await expect.element(field).toHaveValue("6");
+  await f.click("Restore preview");
+  await expect.element(field).toHaveValue("6");
+  await f.click("Previous page");
+  await expect.element(field).toHaveValue("5");
+  // At minimum zoom several pages can share the same physical scroll offset.
+  // Changing the requested page must still work without a scroll event.
+  await f.click("Expand preview");
+  scroller.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: 900, cancelable: true }));
+  await expect.element(page.getByLabelText("Zoom level")).toHaveTextContent("10%");
+  await f.run(() => field.fill("1"));
+  await f.run(() => userEvent.keyboard("{Enter}"));
+  await f.click("Next page");
+  await expect.element(field).toHaveValue("2");
+});
+
+it("shares only PDF sizing across files, clearing custom zoom, position and search on close", async (context) => {
+  const f = fixture(context);
+  appearance("light", 80);
+  const save = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("desktopBridge", {
+    getDevicePreferences: async () => null,
+    setDevicePreferences: save,
+  });
+  const screen = await f.render(view({ text: "[Book](book.pdf)", width: 355 }));
+  await f.click("Book");
+  await f.click("Actual size");
+  const zoom = page.getByLabelText("Zoom level");
+  await expect.element(zoom).toHaveTextContent("100%");
+  await f.click("Zoom in");
+  await expect.element(zoom).toHaveTextContent("110%");
+  await f.click("Zoom out");
+  await expect.element(zoom).toHaveTextContent("100%");
+  await f.click("Fit to window");
+  const field = page.getByRole("textbox", { name: "Page number" });
+  await f.click("Next page");
+  await expect.element(field).toHaveValue("2");
+  await f.click("Zoom in");
+  // Open Find with focus inside the reader. A match beyond the resident
+  // pages should be selectable without a separate file request.
+  await f.run(() => userEvent.keyboard("{Control>}f{/Control}"));
+  const search = page.getByRole("searchbox", { name: "Find in PDF" });
+  await f.run(() => search.fill("chapter 9"));
+  await expect.element(field).toHaveValue("9");
+  await expect.element(page.getByText("Chapter 9", { exact: true })).toBeInTheDocument();
+  await expect.element(page.getByText("1 of 1", { exact: true })).toBeVisible();
+  expect(request).toHaveBeenCalledTimes(2);
+  await f.click("Close preview");
+  await f.run(() =>
+    screen.rerender(view({ text: "[Paper](two.pdf)", threadId: "another", width: 355 })),
+  );
+  await f.click("Paper");
+  await expect.element(field).toHaveValue("1");
+  await expect
+    .element(page.getByRole("button", { name: "Fit to window" }))
+    .toHaveAttribute("aria-pressed", "true");
+  expect(search.query()).toBeNull();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ pdfSizingMode: "fit-window" }));
+  expect(JSON.stringify(save.mock.calls)).not.toContain("chapter 9");
+  expect(JSON.stringify(save.mock.calls)).not.toContain("book.pdf");
 });
 
 it("keeps a failed link retryable, then cancels the exact pending transfer on close", async (context) => {

@@ -28,6 +28,7 @@ import {
   DEFAULT_DEFAULT_EDITOR,
   DEFAULT_DESK_ENABLED,
   DEFAULT_INTERFACE_SCALE_PERCENT,
+  DEFAULT_PDF_SIZING_MODE,
   DEFAULT_POWER_SAVE_BLOCKER_MODE,
   DEFAULT_SHOW_SIDEBAR_DEV_BADGE,
   DEFAULT_SHOW_SIDEBAR_SEARCH,
@@ -39,6 +40,7 @@ import {
   DefaultEditorSelection,
   EnabledRenderPlugins,
   InterfaceScalePercent,
+  PdfSizingMode,
   PowerSaveBlockerMode,
   SidebarStarMotion,
   SidebarStarSpeed,
@@ -255,6 +257,9 @@ export const DevicePreferencesSchema = Schema.Struct({
   // The viewer's layout belongs to the device, independent of the chat,
   // workspace or file. Existing devices start with wrapping enabled.
   chatFileWordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  pdfSizingMode: PdfSizingMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PDF_SIZING_MODE)),
+  ),
   chatCopyFormat: ChatCopyFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
   ),
@@ -296,6 +301,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   timestampFormat: Schema.optionalKey(TimestampFormat),
   previewChatFiles: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   chatFileWordWrap: Schema.optionalKey(Schema.Boolean),
+  pdfSizingMode: Schema.optionalKey(PdfSizingMode),
   chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
 });
 export type DevicePreferencesPatch = typeof DevicePreferencesPatch.Type;
@@ -363,6 +369,7 @@ export function extractDevicePreferences(
     timestampFormat: source.timestampFormat,
     previewChatFiles: source.previewChatFiles,
     chatFileWordWrap: source.chatFileWordWrap,
+    pdfSizingMode: source.pdfSizingMode,
     chatCopyFormat: source.chatCopyFormat,
   };
 }

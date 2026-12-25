@@ -604,6 +604,10 @@
     "message": "Actual Size",
     "locations": ["apps/desktop/src/window/DesktopApplicationMenu.ts:198"]
   },
+  "Actual size": {
+    "message": "Actual size",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:206"]
+  },
   "Add": {
     "message": "Add",
     "locations": [
@@ -2904,6 +2908,10 @@
   "Close preview": {
     "message": "Close preview",
     "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:473"]
+  },
+  "Close search": {
+    "message": "Close search",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:129"]
   },
   "Close tab": {
     "message": "Close tab",
@@ -6773,6 +6781,13 @@
     "message": "Final reply",
     "locations": ["apps/web/src/components/chat/SubagentDetailView.tsx:786"]
   },
+  "Find in PDF": {
+    "message": "Find in PDF",
+    "locations": [
+      "apps/web/src/components/chat/PdfControls.tsx:161",
+      "apps/web/src/components/chat/PdfControls.tsx:51"
+    ]
+  },
   "Finish or remove every file upload before reverting.": {
     "message": "Finish or remove every file upload before reverting.",
     "locations": [
@@ -6853,6 +6868,14 @@
       "apps/web/src/components/MermaidBlock.tsx:189",
       "apps/web/src/components/chat/ExpandedImageViewer.tsx:214"
     ]
+  },
+  "Fit to window": {
+    "message": "Fit to window",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:208"]
+  },
+  "Fit width": {
+    "message": "Fit width",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:207"]
   },
   "Fix the expression above to continue editing visually.": {
     "message": "Fix the expression above to continue editing visually.",
@@ -8138,7 +8161,7 @@
   },
   "Loading PDF…": {
     "message": "Loading PDF…",
-    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:86"]
+    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:289"]
   },
   "Loading chats": {
     "message": "Loading chats",
@@ -9035,9 +9058,13 @@
     "message": "Next image",
     "locations": ["apps/web/src/components/chat/ExpandedImageDialog.tsx:262"]
   },
+  "Next match": {
+    "message": "Next match",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:123"]
+  },
   "Next page": {
     "message": "Next page",
-    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:108"]
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:261"]
   },
   "Next question": {
     "message": "Next question",
@@ -9214,6 +9241,10 @@
       "apps/web/src/components/chat/ThreadGoalControl.tsx:416",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:441"
     ]
+  },
+  "No matches": {
+    "message": "No matches",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:113"]
   },
   "No matching actions.": {
     "message": "No matching actions.",
@@ -10140,6 +10171,14 @@
       "apps/web/src/components/settings/RelayConnectionsSettings.tsx:395"
     ]
   },
+  "PDF pages": {
+    "message": "PDF pages",
+    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:213"]
+  },
+  "PDF sizing for all chats": {
+    "message": "PDF sizing for all chats",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:295"]
+  },
   "PID": {
     "message": "PID",
     "locations": [
@@ -10159,10 +10198,15 @@
     "message": "Page <slot1></slot1>",
     "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:240"]
   },
+  "Page number": {
+    "message": "Page number",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:229"]
+  },
   "Page {page} of {total}": {
     "message": "Page {page} of {total}",
     "locations": [
-      "apps/web/src/components/chat/ChatFilePdf.tsx:103",
+      "apps/web/src/components/chat/PdfControls.tsx:162",
+      "apps/web/src/components/chat/PdfSheet.tsx:192",
       "apps/web/src/components/visualizations/VisualizationPrivateText.tsx:44"
     ]
   },
@@ -10673,9 +10717,13 @@
     "message": "Previous image",
     "locations": ["apps/web/src/components/chat/ExpandedImageDialog.tsx:246"]
   },
+  "Previous match": {
+    "message": "Previous match",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:117"]
+  },
   "Previous page": {
     "message": "Previous page",
-    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:96"]
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:219"]
   },
   "Previous question": {
     "message": "Previous question",
@@ -13252,6 +13300,7 @@
     "message": "Settings were not saved",
     "locations": [
       "apps/web/src/components/chat/ChatFileDrawer.tsx:512",
+      "apps/web/src/components/chat/ChatFilePdf.tsx:72",
       "apps/web/src/hooks/useSettings.ts:97"
     ]
   },
@@ -13492,6 +13541,10 @@
   "Show {value0} more": {
     "message": "Show {value0} more",
     "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4719"]
+  },
+  "Showing partial results": {
+    "message": "Showing partial results",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:135"]
   },
   "Shown as “{value0} Code” in the sidebar.": {
     "message": "Shown as “{value0} Code” in the sidebar.",
@@ -17481,7 +17534,8 @@
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:250",
       "apps/web/src/components/MermaidBlock.tsx:214",
-      "apps/web/src/components/chat/ExpandedImageViewer.tsx:245"
+      "apps/web/src/components/chat/ExpandedImageViewer.tsx:245",
+      "apps/web/src/components/chat/PdfControls.tsx:287"
     ]
   },
   "Zoom level": {
@@ -17489,7 +17543,8 @@
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:242",
       "apps/web/src/components/MermaidBlock.tsx:206",
-      "apps/web/src/components/chat/ExpandedImageViewer.tsx:237"
+      "apps/web/src/components/chat/ExpandedImageViewer.tsx:237",
+      "apps/web/src/components/chat/PdfControls.tsx:282"
     ]
   },
   "Zoom out": {
@@ -17497,7 +17552,8 @@
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:234",
       "apps/web/src/components/MermaidBlock.tsx:198",
-      "apps/web/src/components/chat/ExpandedImageViewer.tsx:229"
+      "apps/web/src/components/chat/ExpandedImageViewer.tsx:229",
+      "apps/web/src/components/chat/PdfControls.tsx:275"
     ]
   },
   "Zoom to inspect. Scroll or drag empty space to pan.": {
@@ -18724,6 +18780,10 @@
   "{count} {count, plural, one {attachment} other {attachments}} could not be restored after reconnecting. Remove this retry and resend the missing {count, plural, one {attachment} other {attachments}}.": {
     "message": "{count} {count, plural, one {attachment} other {attachments}} could not be restored after reconnecting. Remove this retry and resend the missing {count, plural, one {attachment} other {attachments}}.",
     "locations": ["apps/web/src/components/chat/queuedFollowUpFeedback.ts:40"]
+  },
+  "{current} of {total}": {
+    "message": "{current} of {total}",
+    "locations": ["apps/web/src/components/chat/PdfControls.tsx:112"]
   },
   "{days}d": {
     "message": "{days}d",

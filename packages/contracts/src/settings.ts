@@ -39,6 +39,12 @@ export const ChatCopyFormat = Schema.Literals(["markdown", "plainText"]);
 export type ChatCopyFormat = typeof ChatCopyFormat.Type;
 export const DEFAULT_CHAT_COPY_FORMAT: ChatCopyFormat = "markdown";
 
+// One presentation preference for every PDF. Manual zoom, page coordinates,
+// file identifiers and search history have no representation in this schema.
+export const PdfSizingMode = Schema.Literals(["fit-width", "actual-size", "fit-window"]);
+export type PdfSizingMode = typeof PdfSizingMode.Type;
+export const DEFAULT_PDF_SIZING_MODE: PdfSizingMode = "fit-width";
+
 export const DefaultEditorSelection = Schema.Union([Schema.Literal("system-default"), EditorId]);
 export type DefaultEditorSelection = typeof DefaultEditorSelection.Type;
 export const DEFAULT_DEFAULT_EDITOR: DefaultEditorSelection = "system-default";
@@ -517,6 +523,9 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   chatFileWordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  pdfSizingMode: PdfSizingMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PDF_SIZING_MODE)),
+  ),
   chatCopyFormat: ChatCopyFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
   ),
@@ -1350,6 +1359,7 @@ export const ClientSettingsPatch = Schema.Struct({
   timestampFormat: Schema.optionalKey(TimestampFormat),
   previewChatFiles: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   chatFileWordWrap: Schema.optionalKey(Schema.Boolean),
+  pdfSizingMode: Schema.optionalKey(PdfSizingMode),
   chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;
