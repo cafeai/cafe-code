@@ -11,6 +11,7 @@ import {
   ThreadId,
 } from "@cafecode/contracts";
 import { replaceCodexFileCitations, encodeCitationPath } from "@cafecode/shared/codexFileCitations";
+import { allowedChatFileParts, readFully, withWorkspaceFile } from "@cafecode/shared/workspaceFile";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
@@ -19,7 +20,6 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { normalizeUri } from "micromark-util-sanitize-uri";
 import { ServerAuth } from "../auth/Services/ServerAuth.ts";
 import { respondToAuthError } from "../auth/http.ts";
-import { readFully, withWorkspaceFile } from "../chatImages/source.ts";
 import { readControlJson } from "../httpBody.ts";
 import { browserApiCorsHeaders } from "../httpCors.ts";
 import { makeStandaloneWorkspaceStore } from "../orchestration/standaloneWorkspace.ts";
@@ -102,22 +102,6 @@ function resolveFile(source: string, roots: readonly string[]) {
   )
     throw new Error("invalid path");
   const target = path.isAbsolute(file) ? path.normalize(file) : path.resolve(roots[0]!, file);
-  const allowedParts = (relative: string) => {
-    const parts = relative.split(path.sep);
-    return (
-      relative.length > 0 &&
-      parts.length <= 96 &&
-      !parts.some(
-        (part) =>
-          part.startsWith(".") ||
-          (windows &&
-            (/[. ]$/u.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/iu.test(part))) ||
-          /^(?:id_(?:rsa|dsa|ecdsa|ed25519)|credentials(?:\.json)?|\.?env|.*\.(?:key|p12|pfx|pem))$/iu.test(
-            part,
-          ),
-      )
-    );
-  };
   let contained = false;
   const root = roots.find((candidate) => {
     if (!path.isAbsolute(candidate) || /^[\\/]{2}/u.test(candidate)) return false;
@@ -125,7 +109,7 @@ function resolveFile(source: string, roots: readonly string[]) {
     if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep))
       return false;
     contained = true;
-    return allowedParts(relative);
+    return allowedChatFileParts(relative);
   });
   // A protected or missing workspace file must never be reclassified as an
   // external link. Only an explicit absolute destination outside every root
@@ -134,7 +118,7 @@ function resolveFile(source: string, roots: readonly string[]) {
     !root &&
     (contained ||
       !path.isAbsolute(file) ||
-      !allowedParts(target.slice(path.parse(target).root.length)))
+      !allowedChatFileParts(target.slice(path.parse(target).root.length)))
   )
     throw new Error("invalid path");
   return {

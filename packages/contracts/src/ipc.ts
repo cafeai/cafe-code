@@ -8,6 +8,7 @@ import type {
 } from "./providerInteraction.ts";
 import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
 import type { SavePngInput, SavePngResult } from "./imageExport.ts";
+import type { LocalChatFilePreview } from "./chatFiles.ts";
 import type { DesktopAppIconState, SetDesktopAppIconInput } from "./appIcon.ts";
 import type {
   DesktopNotificationDiagnostics,
@@ -584,6 +585,7 @@ export interface DesktopBridge extends VisualizationDesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   openPath: (path: string) => Promise<boolean>;
   revealPath: (path: string) => Promise<boolean>;
+  previewLocalChatFile?: (path: string) => Promise<LocalChatFilePreview>;
   copyText: (text: string) => Promise<void>;
   /** Write-only image export; the main process independently admits PNG bytes. */
   copyPng: (png: Uint8Array) => Promise<void>;

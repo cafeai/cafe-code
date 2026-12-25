@@ -4,6 +4,14 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "exports": {
+    "./chatFilePreview": {
+      "types": "./src/chatFilePreview.ts",
+      "import": "./src/chatFilePreview.ts"
+    },
+    "./workspaceFile": {
+      "types": "./src/workspaceFile.ts",
+      "import": "./src/workspaceFile.ts"
+    },
     "./test/pluginZip": {
       "types": "./src/pluginZip.test.fixture.ts",
       "import": "./src/pluginZip.test.fixture.ts"

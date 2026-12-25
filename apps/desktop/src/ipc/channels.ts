@@ -5,6 +5,7 @@ export const CONTEXT_MENU_CHANNEL = "desktop:context-menu";
 export const OPEN_EXTERNAL_CHANNEL = "desktop:open-external";
 export const OPEN_PATH_CHANNEL = "desktop:open-path";
 export const REVEAL_PATH_CHANNEL = "desktop:reveal-path";
+export const PREVIEW_LOCAL_CHAT_FILE_CHANNEL = "desktop:preview-local-chat-file";
 export const COPY_TEXT_CHANNEL = "desktop:copy-text";
 export const COPY_PNG_CHANNEL = "desktop:copy-png";
 export const SAVE_PNG_CHANNEL = "desktop:save-png";

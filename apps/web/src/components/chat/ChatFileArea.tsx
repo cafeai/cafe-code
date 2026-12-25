@@ -16,16 +16,19 @@ import { getLocalShellCapabilities } from "../../localCapabilities";
 import { ResizableRightPanel } from "../ResizableRightPanel";
 import { toastManager } from "../ui/toast";
 import {
+  canPreviewLocalFile,
   inspectFile,
   chooseFileAction,
   outsideWorkspaceMessage,
   type ChatFileSelection,
+  type ChatFileTarget,
 } from "./chatFileAccess";
 
 const ChatFileDrawer = lazy(() => import("./ChatFileDrawer"));
 
 interface OpenPreview {
   file: ChatFileSelection;
+  outside?: Extract<ChatFileTarget, { kind: "outside-workspace" }>;
   trigger: HTMLElement;
   id: number;
 }
@@ -112,13 +115,30 @@ export function ChatFileArea({
       void inspectFile(file, controller.signal)
         .then((info) => {
           controller.signal.throwIfAborted();
+          // Even with a preferred editor, offer the two destinations before
+          // opening an outside file. Explicit editor/reveal actions stay direct.
+          if (
+            action === undefined &&
+            "kind" in info &&
+            canPreviewLocalFile(environmentId, info.name)
+          ) {
+            setSelected({ file, trigger, id: ++next.current, outside: info });
+            return;
+          }
           // The link menu opens before any inspection. A download request
           // may explain the boundary, but must never launch another app.
           if (choice === "download" && "kind" in info) {
             toastManager.add({
               type: "error",
               title: uiText("File action unavailable", undefined, undefined, locale),
-              description: outsideWorkspaceMessage(),
+              description: canPreviewLocalFile(environmentId, info.name)
+                ? uiText(
+                    "Downloads are limited to the chat’s workspace.",
+                    undefined,
+                    undefined,
+                    locale,
+                  )
+                : outsideWorkspaceMessage(),
             });
             return;
           }
@@ -175,6 +195,7 @@ export function ChatFileArea({
               <ChatFileDrawer
                 key={active.id}
                 file={active.file}
+                initialOutside={active.outside}
                 expanded={expanded}
                 narrow={narrow}
                 toggleExpanded={() => setExpanded((value) => !value)}

@@ -8,7 +8,7 @@ import {
   CHAT_VIDEO_PART_BYTES,
   type ChatVideoMetadata,
 } from "@cafecode/contracts";
-import { readFully, withWorkspaceFile } from "./source.ts";
+import { readFully, withWorkspaceFile } from "@cafecode/shared/workspaceFile";
 import { parseVideoContainer } from "@cafecode/shared/videoContainer";
 
 const COPY_BYTES = 1024 * 1024;

@@ -212,6 +212,12 @@ describe("desktop preload capability boundary", () => {
     electron.invoke.mockResolvedValueOnce("cancelled");
     await expect(bridge.savePng(imageSave)).resolves.toBe("cancelled");
     expect(electron.invoke).toHaveBeenLastCalledWith(IpcChannels.SAVE_PNG_CHANNEL, imageSave);
+    electron.invoke.mockResolvedValueOnce("cancelled");
+    await expect(bridge.previewLocalChatFile?.("/docs/report.md")).resolves.toBe("cancelled");
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IpcChannels.PREVIEW_LOCAL_CHAT_FILE_CHANNEL,
+      "/docs/report.md",
+    );
     const notification = { title: "Chat", body: "Finished running", tag: "chat-one" };
     electron.invoke.mockResolvedValueOnce("sent");
     await expect(bridge.showNotification?.(notification)).resolves.toBe("sent");

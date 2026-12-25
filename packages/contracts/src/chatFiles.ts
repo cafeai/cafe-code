@@ -46,3 +46,11 @@ export const ChatFileInspection = Schema.Union([
   ChatFileInfo,
 ]);
 export type ChatFileInspection = typeof ChatFileInspection.Type;
+
+// Desktop-only reply to an explicit, one-time native approval. No handle,
+// persistent grant, server revision or reusable file URL leaves the desktop.
+export const LocalChatFilePreview = Schema.Union([
+  Schema.Literals(["cancelled", "failed", "large"]),
+  Schema.Uint8Array.check(Schema.isMaxLength(CHAT_FILE_MAX_BYTES)),
+]);
+export type LocalChatFilePreview = typeof LocalChatFilePreview.Type;

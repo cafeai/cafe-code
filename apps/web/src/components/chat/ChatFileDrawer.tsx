@@ -1,4 +1,5 @@
 import { CHAT_FILE_MAX_BYTES } from "@cafecode/contracts";
+import { previewKind } from "@cafecode/shared/chatFilePreview";
 import { uiText } from "@cafecode/shared/i18n";
 import {
   Check,
@@ -36,6 +37,7 @@ import { Button } from "../ui/button";
 import { useFileLabels } from "./ChatFileLink";
 import { ChatFileDocument } from "./ChatFileDocument";
 import {
+  canPreviewLocalFile,
   chooseFileAction,
   inspectFile,
   outsideWorkspaceMessage,
@@ -44,11 +46,12 @@ import {
   type ChatFileTarget,
   type FileAction,
 } from "./chatFileAccess";
-import { decodePreview, previewKind, type PreviewContent } from "./chatFilePreview";
+import { decodePreview, type PreviewContent } from "./chatFilePreview";
 
 const Pdf = lazy(() => import("./ChatFilePdf"));
 interface Props {
   file: ChatFileSelection;
+  initialOutside: Extract<ChatFileTarget, { kind: "outside-workspace" }> | undefined;
   expanded: boolean;
   narrow: boolean;
   toggleExpanded: () => void;
@@ -163,6 +166,7 @@ function Loading() {
 
 function DrawerContent({
   file,
+  initialOutside,
   expanded,
   narrow,
   toggleExpanded,
@@ -178,7 +182,9 @@ function DrawerContent({
   const [source, setSource] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState(false);
+  const [actionFailureCode, setActionFailureCode] = useState<"action" | "preview" | "large" | null>(
+    null,
+  );
   const activity = useRef<AbortController | null>(null);
   const panel = useRef<HTMLElement>(null);
   const fail = useCallback(() => setFailure("invalid-preview"), []);
@@ -194,7 +200,7 @@ function DrawerContent({
   useEffect(() => {
     const { signal } = activity.current!;
     void (async () => {
-      const metadata = await inspectFile(file, signal);
+      const metadata = initialOutside ?? (await inspectFile(file, signal));
       signal.throwIfAborted();
       setInfo(metadata);
       // An external destination has no file revision or byte authority. Keep
@@ -212,24 +218,69 @@ function DrawerContent({
     })().catch((error) => {
       if (!signal.aborted) setFailure(readFileAttachmentErrorCode(error) ?? "transfer-failed");
     });
-  }, [file]);
+  }, [file, initialOutside]);
 
-  const act = async (action: FileAction) => {
+  const act = async (action: FileAction | "preview") => {
     const signal = activity.current?.signal;
     if (!info || busy || !signal) return;
     setBusy(true);
-    setActionError(false);
+    setActionFailureCode(null);
     try {
+      if (action === "preview") {
+        // Only this button can request native consent. Keep the snapshot
+        // local to this drawer and leave the outside target without download
+        // authority, even once the ordinary document viewer is mounted.
+        const bridge = window.desktopBridge;
+        if (
+          !("kind" in info) ||
+          !bridge?.previewLocalChatFile ||
+          !canPreviewLocalFile(file.environmentId, info.name)
+        ) {
+          setActionFailureCode("preview");
+          return;
+        }
+        const current = () =>
+          !signal.aborted &&
+          bridge === window.desktopBridge &&
+          canPreviewLocalFile(file.environmentId, info.name);
+        const bytes = await bridge.previewLocalChatFile(info.path);
+        if (!current() || bytes === "cancelled") return;
+        if (typeof bytes === "string") {
+          setActionFailureCode(bytes === "large" ? "large" : "preview");
+          return;
+        }
+        const kind = previewKind({ name: info.name, sizeBytes: bytes.byteLength });
+        if (kind === "large" || kind === "download") {
+          setActionFailureCode(kind === "large" ? "large" : "preview");
+          return;
+        }
+        // Keep a view over the received slice instead of copying a whole PDF twice.
+        const data =
+          bytes.buffer instanceof ArrayBuffer
+            ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+            : new Uint8Array(bytes);
+        const blob = new Blob([data]);
+        const content = await decodePreview(kind, blob);
+        if (!current()) return;
+        if (content.kind === "invalid") {
+          setActionFailureCode("preview");
+          return;
+        }
+        setSource(info.line !== null);
+        setLoaded({ view: content, blob });
+        return;
+      }
       await chooseFileAction(action, file, info, signal, loaded?.blob);
       if (!signal.aborted && action === "copy") setCopied(true);
     } catch {
-      if (!signal.aborted) setActionError(true);
+      if (!signal.aborted) setActionFailureCode(action === "preview" ? "preview" : "action");
     } finally {
       if (!signal.aborted) setBusy(false);
     }
   };
   const view = loaded?.view;
   const outside = info && "kind" in info;
+  const offerPreview = outside && canPreviewLocalFile(file.environmentId, info.name);
   const canDownload = info && !outside && info.sizeBytes <= CHAT_FILE_MAX_BYTES;
   const downloadDisabled = busy || (!loaded && !failure);
   const unavailable = (
@@ -258,11 +309,13 @@ function DrawerContent({
     </div>
   );
   const render = () => {
-    if (outside)
+    if (outside && !view)
       return (
-        <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center text-sm">
+        <div className="mx-auto flex max-w-lg flex-col items-center gap-4 p-6 text-center text-sm">
           <p role="status" className="text-muted-foreground">
-            {outsideWorkspaceMessage()}
+            {offerPreview
+              ? uiText("This file is outside the chat’s workspace.", undefined, undefined, locale)
+              : outsideWorkspaceMessage()}
           </p>
           <code
             dir="ltr"
@@ -270,12 +323,26 @@ function DrawerContent({
           >
             {info.path}
           </code>
-          {local.canOpenLocalEditor ? (
-            <Button size="sm" disabled={busy} onClick={() => void act("external")}>
-              <ExternalLink />
-              {labels.external}
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap justify-center gap-2">
+            {offerPreview ? (
+              <Button size="sm" disabled={busy} onClick={() => void act("preview")}>
+                <FileText />
+                {uiText("Open in Cafe Code", undefined, undefined, locale)}
+              </Button>
+            ) : null}
+            {local.canOpenLocalEditor ? (
+              <Button
+                size="sm"
+                variant={offerPreview ? "outline" : "default"}
+                disabled={busy}
+                onClick={() => void act("external")}
+              >
+                <ExternalLink />
+                {labels.external}
+              </Button>
+            ) : null}
+          </div>
+          {busy ? <Loading /> : null}
         </div>
       );
     if (failure && failure !== "invalid-preview")
@@ -420,7 +487,7 @@ function DrawerContent({
               </Button>
             </div>
           ) : null}
-          {local.canOpenLocalEditor && !outside ? (
+          {local.canOpenLocalEditor && (!outside || view) ? (
             <IconButton
               disabled={busy}
               icon={ExternalLink}
@@ -456,12 +523,21 @@ function DrawerContent({
           ) : null}
         </div>
       ) : null}
-      {actionError ? (
+      {actionFailureCode ? (
         <p
           role="alert"
           className="border-b border-border-subtle px-3 py-2 text-xs text-destructive-foreground"
         >
-          {uiText("File action unavailable", undefined, undefined, locale)}
+          {actionFailureCode === "large"
+            ? uiText("This file is too large to preview.", undefined, undefined, locale)
+            : actionFailureCode === "preview"
+              ? uiText(
+                  "Cafe Code couldn’t preview this file. Check the path and file permissions.",
+                  undefined,
+                  undefined,
+                  locale,
+                )
+              : uiText("File action unavailable", undefined, undefined, locale)}
         </p>
       ) : null}
       <div

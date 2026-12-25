@@ -48,6 +48,7 @@ import {
 import { getDebugEndpointState, publishDebugSnapshot } from "./methods/debug.ts";
 import { getAppIconState, setAppIcon } from "./methods/appIcon.ts";
 import { copyPng, savePng } from "./methods/imageExport.ts";
+import { previewLocalChatFile } from "./methods/chatFilePreview.ts";
 import { installDesktopNotificationHandlers } from "./methods/notifications.ts";
 import {
   copyText,
@@ -109,6 +110,7 @@ export const installDesktopIpcHandlers = Effect.gen(function* () {
   yield* ipc.handle(openExternal);
   yield* ipc.handle(openPath);
   yield* ipc.handle(revealPath);
+  yield* ipc.handle(previewLocalChatFile);
   yield* ipc.handle(copyText);
   yield* ipc.handle(copyPng);
   yield* ipc.handle(savePng);

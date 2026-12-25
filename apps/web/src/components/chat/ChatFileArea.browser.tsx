@@ -129,15 +129,16 @@ function view({
   environment = "remote",
   width = 960,
   preview = true,
+  cwd,
   text,
-}: { environment?: string; width?: number; preview?: boolean; text?: string } = {}) {
+}: { environment?: string; width?: number; preview?: boolean; cwd?: string; text?: string } = {}) {
   const environmentId = EnvironmentId.make(environment);
   return (
     <div style={{ display: "flex", width, height: 500 }}>
       <ChatFileArea environmentId={environmentId} threadId="old" preview={preview} visible>
         <div data-chat-column="" className="min-w-0 flex-1">
           <ChatMarkdown
-            cwd={undefined}
+            cwd={cwd}
             text={
               text ??
               "[Executive handoff](<deliverables/handoff one.md>)\n\n[Archive](all.zip)\n\n[Web](https://example.org/report.md)\n\n[HTML](report.html)\n\n[Paper](two.pdf)"
@@ -159,6 +160,87 @@ function view({
 
 const decision = "[Decision](</Users/example/another repo/decision.md#L8C4>)";
 const outside = () => Response.json({ kind: "outside-workspace" });
+
+it("offers an in-app preview for a project link even with a preferred editor", async (context) => {
+  const f = fixture(context);
+  const { confirm, openInEditor } = desktop();
+  appearance("dark", 130);
+  const previewLocalChatFile = vi
+    .fn()
+    .mockResolvedValue(
+      new TextEncoder().encode(
+        "# Outside decision\n\n![Image](https://example.org/hidden.png)\n\n[Other](./other.md)",
+      ),
+    );
+  vi.stubGlobal("desktopBridge", { previewLocalChatFile });
+  request.mockImplementation(outside);
+  await f.render(
+    view({
+      environment: "local",
+      cwd: "/Users/example/project",
+      preview: false,
+      width: 355,
+      text: "[Decision](</Users/example/another repo/decision.md>)",
+    }),
+  );
+  await f.click("Decision");
+  await expect.element(page.getByRole("button", { name: "Open externally" })).toBeVisible();
+  expect(previewLocalChatFile).not.toHaveBeenCalled();
+  await f.click("Open in Cafe Code");
+  await expect.element(page.getByRole("heading", { name: "Outside decision" })).toBeVisible();
+  expect(previewLocalChatFile).toHaveBeenCalledExactlyOnceWith(
+    "/Users/example/another repo/decision.md",
+  );
+  expect(
+    document.querySelector("[data-chat-file-preview] img, [data-chat-file-preview] a"),
+  ).toBeNull();
+  expect(page.getByRole("button", { name: "Download" }).query()).toBeNull();
+  await f.click("Source");
+  await expect.element(page.getByText("# Outside decision", { exact: false })).toBeVisible();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(openInEditor).not.toHaveBeenCalled();
+  // Only the saved link classification, no outside bytes over HTTP.
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("keeps the standalone choice after cancellation or refusal and discards late previews", async (context) => {
+  const f = fixture(context);
+  const { openInEditor } = desktop();
+  appearance("light", 80);
+  let complete!: () => void;
+  const previewLocalChatFile = vi
+    .fn()
+    .mockResolvedValueOnce("cancelled")
+    .mockResolvedValueOnce("failed")
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = () => resolve(new TextEncoder().encode("Private preview"));
+      }),
+    );
+  vi.stubGlobal("desktopBridge", { previewLocalChatFile });
+  request.mockImplementation(outside);
+  const screen = await f.render(view({ environment: "local", text: decision }));
+  try {
+    await f.click("Decision");
+    await f.click("Open in Cafe Code");
+    await expect.element(page.getByRole("button", { name: "Open externally" })).toBeEnabled();
+    expect(page.getByRole("alert").query()).toBeNull();
+    await f.click("Open in Cafe Code");
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await f.click("Open in Cafe Code");
+    expect(previewLocalChatFile).toHaveBeenCalledTimes(3);
+    expect(previewLocalChatFile).toHaveBeenLastCalledWith(
+      "/Users/example/another repo/decision.md",
+    );
+    await f.run(() => screen.rerender(view({ text: decision })));
+    await f.click("Decision");
+  } finally {
+    complete();
+  }
+  await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
+  expect(page.getByText("Private preview").query()).toBeNull();
+  expect(openInEditor).not.toHaveBeenCalled();
+});
 
 it("asks before opening a saved absolute link outside a standalone chat in the preferred editor", async (context) => {
   const f = fixture(context);
@@ -212,11 +294,13 @@ it("offers confirmed native actions in the drawer without reading or downloading
 it("never turns an ordinary lookup failure into an outside-file permission", async (context) => {
   const f = fixture(context);
   const { confirm, openInEditor } = desktop();
+  vi.stubGlobal("desktopBridge", { previewLocalChatFile: vi.fn() });
   request.mockRejectedValueOnce(new FileAttachmentRequestError("unavailable"));
   await f.render(view({ environment: "local", text: decision }));
   await f.click("Decision");
   await expect.element(page.getByRole("button", { name: "Retry" })).toBeVisible();
   expect(page.getByRole("button", { name: "Open externally" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "Open in Cafe Code" }).query()).toBeNull();
   expect(confirm).not.toHaveBeenCalled();
   expect(openInEditor).not.toHaveBeenCalled();
 });
@@ -224,12 +308,13 @@ it("never turns an ordinary lookup failure into an outside-file permission", asy
 it("keeps remote outside links copy-only even when this computer has an editor", async (context) => {
   const f = fixture(context);
   const { confirm, openInEditor } = desktop();
+  vi.stubGlobal("desktopBridge", { previewLocalChatFile: vi.fn() });
   appearance("light", 80);
   request.mockImplementation(outside);
   await f.render(view({ text: decision, preview: false }));
   await f.click("Decision");
   await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
-  for (const name of [/^Reveal in /, "Open externally", "Download"])
+  for (const name of [/^Reveal in /, "Open in Cafe Code", "Open externally", "Download"])
     expect(page.getByRole("button", { name }).query()).toBeNull();
   expect(confirm).not.toHaveBeenCalled();
   expect(openInEditor).not.toHaveBeenCalled();

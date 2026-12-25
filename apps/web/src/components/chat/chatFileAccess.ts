@@ -8,6 +8,7 @@ import {
   type EnvironmentId,
   type LocalApi,
 } from "@cafecode/contracts";
+import { previewFormat } from "@cafecode/shared/chatFilePreview";
 import { uiText } from "@cafecode/shared/i18n";
 import * as Schema from "effect/Schema";
 import { admitChatFileTransfer } from "../../attachments/imageTransfer";
@@ -33,6 +34,31 @@ export type ChatFileTarget =
   | ChatFileInfo
   | ({ kind: "outside-workspace" } & Pick<ChatFileInfo, "path" | "name" | "line" | "column">);
 
+// Only the primary desktop can resolve a local path. An older preload or
+// a saved server must keep the existing external/copy-only behavior.
+export function canPreviewLocalFile(environmentId: EnvironmentId, name: string) {
+  return (
+    getLocalShellCapabilities(environmentId).canOpenLocalEditor &&
+    typeof window.desktopBridge?.previewLocalChatFile === "function" &&
+    previewFormat(name) !== "download"
+  );
+}
+
+// Never infer an outside destination from a cwd, a relative link, or a path
+// sent back by a server. Use the same absolute source for routing and consent.
+export function absoluteChatFileLink(source: string) {
+  const link = resolveMarkdownFileLinkMeta(source);
+  if (
+    !link ||
+    !/^(?:\/(?![\\/])|[a-z]:\/)/iu.test(link.filePath) ||
+    /[\p{Cc}\p{Cf}\\]/u.test(link.filePath) ||
+    link.filePath.split("/").some((part) => part.startsWith(".")) ||
+    !link.basename
+  )
+    return null;
+  return link;
+}
+
 function requestFile(
   { environmentId, request }: ChatFileSelection,
   signal: AbortSignal,
@@ -57,17 +83,8 @@ export async function inspectFile(
   );
   signal.throwIfAborted();
   if ("kind" in info) {
-    // No server-supplied path or guessed current directory. Only the absolute
-    // link the user clicked can be offered for a separate, confirmed action.
-    const link = resolveMarkdownFileLinkMeta(selection.request.source);
-    if (
-      !link ||
-      !/^(?:\/(?![\\/])|[a-z]:\/)/iu.test(link.filePath) ||
-      /[\p{Cc}\p{Cf}\\]/u.test(link.filePath) ||
-      link.filePath.split("/").some((part) => part.startsWith(".")) ||
-      !link.basename
-    )
-      throw new FileAttachmentRequestError("unavailable");
+    const link = absoluteChatFileLink(selection.request.source);
+    if (!link) throw new FileAttachmentRequestError("unavailable");
     return {
       kind: info.kind,
       path: link.filePath,
