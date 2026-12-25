@@ -172,6 +172,21 @@ describe("openInPreferredEditor", () => {
     expect(openPath).not.toHaveBeenCalled();
   });
 
+  it("rechecks the chat owner after native association consent", async () => {
+    const { api, confirm, openPath, openInEditor } = makeApi("system-default");
+    const action = new AbortController();
+    confirm.mockImplementationOnce(async () => {
+      action.abort();
+      return true;
+    });
+    await expect(
+      openInPreferredEditor(api, "/repo/program.sh", () => action.signal.throwIfAborted()),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(openPath).not.toHaveBeenCalled();
+    expect(openInEditor).not.toHaveBeenCalled();
+  });
+
   it("does not open or replay an association if consent fails", async () => {
     const { api, openPath, openInEditor, confirm } = makeApi("system-default");
     const failure = new Error("Confirmation is unavailable");

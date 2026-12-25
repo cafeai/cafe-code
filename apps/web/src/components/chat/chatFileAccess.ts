@@ -2,10 +2,13 @@ import {
   CHAT_FILES_PATH,
   CHAT_FILE_MAX_BYTES,
   CHAT_FILE_PART_BYTES,
-  ChatFileInfo,
+  ChatFileInspection,
+  type ChatFileInfo,
   type ChatFileRequest,
   type EnvironmentId,
+  type LocalApi,
 } from "@cafecode/contracts";
+import { uiText } from "@cafecode/shared/i18n";
 import * as Schema from "effect/Schema";
 import { admitChatFileTransfer } from "../../attachments/imageTransfer";
 import { fileRequest, readBounded } from "../../attachments/fileAttachments";
@@ -13,6 +16,7 @@ import { FileAttachmentRequestError } from "../../attachments/fileAttachmentErro
 import { getLocalShellCapabilities } from "../../localCapabilities";
 import { readLocalApi } from "../../localApi";
 import { openInPreferredEditor } from "../../editorPreferences";
+import { resolveMarkdownFileLinkMeta } from "../../markdown-links";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
 
 export interface ChatFileSelection {
@@ -21,7 +25,13 @@ export interface ChatFileSelection {
 }
 
 export type FileAction = "copy" | "download" | "external" | "reveal";
-const decodeInfo = Schema.decodeUnknownSync(ChatFileInfo);
+export const outsideWorkspaceMessage = () =>
+  uiText("This file is outside the chat’s workspace. Cafe Code can’t preview or download it.");
+
+const decodeInfo = Schema.decodeUnknownSync(ChatFileInspection);
+export type ChatFileTarget =
+  | ChatFileInfo
+  | ({ kind: "outside-workspace" } & Pick<ChatFileInfo, "path" | "name" | "line" | "column">);
 
 function requestFile(
   { environmentId, request }: ChatFileSelection,
@@ -37,12 +47,35 @@ function requestFile(
   });
 }
 
-export async function inspectFile(selection: ChatFileSelection, signal: AbortSignal) {
+export async function inspectFile(
+  selection: ChatFileSelection,
+  signal: AbortSignal,
+): Promise<ChatFileTarget> {
   const response = await requestFile(selection, signal);
   const info = decodeInfo(
     JSON.parse(new TextDecoder().decode(await readBounded(response, 256 * 1024))),
   );
   signal.throwIfAborted();
+  if ("kind" in info) {
+    // No server-supplied path or guessed current directory. Only the absolute
+    // link the user clicked can be offered for a separate, confirmed action.
+    const link = resolveMarkdownFileLinkMeta(selection.request.source);
+    if (
+      !link ||
+      !/^(?:\/(?![\\/])|[a-z]:\/)/iu.test(link.filePath) ||
+      /[\p{Cc}\p{Cf}\\]/u.test(link.filePath) ||
+      link.filePath.split("/").some((part) => part.startsWith(".")) ||
+      !link.basename
+    )
+      throw new FileAttachmentRequestError("unavailable");
+    return {
+      kind: info.kind,
+      path: link.filePath,
+      name: link.basename,
+      line: link.line ?? null,
+      column: link.column ?? null,
+    };
+  }
   if (
     /[\p{Cc}\p{Cf}]/u.test(info.path) ||
     /[\\/\p{Cc}\p{Cf}]/u.test(info.name) ||
@@ -83,16 +116,35 @@ export async function readChatFile(
   }
 }
 
+// Known project paths and standalone links classified at click time share
+// the same consent text. The path is always visible before native dispatch.
+export function confirmOutsideWorkspaceFile(
+  api: LocalApi,
+  action: "external" | "reveal",
+  targetPath: string,
+) {
+  return api.dialogs.confirm(
+    action === "external"
+      ? uiText("This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?", {
+          value0: targetPath,
+        })
+      : uiText("This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?", {
+          value0: targetPath,
+        }),
+  );
+}
+
 export async function chooseFileAction(
   action: FileAction,
   selection: ChatFileSelection,
-  info: ChatFileInfo,
+  info: ChatFileTarget,
   signal: AbortSignal,
   loaded?: Blob,
 ) {
   signal.throwIfAborted();
   if (action === "copy") return copyTextToClipboard(info.path);
   if (action === "download") {
+    if ("kind" in info) throw new FileAttachmentRequestError("unavailable");
     const blob = loaded ?? (await readChatFile(selection, info, signal));
     signal.throwIfAborted();
     const link = document.createElement("a");
@@ -110,12 +162,23 @@ export async function chooseFileAction(
   // Recheck immediately before native dispatch. A path supplied by a remote
   // environment must never select a local editor or file-manager target.
   const api = readLocalApi();
-  const local = getLocalShellCapabilities(selection.environmentId);
   if (!api) throw new FileAttachmentRequestError("environment-unavailable");
-  if (action === "reveal" && local.canOpenLocalPath) return api.shell.revealPath(info.path);
-  if (action === "external" && local.canOpenLocalEditor) {
-    const position = info.line ? `:${info.line}${info.column ? `:${info.column}` : ""}` : "";
-    return openInPreferredEditor(api, info.path + position);
+  const checkActive = () => {
+    signal.throwIfAborted();
+    const local = getLocalShellCapabilities(selection.environmentId);
+    if (
+      readLocalApi() !== api ||
+      !(action === "reveal" ? local.canOpenLocalPath : local.canOpenLocalEditor)
+    )
+      throw new FileAttachmentRequestError("unavailable");
+  };
+  checkActive();
+  const position = info.line ? `:${info.line}${info.column ? `:${info.column}` : ""}` : "";
+  const target = action === "reveal" ? info.path : info.path + position;
+  if ("kind" in info) {
+    if (!(await confirmOutsideWorkspaceFile(api, action, target))) return;
+    checkActive();
   }
-  throw new FileAttachmentRequestError("unavailable");
+  if (action === "reveal") return api.shell.revealPath(target);
+  return openInPreferredEditor(api, target, checkActive);
 }

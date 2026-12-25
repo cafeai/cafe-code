@@ -3237,6 +3237,7 @@
   "This file could not be downloaded. Please try again.": "This file could not be downloaded. Please try again.",
   "This file could not be previewed. You can still download it.": "This file could not be previewed. You can still download it.",
   "This file exceeds the 64 MiB transfer limit. Open it on the workspace computer.": "This file exceeds the 64 MiB transfer limit. Open it on the workspace computer.",
+  "This file is outside the chat’s workspace. Cafe Code can’t preview or download it.": "This file is outside the chat’s workspace. Cafe Code can’t preview or download it.",
   "This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?": "This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?",
   "This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?": "This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?",
   "This file is too large to preview.": "This file is too large to preview.",

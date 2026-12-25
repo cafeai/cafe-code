@@ -3237,6 +3237,7 @@
   "This file could not be downloaded. Please try again.": "이 파일을 다운로드하지 못했습니다. 다시 시도하세요.",
   "This file could not be previewed. You can still download it.": "이 파일을 미리 보지 못했습니다. 다운로드할 수는 있습니다.",
   "This file exceeds the 64 MiB transfer limit. Open it on the workspace computer.": "파일이 전송 한도인 64 MiB를 초과합니다. 워크스페이스가 있는 컴퓨터에서 열어 주세요.",
+  "This file is outside the chat’s workspace. Cafe Code can’t preview or download it.": "이 파일은 채팅 작업 공간 밖에 있어 Cafe Code에서 미리 보거나 다운로드할 수 없습니다.",
   "This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?": "이 파일은 현재 작업 공간 밖에 있습니다:\n\n{value0}\n\n그래도 열까요?",
   "This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?": "이 파일은 현재 작업 공간 밖에 있습니다:\n\n{value0}\n\n그래도 위치를 표시할까요?",
   "This file is too large to preview.": "파일이 너무 커서 미리 볼 수 없습니다.",

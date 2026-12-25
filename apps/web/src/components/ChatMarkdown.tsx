@@ -64,6 +64,7 @@ import { MermaidBlock } from "./MermaidBlock";
 import { MarkdownTable } from "./MarkdownTableViewer";
 import { MarkdownImage, type MarkdownImageContext } from "./chat/MarkdownImage";
 import { ChatFileContext, ChatFileLink } from "./chat/ChatFileLink";
+import { confirmOutsideWorkspaceFile } from "./chat/chatFileAccess";
 import { MarkdownVideo } from "./chat/MarkdownVideo";
 
 class CodeHighlightErrorBoundary extends React.Component<
@@ -750,16 +751,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
 
     void (async () => {
       if (openPolicy === "confirm") {
-        const confirmed = await api.dialogs.confirm(
-          uiText(
-            "This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?",
-            {
-              value0: targetPath,
-            },
-            undefined,
-            uiLocale,
-          ),
-        );
+        const confirmed = await confirmOutsideWorkspaceFile(api, "external", targetPath);
         if (!confirmed) {
           return;
         }
@@ -798,16 +790,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
 
     void (async () => {
       if (openPolicy === "confirm") {
-        const confirmed = await api.dialogs.confirm(
-          uiText(
-            "This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?",
-            {
-              value0: targetPath,
-            },
-            undefined,
-            uiLocale,
-          ),
-        );
+        const confirmed = await confirmOutsideWorkspaceFile(api, "reveal", filePath);
         if (!confirmed) {
           return;
         }
@@ -826,7 +809,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
         }),
       );
     });
-  }, [canRevealLocalPath, filePath, handleCopy, openPolicy, targetPath, uiLocale]);
+  }, [canRevealLocalPath, filePath, handleCopy, openPolicy, uiLocale]);
 
   const handleContextMenu = useCallback(
     async (event: ReactMouseEvent<HTMLAnchorElement>) => {

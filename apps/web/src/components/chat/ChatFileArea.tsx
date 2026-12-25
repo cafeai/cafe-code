@@ -11,10 +11,16 @@ import {
   type ReactNode,
 } from "react";
 import { useUiLocale } from "~/i18n";
+import { readFileAttachmentErrorCode } from "../../attachments/fileAttachmentErrors";
 import { getLocalShellCapabilities } from "../../localCapabilities";
 import { ResizableRightPanel } from "../ResizableRightPanel";
 import { toastManager } from "../ui/toast";
-import { inspectFile, chooseFileAction, type ChatFileSelection } from "./chatFileAccess";
+import {
+  inspectFile,
+  chooseFileAction,
+  outsideWorkspaceMessage,
+  type ChatFileSelection,
+} from "./chatFileAccess";
 
 const ChatFileDrawer = lazy(() => import("./ChatFileDrawer"));
 
@@ -104,7 +110,20 @@ export function ChatFileArea({
       const controller = new AbortController();
       pending.current = controller;
       void inspectFile(file, controller.signal)
-        .then((info) => chooseFileAction(choice, file, info, controller.signal))
+        .then((info) => {
+          controller.signal.throwIfAborted();
+          // The link menu opens before any inspection. A download request
+          // may explain the boundary, but must never launch another app.
+          if (choice === "download" && "kind" in info) {
+            toastManager.add({
+              type: "error",
+              title: uiText("File action unavailable", undefined, undefined, locale),
+              description: outsideWorkspaceMessage(),
+            });
+            return;
+          }
+          return chooseFileAction(choice, file, info, controller.signal);
+        })
         .then(() => {
           if (choice === "copy" && !controller.signal.aborted)
             toastManager.add({
@@ -112,17 +131,25 @@ export function ChatFileArea({
               title: uiText("Full path copied", undefined, undefined, locale),
             });
         })
-        .catch(() => {
+        .catch((error) => {
           if (!controller.signal.aborted)
             toastManager.add({
               type: "error",
               title: uiText("File action unavailable", undefined, undefined, locale),
-              description: uiText(
-                "Preview the file to check its location and availability.",
-                undefined,
-                undefined,
-                locale,
-              ),
+              description:
+                readFileAttachmentErrorCode(error) === "unavailable"
+                  ? uiText(
+                      "File unavailable. It may have changed, moved, or be outside this chat’s workspace.",
+                      undefined,
+                      undefined,
+                      locale,
+                    )
+                  : uiText(
+                      "Preview the file to check its location and availability.",
+                      undefined,
+                      undefined,
+                      locale,
+                    ),
             });
         });
     },

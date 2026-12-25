@@ -9,7 +9,7 @@
   },
   " (outside workspace)": {
     "message": " (outside workspace)",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:920"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:903"]
   },
   " (pending)": {
     "message": " (pending)",
@@ -984,9 +984,9 @@
   "An error occurred.": {
     "message": "An error occurred.",
     "locations": [
-      "apps/web/src/components/ChatMarkdown.tsx:727",
-      "apps/web/src/components/ChatMarkdown.tsx:777",
-      "apps/web/src/components/ChatMarkdown.tsx:825",
+      "apps/web/src/components/ChatMarkdown.tsx:728",
+      "apps/web/src/components/ChatMarkdown.tsx:769",
+      "apps/web/src/components/ChatMarkdown.tsx:808",
       "apps/web/src/components/PlanSidebar.tsx:95",
       "apps/web/src/components/Sidebar.tsx:2899"
     ]
@@ -1834,7 +1834,7 @@
   },
   "Cafe Code couldn’t render this file.": {
     "message": "Cafe Code couldn’t render this file.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:244"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:250"]
   },
   "Cafe Code data profile could not start": {
     "message": "Cafe Code data profile could not start",
@@ -2891,7 +2891,7 @@
   },
   "Close preview": {
     "message": "Close preview",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:370"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:396"]
   },
   "Close tab": {
     "message": "Close tab",
@@ -3308,7 +3308,7 @@
   },
   "Computer Use": {
     "message": "Computer Use",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:356"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:357"]
   },
   "Computer Use with Codex": {
     "message": "Computer Use with Codex",
@@ -3659,8 +3659,8 @@
   "Copied": {
     "message": "Copied",
     "locations": [
-      "apps/web/src/components/ChatMarkdown.tsx:268",
-      "apps/web/src/components/ChatMarkdown.tsx:273",
+      "apps/web/src/components/ChatMarkdown.tsx:269",
+      "apps/web/src/components/ChatMarkdown.tsx:274",
       "apps/web/src/components/MermaidBlock.tsx:446",
       "apps/web/src/components/ThreadSecretsDialog.tsx:582",
       "apps/web/src/components/chat/MessageCopyButton.tsx:58",
@@ -3744,8 +3744,8 @@
   "Copy code": {
     "message": "Copy code",
     "locations": [
-      "apps/web/src/components/ChatMarkdown.tsx:269",
-      "apps/web/src/components/ChatMarkdown.tsx:274",
+      "apps/web/src/components/ChatMarkdown.tsx:270",
+      "apps/web/src/components/ChatMarkdown.tsx:275",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:224",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:736",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:752",
@@ -3774,7 +3774,7 @@
   },
   "Copy full path": {
     "message": "Copy full path",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:853"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:836"]
   },
   "Copy full trace ID": {
     "message": "Copy full trace ID",
@@ -3850,7 +3850,7 @@
   },
   "Copy relative path": {
     "message": "Copy relative path",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:851"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:834"]
   },
   "Copy selected text as": {
     "message": "Copy selected text as",
@@ -4557,7 +4557,7 @@
   },
   "Couldn’t load this file from the workspace.": {
     "message": "Couldn’t load this file from the workspace.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:275"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:301"]
   },
   "Couldn’t refresh. Showing the last loaded transcript.": {
     "message": "Couldn’t refresh. Showing the last loaded transcript.",
@@ -5532,7 +5532,7 @@
   },
   "Download this file to view its contents.": {
     "message": "Download this file to view its contents.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:234"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:240"]
   },
   "Download {value0}": {
     "message": "Download {value0}",
@@ -6210,7 +6210,7 @@
   },
   "Expand preview": {
     "message": "Expand preview",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:363"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:389"]
   },
   "Expand queued message": {
     "message": "Expand queued message",
@@ -6386,11 +6386,11 @@
   },
   "Failed to copy full path": {
     "message": "Failed to copy full path",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:722"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:723"]
   },
   "Failed to copy relative path": {
     "message": "Failed to copy relative path",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:723"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:724"]
   },
   "Failed to create pairing URL.": {
     "message": "Failed to create pairing URL.",
@@ -6668,8 +6668,9 @@
   "File action unavailable": {
     "message": "File action unavailable",
     "locations": [
-      "apps/web/src/components/chat/ChatFileArea.tsx:119",
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:438"
+      "apps/web/src/components/chat/ChatFileArea.tsx:120",
+      "apps/web/src/components/chat/ChatFileArea.tsx:138",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:464"
     ]
   },
   "File change needs approval": {
@@ -6683,8 +6684,8 @@
   "File preview": {
     "message": "File preview",
     "locations": [
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:316",
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:330"
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:342",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:356"
     ]
   },
   "File read": {
@@ -6697,7 +6698,10 @@
   },
   "File unavailable. It may have changed, moved, or be outside this chat’s workspace.": {
     "message": "File unavailable. It may have changed, moved, or be outside this chat’s workspace.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:267"]
+    "locations": [
+      "apps/web/src/components/chat/ChatFileArea.tsx:141",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:293"
+    ]
   },
   "File-change approval requested": {
     "message": "File-change approval requested",
@@ -6941,8 +6945,8 @@
   "Full path copied": {
     "message": "Full path copied",
     "locations": [
-      "apps/web/src/components/ChatMarkdown.tsx:712",
-      "apps/web/src/components/chat/ChatFileArea.tsx:112"
+      "apps/web/src/components/ChatMarkdown.tsx:713",
+      "apps/web/src/components/chat/ChatFileArea.tsx:131"
     ]
   },
   "Full plan": {
@@ -8127,8 +8131,8 @@
   "Loading file…": {
     "message": "Loading file…",
     "locations": [
-      "apps/web/src/components/chat/ChatFileArea.tsx:144",
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:157"
+      "apps/web/src/components/chat/ChatFileArea.tsx:171",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:159"
     ]
   },
   "Loading image…": {
@@ -9077,7 +9081,7 @@
     "message": "No available editors found.",
     "locations": [
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1668",
-      "apps/web/src/editorPreferences.ts:205",
+      "apps/web/src/editorPreferences.ts:210",
       "apps/web/src/routes/__root.tsx:714"
     ]
   },
@@ -9768,13 +9772,13 @@
   "Open file": {
     "message": "Open file",
     "locations": [
-      "apps/web/src/components/ChatMarkdown.tsx:843",
+      "apps/web/src/components/ChatMarkdown.tsx:826",
       "apps/web/src/components/settings/AgentsSettings.tsx:478"
     ]
   },
   "Open file is unavailable": {
     "message": "Open file is unavailable",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:746"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:747"]
   },
   "Open file links in": {
     "message": "Open file links in",
@@ -9794,11 +9798,11 @@
   },
   "Open in {fileManager}": {
     "message": "Open in {fileManager}",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:617"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:618"]
   },
   "Open in {fileManager} is unavailable": {
     "message": "Open in {fileManager} is unavailable",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:794"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:786"]
   },
   "Open in {value0}": {
     "message": "Open in {value0}",
@@ -10587,7 +10591,7 @@
   "Preview": {
     "message": "Preview",
     "locations": [
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:384",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:410",
       "apps/web/src/components/settings/RenderPluginSettings.tsx:51",
       "apps/web/src/components/settings/SettingsPanels.tsx:913"
     ]
@@ -10610,7 +10614,7 @@
   },
   "Preview the file to check its location and availability.": {
     "message": "Preview the file to check its location and availability.",
-    "locations": ["apps/web/src/components/chat/ChatFileArea.tsx:120"]
+    "locations": ["apps/web/src/components/chat/ChatFileArea.tsx:147"]
   },
   "Preview {value0}": {
     "message": "Preview {value0}",
@@ -11249,7 +11253,7 @@
   },
   "Reconnect as the server owner to open workspace files.": {
     "message": "Reconnect as the server owner to open workspace files.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:260"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:286"]
   },
   "Reconnect required": {
     "message": "Reconnect required",
@@ -11472,7 +11476,7 @@
   },
   "Relative path copied": {
     "message": "Relative path copied",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:713"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:714"]
   },
   "Relative paths require an active project.": {
     "message": "Relative paths require an active project.",
@@ -12124,7 +12128,7 @@
   },
   "Restore preview": {
     "message": "Restore preview",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:362"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:388"]
   },
   "Restore protected connection checks?": {
     "message": "Restore protected connection checks?",
@@ -12152,7 +12156,7 @@
       "apps/web/src/codexRecovery.ts:573",
       "apps/web/src/components/ThreadSecretsDialog.tsx:341",
       "apps/web/src/components/chat/ChatComposer.tsx:791",
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:283",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:309",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
       "apps/web/src/components/chat/MarkdownImage.tsx:67",
       "apps/web/src/components/chat/MarkdownVideo.tsx:141",
@@ -13778,7 +13782,7 @@
     "message": "Source",
     "locations": [
       "apps/web/src/components/MermaidBlock.tsx:428",
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:393",
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:419",
       "apps/web/src/components/chat/ProviderDiagnosticWorkEntry.tsx:430",
       "apps/web/src/providerDiagnostic.ts:477"
     ]
@@ -14442,7 +14446,7 @@
   },
   "Template": {
     "message": "Template",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:357"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:358"]
   },
   "Terminal": {
     "message": "Terminal",
@@ -14943,7 +14947,7 @@
   },
   "The server is busy. Try again shortly.": {
     "message": "The server is busy. Try again shortly.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:274"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:300"]
   },
   "The server rejected the push subscription.": {
     "message": "The server rejected the push subscription.",
@@ -14999,7 +15003,7 @@
   },
   "The system default may run code or launch an application for this path:\n\n{path}\n\nOpen with the system default?": {
     "message": "The system default may run code or launch an application for this path:\n\n{path}\n\nOpen with the system default?",
-    "locations": ["apps/web/src/editorPreferences.ts:184"]
+    "locations": ["apps/web/src/editorPreferences.ts:188"]
   },
   "The system prompt file was not opened.": {
     "message": "The system prompt file was not opened.",
@@ -15266,19 +15270,23 @@
   },
   "This file exceeds the 64 MiB transfer limit. Open it on the workspace computer.": {
     "message": "This file exceeds the 64 MiB transfer limit. Open it on the workspace computer.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:238"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:244"]
+  },
+  "This file is outside the chat’s workspace. Cafe Code can’t preview or download it.": {
+    "message": "This file is outside the chat’s workspace. Cafe Code can’t preview or download it.",
+    "locations": ["apps/web/src/components/chat/chatFileAccess.ts:29"]
   },
   "This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?": {
     "message": "This file is outside the current workspace:\n\n{value0}\n\nOpen it anyway?",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:754"]
+    "locations": ["apps/web/src/components/chat/chatFileAccess.ts:128"]
   },
   "This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?": {
     "message": "This file is outside the current workspace:\n\n{value0}\n\nReveal it anyway?",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:802"]
+    "locations": ["apps/web/src/components/chat/chatFileAccess.ts:131"]
   },
   "This file is too large to preview.": {
     "message": "This file is too large to preview.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:237"]
+    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:243"]
   },
   "This file was removed before its upload finished.": {
     "message": "This file was removed before its upload finished.",
@@ -15957,7 +15965,7 @@
   },
   "Unable to open file": {
     "message": "Unable to open file",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:773"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:765"]
   },
   "Unable to open file.": {
     "message": "Unable to open file.",
@@ -15965,7 +15973,7 @@
   },
   "Unable to open in {fileManager}": {
     "message": "Unable to open in {fileManager}",
-    "locations": ["apps/web/src/components/ChatMarkdown.tsx:821"]
+    "locations": ["apps/web/src/components/ChatMarkdown.tsx:804"]
   },
   "Unable to open keybindings file": {
     "message": "Unable to open keybindings file",

@@ -1,12 +1,16 @@
 # Markdown file actions
 
 Created: 2026-10-02 16:43:01 JST (UTC+0900)
-Last updated: 2026-10-02 17:29:19 JST (UTC+0900)
+Last updated: 2026-12-25 JST (UTC+0900)
 Implementation status: complete. Verification commands and the separate native GUI acceptance boundary are documented below; platform CI results belong to the tested PR revision.
 
 Cafe's chat renderer recognizes filesystem destinations and presents the existing user-initiated Open, Reveal and copy-path actions. This is not a new file-management interface or a filesystem sandbox. It does not create, modify or delete files, and provider text never grants a native shell capability.
 
 ## Responsibilities and boundaries
+
+Standalone chats keep their workspace directory on the server. For a saved assistant link with a valid absolute destination outside that directory, the authenticated inspection endpoint returns only an `outside-workspace` classification. It never checks whether that file exists or returns its bytes. File parts, protected paths, missing workspace files and stale or unrelated messages remain unavailable. Absolute links inside the registered workspace keep the usual preview and download behavior.
+
+For an outside link the desktop derives the path from the original click and asks before opening it in the preferred editor or revealing it. The drawer explains the boundary and offers the available actions. Remote clients can copy the path. A failed lookup alone cannot trigger an external open, and switching chats or servers retires pending consent.
 
 Markdown parsing and rendering own link syntax, escaping and sanitized destinations. `markdown-links.ts` owns file-target classification, position suffixes and workspace presentation. Math normalization must preserve Markdown destinations rather than interpreting escaped parentheses in a filename as TeX delimiters. Source recovery must occur before the common URL safety transform; it must not resurrect a rejected destination in a rendering callback.
 

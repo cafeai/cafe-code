@@ -6,6 +6,7 @@ import {
   CHAT_FILE_MAX_BYTES,
   CHAT_FILE_PART_BYTES,
   ChatFileInfo,
+  type ChatFileInspection,
   ChatFileRequest,
   ThreadId,
 } from "@cafecode/contracts";
@@ -101,12 +102,10 @@ function resolveFile(source: string, roots: readonly string[]) {
   )
     throw new Error("invalid path");
   const target = path.isAbsolute(file) ? path.normalize(file) : path.resolve(roots[0]!, file);
-  const root = roots.find((candidate) => {
-    if (!path.isAbsolute(candidate) || /^[\\/]{2}/u.test(candidate)) return false;
-    const relative = path.relative(candidate, target);
-    if (!relative || path.isAbsolute(relative)) return false;
+  const allowedParts = (relative: string) => {
     const parts = relative.split(path.sep);
     return (
+      relative.length > 0 &&
       parts.length <= 96 &&
       !parts.some(
         (part) =>
@@ -118,8 +117,26 @@ function resolveFile(source: string, roots: readonly string[]) {
           ),
       )
     );
+  };
+  let contained = false;
+  const root = roots.find((candidate) => {
+    if (!path.isAbsolute(candidate) || /^[\\/]{2}/u.test(candidate)) return false;
+    const relative = path.relative(candidate, target);
+    if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep))
+      return false;
+    contained = true;
+    return allowedParts(relative);
   });
-  if (!root) throw new Error("outside workspace");
+  // A protected or missing workspace file must never be reclassified as an
+  // external link. Only an explicit absolute destination outside every root
+  // qualifies, with the same exclusions and no stat, realpath or open.
+  if (
+    !root &&
+    (contained ||
+      !path.isAbsolute(file) ||
+      !allowedParts(target.slice(path.parse(target).root.length)))
+  )
+    throw new Error("invalid path");
   return {
     target,
     root,
@@ -167,51 +184,60 @@ const serve = (input: ChatFileRequest) =>
     const { target, root, line, column } = yield* Effect.try(() =>
       resolveFile(input.source, before.roots),
     );
-    const response = yield* Effect.tryPromise(() =>
-      withWorkspaceFile(target, [root], Number.MAX_SAFE_INTEGER, async (handle, sizeBytes) => {
-        const stat = await handle.stat({ bigint: true });
-        if (stat.nlink !== 1n) return refuse(404);
-        // Detect replacement between parts. This token binds identity, not
-        // authority: every part repeats session, saved-link and root validation.
-        const revision = createHash("sha256")
-          .update(
-            JSON.stringify([
-              input.threadId,
-              input.messageId,
-              input.source,
-              target,
-              root,
-              ...[stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String),
-            ]),
+    // Preserve both ownership checks for the classification. There is no
+    // outside-workspace transfer, even with a revision from a different file.
+    const response = !root
+      ? input.part
+        ? refuse(404)
+        : HttpServerResponse.jsonUnsafe(
+            { kind: "outside-workspace" } satisfies ChatFileInspection,
+            { headers },
           )
-          .digest("hex");
-        if (!input.part) {
-          const info = decodeInfo({
-            path: target,
-            name: path.basename(target),
-            sizeBytes,
-            revision,
-            line,
-            column,
-          });
-          return HttpServerResponse.jsonUnsafe(info, { headers });
-        }
-        if (sizeBytes > CHAT_FILE_MAX_BYTES) return refuse(413);
-        const { offset } = input.part;
-        if (
-          revision !== input.part.revision ||
-          offset >= sizeBytes ||
-          offset % CHAT_FILE_PART_BYTES !== 0
-        )
-          return refuse(404);
-        const bytes = new Uint8Array(Math.min(CHAT_FILE_PART_BYTES, sizeBytes - offset));
-        if ((await readFully(handle, bytes, offset)) !== bytes.length) return refuse(404);
-        return HttpServerResponse.uint8Array(bytes, {
-          contentType: "application/octet-stream",
-          headers: { ...headers, "content-disposition": "attachment" },
-        });
-      }),
-    ).pipe(Effect.uninterruptible);
+      : yield* Effect.tryPromise(() =>
+          withWorkspaceFile(target, [root], Number.MAX_SAFE_INTEGER, async (handle, sizeBytes) => {
+            const stat = await handle.stat({ bigint: true });
+            if (stat.nlink !== 1n) return refuse(404);
+            // Detect replacement between parts. This token binds identity, not
+            // authority: every part repeats session, saved-link and root validation.
+            const revision = createHash("sha256")
+              .update(
+                JSON.stringify([
+                  input.threadId,
+                  input.messageId,
+                  input.source,
+                  target,
+                  root,
+                  ...[stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String),
+                ]),
+              )
+              .digest("hex");
+            if (!input.part) {
+              const info = decodeInfo({
+                path: target,
+                name: path.basename(target),
+                sizeBytes,
+                revision,
+                line,
+                column,
+              });
+              return HttpServerResponse.jsonUnsafe(info, { headers });
+            }
+            if (sizeBytes > CHAT_FILE_MAX_BYTES) return refuse(413);
+            const { offset } = input.part;
+            if (
+              revision !== input.part.revision ||
+              offset >= sizeBytes ||
+              offset % CHAT_FILE_PART_BYTES !== 0
+            )
+              return refuse(404);
+            const bytes = new Uint8Array(Math.min(CHAT_FILE_PART_BYTES, sizeBytes - offset));
+            if ((await readFully(handle, bytes, offset)) !== bytes.length) return refuse(404);
+            return HttpServerResponse.uint8Array(bytes, {
+              contentType: "application/octet-stream",
+              headers: { ...headers, "content-disposition": "attachment" },
+            });
+          }),
+        ).pipe(Effect.uninterruptible);
     // A deletion, workspace move or message edit during IO invalidates this read.
     const after = yield* getOwner(input);
     return after &&

@@ -37,3 +37,12 @@ export const ChatFileInfo = Schema.Struct({
   column: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
 });
 export type ChatFileInfo = typeof ChatFileInfo.Type;
+
+// A chat with no renderer cwd can still contain absolute links. The server
+// can classify the saved destination without probing anything beyond the
+// workspace. Only an in-workspace file has metadata or a readable revision.
+export const ChatFileInspection = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("outside-workspace") }),
+  ChatFileInfo,
+]);
+export type ChatFileInspection = typeof ChatFileInspection.Type;

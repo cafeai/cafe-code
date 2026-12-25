@@ -32,6 +32,8 @@ const config = ServerConfig.layerTest(process.cwd(), { prefix: "chat-files-test-
   Layer.provide(NodeServices.layer),
 );
 const time = "2026-01-30T00:00:00.000Z";
+// Use URL slashes even for Windows drives, as in rendered Markdown.
+const href = (file: string) => pathToFileURL(file).pathname.replace(/^\/([a-z]:\/)/iu, "$1");
 // Validate the actual wire response, including the revision required for the next read.
 const decodeInfo = Schema.decodeUnknownSync(ChatFileInfo);
 const readInfo = (response: Response) =>
@@ -82,6 +84,55 @@ const insert = (id: string, projectId: string | null, text: string) =>
   });
 
 it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links", (it) => {
+  it.effect(
+    "classifies a standalone chat’s absolute links without disclosing or reading outside files",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* makeStandaloneWorkspaceStore;
+        const base = (yield* ServerConfig).baseDir;
+        // An existing document and a nonexistent one must be indistinguishable.
+        const external = path.join(base, "elsewhere.md");
+        const saved = href(external) + "#L8C4";
+        const absent = href(path.join(base, "missing.md"));
+        const secret = href(path.join(base, ".env"));
+        yield* Effect.promise(() => writeFile(external, "private"));
+        yield* insert(
+          "separate",
+          null,
+          [saved, absent, secret].map((url) => "[Decision](<" + url + ">)").join("\n"),
+        );
+        assert.equal((yield* request("separate", saved)).status, 404);
+        const root = yield* store.resolve(ThreadId.make("separate"));
+        for (const source of [saved, absent]) {
+          const result = yield* request("separate", source);
+          assert.equal(result.status, 200);
+          assert.deepEqual(yield* Effect.promise(() => result.json()), {
+            kind: "outside-workspace",
+          });
+          assert.equal(
+            (yield* request("separate", source, { part: { revision: "0".repeat(64), offset: 0 } }))
+              .status,
+            404,
+          );
+        }
+        assert.equal((yield* request("separate", saved, { role: "guest" })).status, 403);
+        assert.equal((yield* request("separate", saved, { rotated: true })).status, 403);
+        assert.equal((yield* request("separate", saved, { messageId: "other" })).status, 404);
+        assert.equal((yield* request("separate", href(external))).status, 404);
+        assert.equal((yield* request("separate", secret)).status, 404);
+
+        // Standalone absolute links inside the registered workspace still
+        // support previews. A failed lookup there remains a plain refusal.
+        const inside = path.join(root, "file.md");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE projection_thread_messages SET text=${"[File](<" + href(inside) + ">)"} WHERE thread_id='separate'`;
+        assert.equal((yield* request("separate", href(inside))).status, 404);
+        yield* Effect.promise(() => writeFile(inside, "ok"));
+        const info = yield* readInfo(yield* request("separate", href(inside)));
+        assert.equal(info.path, inside);
+      }),
+  );
+
   it.effect(
     "opens old standalone links without a current provider and refuses stale versions",
     () =>
@@ -153,7 +204,7 @@ it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links",
         yield* insert("project", "p", text);
         for (const bad of [...forbidden, "example.md", "not-linked.md"])
           assert.equal((yield* request("project", bad)).status, 404);
-        const source = fileUrl.pathname.replace(/^\/([a-z]:\/)/iu, "$1");
+        const source = href(archive);
         assert.equal((yield* request("project", source)).status, 200);
         assert.equal((yield* request("project", "archive.zip:3")).status, 200);
         const metadata = yield* request("project", "archive.zip");

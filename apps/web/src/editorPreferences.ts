@@ -159,6 +159,9 @@ export function resolveAndPersistPreferredEditor(
 export async function openInPreferredEditor(
   api: LocalApi,
   targetPath: string,
+  // A chat link can be retired while settings or native consent are pending.
+  // Only its caller knows whether the original pane still owns the action.
+  checkActive?: () => void,
 ): Promise<EditorId | null> {
   const { availableEditors, clientSettings } = await api.server.getConfig();
   let defaultEditor = clientSettings.defaultEditor;
@@ -174,6 +177,7 @@ export async function openInPreferredEditor(
   } else if (hasAuthoritativeMachineSettings()) {
     defaultEditor = getMachineSettingsSnapshot().defaultEditor;
   }
+  checkActive?.();
   if (defaultEditor === "system-default") {
     // Native associations accept filesystem paths, not editor line/column
     // syntax. Parsing from the end preserves Windows drive-letter colons.
@@ -189,6 +193,7 @@ export async function openInPreferredEditor(
       // Declining is a completed user decision. Never retry through an editor
       // or another association, and never treat cancellation as an open error.
       if (!confirmed) return null;
+      checkActive?.();
     }
     await api.shell.openPath(path);
     return "file-manager";

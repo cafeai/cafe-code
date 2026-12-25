@@ -1,4 +1,4 @@
-import { CHAT_FILE_MAX_BYTES, type ChatFileInfo } from "@cafecode/contracts";
+import { CHAT_FILE_MAX_BYTES } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
 import {
   Check,
@@ -38,8 +38,10 @@ import { ChatFileDocument } from "./ChatFileDocument";
 import {
   chooseFileAction,
   inspectFile,
+  outsideWorkspaceMessage,
   readChatFile,
   type ChatFileSelection,
+  type ChatFileTarget,
   type FileAction,
 } from "./chatFileAccess";
 import { decodePreview, previewKind, type PreviewContent } from "./chatFilePreview";
@@ -170,7 +172,7 @@ function DrawerContent({
   const locale = useUiLocale();
   const labels = useFileLabels();
   const local = getLocalShellCapabilities(file.environmentId);
-  const [info, setInfo] = useState<ChatFileInfo | null>(null);
+  const [info, setInfo] = useState<ChatFileTarget | null>(null);
   const [loaded, setLoaded] = useState<{ view: PreviewContent; blob?: Blob } | null>(null);
   const [failure, setFailure] = useState<FileAttachmentErrorCode | null>(null);
   const [source, setSource] = useState(false);
@@ -195,6 +197,9 @@ function DrawerContent({
       const metadata = await inspectFile(file, signal);
       signal.throwIfAborted();
       setInfo(metadata);
+      // An external destination has no file revision or byte authority. Keep
+      // it actionable without starting a transfer or a native consent prompt.
+      if ("kind" in metadata) return;
       setSource(metadata.line !== null);
       const kind = previewKind(metadata);
       if (kind === "large" || kind === "download") {
@@ -224,7 +229,8 @@ function DrawerContent({
     }
   };
   const view = loaded?.view;
-  const canDownload = info && info.sizeBytes <= CHAT_FILE_MAX_BYTES;
+  const outside = info && "kind" in info;
+  const canDownload = info && !outside && info.sizeBytes <= CHAT_FILE_MAX_BYTES;
   const downloadDisabled = busy || (!loaded && !failure);
   const unavailable = (
     <div className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center text-sm text-muted-foreground">
@@ -252,6 +258,26 @@ function DrawerContent({
     </div>
   );
   const render = () => {
+    if (outside)
+      return (
+        <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center text-sm">
+          <p role="status" className="text-muted-foreground">
+            {outsideWorkspaceMessage()}
+          </p>
+          <code
+            dir="ltr"
+            className="max-w-full break-all rounded-md bg-muted px-2 py-1 text-left text-xs"
+          >
+            {info.path}
+          </code>
+          {local.canOpenLocalEditor ? (
+            <Button size="sm" disabled={busy} onClick={() => void act("external")}>
+              <ExternalLink />
+              {labels.external}
+            </Button>
+          ) : null}
+        </div>
+      );
     if (failure && failure !== "invalid-preview")
       return (
         <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center text-sm">
@@ -329,7 +355,7 @@ function DrawerContent({
             <h2 className="truncate text-sm font-medium" title={info?.path}>
               {info?.name ?? uiText("File preview", undefined, undefined, locale)}
             </h2>
-            {info ? (
+            {info && !outside ? (
               <p
                 className="truncate text-xs tabular-nums text-muted-foreground"
                 title={file.request.source}
@@ -394,7 +420,7 @@ function DrawerContent({
               </Button>
             </div>
           ) : null}
-          {local.canOpenLocalEditor ? (
+          {local.canOpenLocalEditor && !outside ? (
             <IconButton
               disabled={busy}
               icon={ExternalLink}

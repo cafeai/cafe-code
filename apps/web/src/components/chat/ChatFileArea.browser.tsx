@@ -1,9 +1,20 @@
 import "../../index.css";
-import { CHAT_FILES_PATH, EnvironmentId, type ChatFileRequest } from "@cafecode/contracts";
+import {
+  CHAT_FILES_PATH,
+  EnvironmentId,
+  type ChatFileRequest,
+  type ExecutionEnvironmentDescriptor,
+  type LocalApi,
+} from "@cafecode/contracts";
 import { setUiLocale } from "@cafecode/shared/i18n";
 import { afterEach, beforeEach, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
 import { applyInterfaceScalePercent } from "../../interfaceScale";
+import {
+  readPrimaryEnvironmentDescriptor,
+  writePrimaryEnvironmentDescriptor,
+} from "../../environments/primary";
+import { __resetLocalApiForTests } from "../../localApi";
 import { FileAttachmentRequestError } from "../../attachments/fileAttachmentErrors";
 import { createChatViewFixtureRetirement } from "../chatViewFixtureRetirement.test.fixture";
 import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
@@ -43,6 +54,26 @@ const root = document.documentElement;
 const originalSize = root.style.fontSize;
 const originalTheme = localStorage.getItem("cafe-code:theme");
 const originalDark = root.classList.contains("dark");
+const originalPrimary = readPrimaryEnvironmentDescriptor();
+function desktop() {
+  const confirm = vi.fn<LocalApi["dialogs"]["confirm"]>().mockResolvedValue(true);
+  const openInEditor = vi.fn<LocalApi["shell"]["openInEditor"]>().mockResolvedValue(undefined);
+  const revealPath = vi.fn<LocalApi["shell"]["revealPath"]>().mockResolvedValue(undefined);
+  writePrimaryEnvironmentDescriptor({
+    environmentId: EnvironmentId.make("local"),
+  } as ExecutionEnvironmentDescriptor);
+  vi.stubGlobal("nativeApi", {
+    dialogs: { confirm },
+    server: {
+      getConfig: async () => ({
+        availableEditors: ["vscode"],
+        clientSettings: { defaultEditor: "vscode" },
+      }),
+    },
+    shell: { openInEditor, revealPath },
+  });
+  return { confirm, openInEditor, revealPath };
+}
 function appearance(theme: "dark" | "light", scale: number) {
   localStorage.setItem("cafe-code:theme", theme);
   root.classList.toggle("dark", theme === "dark");
@@ -83,6 +114,9 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await owner.retire();
+  vi.unstubAllGlobals();
+  await __resetLocalApiForTests();
+  writePrimaryEnvironmentDescriptor(originalPrimary);
   root.style.fontSize = originalSize;
   root.classList.toggle("dark", originalDark);
   if (originalTheme === null) localStorage.removeItem("cafe-code:theme");
@@ -94,15 +128,18 @@ afterEach(async () => {
 function view({
   environment = "remote",
   width = 960,
-}: { environment?: string; width?: number } = {}) {
+  preview = true,
+  text,
+}: { environment?: string; width?: number; preview?: boolean; text?: string } = {}) {
   const environmentId = EnvironmentId.make(environment);
   return (
     <div style={{ display: "flex", width, height: 500 }}>
-      <ChatFileArea environmentId={environmentId} threadId="old" preview visible>
+      <ChatFileArea environmentId={environmentId} threadId="old" preview={preview} visible>
         <div data-chat-column="" className="min-w-0 flex-1">
           <ChatMarkdown
             cwd={undefined}
             text={
+              text ??
               "[Executive handoff](<deliverables/handoff one.md>)\n\n[Archive](all.zip)\n\n[Web](https://example.org/report.md)\n\n[HTML](report.html)\n\n[Paper](two.pdf)"
             }
             imageContext={{
@@ -119,6 +156,108 @@ function view({
     </div>
   );
 }
+
+const decision = "[Decision](</Users/example/another repo/decision.md#L8C4>)";
+const outside = () => Response.json({ kind: "outside-workspace" });
+
+it("asks before opening a saved absolute link outside a standalone chat in the preferred editor", async (context) => {
+  const f = fixture(context);
+  const { confirm, openInEditor } = desktop();
+  request.mockImplementation(outside);
+  confirm.mockResolvedValueOnce(false);
+  await f.render(view({ environment: "local", preview: false, text: decision }));
+  await f.click("Decision");
+  await vi.waitFor(() =>
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("/Users/example/another repo/decision.md:8:4"),
+    ),
+  );
+  expect(openInEditor).not.toHaveBeenCalled();
+  await f.click("Decision");
+  await vi.waitFor(() =>
+    expect(openInEditor).toHaveBeenCalledExactlyOnceWith(
+      "/Users/example/another repo/decision.md:8:4",
+      "vscode",
+    ),
+  );
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(request.mock.calls[0]![2].body)).toEqual({
+    threadId: "old",
+    messageId: "first",
+    source: "/Users/example/another%20repo/decision.md#L8C4",
+  });
+});
+
+it("offers confirmed native actions in the drawer without reading or downloading an outside file", async (context) => {
+  const f = fixture(context);
+  const { confirm, revealPath, openInEditor } = desktop();
+  appearance("dark", 130);
+  request.mockImplementation(outside);
+  await f.render(view({ environment: "local", text: decision, width: 355 }));
+  await f.click("Decision");
+  await expect.element(page.getByText("/Users/example/another repo/decision.md")).toBeVisible();
+  expect(document.querySelector('[aria-label="Download"]')).toBeNull();
+  expect(confirm).not.toHaveBeenCalled();
+  await f.run(() => page.getByRole("button", { name: /^Reveal in / }).click());
+  await vi.waitFor(() =>
+    expect(revealPath).toHaveBeenCalledExactlyOnceWith("/Users/example/another repo/decision.md"),
+  );
+  await f.click("Open externally");
+  await vi.waitFor(() => expect(openInEditor).toHaveBeenCalledOnce());
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("never turns an ordinary lookup failure into an outside-file permission", async (context) => {
+  const f = fixture(context);
+  const { confirm, openInEditor } = desktop();
+  request.mockRejectedValueOnce(new FileAttachmentRequestError("unavailable"));
+  await f.render(view({ environment: "local", text: decision }));
+  await f.click("Decision");
+  await expect.element(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(page.getByRole("button", { name: "Open externally" }).query()).toBeNull();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(openInEditor).not.toHaveBeenCalled();
+});
+
+it("keeps remote outside links copy-only even when this computer has an editor", async (context) => {
+  const f = fixture(context);
+  const { confirm, openInEditor } = desktop();
+  appearance("light", 80);
+  request.mockImplementation(outside);
+  await f.render(view({ text: decision, preview: false }));
+  await f.click("Decision");
+  await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
+  for (const name of [/^Reveal in /, "Open externally", "Download"])
+    expect(page.getByRole("button", { name }).query()).toBeNull();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(openInEditor).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("discards delayed outside-file consent after switching servers", async (context) => {
+  const f = fixture(context);
+  const { confirm, openInEditor } = desktop();
+  request.mockImplementation(outside);
+  let grant!: () => void;
+  confirm.mockReturnValueOnce(
+    new Promise<boolean>((resolve) => {
+      grant = () => resolve(true);
+    }),
+  );
+  const screen = await f.render(view({ environment: "local", preview: false, text: decision }));
+  try {
+    await f.click("Decision");
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await f.run(() => screen.rerender(view({ text: decision })));
+  } finally {
+    grant();
+  }
+  await f.click("Decision");
+  await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
+  expect(openInEditor).not.toHaveBeenCalled();
+});
 
 it("opens a saved standalone link on demand, keeps the chat mounted, and restores the rail and focus", async (context) => {
   const f = fixture(context);
