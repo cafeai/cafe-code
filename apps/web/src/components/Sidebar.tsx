@@ -1312,6 +1312,10 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         canDuplicateThread(thread) && !isThreadDuplicationPending(threadRef);
       const action = await api.contextMenu.show(
         [
+          {
+            id: "copy-thread-id",
+            label: uiText("Copy chat reference", undefined, undefined, uiLocale),
+          },
           { id: "rename", label: uiText("Rename", undefined, undefined, uiLocale) },
           {
             id: "edit-metadata",
@@ -1326,10 +1330,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
             id: "move",
             label: uiText("Move to project…", undefined, undefined, uiLocale),
             disabled: !canMoveThread(thread),
-          },
-          {
-            id: "copy-thread-id",
-            label: uiText("Copy chat reference", undefined, undefined, uiLocale),
           },
           {
             id: "archive",

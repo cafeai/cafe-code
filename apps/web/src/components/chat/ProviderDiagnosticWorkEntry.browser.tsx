@@ -104,7 +104,7 @@ const baseProps = {
   createdAt,
   timestampFormat: "24-hour" as const,
 };
-const triggerName = "Inspect provider diagnostic: Layout reviewer · Reconnecting · 12";
+const triggerName = "Inspect provider diagnostic: Layout reviewer";
 
 function installReader(
   read: Mock<(input: unknown) => Promise<unknown>> = vi.fn(async (input: unknown) => ({
@@ -154,18 +154,22 @@ describe("expandable private provider diagnostic work entries", () => {
     );
     const trigger = page.getByRole("button", { name: triggerName, exact: true });
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger.element().textContent).toContain("Provider diagnostic");
+    expect(trigger.element().textContent).not.toContain("Reconnecting");
     expect(read).not.toHaveBeenCalled();
     expect(document.querySelector("[data-provider-diagnostic-json]")).toBeNull();
     expect(document.body.textContent).not.toContain(snapshot.message);
     expect(document.body.innerHTML).not.toContain("private-native");
     expect(document.body.innerHTML).not.toContain("httpStatusCode");
     expect(trigger.element().getAttribute("aria-label")).not.toContain("private");
-    expect(document.querySelector("[data-provider-diagnostic-time]")?.textContent).toBe(
-      formatDiagnosticTimestamp(createdAt, "24-hour"),
-    );
+    expect(document.querySelector("[data-provider-diagnostic-time]")).toBeNull();
     trigger.element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByText("Reconnecting · 12", { exact: true })).toBeVisible();
+    expect(document.querySelector("[data-provider-diagnostic-time]")?.textContent).toBe(
+      formatDiagnosticTimestamp(createdAt, "24-hour"),
+    );
     await expect.element(page.getByText(snapshot.message!, { exact: true })).toBeVisible();
     expect(read).toHaveBeenCalledExactlyOnceWith({ threadId, turnId, activityId });
     // Retry rows lead with fixed Cafe guidance; IDs/JSON stay behind an
@@ -419,7 +423,7 @@ describe("expandable private provider diagnostic work entries", () => {
     );
     await page
       .getByRole("button", {
-        name: "Inspect provider diagnostic: Root · Provider error",
+        name: "Inspect provider diagnostic: Root",
         exact: true,
       })
       .click();

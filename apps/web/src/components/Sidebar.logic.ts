@@ -51,11 +51,11 @@ type SidebarProject = {
 export type ThreadTraversalDirection = "previous" | "next";
 
 export type SidebarThreadContextMenuAction =
+  | "copy-thread-id"
   | "rename"
   | "edit-metadata"
   | "fork"
   | "move"
-  | "copy-thread-id"
   | "secrets"
   | "repair-thread"
   | "delete";
@@ -74,11 +74,11 @@ export function buildSidebarThreadContextMenuItems(input: {
   readonly forkDisabled?: boolean;
 }): ReadonlyArray<SidebarThreadContextMenuItem> {
   const items: SidebarThreadContextMenuItem[] = [
+    { id: "copy-thread-id", label: uiText("Copy chat reference") },
     { id: "rename", label: uiText("Rename chat") },
     { id: "edit-metadata", label: uiText("Edit metadata…") },
     { id: "fork", label: uiText("Duplicate chat"), disabled: input.forkDisabled === true },
     { id: "move", label: uiText("Move to project…"), disabled: input.moveDisabled === true },
-    { id: "copy-thread-id", label: uiText("Copy chat reference") },
     { id: "secrets", label: uiText("Secrets…") },
   ];
 

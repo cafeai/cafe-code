@@ -208,12 +208,12 @@ export const ProviderSummaryWorkEntry = memo(function ProviderSummaryWorkEntry(p
 /**
  * Inert, bounded command text; opening this disclosure never executes it.
  * The collapsed row deliberately mirrors an ordinary (Codex) command row:
- * a muted "Ran command" verb plus a dim preview, with only an in-progress or
- * failed outcome surfaced. The complete status, command, output and timing
- * stay inside the disclosure.
+ * a muted "Ran command" verb plus a dim preview. The complete status,
+ * command, output and timing stay inside the disclosure.
  */
 export const ClaudeCommandWorkEntry = memo(function ClaudeCommandWorkEntry(props: {
   readonly inspection: ClaudeCommandInspection;
+  readonly exitCode?: number | undefined;
   readonly timestampFormat: TimestampFormat;
   readonly workspaceRoot?: string | undefined;
   readonly defaultExpanded?: boolean;
@@ -244,7 +244,6 @@ export const ClaudeCommandWorkEntry = memo(function ClaudeCommandWorkEntry(props
   return (
     <InspectableWorkEntry
       kind="claude-command"
-      compact
       {...(props.defaultExpanded !== undefined ? { defaultExpanded: props.defaultExpanded } : {})}
       icon={<TerminalIcon className="size-3" aria-hidden />}
       accessibleLabel={uiText(
@@ -263,14 +262,6 @@ export const ClaudeCommandWorkEntry = memo(function ClaudeCommandWorkEntry(props
           {verb}
           {preview ? <span className="text-subtle-foreground"> - {preview}</span> : null}
         </span>
-      }
-      metadata={
-        inspection.status === "failed" ? (
-          // Hidden while open: the disclosure's own status line then says it.
-          <span className="shrink-0 text-2xs text-destructive-foreground group-data-[panel-open]:hidden">
-            {status}
-          </span>
-        ) : undefined
       }
     >
       {inspection.description ? (
@@ -327,12 +318,10 @@ export const ClaudeCommandWorkEntry = memo(function ClaudeCommandWorkEntry(props
         className="flex flex-wrap gap-x-3 gap-y-1 text-2xs tabular-nums"
         data-command-inspection-timing="true"
       >
-        <span
-          className={inspection.status === "failed" ? "text-destructive-foreground" : undefined}
-          data-command-inspection-status="true"
-        >
-          {status}
-        </span>
+        <span data-command-inspection-status="true">{status}</span>
+        {props.exitCode !== undefined && props.exitCode !== 0 ? (
+          <span>{uiText("Exit code {code}", { code: props.exitCode }, undefined, uiLocale)}</span>
+        ) : null}
         {inspection.startedAt ? (
           <span>
             <UiMessage

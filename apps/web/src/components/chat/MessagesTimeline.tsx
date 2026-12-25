@@ -15,6 +15,7 @@ import { ProviderDiagnosticWorkEntry } from "./ProviderDiagnosticWorkEntry";
 import type { ProviderDiagnosticAction } from "../../providerDiagnostic";
 import {
   CHAT_IMAGE_MAX_BYTES,
+  PROVIDER_DISPLAY_NAMES,
   OrchestrationThreadTurnActivityPage,
   type EnvironmentId,
   type EditorId,
@@ -29,6 +30,7 @@ import {
 import * as Schema from "effect/Schema";
 import {
   createContext,
+  createElement,
   memo,
   use,
   useCallback,
@@ -68,6 +70,7 @@ import {
   CheckIcon,
   CheckCheckIcon,
   CircleAlertIcon,
+  EllipsisIcon,
   ExternalLinkIcon,
   EyeIcon,
   FileTextIcon,
@@ -93,7 +96,7 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuCheckboxItem, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Skeleton } from "../ui/skeleton";
 import { CornerSparkles, VisualLayers } from "../../renderPlugins/useRenderSlot";
 import { advanceTyping, shouldAnimateAppend, TYPING_BURST_MS } from "./assistantTyping";
@@ -2787,6 +2790,12 @@ function ResponseFailureTimelineRow({
   const activity = use(TimelineRowActivityCtx);
   const resending = activity.resendingMessageId === row.userMessageId;
   const resent = ctx.resentMessageIds?.has(row.userMessageId) === true;
+  const provider =
+    row.provider === "axiom"
+      ? "Axiom"
+      : row.provider && Object.hasOwn(PROVIDER_DISPLAY_NAMES, row.provider)
+        ? PROVIDER_DISPLAY_NAMES[row.provider]
+        : undefined;
   const retry = ctx.onResendUserMessage;
   return (
     <div
@@ -2796,7 +2805,9 @@ function ResponseFailureTimelineRow({
       <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-status-error" />
       <div className="min-w-0 flex-1">
         <div className="font-medium" role="status">
-          {uiText("Response stopped with an error", undefined, undefined, uiLocale)}
+          {provider
+            ? uiText("{provider} stopped before finishing", { provider }, undefined, uiLocale)
+            : uiText("The agent stopped before finishing", undefined, undefined, uiLocale)}
         </div>
         <div className="text-muted-foreground text-xs">
           {resent
@@ -3788,7 +3799,6 @@ const EarlierWorkLogSection = memo(function EarlierWorkLogSection({
               }}
             />
           </span>
-          <ProviderWorkLogErrorIndicator entries={visibleEntries} />
         </button>
         {isExpanded ? (
           <div className="flex shrink-0 items-center gap-2">
@@ -4138,7 +4148,10 @@ const HistoricalWorkLogReader = memo(function HistoricalWorkLogReader({
   // The latest saved label previews a collapsed log; nothing else is shown
   // when no preview exists (no implementation placeholders).
   const compactEntry = row.summary.previewEntries.at(-1);
-  const compactSummary = compactEntry ? workLogDisplayLabel(compactEntry) : null;
+  const compactSummary =
+    compactEntry && !compactEntry.providerDiagnostic && !workEntryFailed(compactEntry)
+      ? workLogDisplayLabel(compactEntry)
+      : null;
   const hasOlder =
     loadedOffset !== null
       ? loadedOffset > 0
@@ -4321,9 +4334,6 @@ const HistoricalWorkLogReader = memo(function HistoricalWorkLogReader({
             <span className="shrink-0 font-medium text-muted-foreground">
               <UiMessage message={"Work log<slot1></slot1>"} slots={{ slot1: countLabel }} />
             </span>
-            <ProviderWorkLogErrorIndicator
-              entries={[...row.summary.previewEntries, ...visibleEntries]}
-            />
             {!isExpanded && compactSummary ? (
               <span className="truncate">{compactSummary}</span>
             ) : null}
@@ -4641,68 +4651,67 @@ const WorkGroupSection = memo(function WorkGroupSection({
     : isExpanded && readerEntries.length
       ? readerEntries
       : preview.entries;
-  const onlyToolEntries = preview.entries.every((entry) => entry.tone === "tool");
-  const showHeader = expandable || !onlyToolEntries || failures > 0;
+  const onlyToolEntries = preview.entries.every(
+    (entry) =>
+      entry.tone === "tool" ||
+      (entry.tone === "error" &&
+        Boolean(entry.itemType || entry.command || entry.commandInspection)),
+  );
+  const showHeader = expandable || !onlyToolEntries || effectiveFailuresOnly;
   const groupLabel = onlyToolEntries
     ? uiText("Tool calls", undefined, undefined, uiLocale)
     : uiText("Work log", undefined, undefined, uiLocale);
   const control =
     "focus-ring rounded-sm text-2xs text-subtle-foreground transition-colors hover:text-foreground disabled:opacity-60";
-  const toggleFailuresOnly = () => persistViewState(isExpanded, !effectiveFailuresOnly);
-  const providerErrorCount = ordinaryEntries.filter(
-    (entry) => entry.providerDiagnostic?.summary.status === "error",
-  ).length;
   return (
     <div className="space-y-2" data-turn-activity-groups="true">
       <SubagentGroupSection entries={subagentEntries} />
       {total > 0 ? (
         <section
-          className="rounded-xl border border-border-subtle bg-card px-2 py-1.5"
+          className={cn(
+            "rounded-xl border border-border-subtle bg-card px-2 py-1.5",
+            !showHeader && "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-1",
+          )}
           data-work-log="true"
           data-work-log-compact={showHeader ? undefined : "true"}
         >
           <CornerSparkles />
           <VisualLayers target="toolCard" />
-          {showHeader ? (
-            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-x-2",
+              showHeader ? "mb-1 px-0.5" : "order-last",
+            )}
+          >
+            {showHeader ? (
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <p className="text-2xs font-medium text-subtle-foreground">{groupLabel}</p>
-                {expandable ? (
+                {effectiveFailuresOnly ? (
+                  <span className="text-2xs text-muted-foreground">
+                    {uiText("Failures only", undefined, undefined, uiLocale)}
+                  </span>
+                ) : expandable ? (
                   <span className="text-2xs tabular-nums text-muted-foreground">
                     {uiFormatNumber(total, {}, uiLocale)}
                   </span>
                 ) : null}
-                <ProviderWorkLogErrorIndicator
-                  entries={ordinaryEntries}
-                  active={effectiveFailuresOnly}
-                  onClick={toggleFailuresOnly}
-                />
-                {failures > providerErrorCount ? (
-                  <button
-                    type="button"
-                    aria-pressed={effectiveFailuresOnly}
-                    className={cn(
-                      "focus-ring inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-2xs text-destructive-foreground transition-colors duration-(--duration-fast) hover:bg-destructive/10",
-                      effectiveFailuresOnly && "bg-destructive/15 font-medium",
-                    )}
-                    data-work-log-failures="true"
-                    onClick={toggleFailuresOnly}
-                  >
-                    <CircleAlertIcon className="size-3" aria-hidden="true" />
-                    {uiText("{count} failed", { count: failures }, undefined, uiLocale)}
-                  </button>
-                ) : null}
               </div>
-              {expandable ? (
+            ) : null}
+            <div className="ms-auto flex items-center gap-1">
+              {effectiveFailuresOnly ? (
+                <button
+                  type="button"
+                  className={control}
+                  onClick={() => persistViewState(isExpanded, false)}
+                >
+                  {uiText("Show all", undefined, undefined, uiLocale)}
+                </button>
+              ) : expandable ? (
                 <button
                   type="button"
                   className={cn(control, "inline-flex items-center gap-1")}
                   aria-expanded={isExpanded}
-                  onClick={() => {
-                    if (effectiveFailuresOnly && !isExpanded) persistViewState(true, false);
-                    else if (isExpanded) persistViewState(false, false);
-                    else persistViewState(true, false);
-                  }}
+                  onClick={() => persistViewState(!isExpanded, false)}
                 >
                   {isExpanded
                     ? uiText("Show less", undefined, undefined, uiLocale)
@@ -4717,17 +4726,14 @@ const WorkGroupSection = memo(function WorkGroupSection({
                     )}
                   />
                 </button>
-              ) : effectiveFailuresOnly ? (
-                <button
-                  type="button"
-                  className={control}
-                  onClick={() => persistViewState(false, false)}
-                >
-                  {uiText("Show all", undefined, undefined, uiLocale)}
-                </button>
               ) : null}
+              <WorkLogFilterMenu
+                hasFailures={failures > 0}
+                checked={effectiveFailuresOnly}
+                onChange={(checked) => persistViewState(isExpanded, checked)}
+              />
             </div>
-          ) : null}
+          </div>
           {readerActive &&
           (reader.loading || reader.hasOlder || reader.error || reader.truncated) ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-0.5 pb-1.5 text-2xs text-subtle-foreground">
@@ -4791,52 +4797,49 @@ const WorkGroupSection = memo(function WorkGroupSection({
 // Leaf components
 // ---------------------------------------------------------------------------
 
-/** Counts only retained/hydrated observations, never unseen history. This
- * content-free marker keeps a terminal failure discoverable while its outer
- * Work Log is collapsed without bringing private provider prose into chrome. */
-const ProviderWorkLogErrorIndicator = memo(function ProviderWorkLogErrorIndicator(props: {
-  readonly entries: ReadonlyArray<WorkLogEntry>;
-  readonly onClick?: () => void;
-  readonly active?: boolean;
+/** Keep the same control on clean and failed logs. The result of an agent's
+ * individual attempt should never add a header or announce a chat error. */
+function WorkLogFilterMenu(props: {
+  readonly hasFailures: boolean;
+  readonly checked: boolean;
+  readonly onChange: (checked: boolean) => void;
 }) {
   const uiLocale = useUiLocale();
-  const count = new Set(
-    props.entries
-      .filter((entry) => entry.providerDiagnostic?.summary.status === "error")
-      .map((entry) => entry.id),
-  ).size;
-  if (count <= 0) return null;
-  const label = uiText(
-    "{count, plural, one {Provider error} other {Provider errors}} · {count}",
-    { count },
-    undefined,
-    uiLocale,
-  );
-  if (props.onClick) {
-    return (
-      <button
-        type="button"
-        aria-pressed={props.active === true}
-        className={cn(
-          "focus-ring shrink-0 cursor-pointer rounded-sm px-1 py-0.5 text-2xs text-destructive-foreground transition-colors duration-(--duration-fast) hover:bg-destructive/10",
-          props.active && "bg-destructive/15 font-medium",
-        )}
-        data-work-log-provider-errors="true"
-        onClick={props.onClick}
-      >
-        {label}
-      </button>
-    );
-  }
+  const label = uiText("Filter work log", undefined, undefined, uiLocale);
   return (
-    <span
-      className="shrink-0 text-2xs text-destructive-foreground"
-      data-work-log-provider-errors="true"
-    >
-      {label}
-    </span>
+    <Menu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MenuTrigger
+              aria-label={label}
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-subtle-foreground hover:text-foreground"
+                />
+              }
+            />
+          }
+        >
+          <EllipsisIcon aria-hidden />
+        </TooltipTrigger>
+        <TooltipPopup>{label}</TooltipPopup>
+      </Tooltip>
+      <MenuPopup align="end">
+        <MenuCheckboxItem
+          closeOnClick
+          disabled={!props.hasFailures}
+          checked={props.checked}
+          onCheckedChange={props.onChange}
+        >
+          {uiText("Failures only", undefined, undefined, uiLocale)}
+        </MenuCheckboxItem>
+      </MenuPopup>
+    </Menu>
   );
-});
+}
 
 const MAX_COLLAPSED_USER_MESSAGE_LINES = 8;
 const MAX_COLLAPSED_USER_MESSAGE_LENGTH = 600;
@@ -5008,39 +5011,8 @@ function formatMessageMeta(
   });
 }
 
-function workToneIcon(tone: TimelineWorkEntry["tone"]): {
-  icon: LucideIcon;
-  className: string;
-} {
-  if (tone === "error") {
-    return {
-      icon: CircleAlertIcon,
-      className: "text-destructive-foreground",
-    };
-  }
-  if (tone === "thinking") {
-    return {
-      icon: BotIcon,
-      className: "text-muted-foreground",
-    };
-  }
-  if (tone === "info") {
-    return {
-      icon: CheckIcon,
-      className: "text-muted-foreground",
-    };
-  }
-  return {
-    icon: ZapIcon,
-    className: "text-muted-foreground",
-  };
-}
-
-function workToneClass(tone: "thinking" | "tool" | "info" | "error"): string {
-  if (tone === "error") return "text-destructive-foreground";
-  if (tone === "tool") return "text-muted-foreground";
-  if (tone === "thinking") return "text-muted-foreground";
-  return "text-subtle-foreground";
+function workToneClass(tone: TimelineWorkEntry["tone"]): string {
+  return tone === "info" ? "text-subtle-foreground" : "text-muted-foreground";
 }
 
 function workEntryPreview(
@@ -5056,6 +5028,7 @@ function workEntryPreview(
     | "savedPreview"
   >,
   workspaceRoot: string | undefined,
+  failed: boolean,
 ) {
   // The random MCP server suffix and raw IDs remain in hover details; the
   // compact row describes the action without repeating connection plumbing.
@@ -5068,7 +5041,9 @@ function workEntryPreview(
     return workEntry.codexMcp.preview ?? null;
   }
   if (workEntry.command) return workEntry.command;
-  if (workEntry.detail) {
+  // For a failed operation the generic detail may be a provider's output
+  // summary. Keep it inside inspection. Saved rows have only a public preview.
+  if (workEntry.detail && (!failed || workEntry.savedPreview)) {
     // A saved row has one text field. Shorten it the way its live row does.
     if (workEntry.savedPreview && workEntry.itemType === "command_execution")
       return compactCommandPreview(workEntry.detail, workspaceRoot);
@@ -5147,7 +5122,9 @@ function workEntryIcon(workEntry: TimelineWorkEntry): LucideIcon {
       return HammerIcon;
   }
 
-  return workToneIcon(workEntry.tone).icon;
+  if (workEntry.tone === "thinking") return BotIcon;
+  if (workEntry.tone === "info" && !workEntryFailed(workEntry)) return CheckIcon;
+  return ZapIcon;
 }
 
 function capitalizePhrase(value: string): string {
@@ -5198,6 +5175,13 @@ function toolWorkEntryHeading(workEntry: TimelineWorkEntry): string {
     return uiText("Ran command");
   if (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp)
     return workLogDisplayToolTitle(workEntry) ?? workEntry.label;
+  if (workEntryFailed(workEntry)) {
+    // A request to change a file need not have applied. A process exit,
+    // however, is evidence that the command actually ran.
+    if (workEntry.itemType === "file_change") return uiText("File edit");
+    if (workEntry.itemType === "command_execution" && workEntry.exitCode !== undefined)
+      return uiText("Ran command");
+  }
   // Compaction's canonical title carries its observed lifecycle phase. A
   // localized summary must not replace that title or imply a terminal outcome
   // for a hydrated start whose latest turn metadata is unavailable.
@@ -5274,11 +5258,12 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   const canOpenLocalEditor =
     getLocalShellCapabilities(activeThreadEnvironmentId).canOpenLocalEditor;
   const isFailed = workEntryFailed(workEntry);
-  const effectiveTone = isFailed ? "error" : workEntry.tone;
-  const iconConfig = workToneIcon(effectiveTone);
-  const EntryIcon = workEntryIcon({ ...workEntry, tone: effectiveTone });
+  const icon = createElement(workEntryIcon(workEntry), {
+    className: "size-3",
+    "aria-hidden": true,
+  });
   const heading = uiPresentation.toolWorkEntryHeading(workEntry);
-  const rawPreview = uiPresentation.workEntryPreview(workEntry, workspaceRoot);
+  const rawPreview = uiPresentation.workEntryPreview(workEntry, workspaceRoot, isFailed);
   const preview =
     rawPreview &&
     normalizeCompactToolLabel(rawPreview).toLowerCase() ===
@@ -5286,6 +5271,11 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
       ? null
       : rawPreview;
   const rawCommand = workEntryRawCommand(workEntry);
+  const headingClass = cn(
+    "truncate leading-5",
+    rawCommand ? "text-xs" : "text-2xs",
+    workToneClass(workEntry.tone),
+  );
   const displayText = preview ? `${heading} - ${preview}` : heading;
   const inspectionText =
     (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp) && workEntry.detail
@@ -5335,6 +5325,7 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
         <div className="min-w-0 flex-1">
           <ClaudeCommandWorkEntry
             inspection={workEntry.commandInspection}
+            exitCode={workEntry.exitCode}
             timestampFormat={timestampFormat}
             workspaceRoot={workspaceRoot}
             {...(props.autoExpandFailure !== undefined
@@ -5401,16 +5392,8 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
         ) : null}
       </div>
     ) : null;
-  // The saved failure details load with the card's own "Show details".
-  const hasFailureDetails =
-    !workEntry.savedPreview &&
-    Boolean(
-      workEntry.command ||
-      workEntry.detail ||
-      workEntry.failureDetail ||
-      workEntry.exitCode !== undefined,
-    );
-  if (isFailed && hasFailureDetails) {
+  // Saved preview text can be truncated. Only a full row can show the result.
+  if (isFailed && !workEntry.savedPreview) {
     const trimmedDetail = workEntry.detail?.trim();
     const distinctDetail =
       trimmedDetail &&
@@ -5420,31 +5403,21 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
         ? trimmedDetail
         : null;
     const displayCommand = workEntry.command ?? rawCommand;
-    const failureBadge =
-      workEntry.exitCode !== undefined && workEntry.exitCode !== 0
-        ? uiText("Exit {code}", { code: workEntry.exitCode }, undefined, uiLocale)
-        : uiText("Failed", undefined, undefined, uiLocale);
     return (
       <div className="group/work-row min-w-0">
         <div className="flex min-w-0 items-start gap-1">
           <div className="min-w-0 flex-1">
             <InspectableWorkEntry
               kind="work-failure"
-              compact
               {...(props.autoExpandFailure !== undefined
                 ? { defaultExpanded: props.autoExpandFailure }
                 : {})}
-              icon={<EntryIcon className="size-3 text-destructive-foreground" aria-hidden />}
+              icon={icon}
               accessibleLabel={displayText}
               heading={
-                <span className="min-w-0 flex-1 truncate text-destructive-foreground">
+                <span className={cn("min-w-0 flex-1", headingClass)}>
                   {heading}
                   {preview ? <span className="text-subtle-foreground"> - {preview}</span> : null}
-                </span>
-              }
-              metadata={
-                <span className="shrink-0 text-2xs text-destructive-foreground group-data-[panel-open]:hidden">
-                  {failureBadge}
                 </span>
               }
             >
@@ -5498,7 +5471,7 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
                 ) : null}
               </section>
               <div className="flex flex-wrap gap-x-3 gap-y-1 text-2xs tabular-nums">
-                <span className="text-destructive-foreground" data-work-failure-status="true">
+                <span data-work-failure-status="true">
                   {uiText("Failed", undefined, undefined, uiLocale)}
                 </span>
                 {workEntry.exitCode !== undefined && workEntry.exitCode !== 0 ? (
@@ -5527,16 +5500,14 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   const rowContent = (
     <>
       <div className="flex items-center gap-2 transition-[opacity,translate] duration-200">
-        <span
-          className={cn("flex size-5 shrink-0 items-center justify-center", iconConfig.className)}
-        >
-          <EntryIcon className="size-3" />
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+          {icon}
         </span>
         <div className="min-w-0 flex-1 overflow-hidden">
           {rawCommand ? (
             <div className="max-w-full">
-              <p className={cn("truncate text-xs leading-5", workToneClass(effectiveTone))}>
-                <span className={workToneClass(effectiveTone)}>{heading}</span>
+              <p className={headingClass}>
+                {heading}
                 {preview && (
                   <Tooltip>
                     <TooltipTrigger
@@ -5565,8 +5536,8 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
           ) : (
             <Tooltip>
               <TooltipTrigger className="block min-w-0 w-full text-left" aria-label={displayText}>
-                <p className={cn("truncate text-2xs leading-5", workToneClass(effectiveTone))}>
-                  <span className={workToneClass(effectiveTone)}>{heading}</span>
+                <p className={headingClass}>
+                  {heading}
                   {preview && (
                     <span className="text-subtle-foreground group-hover/file-open:underline group-focus-visible/file-open:underline underline-offset-2">
                       {" "}
@@ -5583,11 +5554,6 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
             </Tooltip>
           )}
         </div>
-        {workEntry.savedPreview && isFailed ? (
-          <span className="shrink-0 text-2xs text-destructive-foreground">
-            {uiText("Failed", undefined, undefined, uiLocale)}
-          </span>
-        ) : null}
         {commandPathTokens.length > 0 ? (
           <WorkEntryOpenPaths
             paths={commandPathTokens}

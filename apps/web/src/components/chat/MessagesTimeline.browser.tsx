@@ -626,7 +626,66 @@ it("allows explicit historical close/reopen after reconnect without eagerly rest
   }
 });
 
-it("keeps a retained provider failure discoverable while historical work and private diagnostics are collapsed", async () => {
+it("shows a nonzero command like its successful neighbor until inspected or filtered", async () => {
+  const turnId = TurnId.make("quiet-command-turn");
+  const activities = ["rg legacy src", "rg current src"].map((command, index) => ({
+    id: EventId.make(`search-${index}`),
+    turnId,
+    createdAt: `2026-04-13T12:00:0${index + 1}.000Z`,
+    sequence: index + 1,
+    kind: "tool.completed",
+    tone: index === 0 ? ("error" as const) : ("tool" as const),
+    summary: "Ran command",
+    payload: {
+      itemId: `command-${index}`,
+      itemType: "command_execution",
+      status: "completed",
+      data: { command, rawOutput: { exit_code: 1 - index, output: "Search result details" } },
+    },
+  }));
+  const screen = await render(
+    <div style={{ width: 360, maxWidth: "100%" }}>
+      <MessagesTimeline
+        {...buildProps()}
+        activeProvider={ProviderDriverKind.make("gemini")}
+        timelineEntries={deriveTimelineEntries([], [], deriveWorkLogEntries(activities, turnId))}
+      />
+    </div>,
+  );
+  try {
+    const card = document.querySelector<HTMLElement>("[data-work-log]")!;
+    const command = page.getByRole("button", { name: /Ran command - rg legacy/ });
+    const next = page.getByRole("button", { name: /Ran command - rg current/ });
+    await expect.element(command).toHaveAttribute("aria-expanded", "false");
+    await expect.element(next).toBeVisible();
+    expect(card.hasAttribute("data-work-log-compact")).toBe(true);
+    expect(card.textContent).not.toMatch(/failed|exit|search result details/i);
+    expect(card.querySelector('[class*="destructive"], [class*="status-error"]')).toBeNull();
+    const headings = card.querySelectorAll("[data-work-entry-id] .truncate");
+    expect(headings).toHaveLength(2);
+    const styles = [...headings].map((element) => {
+      const { color, fontSize, fontWeight } = getComputedStyle(element);
+      return { color, fontSize, fontWeight };
+    });
+    expect(styles[0]).toEqual(styles[1]);
+    await command.click();
+    await expect.element(page.getByText("Exit code 1", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Search result details", { exact: true })).toBeVisible();
+    await command.click();
+    await page.getByRole("button", { name: "Filter work log" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Failures only" }).click();
+    await expect.element(next).not.toBeInTheDocument();
+    await expect.element(page.getByText("Exit code 1", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Show all", exact: true }).click();
+    await expect.element(next).toBeVisible();
+    await expect.element(command).toHaveAttribute("aria-expanded", "false");
+    expect(card.textContent).not.toMatch(/failed|exit|search result details/i);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it("keeps historical work neutral until the provider diagnostic is opened", async () => {
   const threadId = ThreadId.make("diagnostic-historical-chat");
   const turnId = TurnId.make("diagnostic-historical-turn");
   const activity = {
@@ -689,18 +748,21 @@ it("keeps a retained provider failure discoverable while historical work and pri
   try {
     const outer = page.getByRole("button", { name: /Work log/ });
     await expect.element(outer).toHaveAttribute("aria-expanded", "false");
-    await expect.element(page.getByText("Provider error · 1", { exact: true })).toBeVisible();
+    expect(document.body.textContent).not.toContain("Provider error");
     expect(document.body.textContent).not.toContain("private");
     expect(getThreadTurnActivityPage).not.toHaveBeenCalled();
     expect(getThreadActivityDiagnostic).not.toHaveBeenCalled();
     await outer.click();
     const inner = page.getByRole("button", {
-      name: "Inspect provider diagnostic: Root · Provider error",
+      name: "Inspect provider diagnostic: Root",
       exact: true,
     });
     await expect.element(inner).toHaveAttribute("aria-expanded", "false");
+    expect(inner.element().textContent).toContain("Provider diagnostic");
+    expect(document.body.textContent).not.toContain("Provider error");
     expect(getThreadActivityDiagnostic).not.toHaveBeenCalled();
     await inner.click();
+    await expect.element(page.getByText("Provider error", { exact: true })).toBeVisible();
     await expect
       .element(page.getByText("Private recorded failure details", { exact: true }))
       .toBeVisible();
@@ -711,7 +773,7 @@ it("keeps a retained provider failure discoverable while historical work and pri
     });
     await outer.click();
     await expect.element(outer).toHaveAttribute("aria-expanded", "false");
-    await expect.element(page.getByText("Provider error · 1", { exact: true })).toBeVisible();
+    expect(document.body.textContent).not.toContain("Provider error");
     expect(document.querySelector("[data-provider-diagnostic-json]")).toBeNull();
     expect(document.body.textContent).not.toContain("private expanded JSON");
     expect(document.body.textContent).not.toContain("private-native-diagnostic-thread");
@@ -721,7 +783,7 @@ it("keeps a retained provider failure discoverable while historical work and pri
   }
 });
 
-it("marks a provider error hidden behind current Work Log overflow without reading private details", async () => {
+it("keeps provider errors quiet behind work log overflow without reading private details", async () => {
   const turnId = TurnId.make("diagnostic-current-turn");
   const activities = Array.from({ length: 9 }, (_, index) => ({
     id: EventId.make(`diagnostic-current-${index}`),
@@ -744,11 +806,11 @@ it("marks a provider error hidden behind current Work Log overflow without readi
     />,
   );
   try {
-    await expect.element(page.getByText("Provider error · 1", { exact: true })).toBeVisible();
+    expect(document.body.textContent).not.toContain("Provider error");
     await expect
       .element(
         page.getByRole("button", {
-          name: "Inspect provider diagnostic: Root · Provider error",
+          name: "Inspect provider diagnostic: Root",
           exact: true,
         }),
       )
@@ -758,7 +820,7 @@ it("marks a provider error hidden behind current Work Log overflow without readi
     await expect
       .element(
         page.getByRole("button", {
-          name: "Inspect provider diagnostic: Root · Provider error",
+          name: "Inspect provider diagnostic: Root",
           exact: true,
         }),
       )
@@ -1228,6 +1290,54 @@ function buildLongUserMessageText(tail = "deep hidden detail only after expand")
   ).join("\n");
 }
 
+it("names the provider of an interrupted response only from that turn, even after switching", async () => {
+  const turnId = TurnId.make("interrupted-gemini-turn");
+  const user = buildUserTimelineEntry("Check the parser");
+  const retry = vi.fn();
+  const props = buildProps();
+  const timeline = (recordedTurn: TurnId) => (
+    <MessagesTimeline
+      {...props}
+      activeProvider={ProviderDriverKind.make("codex")}
+      onResendUserMessage={retry}
+      timelineEntries={[
+        { ...user, message: { ...user.message, originatingTurn: { turnId, state: "error" } } },
+        {
+          kind: "work",
+          id: "configuration",
+          createdAt: MESSAGE_CREATED_AT,
+          entry: {
+            id: "configuration",
+            createdAt: MESSAGE_CREATED_AT,
+            turnId: recordedTurn,
+            tone: "info",
+            label: "Turn accepted",
+            turnConfiguration: {
+              version: 1,
+              provider: ProviderDriverKind.make("gemini"),
+              providerInstanceId: ProviderInstanceId.make("gemini"),
+              providerDisplayName: "Personal account",
+              runtimeMode: "full-access",
+              settingsSource: "submitted",
+            },
+          },
+        },
+      ]}
+    />
+  );
+  const screen = await render(timeline(TurnId.make("different-turn")));
+  try {
+    const status = page.getByRole("status");
+    await expect.element(status).toHaveTextContent("The agent stopped before finishing");
+    await screen.rerender(timeline(turnId));
+    await expect.element(status).toHaveTextContent("Gemini stopped before finishing");
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(retry).toHaveBeenCalledExactlyOnceWith(user.message.id);
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it("never invites a blind resend when delivery is uncertain, and shows queued delivery", async () => {
   const onResendUserMessage = vi.fn();
   const onDeleteFailedMessage = vi.fn();
@@ -1619,6 +1729,40 @@ function setNativeContextMenuMock(
   } as unknown as LocalApi;
 }
 
+it("keeps a child failure in worker details while the parent continues", async (context) => {
+  const fixture = createPublicSummaryFixture(context, __resetEnvironmentApiOverridesForTests);
+  await fixture.run(async () => {
+    setSubagentDetailApi(async () => ({
+      provider: ProviderDriverKind.make("codex"),
+      messages: [],
+      gaps: [],
+      truncated: false,
+    }));
+    const worker = buildSubagentWorkEntry({
+      id: "worker-row",
+      turnId: TurnId.make("parent-turn"),
+      subagentId: "reviewer",
+      label: "Reviewer",
+      status: "failed",
+    });
+    await fixture.render(
+      <MessagesTimeline
+        {...buildProps()}
+        isWorking
+        activeThreadId={ThreadId.make("parent-chat")}
+        timelineEntries={[worker]}
+      />,
+    );
+    const row = page.getByRole("button", { name: /^Reviewer, Ended\./ });
+    await fixture.own(() => expect.element(row).toBeVisible());
+    expect(row.element().textContent).not.toContain("Failed");
+    await fixture.own(() => row.click());
+    await fixture.own(() =>
+      expect.element(page.getByText("Failed", { exact: true })).toBeVisible(),
+    );
+  });
+});
+
 it("only presents Computer Use results for intact Codex assistant updates in subagent history", async (context) => {
   const fixture = createPublicSummaryFixture(context, __resetEnvironmentApiOverridesForTests);
   await fixture.run(async () => {
@@ -1838,7 +1982,12 @@ describe("MessagesTimeline", () => {
     expect(triggers.elements()).toHaveLength(2);
     expect(triggers.nth(0).element()).toBe(original);
     await owned(() => expect.element(triggers.nth(0)).toHaveAttribute("aria-expanded", "true"));
-    expect(original.textContent).toContain("Failed");
+    expect(original.textContent).not.toContain("Failed");
+    expect(
+      original
+        .closest("[data-claude-command-inspection]")
+        ?.querySelector("[data-command-inspection-status]")?.textContent,
+    ).toBe("Failed");
     expect(document.querySelectorAll("[data-claude-command-inspection]")).toHaveLength(2);
     expect(document.body.textContent).not.toContain("Command run");
     expect(document.body.textContent).not.toContain("Native task result echo");

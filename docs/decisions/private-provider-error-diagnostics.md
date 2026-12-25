@@ -21,8 +21,9 @@ The closed public summary contains root/subagent/unknown attribution, a fixed
 retry/error label and the original observation time. Unknown never means root.
 Native retry counts are unique received observations and may be lower bounds;
 they are not upstream attempt numbers, retry limits or deadlines. Current and
-hydrated historical Work log headers indicate known provider errors even when
-their rows are hidden. No private body appears in collapsed DOM or tooltips.
+historical Work logs display a neutral **Provider diagnostic** row with the
+subject. The outcome, time and reconnect count appear inside the disclosure.
+No private body appears in collapsed DOM or tooltips.
 
 Capture a bounded error/retry-only diagnostic copy before normal child reduction
 and summary truncation. Retain error categories/status, received origin and

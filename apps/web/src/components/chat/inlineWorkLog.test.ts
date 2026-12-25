@@ -178,6 +178,32 @@ describe("chronological history", () => {
   it("keeps the legacy reader when message order cannot define safe half-open intervals", () => {
     expect(planWorkSlots([message(0), past, message(10), message(5)])).toEqual([]);
   });
+  it("uses neutral titles on saved diagnostic and task rows without losing failure evidence", () => {
+    const receipt = summary(null, null, 1);
+    const preview = [
+      { ...receipt.preview[0]!, kind: "runtime.error", label: "Provider error", failed: true },
+      {
+        ...receipt.preview[0]!,
+        id: EventId.make("task"),
+        kind: "task.completed",
+        label: "Task failed",
+        detail: "Command failed",
+        failed: true,
+      },
+    ];
+    const saved = workPreview(
+      { ...receipt, preview, totalCount: 2, failedCount: 2 },
+      [],
+      new Set(),
+    );
+    expect(saved.entries.map((entry) => entry.displayLabel)).toEqual([
+      "Provider diagnostic",
+      "Ran task",
+    ]);
+    expect(saved.entries.every(workEntryFailed)).toBe(true);
+    expect(saved.failed).toBe(2);
+  });
+
   it("counts failed Codex MCP actions as failed work entries", () => {
     expect(
       workEntryFailed({

@@ -383,7 +383,7 @@ describe("ChatView full app (recovery-footer)", () => {
     };
   };
 
-  it("keeps a persisted provider failure discoverable in the Work Log without clearing canonical error state", async (context) => {
+  it("keeps persisted diagnostics inspectable without a failure badge or clearing canonical error state", async (context) => {
     let restoreToastSpy: (() => void) | undefined;
     const owner = createChatViewCallerOwner(context, mountChatView, {
       label: "recovery-diagnostic-visibility",
@@ -498,9 +498,8 @@ describe("ChatView full app (recovery-footer)", () => {
       await owner.own("work-log", () =>
         vi.waitFor(() => {
           expect(errorBanner()).toBeNull();
-          expect(
-            document.querySelector('[data-work-log-provider-errors="true"]')?.textContent,
-          ).toBe("Provider error · 1");
+          expect(document.querySelector("[data-provider-diagnostic]")).toBeVisible();
+          expect(document.body.textContent).not.toContain("Provider error");
         }),
       );
       // Exercise ChatView's real main-work-log memo and ordinary row renderer:
@@ -520,7 +519,7 @@ describe("ChatView full app (recovery-footer)", () => {
         source.latestTurn,
       );
       const inspect = page.getByRole("button", {
-        name: "Inspect provider diagnostic: Root · Provider error",
+        name: "Inspect provider diagnostic: Root",
         exact: true,
       });
       await owner.own("work-log", () =>

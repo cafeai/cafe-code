@@ -1,7 +1,7 @@
 import { useUiLocale } from "~/i18n";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import { uiFormatNumber, uiText } from "@cafecode/shared/i18n";
-import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
+import type { ContextMenuItem, EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
 import {
   ChevronRightIcon,
   ListFilterIcon,
@@ -229,28 +229,23 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
     const focused = useDeskStore.getState().focusedThread;
     const owner = menuOwnership.claim();
     rowMenuOwner.current = owner;
-    const action = await readLocalApi()?.contextMenu.show(
-      [
-        ...(metadata.threadRef && metadata.exists
-          ? [{ id: "rename", label: uiText("Rename chat…", undefined, undefined, uiLocale) }]
-          : []),
-        ...(target.kind === "server" && metadata.exists
-          ? [
-              {
-                id: "focus-chat",
-                label: focused
-                  ? uiText("Exit Focus", undefined, undefined, uiLocale)
-                  : uiText("Focus this chat", undefined, undefined, uiLocale),
-              },
-            ]
-          : []),
-        ...chatActions.items(target),
-        ...(onClose
-          ? [{ id: "close", label: uiText("Close tab", undefined, undefined, uiLocale) }]
-          : []),
-      ],
-      position,
-    );
+    const items: ContextMenuItem[] = [];
+    if (metadata.threadRef && metadata.exists) {
+      items.push({ id: "rename", label: uiText("Rename chat…", undefined, undefined, uiLocale) });
+    }
+    if (target.kind === "server" && metadata.exists) {
+      items.push({
+        id: "focus-chat",
+        label: focused
+          ? uiText("Exit Focus", undefined, undefined, uiLocale)
+          : uiText("Focus this chat", undefined, undefined, uiLocale),
+      });
+    }
+    chatActions.addItems(target, items);
+    if (onClose) {
+      items.push({ id: "close", label: uiText("Close tab", undefined, undefined, uiLocale) });
+    }
+    const action = await readLocalApi()?.contextMenu.show(items, position);
     if (!menuOwnership.owns(owner) || rowMenuOwner.current !== owner) return;
     revokeMenu();
     if (action === "focus-chat" && target.kind === "server" && metadata.exists) {

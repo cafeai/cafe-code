@@ -552,7 +552,7 @@ describe("ChatView full app (composer)", () => {
       await owner.own("controls", () => expect.element(resend).toBeVisible());
       expect(resend.element().checkVisibility({ checkOpacity: true })).toBe(true);
       expect(resend.element().textContent).toBe("Retry");
-      expect(document.body.textContent).toContain("Response stopped with an error");
+      expect(document.body.textContent).toContain("The agent stopped before finishing");
       expect(
         document.querySelector(`[data-message-id="${failedId}"] [data-message-send-failed]`),
       ).toBeNull();
@@ -1218,7 +1218,8 @@ describe("ChatView full app (composer)", () => {
           [...document.querySelectorAll("[data-work-log]")]
             .map((node) => node.textContent)
             .join(" "),
-        ).toContain("Provider error");
+        ).toContain("Provider diagnostic");
+        expect(document.body.textContent).not.toContain("Provider error");
       });
       expect(toastSpy.mock.calls.some(([options]) => options.description === failure)).toBe(false);
       expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(failure);

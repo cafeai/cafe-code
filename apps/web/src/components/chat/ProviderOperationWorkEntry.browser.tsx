@@ -44,15 +44,18 @@ describe("inspectable received Claude operation text", () => {
     };
     mounted = await render(
       <div style={{ width, maxWidth: "100%" }}>
-        <ClaudeCommandWorkEntry inspection={inspection} timestampFormat="24-hour" />
+        <ClaudeCommandWorkEntry inspection={inspection} exitCode={2} timestampFormat="24-hour" />
       </div>,
     );
     const trigger = page.getByRole("button", { name: "Inspect command: Run focused tests" });
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger.element().textContent).not.toMatch(/Failed|Exit/);
     expect(document.querySelector("[data-command-inspection-output]")).toBeNull();
     trigger.element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByText("Failed", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Exit code 2", { exact: true })).toBeVisible();
     await expect
       .element(page.getByText("Output truncated to the retained preview.", { exact: true }))
       .toBeVisible();

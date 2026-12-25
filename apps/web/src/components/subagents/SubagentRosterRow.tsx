@@ -123,14 +123,20 @@ export const SubagentRosterRow = memo(function SubagentRosterRow(props: {
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
   const { subagent } = props.entry;
-  const status = uiPresentation.subagentStatusLabel(subagent.status);
+  const reportedStatus = uiPresentation.subagentStatusLabel(subagent.status);
+  // The conversation shows when work ended. The Tasks popover and detail view
+  // retain the reported outcome, including a child failure the parent handled.
+  const status =
+    !props.compact && subagent.status === "failed"
+      ? uiText("Ended", undefined, undefined, uiLocale)
+      : reportedStatus;
   const live = isLiveSubagentStatus(subagent.status);
   const timed = hasSubagentElapsedTime(subagent);
   const terminalElapsed =
     timed && !live && subagent.completedAt
       ? uiPresentation.formatElapsed(subagent.startedAt, subagent.completedAt)
       : null;
-  const { primaryDescription, objectiveDescription } = subagentWorkText(subagent, status);
+  const { primaryDescription, objectiveDescription } = subagentWorkText(subagent, reportedStatus);
 
   const unknownStatus = subagent.status === "unknown";
   const tooltip =

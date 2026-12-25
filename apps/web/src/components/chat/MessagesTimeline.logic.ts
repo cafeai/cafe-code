@@ -8,7 +8,12 @@ import {
   type WorkLogEntry,
 } from "../../session-logic";
 import { type ChatMessage, type ProposedPlan } from "../../types";
-import { type MessageId, type TurnId, type WorkLogRangeSummary } from "@cafecode/contracts";
+import {
+  type MessageId,
+  type TurnId,
+  type WorkLogRangeSummary,
+  type ProviderDriverKind,
+} from "@cafecode/contracts";
 import { isTerminalSubagentStatus, type SubagentRuntimeContext } from "../../subagent-activity";
 import type { VisualizationTimelineEntry } from "@cafecode/contracts/visualizationApi";
 import { repairAcpAssistantMarkdown } from "../../lib/acpAssistantMarkdown";
@@ -82,6 +87,7 @@ export type MessagesTimelineRow =
       createdAt: string;
       turnId: TurnId;
       userMessageId: MessageId;
+      provider: ProviderDriverKind | undefined;
     }
   | { kind: "working"; id: string; createdAt: string | null };
 
@@ -408,7 +414,16 @@ export function deriveMessagesTimelineRows(input: {
   const nextRows: MessagesTimelineRow[] = [];
   const primarySummaryKeys = new Set<string>();
   const primarySummaryCountByTurn = new Map<TurnId, number>();
+  const providerByTurn = new Map<TurnId, ProviderDriverKind>();
   for (const entry of input.timelineEntries) {
+    if (
+      entry.kind === "work" &&
+      entry.entry.turnId &&
+      entry.entry.turnConfiguration &&
+      !providerByTurn.has(entry.entry.turnId)
+    ) {
+      providerByTurn.set(entry.entry.turnId, entry.entry.turnConfiguration.provider);
+    }
     if (entry.kind !== "provider-summary") continue;
     primarySummaryKeys.add(entry.operationKey);
     primarySummaryCountByTurn.set(
@@ -491,12 +506,18 @@ export function deriveMessagesTimelineRows(input: {
   } | null = null;
   const flushResponseFailure = () => {
     if (!pendingResponseFailure) return;
+    const { turnId } = pendingResponseFailure;
     nextRows.push({
       kind: "response-failure",
-      id: `response-failure:${pendingResponseFailure.turnId}`,
+      id: `response-failure:${turnId}`,
       createdAt: nextRows.at(-1)?.createdAt ?? pendingResponseFailure.createdAt,
-      turnId: pendingResponseFailure.turnId,
+      turnId,
       userMessageId: pendingResponseFailure.userMessageId,
+      // A chat can switch providers. Only a configuration from this turn
+      // identifies who was answering when the response stopped.
+      provider:
+        providerByTurn.get(turnId) ??
+        input.historicalWorkLogSummariesByTurnId?.get(turnId)?.provider,
     });
     pendingResponseFailure = null;
   };
@@ -753,7 +774,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === current.createdAt &&
         a.turnId === current.turnId &&
-        a.userMessageId === current.userMessageId
+        a.userMessageId === current.userMessageId &&
+        a.provider === current.provider
       );
     }
 

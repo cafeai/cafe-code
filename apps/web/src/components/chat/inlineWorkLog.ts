@@ -11,6 +11,7 @@ import {
 import * as Schema from "effect/Schema";
 import { readCafeMcpInvocation } from "../../cafeMcpPresentation";
 import { messageTimelineTurnId, type WorkLogEntry } from "../../session-logic";
+import { workLogAttemptLabel } from "../../workLogPresentation";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
 type WorkRow = Extract<MessagesTimelineRow, { kind: "work" }>;
@@ -223,11 +224,13 @@ function savedWorkEntry(item: WorkLogPreviewItem, turnId: TurnId): WorkLogEntry 
   const { itemType, toolName } = item;
   const cafeTool = readCafeMcpInvocation({ itemType, data: { toolName } })?.tool;
   const state = item.failed ? "failed" : item.kind === "tool.completed" ? "completed" : "running";
+  const attemptLabel = item.failed ? workLogAttemptLabel(item.kind) : undefined;
   return {
     id: item.id,
     turnId,
     createdAt: item.createdAt,
     label: (isTask && item.detail) || item.label,
+    ...(attemptLabel ? { displayLabel: attemptLabel } : {}),
     ...(item.detail && !isTask ? { detail: item.detail } : {}),
     ...(itemType && isToolLifecycleItemType(itemType) ? { itemType } : {}),
     ...(cafeTool ? { cafeMcp: { tool: cafeTool, state } } : {}),

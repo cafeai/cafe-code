@@ -122,42 +122,42 @@ export function webMcpHistoryTitle({ action, state }: WebMcpHistoryAction): stri
   switch (action) {
     case "search":
       return uiText(
-        "{state, select, running {Searching the web} completed {Searched the web} other {Could not search the web}}",
+        "{state, select, running {Searching the web} completed {Searched the web} other {Web search}}",
         { state },
       );
     case "images":
       return uiText(
-        "{state, select, running {Searching for images} completed {Searched for images} other {Could not search for images}}",
+        "{state, select, running {Searching for images} completed {Searched for images} other {Image search}}",
         { state },
       );
     case "open":
       return uiText(
-        "{state, select, running {Opening web pages} completed {Opened web pages} other {Could not open web pages}}",
+        "{state, select, running {Opening web pages} completed {Opened web pages} other {Web page request}}",
         { state },
       );
     case "click":
       return uiText(
-        "{state, select, running {Following web links} completed {Followed web links} other {Could not follow web links}}",
+        "{state, select, running {Following web links} completed {Followed web links} other {Web link navigation}}",
         { state },
       );
     case "find":
       return uiText(
-        "{state, select, running {Searching within web pages} completed {Searched within web pages} other {Could not search within web pages}}",
+        "{state, select, running {Searching within web pages} completed {Searched within web pages} other {Search within web pages}}",
         { state },
       );
     case "screenshot":
       return uiText(
-        "{state, select, running {Taking page screenshots} completed {Took page screenshots} other {Could not take page screenshots}}",
+        "{state, select, running {Taking page screenshots} completed {Took page screenshots} other {Page screenshot request}}",
         { state },
       );
     case "time":
       return uiText(
-        "{state, select, running {Checking the time} completed {Checked the time} other {Could not check the time}}",
+        "{state, select, running {Checking the time} completed {Checked the time} other {Time check}}",
         { state },
       );
     case "browse":
       return uiText(
-        "{state, select, running {Browsing the web} completed {Browsed the web} other {Could not browse the web}}",
+        "{state, select, running {Browsing the web} completed {Browsed the web} other {Web browsing}}",
         { state },
       );
   }

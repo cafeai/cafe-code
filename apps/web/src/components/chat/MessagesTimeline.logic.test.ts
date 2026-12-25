@@ -2,6 +2,7 @@ import { hasAcpMarkdownNeighbor } from "../../lib/acpAssistantMarkdown";
 import { describe, expect, it } from "vitest";
 import {
   EventId,
+  ProviderDriverKind,
   type MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationThreadActivity,
@@ -1259,6 +1260,7 @@ describe("deriveMessagesTimelineRows", () => {
           {
             turnId,
             snapshotEntryCount: 1,
+            provider: ProviderDriverKind.make("gemini"),
             previewEntries: [
               {
                 id: "failure",
@@ -1286,6 +1288,7 @@ describe("deriveMessagesTimelineRows", () => {
       kind: "response-failure",
       turnId,
       userMessageId: "failed-input",
+      provider: "gemini",
     });
     expect(messages[0]?.turnId).toBeNull();
   });

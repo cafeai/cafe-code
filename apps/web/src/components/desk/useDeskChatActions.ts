@@ -43,19 +43,19 @@ export function useDeskDeletionLabel(ref: ScopedThreadRef | null) {
   return deleting ? uiText("Deleting chat…", undefined, undefined, uiLocale) : undefined;
 }
 
-function items(target: ThreadRouteTarget): ContextMenuItem[] {
+function addItems(target: ThreadRouteTarget, items: ContextMenuItem[]): void {
   const metadata = readDeskTabMetadata(target);
-  if (!metadata.threadRef || !metadata.exists) return [];
+  if (!metadata.threadRef || !metadata.exists) return;
   const phase = usePendingActions.getState().get(actionKey(metadata.threadRef));
   const pending = phase !== undefined;
-  return [
+  items.unshift({ id: "copy-thread-id", label: uiText("Copy chat reference") });
+  items.push(
     {
       id: "duplicate",
       label: uiText("Duplicate chat"),
       disabled: pending || isThreadDuplicationPending(metadata.threadRef) || !metadata.canDuplicate,
     },
     { id: "move", label: uiText("Move to project…"), disabled: pending || !metadata.canMove },
-    { id: "copy-thread-id", label: uiText("Copy chat reference") },
     { id: "secrets", label: uiText("Secrets…") },
     { id: "archive", label: uiText("Archive chat"), disabled: pending || metadata.working },
     { id: "delete", label: uiText("Move to Trash"), destructive: true, disabled: pending },
@@ -65,7 +65,7 @@ function items(target: ThreadRouteTarget): ContextMenuItem[] {
       destructive: true,
       disabled: pending,
     },
-  ];
+  );
 }
 
 export function useDeskChatActions() {
@@ -202,7 +202,7 @@ export function useDeskChatActions() {
     }
     return true;
   };
-  return { items, run };
+  return { addItems, run };
 }
 
 // Finite source-owned labels/helpers only; no received or user data.

@@ -171,8 +171,6 @@ describe("search-service MCP history presentation", () => {
     }
     expect(readWebMcpInvocation({ ...base, status: "declined" })?.failed).toBe(true);
     expect(webMcpHistoryTitle({ action: "search", state: "running" })).toBe("Searching the web");
-    expect(webMcpHistoryTitle({ action: "search", state: "failed" })).toBe(
-      "Could not search the web",
-    );
+    expect(webMcpHistoryTitle({ action: "search", state: "failed" })).toBe("Web search");
   });
 });

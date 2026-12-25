@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronRightIcon, CircleAlertIcon, RotateCcwIcon } from "lucide-react";
+import { ChevronRightIcon, InfoIcon } from "lucide-react";
 import {
   EventId,
   type EnvironmentId,
@@ -204,7 +204,6 @@ export const ProviderDiagnosticWorkEntry = memo(function ProviderDiagnosticWorkE
 
   const subject = props.diagnostic.summary.subject;
   const subjectLabel = providerDiagnosticSubjectLabel(props.diagnostic.summary, uiLocale);
-  const retryLabel = providerDiagnosticWorkLogLabel(props.diagnostic, uiLocale);
   const state = loaded?.scope === scope ? loaded : null;
   const snapshot = expanded && state?.status === "loaded" ? state.diagnostic : null;
   const isRetry = props.diagnostic.summary.status === "retry";
@@ -263,42 +262,25 @@ export const ProviderDiagnosticWorkEntry = memo(function ProviderDiagnosticWorkE
         setOpen({ scope, expanded: value });
       }}
       accessibleLabel={uiText(
-        "Inspect provider diagnostic: {subject} · {event}",
-        { subject: subjectLabel, event: retryLabel },
+        "Inspect provider diagnostic: {subject}",
+        { subject: subjectLabel },
         undefined,
         uiLocale,
       )}
       icon={
         subject.kind === "subagent" && subject.id ? (
           <SubagentAvatar seed={subject.id} className="size-4" />
-        ) : props.diagnostic.summary.status === "error" ? (
-          <CircleAlertIcon className="size-3 text-destructive-foreground" aria-hidden />
         ) : (
-          <RotateCcwIcon className="size-3" aria-hidden />
+          <InfoIcon className="size-3" aria-hidden />
         )
       }
       heading={
-        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 text-foreground">
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            <span data-provider-diagnostic-subject="true">{subjectLabel}</span>
-            {" · "}
-            <span
-              className={
-                props.diagnostic.summary.status === "error"
-                  ? "text-destructive-foreground"
-                  : undefined
-              }
-            >
-              {retryLabel}
-            </span>
+        <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
+          {uiText("Provider diagnostic", undefined, undefined, uiLocale)}
+          <span className="text-subtle-foreground" data-provider-diagnostic-subject="true">
+            {" "}
+            - {subjectLabel}
           </span>
-          <time
-            dateTime={props.createdAt}
-            className="ml-auto text-2xs text-muted-foreground tabular-nums"
-            data-provider-diagnostic-time="true"
-          >
-            {formatDiagnosticTimestamp(props.createdAt, props.timestampFormat, uiLocale)}
-          </time>
         </span>
       }
     >
@@ -306,13 +288,22 @@ export const ProviderDiagnosticWorkEntry = memo(function ProviderDiagnosticWorkE
           rather than leaving private text in a hidden animated panel. */}
       {expanded ? (
         <div data-provider-diagnostic-details="true" className="min-w-0 space-y-3">
-          {/* Cafe-authored guidance comes only from the public category, so
-              it is useful even while the private copy loads or is missing. */}
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+            <p className="font-medium text-foreground">
+              {presentation?.title ??
+                providerDiagnosticWorkLogLabel({ summary: props.diagnostic.summary }, uiLocale)}
+            </p>
+            <time
+              dateTime={props.createdAt}
+              className="text-2xs tabular-nums"
+              data-provider-diagnostic-time="true"
+            >
+              {formatDiagnosticTimestamp(props.createdAt, props.timestampFormat, uiLocale)}
+            </time>
+          </div>
+          {/* Guidance comes only from a known category, even when the private copy is unavailable. */}
           {presentation || isRetry || props.diagnostic.retriesBefore ? (
             <section className="space-y-2" data-provider-diagnostic-guidance="true">
-              {presentation && category !== props.diagnostic.category ? (
-                <p className="font-medium text-foreground">{presentation.title}</p>
-              ) : null}
               {presentation ? (
                 <p className="text-foreground [overflow-wrap:anywhere]">{presentation.guidance}</p>
               ) : isRetry ? (

@@ -208,9 +208,15 @@ describe("standalone Chats catalog", () => {
       screen.getByTestId(`thread-row-${source.id}`).click({ button: "right" }),
     );
     expect(mocks.copyText).not.toHaveBeenCalled();
-    await owner.input(() =>
-      page.getByRole("menuitem", { name: "Copy chat reference", exact: true }).click(),
+    const chatMenu = page.getByRole("menu");
+    const firstItem = chatMenu.getByRole("menuitem").first();
+    await owner.input(() => expect.element(firstItem).toHaveTextContent("Copy chat reference"));
+    const separators = chatMenu.getByRole("separator").elements();
+    expect(separators).toHaveLength(1);
+    expect(separators[0]?.nextElementSibling).toBe(
+      chatMenu.getByRole("menuitem", { name: "Move to Trash", exact: true }).element(),
     );
+    await owner.input(() => firstItem.click());
     await owner.input(() => expect.poll(() => mocks.copyText.mock.calls).toEqual([[source.id]]));
     expect(onOpen).not.toHaveBeenCalled();
   });

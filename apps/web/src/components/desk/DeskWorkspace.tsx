@@ -1143,7 +1143,7 @@ export default function DeskWorkspace() {
           label: uiText("Focus this chat", undefined, undefined, uiLocale),
         });
       }
-      items.push(...chatActions.items(target));
+      chatActions.addItems(target, items);
       item("close", uiText("Close tab", undefined, undefined, uiLocale), {
         type: "close",
         tabKey: key,

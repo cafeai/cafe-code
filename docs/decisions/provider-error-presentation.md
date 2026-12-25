@@ -74,12 +74,13 @@ the newest of consecutive same-agent reconnect observations, and folds a
 reconnect run into the error it ended with ("… after 5 reconnects"). All
 activities and private copies remain persisted.
 
-**Panel layout.** The collapsed row names the category. The expanded panel
-leads with fixed guidance (and, for older rows, the derived title), the
+**Panel layout.** The collapsed row identifies the subject of a provider
+diagnostic. The expanded panel shows the category or retry label, the time
+of observation, fixed guidance, the
 recorded Daybreak state for cyber-policy errors, reconnects observed before
-the error, and at most one navigation button: model picker, model options or
-provider settings, always for the owning chat's composer, never another Desk
-pane. The provider message follows once. Identifiers, the capture note (one
+the error, and at most one navigation button. The button opens the model
+picker, model options or provider settings for the owning chat. The
+provider message follows once. Identifiers, the capture note (one
 line), JSON and copy actions mount only after "Technical details" is opened.
 Accepted-turn settings now record Codex Daybreak (`daybreak`; absent means not
 recorded, never Off).

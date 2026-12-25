@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { showContextMenuFallback as showContextMenu } from "../contextMenuFallback";
 import "../index.css";
 import { applyInterfaceScalePercent } from "../interfaceScale";
+import { buildSidebarThreadContextMenuItems } from "./Sidebar.logic";
 
 type MenuOperation = "render" | "click" | "keyboard" | "viewport" | "check";
 type MenuFixture = ReturnType<typeof createMenuFixture>;
@@ -154,6 +155,52 @@ function ContextMenuPaneFixture() {
 // These real-browser cases replace the former fake-DOM tests: focus, menu
 // collision layout, SVG escaping and portal dismissal need the actual browser.
 describe("shared context menu", () => {
+  it.each([false, true])(
+    "only separates Trash in the chat menu (debug %s)",
+    async (debugEnabled) => {
+      const fixture = currentFixture();
+      const choice = fixture.showMenu(
+        buildSidebarThreadContextMenuItems({
+          debugEnabled,
+          repairRunning: false,
+          forkDisabled: true,
+        }),
+      );
+      const trash = page.getByRole("menuitem", { name: "Move to Trash", exact: true });
+      await fixture.observe("check", () => expect.element(trash).toBeVisible());
+      const separators = page.getByRole("menu").getByRole("separator").elements();
+      expect(separators).toHaveLength(1);
+      expect(separators[0]?.nextElementSibling).toBe(trash.element());
+      await fixture.click(page.getByRole("menuitem", { name: "Copy chat reference", exact: true }));
+      await fixture.observe("check", () => expect(choice).resolves.toBe("copy-thread-id"));
+    },
+  );
+
+  it("keeps chat, destructive, tab and layout actions grouped in Desk", async () => {
+    const fixture = currentFixture();
+    const choice = fixture.showMenu([
+      { id: "rename-chat", label: "Rename chat…" },
+      { id: "archive", label: "Archive chat" },
+      { id: "delete", label: "Move to Trash", destructive: true },
+      { id: "delete-forever", label: "Delete permanently…", destructive: true },
+      { id: "close", label: "Close tab" },
+      { id: "others", label: "Close other tabs" },
+      { id: "split-right", label: "Split right" },
+      { id: "split-bottom", label: "Split below" },
+    ]);
+    const split = page.getByRole("menuitem", { name: "Split right", exact: true });
+    await fixture.observe("check", () => expect.element(split).toBeVisible());
+    expect(
+      page
+        .getByRole("menu")
+        .getByRole("separator")
+        .elements()
+        .map((line) => line.nextElementSibling?.textContent),
+    ).toEqual(["Move to Trash", "Close tab", "Split right"]);
+    await fixture.click(split);
+    await fixture.observe("check", () => expect(choice).resolves.toBe("split-right"));
+  });
+
   it("selects one exact leaf, restores focus and renders inert icon labels", async () => {
     const fixture = currentFixture();
     const screen = await fixture.render(<button type="button">Open menu</button>);

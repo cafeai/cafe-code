@@ -36,8 +36,10 @@ replaces the row.
 ## A response that failed
 
 A message whose turn later failed was delivered, so the bubble is not marked.
-A separate row after that turn's output reads **Response stopped with an
-error** with **Retry**, which sends the message again as new input. Work already
+A separate row after the output identifies the provider from that turn's
+recorded settings, for example **Gemini stopped before finishing**. Without
+that evidence it says **The agent stopped before finishing**. **Retry**
+sends the message again as new input. Work already
 done is kept. The row is hidden while Cafe's automatic recovery owns the failed
 turn. After an explicit retry it reads **Sent again below**.
 

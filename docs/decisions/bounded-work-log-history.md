@@ -52,12 +52,14 @@ not live. An older server sends no tool id or line, so the card then adds no
 more rows than the count leaves room for. The count includes a public summary
 that has its own row above the card. The card leaves that one out.
 
-Expanding a card reveals up to 50 entries. Clicking the work-log failure count
-(or provider-error count on an inline card) toggles a Failures-only view backed
-by the additive `failedOnly` range-page filter, echoing `failedOnly` and paging
-only failed logical operations while leaving `WorkLogRangeSummary` public and
-without auto-fetching private provider diagnostic bodies. Small failure sets
-open directly to inspectable bounded command, output and exit-code details.
+Expanding a card reveals up to 50 entries. Ordinary attempts use the same
+muted styling regardless of outcome. The header shows no failure count.
+Open an entry to see its recorded result, output and exit code. On inline
+cards, **Filter work log** offers **Failures only**. The reader requests
+and verifies `failedOnly` range pages and restores the previous view when
+the filter clears. Up to three matching commands open directly. Provider
+diagnostics still require a separate explicit click to read private data.
+
 Load earlier fetches older entries in the same card. Expand all uses sequential
 batches for groups up to 1,000 entries. Larger groups retain a moving window of
 at most 1,000 rows with a Recent action. Pagination verifies scope and order,

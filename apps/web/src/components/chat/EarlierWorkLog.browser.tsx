@@ -1475,6 +1475,30 @@ function longCard(owner: string, evictedReceipts: number) {
 }
 
 describe("Collapsed Claude cards", () => {
+  it("filters saved failures on demand and restores the quiet preview", async () => {
+    const data = longCard("filter-saved", 4);
+    const api = installApi(data, "ranges");
+    const screen = await render(<TimelineFixture data={data} />);
+    try {
+      await vi.waitFor(() => expect(cardText()).toContain("Print 2"));
+      await page.getByRole("button", { name: "Filter work log" }).click();
+      expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+      await page.getByRole("menuitemcheckbox", { name: "Failures only" }).click();
+      await vi.waitFor(() => expect(cardText()).toContain("Synthetic output for Print 2"));
+      expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
+      expect(api.getThreadTurnActivityPage.mock.calls[0]?.[0]).toMatchObject({
+        turnId: TURN_ID,
+        failedOnly: true,
+      });
+      expect(cardText()).not.toMatch(/Print [134]/);
+      await page.getByRole("button", { name: "Show all", exact: true }).click();
+      await vi.waitFor(() => expect(cardText()).toContain("Print 4"));
+      expect(cardText()).not.toMatch(/failed|synthetic output/i);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   // Five receipts also split the third command: only its completion is live.
   it.each([4, 5])(
     "still names every command after %i receipts leave the live window",
@@ -1487,9 +1511,8 @@ describe("Collapsed Claude cards", () => {
         for (const n of [1, 2, 3, 4]) expect(cardText().split(`Print ${n}`)).toHaveLength(2);
         expect(cardText().match(/Ran command/g)).toHaveLength(4);
         expect(cardText()).not.toContain("Command run");
-        // The failed second command is marked, and does not rename the card.
-        expect(cardText()).toMatch(/^Tool calls41 failed/);
-        expect(cardText()).toContain("Print 2Failed");
+        expect(cardText()).toMatch(/^Tool calls4/);
+        expect(cardText()).not.toMatch(/failed|exit \d/i);
         // A saved row is text only. Its details stay with the card.
         expect(commandRows("Print 1")).toHaveLength(0);
         expect(commandRows("Print 4")).toHaveLength(1);
@@ -1498,6 +1521,9 @@ describe("Collapsed Claude cards", () => {
         await page.getByRole("button", { name: "Show details" }).click();
         await vi.waitFor(() => expect(commandRows("Print 1")).toHaveLength(1));
         for (const n of [2, 3, 4]) expect(commandRows(`Print ${n}`)).toHaveLength(1);
+        expect(cardText()).not.toMatch(/failed|exit \d/i);
+        await page.getByRole("button", { name: "Inspect command: Print 2" }).click();
+        await expect.element(page.getByText("Failed", { exact: true })).toBeVisible();
       } finally {
         await screen.unmount();
       }

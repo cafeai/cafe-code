@@ -309,6 +309,21 @@ function ownString(payload: unknown, key: string): string | undefined {
 /** Codex's official transport-fallback warning sentence (rust-v0.143.0+). */
 const CODEX_HTTPS_FALLBACK_PREFIX = "Falling back from WebSockets to HTTPS transport.";
 
+/** Task results can use the entire output as their title. Name these
+ * attempts by kind, without interpreting or rewriting provider prose. */
+export function workLogAttemptLabel(kind: string): string | undefined {
+  switch (kind) {
+    case "task.completed":
+      return uiText("Ran task");
+    case "hook.completed":
+      return uiText("Ran hook");
+    case "runtime.error":
+      return uiText("Provider diagnostic");
+    default:
+      return undefined;
+  }
+}
+
 export function cafeWorkLogDisplayLabel(activity: OrchestrationThreadActivity): string | undefined {
   // The Codex adapter already observes this exact upstream sentence as the
   // fallback decision. Name the row by what happened; the received text stays

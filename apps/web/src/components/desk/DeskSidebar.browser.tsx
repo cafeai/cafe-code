@@ -858,6 +858,10 @@ describe("Desk sidebar", () => {
       .element()
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(2);
+    expect(mocks.showMenu.mock.calls[1]?.[0][0]).toEqual({
+      id: "copy-thread-id",
+      label: "Copy chat reference",
+    });
     expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
       id: "archive",
       label: "Archive chat",

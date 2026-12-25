@@ -85,9 +85,7 @@ describe("Codex MCP history presentation", () => {
     expect(codexMcpHistoryTitle(finalizeCodexMcpAction(audio, "completed"))).toBe(
       "Listened to video audio",
     );
-    expect(codexMcpHistoryTitle(finalizeCodexMcpAction(audio, "failed"))).toBe(
-      "Could not listen to video audio",
-    );
+    expect(codexMcpHistoryTitle(finalizeCodexMcpAction(audio, "failed"))).toBe("Video audio check");
 
     const frames = readCodexMcpInvocation(
       codexAppsPayload("video_understanding.video_view", {
@@ -445,7 +443,7 @@ describe("Codex MCP history presentation", () => {
       "Running {GitHub} · Create pull request",
     );
     expect(codexMcpHistoryTitle(finalizeCodexMcpAction(github, "failed"))).toBe(
-      "{GitHub} · Create pull request failed",
+      "{GitHub} · Create pull request",
     );
     expect(github.preview).toBe("Fix parser");
 

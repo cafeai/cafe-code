@@ -679,139 +679,139 @@ export function codexMcpHistoryTitle(entry: CodexMcpHistoryAction): string {
   switch (entry.action) {
     case "video_metadata":
       return uiText(
-        "{state, select, running {Reading video metadata} completed {Read video metadata} other {Could not read video metadata}}",
+        "{state, select, running {Reading video metadata} completed {Read video metadata} other {Video metadata lookup}}",
         { state },
       );
     case "video_watch":
       return uiText(
-        "{state, select, running {Watching video} completed {Watched video} other {Could not watch video}}",
+        "{state, select, running {Watching video} completed {Watched video} other {Video playback}}",
         { state },
       );
     case "video_frames":
       return uiText(
-        "{state, select, running {Viewing video frames} completed {Viewed video frames} other {Could not view video frames}}",
+        "{state, select, running {Viewing video frames} completed {Viewed video frames} other {Video frames}}",
         { state },
       );
     case "video_audio":
       return uiText(
-        "{state, select, running {Listening to video audio} completed {Listened to video audio} other {Could not listen to video audio}}",
+        "{state, select, running {Listening to video audio} completed {Listened to video audio} other {Video audio check}}",
         { state },
       );
     case "video_info":
       return uiText(
-        "{state, select, running {Checking video tool info} completed {Checked video tool info} other {Could not check video tool info}}",
+        "{state, select, running {Checking video tool info} completed {Checked video tool info} other {Video tool information}}",
         { state },
       );
     case "video_inspect":
       return uiText(
-        "{state, select, running {Inspecting video} completed {Inspected video} other {Could not inspect video}}",
+        "{state, select, running {Inspecting video} completed {Inspected video} other {Video inspection}}",
         { state },
       );
     case "computer_use":
       return uiText(
-        "{state, select, running {Using computer} completed {Used computer} other {Could not use computer}}",
+        "{state, select, running {Using computer} completed {Used computer} other {Computer interaction}}",
         { state },
       );
     case "computer_reset":
       return uiText(
-        "{state, select, running {Resetting computer session} completed {Reset computer session} other {Could not reset computer session}}",
+        "{state, select, running {Resetting computer session} completed {Reset computer session} other {Computer session reset request}}",
         { state },
       );
     case "computer_finish":
       return uiText(
-        "{state, select, running {Finishing computer session} completed {Finished computer session} other {Could not finish computer session}}",
+        "{state, select, running {Finishing computer session} completed {Finished computer session} other {Computer session close request}}",
         { state },
       );
     case "js_run":
       return uiText(
-        "{state, select, running {Running JavaScript} completed {Ran JavaScript} other {Could not run JavaScript}}",
+        "{state, select, running {Running JavaScript} completed {Ran JavaScript} other {JavaScript execution}}",
         { state },
       );
     case "js_reset":
       return uiText(
-        "{state, select, running {Resetting JavaScript session} completed {Reset JavaScript session} other {Could not reset JavaScript session}}",
+        "{state, select, running {Resetting JavaScript session} completed {Reset JavaScript session} other {JavaScript session reset request}}",
         { state },
       );
     case "js_finish":
       return uiText(
-        "{state, select, running {Finishing JavaScript session} completed {Finished JavaScript session} other {Could not finish JavaScript session}}",
+        "{state, select, running {Finishing JavaScript session} completed {Finished JavaScript session} other {JavaScript session close request}}",
         { state },
       );
     case "js_setup":
       return uiText(
-        "{state, select, running {Configuring JavaScript session} completed {Configured JavaScript session} other {Could not configure JavaScript session}}",
+        "{state, select, running {Configuring JavaScript session} completed {Configured JavaScript session} other {JavaScript session setup}}",
         { state },
       );
     case "browser_use":
       return uiText(
-        "{state, select, running {Using browser} completed {Used browser} other {Could not use browser}}",
+        "{state, select, running {Using browser} completed {Used browser} other {Browser interaction}}",
         { state },
       );
     case "browser_reset":
       return uiText(
-        "{state, select, running {Resetting browser session} completed {Reset browser session} other {Could not reset browser session}}",
+        "{state, select, running {Resetting browser session} completed {Reset browser session} other {Browser session reset request}}",
         { state },
       );
     case "browser_finish":
       return uiText(
-        "{state, select, running {Finishing browser session} completed {Finished browser session} other {Could not finish browser session}}",
+        "{state, select, running {Finishing browser session} completed {Finished browser session} other {Browser session close request}}",
         { state },
       );
     case "memory":
       return uiText(
-        "{state, select, running {Loading Codex memory} completed {Loaded Codex memory} other {Could not load Codex memory}}",
+        "{state, select, running {Loading Codex memory} completed {Loaded Codex memory} other {Codex memory lookup}}",
         { state },
       );
     case "page_create":
       return uiText(
-        "{state, select, running {Creating page} completed {Created page} other {Could not create page}}",
+        "{state, select, running {Creating page} completed {Created page} other {Page creation request}}",
         { state },
       );
     case "page_read":
       return uiText(
-        "{state, select, running {Reading page} completed {Read page} other {Could not read page}}",
+        "{state, select, running {Reading page} completed {Read page} other {Page lookup}}",
         { state },
       );
     case "page_edit":
       return uiText(
-        "{state, select, running {Updating page} completed {Updated page} other {Could not update page}}",
+        "{state, select, running {Updating page} completed {Updated page} other {Page update request}}",
         { state },
       );
     case "page_move":
       return uiText(
-        "{state, select, running {Moving page} completed {Moved page} other {Could not move page}}",
+        "{state, select, running {Moving page} completed {Moved page} other {Page move request}}",
         { state },
       );
     case "page_use":
       return uiText(
-        "{state, select, running {Working with page} completed {Worked with page} other {Could not work with page}}",
+        "{state, select, running {Working with page} completed {Worked with page} other {Page interaction}}",
         { state },
       );
     case "mcp_list_resources":
       return uiText(
-        "{state, select, running {Listing MCP resources} completed {Listed MCP resources} other {Could not list MCP resources}}",
+        "{state, select, running {Listing MCP resources} completed {Listed MCP resources} other {MCP resources}}",
         { state },
       );
     case "mcp_list_resource_templates":
       return uiText(
-        "{state, select, running {Listing MCP resource templates} completed {Listed MCP resource templates} other {Could not list MCP resource templates}}",
+        "{state, select, running {Listing MCP resource templates} completed {Listed MCP resource templates} other {MCP resource templates}}",
         { state },
       );
     case "mcp_read_resource":
       return uiText(
-        "{state, select, running {Reading MCP resource} completed {Read MCP resource} other {Could not read MCP resource}}",
+        "{state, select, running {Reading MCP resource} completed {Read MCP resource} other {MCP resource lookup}}",
         { state },
       );
     case "connector": {
       const app = entry.appName ?? "App";
       if (entry.actionLabel) {
         return uiText(
-          "{state, select, running {Running {app} · {action}} completed {{app} · {action}} other {{app} · {action} failed}}",
+          "{state, select, running {Running {app} · {action}} completed {{app} · {action}} other {{app} · {action}}}",
           { state, app, action: entry.actionLabel },
         );
       }
       return uiText(
-        "{state, select, running {Using {app}} completed {Used {app}} other {{app} failed}}",
+        "{state, select, running {Using {app}} completed {Used {app}} other {{app} tool call}}",
         { state, app },
       );
     }

@@ -404,11 +404,11 @@ describe("buildSidebarThreadContextMenuItems", () => {
       disabled: false,
     });
     expect(items.map((item) => item.id)).toEqual([
+      "copy-thread-id",
       "rename",
       "edit-metadata",
       "fork",
       "move",
-      "copy-thread-id",
       "secrets",
       "repair-thread",
       "delete",
@@ -457,13 +457,13 @@ describe("buildSidebarThreadContextMenuItems", () => {
     });
 
     expect(items.some((item) => item.id === "repair-thread")).toBe(false);
-    expect(items.find((item) => item.id === "copy-thread-id")?.label).toBe("Copy chat reference");
+    expect(items[0]?.label).toBe("Copy chat reference");
     expect(items.map((item) => item.id)).toEqual([
+      "copy-thread-id",
       "rename",
       "edit-metadata",
       "fork",
       "move",
-      "copy-thread-id",
       "secrets",
       "delete",
     ]);

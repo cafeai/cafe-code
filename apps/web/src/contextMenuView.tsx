@@ -54,10 +54,18 @@ import {
 // These are presentation hints for existing, server-independent action ids.
 // Labels remain inert React text and no id acquires dispatch authority here.
 function decoration(id: string): { icon: LucideIcon; group: string } {
+  // Keep chat actions together until Trash. Match the chat-specific copy
+  // and move actions before the broader clipboard and Desk layout groups.
+  if (id === "copy-thread-id") return { icon: Copy, group: "edit" };
   if (id.startsWith("rename")) return { icon: Pencil, group: "edit" };
+  if (id === "edit-metadata" || id === "secrets") return { icon: ArrowRight, group: "edit" };
   if (id === "fork" || id === "duplicate") return { icon: GitFork, group: "edit" };
+  if (id === "move") return { icon: FolderInput, group: "edit" };
+  if (id === "focus-chat") return { icon: Focus, group: "edit" };
+  if (id === "archive") return { icon: Archive, group: "edit" };
+  if (id === "repair-thread") return { icon: Wrench, group: "edit" };
+
   if (id.startsWith("copy")) return { icon: Copy, group: "copy" };
-  if (id === "archive") return { icon: Archive, group: "history" };
   if (id === "unarchive" || id === "restore") return { icon: ArchiveRestore, group: "history" };
   if (id.startsWith("delete")) return { icon: Trash2, group: "history" };
   if (id === "reopen") return { icon: RotateCcw, group: "tabs" };
@@ -67,12 +75,10 @@ function decoration(id: string): { icon: LucideIcon; group: string } {
   if (id === "split-bottom") return { icon: SquareSplitVertical, group: "layout" };
   if (id === "move-right-new-group") return { icon: PanelRightOpen, group: "layout" };
   if (id.startsWith("move")) return { icon: FolderInput, group: "layout" };
-  if (id === "focus-chat") return { icon: Focus, group: "edit" };
   if (id === "focus") return { icon: Maximize2, group: "layout" };
   if (id === "session-rail") return { icon: Pin, group: "layout" };
   if (id.startsWith("merge")) return { icon: PanelLeftClose, group: "layout" };
   if (id.startsWith("swap")) return { icon: LayoutPanelLeft, group: "layout" };
-  if (id === "repair-thread") return { icon: Wrench, group: "maintenance" };
   return { icon: ArrowRight, group: "other" };
 }
 

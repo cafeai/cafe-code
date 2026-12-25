@@ -109,7 +109,7 @@ describe("Cafe MCP history presentation", () => {
       "Published visualization",
     );
     expect(cafeMcpHistoryTitle({ tool: "publish_visualization", state: "failed" })).toBe(
-      "Could not publish visualization",
+      "Cafe Code · Visualization publishing request",
     );
   });
 

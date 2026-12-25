@@ -105,6 +105,7 @@ import type {
 import { compareActivityWindowOrder } from "./activityOrder";
 import {
   cafeWorkLogDisplayLabel,
+  workLogAttemptLabel,
   steerDeliveryWorkLogLabel,
   contextCompactionDisplayLabel,
 } from "./workLogPresentation";
@@ -220,6 +221,8 @@ export function workLogDisplayToolTitle(entry: WorkLogEntry): string | undefined
 
 export interface HistoricalWorkLogSummary {
   turnId: TurnId;
+  /** The accepted configuration can be older than all six preview rows. */
+  provider?: ProviderDriverKind;
   /** Unknown latest identity permits reading, not inferred legacy completion. */
   isHistoricalTurn?: boolean;
   previewEntries: ReadonlyArray<WorkLogEntry>;
@@ -1378,8 +1381,10 @@ export function deriveHistoricalWorkLogSummaries(input: {
   const summaries = new Map<TurnId, HistoricalWorkLogSummary>();
   for (const turnId of historicalTurnIds) {
     const entries = entriesByTurnId.get(turnId) ?? [];
+    const provider = entries.find((entry) => entry.turnConfiguration)?.turnConfiguration?.provider;
     summaries.set(turnId, {
       turnId,
+      ...(provider ? { provider } : {}),
       isHistoricalTurn: latestTurnId !== null,
       previewEntries: entries.slice(-6),
       snapshotEntryCount: entries.length,
@@ -1628,7 +1633,6 @@ function toDerivedWorkLogEntry(
       ? payload.detail
       : null;
   const taskLabel = taskSummary || taskDetailAsLabel;
-  const displayLabel = !taskLabel ? cafeWorkLogDisplayLabel(effectiveActivity) : undefined;
   const detail = isTaskActivity
     ? !taskDetailAsLabel &&
       payload &&
@@ -1676,6 +1680,9 @@ function toDerivedWorkLogEntry(
     Boolean(codexMcpInvocation?.failed) ||
     ((itemType === "mcp_tool_call" || itemType === "dynamic_tool_call") &&
       isMcpToolPayloadFailed(payload, item, undefined));
+  const attemptLabel = entryFailed ? workLogAttemptLabel(activity.kind) : undefined;
+  const displayLabel =
+    attemptLabel ?? (!taskLabel ? cafeWorkLogDisplayLabel(effectiveActivity) : undefined);
   const entry: DerivedWorkLogEntry = {
     id: activity.id,
     turnId: activity.turnId,
@@ -1802,7 +1809,11 @@ function toDerivedWorkLogEntry(
     delete entry.rawCommand;
   }
   if (entryFailed && !commandInspection && !publicSummary && !turnConfiguration) {
-    const failure = extractWorkLogFailureDetail(payload, itemType);
+    // Some task results put their only output in the title. Keep that text
+    // in the bounded inspector, outside preview and file-action extraction.
+    const failure =
+      extractWorkLogFailureDetail(payload, itemType) ??
+      (taskLabel ? sanitizeWorkLogFailureText(taskLabel) : undefined);
     if (failure) {
       entry.failureDetail = failure.text;
       if (failure.truncated) entry.failureDetailTruncated = true;

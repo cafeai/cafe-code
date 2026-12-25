@@ -2881,6 +2881,9 @@ describe("deriveWorkLogEntries", () => {
 
     const entries = deriveWorkLogEntries(activities, undefined);
     expect(entries[0]?.label).toBe("Failed to deploy changes");
+    expect(entries[0]?.displayLabel).toBe("Ran task");
+    expect(entries[0]?.failureDetail).toBe("Failed to deploy changes");
+    expect(entries[0]?.detail).toBeUndefined();
     expect(entries[0]?.tone).toBe("error");
   });
 
@@ -3344,7 +3347,7 @@ describe("deriveWorkLogEntries", () => {
       ],
       undefined,
     )[0]!;
-    expect(workLogDisplayToolTitle(failed)).toBe("Could not view Cafe Code threads");
+    expect(workLogDisplayToolTitle(failed)).toBe("Cafe Code · Chat list");
     expect(failed.detail).toBe(detail);
   });
 
@@ -3397,7 +3400,7 @@ describe("deriveWorkLogEntries", () => {
       payload: { ...payload, data: { item: { ...payload.data.item, result: { isError: true } } } },
     };
     const failedEntry = deriveWorkLogEntries([started, failed], undefined)[0]!;
-    expect(workLogDisplayToolTitle(failedEntry)).toBe("Could not search the web");
+    expect(workLogDisplayToolTitle(failedEntry)).toBe("Web search");
     expect(failedEntry.detail).toBe(detail);
     const rootCompleted = makeActivity({
       id: "root-complete",
@@ -3494,7 +3497,7 @@ describe("deriveWorkLogEntries", () => {
       },
     });
     const failedEntry = deriveWorkLogEntries([started, failed], undefined)[0]!;
-    expect(workLogDisplayToolTitle(failedEntry)).toBe("Could not listen to video audio");
+    expect(workLogDisplayToolTitle(failedEntry)).toBe("Video audio check");
     expect(failedEntry.codexMcp?.state).toBe("failed");
   });
 
@@ -5109,6 +5112,25 @@ describe("deriveWorkLogEntries context window handling", () => {
     expect(newEntries[0]?.detail).toBe(
       "Account: Renamed same account · Full access · Submitted settings",
     );
+    const previous = deriveHistoricalWorkLogSummaries({
+      messages: [],
+      latestTurnId: TurnId.make("new-turn"),
+      activities: [
+        ...activities,
+        ...Array.from({ length: 7 }, (_, i) =>
+          makeActivity({
+            id: `command-${i}`,
+            createdAt: `2026-02-23T00:00:0${i + 1}.000Z`,
+            kind: "tool.completed",
+            turnId: "old-turn",
+            payload: { itemId: `command-${i}`, itemType: "command_execution" },
+          }),
+        ),
+      ],
+    }).get(TurnId.make("old-turn"));
+    expect(previous?.previewEntries).toHaveLength(6);
+    expect(previous?.previewEntries.some((row) => row.turnConfiguration)).toBe(false);
+    expect(previous?.provider).toBe("codex");
   });
 
   it("shows active Codex context compaction items and collapses them when completed", () => {
@@ -5459,6 +5481,7 @@ describe("deriveWorkLogEntries failure extraction", () => {
       failed: true,
       exitCode: 2,
       detail: "Lint check failed",
+      displayLabel: "Ran hook",
     });
   });
 

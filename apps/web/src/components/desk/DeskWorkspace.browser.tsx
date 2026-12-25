@@ -1161,7 +1161,7 @@ describe("Desk workspace navigation chrome", () => {
       // Dispatching contextmenu alone cannot reproduce the focus regression.
       await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
       expect(mocks.showMenu).toHaveBeenCalledOnce();
-      expect(mocks.showMenu.mock.lastCall?.[0]).toContainEqual({
+      expect(mocks.showMenu.mock.lastCall?.[0][0]).toEqual({
         id: "copy-thread-id",
         label: "Copy chat reference",
       });

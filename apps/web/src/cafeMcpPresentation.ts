@@ -186,227 +186,227 @@ export function cafeMcpHistoryTitle({ tool, state }: CafeMcpHistoryAction): stri
   switch (ACTIONS[tool]) {
     case "projects":
       return uiText(
-        "{state, select, running {Viewing Cafe Code projects} completed {Viewed Cafe Code projects} other {Could not view Cafe Code projects}}",
+        "{state, select, running {Viewing Cafe Code projects} completed {Viewed Cafe Code projects} other {Cafe Code · Project list}}",
         { state },
       );
     case "project":
       return uiText(
-        "{state, select, running {Viewing Cafe Code project} completed {Viewed Cafe Code project} other {Could not view Cafe Code project}}",
+        "{state, select, running {Viewing Cafe Code project} completed {Viewed Cafe Code project} other {Cafe Code · Project lookup}}",
         { state },
       );
     case "threads":
       return uiText(
-        "{state, select, running {Viewing Cafe Code threads} completed {Viewed Cafe Code threads} other {Could not view Cafe Code threads}}",
+        "{state, select, running {Viewing Cafe Code threads} completed {Viewed Cafe Code threads} other {Cafe Code · Chat list}}",
         { state },
       );
     case "thread":
       return uiText(
-        "{state, select, running {Viewing Cafe Code thread} completed {Viewed Cafe Code thread} other {Could not view Cafe Code thread}}",
+        "{state, select, running {Viewing Cafe Code thread} completed {Viewed Cafe Code thread} other {Cafe Code · Chat lookup}}",
         { state },
       );
     case "context":
       return uiText(
-        "{state, select, running {Viewing Cafe Code chat context} completed {Viewed Cafe Code chat context} other {Could not view Cafe Code chat context}}",
+        "{state, select, running {Viewing Cafe Code chat context} completed {Viewed Cafe Code chat context} other {Cafe Code · Chat context lookup}}",
         { state },
       );
     case "status":
       return uiText(
-        "{state, select, running {Checking Cafe Code thread status} completed {Checked Cafe Code thread status} other {Could not check Cafe Code thread status}}",
+        "{state, select, running {Checking Cafe Code thread status} completed {Checked Cafe Code thread status} other {Cafe Code · Chat status check}}",
         { state },
       );
     case "wait":
       return uiText(
-        "{state, select, running {Waiting for Cafe Code thread changes} completed {Waited for Cafe Code thread changes} other {Could not wait for Cafe Code thread changes}}",
+        "{state, select, running {Waiting for Cafe Code thread changes} completed {Waited for Cafe Code thread changes} other {Cafe Code · Wait for chat changes}}",
         { state },
       );
     case "usage":
       return uiText(
-        "{state, select, running {Checking Cafe Code context and quota} completed {Checked Cafe Code context and quota} other {Could not check Cafe Code context and quota}}",
+        "{state, select, running {Checking Cafe Code context and quota} completed {Checked Cafe Code context and quota} other {Cafe Code · Context and quota check}}",
         { state },
       );
     case "providerUsage":
       return uiText(
-        "{state, select, running {Checking Cafe Code provider usage limits} completed {Checked Cafe Code provider usage limits} other {Could not check Cafe Code provider usage limits}}",
+        "{state, select, running {Checking Cafe Code provider usage limits} completed {Checked Cafe Code provider usage limits} other {Cafe Code · Provider usage check}}",
         { state },
       );
     case "providers":
       return uiText(
-        "{state, select, running {Viewing Cafe Code providers} completed {Viewed Cafe Code providers} other {Could not view Cafe Code providers}}",
+        "{state, select, running {Viewing Cafe Code providers} completed {Viewed Cafe Code providers} other {Cafe Code · Provider list}}",
         { state },
       );
     case "models":
       return uiText(
-        "{state, select, running {Viewing Cafe Code provider models} completed {Viewed Cafe Code provider models} other {Could not view Cafe Code provider models}}",
+        "{state, select, running {Viewing Cafe Code provider models} completed {Viewed Cafe Code provider models} other {Cafe Code · Provider model list}}",
         { state },
       );
     case "settings":
       return uiText(
-        "{state, select, running {Viewing Cafe Code provider settings} completed {Viewed Cafe Code provider settings} other {Could not view Cafe Code provider settings}}",
+        "{state, select, running {Viewing Cafe Code provider settings} completed {Viewed Cafe Code provider settings} other {Cafe Code · Provider settings lookup}}",
         { state },
       );
     case "receipt":
       return uiText(
-        "{state, select, running {Checking Cafe Code action receipt} completed {Checked Cafe Code action receipt} other {Could not check Cafe Code action receipt}}",
+        "{state, select, running {Checking Cafe Code action receipt} completed {Checked Cafe Code action receipt} other {Cafe Code · Action receipt lookup}}",
         { state },
       );
     case "questions":
       return uiText(
-        "{state, select, running {Viewing Cafe Code questions} completed {Viewed Cafe Code questions} other {Could not view Cafe Code questions}}",
+        "{state, select, running {Viewing Cafe Code questions} completed {Viewed Cafe Code questions} other {Cafe Code · Question list}}",
         { state },
       );
     case "question":
       return uiText(
-        "{state, select, running {Viewing Cafe Code question} completed {Viewed Cafe Code question} other {Could not view Cafe Code question}}",
+        "{state, select, running {Viewing Cafe Code question} completed {Viewed Cafe Code question} other {Cafe Code · Question lookup}}",
         { state },
       );
     case "createProject":
       return uiText(
-        "{state, select, running {Creating Cafe Code project} completed {Created Cafe Code project} other {Could not create Cafe Code project}}",
+        "{state, select, running {Creating Cafe Code project} completed {Created Cafe Code project} other {Cafe Code · Project creation request}}",
         { state },
       );
     case "updateProject":
       return uiText(
-        "{state, select, running {Updating Cafe Code project} completed {Updated Cafe Code project} other {Could not update Cafe Code project}}",
+        "{state, select, running {Updating Cafe Code project} completed {Updated Cafe Code project} other {Cafe Code · Project update request}}",
         { state },
       );
     case "deleteProject":
       return uiText(
-        "{state, select, running {Deleting Cafe Code project} completed {Deleted Cafe Code project} other {Could not delete Cafe Code project}}",
+        "{state, select, running {Deleting Cafe Code project} completed {Deleted Cafe Code project} other {Cafe Code · Project deletion request}}",
         { state },
       );
     case "createThread":
       return uiText(
-        "{state, select, running {Creating Cafe Code thread} completed {Created Cafe Code thread} other {Could not create Cafe Code thread}}",
+        "{state, select, running {Creating Cafe Code thread} completed {Created Cafe Code thread} other {Cafe Code · Chat creation request}}",
         { state },
       );
     case "updateThread":
       return uiText(
-        "{state, select, running {Updating Cafe Code thread} completed {Updated Cafe Code thread} other {Could not update Cafe Code thread}}",
+        "{state, select, running {Updating Cafe Code thread} completed {Updated Cafe Code thread} other {Cafe Code · Chat update request}}",
         { state },
       );
     case "archiveThread":
       return uiText(
-        "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Could not archive Cafe Code thread}}",
+        "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Cafe Code · Chat archive request}}",
         { state },
       );
     case "unarchiveThread":
       return uiText(
-        "{state, select, running {Unarchiving Cafe Code thread} completed {Unarchived Cafe Code thread} other {Could not unarchive Cafe Code thread}}",
+        "{state, select, running {Unarchiving Cafe Code thread} completed {Unarchived Cafe Code thread} other {Cafe Code · Chat unarchive request}}",
         { state },
       );
     case "deleteThread":
       return uiText(
-        "{state, select, running {Deleting Cafe Code thread} completed {Deleted Cafe Code thread} other {Could not delete Cafe Code thread}}",
+        "{state, select, running {Deleting Cafe Code thread} completed {Deleted Cafe Code thread} other {Cafe Code · Chat deletion request}}",
         { state },
       );
     case "restoreThread":
       return uiText(
-        "{state, select, running {Restoring Cafe Code thread} completed {Restored Cafe Code thread} other {Could not restore Cafe Code thread}}",
+        "{state, select, running {Restoring Cafe Code thread} completed {Restored Cafe Code thread} other {Cafe Code · Chat restore request}}",
         { state },
       );
     case "createGroup":
       return uiText(
-        "{state, select, running {Creating Cafe Code thread group} completed {Created Cafe Code thread group} other {Could not create Cafe Code thread group}}",
+        "{state, select, running {Creating Cafe Code thread group} completed {Created Cafe Code thread group} other {Cafe Code · Chat group creation request}}",
         { state },
       );
     case "groups":
       return uiText(
-        "{state, select, running {Viewing Cafe Code thread groups} completed {Viewed Cafe Code thread groups} other {Could not view Cafe Code thread groups}}",
+        "{state, select, running {Viewing Cafe Code thread groups} completed {Viewed Cafe Code thread groups} other {Cafe Code · Chat group list}}",
         { state },
       );
     case "deleteGroup":
       return uiText(
-        "{state, select, running {Deleting Cafe Code thread group} completed {Deleted Cafe Code thread group} other {Could not delete Cafe Code thread group}}",
+        "{state, select, running {Deleting Cafe Code thread group} completed {Deleted Cafe Code thread group} other {Cafe Code · Chat group deletion request}}",
         { state },
       );
     case "restoreGroup":
       return uiText(
-        "{state, select, running {Restoring Cafe Code thread group} completed {Restored Cafe Code thread group} other {Could not restore Cafe Code thread group}}",
+        "{state, select, running {Restoring Cafe Code thread group} completed {Restored Cafe Code thread group} other {Cafe Code · Chat group restore request}}",
         { state },
       );
     case "message":
       return uiText(
-        "{state, select, running {Submitting Cafe Code message} completed {Submitted Cafe Code message} other {Could not submit Cafe Code message}}",
+        "{state, select, running {Submitting Cafe Code message} completed {Submitted Cafe Code message} other {Cafe Code · Message submission}}",
         { state },
       );
     case "interrupt":
       return uiText(
-        "{state, select, running {Requesting Cafe Code thread interruption} completed {Requested Cafe Code thread interruption} other {Could not request Cafe Code thread interruption}}",
+        "{state, select, running {Requesting Cafe Code thread interruption} completed {Requested Cafe Code thread interruption} other {Cafe Code · Chat interruption request}}",
         { state },
       );
     case "updateSettings":
       return uiText(
-        "{state, select, running {Updating Cafe Code provider settings} completed {Updated Cafe Code provider settings} other {Could not update Cafe Code provider settings}}",
+        "{state, select, running {Updating Cafe Code provider settings} completed {Updated Cafe Code provider settings} other {Cafe Code · Provider settings update request}}",
         { state },
       );
     case "plugins":
       return uiText(
-        "{state, select, running {Viewing Cafe Code plugins} completed {Viewed Cafe Code plugins} other {Could not view Cafe Code plugins}}",
+        "{state, select, running {Viewing Cafe Code plugins} completed {Viewed Cafe Code plugins} other {Cafe Code · Plugin list}}",
         { state },
       );
     case "installPlugin":
       return uiText(
-        "{state, select, running {Installing a Cafe Code plugin} completed {Installed a Cafe Code plugin} other {Could not install a Cafe Code plugin}}",
+        "{state, select, running {Installing a Cafe Code plugin} completed {Installed a Cafe Code plugin} other {Cafe Code · Plugin installation request}}",
         { state },
       );
     case "togglePlugin":
       return uiText(
-        "{state, select, running {Updating a Cafe Code plugin’s enabled state} completed {Updated a Cafe Code plugin’s enabled state} other {Could not update a Cafe Code plugin’s enabled state}}",
+        "{state, select, running {Updating a Cafe Code plugin’s enabled state} completed {Updated a Cafe Code plugin’s enabled state} other {Cafe Code · Plugin settings update request}}",
         { state },
       );
     case "removePlugin":
       return uiText(
-        "{state, select, running {Removing a Cafe Code plugin} completed {Removed a Cafe Code plugin} other {Could not remove a Cafe Code plugin}}",
+        "{state, select, running {Removing a Cafe Code plugin} completed {Removed a Cafe Code plugin} other {Cafe Code · Plugin removal request}}",
         { state },
       );
     case "restartDesktop":
       return uiText(
-        "{state, select, running {Requesting Cafe Code desktop restart} completed {Requested Cafe Code desktop restart} other {Could not request Cafe Code desktop restart}}",
+        "{state, select, running {Requesting Cafe Code desktop restart} completed {Requested Cafe Code desktop restart} other {Cafe Code · Desktop restart request}}",
         { state },
       );
     case "restart":
       return uiText(
-        "{state, select, running {Requesting Cafe Code provider restart} completed {Requested Cafe Code provider restart} other {Could not request Cafe Code provider restart}}",
+        "{state, select, running {Requesting Cafe Code provider restart} completed {Requested Cafe Code provider restart} other {Cafe Code · Provider restart request}}",
         { state },
       );
     case "restartResume":
       return uiText(
-        "{state, select, running {Requesting Cafe Code provider restart and resume} completed {Requested Cafe Code provider restart and resume} other {Could not request Cafe Code provider restart and resume}}",
+        "{state, select, running {Requesting Cafe Code provider restart and resume} completed {Requested Cafe Code provider restart and resume} other {Cafe Code · Provider restart and resume request}}",
         { state },
       );
     case "answer":
       return uiText(
-        "{state, select, running {Submitting Cafe Code answer} completed {Submitted Cafe Code answer} other {Could not submit Cafe Code answer}}",
+        "{state, select, running {Submitting Cafe Code answer} completed {Submitted Cafe Code answer} other {Cafe Code · Answer submission}}",
         { state },
       );
     case "skip":
       return uiText(
-        "{state, select, running {Requesting Cafe Code question skip} completed {Requested Cafe Code question skip} other {Could not request Cafe Code question skip}}",
+        "{state, select, running {Requesting Cafe Code question skip} completed {Requested Cafe Code question skip} other {Cafe Code · Question skip request}}",
         { state },
       );
     case "dismiss":
       return uiText(
-        "{state, select, running {Requesting Cafe Code question dismissal} completed {Requested Cafe Code question dismissal} other {Could not request Cafe Code question dismissal}}",
+        "{state, select, running {Requesting Cafe Code question dismissal} completed {Requested Cafe Code question dismissal} other {Cafe Code · Question dismissal request}}",
         { state },
       );
     case "schedules":
       return uiText(
-        "{state, select, running {Viewing Cafe Code scheduled follow-ups} completed {Viewed Cafe Code scheduled follow-ups} other {Could not view Cafe Code scheduled follow-ups}}",
+        "{state, select, running {Viewing Cafe Code scheduled follow-ups} completed {Viewed Cafe Code scheduled follow-ups} other {Cafe Code · Scheduled follow-ups}}",
         { state },
       );
     case "schedule":
       return uiText(
-        "{state, select, running {Proposing Cafe Code follow-up} completed {Proposed Cafe Code follow-up} other {Could not propose Cafe Code follow-up}}",
+        "{state, select, running {Proposing Cafe Code follow-up} completed {Proposed Cafe Code follow-up} other {Cafe Code · Follow-up proposal}}",
         { state },
       );
     case "pauseSchedule":
       return uiText(
-        "{state, select, running {Pausing Cafe Code scheduled follow-up} completed {Paused Cafe Code scheduled follow-up} other {Could not pause Cafe Code scheduled follow-up}}",
+        "{state, select, running {Pausing Cafe Code scheduled follow-up} completed {Paused Cafe Code scheduled follow-up} other {Cafe Code · Scheduled follow-up pause request}}",
         { state },
       );
     case "publishVisualization":
       return uiText(
-        "{state, select, running {Publishing visualization} completed {Published visualization} other {Could not publish visualization}}",
+        "{state, select, running {Publishing visualization} completed {Published visualization} other {Cafe Code · Visualization publishing request}}",
         { state },
       );
   }

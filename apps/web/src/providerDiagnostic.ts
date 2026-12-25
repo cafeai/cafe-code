@@ -134,9 +134,8 @@ export function providerDiagnosticSubjectLabel(
 }
 
 /**
- * Collapsed row label. Error rows name the server-derived category when one
- * exists; retry rows read as reconnect observations. Neither ever contains
- * provider prose, so the collapsed DOM stays free of private diagnostic text.
+ * Public, content-free label for inspection and transcript consumers.
+ * Keep the category and retry count out of the ordinary timeline preview.
  */
 export function providerDiagnosticWorkLogLabel(
   diagnostic: Pick<ProviderDiagnosticWorkLogRecord, "summary" | "category" | "retriesBefore">,
