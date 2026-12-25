@@ -73,6 +73,9 @@ export function injectWebBuildMeta(html: string, buildId: string): string {
  * and remain covered by the final release archive's existing integrity gates.
  */
 export function createApplicationBuildVersionPlugin(applicationVersion: string): Plugin {
+  // Vite emits URL imports (including the packaged PDF worker) as assets,
+  // even when the browser will execute them. Bind those bytes just like chunks.
+  const executableAsset = /\.[cm]?js$/iu;
   return {
     name: "cafe-application-build-version",
     apply: "build",
@@ -85,10 +88,10 @@ export function createApplicationBuildVersionPlugin(applicationVersion: string):
         hash.update("\0");
         for (const fileName of Object.keys(ctx.bundle).toSorted()) {
           const output = ctx.bundle[fileName];
-          if (!output || output.type !== "chunk") continue;
+          if (!output || (output.type !== "chunk" && !executableAsset.test(fileName))) continue;
           hash.update(fileName);
           hash.update("\0");
-          hash.update(output.code);
+          hash.update(output.type === "chunk" ? output.code : output.source);
           hash.update("\0");
         }
         return injectWebBuildMeta(html, hash.digest("hex"));
@@ -99,7 +102,8 @@ export function createApplicationBuildVersionPlugin(applicationVersion: string):
       const files: Record<string, string | Uint8Array> = {};
       for (const output of Object.values(bundle)) {
         if (output.type === "chunk") files[output.fileName] = output.code;
-        else if (output.fileName === "index.html") files[output.fileName] = output.source;
+        else if (output.fileName === "index.html" || executableAsset.test(output.fileName))
+          files[output.fileName] = output.source;
       }
       publishApplicationBuildVersionManifest(
         resolve(options.dir),

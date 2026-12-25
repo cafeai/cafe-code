@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ROTATED_MP4, WEBM } from "./videoClips.fixture.ts";
-import { parseVideoContainer } from "./videoContainer.ts";
+import { parseVideoContainer } from "@cafecode/shared/videoContainer";
 
 const parse = (bytes: Uint8Array) => {
   let reads = 0;

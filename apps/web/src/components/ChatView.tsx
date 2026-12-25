@@ -176,6 +176,7 @@ import { deriveLatestContextWindowSnapshot } from "../lib/contextWindow";
 import { accountQuotaStatus, shouldSurfaceProviderAccountRateLimits } from "../lib/codexRateLimits";
 import { resolveShortcutCommand } from "../keybindings";
 import PlanSidebar from "./PlanSidebar";
+import { ChatFileArea } from "./chat/ChatFileArea";
 import { ResizableRightPanel } from "./ResizableRightPanel";
 import { deriveChatActivityPresentation } from "./chat/chatActivity";
 import { deriveTurnCompletionSummary } from "./chat/turnCompletion";
@@ -11121,7 +11122,12 @@ export default function ChatView(props: ChatViewProps) {
         }
       />
       {/* Main content area with optional plan / session rail */}
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <ChatFileArea
+        environmentId={activeThread.environmentId}
+        threadId={activeThread.id}
+        visible={pane.visible}
+        preview={settings.previewChatFiles ?? settings.defaultEditor === "system-default"}
+      >
         {/* Chat column */}
         <div
           data-chat-column=""
@@ -11443,7 +11449,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
           </ResizableRightPanel>
         ) : null}
-      </div>
+      </ChatFileArea>
       {/* end horizontal flex container */}
 
       {shouldUsePlanSidebarSheet ? (

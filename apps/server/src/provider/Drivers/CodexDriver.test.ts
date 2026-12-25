@@ -36,7 +36,11 @@ describe("CodexDriver disabled shadow-home isolation", () => {
         const disabledShadowHome = path.join(tmpDir, "disabled-shadow");
         const preExistingDisabledShadow = path.join(tmpDir, "preexisting-disabled-shadow");
         const enabledShadowHome = path.join(tmpDir, "enabled-shadow");
-        const mockBinary = path.join(tmpDir, "mock-codex");
+        // A native Windows path reaches the fake spawner without a PATH search for a real executable.
+        const mockBinary = path.join(
+          tmpDir,
+          process.platform === "win32" ? "mock-codex.exe" : "mock-codex",
+        );
         const encoder = new TextEncoder();
 
         yield* fs.makeDirectory(path.join(sharedHome, "sessions"), { recursive: true });

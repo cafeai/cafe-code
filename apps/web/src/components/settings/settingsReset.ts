@@ -15,6 +15,7 @@ export function getSettingsPageReset(
   const general = {
     timestampFormat: uiText("Time format", undefined, undefined, locale),
     addProjectBaseDirectory: uiText("Project folder", undefined, undefined, locale),
+    previewChatFiles: uiText("Cafe Code preview", undefined, undefined, locale),
     defaultEditor: uiText("Open file links in", undefined, undefined, locale),
     ...(capabilities.desktop
       ? { powerSaveBlockerMode: uiText("Keep awake", undefined, undefined, locale) }

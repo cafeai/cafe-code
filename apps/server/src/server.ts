@@ -40,6 +40,7 @@ import { DesktopRestartLive } from "./desktopRestart.ts";
 import { fileAttachmentRouteLayer } from "./fileAttachmentHttp.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
 import { ChatImagePublicationLive } from "./chatImages/reactor.ts";
+import { chatFileRouteLayer } from "./chatFiles/http.ts";
 import { chatImageRouteLayer, chatVideoRouteLayer } from "./chatImages/http.ts";
 import {
   attachmentsRouteLayer,
@@ -387,6 +388,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   authWebSocketTokenRouteLayer,
   attachmentsRouteLayer,
   fileAttachmentRouteLayer,
+  chatFileRouteLayer,
   chatImageRouteLayer,
   chatVideoRouteLayer,
   visualizationPosterRouteLayer,

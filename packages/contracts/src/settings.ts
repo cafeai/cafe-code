@@ -512,6 +512,10 @@ export const ClientSettingsSchema = Schema.Struct({
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
+  // A missing device preference keeps an explicitly chosen desktop editor.
+  previewChatFiles: Schema.NullOr(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   chatCopyFormat: ChatCopyFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
   ),
@@ -1343,6 +1347,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
   timestampFormat: Schema.optionalKey(TimestampFormat),
+  previewChatFiles: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

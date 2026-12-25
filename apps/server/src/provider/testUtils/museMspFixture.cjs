@@ -7,7 +7,8 @@ const { strict: assert } = require("node:assert");
 const mode = process.env.FIXTURE_MODE;
 const management = mode.startsWith("mcp-");
 const sessionId = "0a12e4ae-124f-7001-98c7-4ff7163dd936";
-const root = realpathSync(process.cwd());
+// Match the native canonicalization used for MSP workspace roots, including Windows 8.3 aliases.
+const root = realpathSync.native(process.cwd());
 const modelId = "muse-ember-1.1";
 const session = {
   sessionId,
