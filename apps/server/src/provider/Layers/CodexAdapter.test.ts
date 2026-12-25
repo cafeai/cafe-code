@@ -90,6 +90,7 @@ import {
   redactArchivedToolEvent,
   type CodexAdapterLiveOptions,
 } from "./CodexAdapter.ts";
+import { fallbackCodexModelsFromSettings } from "./CodexProvider.ts";
 import {
   type CodexFailedRootRetirementResult,
   type CodexSessionRuntimeError,
@@ -3477,7 +3478,156 @@ const validationLayer = it.layer(
   ),
 );
 
+// Reproduce two independent owners: an existing daemon with the bundled
+// Astra row, and a picker that already knows the account can select Fast.
+// Discovery changes the daemon's own cache without creating a native turn.
+const tierAccount = ProviderInstanceId.make("codex-fast-account");
+const tierModel = "gpt-6.3-astra";
+const tierSelection = (value: string | boolean, account = tierAccount) =>
+  createModelSelection(account, tierModel, [
+    { id: "reasoningEffort", value: "xhigh" },
+    { id: "serviceTier", value },
+  ]);
+
+function tierCatalog(paid: readonly string[], blue = false): readonly ServerProviderModel[] {
+  return [
+    {
+      slug: tierModel,
+      name: tierModel,
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "serviceTier",
+            label: "Service tier",
+            type: "select",
+            options: ["default", ...paid].map((id) => ({ id, label: id })),
+          },
+          ...(blue ? [makeCodexDaybreakDescriptor(["standard", "daybreakBlue"])!] : []),
+        ],
+      },
+    },
+  ];
+}
+
+const makeTierFixture = Effect.gen(function* () {
+  const factory = makeRuntimeFactory();
+  const config = decodeCodexSettings({});
+  const catalog = {
+    cached: fallbackCodexModelsFromSettings(config),
+    discovered: tierCatalog(["priority"]),
+  };
+  const refreshModels = vi.fn(() => Effect.sync(() => (catalog.cached = catalog.discovered)));
+  const adapter = yield* makeCodexAdapter(config, {
+    instanceId: tierAccount,
+    makeRuntime: factory.factory,
+    getModels: () => Effect.sync(() => catalog.cached),
+    refreshModels,
+  });
+  const threadId = asThreadId("existing-standard-session");
+  yield* adapter.startSession({
+    threadId,
+    runtimeMode: "full-access",
+    modelSelection: tierSelection("default"),
+  });
+  assert.equal(refreshModels.mock.calls.length, 0);
+  const send = (modelSelection?: ProviderSendTurnInput["modelSelection"]) =>
+    adapter.sendTurn({ threadId, input: "Continue", ...(modelSelection && { modelSelection }) });
+  const open = () =>
+    adapter.startSession({
+      threadId: asThreadId("new-fast-session"),
+      runtimeMode: "full-access",
+      modelSelection: tierSelection("priority"),
+    });
+  return {
+    factory,
+    catalog,
+    refreshModels,
+    send,
+    open,
+    calls: factory.lastRuntime!.sendTurnImpl.mock.calls,
+  };
+});
+
 validationLayer("CodexAdapterLive validation", (it) => {
+  it.effect(
+    "refreshes a Standard-only daemon catalogue before sending Fast on Astra and opening a new session",
+    () =>
+      Effect.gen(function* () {
+        const { factory, catalog, refreshModels, send, open, calls } = yield* makeTierFixture;
+        const fast = tierSelection("priority");
+        yield* send(fast);
+        assert.equal(refreshModels.mock.calls.length, 1);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]![0].serviceTier, "priority");
+        assert.equal(calls[0]![0].effort, "xhigh");
+        assert.equal(calls[0]![0].model, tierModel);
+
+        // A hit, Standard, omission, malformed input and foreign accounts
+        // must not launch extra metadata requests on this account.
+        yield* send(fast);
+        yield* send(tierSelection("default"));
+        yield* send();
+        yield* send(tierSelection("priority", ProviderInstanceId.make("other")));
+        for (const value of [true, "not a tier"]) {
+          assert.equal((yield* Effect.exit(send(tierSelection(value))))._tag, "Failure");
+        }
+        assert.equal(refreshModels.mock.calls.length, 1);
+        assert.deepEqual(
+          calls.map(([input]) => input.serviceTier),
+          ["priority", "priority", "default", "default", undefined],
+        );
+
+        catalog.cached = [];
+        yield* open();
+        assert.equal(refreshModels.mock.calls.length, 2);
+        assert.equal(factory.lastRuntime!.options.serviceTier, "priority");
+      }),
+  );
+
+  it.effect(
+    "refuses a missing Fast tier after discovery without substitution or native submission",
+    () =>
+      Effect.gen(function* () {
+        const { factory, catalog, refreshModels, send, open, calls } = yield* makeTierFixture;
+        // An unrelated model's Fast or Ultra fast on the right model cannot
+        // authorize a send. A missing row must not restore legacy Fast either.
+        catalog.discovered = [...tierCatalog(["ultrafast"]), ...advertisedTierModels];
+        assert.equal((yield* Effect.exit(send(tierSelection("priority"))))._tag, "Failure");
+        assert.equal((yield* Effect.exit(open()))._tag, "Failure");
+        catalog.discovered = [];
+        const legacy = createModelSelection(tierAccount, tierModel, [
+          { id: "fastMode", value: true },
+        ]);
+        assert.equal((yield* Effect.exit(send(legacy)))._tag, "Failure");
+        assert.equal(refreshModels.mock.calls.length, 3);
+        assert.equal(calls.length, 0);
+        assert.equal(factory.factory.mock.calls.length, 1);
+      }),
+  );
+
+  it.effect("validates Fast and Daybreak together against one owner refresh", () =>
+    Effect.gen(function* () {
+      const { catalog, refreshModels, send, calls } = yield* makeTierFixture;
+      const both = createModelSelection(tierAccount, tierModel, [
+        { id: "serviceTier", value: "priority" },
+        { id: "cyberAccessProgram", value: "daybreakBlue" },
+      ]);
+      // The fresh list adds Fast but removes the previously accepted level.
+      catalog.cached = tierCatalog([], true);
+      assert.equal((yield* Effect.exit(send(both)))._tag, "Failure");
+      assert.equal(refreshModels.mock.calls.length, 1);
+      assert.equal(calls.length, 0);
+      catalog.cached = [];
+      catalog.discovered = tierCatalog(["priority"], true);
+      yield* send(both);
+      assert.equal(refreshModels.mock.calls.length, 2);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]![0].serviceTier, "priority");
+      assert.equal(calls[0]![0].cyberAccessProgram, "daybreakBlue");
+    }),
+  );
+
   it.effect(
     "refreshes an independent owner's missing Daybreak catalogue before opening or sending and revalidates refusals without submission",
     () =>

@@ -40,9 +40,9 @@ still inherits native settings; explicit Standard still requests `default`.
 No paid default is selected and no saved choice is rewritten merely by rendering.
 
 Other explicit tiers still require the owner's advertised modern capability.
-Synchronizing arbitrary new tiers between backend and daemon would require a
-separate owner-authoritative discovery design. Copying renderer metadata into
-admission, accepting any requested tier or probing during sends is not a solution.
+The [service tier admission rule](codex-model-service-tiers.md) now permits one
+bounded, owner-specific model list refresh before refusal. The renderer never
+supplies capability evidence.
 
 ## Failure, privacy and verification
 

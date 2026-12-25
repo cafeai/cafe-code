@@ -5339,24 +5339,39 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   options?: CodexAdapterLiveOptions,
 ) {
   const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make("codex");
-  const getRequestModels = Effect.fn("CodexAdapter.getRequestModels")(function* (
+  const getRequestRouting = Effect.fn("CodexAdapter.getRequestRouting")(function* (
     selection: ModelSelection | undefined,
   ) {
     const models = options?.getModels ? yield* options.getModels() : undefined;
-    const program = getModelSelectionStringOptionValue(selection, "cyberAccessProgram");
-    // The picker and detached daemon own independent catalogues. Before
-    // refusing an explicit level missing from this owner's cached catalogue,
-    // ask its bounded model/list path once and validate that exact result.
-    // Ordinary requests, Off, malformed levels and foreign accounts stay inert.
-    if (
-      selection?.instanceId === boundInstanceId &&
-      (program === "daybreakBlue" || program === "daybreakRed") &&
-      resolveCodexDaybreak(selection, boundInstanceId, models).error &&
-      options?.refreshModels
-    ) {
-      return yield* options.refreshModels();
+    const daybreak = resolveCodexDaybreak(selection, boundInstanceId, models);
+    const tier = resolveCodexServiceTier(selection, boundInstanceId, models);
+    const cached = { daybreak, tier };
+    if (!daybreak.error && !tier.error) return cached;
+    if (selection?.instanceId !== boundInstanceId || !options?.refreshModels) return cached;
+
+    // The picker can discover Fast while the detached daemon still has the
+    // Standard-only fallback. Both routing controls must use one catalogue
+    // from this instance. Never borrow picker data or retry a submitted turn.
+    // Malformed requests and an unsupported explicit Off stay inert even
+    // when the other selection would otherwise trigger a metadata read.
+    if (tier.error && !tier.missingFromCatalog) return cached;
+    if (daybreak.error) {
+      const program = getModelSelectionStringOptionValue(selection, "cyberAccessProgram");
+      if (program !== "daybreakBlue" && program !== "daybreakRed") return cached;
     }
-    return models;
+
+    // Share the driver's bounded, single-flight model/list request. Even
+    // previously accepted controls must pass against this same result.
+    const refreshed = yield* options.refreshModels();
+    return {
+      daybreak: resolveCodexDaybreak(selection, boundInstanceId, refreshed),
+      tier: resolveCodexServiceTier(
+        selection,
+        boundInstanceId,
+        refreshed,
+        tier.missingFromCatalog ? "recheck-missing-tier" : "initial",
+      ),
+    };
   });
   // Capture one admitted own scalar for this immutable adapter owner. An
   // inherited setting or accessor cannot supply opening policy, and later
@@ -5730,24 +5745,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           });
         }
 
-        const advertisedModels = yield* getRequestModels(input.modelSelection);
+        const { daybreak, tier } = yield* getRequestRouting(input.modelSelection);
         yield* assertPreparation();
-        const daybreak = resolveCodexDaybreak(
-          input.modelSelection,
-          boundInstanceId,
-          advertisedModels,
-        );
         if (daybreak.error)
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,
             operation: "startSession",
             issue: daybreak.error,
           });
-        const tier = resolveCodexServiceTier(
-          input.modelSelection,
-          boundInstanceId,
-          advertisedModels,
-        );
         if (tier.error)
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,
@@ -7390,12 +7395,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           restarting = { context, current };
         }
       }
-      const advertisedModels = yield* getRequestModels(input.modelSelection);
-      const daybreak = resolveCodexDaybreak(
-        input.modelSelection,
-        boundInstanceId,
-        advertisedModels,
-      );
+      const { daybreak, tier: requestedTier } = yield* getRequestRouting(input.modelSelection);
       if (daybreak.error)
         return yield* new ProviderAdapterValidationError({
           provider: PROVIDER,
@@ -7412,7 +7412,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         (input.expectedFailedRoot !== undefined ||
           input.expectedSubagentPolicySession !== undefined)
           ? {}
-          : resolveCodexServiceTier(input.modelSelection, boundInstanceId, advertisedModels);
+          : requestedTier;
       if (tier.error)
         return yield* new ProviderAdapterValidationError({
           provider: PROVIDER,

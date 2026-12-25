@@ -66,7 +66,8 @@ export function resolveCodexServiceTier(
   selection: ModelSelection | undefined,
   instanceId: ProviderInstanceId,
   models: ReadonlyArray<ServerProviderModel> | undefined,
-): { readonly serviceTier?: string; readonly error?: string } {
+  policy: "initial" | "recheck-missing-tier" = "initial",
+): { readonly serviceTier?: string; readonly error?: string; readonly missingFromCatalog?: true } {
   // Codex's pinned protocol config_types.rs defines `default` as the explicit
   // standard-routing sentinel (not a catalogue id). Omission retains native
   // settings, which may be priority even while Cafe's unset Fast control shows
@@ -102,8 +103,15 @@ export function resolveCodexServiceTier(
   // Cached legacy fallback catalogues predate the advertised-tier descriptor.
   // Preserve old saved Fast semantics, but never infer new-tier eligibility
   // from those fallback rows or another model's/account's capabilities.
-  if (raw === undefined && descriptor === undefined) return { serviceTier: tier };
+  // A refresh following an explicit refusal can also return a catalogue
+  // without this model. Absence there must not turn a denied Boolean Fast
+  // into permission. A real legacy Fast descriptor is still accepted above.
+  if (policy === "initial" && raw === undefined && descriptor === undefined)
+    return { serviceTier: tier };
   return {
+    // Only a well-formed selection on this exact instance can get here.
+    // Keep this signal separate from localized/provider-facing prose.
+    missingFromCatalog: true,
     error:
       "This Codex model/account no longer advertises the selected service tier. Refresh the model list and choose an available tier.",
   };

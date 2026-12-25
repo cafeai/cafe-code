@@ -18,9 +18,13 @@ Older Fast on/off selections retain their existing `priority`/`default` mapping;
 an explicitly selected tier takes precedence. Native deprecated `additionalSpeedTiers`
 may establish only the legacy Fast/priority capability when the new field is absent.
 
-The selected instance's cached catalogue validates an explicit new tier before
-native start/resume/turn submission. A removed or unadvertised tier fails visibly,
-without automatic substitution, probing, paid retry, or rewriting a saved choice.
+The selected instance validates each tier before native start/resume/turn
+submission. The picker and detached daemon have independent catalogues. When
+the daemon lacks a well-formed requested tier, it checks the same account's
+bounded, single-flight `model/list` once before refusal. Tier and Daybreak
+must both pass against the same result. Cached hits, ordinary Standard
+requests and malformed selections need no tier discovery. An unconfirmed
+tier fails visibly without substitution, paid retry or rewriting a saved choice.
 The renderer preserves such a choice as unavailable until the user changes it.
 This is admission against observed catalogue metadata, not an entitlement or price
 guarantee; native authorization remains authoritative.
