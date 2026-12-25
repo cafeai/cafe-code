@@ -4,7 +4,7 @@ import {
 } from "./composer-editor-mentions";
 
 export type ComposerTriggerKind = "slash-command" | "skill";
-export type ComposerSlashCommand = "model" | "goal" | "compact";
+export type ComposerSlashCommand = "model" | "goal" | "compact" | "usage";
 
 export type ComposerGoalCommand =
   | { readonly action: "show" | "edit" | "pause" | "resume" | "clear" }
@@ -196,7 +196,7 @@ export function parseComposerCompactionCommand(
   provider: string,
   text: string,
 ): "compact" | "invalid-arguments" | null {
-  if (provider !== "codex" && provider !== "opencode") return null;
+  if (provider !== "codex" && provider !== "opencode" && provider !== "gemini") return null;
   const match = /^\/compact(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!match) return null;
   return match[1]?.trim() ? "invalid-arguments" : "compact";

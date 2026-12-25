@@ -237,6 +237,7 @@ const CodexUserInputAnswerObject = Schema.Struct({
 const isCodexCompactionRequestRejection = Schema.is(CodexErrors.CodexAppServerRequestError);
 const isCodexResumeCursorSchema = Schema.is(CodexResumeCursorSchema);
 const isCodexUserInputAnswerObject = Schema.is(CodexUserInputAnswerObject);
+const isCodexJsonValue = Schema.is(Schema.Json);
 
 const CodexRuntimeWorkspaceRoots = Schema.Array(Schema.String);
 const CodexLocalTurnEnvironments = Schema.Array(
@@ -1790,7 +1791,9 @@ function buildThreadStartParams(input: {
   // older supported releases enabled it by default. Keep context, retention,
   // and tool-output budgets provider-owned so resumed/forked sessions preserve
   // upstream's recorded truncation budgets. Accounting scope stays omitted too.
-  const threadConfig: Record<string, unknown> = {};
+  // The generated 0.180 contract accepts only JSON overrides. Keep this
+  // constraint at each assignment, including the optional MCP bindings.
+  const threadConfig: Record<string, Schema.Json> = {};
   // The native thread config is ephemeral and applies to start and resume.
   // Use individual dotted `mcp_servers.<name>` keys rather than a nested
   // `mcp_servers` table: Codex's config layer merge replaces CLI `-c`
@@ -10086,6 +10089,13 @@ export const makeCodexSessionRuntime = (
             )
               return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
                 "MCP App owner is unavailable.",
+              );
+            // The owner already admits bounded JSON from the app bridge.
+            // Enforce the native wire type here too, without stringifying
+            // an invalid argument into a different tool request.
+            if (!isCodexJsonValue(args))
+              return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
+                "MCP App tool arguments must be JSON.",
               );
             return yield* client.request("mcpServer/tool/call", {
               threadId: nativeThreadId,

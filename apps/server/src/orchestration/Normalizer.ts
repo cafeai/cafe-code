@@ -616,7 +616,11 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
         const matchedDriver =
           providers.find((provider) => provider.instanceId === command.modelSelection.instanceId)
             ?.driver ?? command.modelSelection.instanceId;
-        if (matchedDriver === "codex" || matchedDriver === "opencode") {
+        if (
+          matchedDriver === "codex" ||
+          matchedDriver === "opencode" ||
+          matchedDriver === "gemini"
+        ) {
           return yield* new OrchestrationDispatchCommandError({
             message: "Compaction commands cannot be queued; run /compact directly when idle.",
           });

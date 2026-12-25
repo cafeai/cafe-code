@@ -7705,6 +7705,8 @@ describe("ClaudeAdapterLive", () => {
           ],
         },
         tool_use_result: {
+          timedOut: true,
+          stoppedByMessage: true,
           resourceLinks: [
             {
               uri: resourceUri,
@@ -7788,6 +7790,18 @@ describe("ClaudeAdapterLive", () => {
       );
       assert.equal(toolResultUpdated?.type, "item.updated");
       if (toolResultUpdated?.type === "item.updated") {
+        assert.equal(
+          toolResultUpdated.payload.title,
+          "Partial search results · interrupted by a new message",
+        );
+        const completedSearch = runtimeEvents.find(
+          (event) => event.type === "item.completed" && event.itemId === "tool-grep-1",
+        );
+        assert.equal(completedSearch?.type, "item.completed");
+        if (completedSearch?.type === "item.completed") {
+          assert.equal(completedSearch.payload.status, "completed");
+          assert.equal(completedSearch.payload.title, toolResultUpdated.payload.title);
+        }
         const data = toolResultUpdated.payload.data as {
           result?: { content?: Array<{ type?: string; text?: string }> };
           resourceLinks?: Array<Record<string, unknown>>;

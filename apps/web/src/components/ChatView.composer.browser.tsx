@@ -1652,6 +1652,86 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
+  it("opens Gemini /usage locally and routes an advertised /compact to the existing chat", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-single-workflow",
+    });
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("gemini");
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("gemini-conversation"),
+          targetText: "Previous turn",
+        }),
+        configureFixture: (fixture) => {
+          fixture.snapshot = configureCrossProviderHandoffFixture(
+            fixture,
+            { instanceId, model: "gemini-flash" },
+            {
+              providerName: ProviderDriverKind.make("gemini"),
+              providerInstanceId: instanceId,
+              status: "ready",
+            },
+          );
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            providers: fixture.serverConfig.providers.map((entry) =>
+              entry.instanceId !== instanceId
+                ? entry
+                : {
+                    ...entry,
+                    slashCommands: [{ name: "compact" }],
+                    accountRateLimits: {
+                      checkedAt: new Date().toISOString(),
+                      rateLimits: {
+                        limitId: "gemini-5h",
+                        limitName: "Gemini Models",
+                        primary: {
+                          usedPercent: 12,
+                          windowDurationMins: 300,
+                          resetsAt: Math.floor(Date.now() / 1000) + 7200,
+                        },
+                      },
+                    },
+                  },
+            ),
+          };
+        },
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
+      });
+      const editor = page.getByTestId("composer-editor");
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () => editor.fill("/usage"));
+      await owner.own("picker", () => waitForComposerMenuItem("slash:usage"));
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      const dialog = page.getByRole("dialog", { name: "Usage" });
+      await owner.own("overlay", () => expect.element(dialog.getByText(/88% left/)).toBeVisible());
+      expect(findDispatchedCommands(wsRequests, "thread.turn.start")).toHaveLength(0);
+      await owner.own("close", () => userEvent.keyboard("{Escape}"));
+      await owner.own("closed", () => expect.element(dialog).not.toBeInTheDocument());
+      await owner.own("draft", () => editor.fill("/comp"));
+      const compact = await owner.own("picker", () =>
+        waitForComposerMenuItem("provider-slash-command:gemini:compact"),
+      );
+      await owner.own("controls", () => page.elementLocator(compact).click());
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      await owner.own("request", () =>
+        vi.waitFor(() => {
+          expect(findDispatchedCommands(wsRequests, "thread.turn.start")).toMatchObject([
+            { threadId: THREAD_ID, message: { text: "/compact" } },
+          ]);
+          expect(wsRequests.some((body) => body.type === "thread.compact")).toBe(false);
+        }),
+      );
+    });
+  });
+
   it("shows manual compaction in the used-tools list without a user turn or composer notice", async (context) => {
     const base = createSnapshotForTargetUser({
       targetMessageId: "compact-history" as MessageId,

@@ -5024,12 +5024,16 @@ function workEntryPreview(
     | "cafeMcp"
     | "webMcp"
     | "codexMcp"
+    | "mcpProgress"
     | "itemType"
     | "savedPreview"
   >,
   workspaceRoot: string | undefined,
   failed: boolean,
 ) {
+  // Show the live status in the compact row, including for MCP calls
+  // whose ordinary preview is a file path or other structured label.
+  if (!failed && workEntry.mcpProgress) return workEntry.mcpProgress;
   // The random MCP server suffix and raw IDs remain in hover details; the
   // compact row describes the action without repeating connection plumbing.
   if (workEntry.cafeMcp) return workEntry.cafeMcp.preview ?? null;

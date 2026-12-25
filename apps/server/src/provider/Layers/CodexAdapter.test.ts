@@ -6460,7 +6460,7 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
             threadId: "provider-thread-1",
             turnId: "turn-1",
             itemId: "mcp-tool-1",
-            message: "Found three documentation pages",
+            message: "Found three documentation pages\nBearer private-value",
           },
         } satisfies ProviderEvent);
 
@@ -6480,7 +6480,9 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
           'workspace.read_file: {"path":"/workspace/README.md"}',
         );
         assert.equal(events[2]?.type, "tool.progress");
-        assert.equal(events[2]?.payload.summary, "Found three documentation pages");
+        assert.match(events[2]?.payload.summary ?? "", /^Found three documentation pages /u);
+        assert.doesNotMatch(encodeProviderJsonString(events[2]), /private-value/u);
+        assert.deepEqual(events[2]?.raw?.payload, {});
       }),
   );
 
@@ -11100,6 +11102,25 @@ it.effect("flushes managed native logs when the adapter layer shuts down", () =>
           operation: "created",
         },
       } satisfies ProviderEvent);
+      // Even a rejected poll reaches the native diagnostic boundary.
+      // A mismatched item must have neither a visible status nor raw text
+      // in the native log. The visible events below are the drain barrier.
+      yield* runtime.emit({
+        id: asEventId("evt-native-log-mcp-progress"),
+        kind: "notification",
+        provider: ProviderDriverKind.make("codex"),
+        threadId: asThreadId("thread-logger"),
+        turnId: asTurnId("turn-log"),
+        itemId: asItemId("mcp-log"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        method: "item/mcpToolCall/progress",
+        payload: {
+          threadId: "provider-thread-logger",
+          turnId: "turn-log",
+          itemId: "other-call",
+          message: "native-log-secret-progress",
+        },
+      } satisfies ProviderEvent);
       yield* runtime.emit({
         id: asEventId("evt-native-log-gateway-login"),
         kind: "notification",
@@ -11286,6 +11307,7 @@ it.effect("flushes managed native logs when the adapter layer shuts down", () =>
       assert.match(contents, /NTIVE: .*"model":"gpt-5\.4"/);
       assert.match(contents, /"reason":"subagent-provider-content"/);
       assert.match(contents, /"reason":"model-provider-auth-recovery-content"/);
+      assert.match(contents, /"progress":true/);
       assert.match(contents, /"type":"imageGeneration"/);
       assert.match(contents, /\/fixture\/existing-log-image\.png/);
       assert.doesNotMatch(contents, /thread\/attachment\/updated/);

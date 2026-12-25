@@ -50,6 +50,7 @@ import { makeProviderActivityDiagnosticStore } from "../../persistence/Layers/Pr
 import {
   deriveProviderDiagnosticCategory,
   makeProviderDiagnostic,
+  redactProviderDiagnosticText,
 } from "@cafecode/shared/providerDiagnostic";
 import { makeDrainableWorker } from "@cafecode/shared/DrainableWorker";
 
@@ -1119,6 +1120,47 @@ function runtimeEventToActivities(
           summary: "Context window updated",
           payload,
           turnId: toTurnId(event.turnId) ?? null,
+          ...maybeSequence,
+        },
+      ];
+    }
+
+    case "tool.progress": {
+      // Keep a single, replaceable status alongside the original MCP start.
+      // A status is neither a tool invocation nor evidence of completion.
+      // The renderer joins the two only while the exact call is still live.
+      const itemId = readWorkLogOperationId(event.itemId);
+      if (
+        event.provider !== "codex" ||
+        !event.turnId ||
+        !event.subagentRuntimeId ||
+        !itemId ||
+        itemId !== event.itemId ||
+        !event.payload.summary
+      )
+        return [];
+      // Older journals can still contain the original, unsanitized text.
+      const detail = redactProviderDiagnosticText(event.payload.summary.slice(0, 1024))
+        .replace(/\s+/gu, " ")
+        .trim()
+        .slice(0, 240);
+      if (!detail) return [];
+      return [
+        {
+          id: EventId.make(
+            "codex-mcp-progress:" +
+              Crypto.createHash("sha256")
+                .update(
+                  encodeJsonString([event.threadId, event.subagentRuntimeId, event.turnId, itemId]),
+                )
+                .digest("hex"),
+          ),
+          createdAt: event.createdAt,
+          tone: "tool",
+          kind: "mcp.progress",
+          summary: "MCP tool call",
+          payload: { itemId, nativeWorkRuntimeId: event.subagentRuntimeId, detail },
+          turnId: event.turnId,
           ...maybeSequence,
         },
       ];
@@ -2759,6 +2801,22 @@ const make = Effect.gen(function* () {
                   Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(false),
                 ),
               ));
+
+      // Only item-scoped MCP status messages are advisory. Other tool
+      // heartbeats can still trigger the existing native inventory repair.
+      if (
+        event.type === "tool.progress" &&
+        event.provider === "codex" &&
+        event.itemId &&
+        event.payload.summary &&
+        (!runtimeGenerationVerified ||
+          !sameRuntimeBinding ||
+          !incomingRuntimeId ||
+          incomingRuntimeId !== currentRuntimeId ||
+          !activeTurnId ||
+          eventTurnId !== activeTurnId)
+      )
+        return;
 
       if (event.type === "thread.token-usage.updated" && event.provider === "gemini") {
         const { usedTokens, maxTokens } = event.payload.usage;

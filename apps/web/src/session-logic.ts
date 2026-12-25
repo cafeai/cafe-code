@@ -154,6 +154,8 @@ export interface WorkLogEntry {
   cafeMcp?: CafeMcpHistoryAction;
   webMcp?: WebMcpHistoryAction;
   codexMcp?: CodexMcpHistoryAction;
+  /** Present only for a currently running, exactly matched MCP call. */
+  mcpProgress?: string;
   itemType?: ToolLifecycleItemType;
   requestKind?: PendingApproval["requestKind"];
   /** Explicit bounded public presentation, never arbitrary native payloads. */
@@ -860,6 +862,8 @@ export function deriveWorkLogEntries(
   latestTurnId: TurnId | undefined,
   options: DeriveSubagentActivityOptions & {
     includeUnscopedCompaction?: boolean;
+    /** Only the live chat opts in. Historical pages must never show a stale poll. */
+    showLiveMcpProgress?: boolean;
     /** Main-chat-only visibility for a durably accepted message with no turn. */
     unstartedTurnFailures?: UnstartedTurnFailureContext;
   } = {},
@@ -878,7 +882,9 @@ export function deriveWorkLogEntries(
     } else uniqueLegacyMessageTimes.add(createdAt);
   }
   const admittedUnstartedFailures = new Set<string>();
+  let hasMcpProgress = false;
   const ordered = [...activities].toSorted(compareActivitiesByOrder).filter((activity) => {
+    if (activity.kind === "mcp.progress" && activity.turnId === latestTurnId) hasMcpProgress = true;
     if (
       options.unstartedTurnFailures &&
       activity.turnId === null &&
@@ -925,11 +931,46 @@ export function deriveWorkLogEntries(
     const visibility = taskActivityVisibility(activity);
     if (visibility) latestTaskVisibility.set(identity, visibility);
   }
+  // The start owns the row's position. A later poll can update it even
+  // across intervening prose or other tools. Never create an orphan row
+  // when the start fell out of the loaded window or a turn was interrupted.
+  const mcpProgress = new Map<OrchestrationThreadActivity, string>();
+  if (hasMcpProgress && options.showLiveMcpProgress && latestTurnId) {
+    const starts = new Map<string, OrchestrationThreadActivity>();
+    for (const activity of ordered) {
+      if (
+        activity.turnId !== latestTurnId ||
+        (activity.kind !== "mcp.progress" &&
+          activity.kind !== "tool.started" &&
+          activity.kind !== "tool.completed")
+      )
+        continue;
+      const payload = asRecord(activity.payload);
+      if (
+        !payload ||
+        typeof payload.itemId !== "string" ||
+        !payload.itemId ||
+        typeof payload.nativeWorkRuntimeId !== "string" ||
+        !payload.nativeWorkRuntimeId
+      )
+        continue;
+      const key = JSON.stringify([payload.nativeWorkRuntimeId, payload.itemId]);
+      const start = starts.get(key);
+      if (activity.kind === "mcp.progress") {
+        if (start && typeof payload.detail === "string" && payload.detail.length <= 240)
+          mcpProgress.set(start, payload.detail);
+      } else if (payload.itemType === "mcp_tool_call") {
+        if (start) mcpProgress.delete(start);
+        if (activity.kind === "tool.started") starts.set(key, activity);
+        else starts.delete(key);
+      }
+    }
+  }
   const entries = ordered
     // Structured task lifecycle supersedes the old generic collab tool row.
     // Removing both here avoids rendering `Subagent task - Started /root/x`
     // next to the richer, identity-stable subagent row.
-    .filter((activity) => !isSubagentWorkActivity(activity))
+    .filter((activity) => activity.kind !== "mcp.progress" && !isSubagentWorkActivity(activity))
     // Provenance-stamped workflow roots have their own richer Tasks card.
     // Malformed/future workflow objects must not fall through to a generic
     // task row, which could expose fields outside the admitted display schema.
@@ -945,6 +986,7 @@ export function deriveWorkLogEntries(
     .filter(
       (activity) =>
         activity.kind !== "tool.started" ||
+        mcpProgress.has(activity) ||
         isContextCompactionActivity(activity) ||
         asRecord(activity.payload)?.itemType === "sleep" ||
         readClaudeCommandInspection(activity.payload) !== undefined,
@@ -1012,11 +1054,22 @@ export function deriveWorkLogEntries(
           activityKind: activity.kind,
         };
       }
-      return toDerivedWorkLogEntry(
-        activity,
+      const progress = mcpProgress.get(activity);
+      const entry = toDerivedWorkLogEntry(
+        progress
+          ? {
+              ...activity,
+              kind: "tool.updated",
+              summary: "MCP tool call",
+              payload: { ...asRecord(activity.payload), status: "inProgress" },
+            }
+          : activity,
         configurationByActivityId.get(activity.id),
         activity.turnId ? configurationByTurnId.get(activity.turnId) : undefined,
       );
+      // Keep the original tool identity, arguments and inspection detail.
+      // Progress text must never be parsed as a new tool invocation.
+      return progress ? { ...entry, mcpProgress: progress } : entry;
     });
   const collapsed = collapseDerivedWorkLogEntries(
     foldProviderDiagnosticEntries(foldClaudeOperationSnapshots(entries)),

@@ -367,6 +367,17 @@ export function cafeWorkLogDisplayLabel(activity: OrchestrationThreadActivity): 
     }
     return undefined;
   }
+  // Cafe supplies these exact labels only for partial Claude search
+  // results. Keep native tool names and arbitrary output as plain data.
+  if (
+    (activity.kind === "tool.updated" || activity.kind === "tool.completed") &&
+    ownString(activity.payload, "itemType") === "dynamic_tool_call"
+  ) {
+    if (activity.summary === "Partial search results · interrupted by a new message")
+      return uiText("Partial search results · interrupted by a new message");
+    if (activity.summary === "Partial search results · search timed out")
+      return uiText("Partial search results · search timed out");
+  }
   if (activity.kind === "tool.started" || activity.kind === "tool.completed") {
     const itemType = ownString(activity.payload, "itemType");
     if (itemType === "sleep") {

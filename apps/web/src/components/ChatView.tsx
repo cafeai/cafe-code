@@ -2770,6 +2770,7 @@ export default function ChatView(props: ChatViewProps) {
   const workLogEntries = useMemo(() => {
     const turnId = activeLatestTurn?.turnId;
     return uiPresentation.deriveWorkLogEntries(threadActivities, turnId, {
+      showLiveMcpProgress: activeLatestTurn?.state === "running",
       includeUnscopedCompaction: true,
       unstartedTurnFailures: {
         messages: unstartedFailureMessages,
@@ -7172,6 +7173,10 @@ export default function ChatView(props: ChatViewProps) {
         setThreadError(activeThread.id, issue);
         return;
       }
+    }
+    // Gemini's advertised /compact uses a normal foreground ACP request.
+    // Apply the same idle and attachment guards but keep the actual reply.
+    if (compactionCommand !== null && ctxSelectedProvider !== "gemini") {
       sendInFlightRef.current = true;
       const commandId = newCommandId();
       const createdAt = new Date().toISOString();

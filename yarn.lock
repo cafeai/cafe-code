@@ -15,74 +15,74 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-darwin-arm64@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-darwin-arm64@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-darwin-arm64@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-darwin-arm64@npm:0.3.358"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-darwin-x64@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-darwin-x64@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-darwin-x64@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-darwin-x64@npm:0.3.358"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-linux-arm64-musl@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-linux-arm64-musl@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-linux-arm64-musl@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-linux-arm64-musl@npm:0.3.358"
   conditions: os=linux & cpu=arm64 & libc=musl
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-linux-arm64@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-linux-arm64@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-linux-arm64@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-linux-arm64@npm:0.3.358"
   conditions: os=linux & cpu=arm64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-linux-x64-musl@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-linux-x64-musl@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-linux-x64-musl@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-linux-x64-musl@npm:0.3.358"
   conditions: os=linux & cpu=x64 & libc=musl
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-linux-x64@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-linux-x64@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-linux-x64@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-linux-x64@npm:0.3.358"
   conditions: os=linux & cpu=x64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-win32-arm64@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-win32-arm64@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-win32-arm64@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-win32-arm64@npm:0.3.358"
   conditions: os=win32 & cpu=arm64
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk-win32-x64@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk-win32-x64@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk-win32-x64@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk-win32-x64@npm:0.3.358"
   conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
 
-"@anthropic-ai/claude-agent-sdk@npm:0.3.353":
-  version: 0.3.353
-  resolution: "@anthropic-ai/claude-agent-sdk@npm:0.3.353"
+"@anthropic-ai/claude-agent-sdk@npm:0.3.358":
+  version: 0.3.358
+  resolution: "@anthropic-ai/claude-agent-sdk@npm:0.3.358"
   dependencies:
-    "@anthropic-ai/claude-agent-sdk-darwin-arm64": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-darwin-x64": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-linux-arm64": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-linux-x64": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-win32-arm64": "npm:0.3.353"
-    "@anthropic-ai/claude-agent-sdk-win32-x64": "npm:0.3.353"
+    "@anthropic-ai/claude-agent-sdk-darwin-arm64": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-darwin-x64": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-linux-arm64": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-linux-x64": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-win32-arm64": "npm:0.3.358"
+    "@anthropic-ai/claude-agent-sdk-win32-x64": "npm:0.3.358"
   peerDependencies:
     "@anthropic-ai/sdk": ">=0.93.0"
     "@modelcontextprotocol/sdk": ^1.29.0
@@ -104,7 +104,7 @@ __metadata:
       optional: true
     "@anthropic-ai/claude-agent-sdk-win32-x64":
       optional: true
-  checksum: 10c0/a1528cbed3cb64be16ac730e5adc33be098800f8cf0417b7067b848762c4d544203b87093bfd6735cc1c015edb214acbf53c188afd4e8d79834989a02c3ff8d8
+  checksum: 10c0/47bcc74b87a5d9d82859389bf529ab2bcabde7fe9bc3ad7490a1217e575b2d37e252f70c4d00ce228372c4896abc915cbeb46b5b1b84473c9f8e0f6ede266bbc
   languageName: node
   linkType: hard
 
@@ -557,7 +557,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@cafeai/cafe-code@workspace:apps/server"
   dependencies:
-    "@anthropic-ai/claude-agent-sdk": "npm:0.3.353"
+    "@anthropic-ai/claude-agent-sdk": "npm:0.3.358"
     "@anthropic-ai/sdk": "npm:^0.98.0"
     "@cafecode/contracts": "workspace:*"
     "@cafecode/relay": "workspace:*"
@@ -636,7 +636,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@cafecode/desktop-runtime@workspace:packaging/desktop-runtime"
   dependencies:
-    "@anthropic-ai/claude-agent-sdk": "npm:0.3.353"
+    "@anthropic-ai/claude-agent-sdk": "npm:0.3.358"
     "@anthropic-ai/sdk": "npm:^0.98.0"
     "@effect/platform-node": "catalog:"
     "@effect/platform-node-shared": "catalog:"
@@ -773,7 +773,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@cafecode/scripts@workspace:scripts"
   dependencies:
-    "@anthropic-ai/claude-agent-sdk": "npm:0.3.353"
+    "@anthropic-ai/claude-agent-sdk": "npm:0.3.358"
     "@anthropic-ai/sdk": "npm:^0.98.0"
     "@cafecode/contracts": "workspace:*"
     "@cafecode/shared": "workspace:*"

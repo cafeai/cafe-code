@@ -112,6 +112,7 @@ import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
 import {
   makeProviderDiagnostic,
   readProviderDiagnosticSummary,
+  redactProviderDiagnosticText,
 } from "@cafecode/shared/providerDiagnostic";
 import { readCodexServiceTier, resolveCodexServiceTier } from "../codexServiceTier.ts";
 import { resolveCodexDaybreak } from "../codexDaybreak.ts";
@@ -2222,6 +2223,11 @@ function projectCodexThreadTurns(
 }
 
 function sanitizeNativeProviderEventForLog(event: ProviderEvent): ProviderEvent {
+  if (event.method === "item/mcpToolCall/progress") {
+    // An MCP server controls its own status text. The native log only needs
+    // the lifecycle edge, never the server's arbitrary status message.
+    return replaceSensitiveNativeEventPayload(event, { progress: true });
+  }
   const errorDiagnosticCopy = redactCodexFailureDiagnosticPayload(event.method, event.payload);
   if (errorDiagnosticCopy !== event.payload)
     return replaceSensitiveNativeEventPayload(
@@ -4644,16 +4650,21 @@ function mapToRuntimeEvents(
 
   if (event.method === "item/mcpToolCall/progress") {
     const payload = readPayload(EffectCodexSchema.V2McpToolCallProgressNotification, event.payload);
-    if (!payload) {
+    if (!payload || payload.turnId !== event.turnId || payload.itemId !== event.itemId) {
       return [];
     }
+    // 0.180 can keep a single call open across many MCP task polls. Limit
+    // work before redaction and never archive the original message twice.
+    const summary = boundedSingleLine(
+      redactProviderDiagnosticText(payload.message.slice(0, 1024)),
+      240,
+    );
+    if (!summary) return [];
     return [
       {
-        ...runtimeEventBase(event, canonicalThreadId),
+        ...runtimeEventBase(event, canonicalThreadId, { rawPayload: {} }),
         type: "tool.progress",
-        payload: {
-          summary: payload.message,
-        },
+        payload: { summary },
       },
     ];
   }
