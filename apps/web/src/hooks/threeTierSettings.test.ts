@@ -145,6 +145,24 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
     expect(getDevicePreferencesSnapshot().installedRenderPlugins).toEqual(installedRenderPlugins);
   });
 
+  it("wraps by default on older devices and restores both word wrap choices across reloads", async () => {
+    window.localStorage.setItem(
+      DEVICE_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ interfaceScalePercent: 115 }),
+    );
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().chatFileWordWrap).toBe(true);
+    for (const chatFileWordWrap of [false, true]) {
+      updateDevicePreferences({ chatFileWordWrap });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot()).toMatchObject({
+        chatFileWordWrap,
+        interfaceScalePercent: 115,
+      });
+    }
+  });
+
   it("seeds browser device preferences without inheriting legacy notification toggles", async () => {
     window.localStorage.setItem(
       CLIENT_SETTINGS_STORAGE_KEY,

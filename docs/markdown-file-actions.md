@@ -8,6 +8,8 @@ Cafe's chat renderer recognizes filesystem destinations and presents the existin
 
 ## Responsibilities and boundaries
 
+**Word wrap** in the file drawer starts on for plain text, code and the Source view of Markdown and HTML. Changing it updates all chats on this device and persists across restarts. Wrapping preserves the original text and line numbers. Turn it off to scroll horizontally through wide lines.
+
 Standalone chats keep their workspace directory on the server. For a saved assistant link with a valid absolute destination outside that directory, the authenticated inspection endpoint returns only an `outside-workspace` classification. It never checks whether that file exists or returns its bytes. File parts, protected paths, missing workspace files and stale or unrelated messages remain unavailable. Absolute links inside the registered workspace keep the usual preview and download behavior.
 
 For a supported absolute link outside a project or standalone workspace, the local desktop drawer offers **Open in Cafe Code** and **Open externally**, even with a preferred editor. Cafe derives the path from the clicked link in the saved message. Opening the drawer does no native file lookup. **Open in Cafe Code** shows the exact path in a native confirmation. **Allow once** authorizes one read for the requesting window and document. Cancel leaves the choices available. External open and reveal retain separate confirmations.

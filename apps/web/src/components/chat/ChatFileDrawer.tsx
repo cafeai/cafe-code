@@ -13,6 +13,7 @@ import {
   FolderOpen,
   LoaderCircle,
   Shrink,
+  WrapText,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -28,12 +29,14 @@ import {
   type ReactNode,
 } from "react";
 import { useUiLocale } from "~/i18n";
+import { updateDevicePreferences, useDevicePreferences } from "../../hooks/devicePreferencesState";
 import { getLocalShellCapabilities } from "../../localCapabilities";
 import {
   readFileAttachmentErrorCode,
   type FileAttachmentErrorCode,
 } from "../../attachments/fileAttachmentErrors";
 import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
 import { useFileLabels } from "./ChatFileLink";
 import { ChatFileDocument } from "./ChatFileDocument";
 import {
@@ -176,6 +179,8 @@ function DrawerContent({
   const locale = useUiLocale();
   const labels = useFileLabels();
   const local = getLocalShellCapabilities(file.environmentId);
+  const wordWrap = useDevicePreferences((prefs) => prefs.chatFileWordWrap);
+  const wrapLabel = uiText("Word wrap", undefined, undefined, locale);
   const [info, setInfo] = useState<ChatFileTarget | null>(null);
   const [loaded, setLoaded] = useState<{ view: PreviewContent; blob?: Blob } | null>(null);
   const [failure, setFailure] = useState<FileAttachmentErrorCode | null>(null);
@@ -279,6 +284,10 @@ function DrawerContent({
     }
   };
   const view = loaded?.view;
+  // Plain text always uses the source viewer. Rendered Markdown and HTML
+  // have their own layout, so leave their toolbar free of source controls.
+  const showingSource =
+    view?.kind === "text" || (source && (view?.kind === "markdown" || view?.kind === "html"));
   const outside = info && "kind" in info;
   const offerPreview = outside && canPreviewLocalFile(file.environmentId, info.name);
   const canDownload = info && !outside && info.sizeBytes <= CHAT_FILE_MAX_BYTES;
@@ -386,6 +395,7 @@ function DrawerContent({
           text={view.text}
           line={info.line}
           kind={source ? "text" : view.kind}
+          wordWrap={wordWrap}
         />
       );
     if ("media" in view)
@@ -465,7 +475,7 @@ function DrawerContent({
         />
       </header>
       {info ? (
-        <div className="flex flex-wrap items-center justify-end gap-1 border-b border-border-subtle bg-muted/25 px-3 py-1.5">
+        <div className="@container/file-tools flex flex-wrap items-center justify-end gap-1 border-b border-border-subtle bg-muted/25 px-3 py-1.5">
           {view?.kind === "html" || view?.kind === "markdown" ? (
             <div className="mr-auto flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
               <Button
@@ -486,6 +496,27 @@ function DrawerContent({
                 {uiText("Source", undefined, undefined, locale)}
               </Button>
             </div>
+          ) : null}
+          {showingSource ? (
+            <Button
+              size="xs"
+              variant={wordWrap ? "outline" : "ghost"}
+              className="aria-pressed:text-primary"
+              aria-pressed={wordWrap}
+              aria-label={wrapLabel}
+              title={uiText("Word wrap for all chats", undefined, undefined, locale)}
+              onClick={() =>
+                updateDevicePreferences({ chatFileWordWrap: !wordWrap }, () => {
+                  toastManager.add({
+                    type: "error",
+                    title: uiText("Settings were not saved", undefined, undefined, locale),
+                  });
+                })
+              }
+            >
+              <WrapText aria-hidden />
+              <span className="hidden @md/file-tools:inline">{wrapLabel}</span>
+            </Button>
           ) : null}
           {local.canOpenLocalEditor && (!outside || view) ? (
             <IconButton

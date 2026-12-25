@@ -10,6 +10,7 @@ import { setUiLocale } from "@cafecode/shared/i18n";
 import { afterEach, beforeEach, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
 import { applyInterfaceScalePercent } from "../../interfaceScale";
+import { __resetDevicePreferencesForTests } from "../../hooks/devicePreferencesState";
 import {
   readPrimaryEnvironmentDescriptor,
   writePrimaryEnvironmentDescriptor,
@@ -49,6 +50,7 @@ function pdf() {
 }
 
 const revision = "f".repeat(64);
+const longToken = "long_file_name_".repeat(24);
 const owner = createChatViewFixtureRetirement();
 const root = document.documentElement;
 const originalSize = root.style.fontSize;
@@ -97,9 +99,13 @@ beforeEach(() => {
     const content =
       name === "report.html"
         ? '<meta http-equiv="refresh" content="0; url=https://example.org"><h2>Report</h2><script>window.fail()</script><img src="/danger"><a href="https://example.org">Go</a>'
-        : name === "two.pdf"
-          ? pdf()
-          : "# Report\n\n**Completed**\n\n![External](https://example.org/track.png)\n\n[Other](other.md)";
+        : name === "long.md"
+          ? "# Notes\n\n  " + longToken + "\nEnd"
+          : name === "large.txt"
+            ? longToken + "\n".repeat(12000)
+            : name === "two.pdf"
+              ? pdf()
+              : "# Report\n\n**Completed**\n\n![External](https://example.org/track.png)\n\n[Other](other.md)";
     if (!input.part)
       return Response.json({
         name,
@@ -114,6 +120,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await owner.retire();
+  __resetDevicePreferencesForTests();
   vi.unstubAllGlobals();
   await __resetLocalApiForTests();
   writePrimaryEnvironmentDescriptor(originalPrimary);
@@ -127,15 +134,23 @@ afterEach(async () => {
 
 function view({
   environment = "remote",
+  threadId = "old",
   width = 960,
   preview = true,
   cwd,
   text,
-}: { environment?: string; width?: number; preview?: boolean; cwd?: string; text?: string } = {}) {
+}: {
+  environment?: string;
+  threadId?: string;
+  width?: number;
+  preview?: boolean;
+  cwd?: string;
+  text?: string;
+} = {}) {
   const environmentId = EnvironmentId.make(environment);
   return (
     <div style={{ display: "flex", width, height: 500 }}>
-      <ChatFileArea environmentId={environmentId} threadId="old" preview={preview} visible>
+      <ChatFileArea environmentId={environmentId} threadId={threadId} preview={preview} visible>
         <div data-chat-column="" className="min-w-0 flex-1">
           <ChatMarkdown
             cwd={cwd}
@@ -145,7 +160,7 @@ function view({
             }
             imageContext={{
               environmentId,
-              threadId: "old",
+              threadId,
               messageId: "first",
               isStreaming: false,
               onImageExpand: vi.fn(),
@@ -160,6 +175,56 @@ function view({
 
 const decision = "[Decision](</Users/example/another repo/decision.md#L8C4>)";
 const outside = () => Response.json({ kind: "outside-workspace" });
+
+it("wraps source by default, then shares both choices with other chats and large text files", async (context) => {
+  const f = fixture(context);
+  const save = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("desktopBridge", {
+    getDevicePreferences: async () => null,
+    setDevicePreferences: save,
+  });
+  appearance("dark", 130);
+  const screen = await f.render(view({ text: "[Notes](long.md)", width: 355 }));
+  const toggle = page.getByRole("button", { name: "Word wrap" });
+  const checkWrapping = async (enabled: boolean) => {
+    await expect.element(toggle).toHaveAttribute("aria-pressed", String(enabled));
+    // Check actual sideways scrolling, including for a token with no spaces.
+    // The same scroll owner hosts numbered source and the large-file fallback.
+    const viewport = document.querySelector("[data-chat-file-preview] pre")!.parentElement!;
+    expect(viewport.scrollWidth > viewport.clientWidth).toBe(!enabled);
+  };
+  await f.click("Notes");
+  await expect.element(page.getByRole("heading", { name: "Notes", exact: true })).toBeVisible();
+  expect(toggle.query()).toBeNull();
+  await f.click("Source");
+  await checkWrapping(true);
+  const source = document.querySelector("[data-chat-file-preview] pre")!;
+  const original = source.textContent;
+  expect(original).toContain("  " + longToken);
+  expect(Array.from(source.querySelectorAll("[aria-hidden]"), (node) => node.textContent)).toEqual([
+    "1",
+    "2",
+    "3",
+    "4",
+  ]);
+  expect(save).not.toHaveBeenCalled();
+  await f.click("Word wrap");
+  await checkWrapping(false);
+  expect(source.textContent).toBe(original);
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ chatFileWordWrap: false }),
+  );
+  expect(request).toHaveBeenCalledTimes(2);
+
+  appearance("light", 80);
+  await f.run(() => screen.rerender(view({ threadId: "another", text: "[Log](large.txt)" })));
+  await f.click("Log");
+  await checkWrapping(false);
+  await f.click("Word wrap");
+  await checkWrapping(true);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ chatFileWordWrap: true }));
+  expect(request).toHaveBeenCalledTimes(4);
+});
 
 it("offers an in-app preview for a project link even with a preferred editor", async (context) => {
   const f = fixture(context);

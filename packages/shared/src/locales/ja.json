@@ -3659,6 +3659,8 @@
   "Windows-style paths are only supported on Windows.": "Windows形式のパスは、Windowsでのみ対応しています。",
   "Won’t run until you approve.": "承認するまで実行されません。",
   "Work": "作業",
+  "Word wrap": "折り返し",
+  "Word wrap for all chats": "すべてのチャットで長い行を折り返す",
   "Work log": "作業ログ",
   "Work log unavailable while disconnected.": "切断中は作業ログを利用できません。",
   "Work log<slot1></slot1>": "作業ログ<slot1></slot1>",

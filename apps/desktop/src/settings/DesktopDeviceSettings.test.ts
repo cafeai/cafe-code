@@ -124,6 +124,7 @@ describe("Desktop 3-tier settings & device keybindings", () => {
           if (Option.isSome(seeded)) {
             assert.equal(seeded.value.languagePreference, "ja");
             assert.equal(seeded.value.interfaceScalePercent, 110);
+            assert.isTrue(seeded.value.chatFileWordWrap);
             assert.deepEqual(seeded.value.enabledRenderPlugins, []);
             assert.deepEqual(seeded.value.installedRenderPlugins, []);
           }
@@ -135,6 +136,7 @@ describe("Desktop 3-tier settings & device keybindings", () => {
               installedRenderPlugins: ['{"format":1,"id":"slime"}'],
               languagePreference: "ko",
               notificationsEnabled: true,
+              chatFileWordWrap: false,
             },
             DEFAULT_DEVICE_PREFERENCES,
           );
@@ -143,6 +145,7 @@ describe("Desktop 3-tier settings & device keybindings", () => {
           if (Option.isSome(reloaded)) {
             assert.equal(reloaded.value.languagePreference, "ko");
             assert.equal(reloaded.value.notificationsEnabled, true);
+            assert.isFalse(reloaded.value.chatFileWordWrap);
             assert.deepEqual(reloaded.value.enabledRenderPlugins, ["slime"]);
             assert.deepEqual(reloaded.value.installedRenderPlugins, ['{"format":1,"id":"slime"}']);
           }

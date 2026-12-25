@@ -252,6 +252,9 @@ export const DevicePreferencesSchema = Schema.Struct({
   previewChatFiles: Schema.NullOr(Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  // The viewer's layout belongs to the device, independent of the chat,
+  // workspace or file. Existing devices start with wrapping enabled.
+  chatFileWordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   chatCopyFormat: ChatCopyFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
   ),
@@ -292,6 +295,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   previewChatFiles: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  chatFileWordWrap: Schema.optionalKey(Schema.Boolean),
   chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
 });
 export type DevicePreferencesPatch = typeof DevicePreferencesPatch.Type;
@@ -358,6 +362,7 @@ export function extractDevicePreferences(
     sidebarThreadPreviewCount: source.sidebarThreadPreviewCount,
     timestampFormat: source.timestampFormat,
     previewChatFiles: source.previewChatFiles,
+    chatFileWordWrap: source.chatFileWordWrap,
     chatCopyFormat: source.chatCopyFormat,
   };
 }

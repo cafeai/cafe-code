@@ -52,7 +52,17 @@ function safeHtml(text: string, dark: boolean) {
 }
 
 type Line = readonly { content: string; offset: number; color?: string | undefined }[];
-function Source({ text, name, line }: { text: string; name: string; line: number | null }) {
+function Source({
+  text,
+  name,
+  line,
+  wordWrap,
+}: {
+  text: string;
+  name: string;
+  line: number | null;
+  wordWrap: boolean;
+}) {
   const { resolvedTheme } = useTheme();
   const target = useRef<HTMLSpanElement>(null);
   const lines = useMemo(() => text.split(/\r?\n/u), [text]);
@@ -95,29 +105,38 @@ function Source({ text, name, line }: { text: string; name: string; line: number
   }, [text, lines, name, resolvedTheme]);
   const tokens =
     highlight?.text === text && highlight.theme === resolvedTheme ? highlight.tokens : null;
-  // Avoid allocating two DOM elements for each newline in a pathological
-  // file. This fallback preserves every character and remains selectable.
-  if (lines.length > 12000) return <pre className="p-3 font-mono text-xs">{text}</pre>;
+  // Reflow the original text with CSS. Splitting long lines into extra rows
+  // would change copied text, highlighting offsets and line-link targets.
+  const layout = wordWrap
+    ? "w-full whitespace-pre-wrap [overflow-wrap:anywhere]"
+    : "w-max min-w-full whitespace-pre";
+  // Avoid allocating rows and gutters for every newline in very large files.
+  // The plain text fallback shares the same wrapping and selection behavior.
+  if (lines.length > 12000) return <pre className={`${layout} p-3 font-mono text-xs`}>{text}</pre>;
   return (
-    <pre className="w-max min-w-full py-3 font-mono text-xs leading-6 text-foreground">
-      <code>
+    <pre className={`${layout} py-3 font-mono text-xs leading-6 text-foreground`}>
+      <code className="block">
         {lines.map((value, i) => (
           <span
             key={i + 1}
             ref={line === i + 1 ? target : undefined}
-            className={line === i + 1 ? "block bg-accent text-accent-foreground" : "block"}
+            className={line === i + 1 ? "flex bg-accent text-accent-foreground" : "flex"}
           >
+            {/* Each logical line owns one gutter cell, including blank lines.
+                Wrapped continuations stay aligned with the start of the text. */}
             <span
               aria-hidden
-              className="sticky left-0 mr-4 inline-block min-w-12 select-none border-r border-border-subtle bg-card px-2 text-right text-muted-foreground"
+              className="sticky left-0 mr-4 w-14 shrink-0 select-none border-r border-border-subtle bg-card px-2 text-right whitespace-nowrap text-muted-foreground"
             >
               {i + 1}
             </span>
-            {tokens?.[i]?.map((token) => (
-              <span key={token.offset} style={{ color: token.color }}>
-                {token.content}
-              </span>
-            )) ?? value}
+            <span className="min-w-0 pr-3">
+              {tokens?.[i]?.map((token) => (
+                <span key={token.offset} style={{ color: token.color }}>
+                  {token.content}
+                </span>
+              )) ?? value}
+            </span>
           </span>
         ))}
       </code>
@@ -130,11 +149,13 @@ export function ChatFileDocument({
   name,
   line,
   kind,
+  wordWrap,
 }: {
   text: string;
   name: string;
   line: number | null;
   kind: "markdown" | "html" | "text";
+  wordWrap: boolean;
 }) {
   const { resolvedTheme } = useTheme();
   const html = useMemo(
@@ -157,5 +178,5 @@ export function ChatFileDocument({
         <ChatMarkdown text={text} cwd={undefined} documentPreview />
       </article>
     );
-  return <Source name={name} line={line} text={text} />;
+  return <Source name={name} line={line} text={text} wordWrap={wordWrap} />;
 }

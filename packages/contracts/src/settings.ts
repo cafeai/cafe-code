@@ -516,6 +516,7 @@ export const ClientSettingsSchema = Schema.Struct({
   previewChatFiles: Schema.NullOr(Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  chatFileWordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   chatCopyFormat: ChatCopyFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
   ),
@@ -1348,6 +1349,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   previewChatFiles: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  chatFileWordWrap: Schema.optionalKey(Schema.Boolean),
   chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;
