@@ -512,7 +512,7 @@ export const ClientSettingsSchema = Schema.Struct({
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
-  // A missing device preference keeps an explicitly chosen desktop editor.
+  // Unset means preview in Cafe. Only false opts into external opening.
   previewChatFiles: Schema.NullOr(Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),

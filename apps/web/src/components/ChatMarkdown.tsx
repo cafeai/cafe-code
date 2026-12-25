@@ -64,11 +64,7 @@ import { MermaidBlock } from "./MermaidBlock";
 import { MarkdownTable } from "./MarkdownTableViewer";
 import { MarkdownImage, type MarkdownImageContext } from "./chat/MarkdownImage";
 import { ChatFileContext, ChatFileLink } from "./chat/ChatFileLink";
-import {
-  absoluteChatFileLink,
-  canPreviewLocalFile,
-  confirmOutsideWorkspaceFile,
-} from "./chat/chatFileAccess";
+import { absoluteChatFileLink, confirmOutsideWorkspaceFile } from "./chat/chatFileAccess";
 import { MarkdownVideo } from "./chat/MarkdownVideo";
 
 class CodeHighlightErrorBoundary extends React.Component<
@@ -425,12 +421,9 @@ function MarkdownAnchor({ node: _node, href, ...props }: ComponentProps<"a"> & E
     openFile &&
     owner &&
     parseMarkdownFileLink(href) &&
-    // Project chats know their cwd up front. Give their absolute outside
-    // links the same choice as links classified at click time in a Desk chat.
-    (!rendering.cwd ||
-      fileLinkMeta?.openPolicy !== "confirm" ||
-      (canPreviewLocalFile(owner.environmentId, fileLinkMeta.basename) &&
-        absoluteChatFileLink(href)))
+    // Route absolute project links through the same drawer as standalone
+    // links. Unsupported formats still need a choice before an external open.
+    (!rendering.cwd || fileLinkMeta?.openPolicy !== "confirm" || absoluteChatFileLink(href))
   ) {
     return (
       <ChatFileLink

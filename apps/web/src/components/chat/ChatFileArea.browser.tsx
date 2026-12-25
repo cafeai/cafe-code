@@ -136,14 +136,14 @@ function view({
   environment = "remote",
   threadId = "old",
   width = 960,
-  preview = true,
+  preview = null,
   cwd,
   text,
 }: {
   environment?: string;
   threadId?: string;
   width?: number;
-  preview?: boolean;
+  preview?: boolean | null;
   cwd?: string;
   text?: string;
 } = {}) {
@@ -175,6 +175,48 @@ function view({
 
 const decision = "[Decision](</Users/example/another repo/decision.md#L8C4>)";
 const outside = () => Response.json({ kind: "outside-workspace" });
+
+it("previews saved links by default and keeps the preferred editor for explicit actions", async (context) => {
+  const f = fixture(context);
+  const { openInEditor } = desktop();
+  const screen = await f.render(view({ environment: "local", text: "[Guide](guide.md)" }));
+  await f.click("Guide");
+  await expect.element(page.getByRole("heading", { name: "Report", exact: true })).toBeVisible();
+  expect(openInEditor).not.toHaveBeenCalled();
+  await f.click("Open externally");
+  await vi.waitFor(() =>
+    expect(openInEditor).toHaveBeenCalledExactlyOnceWith("/workspace/guide.md", "vscode"),
+  );
+  await f.click("Close preview");
+
+  // Only an explicit change to the file-link preference opts out of the drawer.
+  await f.run(() =>
+    screen.rerender(view({ environment: "local", text: "[Other](another.md)", preview: false })),
+  );
+  await f.click("Other");
+  await vi.waitFor(() =>
+    expect(openInEditor).toHaveBeenNthCalledWith(2, "/workspace/another.md", "vscode"),
+  );
+  expect(document.querySelector("[data-chat-file-preview]")).toBeNull();
+});
+
+it("keeps an outside project archive in the drawer until an action is chosen", async (context) => {
+  const f = fixture(context);
+  const { confirm, openInEditor } = desktop();
+  request.mockImplementation(outside);
+  await f.render(
+    view({
+      environment: "local",
+      cwd: "/Users/example/project",
+      text: "[Archive](/Users/example/other/data.zip)",
+    }),
+  );
+  await f.click("Archive");
+  await expect.element(page.getByRole("button", { name: "Open externally" })).toBeVisible();
+  expect(request).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(openInEditor).not.toHaveBeenCalled();
+});
 
 it("wraps source by default, then shares both choices with other chats and large text files", async (context) => {
   const f = fixture(context);

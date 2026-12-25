@@ -11126,7 +11126,7 @@ export default function ChatView(props: ChatViewProps) {
         environmentId={activeThread.environmentId}
         threadId={activeThread.id}
         visible={pane.visible}
-        preview={settings.previewChatFiles ?? settings.defaultEditor === "system-default"}
+        preview={settings.previewChatFiles}
       >
         {/* Chat column */}
         <div

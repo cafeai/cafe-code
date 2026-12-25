@@ -6,7 +6,7 @@ Drop files into the composer, paste files, or use the attachment picker. Images 
 
 Click a workspace file link to preview the current file beside the conversation. Drag the divider to resize the preview, expand it for more room, or press Escape while the preview has focus to return to the chat. On narrow screens the preview takes the whole chat pane. The Tasks rail returns when you close it.
 
-Choose **Settings → General → Open file links in** to use an external editor by default on the desktop. Cafe preserves a previously selected editor. Right-click a link to choose a different action for one file. You can also use the drawer toolbar to copy the path, download the file, or open or reveal it on the local computer. A remote workspace never sends its path to a local application.
+File links open in Cafe Code by default, even if you previously picked a desktop editor. **Open externally** still uses that editor. To make ordinary clicks open an external app, choose it in **Settings → General → Open file links in**. Right-click a link for a one-time choice. The drawer toolbar also lets you copy the path, download the file, or reveal it on the local computer. A remote workspace never sends its path to a local application.
 
 - Switch between **Preview** and **Source** for Markdown and HTML. HTML is a static, sandboxed rendering. Scripts, forms, navigation and external resources are disabled. Source code and SVG open as text.
 - PDF pages render locally. Supported images and videos open in the drawer. Archives and other binaries wait for **Download**. Transfers are limited to 64 MiB, text previews to 512 KiB and raster previews to 8 MiB.

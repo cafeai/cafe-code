@@ -15,6 +15,13 @@ import { splitPathAndPosition } from "./path-links";
 const LAST_EDITOR_KEY = "cafe-code:last-editor";
 const LEGACY_LAST_EDITOR_KEY = "cafecode:last-editor";
 
+// Existing profiles can have a preferred editor from before chat previews
+// existed. Keep it for "Open externally". Only an explicit choice in the
+// file-link setting should make a normal click launch an external app.
+export function shouldPreviewChatFiles(preference: boolean | null | undefined): boolean {
+  return preference !== false;
+}
+
 // A system association can execute programs, installers, scripts, shortcuts,
 // and app bundles. Use a conservative cross-platform set: the renderer cannot
 // reliably infer the local host's associations from the backend's platform.

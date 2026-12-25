@@ -1379,6 +1379,28 @@ describe("settings panels", () => {
     expect(bridge.checkSourceUpdate).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("dev branch");
   });
+  it("shows Cafe Code preview for an existing desktop editor without a file-link choice", async (context) => {
+    const fixture = settingsFixture(context);
+    window.desktopBridge = createDesktopBridgeStub();
+    installFileSettingsNativeApi({
+      ...createBaseServerConfig(),
+      availableEditors: ["vscode"],
+      clientSettings: {
+        ...DEFAULT_CLIENT_SETTINGS,
+        defaultEditor: "vscode",
+        previewChatFiles: null,
+      },
+    });
+    await fixture.render(
+      <AppAtomRegistryProvider>
+        <GeneralSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+    await expect
+      .element(page.getByTestId("default-editor-selected-option"))
+      .toHaveTextContent("Cafe Code preview");
+  });
+
   it("keeps closed-lid work off by default and persists the native Mac toggle", async (context) => {
     const renderPower = settingsFixture(context).render;
     const desktopBridge = createDesktopBridgeStub();

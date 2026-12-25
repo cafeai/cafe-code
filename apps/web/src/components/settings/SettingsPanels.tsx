@@ -31,6 +31,7 @@ import {
 } from "@cafecode/contracts/settings";
 import { APP_VERSION } from "../../branding";
 import { useTheme } from "../../hooks/useTheme";
+import { shouldPreviewChatFiles } from "../../editorPreferences";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import {
   setDesktopSourceUpdateStateQueryData,
@@ -1040,7 +1041,7 @@ export function ChatSettingsPanel() {
   );
 }
 
-/** "Open file links in": the editor that opens file links from chats. */
+/** Match the drawer's default even if the machine already has a preferred editor. */
 function DefaultEditorSettingsRow() {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -1052,8 +1053,7 @@ function DefaultEditorSettingsRow() {
     () => uiPresentation.resolveEditorOpenOptions(navigator.platform, availableEditors),
     [availableEditors, uiPresentation],
   );
-  const preview =
-    settings.previewChatFiles ?? settings.defaultEditor === DEFAULT_EDITOR_SYSTEM_VALUE;
+  const preview = shouldPreviewChatFiles(settings.previewChatFiles);
   const previewLabel = uiText("Cafe Code preview", undefined, undefined, uiLocale);
   const defaultEditorOption =
     settings.defaultEditor === DEFAULT_EDITOR_SYSTEM_VALUE

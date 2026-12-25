@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useUiLocale } from "~/i18n";
 import { readFileAttachmentErrorCode } from "../../attachments/fileAttachmentErrors";
+import { shouldPreviewChatFiles } from "../../editorPreferences";
 import { getLocalShellCapabilities } from "../../localCapabilities";
 import { ResizableRightPanel } from "../ResizableRightPanel";
 import { toastManager } from "../ui/toast";
@@ -43,7 +44,7 @@ export function ChatFileArea({
   environmentId: EnvironmentId;
   threadId: string;
   visible: boolean;
-  preview: boolean;
+  preview: boolean | null;
   children: ReactNode;
 }) {
   const locale = useUiLocale();
@@ -101,7 +102,8 @@ export function ChatFileArea({
       pending.current?.abort();
       const choice =
         action ??
-        (preview || !getLocalShellCapabilities(environmentId).canOpenLocalEditor
+        (shouldPreviewChatFiles(preview) ||
+        !getLocalShellCapabilities(environmentId).canOpenLocalEditor
           ? "preview"
           : "external");
       if (choice === "preview") {
