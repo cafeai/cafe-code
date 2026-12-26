@@ -9,6 +9,20 @@ import {
 } from "./transportError";
 
 describe("transportError", () => {
+  it("only exposes an exact host policy refusal, including plugin IDs that resemble transport errors", () => {
+    const error = new Error("policy-denied:websocket");
+    expect(isIndeterminateTransportError(error)).toBe(false);
+    expect(describeSendFailureMessage(error, "fallback")).toBe(
+      "The websocket plugin blocked this prompt.",
+    );
+    for (const detail of [
+      "policy-denied:cafe-core",
+      "policy-denied:user /private/key",
+      "failure: policy-denied:user",
+    ]) {
+      expect(describeSendFailureMessage(new Error(detail), "fallback")).toBe("fallback");
+    }
+  });
   it("detects websocket transport failures", () => {
     expect(isTransportConnectionErrorMessage("SocketCloseError: 1006")).toBe(true);
     expect(

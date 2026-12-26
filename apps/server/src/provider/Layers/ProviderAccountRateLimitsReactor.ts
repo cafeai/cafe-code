@@ -73,13 +73,16 @@ export function providerAccountRateLimitUpdateFromEvent(event: ProviderRuntimeEv
   if (event.type !== "account.rate-limits.updated") return null;
   if (event.providerInstanceId === undefined) return null;
 
+  // A daemon replay or a busy subscriber can deliver an old reading.
+  // Use the original observation time even when processing it later.
+  const receipt = { instanceId: event.providerInstanceId, checkedAt: event.createdAt };
   if (event.provider === CODEX_DRIVER) {
     const update = parseCodexRateLimitUpdate(event.payload.rateLimits);
     return update === null
       ? null
       : {
           kind: "snapshot" as const,
-          instanceId: event.providerInstanceId,
+          ...receipt,
           limitId: update.limitId,
           snapshot: update.snapshot,
         };
@@ -91,7 +94,7 @@ export function providerAccountRateLimitUpdateFromEvent(event: ProviderRuntimeEv
     ? null
     : {
         kind: "window" as const,
-        instanceId: event.providerInstanceId,
+        ...receipt,
         slot: update.slot,
         window: update.window,
       };
@@ -125,24 +128,7 @@ export const ProviderAccountRateLimitsReactorLive = Layer.effectDiscard(
     const handleEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> =>
       Effect.gen(function* () {
         const update = providerAccountRateLimitUpdateFromEvent(event);
-        if (update !== null) {
-          const checkedAt = yield* Effect.map(DateTime.now, DateTime.formatIso);
-          if (update.kind === "snapshot") {
-            yield* registry.updateProviderAccountRateLimits({
-              instanceId: update.instanceId,
-              limitId: update.limitId,
-              snapshot: update.snapshot,
-              checkedAt,
-            });
-          } else {
-            yield* registry.updateProviderAccountRateLimits({
-              instanceId: update.instanceId,
-              slot: update.slot,
-              window: update.window,
-              checkedAt,
-            });
-          }
-        }
+        if (update !== null) yield* registry.updateProviderAccountRateLimits(update);
 
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const refusedInstanceId = providerAuthenticationRefusalInstanceFromEvent(event, nowMs);

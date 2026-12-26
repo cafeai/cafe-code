@@ -1,6 +1,9 @@
+import { usePluginLayout } from "../renderPlugins/useRenderSlot";
+import { useIsMobile } from "../hooks/useMediaQuery";
 import { useEffect, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
+import { BehaviorWorkspaceArea } from "../behaviorPlugins/BehaviorWorkspaceArea";
 import ThreadSidebar from "./Sidebar";
 import { Sidebar, SidebarProvider, SidebarRail } from "./ui/sidebar";
 import {
@@ -18,6 +21,8 @@ const THREAD_SIDEBAR_MIN_WIDTH = 13 * 16;
 const THREAD_MAIN_CONTENT_MIN_WIDTH = 40 * 16;
 export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const layout = usePluginLayout();
+  const side = useIsMobile() ? "left" : (layout.sidebar ?? "left");
   const focused = useDeskStore((state) => state.focusedThread !== null);
   const hideOnFocus = useSettings((settings) => settings.focusHideSidebar);
   const navigationSidebarOpen = useUiStateStore((state) => state.navigationSidebarOpen);
@@ -75,10 +80,11 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       onOpenChange={setNavigationSidebarOpen}
     >
       <Sidebar
-        side="left"
+        side={side}
         collapsible="offcanvas"
         className={cn(
-          "cafe-thread-sidebar border-r border-border bg-card text-foreground",
+          "cafe-thread-sidebar border-border bg-card text-foreground",
+          side === "right" ? "border-l" : "border-r",
           showSidebarImage && "cafe-thread-sidebar--image",
         )}
         resizable={{
@@ -91,7 +97,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
         <ThreadSidebar />
         <SidebarRail />
       </Sidebar>
-      {children}
+      <BehaviorWorkspaceArea>{children}</BehaviorWorkspaceArea>
     </SidebarProvider>
   );
 }

@@ -1,0 +1,7 @@
+[
+  {
+    "id": "show",
+    "title": "Open review inbox",
+    "action": { "kind": "openPanel", "panelId": "inbox" }
+  }
+]

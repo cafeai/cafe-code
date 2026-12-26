@@ -4,6 +4,17 @@ Windows is lower priority than macOS and Linux. Scope Windows fixes narrowly so 
 
 ## Processes, Shells & Shims
 
+The optional [terminal panel](plugin-terminal.md) requires a macOS or Linux
+server. Its broker relies on a dedicated POSIX process group and completion of
+bounded TTY writes. Windows servers decline startup. The existing external
+terminal launcher is independent.
+
+An [external ACP provider](plugin-providers.md) on Windows must point to an
+installed native `.exe` or `.com` on an absolute drive path. JSON paths can
+use forward slashes, such as `C:/Tools/Example/agent.exe`. Batch shims, UNC
+paths and alternate data streams are refused. POSIX installs continue to
+use ordinary absolute executable paths.
+
 - Automatic AstreaAI discovery checks absolute PATH directories for `astreaai.exe`, `astrea.exe`, then `axiomcli.exe`. Configure the native executable directly if only a batch shim is on PATH.
 
 - **Never fall back to raw shells.** Native `.exe`/`.com` executables launch directly with `shell: false` and literal structured argv. `.cmd`/`.bat` shims cannot be spawned directly with `shell: false`:

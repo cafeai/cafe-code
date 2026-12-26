@@ -8,14 +8,49 @@ import {
 } from "@cafecode/contracts";
 import type { Thread } from "../types";
 import {
+  buildRootGroups,
   buildThreadActionItems,
   commandPaletteErrorDescription,
   filterCommandPaletteGroups,
+  type CommandPaletteActionItem,
   type CommandPaletteGroup,
 } from "./CommandPalette.logic";
 
 const LOCAL_ENVIRONMENT_ID = EnvironmentId.make("environment-local");
 const PROJECT_ID = ProjectId.make("project-1");
+
+const actionItem = (value: string, title: string): CommandPaletteActionItem => ({
+  kind: "action",
+  value,
+  title,
+  icon: null,
+  searchTerms: [title, value],
+  run: async () => undefined,
+});
+
+it("keeps plugin actions searchable by owner without crowding out recent chats", () => {
+  const activeGroups = buildRootGroups({
+    actionItems: [actionItem("action:settings", "Open settings")],
+    recentThreadItems: [actionItem("thread:today", "Inspect session")],
+    pluginItems: [actionItem("plugin:owner:show", "Inspect session")],
+  });
+  expect(activeGroups.map((group) => group.value)).toEqual([
+    "actions",
+    "recent-threads",
+    "plugin-commands",
+  ]);
+  const filter = (query: string) =>
+    filterCommandPaletteGroups({
+      activeGroups,
+      query,
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    }).flatMap((group) => group.items.map((entry) => entry.value));
+  expect(filter(">")).toEqual(["action:settings", "plugin:owner:show"]);
+  expect(filter(">inspect")).toEqual(["plugin:owner:show"]);
+  expect(filter("owner")).toEqual(["plugin:owner:show"]);
+});
 
 describe("command palette failure descriptions", () => {
   it("preserves typed operation details without trimming their display bytes", () => {

@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // NodeHttpServer.layer takes `NodeHttp.createServer`, and the test creates direct temp fixture dirs.
 import * as NodeHttp from "node:http";
+import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,8 +9,11 @@ import { join } from "node:path";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@cafecode/shared/Net";
+import { MAX_BEHAVIOR_PLUGIN_BYTES } from "@cafecode/contracts";
+import { pluginZip } from "@cafecode/shared/test/pluginZip";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as HttpRouter from "effect/unstable/http/HttpRouter";
@@ -20,6 +24,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/unstable/cli";
 
 import { cli } from "./bin.ts";
+import { PluginValidationError } from "./cli/plugins.ts";
 import { deriveServerPaths, ServerConfig, type ServerConfigShape } from "./config.ts";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery.ts";
 import { OrchestrationLayerLive } from "./orchestration/runtimeLayer.ts";
@@ -176,6 +181,143 @@ const withLiveProjectCliServer = <A, E, R>(baseDir: string, run: () => Effect.Ef
   });
 
 it.layer(NodeServices.layer)("bin cli parsing", (it) => {
+  it.effect("prints current JSON schemas for each behavior plugin document", () =>
+    Effect.gen(function* () {
+      for (const part of [
+        "manifest",
+        "commands",
+        "policies",
+        "panels",
+        "simulation",
+        "collections",
+        "drivers",
+        "program-input",
+      ]) {
+        const { output } = yield* captureStdout(runCli(["plugins", "schema", part]));
+        assert.include(output, '"https://json-schema.org/draft/2020-12/schema"');
+        assert.include(
+          output,
+          part === "manifest"
+            ? '"hostApi"'
+            : part === "program-input"
+              ? '"turn.settled"'
+              : '"minItems":1',
+        );
+      }
+    }),
+  );
+
+  it.effect(
+    "runs a single synthetic program step and rejects undeclared commands before execution",
+    () =>
+      Effect.gen(function* () {
+        const root = join(import.meta.dirname, "../../../docs/examples");
+        const zip = join(root, "turn-counter.cafe-plugin.zip");
+        const { output } = yield* captureStdout(
+          runCli(["plugins", "run-step", zip, join(root, "turn-counter.step.json")]),
+        );
+        assert.include(output, '"state":"4"');
+        const fs = yield* FileSystem.FileSystem;
+        const path = join(yield* fs.makeTempDirectoryScoped(), "private.json");
+        yield* fs.writeFileString(
+          path,
+          '{"state":"sensitive","input":{"type":"command","id":"unknown"}}',
+        );
+        const error = yield* runCliWithRuntime(["plugins", "run-step", zip, path]).pipe(
+          Effect.flip,
+        );
+        assert.instanceOf(error, PluginValidationError);
+        const messages = (yield* TestConsole.errorLines).join(" ");
+        assert.include(messages, "Program step failed");
+        assert.notInclude(messages, "sensitive");
+        assert.notInclude(messages, path);
+      }).pipe(Effect.provide(Layer.fresh(TestConsole.layer))),
+  );
+
+  it.effect("simulates the documented collection without activating a plugin", () =>
+    Effect.gen(function* () {
+      const path = join(import.meta.dirname, "../../../docs/examples/review-inbox.simulation.json");
+      const { output } = yield* captureStdout(runCli(["plugins", "simulate", path]));
+      assert.include(output, '"collection":"review-inbox"');
+      assert.include(output, '"cursor":4');
+      assert.include(output, '"staleCommands":1');
+      assert.include(output, '"threadId":"a"');
+      assert.notInclude(output, '"threadId":"b"');
+      assert.notInclude(output, path);
+    }),
+  );
+
+  it.effect("rejects ambiguous simulation input without echoing it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-plugin-fixture-" });
+      const path = join(root, "private.json");
+      yield* fs.writeFileString(
+        path,
+        '{"collection":"private","collection":{"api":1,"id":"demo","limit":1,"on":{"completed":"upsert","error":"drop","interrupted":"ignore"},"dismiss":"done"},"inputs":[{"type":"gap","sequence":1}]}',
+      );
+      const error = yield* runCliWithRuntime(["plugins", "simulate", path]).pipe(Effect.flip);
+      assert.instanceOf(error, PluginValidationError);
+      const messages = (yield* TestConsole.errorLines).join(" ");
+      assert.include(messages, "Invalid collection fixture");
+      assert.notInclude(messages, "private");
+    }).pipe(Effect.provide(Layer.fresh(TestConsole.layer))),
+  );
+
+  it.effect("validates behavior plugin ZIPs offline and prints only the public summary", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-plugin-validation-" });
+      const path = join(root, "sample.zip");
+      const archive = pluginZip({
+        "manifest.json": {
+          format: 3,
+          hostApi: 1,
+          id: "sample",
+          name: "Sample",
+          version: "1.2.3",
+          capabilities: ["commands.register"],
+          contributes: { commands: { api: 1, file: "commands.json" } },
+        },
+        "commands.json": [
+          { id: "focus", title: "Unprinted title", action: { kind: "toggleSidebar" } },
+        ],
+      });
+      yield* fs.writeFile(path, archive);
+      const { output } = yield* captureStdout(runCli(["plugins", "validate", path]));
+      assert.include(output, "sample 1.2.3");
+      assert.include(output, createHash("sha256").update(archive).digest("hex"));
+      assert.include(output, "commands.register");
+      assert.match(output, /Policies\s+0\s+Commands\s+1\s+Panels\s+0/u);
+      assert.notInclude(output, path);
+      assert.notInclude(output, "Unprinted title");
+    }),
+  );
+
+  it.effect("fails plugin validation without printing the input path or package content", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-plugin-validation-" });
+      const path = join(root, "private.zip");
+      const validate = runCliWithRuntime(["plugins", "validate", path]).pipe(Effect.flip);
+      const missing = yield* validate;
+      assert.instanceOf(missing, PluginValidationError);
+      yield* fs.writeFile(path, new Uint8Array(MAX_BEHAVIOR_PLUGIN_BYTES + 1));
+      const oversized = yield* validate;
+      assert.instanceOf(oversized, PluginValidationError);
+      yield* fs.writeFile(path, pluginZip({ "manifest.json": { private: "unprinted" } }));
+      const invalid = yield* validate;
+      assert.instanceOf(invalid, PluginValidationError);
+      const errors = yield* TestConsole.errorLines;
+      assert.lengthOf(errors, 3);
+      assert.match(String(errors[0]), /read the plugin ZIP/u);
+      assert.match(String(errors[1]), /KiB limit/u);
+      assert.match(String(errors[2]), /Invalid format 3/u);
+      assert.notInclude(errors.join(" "), path);
+      assert.notInclude(errors.join(" "), "unprinted");
+    }).pipe(Effect.provide(Layer.fresh(TestConsole.layer))),
+  );
+
   it.effect("accepts canonical built-in flag values", () =>
     Effect.forEach(
       [

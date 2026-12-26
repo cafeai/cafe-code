@@ -92,6 +92,35 @@ describe("resolveComposerProviderInstance", () => {
     expect(resolveComposerProviderInstance(base)).toBe(account);
     expect(resolveComposerProviderInstance({ ...base, activeProvider: peer })).toBe(peer);
   });
+  it("retains an explicitly selected plugin account across disable, removal and hydration", () => {
+    const id = ProviderInstanceId.make("lantern");
+    const driver = ProviderDriverKind.make(id);
+    const input = {
+      ...base,
+      activeProvider: id,
+      configuredInstances: {
+        [id]: { driver, enabled: false, config: { pluginId: id, protocol: "acp" } },
+      },
+    };
+    expect(resolveComposerProviderInstance(input)).toBe(id);
+    expect(
+      resolveComposerProviderInstance({
+        ...input,
+        entries: deriveProviderInstanceEntries([
+          ...providers,
+          provider({
+            provider: driver,
+            instanceId: id,
+            availability: "unavailable",
+            enabled: false,
+          }),
+        ]),
+      }),
+    ).toBe(id);
+    expect(
+      resolveComposerProviderInstance({ ...input, lockedProvider: base.selectedProvider }),
+    ).toBe(account);
+  });
   it.each([disabled, ProviderInstanceId.make("missing-account")])(
     "skips stale disabled or missing draft candidates %s without borrowing their policy",
     (activeProvider) => {

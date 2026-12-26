@@ -1,6 +1,22 @@
 import type { ProviderRuntimeBinding } from "./Services/ProviderSessionDirectory.ts";
 
 const GEMINI_HOME_SCOPE_PATTERN = /^[0-9a-f]{64}$/u;
+const ACP_ACCOUNT_KEY_PREFIX = "plugin-acp:";
+
+export function pluginAcpAccountKey(driver: string, instanceId: string, generation: string) {
+  return `${ACP_ACCOUNT_KEY_PREFIX}${driver}:${instanceId}:${generation}`;
+}
+
+/** A reused routing slug cannot authorize a transcript bootstrap into a
+ * native plugin or transfer its old history into another account. */
+export function pluginAccountReused(payload: unknown, desired: string) {
+  const prior = readPersistedBindingContinuationKey(payload);
+  return (
+    (desired.startsWith(ACP_ACCOUNT_KEY_PREFIX) ||
+      Boolean(prior?.startsWith(ACP_ACCOUNT_KEY_PREFIX))) &&
+    prior !== desired
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);

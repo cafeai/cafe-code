@@ -17,11 +17,12 @@ export function paint(value: Paint) {
     : `radial-gradient(ellipse at ${value.x}% ${value.y}%,${stops})`;
 }
 
-export function vectorImage(body: string, w: number, h: number, pixel: boolean) {
+export function vectorImage(body: string, w: number, h: number, pixel: boolean, stretch = false) {
   const edges = pixel
     ? 'shape-rendering="crispEdges"'
     : 'stroke-linecap="round" stroke-linejoin="round"';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${edges}>${body}</svg>`;
+  const fit = stretch ? 'preserveAspectRatio="none" ' : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${fit}${edges}>${body}</svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 export function drawPath([fill, d, stroke, width]: VectorPath) {

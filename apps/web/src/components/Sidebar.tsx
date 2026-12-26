@@ -1,3 +1,4 @@
+import { PluginViews } from "../renderPlugins/PluginViews";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
@@ -5552,6 +5553,7 @@ export default function Sidebar() {
 
                 <SidebarSeparator />
               </div>
+              <PluginViews placement="sidebar" />
               <SidebarChromeFooter />
             </>
           )}

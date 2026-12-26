@@ -1,0 +1,12 @@
+{
+  "format": 3,
+  "hostApi": 1,
+  "id": "lantern",
+  "name": "Lantern",
+  "description": "Connect a trusted, locally installed text agent over ACP. Replace the example executable and model before enabling.",
+  "version": "1.0.0",
+  "capabilities": ["providers.register"],
+  "contributes": {
+    "drivers": { "api": 1, "file": "drivers.json" }
+  }
+}

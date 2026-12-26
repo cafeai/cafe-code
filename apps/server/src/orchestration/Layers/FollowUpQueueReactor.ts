@@ -1,5 +1,6 @@
 import { resolveAstreaQueue } from "../../provider/astreaEvents.ts";
 import {
+  behaviorDenialId,
   CommandId,
   type FollowUpQueueBlockedCode,
   type FollowUpQueueItemId,
@@ -386,12 +387,24 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.catchIf(
           (error) => isCommandInvariantError(error) || isCommandPreviouslyRejectedError(error),
-          (error) =>
-            Effect.logDebug("follow-up queue dispatch deferred", {
+          (error) => {
+            // A policy refusal is final for this dispatch. Persist a block on
+            // this exact revision so unrelated activity cannot repeatedly
+            // submit it, and a concurrent edit can still trigger a fresh try.
+            if (behaviorDenialId(error.detail) !== null) {
+              return blockHeadItem({
+                threadId,
+                item: head,
+                blockedCode: "policy-denied",
+                blockedReason: error.detail,
+              });
+            }
+            return Effect.logDebug("follow-up queue dispatch deferred", {
               threadId,
               itemId: head.id,
               reason: error.message,
-            }),
+            });
+          },
         ),
       );
   });

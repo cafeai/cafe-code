@@ -149,6 +149,8 @@ import Migration0125 from "./Migrations/125_NativeHistory.ts";
 import Migration0126 from "./Migrations/126_RepairTurnBoundaryCheckpointOrder.ts";
 import Migration0127 from "./Migrations/127_AstreaThreadBindings.ts";
 import Migration0128 from "./Migrations/128_AstreaContent.ts";
+import Migration0129 from "./Migrations/129_BehaviorPlugins.ts";
+import Migration0130 from "./Migrations/130_BehaviorPluginRuntime.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -293,6 +295,8 @@ export const migrationEntries = [
   [126, "RepairTurnBoundaryCheckpointOrder", Migration0126],
   [127, "AstreaThreadBindings", Migration0127],
   [128, "AstreaContent", Migration0128],
+  [129, "BehaviorPlugins", Migration0129],
+  [130, "BehaviorPluginRuntime", Migration0130],
 ] as const;
 
 export const makeMigrationLoader = (

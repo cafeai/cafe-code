@@ -1,0 +1,10 @@
+{
+  "state": "3",
+  "input": {
+    "type": "turn.settled",
+    "sequence": 17,
+    "threadId": "t1",
+    "turnId": "u8",
+    "outcome": "completed"
+  }
+}

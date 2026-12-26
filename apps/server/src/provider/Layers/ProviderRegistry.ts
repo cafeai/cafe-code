@@ -160,20 +160,74 @@ const mergeProviderModels = (
 
 const isNewerAccountRateLimits = (
   previous: ServerProviderAccountRateLimits,
-  next: ServerProviderAccountRateLimits,
+  next: Pick<ServerProviderAccountRateLimits, "checkedAt">,
 ): boolean => {
   const previousMs = Date.parse(previous.checkedAt);
   const nextMs = Date.parse(next.checkedAt);
   return Number.isFinite(previousMs) && Number.isFinite(nextMs) && previousMs > nextMs;
 };
 
+function observeWindow(
+  window: ServerProviderAccountRateLimitWindow,
+  checkedAt: string,
+  previous?: ServerProviderAccountRateLimitWindow | null,
+): ServerProviderAccountRateLimitWindow {
+  const observedAt = window.observedAt ?? checkedAt;
+  // Replayed events can arrive out of order across buckets and windows.
+  // Only a newer reading of this exact window can supersede the event.
+  if (previous?.observedAt && Date.parse(previous.observedAt) > Date.parse(observedAt))
+    return previous;
+  return { ...window, observedAt };
+}
+
+function observeSnapshot(
+  snapshot: ServerProviderAccountRateLimitSnapshot,
+  checkedAt: string,
+  previous?: ServerProviderAccountRateLimitSnapshot,
+): ServerProviderAccountRateLimitSnapshot {
+  return {
+    ...snapshot,
+    ...(snapshot.primary
+      ? { primary: observeWindow(snapshot.primary, checkedAt, previous?.primary) }
+      : {}),
+    ...(snapshot.secondary
+      ? { secondary: observeWindow(snapshot.secondary, checkedAt, previous?.secondary) }
+      : {}),
+  };
+}
+
+// Only a full driver report supplies a common observation time. Stamp its
+// windows before the registry can retain any fields from a different report.
+function observeProbe(provider: ServerProvider): ServerProvider {
+  const report = provider.accountRateLimits;
+  if (!report || report.stale) return provider;
+  return {
+    ...provider,
+    accountRateLimits: {
+      ...report,
+      rateLimits: observeSnapshot(report.rateLimits, report.checkedAt),
+      ...(report.rateLimitsByLimitId
+        ? {
+            rateLimitsByLimitId: Object.fromEntries(
+              Object.entries(report.rateLimitsByLimitId).map(([id, snapshot]) => [
+                id,
+                observeSnapshot(snapshot, report.checkedAt),
+              ]),
+            ),
+          }
+        : {}),
+    },
+  };
+}
+
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
 ): ServerProvider => {
+  nextProvider = observeProbe(nextProvider);
   // Each Muse observation replaces the complete CLI login, subscription
   // and model list. Even matching labels do not identify the same account.
-  if (nextProvider.driver === "muse") return nextProvider;
+  if (nextProvider.driver === "muse" || nextProvider.pluginDriver) return nextProvider;
   // Usage-only refreshes carry a new plan alongside the prior auth label. Use
   // only this incoming snapshot's metadata, before any cached quota retention,
   // so an account switch without fresh usage cannot inherit another tier.
@@ -284,16 +338,29 @@ export const mergeProviderAccountRateLimitSnapshot = (input: {
   readonly snapshot: ServerProviderAccountRateLimitSnapshot;
   readonly checkedAt: string;
 }): ServerProviderAccountRateLimits => {
-  const previousByLimitId = input.previous?.rateLimitsByLimitId ?? {};
-  const previousSnapshot =
-    previousByLimitId[input.limitId] ??
-    (input.limitId === "codex" ? input.previous?.rateLimits : undefined);
+  const previous = input.previous?.stale ? undefined : input.previous;
+  const previousByLimitId = previous?.rateLimitsByLimitId ?? {};
+  const legacy = previous?.rateLimits;
+  const previousSnapshot = Object.hasOwn(previousByLimitId, input.limitId)
+    ? previousByLimitId[input.limitId]
+    : input.limitId === (legacy?.limitId ?? "codex")
+      ? legacy
+      : undefined;
+  const delayed = previous && isNewerAccountRateLimits(previous, input);
+  // Replayed account metadata must not undo a newer plan or reset record.
+  // Its individual windows may still be the latest readings for their slots.
+  const update =
+    delayed && previousSnapshot
+      ? {
+          ...(input.snapshot.primary ? { primary: input.snapshot.primary } : {}),
+          ...(input.snapshot.secondary ? { secondary: input.snapshot.secondary } : {}),
+        }
+      : input.snapshot;
   const mergedSnapshot: ServerProviderAccountRateLimitSnapshot = {
     ...previousSnapshot,
-    ...input.snapshot,
+    ...observeSnapshot(update, input.checkedAt, previousSnapshot),
   };
-  const rateLimits =
-    input.limitId === "codex" ? mergedSnapshot : (input.previous?.rateLimits ?? mergedSnapshot);
+  const rateLimits = input.limitId === "codex" ? mergedSnapshot : (legacy ?? mergedSnapshot);
 
   return {
     rateLimits,
@@ -301,10 +368,10 @@ export const mergeProviderAccountRateLimitSnapshot = (input: {
       ...previousByLimitId,
       [input.limitId]: mergedSnapshot,
     },
-    ...(input.previous?.rateLimitResetCredits !== undefined
-      ? { rateLimitResetCredits: input.previous.rateLimitResetCredits }
+    ...(previous?.rateLimitResetCredits !== undefined
+      ? { rateLimitResetCredits: previous.rateLimitResetCredits }
       : {}),
-    checkedAt: input.checkedAt,
+    checkedAt: delayed ? previous.checkedAt : input.checkedAt,
   };
 };
 
@@ -693,7 +760,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
             }
             const mergedProvider =
               options?.replace === true
-                ? provider
+                ? observeProbe(provider)
                 : mergeProviderSnapshot(previousProvider, provider);
             mergedProviders.set(
               key,
@@ -799,7 +866,9 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
               // race at boot). Drop it — the next event will land once it's registered.
               return [{ changed: false }, previousProviders];
             }
-            const previousRateLimits = provider.accountRateLimits;
+            const previousRateLimits = provider.accountRateLimits?.stale
+              ? undefined
+              : provider.accountRateLimits;
             const nextRateLimits: ServerProviderAccountRateLimits =
               "snapshot" in input
                 ? mergeProviderAccountRateLimitSnapshot({
@@ -809,24 +878,34 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
                     checkedAt: input.checkedAt,
                   })
                 : {
-                    rateLimits:
-                      input.slot === "primary"
-                        ? { ...previousRateLimits?.rateLimits, primary: input.window }
-                        : { ...previousRateLimits?.rateLimits, secondary: input.window },
+                    rateLimits: {
+                      ...previousRateLimits?.rateLimits,
+                      [input.slot]: observeWindow(
+                        input.window,
+                        input.checkedAt,
+                        previousRateLimits?.rateLimits[input.slot],
+                      ),
+                    },
                     ...(previousRateLimits?.rateLimitsByLimitId != null
                       ? { rateLimitsByLimitId: previousRateLimits.rateLimitsByLimitId }
                       : {}),
                     ...(previousRateLimits?.rateLimitResetCredits !== undefined
                       ? { rateLimitResetCredits: previousRateLimits.rateLimitResetCredits }
                       : {}),
-                    checkedAt: input.checkedAt,
+                    checkedAt:
+                      previousRateLimits && isNewerAccountRateLimits(previousRateLimits, input)
+                        ? previousRateLimits.checkedAt
+                        : input.checkedAt,
                   };
             const nextProvider: ServerProvider = {
               ...provider,
               accountRateLimits: nextRateLimits,
               // Only a fresh canonical Codex bucket can update the subscription
               // label. Sparse quota-only or auxiliary-model updates keep it intact.
-              ...(provider.driver === "codex" && "snapshot" in input && input.limitId === "codex"
+              ...(provider.driver === "codex" &&
+              "snapshot" in input &&
+              input.limitId === "codex" &&
+              nextRateLimits.checkedAt === input.checkedAt
                 ? { auth: codexAuthWithSubscriptionPlan(provider.auth, input.snapshot.planType) }
                 : {}),
             };

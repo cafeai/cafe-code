@@ -19,7 +19,7 @@ const stagedDesktopScript = join(
 );
 const repoDesktopScript = join(repoRoot, "apps", "desktop", "scripts", "start-electron.mjs");
 
-const serverSubcommands = new Set(["start", "serve", "auth", "killall", "project"]);
+const serverSubcommands = new Set(["start", "serve", "auth", "killall", "plugins", "project"]);
 
 export type LaunchAction =
   | {
@@ -92,6 +92,12 @@ function printHelp() {
 
 Usage:
   cafe-code                 Launch the Electron desktop app
+  cafe-code --cafe-disable-plugins    Turn off all desktop visual plugins
+  cafe-code --cafe-disable-plugin=ID  Turn off one desktop visual plugin
+  cafe-code plugins validate <zip>   Validate a behavior plugin offline
+  cafe-code plugins simulate <file>  Replay a collection fixture offline
+  cafe-code plugins run-step <zip> <fixture>  Run one isolated WebAssembly step
+  cafe-code plugins schema <part>    Print an authoring schema
   cafe-code --server <args> Run the server CLI
   cafe-code killall         Terminate running Cafe Code client/server processes
   cafe-code-server <args>   Run the server CLI

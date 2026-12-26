@@ -1,0 +1,14 @@
+{
+  "format": 3,
+  "hostApi": 1,
+  "id": "review-inbox",
+  "name": "Review inbox",
+  "description": "Keep the last 32 completed or failed chats in a shared list. Dismiss each result after review.",
+  "version": "1.0.0",
+  "capabilities": ["commands.register", "panels.open", "turns.observe"],
+  "contributes": {
+    "commands": { "api": 1, "file": "commands.json" },
+    "panels": { "api": 1, "file": "panels.json" },
+    "collections": { "api": 1, "file": "collections.json" }
+  }
+}

@@ -9,9 +9,15 @@ export const PressedHeight = Schema.Int.check(Schema.isBetween({ minimum: 24, ma
 // container, dimensions and base64 alphabet before ever building a data URL.
 // Extended WebP (metadata, animation, or a second image) is not admitted.
 export const MAX_TITLE_BAR_WEBP_CHARS = 12_288;
-function validTitleBarWebp(encoded: string): boolean {
-  if (encoded.length > MAX_TITLE_BAR_WEBP_CHARS || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))
-    return false;
+export const MAX_PLUGIN_WEBP_CHARS = 65536;
+export function validPluginWebp(encoded: string) {
+  return validWebp(encoded, MAX_PLUGIN_WEBP_CHARS, 1024);
+}
+function validTitleBarWebp(encoded: string) {
+  return validWebp(encoded, MAX_TITLE_BAR_WEBP_CHARS, 256);
+}
+function validWebp(encoded: string, limit: number, maxHeight: number): boolean {
+  if (encoded.length > limit || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
   try {
     const raw = globalThis.atob(encoded);
     if (
@@ -38,7 +44,7 @@ function validTitleBarWebp(encoded: string): boolean {
       width >= 1 &&
       width <= 1024 &&
       height >= 1 &&
-      height <= 256
+      height <= maxHeight
     );
   } catch {
     return false;

@@ -51,6 +51,7 @@ export const isCachedProviderCorrelated = (input: {
   if (
     cachedProvider.instanceId !== fallbackProvider.instanceId ||
     cachedProvider.driver !== fallbackProvider.driver ||
+    cachedProvider.pluginDriver?.digest !== fallbackProvider.pluginDriver?.digest ||
     cachedProvider.accountGeneration !== fallbackProvider.accountGeneration
   )
     return false;
@@ -71,7 +72,11 @@ export const hydrateCachedProvider = (input: {
 }): ServerProvider => {
   // Muse owns the browser login. A reused instance id cannot tie any
   // historical status, model or quota evidence to the current browser login.
-  if (input.fallbackProvider.driver === "muse" || !isCachedProviderCorrelated(input)) {
+  if (
+    input.fallbackProvider.pluginDriver ||
+    input.fallbackProvider.driver === "muse" ||
+    !isCachedProviderCorrelated(input)
+  ) {
     return input.fallbackProvider;
   }
 

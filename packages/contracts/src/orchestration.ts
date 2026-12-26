@@ -272,6 +272,7 @@ export const MAX_SERVER_FOLLOW_UPS_PER_THREAD = 64;
 export const FollowUpQueueBlockedCode = Schema.Literals([
   "stopped-before-send",
   "review-before-send",
+  "policy-denied",
   "delivery-failed",
   "secrets-unavailable",
   "provider-unavailable",

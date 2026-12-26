@@ -2561,7 +2561,7 @@ export function startEnvironmentConnectionService(queryClient: QueryClient): () 
     for (const threadId of retireAstreaAccount(environmentId, instanceId)) {
       const key = getThreadDetailSubscriptionKey(environmentId, threadId);
       lastAppliedThreadDetailSequenceByKey.delete(key);
-      clearPendingThreadDetailEventsForThread(environmentId, threadId);
+      takePendingThreadDetailEvents(environmentId, threadId);
       const entry = threadDetailSubscriptions.get(key);
       if (!entry) continue;
       delete entry.subscriptionOwner;

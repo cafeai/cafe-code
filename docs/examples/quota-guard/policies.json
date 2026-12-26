@@ -1,0 +1,18 @@
+[
+  {
+    "id": "reserve",
+    "operations": ["start", "steer"],
+    "when": [
+      { "fact": "provider", "op": "is", "value": "codex" },
+      {
+        "fact": "quota",
+        "window": "primary",
+        "limitId": "codex",
+        "op": "gte",
+        "value": 90,
+        "maxAgeSeconds": 300
+      }
+    ],
+    "onUnknown": "allow"
+  }
+]

@@ -14,6 +14,8 @@
  */
 import {
   defaultInstanceIdForDriver,
+  isPluginProviderAccount,
+  type ProviderInstanceConfigMap,
   ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
@@ -53,12 +55,12 @@ export interface ProviderInstanceEntry {
 /**
  * The composer's established exact-account resolution, shared with policy
  * presentation so the rail cannot describe a different account from send.
- * Preserve the existing enabled/driver/continuation candidate filters and
- * explicit unavailable fallback: this extraction does not change routing or
- * assert that an unavailable fallback is eligible for execution.
+ * A suspended driver must keep its routing key across hydration, disable
+ * and reinstallation. The composer separately blocks unavailable targets.
  */
 export function resolveComposerProviderInstance(input: {
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly configuredInstances?: ProviderInstanceConfigMap | undefined;
   readonly activeProvider: ProviderInstanceId | null | undefined;
   readonly sessionInstanceId: ProviderInstanceId | null | undefined;
   readonly threadInstanceId: ProviderInstanceId | null | undefined;
@@ -77,9 +79,18 @@ export function resolveComposerProviderInstance(input: {
   ];
   for (const candidate of candidates) {
     if (!candidate) continue;
-    const match = input.entries.find((entry) => entry.instanceId === candidate && entry.enabled);
-    if (!match) continue;
-    if (input.lockedProvider && match.driverKind !== input.lockedProvider) continue;
+    const match = input.entries.find((entry) => entry.instanceId === candidate);
+    const account = input.configuredInstances?.[candidate];
+    if (input.lockedProvider && (match?.driverKind ?? account?.driver) !== input.lockedProvider)
+      continue;
+    if (
+      match?.snapshot.pluginDriver ||
+      isPluginProviderAccount(account?.config) ||
+      match?.isAvailable === false
+    ) {
+      return candidate;
+    }
+    if (!match?.enabled) continue;
     if (
       input.lockedContinuationGroupKey &&
       match.continuationGroupKey !== input.lockedContinuationGroupKey
@@ -102,8 +113,8 @@ export function resolveComposerProviderInstance(input: {
   );
   if (byKind) return byKind.instanceId;
   return (
-    input.entries.find((entry) => entry.enabled)?.instanceId ??
-    input.entries[0]?.instanceId ??
+    input.entries.find((entry) => entry.enabled && !entry.snapshot.pluginDriver)?.instanceId ??
+    input.entries.find((entry) => !entry.snapshot.pluginDriver)?.instanceId ??
     input.threadInstanceId ??
     input.projectInstanceId ??
     defaultInstanceIdForDriver(ProviderDriverKind.make("codex"))

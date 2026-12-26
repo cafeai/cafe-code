@@ -494,10 +494,13 @@ export const VisualizationCard = memo(function VisualizationCard({
       attributeFilter: ["class", "style"],
     });
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    // Inserting or removing the plugin stylesheet does not mutate the root attributes.
+    document.addEventListener("cafe-plugin-theme-change", update);
     motion.addEventListener("change", update);
     update();
     return () => {
       theme.disconnect();
+      document.removeEventListener("cafe-plugin-theme-change", update);
       motion.removeEventListener("change", update);
     };
   }, [loaded, running, uiLocale]);

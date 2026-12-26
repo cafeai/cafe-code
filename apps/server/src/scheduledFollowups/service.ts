@@ -1,5 +1,6 @@
 import * as Crypto from "node:crypto";
 import {
+  behaviorDenialId,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
@@ -745,7 +746,14 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           yield* sql`UPDATE scheduled_followup_runs SET command_id = ${`server:schedule:${run.id}:${attempt}`},message_id = ${`schedule:${run.id}:${attempt}`},command_json = NULL
           WHERE id = ${run.id} AND state = 'waiting' AND attempt_at IS NULL`;
         } else if (receipt?.status === "rejected") {
-          yield* attention(row, run, timestamp, "admission-rejected");
+          // Only the exact host-issued reason qualifies. Keep the plugin ID
+          // on the receipt and expose a bounded code in schedule history.
+          yield* attention(
+            row,
+            run,
+            timestamp,
+            behaviorDenialId(receipt.error ?? "") !== null ? "policy-denied" : "admission-rejected",
+          );
         }
         // No receipt is uncertain, not permission to generate a new ID. A later
         // tick retries this exact command identity and the engine deduplicates it.

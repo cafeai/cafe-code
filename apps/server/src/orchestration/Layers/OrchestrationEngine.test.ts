@@ -38,6 +38,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
 
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
+import { BehaviorPlugins } from "../../behaviorPlugins/BehaviorPlugins.ts";
+import { ProviderRegistry } from "../../provider/Services/ProviderRegistry.ts";
+import { testPolicyCatalog } from "../promptAdmission.testSupport.ts";
 import {
   computeAttachmentContentSha256,
   insertAttachmentContentCommitment,
@@ -91,12 +94,13 @@ const asMessageId = (value: string): MessageId => MessageId.make(value);
 const asTurnId = (value: string): TurnId => TurnId.make(value);
 const asCheckpointRef = (value: string): CheckpointRef => CheckpointRef.make(value);
 
-async function createOrchestrationSystem() {
+async function createOrchestrationSystem(plugins?: Layer.Layer<BehaviorPlugins>) {
   const ServerConfigLayer = ServerConfig.layerTest(process.cwd(), {
     prefix: "t3-orchestration-engine-test-",
   });
   const orchestrationLayer = Layer.mergeAll(
     OrchestrationEngineLive.pipe(
+      Layer.provide(plugins ?? Layer.empty),
       Layer.provide(OrchestrationProjectionSnapshotQueryLive),
       Layer.provide(OrchestrationProjectionPipelineLive),
     ),
@@ -158,6 +162,128 @@ async function createPersistentOrchestrationSystem(dbPath: string, baseDir: stri
 function now() {
   return "2026-01-01T00:00:00.000Z";
 }
+
+it("applies policy to the final operation, keeps receipt outcomes, and always admits Stop", async (test) => {
+  const threadId = ThreadId.make("policy-thread");
+  const instanceId = ProviderInstanceId.make("team");
+  let catalog = testPolicyCatalog({
+    operations: ["start"],
+    when: [{ fact: "provider", op: "is", value: "codex" }],
+  });
+  let lookups = 0;
+  const inTransaction: boolean[] = [];
+  const system: Awaited<ReturnType<typeof createOrchestrationSystem>> =
+    await createOrchestrationSystem(
+      Layer.mergeAll(
+        Layer.mock(BehaviorPlugins)({
+          wake: () => {},
+          current: () => {
+            lookups++;
+            return catalog;
+          },
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.gen(function* () {
+            inTransaction.push(
+              Option.isSome(yield* Effect.serviceOption(system.sql.transactionService)),
+            );
+            return [
+              {
+                instanceId,
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                installed: true,
+                version: null,
+                status: "ready" as const,
+                auth: { status: "authenticated" as const },
+                checkedAt: now(),
+                models: [],
+                slashCommands: [],
+                skills: [],
+              },
+            ];
+          }),
+        }),
+      ),
+    );
+  test.onTestFinished(system.dispose);
+  const dispatch = (command: OrchestrationCommand) => system.run(system.engine.dispatch(command));
+  await dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("policy-create"),
+    threadId,
+    projectId: null,
+    title: "Policy fixture",
+    modelSelection: { instanceId, model: "test-model" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdAt: now(),
+  });
+  expect(lookups).toBe(0);
+  const idleSteer = {
+    type: "thread.turn.steer",
+    commandId: CommandId.make("policy-idle-steer"),
+    threadId,
+    message: {
+      messageId: asMessageId("test-prompt"),
+      role: "user",
+      text: "private",
+      attachments: [],
+    },
+    createdAt: now(),
+  } satisfies OrchestrationCommand;
+  const detail = "policy-denied:test-policy";
+  const before = await system.readModel();
+  await expect(dispatch(idleSteer)).rejects.toMatchObject({
+    _tag: "OrchestrationCommandInvariantError",
+    detail,
+  });
+  expect(await system.readModel()).toEqual(before);
+  expect(inTransaction).toEqual([false]);
+  expect(
+    await system.run(system.sql`
+    SELECT status, error FROM orchestration_command_receipts
+    WHERE command_id = ${idleSteer.commandId}`),
+  ).toEqual([{ status: "rejected", error: detail }]);
+
+  catalog = testPolicyCatalog({}, false);
+  await expect(dispatch(idleSteer)).rejects.toMatchObject({
+    _tag: "OrchestrationCommandPreviouslyRejectedError",
+    detail,
+  });
+  expect(lookups).toBe(1);
+  // A fresh command ID can retry the unsent draft with the original message ID.
+  const retry = { ...idleSteer, commandId: CommandId.make("policy-retry") };
+  const accepted = await dispatch(retry);
+  catalog = testPolicyCatalog({
+    operations: ["steer"],
+    when: [{ fact: "instance", op: "is", value: instanceId }],
+  });
+  expect(await dispatch(retry)).toEqual(accepted);
+  expect(lookups).toBe(2);
+  await expect(
+    dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("policy-active-send"),
+      threadId,
+      message: { ...idleSteer.message, messageId: asMessageId("private-follow-up") },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdAt: now(),
+    }),
+  ).rejects.toMatchObject({ detail });
+  await dispatch({
+    type: "thread.turn.interrupt",
+    commandId: CommandId.make("policy-stop"),
+    threadId,
+    createdAt: now(),
+  });
+  expect(lookups).toBe(3);
+  expect(inTransaction).toEqual([false]);
+  expect((await system.readModel()).threads[0]?.messages).toHaveLength(1);
+});
 
 it("rejects unprepared Cafe Secrets before queue and event admission", async (test) => {
   let acquisition: ReturnType<typeof createOrchestrationSystem> | undefined;
@@ -322,6 +448,39 @@ describe("durable inline question handling", () => {
     });
     return { threadId, activityId, resolution };
   }
+
+  it("checks the persisted answer target before recording a question, message or notice", async (test) => {
+    const system = await createOrchestrationSystem(
+      Layer.mock(BehaviorPlugins)({
+        wake: () => {},
+        current: () => testPolicyCatalog({ when: [{ fact: "model", op: "is", value: "updated" }] }),
+      }),
+    );
+    test.onTestFinished(system.dispose);
+    const { threadId, activityId } = await seedQuestions(system);
+    // The command cache still has the original model. A second client
+    // changed the projected settings before this answer was admitted.
+    await system.run(system.sql`UPDATE projection_threads
+      SET model_selection_json = json_set(model_selection_json, '$.model', 'updated')
+      WHERE thread_id = ${threadId}`);
+    const before = await system.readModel();
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.async-question.answer",
+          commandId: CommandId.make("policy-question"),
+          threadId,
+          activityId,
+          questionIndex: 0,
+          answer: "A",
+          messageId: asMessageId("policy-answer"),
+          noticeMessageId: asMessageId("policy-notice"),
+          createdAt: now(),
+        }),
+      ),
+    ).rejects.toMatchObject({ detail: "policy-denied:test-policy" });
+    expect(await system.readModel()).toEqual(before);
+  });
 
   it("atomically answers a cold saved question and refuses another client's stale answer", async () => {
     const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-mcp-question-answer-"));
@@ -958,8 +1117,8 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
   const threadId = ThreadId.make("scheduled-engine-thread");
   const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-astra" };
 
-  async function createScheduledSystem() {
-    const system = await createOrchestrationSystem();
+  async function createScheduledSystem(plugins?: Layer.Layer<BehaviorPlugins>) {
+    const system = await createOrchestrationSystem(plugins);
     await system.run(
       system.engine.dispatch({
         type: "thread.create",
@@ -980,6 +1139,97 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
     );
     return { ...system, command };
   }
+
+  for (const change of ["enable", "disable"] as const) {
+    it(`recaptures policy after a concurrent ${change} before admitting a schedule`, async (test) => {
+      const initial = testPolicyCatalog({}, change === "disable");
+      const changed = { ...testPolicyCatalog({}, change === "enable"), generation: 1 };
+      let reads = 0;
+      const system = await createScheduledSystem(
+        Layer.mock(BehaviorPlugins)({
+          wake: () => {},
+          current: () => (++reads === 1 ? initial : changed),
+        }),
+      );
+      test.onTestFinished(system.dispose);
+      // Reproduce the publication gap. The writer sees the committed
+      // generation while the in-memory catalog still reports the old one.
+      await system.run(system.sql`UPDATE behavior_plugin_registry SET generation = 1`);
+      const send = system.run(system.engine.dispatch(system.command));
+      if (change === "enable") {
+        await expect(send).rejects.toMatchObject({ detail: "policy-denied:test-policy" });
+      } else {
+        await send;
+      }
+      expect(reads).toBe(2);
+      const [run] = await system.run(system.sql`
+        SELECT state, intent_sequence FROM scheduled_followup_runs
+        WHERE id = ${system.command.scheduledFollowUp!.runId}`);
+      expect(run).toEqual(
+        change === "enable"
+          ? { state: "waiting", intent_sequence: null }
+          : { state: "dispatching", intent_sequence: expect.any(Number) },
+      );
+      expect((await system.readModel()).threads[0]?.messages).toHaveLength(
+        change === "enable" ? 0 : 1,
+      );
+    });
+  }
+
+  it("bounds churn retries without poisoning the original command ID", async (test) => {
+    const catalog = testPolicyCatalog({}, false);
+    let generation = 0;
+    let reads = 0;
+    const system = await createScheduledSystem(
+      Layer.mock(BehaviorPlugins)({
+        wake: () => {},
+        current: () => {
+          reads++;
+          return { ...catalog, generation };
+        },
+      }),
+    );
+    test.onTestFinished(system.dispose);
+    await system.run(system.sql`UPDATE behavior_plugin_registry SET generation = 1`);
+    await expect(system.run(system.engine.dispatch(system.command))).rejects.toMatchObject({
+      _tag: "OrchestrationPolicyChangedError",
+    });
+    expect(reads).toBe(3);
+    expect(
+      await system.run(system.sql`
+      SELECT status FROM orchestration_command_receipts WHERE command_id = ${system.command.commandId}`),
+    ).toEqual([]);
+    generation = 1;
+    await system.run(system.engine.dispatch(system.command));
+    expect((await system.readModel()).threads[0]?.messages).toHaveLength(1);
+  });
+
+  it("does not acknowledge a policy refusal until its receipt is durable", async (test) => {
+    const system = await createScheduledSystem(
+      Layer.mock(BehaviorPlugins)({ wake: () => {}, current: () => testPolicyCatalog() }),
+    );
+    test.onTestFinished(system.dispose);
+    await system.run(system.sql`
+      CREATE TRIGGER fail_denial BEFORE INSERT ON orchestration_command_receipts
+      WHEN NEW.status = 'rejected' BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`);
+    await expect(system.run(system.engine.dispatch(system.command))).rejects.toMatchObject({
+      _tag: "PersistenceSqlError",
+    });
+    await system.run(system.sql`DROP TRIGGER fail_denial`);
+    await expect(system.run(system.engine.dispatch(system.command))).rejects.toMatchObject({
+      _tag: "OrchestrationCommandInvariantError",
+      detail: "policy-denied:test-policy",
+    });
+    await expect(system.run(system.engine.dispatch(system.command))).rejects.toMatchObject({
+      _tag: "OrchestrationCommandPreviouslyRejectedError",
+      detail: "policy-denied:test-policy",
+    });
+    expect(
+      await system.run(system.sql`
+      SELECT state, intent_sequence FROM scheduled_followup_runs
+      WHERE id = ${system.command.scheduledFollowUp!.runId}`),
+    ).toEqual([{ state: "waiting", intent_sequence: null }]);
+  });
 
   it("commits a claim, exact intent and receipt together and deduplicates receipt retries", async () => {
     const system = await createScheduledSystem();

@@ -1,0 +1,13 @@
+{
+  "format": 3,
+  "hostApi": 1,
+  "id": "hatch",
+  "name": "Hatch",
+  "version": "1.0.0",
+  "description": "Open a terminal beside the active chat.",
+  "capabilities": ["commands.register", "panels.open", "terminal.open"],
+  "contributes": {
+    "commands": { "api": 1, "file": "commands.json" },
+    "panels": { "api": 1, "file": "panels.json" }
+  }
+}

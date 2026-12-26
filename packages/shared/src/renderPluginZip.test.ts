@@ -14,6 +14,11 @@ const entries = { "manifest.json": manifest, "meter.json": [{ paint: "#ffaadd" }
 const review = (bytes: Uint8Array<ArrayBuffer>) => reviewRenderPluginFile(new Blob([bytes]));
 const invalid = async (bytes: Uint8Array<ArrayBuffer>) =>
   expect((await review(bytes)).kind).toBe("invalid");
+const styleZip = (styles: readonly unknown[]) =>
+  pluginZip({
+    "manifest.json": { ...manifest, contributes: { visuals: "style.json" } },
+    "style.json": { styles },
+  });
 
 describe("visual plugin ZIP review", () => {
   it("accepts stored and deflated data at the root or in one enclosing source directory", async () => {
@@ -38,6 +43,58 @@ describe("visual plugin ZIP review", () => {
     await invalid(new TextEncoder().encode(old));
     await invalid(pluginZip({ "manifest.json": old }));
     await invalid(pluginZip({ "dawn.cafe-plugin.json": old }));
+  });
+
+  it("round-trips scoped tokens and accepts only inert values and named color references", async () => {
+    const styles = [
+      {
+        target: "app",
+        scheme: "light",
+        tokens: {
+          primary: "#124938",
+          "font-sans": "rounded",
+          radius: 0,
+          "font-mono": { family: "IBM Plex Mono", fallback: "mono" },
+        },
+      },
+      { target: "deskTab", state: "selected", background: { token: "primary" } },
+      {
+        target: "composer",
+        state: "running",
+        tokens: { border: "#43887780" },
+        edge: { side: "top", size: 3, color: { token: "border" } },
+      },
+    ];
+    const result = await review(styleZip(styles));
+    if (result.kind !== "review") throw new Error("Expected a token theme");
+    const [restored] = activeRenderPlugins(readPluginLibrary([result.source]), ["dawn"]);
+    expect(restored?.slots.visuals?.styles).toEqual(styles);
+
+    for (const tokens of [
+      {},
+      { "--primary": "#012345" },
+      { "sidebar-width": "#012345" },
+      { primary: "#00000000" },
+      { foreground: "var(--primary)" },
+      { card: { token: "primary" } },
+      { radius: 33 },
+      { "font-sans": "serif;}" },
+      { "font-mono": { family: 'A";}body{color:red', fallback: "mono" } },
+    ])
+      await invalid(styleZip([{ target: "app", tokens }]));
+    for (const style of [
+      { target: "button", foreground: { token: "border" } },
+      { target: "button", border: { token: "radius" } },
+      { target: "button", background: { token: "primary);display:none" } },
+      { target: "deskTab", state: "responding", tokens: { radius: 5 } },
+    ])
+      await invalid(styleZip([style]));
+    const tokens = { primary: "#101010", ring: "#000000", radius: 6, "font-sans": "sans" };
+    const full = Array.from({ length: 64 }, () => ({ target: "chat", tokens }));
+    expect((await review(styleZip(full))).kind).toBe("review");
+    await invalid(
+      styleZip([...full.slice(1), { target: "chat", tokens: { ...tokens, accent: "#bebebe" } }]),
+    );
   });
 
   it("rejects ambiguous package roots, traversal, unreferenced files and invalid contributions", async () => {

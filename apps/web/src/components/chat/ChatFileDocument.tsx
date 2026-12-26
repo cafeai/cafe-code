@@ -1,3 +1,4 @@
+import { syntaxColors } from "~/lib/syntaxColors";
 import DOMPurify from "dompurify";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "../../hooks/useTheme";
@@ -112,6 +113,11 @@ function Source({
         const { tokens } = highlighter.codeToTokens(text, {
           lang: language,
           theme: resolveDiffThemeName(resolvedTheme),
+          colorReplacements: syntaxColors(
+            highlighter,
+            resolveDiffThemeName(resolvedTheme),
+            language,
+          ),
         });
         if (!retired) setHighlight({ text, tokens, theme: resolvedTheme });
       })
@@ -133,7 +139,9 @@ function Source({
   // The plain text fallback shares the same wrapping and selection behavior.
   if (lines.length > 12000) return <pre className={`${layout} p-3 font-mono text-xs`}>{text}</pre>;
   return (
-    <pre className={`${layout} py-3 font-mono text-xs leading-6 text-foreground`}>
+    <pre
+      className={`${layout} py-3 font-mono text-xs leading-6 text-foreground bg-(--syntax-background)`}
+    >
       <code className="block">
         {lines.map((value, i) => (
           <span

@@ -9,6 +9,7 @@ import {
 } from "./DesktopDataProfile.ts";
 import {
   createDesktopRestartRequest,
+  pluginRecoveryRequest,
   DESKTOP_RESTART_EXISTING_FLAG,
 } from "./DesktopProfileControl.ts";
 
@@ -137,6 +138,24 @@ describe("desktop data profile admission", () => {
     expect(fixture.input.native.showFailure).not.toHaveBeenCalled();
   });
 
+  it("drains local and early plugin recovery once without requesting a restart", async () => {
+    const { input, emit } = makeFixture();
+    const argv = ["--cafe-disable-plugin=ink"];
+    await initializeDesktopDataProfile({ ...input, argv }, (startup) => {
+      expect(input.native.requestSingleInstanceLock).toHaveBeenCalledWith(
+        pluginRecoveryRequest(input.environment, argv),
+      );
+      emit(
+        pluginRecoveryRequest({ ...input.environment, dataProfile: "production" }, [
+          "--cafe-disable-plugins",
+        ]),
+      );
+      for (let i = 0; i < 2; i++)
+        emit(pluginRecoveryRequest(input.environment, ["--cafe-disable-plugin=paper"]));
+      expect(startup.finishEarlyCapture()).toEqual({ restart: false, disable: ["ink", "paper"] });
+      expect(startup.finishEarlyCapture()).toEqual({ restart: false, disable: [] });
+    });
+  });
   it("coalesces only accepted native restart requests and retires early capture exactly once", async () => {
     const fixture = makeFixture();
     await initializeDesktopDataProfile(fixture.input, (startup) => {
@@ -152,10 +171,10 @@ describe("desktop data profile admission", () => {
       fixture.emit({ action: "restart" });
       fixture.emit(createDesktopRestartRequest(fixture.input.environment));
       fixture.emit(createDesktopRestartRequest(fixture.input.environment));
-      expect(startup.finishEarlyCapture()).toBe(true);
-      expect(startup.finishEarlyCapture()).toBe(false);
+      expect(startup.finishEarlyCapture().restart).toBe(true);
+      expect(startup.finishEarlyCapture().restart).toBe(false);
       fixture.emit(createDesktopRestartRequest(fixture.input.environment));
-      expect(startup.finishEarlyCapture()).toBe(false);
+      expect(startup.finishEarlyCapture().restart).toBe(false);
       expect(fixture.order.filter((entry) => entry === "unlisten")).toHaveLength(1);
     });
   });
@@ -174,7 +193,7 @@ describe("desktop data profile admission", () => {
       );
       fixture.emit({ action: "restart" });
       fixture.emit(undefined);
-      expect(startup.finishEarlyCapture()).toBe(false);
+      expect(startup.finishEarlyCapture().restart).toBe(false);
     });
   });
 

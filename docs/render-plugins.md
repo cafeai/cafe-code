@@ -4,9 +4,14 @@ Cafe imports visual plugins from ZIP archives or, on supported desktops,
 from Git. Each package contains a manifest, the visual rules it names and
 any artwork and preview cards they need.
 
+For prompt rules, command palette actions and chat panels, use the separate
+[server plugin format](behavior-plugins.md) and **Import server ZIP**.
+See the [implementation handoff](plugin-behavior-handoff.md) for future
+executable extensions and provider integrations.
+
 ## Try a plugin
 
-1. Download [Beacon](examples/beacon.cafe-plugin.zip) for reactive chat states, [Harbor](examples/harbor.cafe-plugin.zip) for light and dark palettes, [Signal](examples/signal.cafe-plugin.zip) for a composer pulse, or [Slime](examples/slime.cafe-plugin.zip) for animated meters. Keep the ZIP intact.
+1. Download [Lookout](examples/lookout.cafe-plugin.zip) for a mirrored workspace with live views and animated artwork, [Folio](examples/folio.cafe-plugin.zip) for scoped colors and typography, [Beacon](examples/beacon.cafe-plugin.zip) for reactive chat states, [Harbor](examples/harbor.cafe-plugin.zip) for light and dark palettes, [Signal](examples/signal.cafe-plugin.zip) for a composer pulse, or [Slime](examples/slime.cafe-plugin.zip) for animated meters. Keep the ZIP intact.
 2. Open **Settings → Plugins → Import plugin ZIP** and select the ZIP. Try the sample controls. **Play** simulates the selected card's state without sending a message. Plugins without cards get a sample slider at 88%.
 3. Choose **Install**, then turn on the switch to apply the effect across the app.
 
@@ -26,6 +31,30 @@ Progress layers work independently in either mode.
 To remove a copy, select the trash icon and confirm **Remove**. Workspaces
 on this device share the selection. Other devices need their own import.
 
+## Recover the desktop from a terminal
+
+If a theme hides Settings or breaks the layout, start the **same Cafe build
+and profile** with one recovery flag. From a built source checkout, turn
+off Lookout with the first command or disable every visual plugin with the
+second.
+
+```sh
+corepack yarn workspace @cafecode/desktop start --cafe-disable-plugin=lookout
+corepack yarn workspace @cafecode/desktop start --cafe-disable-plugins
+```
+
+The `cafe-code` desktop launcher and desktop executable take the same flags.
+Use a graphical session. Source launches target Debug. A running owner receives
+the request over its single-instance channel and updates connected windows.
+On cold start Cafe applies recovery before the first renderer loads. Both paths
+keep installed packages, other preferences and provider sessions intact.
+
+Use one flag per invocation. A secondary launch has no save acknowledgement.
+Check the switches in **Settings → Plugins** on the affected desktop.
+Recovery can disable an unreadable plugin snapshot. A corrupt preferences
+file itself requires separate repair. Browser-only clients store their own
+selection and do not receive desktop changes.
+
 ## Manage plugins from a chat
 
 When **Settings → Agents → Let agents manage Cafe** is on, give a Cafe
@@ -34,7 +63,197 @@ desktop. For example, “Install the supplied ZIP and turn it on. Leave my
 other plugins alone.” Each change checks the installed revision. See the
 [desktop plugin tools](cafe-mcp.md#manage-desktop-visual-plugins).
 
-## Make a plugin
+## Write a stylesheet
+
+Start with [Lookout’s editable source](examples/lookout/) or put just these
+two files together in a ZIP. Save the manifest as `manifest.json`.
+
+```json
+{
+  "format": 2,
+  "visualApi": 1,
+  "id": "northern-lights",
+  "version": "1.0.0",
+  "name": "Northern lights",
+  "contributes": { "stylesheet": "theme.css" }
+}
+```
+
+Save this as `theme.css`. The sidebar and Tasks rail swap sides. A running
+turn lights up the composer. On small screens the message corners shrink.
+
+```css
+@layout {
+  sidebar: right;
+  rail: left;
+  composer: top;
+}
+
+app {
+  --local-aurora: #11705d;
+  --radius: 0.85rem;
+}
+@dark {
+  app {
+    --local-aurora: #86efd4;
+  }
+  @syntax {
+    keyword: #ffa476;
+    comment: #96b8b0;
+  }
+  @atrium {
+    tint: #75c8bd;
+  }
+}
+
+chat sentMessage {
+  border-radius: 1rem 1rem 0.25rem 1rem;
+  background: color-mix(in srgb, var(--local-aurora) 10%, var(--card));
+}
+composer:running {
+  border-color: var(--local-aurora);
+  animation: breathe 2s ease-in-out infinite alternate;
+}
+@keyframes breathe {
+  from {
+    box-shadow: 0 0 0 transparent;
+  }
+  to {
+    box-shadow: 0 0 12px var(--local-aurora);
+  }
+}
+@media (max-width: 480px) {
+  chat sentMessage {
+    border-radius: 0.5rem;
+  }
+}
+```
+
+```sh
+zip ../northern-lights.cafe-plugin.zip manifest.json theme.css
+```
+
+### Selectors and the cascade
+
+- Write a [public target](#visual-rules), optionally preceded by one [container](#theme-tokens-and-scope). `app` and `:root` mean the current surface. Add a [state](#reactive-states) such as `:focus`, `:running`, `:approval` or `:selected`. Group selectors with commas. Use `::before` and `::after` for pointer-transparent decoration. Cafe supplies empty content and absolute positioning. Give the host `position: relative` when it needs to anchor these decorations.
+- Use `@light` and `@dark` or `@media (prefers-color-scheme: dark)` to follow Cafe's selected scheme. You can nest one `min-width` or `max-width` query in integer `px` or `rem` with one scheme. Width is measured against the viewport.
+- Use ordinary CSS declarations for color, gradients, shadows, type, spacing, grid, flex, order, sizing, transforms, masks, filters and transitions. Set semantic variables such as `--primary` and `--font-mono` using [the token list](#theme-tokens-and-scope). Give private variables a `--local-` prefix. Cafe scopes them, artwork, view IDs and keyframe names to the plugin and preview. The [parser](../packages/shared/src/renderPluginStylesheet.ts) lists supported properties and functions.
+- A package may also contribute `visuals.json`. The stylesheet follows that package’s palette and JSON styles. Normal CSS specificity applies. Later plugins win equal-specificity ties. The host owns DOM selectors and resolves artwork locally. Unknown targets, unrecognized properties, missing assets, arbitrary selectors, imports, URLs, escapes and `!important` fail validation. The browser handles the final CSS value grammar. Check computed results in both schemes.
+- A sheet allows 48 KiB of UTF-8, 256 expanded selectors, 16 selectors per group, 64 declarations per block, 512 characters per value and 1,536 expanded declarations. A Git update changing the set of scopes, CSS properties, layout, view shapes or adapter roles requires review.
+
+### Layout and rendering adapters
+
+| Rule      | What it controls                                                                                                                                                                                                                                                                                                                                            |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@layout` | Place `sidebar` and `rail` at `left` or `right`, and `composer` at `top` or `bottom`. Each field is optional. Later plugins override only the fields they supply. The desktop moves existing controls and mirrors their resize handles. Narrow navigation keeps its left drawer. Touch keyboards keep the bottom composer. File preview stays on the right. |
+| `@syntax` | Change Pierre/Shiki syntax colors for Markdown fences and source previews. Use six-digit hex for `background`, `text`, `comment`, `string`, `number`, `constant`, `namespace`, `keyword`, `variable`, `punctuation`, `parameter`, `function`, `type`, `operator`, `decorator`, `special`, `attribute`, `regexp`, `escape`, `inserted` and `deleted`.        |
+| `@atrium` | Set `tint` to a six-digit hex color for the Task Atrium canvas. Disabling the override returns to the saved accent.                                                                                                                                                                                                                                         |
+| `app`     | Set `--chart-1` through `--chart-6` to relay chart colors to visualization frames.                                                                                                                                                                                                                                                                          |
+
+Keep `@layout` at the top level. Put `@syntax` and `@atrium` at the top level
+or in a scheme. Syntax colors follow Pierre's existing color groups so
+cached content updates in place. Light parameters share punctuation.
+Diff fences use `inserted` and `deleted` for the string and special groups.
+
+### Artwork and motion
+
+Use `art(id)` in backgrounds, masks and keyframes on any target. Reference
+a vector from `visuals.art` or add a manifest contribution such as
+`"images": [{ "id": "cloud", "file": "art/cloud.webp" }]` beside `stylesheet`.
+Both forms share the same ID space. Use up to 16 single-frame VP8 WebP files,
+each at most 48 KiB and 1024 × 1024. A vector can set `"stretch": true`
+to fill a panoramic surface without preserving its original proportions.
+The legacy dark preset keeps its own smaller title strip limit.
+
+```css
+sidebar {
+  background: art(cloud) center / cover no-repeat;
+}
+composer {
+  position: relative;
+}
+composer::after {
+  top: 0.3rem;
+  right: 0.5rem;
+  width: 2rem;
+  height: 1rem;
+  background: art(cloud) center / contain no-repeat;
+  animation: drift 6s ease-in-out infinite alternate;
+}
+@keyframes drift {
+  from {
+    transform: translateX(-4px);
+  }
+  to {
+    transform: translateX(4px);
+  }
+}
+```
+
+Use one animation per declaration with the keyframe name first, up to
+32 sequences and 256 frame blocks. Specify `from`, `to` or percentages.
+Declare the resting pose outside keyframes. Cafe skips authored transitions
+and animations under reduced motion, pauses animations according to its
+background setting and omits the stylesheet under forced colors.
+
+### Custom views
+
+Define `views` in the file named by `contributes.visuals`. Each view
+mounts in the navigation `sidebar`, at the head of a `chat`, in the
+`composer` dock or inside the Tasks `rail`. A title makes a collapsible
+group. Omit it to render the parts directly. Each placement has a bounded
+scroll region. Use a grid or flexbox on `view#id` to lay out its parts.
+
+```json
+{
+  "views": [
+    {
+      "id": "watch",
+      "placement": "chat",
+      "parts": [
+        { "id": "clock", "type": "time" },
+        { "id": "status", "type": "activity", "idle": "Ready", "running": "Working" }
+      ]
+    }
+  ]
+}
+```
+
+```css
+view#watch {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+view#watch .clock {
+  font-variant-numeric: tabular-nums;
+}
+view#watch .status:running {
+  color: var(--primary);
+}
+```
+
+A plugin can supply eight views with 1–24 parts each. Use distinct IDs in
+each scope, following the artwork ID convention. Set `collapsed` to
+`true` to start a titled view closed. Checkmarks and disclosure state
+belong to the mounted view. They reset when it unmounts.
+
+| Part type                  | Fields and behavior                                                                                                                    |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `heading`, `text`, `check` | Plain `text` of up to 100 characters. A check toggles locally. Use a selector like `view#kit .test:checked` to style a completed item. |
+| `date`, `time`             | Local calendar date or clock in the interface locale. All clocks share one minute tick.                                                |
+| `activity`                 | `idle` and `running` labels up to 40 characters each. Available in chat, composer and rail. The sidebar has no enclosing turn.         |
+| `art`                      | Drawing or image ID in `art` and optional `alt` text.                                                                                  |
+| `meter`                    | A short `label` and a fixed `value` from 0 to 100.                                                                                     |
+
+To show your view in a [preview card](#author-a-preview), include
+`{"type":"view","id":"watch"}` in its blocks and set `simulate` to
+`"prompt"` for an activity label. Lookout shows a complete
+[view definition](examples/lookout/visuals.json),
+[stylesheet](examples/lookout/theme.css) and
+[preview](examples/lookout/preview.json).
+
+## Make a JSON plugin
 
 Start with a folder containing two files. This example squares the corners
 of sent messages in both light and dark mode.
@@ -71,8 +290,8 @@ Cafe also accepts one enclosing directory, as in a GitHub source ZIP.
 ### Package rules
 
 - Use package `format` 2, `visualApi` 1 and a numeric `major.minor.patch` version. Keep the same ID across versions. IDs start with a lowercase letter and contain up to 64 lowercase letters, digits or hyphens. Keep the name and optional description on one line, up to 64 and 240 characters respectively.
-- Under `contributes`, point at one or more files using `visuals`, `progressFill` and `darkTheme`. Add an optional `preview` path beside `contributes`. All paths start at the package root. Use each data file exactly once. See the editable [Harbor](examples/harbor/), [Signal](examples/signal/) and [Slime](examples/slime/) folders.
-- Use lowercase letters, digits, hyphens and underscores in names, starting with a letter or digit. Use UTF-8 `.json` for data and `.webp` for title art. Root documentation may include `README.md`, `LICENSE`, `CHANGELOG.md` and `.gitignore`. Omit OS metadata, links, scripts and unused files. Cafe checks paths and reads entries in memory.
+- Under `contributes`, point at one or more files using `visuals`, `stylesheet`, `images`, `progressFill` and `darkTheme`. Add an optional `preview` path beside `contributes`. All paths start at the package root. Use each data file exactly once. See the editable [Harbor](examples/harbor/), [Signal](examples/signal/) and [Slime](examples/slime/) folders.
+- Use lowercase letters, digits, hyphens and underscores in names, starting with a letter or digit. Use UTF-8 `.json` for data, UTF-8 `.css` for stylesheets and `.webp` for images. Root documentation may include `README.md`, `LICENSE`, `CHANGELOG.md` and `.gitignore`. Omit OS metadata, links, scripts and unused files. Cafe checks paths and reads entries in memory.
 - Use a single unencrypted classic ZIP with stored or Deflate entries. The archive and expanded contents each have a **128 MiB** limit. Include at most 256 entries counting directories, 8 MiB per file, and 16 KiB each for the manifest and preview. The compact render data must fit in 1 MiB. MCP also has a separate request limit.
 
 ### Visual rules
@@ -82,13 +301,15 @@ contract. A change to a React component or CSS class needs only a host
 mapping update. The [schema](../packages/shared/src/renderPluginVisuals.ts)
 checks all contributions before Cafe renders them.
 
-| Area         | Targets                                                                                           |
-| ------------ | ------------------------------------------------------------------------------------------------- |
-| Workspace    | `app`, `sidebar`, `sidebarItem`, `titleBar`, `chat`                                               |
-| Conversation | `sentMessage`, `attachment` (images), `assistantMessage`, `toolCard`, `composer`, `code`, `table` |
-| Tasks        | `rail`, `railSpace`, `task`, `usage`                                                              |
-| Settings     | `settings`, `settingsCard`                                                                        |
-| Controls     | `field`, `button`, `badge`, `switch`, `segment`, `progress`, `spinner`, `menu`, `dialog`          |
+| Area         | Targets                                                                                                                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace    | `app`, `sidebar`, `sidebarContent`, `sidebarHeader`, `sidebarFooter`, `sidebarGroup`, `sidebarItem`, `titleBar`, `deskTab`, `chat`, `filePreview`                                                                       |
+| Conversation | `messages`, `composerDock`, `timeline`, `sentMessage`, `attachment` (images), `assistantMessage`, `toolCard`, `composer`, `activity`                                                                                    |
+| Markdown     | `heading`, `link`, `blockquote`, `code`, `inlineCode`, `table`, `tableHeader`                                                                                                                                           |
+| Tasks        | `rail`, `railSpace`, `task`, `usage`                                                                                                                                                                                    |
+| Settings     | `settings`, `settingsCard`, `settingsNavIndicator`                                                                                                                                                                      |
+| Controls     | `field`, `button`, `primaryButton`, `outlineButton`, `ghostButton`, `badge`, `switch`, `switchThumb`, `checkbox`, `radio`, `toggle`, `keycap`, `segment`, `slider`, `sliderThumb`, `scrollThumb`, `progress`, `spinner` |
+| Overlays     | `menu`, `menuItem`, `dialog`, `drawer`, `commandPalette`, `commandItem`, `popover`, `tooltip`, `toast`                                                                                                                  |
 
 In the file named by `contributes.visuals`, use any combination of the following contributions.
 
@@ -100,12 +321,68 @@ In the file named by `contributes.visuals`, use any combination of the following
 
 Styles, layers and icons may specify `scheme`. Omit it for both modes.
 
+### Theme tokens and scope
+
+Use `tokens` inside a style to change the values Cafe components use for
+their own paint. Set them on `app` for the whole interface or on a smaller
+target for its subtree. A style can also reuse the current value of a
+color role without knowing which palette supplied it. Here the composer
+gets a separate accent and only its primary buttons use the square shape.
+See [Folio's editable files](examples/folio/) for a full two-mode example.
+
+```json
+{
+  "styles": [
+    { "target": "app", "tokens": { "radius": 6, "font-sans": "rounded" } },
+    {
+      "target": "composer",
+      "scheme": "light",
+      "tokens": { "primary": "#195c67", "primary-foreground": "#ffffff" }
+    },
+    { "target": "primaryButton", "within": "composer", "radius": 0 },
+    { "target": "deskTab", "state": "selected", "foreground": { "token": "primary" } }
+  ]
+}
+```
+
+Choose one optional `within` container per style. Supported containers are
+`sidebar`, `titleBar`, `chat`, `timeline`, `sentMessage`, `assistantMessage`,
+`toolCard`, `composer`, `filePreview`, `rail`, `settings`, `settingsCard`, `menu`,
+`dialog`, `popover`, `drawer` and `commandPalette`. The target must be a
+descendant. A menu drawn in an overlay has its own surface even if a chat
+button opened it. A rule with no matching elements has no effect.
+The button and menu item targets exclude destructive variants.
+
+The [token schema](../packages/shared/src/renderPluginTokens.ts) accepts
+up to 256 assignments across the 64 styles. Use the following names exactly.
+
+| Purpose              | Tokens                                                                                                                                                          |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Surfaces             | `background`, `app-chrome-background`, `sunken`, `card`, `raised`, `popover`, `cafe-sidebar-surface`                                                            |
+| Reading              | `foreground`, `chat-foreground`, `card-foreground`, `popover-foreground`, `muted-foreground`, `subtle-foreground`, `disabled-foreground`                        |
+| Controls             | `primary`, `primary-foreground`, `secondary-foreground`, `accent-foreground`, `ring`, `cafe-sidebar-accent`                                                     |
+| Indicators           | `info`, `success`, `warning`, `status-attention`, `status-done`, `status-error` and each one's `-foreground` companion, plus `status-running` and `status-idle` |
+| Tints                | `secondary`, `muted`, `accent`, `input`, `border`, `border-subtle`, `border-strong`, `sidebar-accent-surface`                                                   |
+| Charts               | `chart-1` through `chart-6`                                                                                                                                     |
+| Typography and shape | `font-sans`, `font-mono`, `radius`                                                                                                                              |
+
+- Colors take `#RRGGBB`. Tints also take `#RRGGBBAA`. Set `background`, `border`, `glow` or `edge.color` on a style to `{ "token": "primary" }` or any other color role. The style's `foreground` accepts opaque roles only. References read the value at the target, including overrides from other enabled themes. Token definitions themselves take literal values.
+- Use any of the five font presets or a local family and a fallback, such as `{ "family": "IBM Plex Mono", "fallback": "mono" }`. Use up to 64 letters, numbers, spaces, periods, underscores or hyphens, starting with a letter or number. Cafe downloads no fonts.
+- The `radius` token sets the base radius at 100% interface size (0–32). Cafe scales it with the interface and adjusts individual corners by component size. A direct style `radius` sets that target's exact CSS pixel value.
+- A palette supplies defaults first, followed by that plugin's styles. More specific scopes and states take precedence. For equal specificity the last matching declaration wins. Test the resulting combinations in both modes. Palette contrast validation cannot predict every scoped combination.
+- A Git update that changes the set of styled targets, containers, states, schemes or token names requires a new review. Older Cafe builds reject rules with unknown keys. Existing packages keep their original format.
+
 ### Reactive states
 
 Set `state` on a style or layer. The existing `hover`, `focus` (including
 descendants), `running` and `idle` rules work unchanged. Keep `visualApi` at `1`.
 Existing plugins need no edits. Older Cafe versions reject packages that
 name states they do not recognize.
+
+Control states include `selected` (active sidebar rows and selected tabs),
+`checked` (switches and checkboxes), `pressed` (held buttons and toggles),
+`disabled` and `highlighted` (the current menu or command item). These
+follow the control's own state and need no chat subscription.
 
 Try [Beacon](examples/beacon.cafe-plugin.zip) or edit its [source](examples/beacon/).
 These two rules add an amber edge while an approval is pending and a green
@@ -179,6 +456,7 @@ state and slider values. Play never sends a prompt or checks an account.
 
 | Block `type`         | Content                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |
+| `view`               | A view `id` from this plugin                                                      |
 | `heading`, `caption` | Plain `text`                                                                      |
 | `activity`           | `idle` and `running` labels for a simulated prompt                                |
 | `frame`              | `title`, `text` and a `style` of `sent`, `tools`, `composer` or `settings`        |
@@ -336,5 +614,5 @@ message readability, task states, the composer, tool cards and meter fills.
 The host draws inert, clipped layers on horizontal quota and context meters,
 usage cost bars, repair and model refresh indicators, and sliders. Cafe owns
 the value, thumb, labels and input. Cafe creates the vector images locally from validated numbers, paths and colors.
-Files cannot provide scripts, raw CSS, SVG markup, HTML, external resources or hooks. They receive no chat or provider data.
+The stylesheet uses the public grammar above. Files cannot provide scripts, arbitrary DOM selectors, SVG markup, HTML, external resources or executable hooks. The renderer exposes the documented visual states without passing conversation contents or credentials to a plugin.
 The example plugins are standalone ZIP archives and ship outside the application bundle.

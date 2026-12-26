@@ -375,10 +375,10 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/plugins",
     kind: "setting",
     title: (locale) => uiText("Import plugin ZIP", undefined, undefined, locale),
-    section: (locale) => uiText("Visual plugins", undefined, undefined, locale),
+    section: (locale) => uiText("On this device", undefined, undefined, locale),
     keywords: (locale) =>
       uiText(
-        "install, themes, wallpaper, effects, progress bars, sliders, animation, ZIP",
+        "install, themes, wallpaper, effects, progress bars, sliders, animation, ZIP, visual plugins",
         undefined,
         "settings search keywords",
         locale,
@@ -391,10 +391,25 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     kind: "setting",
     available: (availability) => availability.desktop,
     title: (locale) => uiText("Import from Git", undefined, undefined, locale),
-    section: (locale) => uiText("Visual plugins", undefined, undefined, locale),
+    section: (locale) => uiText("On this device", undefined, undefined, locale),
     keywords: (locale) =>
       uiText(
         "repository, URL, GitHub, GitLab, Codeberg, auto-update, check for updates",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
+  {
+    id: "plugins.server",
+    path: "/settings/plugins",
+    kind: "setting",
+    title: (locale) => uiText("On this server", undefined, undefined, locale),
+    section: (locale) => uiText("Plugins", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "server plugins, ZIP, policies, block prompts, quota, commands, panels, disable all",
         undefined,
         "settings search keywords",
         locale,

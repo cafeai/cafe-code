@@ -4,6 +4,7 @@ import {
   DEFAULT_GIT_TEXT_GENERATION_REASONING_EFFORT,
   DEFAULT_MODEL,
   defaultInstanceIdForDriver,
+  isPluginProviderAccount,
   type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -59,6 +60,7 @@ function readInstanceCustomModels(
   if (!supportsCustomModels(driverKind)) return [];
   const instance = settings.providerInstances?.[instanceId];
   const config = instance?.config;
+  if (isPluginProviderAccount(config)) return [];
   if (config !== null && typeof config === "object") {
     const value = (config as Record<string, unknown>).customModels;
     if (Array.isArray(value)) {
@@ -232,7 +234,9 @@ export function getAppModelOptionsForInstance(
     entry.models.filter((model) => !model.isCustom).map((model) => model.slug),
   );
 
-  const customModels = readInstanceCustomModels(settings, entry.instanceId, entry.driverKind);
+  const customModels = entry.snapshot.pluginDriver
+    ? []
+    : readInstanceCustomModels(settings, entry.instanceId, entry.driverKind);
   const normalizer = entry.driverKind;
   for (const slug of normalizeCustomModelSlugs(customModels, builtInModelSlugs, normalizer)) {
     if (seen.has(slug) || (entry.driverKind === "codex" && isCodexDaybreakAlias(slug))) {
@@ -284,6 +288,15 @@ export function resolveAppModelSelectionForInstance(
     (candidate) => candidate.instanceId === instanceId,
   );
   const options = entry ? getAppModelOptionsForInstance(settings, entry) : [];
+  // The owner-approved slug is exact. Replacing it with the new revision's
+  // first model would silently redirect the next prompt.
+  if (
+    entry?.snapshot.pluginDriver ||
+    isPluginProviderAccount(settings.providerInstances?.[instanceId]?.config)
+  ) {
+    return selectedModel ?? options[0]?.slug ?? "";
+  }
+  if (entry?.isAvailable === false && selectedModel) return selectedModel;
   const listedModel = entry && resolveSelectableModel(entry.driverKind, selectedModel, options);
   if (listedModel) return listedModel;
 

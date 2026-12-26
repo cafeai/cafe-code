@@ -1,5 +1,19 @@
 import { ProviderMcpInput, ProviderMcpResult } from "./providerMcp.ts";
 import {
+  BehaviorTerminalControl,
+  BehaviorTerminalEvent,
+  BehaviorTerminalOpen,
+} from "./behaviorTerminal.ts";
+import {
+  BehaviorRequest,
+  BehaviorResult,
+  BehaviorSnapshot,
+  BehaviorTarget,
+  BehaviorLiveView,
+  BehaviorInvocation,
+  BehaviorInvocationResult,
+} from "./behaviorPlugins.ts";
+import {
   GlobalMcpCompleteOAuthInput,
   GlobalMcpDeleteInput,
   GlobalMcpDeleteResult,
@@ -234,6 +248,13 @@ export const WS_METHODS = {
 
   // Server meta
   serverGetConfig: "server.getConfig",
+  serverOpenBehaviorTerminal: "server.openBehaviorTerminal",
+  serverControlBehaviorTerminal: "server.controlBehaviorTerminal",
+  serverManageBehaviorPlugins: "server.manageBehaviorPlugins",
+  serverSubscribeBehaviorPlugins: "server.subscribeBehaviorPlugins",
+  serverSubscribeBehaviorView: "server.subscribeBehaviorView",
+  serverReadBehaviorView: "server.readBehaviorView",
+  serverInvokeBehavior: "server.invokeBehavior",
   serverGetMcpStatus: "server.getMcpStatus",
   serverSubscribeComputerUse: "server.subscribeComputerUse",
   serverClearComputerUse: "server.clearComputerUse",
@@ -968,6 +989,37 @@ export const WsOrchestrationMarkThreadReadRpc = Rpc.make(ORCHESTRATION_WS_METHOD
 });
 
 export const WsRpcGroup = RpcGroup.make(
+  Rpc.make(WS_METHODS.serverOpenBehaviorTerminal, {
+    payload: BehaviorTerminalOpen,
+    success: BehaviorTerminalEvent,
+    stream: true,
+  }),
+  Rpc.make(WS_METHODS.serverControlBehaviorTerminal, {
+    payload: BehaviorTerminalControl,
+    success: Schema.Boolean,
+  }),
+  Rpc.make(WS_METHODS.serverManageBehaviorPlugins, {
+    payload: BehaviorRequest,
+    success: BehaviorResult,
+  }),
+  Rpc.make(WS_METHODS.serverSubscribeBehaviorPlugins, {
+    payload: Schema.Struct({ runtime: Schema.optionalKey(Schema.Literal(1)) }),
+    success: BehaviorSnapshot,
+    stream: true,
+  }),
+  Rpc.make(WS_METHODS.serverSubscribeBehaviorView, {
+    payload: BehaviorTarget,
+    success: Schema.NullOr(BehaviorLiveView),
+    stream: true,
+  }),
+  Rpc.make(WS_METHODS.serverReadBehaviorView, {
+    payload: BehaviorTarget,
+    success: Schema.NullOr(BehaviorLiveView),
+  }),
+  Rpc.make(WS_METHODS.serverInvokeBehavior, {
+    payload: BehaviorInvocation,
+    success: BehaviorInvocationResult,
+  }),
   Rpc.make(WS_METHODS.threadSecretsCapabilities, {
     payload: ThreadSecretsCapabilitiesInput,
     success: ThreadSecretsCapabilitiesResult,

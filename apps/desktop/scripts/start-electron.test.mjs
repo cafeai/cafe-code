@@ -101,6 +101,15 @@ describe("start-electron launcher", () => {
     assert.equal(plan.cwd, fixtureDesktopDir);
   });
 
+  it("routes plugin recovery only to the desktop", () => {
+    for (const flag of ["--cafe-disable-plugins", "--cafe-disable-plugin=ink"]) {
+      const input = { args: [flag], platform: "linux", electronPath: () => "/electron" };
+      assert.throws(() => resolveLaunchPlan({ ...input, environment: {} }), /No headless backend/);
+      assert.ok(
+        resolveLaunchPlan({ ...input, environment: { DISPLAY: ":0" } }).args.includes(flag),
+      );
+    }
+  });
   it("refuses a profile restart instead of treating it as a headless server launch", () => {
     let resolvedElectron = false;
     assert.throws(

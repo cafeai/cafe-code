@@ -63,6 +63,14 @@ afterEach(() => {
 });
 
 describe("schedule presentation", () => {
+  it("distinguishes pre-admission policy refusals from uncertain delivery", () => {
+    expect(
+      scheduleRunIssuePresentation({ state: "failed", errorCode: "policy-denied" })?.reason,
+    ).toContain("server plugin");
+    expect(
+      scheduleRunIssuePresentation({ state: "unknown", errorCode: "policy-denied" })?.reason,
+    ).not.toContain("server plugin");
+  });
   it("explains provider unavailability using the saved pre-admission classification", () => {
     expect(
       scheduleRunIssuePresentation({ state: "failed", errorCode: "provider-unavailable" }),

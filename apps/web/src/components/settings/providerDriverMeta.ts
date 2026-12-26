@@ -1,6 +1,7 @@
 import {
   ASTREAAI_DISPLAY_NAME,
   AxiomSettings,
+  type BehaviorSnapshot,
   ClaudeSettings,
   CodexSettings,
   GeminiSettings,
@@ -8,8 +9,10 @@ import {
   MuseSettings,
   OpenCodeSettings,
   ProviderDriverKind,
+  type ServerProvider,
 } from "@cafecode/contracts";
-import type * as Schema from "effect/Schema";
+import * as Schema from "effect/Schema";
+import { PuzzleIcon } from "lucide-react";
 import {
   AntigravityIcon,
   AstreaAIIcon,
@@ -32,6 +35,7 @@ type ProviderSettingsSchema = {
  * settings generically.
  */
 export interface ProviderClientDefinition {
+  readonly pluginId?: string;
   readonly value: ProviderDriverKind;
   readonly label: string;
   readonly icon: Icon;
@@ -100,6 +104,38 @@ export const PROVIDER_CLIENT_DEFINITION_BY_VALUE: Partial<
 export const DRIVER_OPTIONS = PROVIDER_CLIENT_DEFINITIONS;
 export const DRIVER_OPTION_BY_VALUE = PROVIDER_CLIENT_DEFINITION_BY_VALUE;
 export type DriverOption = ProviderClientDefinition;
+
+const emptyPluginSettings = Schema.Struct({});
+
+// The control plane owns the launch descriptor. Never copy its executable
+// or arguments into form state, settings, or the client provider definition.
+export function pluginDriverOption(
+  value: ProviderDriverKind,
+  metadata: Pick<NonNullable<ServerProvider["pluginDriver"]>, "pluginId" | "name">,
+): DriverOption {
+  return {
+    value,
+    pluginId: metadata.pluginId,
+    label: metadata.name,
+    badgeLabel: "ACP",
+    icon: PuzzleIcon,
+    settingsSchema: emptyPluginSettings,
+  };
+}
+
+export function pluginDriverOptions(snapshot: BehaviorSnapshot | null): readonly DriverOption[] {
+  if (!snapshot?.canManage || snapshot.catalog.recovery) return [];
+  return snapshot.catalog.entries.flatMap(({ enabled, plugin }) =>
+    enabled
+      ? (plugin.drivers ?? []).map((driver) =>
+          pluginDriverOption(ProviderDriverKind.make(driver.id), {
+            pluginId: plugin.id,
+            name: driver.name,
+          }),
+        )
+      : [],
+  );
+}
 
 /**
  * Look up the driver metadata for an instance's `driver` field. Accepts

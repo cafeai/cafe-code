@@ -11,10 +11,21 @@ import type { ComposerImageAttachment } from "../composerDraftStore";
 import {
   buildServerFollowUpEnqueueAttachments,
   composerImagesFromQueuedFollowUp,
+  formatServerFollowUpBlockedReason,
+  serverFollowUpBlockedTone,
   persistedFollowUpImagePreviewUrl,
 } from "./serverFollowUpQueue";
 
 const PRIMARY_ENV_ID = EnvironmentId.make("env-primary");
+it("shows the blocking plugin on a held follow-up without displaying arbitrary server text", () => {
+  expect(
+    formatServerFollowUpBlockedReason("policy-denied", "policy-denied:quiet-hours", "en"),
+  ).toBe("The quiet-hours plugin blocked this prompt.");
+  expect(formatServerFollowUpBlockedReason("policy-denied", "untrusted error body", "en")).toBe(
+    "A server plugin blocked this prompt.",
+  );
+  expect(serverFollowUpBlockedTone("policy-denied")).toBe("error");
+});
 const REMOTE_A_ENV_ID = EnvironmentId.make("env-remote-a");
 const REMOTE_B_ENV_ID = EnvironmentId.make("env-remote-b");
 const REMOTE_RELAY_ENV_ID = EnvironmentId.make("env-remote-relay");

@@ -1,20 +1,14 @@
 import type { EnvironmentId } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
 import { ChatFileContext, type OpenFile } from "./ChatFileLink";
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { lazy, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useUiLocale } from "~/i18n";
 import { readFileAttachmentErrorCode } from "../../attachments/fileAttachmentErrors";
 import { shouldPreviewChatFiles } from "../../editorPreferences";
 import { getLocalShellCapabilities } from "../../localCapabilities";
-import { ResizableRightPanel } from "../ResizableRightPanel";
+import { ChatPanelHost } from "./ChatPanelHost";
+import { useBehaviorTarget, type PanelReference } from "../../behaviorPlugins/commands";
+import type { PanelFacts } from "../../behaviorPlugins/BehaviorDrawer";
 import { toastManager } from "../ui/toast";
 import {
   canPreviewLocalFile,
@@ -26,12 +20,27 @@ import {
 } from "./chatFileAccess";
 
 const ChatFileDrawer = lazy(() => import("./ChatFileDrawer"));
+const BehaviorDrawer = lazy(() => import("../../behaviorPlugins/BehaviorDrawer"));
 
 interface OpenPreview {
+  kind: "file";
   file: ChatFileSelection;
   outside?: Extract<ChatFileTarget, { kind: "outside-workspace" }>;
   trigger: HTMLElement;
   id: number;
+}
+
+interface OpenPlugin {
+  kind: "plugin";
+  ref: PanelReference;
+  id: number;
+}
+
+interface PluginPane {
+  active: boolean;
+  facts: PanelFacts;
+  focusComposer: () => void;
+  toggleSidebar: (() => void) | undefined;
 }
 
 export function ChatFileArea({
@@ -40,6 +49,7 @@ export function ChatFileArea({
   fullAccess,
   visible,
   preview,
+  pane,
   children,
 }: {
   environmentId: EnvironmentId;
@@ -47,21 +57,12 @@ export function ChatFileArea({
   fullAccess: boolean;
   visible: boolean;
   preview: boolean | null;
+  pane?: PluginPane;
   children: ReactNode;
 }) {
   const locale = useUiLocale();
-  const [selected, setSelected] = useState<OpenPreview | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [narrow, setNarrow] = useState(false);
-  const area = useRef<HTMLDivElement>(null);
+  const [selected, setSelected] = useState<OpenPreview | OpenPlugin | null>(null);
   const next = useRef(0);
-  const active =
-    selected &&
-    visible &&
-    selected.file.environmentId === environmentId &&
-    selected.file.request.threadId === threadId
-      ? selected
-      : null;
   // Retire the document and pending actions on access changes or pane reuse,
   // even for the same thread ID on another server. Never key the chat itself.
   const [scope, setScope] = useState({ environmentId, threadId, fullAccess, visible });
@@ -75,7 +76,6 @@ export function ChatFileArea({
   ) {
     setScope({ environmentId, threadId, fullAccess, visible });
     setSelected(null);
-    setExpanded(false);
   }
   useLayoutEffect(() => {
     current.current = scope;
@@ -84,15 +84,39 @@ export function ChatFileArea({
       pending.current?.abort();
     };
   }, [scope]);
+  const focusComposer = pane?.focusComposer;
+  const close = useCallback(() => {
+    if (!selected || current.current !== scope || selected.id !== next.current) return;
+    setSelected(null);
+    requestAnimationFrame(() => {
+      if (current.current !== scope || selected.id !== next.current) return;
+      if (selected.kind === "file") selected.trigger.focus({ preventScroll: true });
+      else if (document.activeElement === document.body) focusComposer?.();
+    });
+  }, [focusComposer, scope, selected]);
+  const openPanel = useCallback(
+    (ref: PanelReference) => {
+      if (current.current !== scope) return;
+      // An outstanding outside-workspace inspection must not replace a panel
+      // the user opened in the meantime.
+      pending.current?.abort();
+      setSelected({ kind: "plugin", ref, id: ++next.current });
+    },
+    [scope],
+  );
+  const { resolve, bind, active } = useBehaviorTarget({
+    active: !!pane?.active && visible,
+    environmentId,
+    open: openPanel,
+    close,
+    owner: selected?.kind === "plugin" ? selected.ref.pluginId : null,
+    toggleSidebar: pane?.toggleSidebar,
+  });
+  const plugin = pane && selected?.kind === "plugin" ? resolve(selected.ref) : null;
+  const revoked = selected?.kind === "plugin" && !plugin;
   useLayoutEffect(() => {
-    const node = area.current;
-    if (!node || !active) return;
-    const measure = () => setNarrow(node.getBoundingClientRect().width < 760);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [active]);
+    if (revoked) close();
+  }, [close, revoked]);
   const open = useCallback<OpenFile>(
     (file, trigger, action) => {
       if (
@@ -110,7 +134,7 @@ export function ChatFileArea({
           ? "preview"
           : "external");
       if (choice === "preview") {
-        setSelected({ file, trigger, id: ++next.current });
+        setSelected({ kind: "file", file, trigger, id: ++next.current });
         return;
       }
       // Menu actions run exactly once on the original click, never from a
@@ -127,7 +151,7 @@ export function ChatFileArea({
             "kind" in info &&
             canPreviewLocalFile(environmentId, info.name)
           ) {
-            setSelected({ file, trigger, id: ++next.current, outside: info });
+            setSelected({ kind: "file", file, trigger, id: ++next.current, outside: info });
             return;
           }
           // The link menu opens before any inspection. A download request
@@ -180,44 +204,47 @@ export function ChatFileArea({
     },
     [scope, visible, environmentId, threadId, preview, locale],
   );
-  const full = expanded || narrow;
   return (
     <ChatFileContext.Provider value={open}>
-      <div
-        ref={area}
-        className={`flex min-h-0 min-w-0 flex-1 ${active ? "[&>[data-chat-right-column]]:hidden" : ""} ${active && full ? "[&>[data-chat-column]]:hidden" : ""}`}
+      <ChatPanelHost
+        panel={
+          selected?.kind === "file"
+            ? {
+                kind: "file",
+                id: selected.id,
+                close,
+                render: (controls) => (
+                  <ChatFileDrawer
+                    file={selected.file}
+                    fullAccess={fullAccess}
+                    initialOutside={selected.outside}
+                    controls={controls}
+                  />
+                ),
+              }
+            : selected && plugin && pane
+              ? {
+                  kind: "plugin",
+                  id: selected.id,
+                  close,
+                  render: (controls) => (
+                    <BehaviorDrawer
+                      {...plugin}
+                      kind="chat"
+                      environmentId={environmentId}
+                      threadId={threadId}
+                      active={active}
+                      controls={controls}
+                      facts={pane.facts}
+                      bind={bind}
+                    />
+                  ),
+                }
+              : null
+        }
       >
         {children}
-        {active ? (
-          <ResizableRightPanel defaultWidth={520} preview={{ expanded: full }}>
-            <Suspense
-              fallback={
-                <div role="status" className="p-4 text-sm text-muted-foreground">
-                  {uiText("Loading file…", undefined, undefined, locale)}
-                </div>
-              }
-            >
-              <ChatFileDrawer
-                key={active.id}
-                file={active.file}
-                fullAccess={fullAccess}
-                initialOutside={active.outside}
-                expanded={expanded}
-                narrow={narrow}
-                toggleExpanded={() => setExpanded((value) => !value)}
-                close={() => {
-                  setSelected(null);
-                  setExpanded(false);
-                  requestAnimationFrame(() => {
-                    if (current.current === scope && active.id === next.current)
-                      active.trigger.focus({ preventScroll: true });
-                  });
-                }}
-              />
-            </Suspense>
-          </ResizableRightPanel>
-        ) : null}
-      </div>
+      </ChatPanelHost>
     </ChatFileContext.Provider>
   );
 }

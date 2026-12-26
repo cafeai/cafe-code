@@ -1,0 +1,16 @@
+[
+  {
+    "id": "session",
+    "title": "Chat inspector",
+    "blocks": [
+      { "type": "heading", "text": "Current chat" },
+      { "type": "fact", "label": "Provider", "fact": "provider" },
+      { "type": "fact", "label": "Model", "fact": "model" },
+      { "type": "fact", "label": "Activity", "fact": "status" },
+      { "type": "heading", "text": "Workspace" },
+      { "type": "text", "text": "Hide the sidebar when you need more space for this chat." },
+      { "type": "command", "commandId": "sidebar" },
+      { "type": "command", "commandId": "close" }
+    ]
+  }
+]

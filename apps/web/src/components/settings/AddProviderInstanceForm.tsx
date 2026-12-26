@@ -23,7 +23,7 @@ import { Input } from "../ui/input";
 import { RadioGroup } from "../ui/radio-group";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
-import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS } from "./providerDriverMeta";
+import { type DriverOption, DRIVER_OPTIONS } from "./providerDriverMeta";
 import {
   PrivateGeminiProfileDescription,
   ProviderAccentColorPicker,
@@ -74,8 +74,8 @@ function deriveInstanceId(
 
 const INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
-const DEFAULT_DRIVER_OPTION = DRIVER_OPTIONS[0]!;
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
+const NO_DRIVER_OPTIONS: readonly DriverOption[] = [];
 
 /**
  * Validate an instance id against the same slug rules the server applies in
@@ -114,10 +114,12 @@ function supportsInAppAccountLogin(driver: ProviderDriverKind): boolean {
 
 export function AddProviderInstanceForm({
   initialDriver,
+  pluginOptions = NO_DRIVER_OPTIONS,
   onClose,
   onCreated,
 }: {
   initialDriver?: ProviderDriverKind | undefined;
+  pluginOptions?: readonly DriverOption[];
   onClose: () => void;
   onCreated: (created: AddedProviderAccount) => void;
 }) {
@@ -149,11 +151,16 @@ export function AddProviderInstanceForm({
       ]),
     [settings.providerInstances, settings.providers],
   );
-  const instanceId = customId ?? deriveInstanceId(driver, label, existingIds);
+  const options = [
+    ...uiPresentation.DRIVER_OPTIONS,
+    ...pluginOptions.filter((option) => !existingIds.has(option.value)),
+  ];
+  const driverOption = options.find((option) => option.value === driver);
+  const instanceId = driverOption?.pluginId
+    ? String(driver)
+    : (customId ?? deriveInstanceId(driver, label, existingIds));
   const instanceIdError = uiPresentation.validateInstanceId(instanceId, existingIds);
   const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
-  const driverOption =
-    uiPresentation.DRIVER_OPTION_BY_VALUE[driver] ?? uiPresentation.DEFAULT_DRIVER_OPTION;
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const supportsPrivateHome = supportsPrivateProviderHome(driver);
   const canChooseExistingHome = supportsPrivateHome && driver !== "muse";
@@ -174,6 +181,9 @@ export function AddProviderInstanceForm({
   }, [advancedOpen, showInstanceIdError]);
 
   const handleSave = (startLogin: boolean) => {
+    // A hot disable or concurrent account creation can invalidate a selection
+    // between opening the form and pressing Add.
+    if (!driverOption) return;
     setHasAttemptedSubmit(true);
     if (instanceIdError !== null) {
       setAdvancedOpen(true);
@@ -192,7 +202,11 @@ export function AddProviderInstanceForm({
       ...(isDebugDataProfile && usesExistingHome ? { debugStateSharing: true } : {}),
       ...(trimmedLabel ? { displayName: trimmedLabel } : {}),
       ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
-      ...(Object.keys(config).length > 0 ? { config } : {}),
+      ...(driverOption.pluginId
+        ? { config: { pluginId: driverOption.pluginId, protocol: "acp" } }
+        : Object.keys(config).length > 0
+          ? { config }
+          : {}),
     };
     const brandedId = ProviderInstanceId.make(instanceId);
     try {
@@ -219,7 +233,7 @@ export function AddProviderInstanceForm({
   return (
     <div className="grid gap-3 border-b border-border-subtle px-4 py-4 sm:px-5">
       <h3 className="text-ui font-semibold">
-        {initialDriver === driver
+        {initialDriver === driver && driverOption
           ? uiText("Add {provider} account", { provider: driverOption.label }, undefined, uiLocale)
           : uiText("Add account", undefined, undefined, uiLocale)}
       </h3>
@@ -234,21 +248,21 @@ export function AddProviderInstanceForm({
           aria-labelledby="add-account-provider"
           className="flex-row flex-wrap gap-2"
         >
-          {uiPresentation.DRIVER_OPTIONS.map((option) => {
+          {options.map((option) => {
             const Icon = option.icon;
             return (
               <RadioPrimitive.Root
                 key={option.value}
                 value={option.value}
                 className={cn(
-                  "focus-ring inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground",
+                  "focus-ring inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground",
                   option.value === driver
                     ? "border-primary/50 bg-primary/10 text-foreground"
                     : "border-border-subtle",
                 )}
               >
                 <Icon className="size-3.5 shrink-0" aria-hidden />
-                {option.label}
+                <span className="truncate">{option.label}</span>
                 {option.badgeLabel ? (
                   <Badge variant="warning" size="sm">
                     {option.badgeLabel}
@@ -260,6 +274,16 @@ export function AddProviderInstanceForm({
         </RadioGroup>
       </div>
 
+      {driverOption?.pluginId ? (
+        <p className="break-words text-xs text-muted-foreground">
+          {uiText(
+            "This account uses the ACP program approved for {plugin} and accepts text only.",
+            { plugin: driverOption.pluginId },
+            undefined,
+            uiLocale,
+          )}
+        </p>
+      ) : null}
       {driver === "gemini" ? (
         <p className="text-xs text-muted-foreground">
           {privateHome ? (
@@ -327,6 +351,7 @@ export function AddProviderInstanceForm({
                 ref={instanceIdInput}
                 className="sm:max-w-64"
                 value={instanceId}
+                readOnly={Boolean(driverOption?.pluginId)}
                 onChange={(event) => setCustomId(event.target.value)}
                 aria-invalid={showInstanceIdError}
                 aria-describedby={showInstanceIdError ? "add-account-id-error" : undefined}
@@ -387,18 +412,20 @@ export function AddProviderInstanceForm({
                 />
               </div>
             ) : null}
-            <ProviderSettingsForm
-              definition={driverOption}
-              value={configDraft}
-              idPrefix={`add-provider-${driver}`}
-              hiddenFieldKeys={hiddenSettingsFieldKeys}
-              onChange={(config) =>
-                setConfigByDriver((current) => ({
-                  ...current,
-                  [driver]: config ?? EMPTY_CONFIG_DRAFT,
-                }))
-              }
-            />
+            {driverOption && !driverOption.pluginId ? (
+              <ProviderSettingsForm
+                definition={driverOption}
+                value={configDraft}
+                idPrefix={`add-provider-${driver}`}
+                hiddenFieldKeys={hiddenSettingsFieldKeys}
+                onChange={(config) =>
+                  setConfigByDriver((current) => ({
+                    ...current,
+                    [driver]: config ?? EMPTY_CONFIG_DRAFT,
+                  }))
+                }
+              />
+            ) : null}
           </div>
         </CollapsiblePanel>
       </Collapsible>
@@ -409,6 +436,7 @@ export function AddProviderInstanceForm({
         </Button>
         <Button
           variant={canAddAndLogIn ? "outline" : "default"}
+          disabled={!driverOption}
           size="sm"
           onClick={() => handleSave(false)}
         >
@@ -425,8 +453,6 @@ export function AddProviderInstanceForm({
 }
 
 const UI_PRESENTATION_SOURCES = {
-  DEFAULT_DRIVER_OPTION,
   DRIVER_OPTIONS,
-  DRIVER_OPTION_BY_VALUE,
   validateInstanceId,
 };

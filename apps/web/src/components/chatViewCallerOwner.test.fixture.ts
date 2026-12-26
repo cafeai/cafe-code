@@ -29,6 +29,7 @@ const labels = [
   "composer-preparation-stop",
   "composer-unanswered",
   "navigation-atrium",
+  "navigation-plugin-panel",
   "navigation-archive-undo",
   "navigation-hidden-projects",
   "navigation-project-search",

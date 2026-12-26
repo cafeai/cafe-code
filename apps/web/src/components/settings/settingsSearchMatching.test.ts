@@ -78,6 +78,7 @@ describe("settings search ranking", () => {
       const [group] = search("visual plugins", locale);
       expect(group?.navPath).toBe("/settings/plugins");
       expect(group?.results[0]?.entry.id).toBe("plugins.import");
+      expect(search("server plugins", locale)[0]?.results[0]?.entry.id).toBe("plugins.server");
     }
   });
 

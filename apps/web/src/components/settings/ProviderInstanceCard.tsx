@@ -24,6 +24,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   isProviderDriverKind,
+  isPluginProviderAccount,
   validCodexContextWindowOverride,
   validCodexPostTurnPercent,
   type ProviderInstanceConfig,
@@ -2106,6 +2107,7 @@ export function ProviderInstanceCard({
           <Tabs.Panel value="models" keepMounted className="mt-3 pb-2 outline-none">
             {driverOption !== undefined ? (
               <ProviderModelsSection
+                allowCustomModels={!driverOption.pluginId}
                 instanceId={instanceId}
                 driverKind={driverKind}
                 models={modelsForDisplay}
@@ -2237,7 +2239,7 @@ export function ProviderInstanceCard({
                   {instanceId}
                 </code>
               ) : null}
-              {driverOption ? (
+              {driverOption && !driverOption.pluginId ? (
                 <ProviderSettingsForm
                   definition={driverOption}
                   value={instance.config}
@@ -2246,7 +2248,7 @@ export function ProviderInstanceCard({
                   onChange={updateConfig}
                 />
               ) : null}
-              {driverKind !== "muse" ? (
+              {driverKind !== "muse" && !isPluginProviderAccount(instance.config) ? (
                 <ProviderEnvironmentSection
                   key={instanceId}
                   environment={instance.environment ?? EMPTY_PROVIDER_ENVIRONMENT}

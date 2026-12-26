@@ -1,0 +1,9 @@
+[
+  {
+    "api": 1,
+    "id": "results",
+    "limit": 32,
+    "on": { "completed": "upsert", "error": "upsert", "interrupted": "drop" },
+    "dismiss": "reviewed"
+  }
+]

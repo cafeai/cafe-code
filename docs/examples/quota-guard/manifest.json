@@ -1,0 +1,12 @@
+{
+  "format": 3,
+  "hostApi": 1,
+  "id": "quota-guard",
+  "name": "Quota guard",
+  "version": "1.0.0",
+  "description": "Block new Codex prompts at 90% primary usage when the codex bucket has a reading from the last five minutes. Allow missing or stale readings.",
+  "capabilities": ["prompts.admit", "usage.read"],
+  "contributes": {
+    "policies": { "api": 1, "file": "policies.json" }
+  }
+}

@@ -36,6 +36,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "./config.ts";
 import { startDesktopPowerState } from "./desktopPowerState.ts";
 import { DesktopPluginsLive } from "./desktopPlugins.ts";
+import { BehaviorPluginsLive } from "./behaviorPlugins/BehaviorPlugins.ts";
 import { DesktopRestartLive } from "./desktopRestart.ts";
 import { fileAttachmentRouteLayer } from "./fileAttachmentHttp.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
@@ -307,6 +308,8 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
       VisualizationSessionRuntimeLive,
     ),
   ),
+  // Admission and every socket must observe the same committed generation.
+  Layer.provideMerge(BehaviorPluginsLive),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(KeybindingsLive),
   Layer.provideMerge(ProviderRegistryLive),

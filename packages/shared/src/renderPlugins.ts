@@ -20,14 +20,23 @@ export {
   type VisualTarget,
   type CardPreview,
 } from "./renderPluginVisuals.ts";
+export {
+  pluginSheet,
+  syntaxScopes,
+  type PluginLayout,
+  type Sheet,
+  type SheetRule,
+} from "./renderPluginStylesheet.ts";
+export type { PluginView } from "./renderPluginVisuals.ts";
 export type { Paint, VectorPath } from "./renderPluginPaint.ts";
 import { resolvePluginPackage, PluginVersion } from "./renderPluginPackage.ts";
 import { readPluginZip } from "./renderPluginZip.ts";
+export { readBehaviorPluginZip } from "./renderPluginZip.ts";
 import { makePluginDocument } from "./renderPluginDocument.ts";
 import { compactDarkTheme, DarkTheme } from "./renderPluginTheme.ts";
 export type { DarkTheme } from "./renderPluginTheme.ts";
 
-// A file describes paint, never executable code, markup, selectors or asset URLs.
+// Visual files declare public parts and paint. Only Cafe resolves DOM selectors and asset URLs.
 // All numbers have finite bounds, including values decoded from persisted records.
 const shape = Schema.Union([
   Schema.Literals(["pill", "ellipse", "rect"]),

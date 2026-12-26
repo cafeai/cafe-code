@@ -7,7 +7,13 @@ import {
   type ReactNode,
 } from "react";
 
-import type { DarkTheme, RenderSlot, VisualSignal, Visuals } from "@cafecode/shared/renderPlugins";
+import type {
+  DarkTheme,
+  PluginLayout,
+  RenderSlot,
+  VisualSignal,
+  Visuals,
+} from "@cafecode/shared/renderPlugins";
 
 interface RenderContribution {
   readonly id: string;
@@ -15,6 +21,9 @@ interface RenderContribution {
     | {
         readonly prefix: string;
         readonly layers: Visuals["layers"];
+        readonly views?: Visuals["views"];
+        readonly layout?: PluginLayout | undefined;
+        readonly atrium?: Partial<Record<"light" | "dark", string>> | undefined;
         readonly signals: readonly VisualSignal[];
       }
     | undefined;
@@ -26,6 +35,20 @@ interface RenderContribution {
 // Slot consumers depend only on React. Reading preferences here would pull
 // the device and environment services into every isolated meter or slider.
 export const ActivePlugins = createContext<readonly RenderContribution[]>([]);
+
+export function usePluginLayout() {
+  const plugins = useContext(ActivePlugins);
+  return useMemo(() => {
+    const layout: PluginLayout = {};
+    for (const plugin of plugins) Object.assign(layout, plugin.visuals?.layout);
+    return layout;
+  }, [plugins]);
+}
+
+export function useAtriumPluginTint(scheme: "light" | "dark") {
+  const plugins = useContext(ActivePlugins);
+  return plugins.findLast((p) => p.visuals?.atrium?.[scheme])?.visuals?.atrium?.[scheme];
+}
 
 // Existing themes never incur an additional activity scan or quota timer.
 // Preview cards have their own provider and cannot subscribe to a real chat.

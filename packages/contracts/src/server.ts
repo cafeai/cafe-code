@@ -19,6 +19,7 @@ import {
 } from "./keybindings.ts";
 import { EditorId, TerminalAvailability } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
+import { BehaviorDriver } from "./behaviorDriver.ts";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -105,6 +106,9 @@ export const ServerProviderSandbox = Schema.Struct({
 export type ServerProviderSandbox = typeof ServerProviderSandbox.Type;
 
 export const ServerProviderAccountRateLimitWindow = Schema.Struct({
+  // A sparse report can advance account.checkedAt without reading this window.
+  // Older cached windows without a timestamp have unknown freshness.
+  observedAt: Schema.optionalKey(IsoDateTime),
   // Optional: some providers (e.g. Claude) report a window's reset time without
   // a usage figure. A window with only `resetsAt` is valid — consumers render
   // the reset and surface usage as "unknown" rather than fabricating a percentage.
@@ -494,6 +498,16 @@ export const ServerProvider = Schema.Struct({
   // Open driver kind slug that selects the implementation handling this
   // instance. It is metadata/capability context, not a routing key.
   driver: ProviderDriverKind,
+  // Public presentation only. Executable paths and arguments are confined to
+  // the owner's plugin review and never enter provider snapshots.
+  pluginDriver: Schema.optionalKey(
+    Schema.Struct({
+      pluginId: BehaviorDriver.fields.id,
+      name: BehaviorDriver.fields.name,
+      protocol: BehaviorDriver.fields.protocol,
+      digest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+    }),
+  ),
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
@@ -1034,6 +1048,9 @@ export const ServerConfig = Schema.Struct({
   clientSettings: ClientSettingsSchema,
   /** Exact connection-scoped capability matching `privateVisualizationRead`. */
   visualizationsReadable: Schema.optionalKey(Schema.Boolean),
+  // Old servers have no catalog stream. Negotiate before subscribing.
+  behaviorPlugins: Schema.optionalKey(Schema.Literal(1)),
+  behaviorRuntime: Schema.optionalKey(Schema.Literal(1)),
   /** Normalized SQLite-backed workspace state (present when `capabilities.workspaceState` is true). */
   workspaceState: Schema.optionalKey(WorkspaceStateSnapshot),
 });

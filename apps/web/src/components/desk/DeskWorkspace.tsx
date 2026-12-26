@@ -37,6 +37,7 @@ import ChatView from "../ChatView";
 import { NoActiveThreadState } from "../NoActiveThreadState";
 import { ChatPinIndicator } from "../ChatPinIndicator";
 import { ThreadStatusLabel } from "../ThreadStatusLabel";
+import { usePluginLayout } from "~/renderPlugins/useRenderSlot";
 import { SidebarInset } from "../ui/sidebar";
 import { DeskFocusButton } from "./DeskFocusButton";
 import { Button } from "../ui/button";
@@ -658,6 +659,7 @@ function GroupTabs({
   const uiLocale = useUiLocale();
 
   const titlebar = useRef<HTMLDivElement>(null);
+  const { sidebar } = usePluginLayout();
   const isMacDesktopTitlebar = useMacDesktopTitlebar({ includeNarrowDesktop: true });
   useLayoutEffect(() => {
     const bar = titlebar.current;
@@ -675,7 +677,7 @@ function GroupTabs({
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [rect.x, rect.y, rect.width]);
+  }, [rect.x, rect.y, rect.width, sidebar]);
   return (
     <div
       ref={titlebar}

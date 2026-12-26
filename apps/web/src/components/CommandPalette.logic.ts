@@ -241,17 +241,19 @@ export function filterCommandPaletteGroups(input: {
   const isActionsFilter = input.query.startsWith(">");
   const searchQuery = isActionsFilter ? input.query.slice(1) : input.query;
   const normalizedQuery = normalizeSearchText(searchQuery);
+  const actionGroup = (group: CommandPaletteGroup) =>
+    group.value === "actions" || group.value === "plugin-commands";
 
   if (normalizedQuery.length === 0) {
     if (isActionsFilter) {
-      return input.activeGroups.filter((group) => group.value === "actions");
+      return input.activeGroups.filter(actionGroup);
     }
     return [...input.activeGroups];
   }
 
   let baseGroups = [...input.activeGroups];
   if (isActionsFilter) {
-    baseGroups = baseGroups.filter((group) => group.value === "actions");
+    baseGroups = baseGroups.filter(actionGroup);
   } else if (!input.isInSubmenu) {
     baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
   }
@@ -358,6 +360,7 @@ export function getCommandPaletteMode(input: {
 export function buildRootGroups(input: {
   actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
   recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
+  pluginItems?: ReadonlyArray<CommandPaletteActionItem>;
 }): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
   if (input.actionItems.length > 0) {
@@ -368,6 +371,13 @@ export function buildRootGroups(input: {
       value: "recent-threads",
       label: uiText("Recent chats"),
       items: input.recentThreadItems,
+    });
+  }
+  if (input.pluginItems?.length) {
+    groups.push({
+      value: "plugin-commands",
+      label: uiText("Plugin commands"),
+      items: input.pluginItems,
     });
   }
   return groups;

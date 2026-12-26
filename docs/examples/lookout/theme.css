@@ -1,0 +1,176 @@
+/* Swap the desktop columns. Narrow screens keep the navigation drawer. */
+@layout {
+  sidebar: right;
+  rail: left;
+  composer: top;
+}
+
+app {
+  --radius: 14px;
+  --local-horizon: #ffe0a1;
+  --local-sky: #a8d9da;
+  --local-orb: #fff9d1;
+  --local-ink: #143537;
+  --local-fir: #11625d;
+  --local-paper: #e0eadf;
+  --local-line: #bacdc0;
+  --font-mono: "SF Mono", monospace;
+  --chart-1: #30877b;
+  --chart-2: #de8646;
+}
+
+@atrium {
+  tint: #1b9384;
+}
+@syntax {
+  keyword: #994e16;
+  string: #08615c;
+  comment: #49684f;
+  function: #854879;
+  number: #305aa2;
+  background: #edf0e5;
+}
+@dark {
+  app {
+    --local-horizon: #a38b9e;
+    --local-sky: #213d5a;
+    --local-orb: #ffdfb1;
+    --local-ink: #fffbea;
+    --local-fir: #87e2c4;
+    --local-paper: #1b4047;
+    --local-line: #356069;
+  }
+  @atrium {
+    tint: #85dab9;
+  }
+  @syntax {
+    keyword: #ffc58a;
+    string: #8ee4cc;
+    comment: #9db6ba;
+    function: #e0aafa;
+    number: #a5d7ff;
+    background: #112831;
+  }
+}
+
+view#summit {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+  padding: 1rem 1.1rem 2.75rem;
+  overflow: clip;
+  border-radius: 14px;
+  color: var(--local-ink);
+  background:
+    art(range) center bottom / 100% 100% no-repeat,
+    radial-gradient(circle at 80% 29%, var(--local-orb) 0 1.45rem, transparent 1.5rem),
+    linear-gradient(168deg, var(--local-sky) 8%, var(--local-horizon) 94%);
+}
+view#summit .label {
+  font: 700 0.62rem var(--font-mono);
+  letter-spacing: 0.1em;
+}
+view#summit .clock {
+  font:
+    500 2.2rem/1.15 Georgia,
+    serif;
+  letter-spacing: -0.025em;
+}
+view#summit .status {
+  width: fit-content;
+  padding: 0.2rem 0.6rem;
+  margin-top: 0.35rem;
+  color: #fffef2;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: #154742;
+  border-radius: 1rem;
+}
+view#summit .status:running {
+  background: #913f1c;
+}
+view#summit::after {
+  top: 12%;
+  right: 36%;
+  width: 3.3rem;
+  height: 1.35rem;
+  background: art(flock) center / contain no-repeat;
+  animation: glide 9s ease-in-out infinite alternate;
+}
+@dark {
+  view#summit::after {
+    background-image: art(stars);
+  }
+}
+@keyframes glide {
+  from {
+    transform: translateX(-6px);
+    opacity: 0.72;
+  }
+  to {
+    transform: translateX(14px) translateY(5px);
+    opacity: 1;
+  }
+}
+
+chat {
+  background: var(--background);
+}
+chat sentMessage {
+  background: var(--local-paper);
+  color: var(--foreground);
+  border: 1px solid var(--local-line);
+  border-radius: 18px 18px 3px 18px;
+}
+toolCard,
+composer {
+  border-radius: 14px;
+  border-color: var(--local-line);
+  background: var(--card);
+}
+toolCard {
+  border-left: 4px solid var(--local-fir);
+}
+composer {
+  box-shadow: 0 4px 10px #0b363818;
+  transition: border-color 250ms ease;
+}
+composer:running,
+composer:focus {
+  border-color: var(--local-fir);
+  box-shadow: 0 0 0 2px var(--local-fir);
+}
+view#kit {
+  padding-top: 0;
+  gap: 0.6rem;
+}
+view#kit .test:checked,
+view#kit .review:checked,
+view#kit .share:checked {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+sidebarItem:hover {
+  background: var(--accent);
+}
+heading {
+  font-family: Georgia, serif;
+}
+
+@media (max-width: 480px) {
+  view#summit {
+    padding: 0.85rem 0.7rem 2.2rem;
+  }
+  view#summit .label {
+    letter-spacing: 0.02em;
+  }
+  view#summit .clock {
+    font-size: 1.6rem;
+  }
+  view#summit::after {
+    width: 1.9rem;
+    top: 10%;
+    right: 32%;
+  }
+}

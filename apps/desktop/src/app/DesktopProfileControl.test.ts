@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   acceptsDesktopRestartRequest,
+  pluginRecoveryRequest,
+  pluginRecoveryTarget,
   createDesktopRestartRequest,
   DESKTOP_RESTART_EXISTING_FLAG,
   desktopRelaunchArguments,
@@ -11,6 +13,25 @@ const debug = { dataProfile: "debug", stateDir: "/synthetic/cafe/.debug/userdata
 const production = { dataProfile: "production", stateDir: "/synthetic/cafe/userdata" } as const;
 
 describe("DesktopProfileControl", () => {
+  it("admits only exact profile-scoped disable requests and removes one-shot flags", () => {
+    for (const [flag, target] of [
+      ["--cafe-disable-plugins", "*"],
+      ["--cafe-disable-plugin=night-sky", "night-sky"],
+    ] as const) {
+      const request = pluginRecoveryRequest(debug, [flag]);
+      expect(pluginRecoveryTarget(request, debug)).toBe(target);
+      expect(pluginRecoveryTarget(request, production)).toBeUndefined();
+      expect(pluginRecoveryTarget({ ...request, extra: true }, debug)).toBeUndefined();
+      expect(acceptsDesktopRestartRequest(request, debug)).toBe(false);
+      expect(desktopRelaunchArguments(["main.cjs", flag])).toEqual(["main.cjs"]);
+    }
+    for (const arg of ["", "ALL", "../folder", "x".repeat(65)])
+      expect(pluginRecoveryRequest(debug, ["--cafe-disable-plugin=" + arg])).toBeUndefined();
+    expect(
+      pluginRecoveryRequest(debug, ["--cafe-disable-plugins", "--cafe-disable-plugin=ink"]),
+    ).toBeUndefined();
+    expect(pluginRecoveryTarget(createDesktopRestartRequest(debug), debug)).toBeUndefined();
+  });
   it("admits only the exact selected profile/root, including custom roots", () => {
     const request = createDesktopRestartRequest(debug);
     expect(Object.isFrozen(request)).toBe(true);

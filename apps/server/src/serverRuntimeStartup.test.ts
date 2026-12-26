@@ -161,14 +161,15 @@ it.effect("resolveAutoBootstrapWelcomeTargets returns existing project and threa
   });
 });
 
-it.effect(
-  "resolveAutoBootstrapWelcomeTargets creates a project without a stamped default and resolves the initial thread from settings",
-  () =>
+it.effect.each([false, true])(
+  "bootstraps the initial thread from settings, deferring an unavailable assigned plugin (%s)",
+  (pluginUnavailable) =>
     Effect.gen(function* () {
       const dispatchedCommands = yield* Ref.make<
         ReadonlyArray<Parameters<OrchestrationEngineShape["dispatch"]>[0]>
       >([]);
       const codexId = ProviderInstanceId.make("codex");
+      const pluginId = ProviderInstanceId.make("lantern");
       const targets = yield* resolveAutoBootstrapWelcomeTargets.pipe(
         Effect.provideService(ServerConfig, {
           cwd: "/tmp/startup-project",
@@ -177,7 +178,13 @@ it.effect(
         Effect.provideService(ServerSettingsService, {
           getSettings: Effect.succeed({
             ...DEFAULT_SERVER_SETTINGS,
+            ...(pluginUnavailable ? { defaultProviderInstanceId: pluginId } : {}),
             providerInstances: {
+              [pluginId]: {
+                driver: ProviderDriverKind.make(pluginId),
+                enabled: true,
+                config: { pluginId, protocol: "acp" },
+              },
               [codexId]: {
                 driver: ProviderDriverKind.make("codex"),
                 enabled: true,
@@ -269,6 +276,14 @@ it.effect(
       );
 
       assert.equal(typeof targets.bootstrapProjectId, "string");
+      if (pluginUnavailable) {
+        assert.equal(targets.bootstrapThreadId, undefined);
+        assert.deepStrictEqual(
+          (yield* Ref.get(dispatchedCommands)).map((command) => command.type),
+          ["project.create"],
+        );
+        return;
+      }
       assert.match(
         targets.bootstrapThreadId ?? "",
         /^cafe_thread_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,

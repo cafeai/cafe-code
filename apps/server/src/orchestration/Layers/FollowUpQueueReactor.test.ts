@@ -22,6 +22,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
+import { BehaviorPlugins } from "../../behaviorPlugins/BehaviorPlugins.ts";
+import { testPolicyCatalog } from "../promptAdmission.testSupport.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
@@ -797,6 +799,86 @@ describe("FollowUpQueueReactor", () => {
       assert.isUndefined(afterDisconnect.queuedFollowUps);
     }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
   );
+
+  it.live("blocks a denied queue head once, retains FIFO and applies policy to Send now", () => {
+    let catalog = testPolicyCatalog();
+    return Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      const reactor = yield* FollowUpQueueReactor;
+      const query = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("policy-queue");
+      const head = FollowUpQueueItemId.make("policy-head");
+      const tail = FollowUpQueueItemId.make("policy-tail");
+      yield* seedProjectAndThread({ threadId });
+      for (const itemId of [head, tail]) {
+        yield* engine.dispatch({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make(`enqueue-${itemId}`),
+          threadId,
+          itemId,
+          promptText: "Private follow-up",
+          attachments: [],
+          modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5-codex" },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-11-10T00:00:01.000Z",
+        });
+      }
+      yield* reactor.start();
+      const blocked = yield* settleReactorUntil(
+        readThreadFollowUpState(sql, threadId).pipe(
+          Effect.map((state) => (state.items[0]?.blockedCode ? state : null)),
+        ),
+      );
+      assert.deepEqual(
+        blocked.items.map((item) => item.id),
+        [head, tail],
+      );
+      assert.equal(blocked.items[0]?.blockedCode, "policy-denied");
+      assert.equal(blocked.items[0]?.blockedReason, "policy-denied:test-policy");
+      assert.equal(blocked.items[1]?.blockedCode, null);
+      for (let i = 0; i < 3; i++) {
+        yield* reactor.requestEvaluation(threadId);
+        yield* reactor.drain;
+      }
+      const attempts = yield* sql`SELECT status FROM orchestration_command_receipts
+        WHERE command_id LIKE 'server:follow-up-dispatch:%' AND aggregate_id = ${threadId}`;
+      assert.deepEqual(attempts, [{ status: "rejected" }]);
+      const send = {
+        type: "thread.follow-up.send-now",
+        commandId: CommandId.make("policy-send-now"),
+        threadId,
+        itemId: head,
+        expectedRevision: blocked.items[0]!.revision,
+        mode: "auto",
+        createdAt: "2026-11-10T00:00:02.000Z",
+      } as const;
+      const denied = yield* Effect.flip(engine.dispatch(send));
+      assert.equal(denied._tag, "OrchestrationCommandInvariantError");
+      assert.deepEqual(yield* readThreadFollowUpState(sql, threadId), blocked);
+      assert.lengthOf((yield* query.getSnapshot()).threads[0]!.messages, 0);
+
+      catalog = testPolicyCatalog({}, false);
+      yield* engine.dispatch({ ...send, commandId: CommandId.make("policy-retry-send-now") });
+      const thread = (yield* query.getSnapshot()).threads[0]!;
+      assert.deepEqual(
+        thread.messages.map((message) => message.id),
+        [MessageId.make(head)],
+      );
+      assert.deepEqual(
+        thread.queuedFollowUps?.map((item) => item.id),
+        [tail],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        makeReactorTestLayer().pipe(
+          Layer.provide(Layer.mock(BehaviorPlugins)({ wake: () => {}, current: () => catalog })),
+        ),
+      ),
+    );
+  });
 
   it.live(
     "blocks head items when provider, Cafe Secrets, or attachments are unavailable and holds FIFO order",

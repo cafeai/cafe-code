@@ -84,7 +84,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   // a stale foreign slug.
   const selectedModel =
     selectedInstanceOptions.find((option) => option.slug === props.model) ??
-    selectedInstanceOptions[0];
+    (activeEntry?.snapshot.pluginDriver || activeEntry?.isAvailable === false
+      ? undefined
+      : selectedInstanceOptions[0]);
   const triggerTitle = selectedModel ? getTriggerDisplayModelName(selectedModel) : props.model;
   const triggerSubtitle = selectedModel?.subProvider;
   const triggerLabel = selectedModel ? getTriggerDisplayModelLabel(selectedModel) : props.model;

@@ -29,6 +29,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProviderInstanceConfig,
+  isPluginProviderAccount,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderLoginMethod,
@@ -86,7 +87,13 @@ import {
 } from "../ProviderUpdateLaunchNotification.logic";
 import { isProviderInstallActive } from "./providerInstallPresentation";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
-import { DRIVER_OPTIONS, getDriverOption } from "./providerDriverMeta";
+import {
+  DRIVER_OPTIONS,
+  getDriverOption,
+  pluginDriverOptions,
+  pluginDriverOption,
+} from "./providerDriverMeta";
+import { useBehaviorCatalog } from "../../behaviorPlugins/catalog";
 import { buildProviderInstanceUpdatePatch } from "./SettingsPanels.logic";
 import {
   SettingResetButton,
@@ -102,8 +109,13 @@ function canRestartProviderRuntime(driver: ProviderDriverKind): boolean {
   return driver === "codex" || driver === "claudeAgent" || driver === "gemini";
 }
 
+function usePluginDriverOptions() {
+  const catalog = useBehaviorCatalog(useWorkspaceEnvironmentId());
+  return useMemo(() => pluginDriverOptions(catalog), [catalog]);
+}
+
 function supportsNamingModel(provider: ServerProvider): boolean {
-  return provider.driver !== "gemini" && provider.driver !== "muse";
+  return !provider.pluginDriver && provider.driver !== "gemini" && provider.driver !== "muse";
 }
 
 function museProfile(instance: ProviderInstanceConfig | undefined, debug: boolean) {
@@ -548,6 +560,7 @@ export function ProviderSettingsPanel({
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
   const environmentId = useWorkspaceEnvironmentId();
+  const pluginOptions = usePluginDriverOptions();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const quotaConnectionStatus = useWsConnectionStatus();
   const quotaSavedConnectionState = useSavedEnvironmentRuntimeStore((state) =>
@@ -1351,10 +1364,22 @@ export function ProviderSettingsPanel({
   const selectedAccount = rows.find((row) => row.instanceId === accountId);
   const accountRows = (selectedAccount ? [selectedAccount] : rows).map((row) => {
     const isFirstRowForDriver = rows.find((candidate) => candidate.driver === row.driver) === row;
-    const driverOption = uiPresentation.getDriverOption(row.driver);
     const liveProvider = serverProviders.find(
       (candidate) => candidate.instanceId === row.instanceId,
     );
+    const pluginAccount = isPluginProviderAccount(row.instance.config)
+      ? row.instance.config
+      : undefined;
+    const driverOption =
+      uiPresentation.getDriverOption(row.driver) ??
+      (pluginAccount
+        ? (pluginOptions.find(
+            (option) => option.value === row.driver && option.pluginId === pluginAccount.pluginId,
+          ) ??
+          (liveProvider?.pluginDriver?.pluginId === pluginAccount.pluginId
+            ? pluginDriverOption(row.driver, liveProvider.pluginDriver)
+            : undefined))
+        : undefined);
     const updateCandidate = liveProvider
       ? providerUpdateCandidateByInstanceId.get(liveProvider.instanceId)
       : undefined;
@@ -1543,7 +1568,9 @@ export function ProviderSettingsPanel({
           pendingAutoLogin?.instanceId === row.instanceId
         }
         onAddAccount={
-          isFirstRowForDriver && driverOption ? () => openAddAccount(row.driver) : undefined
+          isFirstRowForDriver && driverOption && !driverOption.pluginId
+            ? () => openAddAccount(row.driver)
+            : undefined
         }
         onRestartRuntime={
           canRestartProviderRuntime(row.driver)
@@ -1631,6 +1658,7 @@ export function ProviderSettingsPanel({
                 <AddProviderInstanceForm
                   key={addAccount.initialDriver ?? "choose"}
                   initialDriver={addAccount.initialDriver}
+                  pluginOptions={pluginOptions}
                   onClose={() => setAddAccount(null)}
                   onCreated={handleAccountCreated}
                 />

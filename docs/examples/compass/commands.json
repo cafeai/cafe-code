@@ -1,0 +1,9 @@
+[
+  {
+    "id": "inspect",
+    "title": "Inspect this chat",
+    "action": { "kind": "openPanel", "panelId": "session" }
+  },
+  { "id": "sidebar", "title": "Toggle the sidebar", "action": { "kind": "toggleSidebar" } },
+  { "id": "close", "title": "Close Compass", "action": { "kind": "closePanel" } }
+]

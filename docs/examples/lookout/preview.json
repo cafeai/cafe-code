@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "cards": [
+    {
+      "id": "camp",
+      "title": "Lookout",
+      "surface": "chat",
+      "simulate": "prompt",
+      "blocks": [
+        { "type": "view", "id": "summit" },
+        {
+          "type": "frame",
+          "style": "sent",
+          "title": "FIELD NOTES",
+          "text": "Plot a route to the north ridge."
+        },
+        {
+          "type": "frame",
+          "style": "tools",
+          "title": "MAP ROOM",
+          "text": "Two passes above the tree line"
+        },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "EXPEDITION LOG",
+          "text": "Add a waypoint…"
+        },
+        { "type": "view", "id": "kit" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "id": "shell",
+    "title": "Chat terminal",
+    "scope": "chat",
+    "blocks": [{ "type": "terminal" }]
+  }
+]

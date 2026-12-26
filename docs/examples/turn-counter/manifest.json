@@ -1,0 +1,19 @@
+{
+  "format": 3,
+  "hostApi": 1,
+  "id": "turn-counter",
+  "name": "Turn counter",
+  "description": "Count turn settlements on this server since the last reset or observation gap.",
+  "version": "1.0.0",
+  "capabilities": ["commands.register", "panels.open", "program.run", "turns.observe"],
+  "contributes": {
+    "commands": { "api": 1, "file": "commands.json" },
+    "panels": { "api": 1, "file": "panels.json" },
+    "program": {
+      "api": 1,
+      "file": "program.wasm",
+      "stateVersion": 1,
+      "events": ["turn.settled"]
+    }
+  }
+}

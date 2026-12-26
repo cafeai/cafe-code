@@ -1,13 +1,21 @@
 import type { AccountQuotaStatus } from "~/lib/codexRateLimits";
+import { useIsTouchOrMobile } from "~/hooks/useMediaQuery";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ServerProviderAccountRateLimits } from "@cafecode/contracts";
-import { PanelBottomIcon, PanelRightIcon, SquareIcon } from "lucide-react";
+import {
+  PanelBottomIcon,
+  PanelRightIcon,
+  PanelLeftIcon,
+  PanelTopIcon,
+  SquareIcon,
+} from "lucide-react";
 import { forwardRef, memo, useEffect, useState, type ReactNode } from "react";
 
 import type { ContextWindowSnapshot } from "~/lib/contextWindow";
 import { cn } from "~/lib/utils";
-import { RailCompanion } from "~/renderPlugins/useRenderSlot";
+import { PluginViews } from "~/renderPlugins/PluginViews";
+import { RailCompanion, usePluginLayout } from "~/renderPlugins/useRenderSlot";
 import type { WorkLogEntry } from "../../session-logic";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "../subagents/SubagentRosterRow";
 import { Button } from "../ui/button";
@@ -40,7 +48,16 @@ export function SessionPlacementButton(props: {
     props.placement === "side"
       ? uiText("Show on the side", undefined, undefined, uiLocale)
       : uiText("Show in composer", undefined, undefined, uiLocale);
-  const Icon = props.placement === "side" ? PanelRightIcon : PanelBottomIcon;
+  const layout = usePluginLayout();
+  const compact = useIsTouchOrMobile();
+  const Icon =
+    props.placement === "side"
+      ? layout.rail === "left"
+        ? PanelLeftIcon
+        : PanelRightIcon
+      : !compact && layout.composer === "top"
+        ? PanelTopIcon
+        : PanelBottomIcon;
 
   return (
     <Button
@@ -184,12 +201,14 @@ interface SessionRailProps {
   readonly onStopCodexRecovery?: (() => void) | undefined;
   readonly codexRecoveryStopDisabled?: boolean;
   readonly active?: boolean;
+  readonly docked?: boolean;
   readonly className?: string;
 }
 
 export const SessionRail = memo(
   forwardRef<HTMLDivElement, SessionRailProps>(function SessionRail(props, ref) {
     const uiLocale = useUiLocale();
+    const { rail } = usePluginLayout();
 
     // A standalone rail owns its subscription. A chat supplies the very same
     // observation to the rail and the pane, including a portaled mobile rail.
@@ -218,7 +237,8 @@ export const SessionRail = memo(
         data-visual-state={props.visualState}
         className={cn(
           // Docking slides the rail in from its edge (docs/style-guide.md §8).
-          "flex min-h-0 w-full flex-1 animate-enter-from-end flex-col outline-none",
+          "flex min-h-0 w-full flex-1 flex-col outline-none",
+          rail === "left" && props.docked ? "animate-enter-from-start" : "animate-enter-from-end",
           props.className,
         )}
       >
@@ -250,6 +270,7 @@ export const SessionRail = memo(
           <SessionPlacementButton placement="composer" onClick={props.onShowInComposer} />
         </div>
 
+        <PluginViews placement="rail" running={props.isTurnRunning ?? false} />
         <ScrollArea data-session-rail-scroll="" className="min-h-0 flex-1">
           <div
             aria-label={uiText("Task details", undefined, undefined, uiLocale)}

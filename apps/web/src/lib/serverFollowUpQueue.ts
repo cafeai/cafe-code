@@ -11,6 +11,7 @@ import {
 import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 
 import { FileAttachmentRequestError } from "../attachments/fileAttachmentErrors";
+import { describePolicyDenial } from "../rpc/transportError";
 import { fileRequest, readBounded } from "../attachments/fileAttachments";
 import type { ComposerImageAttachment } from "../composerDraftStore";
 import { readFileAsDataUrl } from "../components/ChatView.logic";
@@ -335,6 +336,11 @@ export function formatServerFollowUpBlockedReason(
     return null;
   }
   switch (blockedCode) {
+    case "policy-denied":
+      return (
+        describePolicyDenial(blockedReason, locale) ??
+        uiText("A server plugin blocked this prompt.", undefined, undefined, locale)
+      );
     case "stopped-before-send":
       return uiText("Held after Stop. Send it when you're ready.", undefined, undefined, locale);
     case "review-before-send":
@@ -374,6 +380,7 @@ export function serverFollowUpBlockedTone(
       return "muted";
     case "review-before-send":
       return "attention";
+    case "policy-denied":
     case "secrets-unavailable":
     case "provider-unavailable":
     case "attachments-unavailable":

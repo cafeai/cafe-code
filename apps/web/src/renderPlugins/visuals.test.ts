@@ -29,6 +29,23 @@ const withCards = (...cards: unknown[]) =>
   parseRenderPlugin(source({ styles: [send] }, { format: 1, cards }));
 
 describe("visual contributions", () => {
+  it("composes the Folio ZIP with legacy palettes and restores its scoped rules", async () => {
+    const folio = await example("folio");
+    const library = readPluginLibrary([harbor, folio]);
+    const active = activeRenderPlugins(library, ["folio", "harbor"]);
+    expect(active.map((p) => p.id)).toEqual(["harbor", "folio"]);
+    const visuals = active[1]?.slots.visuals;
+    if (!visuals) throw new Error("Missing Folio visuals");
+    expect(visuals.styles).toContainEqual(
+      expect.objectContaining({
+        target: "sentMessage",
+        within: "chat",
+        background: { token: "secondary" },
+      }),
+    );
+    expect(compileVisuals(visuals, "app", 1).css).not.toMatch(/url\("(?!data:image\/svg\+xml,)/);
+    expect(activeRenderPlugins(library, ["harbor"])).toEqual([parseRenderPlugin(harbor)]);
+  });
   it("installs a reactive ZIP alongside the existing prompt and palette examples", async () => {
     const beacon = await example("beacon");
     const library = readPluginLibrary([signal, beacon, harbor]);
@@ -137,6 +154,12 @@ describe("visual contributions", () => {
       {},
       { art: [drawing] },
       { styles: [{ target: "app" }] },
+      { styles: [{ target: "app", within: "composer", radius: 4 }] },
+      { styles: [{ target: "button", within: "composer" }] },
+      { styles: [{ target: "button", within: "composer,body", radius: 4 }] },
+      { styles: [{ target: "button", within: "settings", state: "running", radius: 4 }] },
+      { styles: [{ target: "button", tokens: { background: "url(https://example.org)" } }] },
+      { styles: [{ target: "button", tokens: { "primary;color:red": "#00aa33" } }] },
       { styles: [{ ...send, background: "url(https://example.org)" }] },
       { styles: [{ ...send, pattern: { size: 16, art: "missing" } }] },
       { styles: [{ ...send, foreground: "#00000000" }] },
@@ -201,6 +224,15 @@ describe("visual contributions", () => {
     };
     expect(withCards(card)?.preview?.cards).toEqual([card]);
     expect(withCards(card, card)).toBeNull();
+    const preview = { format: 1, cards: [{ ...card, simulate: "responding" }] };
+    const scoped = (target: string, within?: string) =>
+      parseRenderPlugin(
+        source({ styles: [{ target, within, state: "responding", radius: 1 }] }, preview),
+      );
+    expect(scoped("sentMessage", "chat")).not.toBeNull();
+    expect(scoped("sentMessage", "rail")).toBeNull();
+    expect(scoped("primaryButton")).not.toBeNull();
+    expect(scoped("primaryButton", "chat")).toBeNull();
     for (const patch of [
       { title: "\u202ePlay" },
       { simulate: "prompt" },
@@ -211,5 +243,49 @@ describe("visual contributions", () => {
       { blocks: [{ type: "meter", label: "Usage", value: 101 }] },
     ])
       expect(withCards({ ...card, ...patch })).toBeNull();
+  });
+});
+
+describe("Lookout theme", () => {
+  it("compiles artwork, custom parts, state and keyframes into independent live and preview namespaces", async () => {
+    const plugin = parseRenderPlugin(await example("lookout"));
+    const visuals = plugin?.slots.visuals;
+    if (!visuals) throw new Error("Expected Lookout package");
+    const app = compileVisuals(visuals, "app", 1);
+    const preview = compileVisuals(visuals, "preview", 0);
+    expect(app.sheet?.layout).toEqual({ sidebar: "right", rail: "left", composer: "top" });
+    expect(app.sheet?.atrium).toEqual({ light: "#1b9384", dark: "#85dab9" });
+    expect(app.css).toContain("preserveAspectRatio%3D%22none%22");
+    expect(app.css).toContain("var(--cafe-visual-app-1-art-range)");
+    expect(app.css).toContain("var(--cafe-visual-app-1-local-sky)");
+    expect(app.css).toContain("@keyframes cafe-visual-app-1-motion-glide");
+    expect(app.css).toContain("@media (prefers-reduced-motion:no-preference)");
+    expect(app.css).toContain("var(--cafe-plugin-play-state,running)");
+    expect(app.css).toContain(
+      '[data-visual-running="true"] [data-plugin-view="cafe-visual-app-1-summit"] [data-view-part="status"]',
+    );
+    expect(preview.css).toContain("@keyframes cafe-visual-preview-0-motion-glide");
+    expect(preview.css).not.toContain("cafe-visual-app-");
+    expect(preview.css).toContain("--syntax-function:#e0aafa");
+    expect(app.css).not.toContain("art(");
+  });
+  it("namespaces variable references without rewriting a family or a drawing name", () => {
+    const { css } = compileVisuals(
+      {
+        art: [{ id: "art--local-one", width: 3, height: 3, paths: [["#123456", "M0 0H2"]] }],
+        stylesheet:
+          'app{--local-a--local-b: #123456; font-family:"My--local-font"; color: var( --local-a--local-b); background-image:art(art--local-one)}',
+      },
+      "app",
+      2,
+    );
+    expect(css).toContain("var(--cafe-visual-app-2-local-a--local-b)");
+    expect(css).toContain("var(--cafe-visual-app-2-art-art--local-one)");
+    expect(css).toContain('font-family:"My--local-font"');
+  });
+  it("subscribes to signals used exclusively by stylesheet rules", () => {
+    expect(
+      compileVisuals({ stylesheet: "chat composer:tool { border-color: red; }" }, "app", 0).signals,
+    ).toEqual(["tool"]);
   });
 });

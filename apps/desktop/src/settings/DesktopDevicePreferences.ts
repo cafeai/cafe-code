@@ -52,6 +52,7 @@ export interface DesktopDevicePreferencesShape {
     expectedPlugins?: RenderPluginPreferences,
   ) => Effect.Effect<void, DesktopDevicePreferencesWriteError>;
   readonly managePlugins: DesktopPluginHandler;
+  readonly disablePlugins: (ids: readonly string[]) => Effect.Effect<boolean>;
   readonly pluginChanges: Stream.Stream<RenderPluginPreferences>;
 }
 
@@ -136,6 +137,24 @@ const make = Effect.fnUntraced(function* (
         writer,
         Effect.mapError((cause) => new DesktopDevicePreferencesWriteError({ cause })),
         Effect.withSpan("desktop.devicePreferences.set"),
+      ),
+    // Recovery must work even when parsing an installed theme fails. Use the
+    // same writer and notification as other library edits, without resolving
+    // plugin content, replacing snapshots or touching unrelated preferences.
+    disablePlugins: (ids) =>
+      Effect.gen(function* () {
+        const current = yield* latest;
+        const disabled = new Set(ids);
+        const enabledRenderPlugins = disabled.has("*")
+          ? []
+          : current.enabledRenderPlugins.filter((id) => !disabled.has(id));
+        const next = { ...current, enabledRenderPlugins };
+        if (enabledRenderPlugins.length !== current.enabledRenderPlugins.length) yield* write(next);
+        yield* PubSub.publish(changes, pluginsOf(next));
+        return true;
+      }).pipe(
+        writer,
+        Effect.orElseSucceed(() => false),
       ),
     managePlugins: (command) =>
       Effect.gen(function* () {

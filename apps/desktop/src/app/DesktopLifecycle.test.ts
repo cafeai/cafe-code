@@ -10,7 +10,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 
 import type * as Electron from "electron";
-import type { ProviderDaemonHealth } from "@cafecode/contracts";
+import { DEFAULT_DEVICE_PREFERENCES, type ProviderDaemonHealth } from "@cafecode/contracts";
 
 import * as DesktopProviderDaemonManager from "../backend/DesktopProviderDaemonManager.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -23,7 +23,8 @@ import * as DesktopState from "./DesktopState.ts";
 import * as DesktopStartupWindow from "../window/DesktopStartupWindow.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
-import { createDesktopRestartRequest } from "./DesktopProfileControl.ts";
+import * as DesktopDevicePreferences from "../settings/DesktopDevicePreferences.ts";
+import { createDesktopRestartRequest, pluginRecoveryRequest } from "./DesktopProfileControl.ts";
 import { DesktopDataProfileStartup } from "./DesktopDataProfile.ts";
 import {
   ensureProviderDaemonWithStartupRecovery,
@@ -82,6 +83,7 @@ function makeLifecycleHarness(options?: {
   readonly dataProfile?: "production" | "debug";
   readonly stateDir?: string;
   readonly pendingEarlyRestart?: boolean;
+  readonly pendingPlugin?: string;
   readonly nativeSourceHostVersion?: string;
 }) {
   let beforeQuitListener: BeforeQuitListener | undefined;
@@ -226,6 +228,7 @@ function makeLifecycleHarness(options?: {
     );
 
     const layer = Layer.mergeAll(
+      DesktopDevicePreferences.layerTest(),
       DesktopLifecycle.layer,
       DesktopLifecycle.layerShutdown,
       Layer.effect(
@@ -243,12 +246,15 @@ function makeLifecycleHarness(options?: {
       electronDialogLayer,
       electronThemeLayer,
       electronWindowLayer,
-      options?.pendingEarlyRestart === undefined
+      options?.pendingEarlyRestart === undefined && !options?.pendingPlugin
         ? Layer.empty
         : Layer.succeed(DesktopDataProfileStartup, {
             finishEarlyCapture: () => {
               earlyCaptureFinishCount += 1;
-              return options.pendingEarlyRestart === true;
+              return {
+                restart: options.pendingEarlyRestart === true,
+                disable: options.pendingPlugin ? [options.pendingPlugin] : [],
+              };
             },
           }),
       TestClock.layer(),
@@ -411,6 +417,48 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
+  it.effect(
+    "recovers unreadable themes before hydration and live without relaunch or stopping work",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeLifecycleHarness({ pendingPlugin: "ink" });
+        yield* Effect.gen(function* () {
+          const prefs = yield* DesktopDevicePreferences.DesktopDevicePreferences;
+          const initial = {
+            ...DEFAULT_DEVICE_PREFERENCES,
+            installedRenderPlugins: ["{}", "{"],
+            enabledRenderPlugins: ["ink", "paper"],
+          };
+          yield* prefs.set(initial, { enabledRenderPlugins: [], installedRenderPlugins: [] });
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          yield* lifecycle.register;
+          assert.deepEqual(Option.getOrThrow(yield* prefs.get).enabledRenderPlugins, ["paper"]);
+          const second = harness.getSecondInstanceListener();
+          if (!second) throw new Error("missing listener");
+          const argv = ["--cafe-disable-plugins"];
+          const owner = {
+            dataProfile: "debug",
+            stateDir: "/synthetic/cafe/.debug/userdata",
+          } as const;
+          second(
+            {} as Electron.Event,
+            argv,
+            "/repo",
+            pluginRecoveryRequest({ ...owner, stateDir: "/different" }, argv),
+          );
+          yield* flushMicrotasks;
+          assert.deepEqual(Option.getOrThrow(yield* prefs.get).enabledRenderPlugins, ["paper"]);
+          second({} as Electron.Event, [], "/repo", pluginRecoveryRequest(owner, argv));
+          yield* flushMicrotasks;
+          assert.deepEqual(Option.getOrThrow(yield* prefs.get), {
+            ...initial,
+            enabledRenderPlugins: [],
+          });
+          assert.equal(harness.getRelaunchCount(), 0);
+          assert.equal(harness.getProviderDaemonStopCount(), 0);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
   it.effect("activates the existing window when a second desktop instance starts", () =>
     Effect.gen(function* () {
       const harness = yield* makeLifecycleHarness();

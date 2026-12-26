@@ -1,6 +1,7 @@
 // This file owns only its feature journeys; the shared module owns fixture lifecycle.
 import {
   registerChatViewBrowserHooks,
+  rpcHarness,
   chatViewFixture,
   THREAD_ID,
   LOCAL_ENVIRONMENT_ID,
@@ -46,6 +47,9 @@ import {
 } from "./ChatViewBrowser.shared";
 import {
   MessageId,
+  BehaviorManifest,
+  BehaviorPlugin,
+  BehaviorCollection,
   ORCHESTRATION_WS_METHODS,
   ProjectId,
   ProviderDriverKind,
@@ -59,14 +63,268 @@ import { describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { failBrowserWsRpc } from "../../test/wsRpcHarness";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { APP_VERSION } from "../branding";
+import * as Schema from "effect/Schema";
+import compassManifest from "../../../../docs/examples/compass/manifest.json?raw";
+import compassCommands from "../../../../docs/examples/compass/commands.json?raw";
+import compassPanels from "../../../../docs/examples/compass/panels.json?raw";
+import inboxManifest from "../../../../docs/examples/review-inbox/manifest.json?raw";
+import inboxCommands from "../../../../docs/examples/review-inbox/commands.json?raw";
+import inboxPanels from "../../../../docs/examples/review-inbox/panels.json?raw";
+import inboxCollections from "../../../../docs/examples/review-inbox/collections.json?raw";
 import { isMacPlatform } from "../lib/utils";
 import { derivePhysicalProjectKeyFromPath } from "../logicalProject";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import { createChatViewCallerOwner } from "./chatViewCallerOwner.test.fixture";
 import { toastManager } from "./ui/toast";
 
+// Keep the authoring example usable through the real palette and chat host.
+const manifest = Schema.decodeSync(Schema.fromJsonString(BehaviorManifest))(compassManifest);
+const reviewInbox = {
+  digest: "b".repeat(64),
+  activationId: "00000000-1234-4000-8000-000000000001",
+  enabled: true,
+  plugin: Schema.decodeSync(BehaviorPlugin)({
+    ...Schema.decodeSync(Schema.fromJsonString(BehaviorManifest))(inboxManifest),
+    commands: Schema.decodeSync(Schema.fromJsonString(BehaviorPlugin.fields.commands))(
+      inboxCommands,
+    ),
+    panels: Schema.decodeSync(Schema.fromJsonString(BehaviorPlugin.fields.panels))(inboxPanels),
+    collections: Schema.decodeSync(Schema.fromJsonString(Schema.Array(BehaviorCollection)))(
+      inboxCollections,
+    ),
+    policies: [],
+  }),
+};
+const panelPlugin = {
+  digest: "a".repeat(64),
+  enabled: true,
+  plugin: Schema.decodeSync(BehaviorPlugin)({
+    ...manifest,
+    commands: Schema.decodeSync(Schema.fromJsonString(BehaviorPlugin.fields.commands))(
+      compassCommands,
+    ),
+    panels: Schema.decodeSync(Schema.fromJsonString(BehaviorPlugin.fields.panels))(compassPanels),
+    policies: [],
+  }),
+};
+
 describe("ChatView full app (navigation)", () => {
   registerChatViewBrowserHooks();
+
+  it("opens the example review inbox and keeps one workspace subscription across chat navigation", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "navigation-plugin-panel",
+    });
+    const snapshot = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("inbox"),
+      targetText: "Which changes are ready for review?",
+      history: "essential",
+    });
+    const thread = snapshot.threads[0]!;
+    const [question, answer] = thread.messages;
+    const fixes = ThreadId.make("review-fixes");
+    const retry = ThreadId.make("review-retry");
+    await owner.run(async () => {
+      const mounted = await owner.mount({
+        viewport: { ...WIDE_FOOTER_VIEWPORT, width: 1320, height: 760 },
+        snapshot: {
+          ...snapshot,
+          projects: [{ ...snapshot.projects[0]!, title: "Atlas" }],
+          threads: [
+            {
+              ...thread,
+              title: "Review the release",
+              messages: [
+                question!,
+                {
+                  ...answer!,
+                  text: "The **keyboard shortcuts** and **release notes** are ready for review. The Linux build failed during packaging. Open its chat to inspect the error.",
+                },
+              ],
+            },
+            {
+              ...thread,
+              id: fixes,
+              title: "Update keyboard shortcuts",
+              messages: [],
+              session: null,
+            },
+            { ...thread, id: retry, title: "Package the Linux build", messages: [], session: null },
+          ],
+        },
+        configureFixture: (fixture) => {
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            behaviorPlugins: 1,
+            behaviorRuntime: 1,
+            environment: { ...fixture.serverConfig.environment, serverVersion: APP_VERSION },
+          };
+        },
+      });
+      const catalog = WS_METHODS.serverSubscribeBehaviorPlugins;
+      const stream = WS_METHODS.serverSubscribeBehaviorView;
+      await owner.own("editor", waitForComposerEditor);
+      await owner.own("config", () =>
+        vi.waitFor(() => expect(rpcHarness.activeStreamRequests(catalog)).toHaveLength(1)),
+      );
+      rpcHarness.emitStreamValue(catalog, {
+        runtime: 1,
+        canManage: true,
+        catalog: { generation: 1, entries: [reviewInbox] },
+      });
+      await owner.own("controls", openCommandPaletteFromTrigger);
+      const palette = page.getByTestId("command-palette");
+      await owner.own("input", () => palette.getByRole("combobox").fill(">open review inbox"));
+      await owner.own("first-row", () =>
+        palette.getByText("Open review inbox", { exact: true }).click(),
+      );
+      const drawer = page.getByRole("complementary", { name: "Review inbox" });
+      await owner.own("preview", () => expect.element(drawer).toBeVisible());
+      await owner.own("request", () =>
+        vi.waitFor(() => expect(rpcHarness.activeStreamRequests(stream)).toHaveLength(1)),
+      );
+      const subscription = rpcHarness.activeStreamRequests(stream)[0]!;
+      rpcHarness.emitStreamValue(stream, {
+        id: reviewInbox.plugin.id,
+        digest: reviewInbox.digest,
+        activationId: reviewInbox.activationId,
+        version: 4,
+        gaps: 0,
+        halted: false,
+        blocks: [],
+        collections: [
+          {
+            id: "results",
+            evictions: 0,
+            rows: [
+              { threadId: fixes, sequence: 3, outcome: "completed" },
+              { threadId: retry, sequence: 2, outcome: "error" },
+              { threadId: thread.id, sequence: 1, outcome: "completed" },
+            ],
+          },
+        ],
+      });
+      const row = drawer.getByRole("button", { name: /^Package the Linux build/ });
+      await owner.own("value", () => expect.element(row).toBeVisible());
+      await owner.own("value", () =>
+        expect.element(drawer.getByText("Package the Linux build", { exact: true })).toBeVisible(),
+      );
+      const screenshotDirectory = import.meta.env.VITE_PLUGIN_SCREENSHOT_DIR;
+      if (screenshotDirectory) {
+        await owner.own("layout", waitForLayout);
+        await owner.own("preview", () =>
+          page.screenshot({ path: screenshotDirectory + "/review-inbox.png" }),
+        );
+      }
+      await owner.own("route", () => row.click());
+      await owner.own("route", () =>
+        waitForURL(
+          mounted.router,
+          (path) => path === serverThreadPath(retry),
+          "The selected inbox result should open in this environment.",
+        ),
+      );
+      await owner.own("value", () => expect.element(drawer).toBeVisible());
+      expect(rpcHarness.activeStreamRequests(stream)[0]).toBe(subscription);
+      rpcHarness.emitStreamValue(catalog, {
+        runtime: 1,
+        canManage: true,
+        catalog: { generation: 2, entries: [] },
+      });
+      await owner.own("closed", () =>
+        vi.waitFor(() => {
+          expect(drawer.query()).toBeNull();
+          expect(rpcHarness.activeStreamRequests(stream)).toHaveLength(0);
+        }),
+      );
+    });
+  });
+
+  it("routes streamed plugin commands to the active chat and retires an open panel on disable", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "navigation-plugin-panel",
+    });
+    const snapshot = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("plugin-palette"),
+      targetText: "Where can I check which model a chat is using?",
+      history: "essential",
+    });
+    const thread = snapshot.threads[0]!;
+    const [question, answer] = thread.messages;
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: { ...WIDE_FOOTER_VIEWPORT, width: 1320, height: 760 },
+        snapshot: {
+          ...snapshot,
+          threads: [
+            {
+              ...thread,
+              title: "Inspecting a chat",
+              messages: [
+                question!,
+                {
+                  ...answer!,
+                  text: "Open the command palette and run **Inspect this chat**. Compass shows the provider, model and activity in a panel beside the conversation.",
+                },
+              ],
+            },
+          ],
+        },
+        configureFixture: (fixture) => {
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            behaviorPlugins: 1,
+            environment: { ...fixture.serverConfig.environment, serverVersion: APP_VERSION },
+          };
+        },
+      });
+      const method = WS_METHODS.serverSubscribeBehaviorPlugins;
+      const editor = await owner.own("editor", waitForComposerEditor);
+      await owner.own("config", () =>
+        vi.waitFor(() => expect(rpcHarness.activeStreamRequests(method)).toHaveLength(1)),
+      );
+      rpcHarness.emitStreamValue(method, {
+        canManage: false,
+        catalog: { generation: 1, entries: [panelPlugin] },
+      });
+      await owner.own("controls", openCommandPaletteFromTrigger);
+      const palette = page.getByTestId("command-palette");
+      await owner.own("input", () => palette.getByRole("combobox").fill(">inspect this chat"));
+      await owner.own("first-row", () =>
+        palette.getByText("Inspect this chat", { exact: true }).click(),
+      );
+      const drawer = page.getByRole("complementary", { name: "Chat inspector" });
+      await owner.own("preview", () => expect.element(drawer).toBeVisible());
+      await owner.own("value", () =>
+        vi.waitFor(() => {
+          expect(document.activeElement).toBe(drawer.element());
+          expect(drawer.element().textContent).toContain("Current chat");
+          expect(drawer.element().textContent).toContain("codex");
+          expect(drawer.element().textContent).toContain("Idle");
+        }),
+      );
+      const screenshotDirectory = import.meta.env.VITE_PLUGIN_SCREENSHOT_DIR;
+      if (screenshotDirectory) {
+        await owner.own("preview", () =>
+          page.screenshot({ path: screenshotDirectory + "/compass.png" }),
+        );
+      }
+      rpcHarness.emitStreamValue(method, {
+        canManage: false,
+        catalog: { generation: 2, entries: [{ ...panelPlugin, enabled: false }] },
+      });
+      await owner.own("closed", () =>
+        vi.waitFor(() => {
+          expect(drawer.query()).toBeNull();
+          expect(document.activeElement).toBe(editor);
+        }),
+      );
+      await owner.own("reopen", openCommandPaletteFromTrigger);
+      expect(palette.getByText("Inspect this chat", { exact: true }).query()).toBeNull();
+      expect(rpcHarness.activeStreamRequests(method)).toHaveLength(1);
+    });
+  });
 
   it("replaces an open subagent detail with Atrium and does not restore it on close", async (context) => {
     // Register this exact caller before mounting. A failed assertion or outer

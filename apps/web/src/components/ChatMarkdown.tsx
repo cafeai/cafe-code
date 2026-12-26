@@ -1,3 +1,4 @@
+import { syntaxColors } from "~/lib/syntaxColors";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { CheckIcon, CopyIcon, LayoutTemplateIcon, MonitorIcon } from "lucide-react";
@@ -557,7 +558,11 @@ function UncachedShikiCodeBlock({
   const highlighter = use(getChatCodeHighlighter(language));
   const highlightedHtml = useMemo(() => {
     try {
-      return highlighter.codeToHtml(code, { lang: language, theme: themeName });
+      return highlighter.codeToHtml(code, {
+        lang: language,
+        theme: themeName,
+        colorReplacements: syntaxColors(highlighter, themeName, language),
+      });
     } catch (error) {
       // Log highlighting failures for debugging while falling back to plain text
       console.warn(
@@ -565,7 +570,11 @@ function UncachedShikiCodeBlock({
         error instanceof Error ? error.message : error,
       );
       // If highlighting fails for this language, render as plain text
-      return highlighter.codeToHtml(code, { lang: "text", theme: themeName });
+      return highlighter.codeToHtml(code, {
+        lang: "text",
+        theme: themeName,
+        colorReplacements: syntaxColors(highlighter, themeName, "text"),
+      });
     }
   }, [code, highlighter, language, themeName]);
   const safeHighlightedHtml = useMemo(

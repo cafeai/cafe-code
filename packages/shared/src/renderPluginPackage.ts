@@ -1,7 +1,11 @@
 import { RenderPluginId, RenderPluginVersion } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 import { makePluginDocument } from "./renderPluginDocument.ts";
-import { MAX_TITLE_BAR_WEBP_CHARS, PressedHeight } from "./renderPluginTheme.ts";
+import {
+  MAX_TITLE_BAR_WEBP_CHARS,
+  MAX_PLUGIN_WEBP_CHARS,
+  PressedHeight,
+} from "./renderPluginTheme.ts";
 
 export const PluginVersion = RenderPluginVersion;
 const path = Schema.String.check(Schema.isMaxLength(240));
@@ -17,6 +21,13 @@ const manifest = Schema.Struct({
   contributes: Schema.Struct({
     darkTheme: optional(path),
     visuals: optional(path),
+    stylesheet: optional(path),
+    images: optional(
+      Schema.Array(Schema.Struct({ id: RenderPluginId, file: path })).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(16),
+      ),
+    ),
     progressFill: optional(path),
   }),
 });
@@ -191,7 +202,26 @@ export function resolvePluginPackage(files: ReadonlyMap<string, Uint8Array>) {
     json("manifest.json", 16384),
     strict,
   );
-  const { darkTheme, visuals, progressFill } = contributes;
+  const { darkTheme, visuals, progressFill, stylesheet, images } = contributes;
+  const resolved = visuals !== undefined ? json(visuals) : {};
+  check(typeof resolved === "object" && resolved !== null && !Array.isArray(resolved));
+  if (stylesheet !== undefined) {
+    check(stylesheet.endsWith(".css") && !Object.hasOwn(resolved, "stylesheet"));
+    const bytes = read(stylesheet);
+    check(bytes.length <= 49152);
+    Object.assign(resolved, { stylesheet: decoder.decode(bytes) });
+  }
+  if (images) {
+    check(!Object.hasOwn(resolved, "images"));
+    Object.assign(resolved, {
+      images: images.map(({ id, file }) => {
+        check(file.endsWith(".webp"));
+        const bytes = read(file);
+        check(bytes.length <= (MAX_PLUGIN_WEBP_CHARS * 3) / 4);
+        return { id, webp: globalThis.btoa(String.fromCharCode(...bytes)) };
+      }),
+    });
+  }
   const snapshot = {
     format: 1,
     id,
@@ -201,7 +231,7 @@ export function resolvePluginPackage(files: ReadonlyMap<string, Uint8Array>) {
     ...(preview !== undefined ? { preview: json(preview, 16384) } : {}),
     slots: {
       ...(darkTheme !== undefined ? { darkTheme: compileTheme(json(darkTheme), json, read) } : {}),
-      ...(visuals !== undefined ? { visuals: json(visuals) } : {}),
+      ...(visuals !== undefined || stylesheet !== undefined || images ? { visuals: resolved } : {}),
       ...(progressFill !== undefined ? { progressFill: json(progressFill) } : {}),
     },
   };

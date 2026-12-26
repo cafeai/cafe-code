@@ -22,7 +22,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
+import { reconcileStoppedRuntimeSessions } from "../../persistence/RuntimeSessionReconciliation.ts";
 import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
+import { withWriteTransaction } from "../../persistence/sqliteTransaction.ts";
 import { makeSqlitePersistenceLive } from "../../persistence/Layers/Sqlite.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { RepositoryIdentityResolverLive } from "../../project/Layers/RepositoryIdentityResolver.ts";
@@ -60,6 +62,234 @@ const exists = (filePath: string) =>
   });
 
 const BaseTestLayer = makeProjectionPipelinePrefixedTestLayer("t3-projection-pipeline-test-");
+
+// The fixture database runs migration 128. Seed only its subscriber, leaving
+// the real projectors, SQLite triggers, cursor writes and reaper in charge.
+const observedPipeline = Effect.gen(function* () {
+  const pipeline = yield* OrchestrationProjectionPipeline;
+  const events = yield* OrchestrationEventStore;
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO behavior_plugin_state
+    (plugin_id,digest,version,cursor,observing,gaps,evictions,program_state,program_view,salt,halted)
+    VALUES ('observer',${"a".repeat(64)},1,0,1,0,'{}','','[]','fixture',0)`;
+  const feed = sql`SELECT sequence,thread_id,turn_id,outcome FROM behavior_plugin_feed ORDER BY sequence`;
+  const now = "2026-12-01T00:00:00.000Z";
+  const envelope = (threadId: ThreadId, id: string) => ({
+    eventId: EventId.make(id),
+    aggregateKind: "thread" as const,
+    aggregateId: threadId,
+    occurredAt: now,
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+  });
+  const project = (event: Parameters<typeof events.append>[0]) =>
+    events.append(event).pipe(Effect.tap((saved) => pipeline.projectEvent(saved)));
+  const create = (threadId: ThreadId) =>
+    project({
+      ...envelope(threadId, `create-${threadId}`),
+      type: "thread.created",
+      payload: {
+        threadId,
+        projectId: null,
+        title: "Projection fixture",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+  const running = (threadId: ThreadId, turnId: TurnId, reopen = false) =>
+    project({
+      ...envelope(threadId, `${reopen ? "reopen" : "running"}-${turnId}`),
+      type: "thread.session-set",
+      payload: {
+        threadId,
+        ...(reopen ? { terminalTurnRecovery: "live-provider-continuation" as const } : {}),
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "full-access",
+          activeTurnId: turnId,
+          lastError: null,
+          updatedAt: now,
+        },
+      },
+    });
+  return { pipeline, events, sql, feed, now, envelope, project, create, running };
+});
+
+it.effect(
+  "publishes first settlements exactly once across rollback, replay, missing diffs and recovery",
+  () =>
+    Effect.gen(function* () {
+      const { pipeline, events, sql, feed, now, envelope, project, create, running } =
+        yield* observedPipeline;
+      const threadId = ThreadId.make("feed");
+      yield* create(threadId);
+      const checkpoint = (
+        turnId: TurnId,
+        checkpointTurnCount: number,
+        status: "ready" | "missing" | "error",
+      ) => ({
+        ...envelope(threadId, `checkpoint-${turnId}-${status}`),
+        type: "thread.turn-diff-completed" as const,
+        payload: {
+          threadId,
+          turnId,
+          checkpointTurnCount,
+          checkpointRef: CheckpointRef.make(`refs/test/${turnId}`),
+          status,
+          files: [],
+          assistantMessageId: MessageId.make(`reply-${turnId}`),
+          completedAt: now,
+        },
+      });
+      const first = TurnId.make("without-start");
+      const saved = yield* events.append(checkpoint(first, 1, "ready"));
+      const firstRow = { sequence: 1, thread_id: threadId, turn_id: first, outcome: "completed" };
+      const rolledBack = yield* withWriteTransaction(
+        sql,
+        Effect.gen(function* () {
+          yield* pipeline.projectEvent(saved);
+          assert.deepEqual(yield* feed, [firstRow]);
+          return yield* Effect.fail("rollback");
+        }),
+      ).pipe(Effect.flip);
+      assert.equal(rolledBack, "rollback");
+      assert.deepEqual(yield* feed, []);
+      yield* pipeline.bootstrap;
+      yield* pipeline.bootstrap;
+      yield* pipeline.projectEvent(saved);
+      yield* running(threadId, first);
+      const missing = TurnId.make("diff-only");
+      yield* project(checkpoint(missing, 2, "missing"));
+      assert.deepEqual(yield* feed, [firstRow]);
+      assert.deepEqual(
+        yield* sql`SELECT state,completed_at FROM projection_turns WHERE turn_id=${missing}`,
+        [{ state: "running", completed_at: null }],
+      );
+      yield* project(checkpoint(missing, 2, "error"));
+      yield* running(threadId, first, true);
+      yield* project({
+        ...envelope(threadId, "interrupt-live"),
+        type: "thread.turn-interrupt-requested",
+        payload: { threadId, turnId: first, createdAt: now },
+      });
+      const interrupt = yield* project({
+        ...envelope(threadId, "interrupt-orphan"),
+        type: "thread.turn-interrupt-requested",
+        payload: { threadId, turnId: TurnId.make("unknown"), createdAt: now },
+      });
+      yield* pipeline.projectEvent(interrupt);
+      assert.deepEqual(yield* feed, [
+        firstRow,
+        { sequence: 2, thread_id: threadId, turn_id: missing, outcome: "error" },
+        { sequence: 3, thread_id: threadId, turn_id: first, outcome: null },
+        { sequence: 4, thread_id: threadId, turn_id: first, outcome: "interrupted" },
+        { sequence: 5, thread_id: threadId, turn_id: "unknown", outcome: "interrupted" },
+      ]);
+    }).pipe(Effect.provide(makeProjectionPipelinePrefixedTestLayer("feed-settle-"))),
+);
+
+it.effect(
+  "keeps copied, interrupted and retained history silent during fork and revert replay",
+  () =>
+    Effect.gen(function* () {
+      const { pipeline, sql, feed, now, envelope, project, create, running } =
+        yield* observedPipeline;
+      const source = ThreadId.make("original");
+      const target = ThreadId.make("fork");
+      yield* create(source);
+      yield* create(target);
+      yield* project({
+        ...envelope(source, "finished"),
+        type: "thread.turn-diff-completed",
+        payload: {
+          threadId: source,
+          turnId: TurnId.make("finished"),
+          checkpointTurnCount: 1,
+          checkpointRef: CheckpointRef.make("refs/test/done"),
+          status: "ready",
+          files: [],
+          assistantMessageId: MessageId.make("reply"),
+          completedAt: now,
+        },
+      });
+      yield* running(source, TurnId.make("in-progress"));
+      const fork = yield* project({
+        ...envelope(target, "forked"),
+        type: "thread.forked",
+        payload: { sourceThreadId: source, targetThreadId: target, forkedAt: now },
+      });
+      yield* pipeline.projectEvent(fork);
+      const history = sql`SELECT turn_id,state FROM projection_turns WHERE thread_id=${target} ORDER BY turn_id`;
+      const retained = { turn_id: "copy:fork:finished", state: "completed" };
+      assert.deepEqual(yield* history, [
+        retained,
+        { turn_id: "copy:fork:in-progress", state: "interrupted" },
+      ]);
+      const revert = yield* project({
+        ...envelope(target, "revert"),
+        type: "thread.reverted",
+        payload: { threadId: target, turnCount: 1 },
+      });
+      yield* pipeline.projectEvent(revert);
+      yield* pipeline.bootstrap;
+      assert.deepEqual(yield* history, [retained]);
+      assert.deepEqual(yield* feed, [
+        { sequence: 1, thread_id: source, turn_id: "finished", outcome: "completed" },
+      ]);
+    }).pipe(Effect.provide(makeProjectionPipelinePrefixedTestLayer("feed-history-"))),
+);
+
+it.effect(
+  "observes the stopped runtime reaper once for active and orphan turns without a new domain event",
+  () =>
+    Effect.gen(function* () {
+      const { pipeline, sql, feed, now, create, running } = yield* observedPipeline;
+      const threadId = ThreadId.make("stopped");
+      yield* create(threadId);
+      yield* running(threadId, TurnId.make("active"));
+      const stoppedAt = "2026-12-01T00:00:05.000Z";
+      yield* sql`INSERT INTO provider_session_runtime
+      (thread_id,provider_name,provider_instance_id,adapter_key,runtime_mode,status,last_seen_at)
+      VALUES (${threadId},'codex','codex','codex','full-access','stopped',${stoppedAt})`;
+      yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,checkpoint_files_json) VALUES
+      (${threadId},'orphan','running',${now},'[]'),
+      (${threadId},NULL,'pending',${now},'[]'),
+      (${threadId},'future','pending','2026-12-01T00:00:10.000Z','[]')`;
+      assert.deepEqual(yield* feed, []);
+      yield* reconcileStoppedRuntimeSessions;
+      yield* reconcileStoppedRuntimeSessions;
+      yield* pipeline.bootstrap;
+      assert.deepEqual(
+        yield* sql`SELECT status,active_turn_id FROM projection_thread_sessions WHERE thread_id=${threadId}`,
+        [{ status: "stopped", active_turn_id: null }],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT turn_id,state FROM projection_turns WHERE thread_id=${threadId} ORDER BY turn_id`,
+        [
+          { turn_id: null, state: "interrupted" },
+          { turn_id: "active", state: "interrupted" },
+          { turn_id: "future", state: "pending" },
+          { turn_id: "orphan", state: "interrupted" },
+        ],
+      );
+      assert.deepEqual(yield* feed, [
+        { sequence: 1, thread_id: threadId, turn_id: "active", outcome: "interrupted" },
+        { sequence: 2, thread_id: threadId, turn_id: "orphan", outcome: "interrupted" },
+      ]);
+      assert.deepEqual(yield* sql`SELECT DISTINCT occurred_at FROM behavior_plugin_feed`, [
+        { occurred_at: stoppedAt },
+      ]);
+    }).pipe(Effect.provide(makeProjectionPipelinePrefixedTestLayer("feed-reaper-"))),
+);
 
 it.layer(makeProjectionPipelinePrefixedTestLayer("selected-message-fork-projection-"))(
   "Selected-message fork projection",

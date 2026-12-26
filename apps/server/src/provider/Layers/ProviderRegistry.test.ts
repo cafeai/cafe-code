@@ -1629,19 +1629,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             },
           },
         };
-        assert.deepStrictEqual(
-          mergeProviderSnapshot(base, newerProbe).accountRateLimits,
-          newerProbe.accountRateLimits,
-        );
+        assert.deepStrictEqual(mergeProviderSnapshot(base, newerProbe).accountRateLimits, {
+          checkedAt: newerProbe.checkedAt,
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent: 52, windowDurationMins: 300, observedAt: newerProbe.checkedAt },
+          },
+        });
 
         const switchedAccount: ServerProvider = {
           ...olderProbe,
           auth: { status: "authenticated", type: "chatgpt", email: "two@example.test" },
         };
-        assert.deepStrictEqual(
-          mergeProviderSnapshot(base, switchedAccount).accountRateLimits,
-          olderProbe.accountRateLimits,
-        );
+        assert.deepStrictEqual(mergeProviderSnapshot(base, switchedAccount).accountRateLimits, {
+          checkedAt: "2026-10-15T10:04:00.000Z",
+          rateLimits: {
+            limitId: "codex",
+            primary: {
+              usedPercent: 10,
+              windowDurationMins: 300,
+              observedAt: "2026-10-15T10:04:00.000Z",
+            },
+          },
+        });
       });
 
       it("preserves previously discovered provider models when a refresh returns none", () => {
@@ -1915,7 +1925,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
 
         assert.deepStrictEqual(
           mergeProviderSnapshot(previousProvider, refreshedProvider).accountRateLimits,
-          refreshedProvider.accountRateLimits,
+          {
+            checkedAt: refreshedProvider.checkedAt,
+            rateLimits: {
+              primary: {
+                usedPercent: 80,
+                windowDurationMins: 300,
+                observedAt: refreshedProvider.checkedAt,
+              },
+            },
+          },
         );
       });
 
@@ -2104,11 +2123,32 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
                 window: { usedPercent: 33, windowDurationMins: 300 },
                 checkedAt: "2026-08-16T00:00:30.000Z",
               });
+              yield* registry.updateProviderAccountRateLimits({
+                instanceId: claudeId,
+                slot: "secondary",
+                window: { usedPercent: 10 },
+                checkedAt: "2026-08-16T00:00:50.000Z",
+              });
+              yield* registry.updateProviderAccountRateLimits({
+                instanceId: claudeId,
+                slot: "primary",
+                window: { usedPercent: 1 },
+                checkedAt: "2026-08-16T00:00:10.000Z",
+              });
               const before = yield* registry.getProviders;
-              assert.strictEqual(
-                before.find((p) => p.instanceId === claudeId)?.accountRateLimits?.rateLimits.primary
-                  ?.usedPercent,
-                33,
+              assert.deepStrictEqual(
+                before.find((p) => p.instanceId === claudeId)?.accountRateLimits,
+                {
+                  checkedAt: "2026-08-16T00:00:50.000Z",
+                  rateLimits: {
+                    primary: {
+                      usedPercent: 33,
+                      windowDurationMins: 300,
+                      observedAt: "2026-08-16T00:00:30.000Z",
+                    },
+                    secondary: { usedPercent: 10, observedAt: "2026-08-16T00:00:50.000Z" },
+                  },
+                },
               );
               assert.strictEqual(
                 before.find((p) => p.instanceId === axiomId)?.accountRateLimits?.rateLimits.primary
@@ -2321,13 +2361,82 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         assert.deepStrictEqual(merged.rateLimits, {
           limitId: "codex",
           planType: "pro",
-          primary: { usedPercent: 1, windowDurationMins: 10_080 },
+          primary: {
+            usedPercent: 1,
+            windowDurationMins: 10_080,
+            observedAt: "2026-08-12T10:01:00.000Z",
+          },
           secondary: { usedPercent: 20, windowDurationMins: 10_080 },
         });
         assert.deepStrictEqual(merged.rateLimitsByLimitId?.codex, merged.rateLimits);
         assert.strictEqual(merged.rateLimitsByLimitId?.codex_bengalfox?.primary?.usedPercent, 5);
         assert.deepStrictEqual(merged.rateLimitResetCredits, { availableCount: 1 });
         assert.strictEqual(merged.checkedAt, "2026-08-12T10:01:00.000Z");
+      });
+
+      it("orders rolling updates per window and retires observations on generation change", () => {
+        const first = "2026-09-29T00:00:00.000Z";
+        const second = "2026-09-29T00:01:00.000Z";
+        const third = "2026-09-29T00:02:00.000Z";
+        const accountGeneration = "9a039e68-9199-4561-bddb-78b62c8da6ac";
+        const probe = mergeProviderSnapshot(
+          undefined,
+          catalogProvider({
+            accountGeneration,
+            accountRateLimits: {
+              checkedAt: first,
+              rateLimits: { primary: { usedPercent: 1 }, secondary: { usedPercent: 2 } },
+            },
+          }),
+        );
+        const recent = mergeProviderAccountRateLimitSnapshot({
+          previous: probe.accountRateLimits,
+          limitId: "codex",
+          snapshot: { primary: { usedPercent: 55 }, planType: "pro" },
+          checkedAt: third,
+        });
+        const replay = mergeProviderAccountRateLimitSnapshot({
+          previous: recent,
+          limitId: "codex",
+          snapshot: {
+            primary: { usedPercent: 5 },
+            secondary: { usedPercent: 12 },
+            planType: "plus",
+          },
+          checkedAt: second,
+        });
+        assert.strictEqual(replay.checkedAt, third);
+        assert.deepStrictEqual(replay.rateLimits, {
+          primary: { usedPercent: 55, observedAt: third },
+          secondary: { usedPercent: 12, observedAt: second },
+          planType: "pro",
+        });
+        const prior = { ...probe, accountRateLimits: replay };
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(prior, catalogProvider({ accountGeneration })).accountRateLimits,
+          replay,
+        );
+        const replacement = catalogProvider({
+          accountGeneration: "167a5fe2-6c01-4943-bcfe-7d927510bad9",
+        });
+        assert.strictEqual(mergeProviderSnapshot(prior, replacement).accountRateLimits, undefined);
+      });
+
+      it("does not borrow a non-canonical bucket's secondary reading for codex", () => {
+        const previous = mergeProviderAccountRateLimitSnapshot({
+          previous: undefined,
+          limitId: "reserve",
+          snapshot: { limitId: "reserve", secondary: { usedPercent: 90 } },
+          checkedAt: "2026-09-29T00:00:00.000Z",
+        });
+        const merged = mergeProviderAccountRateLimitSnapshot({
+          previous,
+          limitId: "codex",
+          snapshot: { limitId: "codex", primary: { usedPercent: 15 } },
+          checkedAt: "2026-09-29T00:01:00.000Z",
+        });
+        assert.strictEqual(merged.rateLimits.secondary, undefined);
+        assert.strictEqual(merged.rateLimitsByLimitId?.reserve?.secondary?.usedPercent, 90);
       });
 
       it("retains quota aliases across sparse updates without borrowing canonical credits", () => {
@@ -2366,7 +2475,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         assert.deepStrictEqual(merged.rateLimits, previous.rateLimits);
         assert.deepStrictEqual(merged.rateLimitsByLimitId?.reserve, {
           ...previous.rateLimitsByLimitId.reserve,
-          primary: { usedPercent: 0 },
+          primary: { usedPercent: 0, observedAt: "2026-09-29T00:01:00.000Z" },
         });
 
         const newBucket = mergeProviderAccountRateLimitSnapshot({
@@ -2377,7 +2486,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         });
         assert.deepStrictEqual(newBucket.rateLimitsByLimitId?.["another-alias"], {
           normalModelSlug: "gpt-6-sol",
-          primary: { usedPercent: 0 },
+          primary: { usedPercent: 0, observedAt: "2026-09-29T00:02:00.000Z" },
         });
       });
 
@@ -2861,16 +2970,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
               cachedProvider,
             ]);
+            const observedUsage = {
+              ...usageRefreshedProvider.accountRateLimits,
+              rateLimits: {
+                ...usageRefreshedProvider.accountRateLimits.rateLimits,
+                primary: {
+                  ...usageRefreshedProvider.accountRateLimits.rateLimits.primary,
+                  observedAt: usageRefreshedProvider.accountRateLimits.checkedAt,
+                },
+              },
+            };
             assert.deepStrictEqual(yield* registry.refreshInstanceAccountUsage(codexInstanceId), [
               {
                 ...usageRefreshedProvider,
+                accountRateLimits: observedUsage,
                 auth: { ...cachedProvider.auth, label: "ChatGPT Pro 100 Subscription" },
               },
             ]);
             assert.deepStrictEqual(yield* registry.refreshInstanceModels!(codexInstanceId), [
               {
                 ...modelRefreshedProvider,
-                accountRateLimits: usageRefreshedProvider.accountRateLimits,
+                accountRateLimits: observedUsage,
               },
             ]);
 
@@ -3422,9 +3542,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           const runtimeServices = yield* Layer.build(providerRegistryLayer).pipe(
             Scope.provide(scope),
           );
-          const runtimeServicesWithMutator = runtimeServices as unknown as Context.Context<
-            ProviderRegistry | ProviderInstanceRegistry | ProviderInstanceRegistryMutator
-          >;
 
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry;
@@ -3521,7 +3638,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             assert.include(spawnedBinaries, secondMissing);
             assert.deepStrictEqual(rejectedFixtureOperations, []);
             assert.deepStrictEqual(yield* fileSystem.readDirectory(isolatedCodexHome), []);
-          }).pipe(Effect.provide(runtimeServicesWithMutator));
+          }).pipe(Effect.provide(runtimeServices));
         }),
       );
     });

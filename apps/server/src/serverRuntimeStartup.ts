@@ -2,6 +2,7 @@ import {
   CommandId,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  isPluginProviderAccount,
   makeCafeThreadId,
   type ModelSelection,
   ProjectId,
@@ -201,11 +202,33 @@ export const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
                     settings,
                     providers,
                     projectDefaultModelSelection: existingProjectDefaultModelSelection,
-                  }),
+                  }).pipe(
+                    Effect.orElseSucceed(() => {
+                      // A native account can still be probing, suspended or revoked.
+                      // Leave the project open without stamping a different account
+                      // on its first chat. A later explicit choice can still create it.
+                      const assigned = [
+                        settings.defaultProviderInstanceId,
+                        existingProjectDefaultModelSelection?.instanceId,
+                      ].some(
+                        (id) =>
+                          id &&
+                          (isPluginProviderAccount(settings.providerInstances[id]?.config) ||
+                            providers.some(
+                              (entry) => entry.instanceId === id && entry.pluginDriver,
+                            )),
+                      );
+                      return assigned ? undefined : fallbackSelection;
+                    }),
+                  ),
                 ),
-                Effect.catch(() => Effect.succeed(fallbackSelection)),
+                Effect.orElseSucceed(() => undefined),
               )
             : fallbackSelection;
+        if (!threadModelSelection) {
+          bootstrapProjectId = nextProjectId;
+          return;
+        }
         yield* orchestrationEngine.dispatch({
           type: "thread.create",
           commandId: CommandId.make(crypto.randomUUID()),

@@ -10,7 +10,10 @@ import { ensureMacNotificationsAddon } from "./build-mac-notifications-addon.mjs
 import { ensureMacProviderDaemonControlHelper } from "./build-mac-provider-daemon-control-helper.mjs";
 import { linuxSafeStorageElectronArgs } from "./linux-safe-storage.mjs";
 import { forwardChromiumStderr } from "./chromium-tls-log-filter.mjs";
-import { DESKTOP_RESTART_EXISTING_FLAG } from "../src/app/DesktopProfileControl.ts";
+import {
+  DESKTOP_RESTART_EXISTING_FLAG,
+  isPluginControlFlag,
+} from "../src/app/DesktopProfileControl.ts";
 import { assertSourceDebugDesktopBuilds } from "../../../packages/shared/src/sourceDebugBuild.ts";
 import { buildDesktopChildEnv } from "./desktop-child-env.mjs";
 
@@ -82,6 +85,10 @@ export function resolveLaunchPlan({
   if (!hasDisplayServer(environment, platform)) {
     // This is a control request for Electron's existing userData-scoped owner,
     // not permission to start another writer when no desktop channel exists.
+    if (args.some(isPluginControlFlag))
+      throw new Error(
+        "Plugin recovery requires a graphical desktop session. No headless backend was started.",
+      );
     if (args.includes(DESKTOP_RESTART_EXISTING_FLAG)) {
       throw new Error(
         "A profile-specific desktop restart requires a graphical desktop session. No headless backend was started.",

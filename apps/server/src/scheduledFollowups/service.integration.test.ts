@@ -32,6 +32,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ServerConfig } from "../config.ts";
+import { BehaviorPlugins } from "../behaviorPlugins/BehaviorPlugins.ts";
+import { testPolicyCatalog } from "../orchestration/promptAdmission.testSupport.ts";
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../persistence/Layers/OrchestrationEventStore.ts";
@@ -98,7 +100,10 @@ const draft: ScheduledFollowupDraft = {
  * Provider inventory is synthetic. The fixture cannot launch a provider,
  * submit a message to one or read account credentials.
  */
-async function harness(persistence?: { readonly dbPath: string; readonly baseDir: string }) {
+async function harness(
+  persistence?: { readonly dbPath: string; readonly baseDir: string },
+  policies?: Layer.Layer<BehaviorPlugins>,
+) {
   let milliseconds = Date.parse(INITIAL);
   let providers = [
     provider("codex"),
@@ -119,6 +124,7 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
   };
   const orchestration = Layer.mergeAll(
     OrchestrationEngineLive.pipe(
+      Layer.provide(policies ?? Layer.empty),
       Layer.provide(OrchestrationProjectionSnapshotQueryLive),
       Layer.provide(OrchestrationProjectionPipelineLive),
     ),
@@ -989,6 +995,38 @@ describe("scheduled follow-up real-SQL service", () => {
     const prompt = `Explain \\[sec:VALUE] and use [CAFE_SECRET_${"a".repeat(32)}].`;
     const saved = await h.run(h.service.save({ ...draft, prompt, threadId }));
     expect(saved).toMatchObject({ prompt, state: "active" });
+  });
+
+  it("settles a policy refusal once without advancing the run count or sending a message", async () => {
+    const h = await harness(
+      undefined,
+      Layer.mock(BehaviorPlugins)({ wake: () => {}, current: () => testPolicyCatalog() }),
+    );
+    const threadId = await h.createThread("policy-scheduled");
+    const schedule = await h.run(h.service.save({ ...draft, threadId }));
+    h.setTime(FIVE_MINUTES);
+    await h.run(h.service.tick);
+    h.setTime("2026-10-04T00:15:00.000Z");
+    await h.run(h.service.tick);
+    const history = await h.history(schedule);
+    expect(history.runs).toMatchObject([
+      { state: "failed", errorCode: "policy-denied", intentSequence: null },
+    ]);
+    expect((await h.read(threadId)).schedules[0]).toMatchObject({
+      state: "needs_attention",
+      nextRunAt: null,
+      runCount: 0,
+    });
+    expect(
+      await h.run(h.sql`
+      SELECT error FROM orchestration_command_receipts WHERE command_id = ${history.runs[0]!.commandId}
+    `),
+    ).toEqual([{ error: "policy-denied:test-policy" }]);
+    expect(
+      await h.run(h.sql`
+      SELECT sequence FROM orchestration_events WHERE command_id = ${history.runs[0]!.commandId}
+    `),
+    ).toEqual([]);
   });
 
   it("stops a previously saved schedule holding a Cafe Secret value instead of waiting forever", async () => {

@@ -13,6 +13,8 @@ import {
 import { createPortal } from "react-dom";
 import { uiText } from "@cafecode/shared/i18n";
 
+import { usePluginLayout } from "~/renderPlugins/useRenderSlot";
+import { cn } from "~/lib/utils";
 import { useUiLocale } from "~/i18n";
 import {
   chatRightPanelWidthBounds,
@@ -43,16 +45,22 @@ function releaseResizeDrag(drag: ResizeDrag): void {
 /** One resize owner for the shared Tasks/plan column; its children keep their identity. */
 export const ResizableRightPanel = forwardRef<
   HTMLDivElement,
-  { children: ReactNode; defaultWidth?: number | undefined; preview?: { expanded: boolean } }
+  {
+    children: ReactNode;
+    defaultWidth?: number | undefined;
+    preview?: { kind: "file" | "plugin"; expanded: boolean; close: () => void };
+  }
 >(function ResizableRightPanel(
   { children, preview, defaultWidth = DEFAULT_CHAT_RIGHT_PANEL_WIDTH },
   ref,
 ) {
   const uiLocale = useUiLocale();
   const id = useId();
+  const layout = usePluginLayout();
+  const left = !preview && layout.rail === "left";
   const panel = useRef<HTMLDivElement>(null);
   const drag = useRef<ResizeDrag | null>(null);
-  // File previews borrow the resize behavior but never read or overwrite
+  // Transient panels borrow the resize behavior but never read or overwrite
   // the saved Tasks width. Expanding keeps the same mounted scroll owner.
   const sidebarWidth = useUiStateStore((state) => state.chatRightPanelWidth);
   const setSidebarWidth = useUiStateStore((state) => state.setChatRightPanelWidth);
@@ -124,8 +132,25 @@ export const ResizableRightPanel = forwardRef<
       id={id}
       tabIndex={-1}
       data-chat-right-column={preview ? undefined : "true"}
-      data-chat-file-panel={preview ? "true" : undefined}
-      className="relative flex min-h-0 shrink-0 flex-col border-l border-border-subtle bg-card animate-enter-from-end"
+      data-chat-file-panel={preview?.kind === "file" ? "true" : undefined}
+      data-chat-plugin-panel={preview?.kind === "plugin" ? "true" : undefined}
+      onKeyDown={(event) => {
+        if (
+          preview &&
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          !event.nativeEvent.isComposing &&
+          !document.fullscreenElement
+        ) {
+          event.stopPropagation();
+          event.preventDefault();
+          preview.close();
+        }
+      }}
+      className={cn(
+        "relative flex min-h-0 shrink-0 flex-col border-border-subtle bg-card",
+        left ? "order-first border-r animate-enter-from-start" : "border-l animate-enter-from-end",
+      )}
       style={{ width: preview?.expanded ? "100%" : width }}
     >
       <div
@@ -133,16 +158,21 @@ export const ResizableRightPanel = forwardRef<
         role="separator"
         tabIndex={0}
         aria-label={
-          preview
-            ? uiText("Resize file preview", undefined, undefined, uiLocale)
-            : uiText("Resize Sidebar", undefined, undefined, uiLocale)
+          preview?.kind === "plugin"
+            ? uiText("Resize plugin panel", undefined, undefined, uiLocale)
+            : preview
+              ? uiText("Resize file preview", undefined, undefined, uiLocale)
+              : uiText("Resize Sidebar", undefined, undefined, uiLocale)
         }
         aria-controls={id}
         aria-orientation="vertical"
         aria-valuemin={Math.round(bounds.min)}
         aria-valuemax={Math.round(bounds.max)}
         aria-valuenow={Math.round(width)}
-        className="no-drag absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px hover:before:bg-ring focus-visible:before:bg-ring"
+        className={cn(
+          left ? "-right-1" : "-left-1",
+          "no-drag absolute inset-y-0 z-20 w-2 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px hover:before:bg-ring focus-visible:before:bg-ring",
+        )}
         onPointerDown={(event) => {
           if (
             drag.current ||
@@ -175,7 +205,10 @@ export const ResizableRightPanel = forwardRef<
           const currentBounds = liveBounds.current;
           active.pendingWidth = Math.max(
             currentBounds.min,
-            Math.min(currentBounds.max, active.startWidth + active.startX - event.clientX),
+            Math.min(
+              currentBounds.max,
+              active.startWidth + (left ? -1 : 1) * (active.startX - event.clientX),
+            ),
           );
           if (active.frame !== null) return;
           active.frame = requestAnimationFrame(() => {
@@ -195,7 +228,7 @@ export const ResizableRightPanel = forwardRef<
             return;
           }
           if (event.altKey || event.ctrlKey || event.metaKey || drag.current) return;
-          const step = event.shiftKey ? 50 : 10;
+          const step = (left ? -1 : 1) * (event.shiftKey ? 50 : 10);
           const nextWidth =
             event.key === "ArrowLeft"
               ? width + step

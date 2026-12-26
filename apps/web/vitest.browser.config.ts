@@ -38,6 +38,9 @@ export default mergeConfig(
         "react-dom/client",
         "react/jsx-runtime",
         "react/jsx-dev-runtime",
+        // The optional terminal imports both after the owner's launch click.
+        "@xterm/xterm",
+        "@xterm/addon-fit",
         // Image-export validation is part of the passive artifact card graph.
         // Prebundle before its isolated motion fixture is collected, not after
         // a test starts; a late optimizer reload is not context isolation.
@@ -45,6 +48,15 @@ export default mergeConfig(
         // Settings test fixtures generate real plugin ZIPs in the browser.
         "fflate",
         "effect/Cron",
+        // The shared plugin panel host can switch to the file viewer in the
+        // reduced-motion project. Compile its Markdown and PDF graph up front.
+        "@base-ui/react/dialog",
+        "katex",
+        "pdfjs-dist",
+        "react-markdown",
+        "rehype-katex",
+        "remark-gfm",
+        "remark-math",
         // The private diagnostic reader also runs in the separate native
         // reduced-motion context. Prebundle its observed transitive graph
         // before collection: late discovery reloads that test iframe and is
@@ -64,6 +76,7 @@ export default mergeConfig(
         "@tanstack/react-router",
         "effect/Cause",
         "effect/Data",
+        "effect/Encoding",
         "effect/Exit",
         "effect/Latch",
         "effect/Layer",

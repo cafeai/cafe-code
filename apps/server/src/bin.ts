@@ -11,6 +11,7 @@ import { APPLICATION_VERSION } from "./applicationVersion.ts";
 import { authCommand } from "./cli/auth.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { killallCommand } from "./cli/killall.ts";
+import { pluginsCommand } from "./cli/plugins.ts";
 import { projectCommand } from "./cli/project.ts";
 import { providerDaemonCommand, providerSupervisorCommand } from "./cli/providerDaemon.ts";
 import { runServerCommand, serveCommand, startCommand } from "./cli/server.ts";
@@ -38,6 +39,7 @@ export const cli = Command.make("cafe-code", { ...sharedServerCommandFlags }).pi
     serveCommand,
     authCommand,
     killallCommand,
+    pluginsCommand,
     projectCommand,
     providerDaemonCommand,
     providerSupervisorCommand,
