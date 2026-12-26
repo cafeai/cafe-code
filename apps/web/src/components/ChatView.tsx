@@ -2412,8 +2412,14 @@ export default function ChatView(props: ChatViewProps) {
     if (routeKind !== "server") {
       return;
     }
-    return retainThreadDetailSubscription(environmentId, threadId);
-  }, [environmentId, routeKind, threadId]);
+    // Desk can keep a hidden queue host mounted. Only a visible pane
+    // starts the brief catch-up window when a reader returns.
+    return retainThreadDetailSubscription(
+      environmentId,
+      threadId,
+      pane.visible ? "timeline" : "observer",
+    );
+  }, [environmentId, pane.visible, routeKind, threadId]);
 
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const quotaConnectionStatus = useWsConnectionStatus();

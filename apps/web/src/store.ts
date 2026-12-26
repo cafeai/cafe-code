@@ -3784,6 +3784,7 @@ interface AppStore extends AppState {
     thread: OrchestrationThread,
     environmentId: EnvironmentId,
     snapshotSequence?: number,
+    catchUpEvents?: readonly OrchestrationEvent[],
   ) => void;
   evictServerThreadDetail: (threadId: ThreadId, environmentId: EnvironmentId) => void;
   applyOrchestrationEvent: (event: OrchestrationEvent, environmentId: EnvironmentId) => void;
@@ -3803,8 +3804,13 @@ export const useStore = create<AppStore>((set) => ({
     set((state) => removeEnvironmentState(state, environmentId)),
   syncServerShellSnapshot: (snapshot, environmentId) =>
     set((state) => syncServerShellSnapshot(state, snapshot, environmentId)),
-  syncServerThreadDetail: (thread, environmentId, snapshotSequence) =>
-    set((state) => syncServerThreadDetail(state, thread, environmentId, snapshotSequence)),
+  syncServerThreadDetail: (thread, environmentId, snapshotSequence, catchUpEvents = []) =>
+    set((state) => {
+      // Use the normal reducers inside one notification so subscribers never
+      // act on a stale intermediate turn between a snapshot and its live tail.
+      const baseline = syncServerThreadDetail(state, thread, environmentId, snapshotSequence);
+      return applyOrchestrationEvents(baseline, catchUpEvents, environmentId);
+    }),
   evictServerThreadDetail: (threadId, environmentId) =>
     set((state) => evictServerThreadDetail(state, threadId, environmentId)),
   applyOrchestrationEvent: (event, environmentId) =>

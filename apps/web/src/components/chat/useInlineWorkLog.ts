@@ -18,10 +18,40 @@ import {
   type WorkSlot,
 } from "./inlineWorkLog";
 
+// Read newest first, still one bounded RPC at a time. Returning to a long
+// turn shouldn't require a list re-layout between every pair of quick reads.
+const MAX_PAGES_PER_PUBLICATION = 4;
+const SUMMARY_HOLD_MS = 64;
+
+async function readSummaryPage(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  batch: readonly WorkSlot[],
+) {
+  try {
+    const api = readEnvironmentApi(environmentId);
+    if (!api) return;
+    const response = await api.orchestration.getThreadTurnWorkLogPresence({
+      threadId,
+      turnIds: [...new Set(batch.map((slot) => slot.turnId))],
+      workRanges: batch.map(({ turnId, workRange }) => ({ turnId, workRange })),
+    });
+    return checkedWorkSummaries(response, threadId, batch);
+  } catch {
+    // Keep the cursor fallback for just this page on a transport error.
+    return undefined;
+  }
+}
+
 /** Per-mounted-chat memory only. Never attach fetched history to the live store. */
 function newOwner(environmentId: EnvironmentId, threadId: ThreadId | null) {
   let pending = false;
   let mounted = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelPublication = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
   return {
     environmentId,
     threadId,
@@ -29,6 +59,7 @@ function newOwner(environmentId: EnvironmentId, threadId: ThreadId | null) {
       mounted = true;
       return () => {
         mounted = false;
+        cancelPublication();
       };
     },
     active: () => mounted,
@@ -38,7 +69,11 @@ function newOwner(environmentId: EnvironmentId, threadId: ThreadId | null) {
       return true;
     },
     finishRead: () => {
+      cancelPublication();
       pending = false;
+    },
+    schedulePublication: (publish: () => void) => {
+      timer ??= setTimeout(publish, SUMMARY_HOLD_MS);
     },
     visited: new Set<TurnId>(),
     expanded: new Map<string, WorkLogBookmark>(),
@@ -121,36 +156,47 @@ export function useInlineWorkLog(input: {
     for (const id of owner.expanded.keys()) if (!retainedIds.has(id)) owner.expanded.delete(id);
     for (const key of owner.refreshedThrough.keys())
       if (!retained.has(key)) owner.refreshedThrough.delete(key);
-    if (!threadId || !requests.length || !owner.startRead()) return;
-    const batch = requests.slice(-WORK_LOG_RANGE_MAX_COUNT);
-    for (const slot of batch) {
-      const tail = slot.live?.groupedEntries.findLast((entry) => !entry.subagent);
-      if (tail) owner.refreshedThrough.set(slot.key, tail.id);
-    }
+    if (!owner.threadId || !requests.length || !owner.startRead()) return;
+    const target = owner.threadId;
+
+    let stale = false;
+    const publishVerified = () => {
+      if (owner.active()) publish({ owner, summaries: new Map(owner.summaries) });
+    };
     void (async () => {
-      let accepted = false;
       try {
-        const api = readEnvironmentApi(environmentId);
-        if (!api) return;
-        const response = await api.orchestration.getThreadTurnWorkLogPresence({
-          threadId,
-          turnIds: [...new Set(batch.map((slot) => slot.turnId))],
-          workRanges: batch.map(({ turnId, workRange }) => ({ turnId, workRange })),
-        });
-        const verified = checkedWorkSummaries(response, threadId, batch);
-        if (!verified) return;
-        for (const [index, slot] of batch.entries())
-          owner.summaries.set(slot.key, verified[index]!);
-        accepted = true;
-      } catch {
-        // Preserve the cursor reader after a transport error.
+        for (let page = 0; page < MAX_PAGES_PER_PUBLICATION; page++) {
+          if (stale || !owner.active()) return;
+          const batch = requests.splice(Math.max(0, requests.length - WORK_LOG_RANGE_MAX_COUNT));
+          for (const slot of batch) {
+            const tail = slot.live?.groupedEntries.findLast((entry) => !entry.subagent);
+            if (tail) owner.refreshedThrough.set(slot.key, tail.id);
+          }
+          const verified = await readSummaryPage(owner.environmentId, target, batch);
+          if (!owner.active()) return;
+          if (!verified) {
+            // A failed page cannot invalidate its already verified neighbors.
+            for (const slot of batch) owner.unresolved.add(slot.key);
+            return;
+          }
+          for (const [index, slot] of batch.entries())
+            owner.summaries.set(slot.key, verified[index]!);
+          if (!requests.length || stale) return;
+          // Don't hide a fast first page behind a slow or stalled second one.
+          // New arrivals do not postpone this deadline or admit another reader.
+          owner.schedulePublication(publishVerified);
+        }
       } finally {
         owner.finishRead();
-        if (!accepted) for (const slot of batch) owner.unresolved.add(slot.key);
-        if (owner.active()) publish({ owner, summaries: new Map(owner.summaries) });
+        publishVerified();
       }
     })();
-  }, [owner, plans, rows, environmentId, threadId, rangeSupport, visits, receipt]);
+    return () => {
+      // A changed layout may finish its one outstanding read. Derive any
+      // further requests from the latest committed slots, never the old plan.
+      stale = true;
+    };
+  }, [owner, plans, rows, rangeSupport, visits, receipt]);
   return {
     rows: useMemo(
       () => placeWorkSlots(rows, plans, receipt.owner === owner ? receipt.summaries : new Map()),

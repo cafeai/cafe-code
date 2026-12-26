@@ -3,6 +3,7 @@ import { activateSavedRelay, pairSavedRelay } from "../relay/saved";
 import type { ActiveRelay } from "../relay/active";
 import { readSavedEnvironmentSecret } from "./catalog";
 import { uiText } from "@cafecode/shared/i18n";
+import { readLiveWorkObservation } from "@cafecode/shared/liveWork";
 import {
   type AuthSessionRole,
   type EnvironmentId,
@@ -124,7 +125,9 @@ type ThreadDetailSubscriptionEntry = {
   unsubscribe: () => void;
   unsubscribeConnectionListener: (() => void) | null;
   refCount: number;
+  timelineCount: number;
   lastAccessedAt: number;
+  catchUpUntil: number;
   evictionTimeoutId: ReturnType<typeof setTimeout> | null;
   snapshotAssembly: ThreadDetailSnapshotAssembly | null;
   snapshotVerificationInFlight: boolean;
@@ -189,8 +192,18 @@ const lastAppliedProjectionVersionByEnvironment = new Map<
   }
 >();
 const lastAppliedThreadDetailSequenceByKey = new Map<string, number>();
-const pendingThreadDetailEventsByEnvironment = new Map<EnvironmentId, OrchestrationEvent[]>();
-const pendingThreadDetailSequenceByKey = new Map<string, number>();
+// Each chat owns its pending sequence and deadline. A busy returning chat must
+// neither throttle another pane nor make it flush partial replay on every tick.
+interface PendingThreadDetail {
+  readonly entry: ThreadDetailSubscriptionEntry;
+  events: OrchestrationEvent[];
+  catchUpUntil: number;
+  bytes: number;
+}
+const pendingThreadDetailEventsByEnvironment = new Map<
+  EnvironmentId,
+  Map<ThreadId, PendingThreadDetail>
+>();
 let pendingThreadDetailFlushTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
 let activeService: EnvironmentServiceState | null = null;
@@ -208,6 +221,11 @@ let lastBrowserResumeReconnectAt = Number.NEGATIVE_INFINITY;
 const THREAD_DETAIL_SUBSCRIPTION_IDLE_EVICTION_MS = 15 * 60 * 1000;
 const MAX_CACHED_THREAD_DETAIL_SUBSCRIPTIONS = 32;
 const THREAD_DETAIL_UI_EVENT_BATCH_MS = 16;
+// Only dense bursts just after opening/rejoining qualify. A fixed deadline
+// lets an uninterrupted stream make progress, even without an idle gap.
+const THREAD_DETAIL_CATCH_UP_WINDOW_MS = 1_000;
+const THREAD_DETAIL_CATCH_UP_BATCH_MS = 4 * THREAD_DETAIL_UI_EVENT_BATCH_MS;
+const THREAD_DETAIL_CATCH_UP_MIN_EVENTS = 3;
 const THREAD_DETAIL_SNAPSHOT_RECOVERY_DELAY_MS = 1_000;
 const BROWSER_RESUME_RECONNECT_COOLDOWN_MS = 2_000;
 const INITIAL_SERVER_CONFIG_SNAPSHOT_WAIT_MS = 150;
@@ -376,31 +394,6 @@ function readLastAppliedThreadDetailSequence(
   );
 }
 
-function readPendingThreadDetailSequence(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-): number | null {
-  return (
-    pendingThreadDetailSequenceByKey.get(getThreadDetailSubscriptionKey(environmentId, threadId)) ??
-    null
-  );
-}
-
-function readLastAppliedOrPendingThreadDetailSequence(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-): number | null {
-  const applied = readLastAppliedThreadDetailSequence(environmentId, threadId);
-  const pending = readPendingThreadDetailSequence(environmentId, threadId);
-  if (applied === null) {
-    return pending;
-  }
-  if (pending === null) {
-    return applied;
-  }
-  return Math.max(applied, pending);
-}
-
 function shouldApplyThreadDetailSnapshot(input: {
   readonly current: number | null;
   readonly snapshot: Pick<OrchestrationThreadDetailSnapshot, "snapshotSequence">;
@@ -441,12 +434,6 @@ function scheduleThreadDetailEventFlush(): void {
 
 function clearPendingThreadDetailEventsForEnvironment(environmentId: EnvironmentId): void {
   pendingThreadDetailEventsByEnvironment.delete(environmentId);
-  const keyPrefix = `${environmentId}:`;
-  for (const key of Array.from(pendingThreadDetailSequenceByKey.keys())) {
-    if (key.startsWith(keyPrefix)) {
-      pendingThreadDetailSequenceByKey.delete(key);
-    }
-  }
 }
 
 function clearPendingThreadDetailEvents(): void {
@@ -455,73 +442,106 @@ function clearPendingThreadDetailEvents(): void {
     pendingThreadDetailFlushTimeoutId = null;
   }
   pendingThreadDetailEventsByEnvironment.clear();
-  pendingThreadDetailSequenceByKey.clear();
 }
 
-function enqueueThreadDetailEvent(event: OrchestrationEvent, environmentId: EnvironmentId): void {
-  if (event.aggregateKind !== "thread") {
-    applyRecoveredEventBatch([event], environmentId);
-    return;
+function isCatchUpContent(event: OrchestrationEvent): boolean {
+  // Anything outside this narrow list, including completion, permission,
+  // input and session changes, drains the entire prefix on the normal tick.
+  if (event.type === "thread.message-sent") {
+    return event.payload.role === "assistant" && event.payload.streaming;
   }
+  if (event.type !== "thread.activity-appended") return false;
+  const { activity } = event.payload;
+  return (
+    (activity.kind === "tool.started" ||
+      activity.kind === "tool.updated" ||
+      activity.kind === "tool.completed") &&
+    readLiveWorkObservation(activity) === null
+  );
+}
 
-  const threadId = ThreadId.make(event.aggregateId);
-  const current = readLastAppliedOrPendingThreadDetailSequence(environmentId, threadId);
+function enqueueThreadDetailEvent(
+  entry: ThreadDetailSubscriptionEntry,
+  event: OrchestrationEvent,
+): void {
+  const { environmentId, threadId } = entry;
+  const pending =
+    pendingThreadDetailEventsByEnvironment.get(environmentId) ??
+    new Map<ThreadId, PendingThreadDetail>();
+  let batch = pending.get(threadId);
+  const current =
+    batch?.events.at(-1)?.sequence ?? readLastAppliedThreadDetailSequence(environmentId, threadId);
   if (!shouldApplyThreadDetailEvent({ current, sequence: event.sequence })) {
     return;
   }
 
-  pendingThreadDetailSequenceByKey.set(
-    getThreadDetailSubscriptionKey(environmentId, threadId),
-    event.sequence,
-  );
-  const pendingEvents = pendingThreadDetailEventsByEnvironment.get(environmentId) ?? [];
-  pendingEvents.push(event);
-  pendingThreadDetailEventsByEnvironment.set(environmentId, pendingEvents);
+  if (!batch) {
+    const now = performance.now();
+    batch = {
+      entry,
+      events: [],
+      catchUpUntil:
+        entry.timelineCount > 0 && entry.catchUpUntil > now
+          ? Math.min(entry.catchUpUntil, now + THREAD_DETAIL_CATCH_UP_BATCH_MS)
+          : 0,
+      bytes: 0,
+    };
+    pending.set(threadId, batch);
+    pendingThreadDetailEventsByEnvironment.set(environmentId, pending);
+  }
+  batch.events.push(event);
+  if (batch.catchUpUntil > 0) {
+    // Charge only the optional longer hold. Ordinary streaming should never
+    // pay to serialize each incoming token a second time.
+    if (!isCatchUpContent(event)) batch.catchUpUntil = 0;
+    else batch.bytes += encodedJsonByteLength(event);
+  }
+  if (
+    batch.events.length >= PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxEvents ||
+    batch.bytes >= PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxBytes
+  ) {
+    // A large synchronous delivery or a throttled background timer must
+    // drain the queue without dropping events or waiting for another tick.
+    batch.catchUpUntil = 0;
+    flushPendingThreadDetailEvents();
+    return;
+  }
   scheduleThreadDetailEventFlush();
 }
 
 function flushPendingThreadDetailEvents(): void {
-  if (pendingThreadDetailEventsByEnvironment.size === 0) {
-    pendingThreadDetailSequenceByKey.clear();
-    return;
-  }
-
-  const batches = Array.from(pendingThreadDetailEventsByEnvironment.entries());
-  pendingThreadDetailEventsByEnvironment.clear();
-  pendingThreadDetailSequenceByKey.clear();
-
-  for (const [environmentId, events] of batches) {
+  const now = performance.now();
+  for (const [environmentId, pending] of pendingThreadDetailEventsByEnvironment) {
     const applicableEvents: OrchestrationEvent[] = [];
-    for (const event of events.toSorted((left, right) => left.sequence - right.sequence)) {
-      if (event.aggregateKind !== "thread") {
-        applicableEvents.push(event);
+    const ready: PendingThreadDetail[] = [];
+    for (const [threadId, batch] of pending) {
+      if (batch.catchUpUntil > now && batch.events.length >= THREAD_DETAIL_CATCH_UP_MIN_EVENTS) {
+        scheduleThreadDetailEventFlush();
         continue;
       }
-
-      const threadId = ThreadId.make(event.aggregateId);
-      const current = readLastAppliedThreadDetailSequence(environmentId, threadId);
-      if (shouldApplyThreadDetailEvent({ current, sequence: event.sequence })) {
-        applicableEvents.push(event);
-      }
+      pending.delete(threadId);
+      ready.push(batch);
+      applicableEvents.push(...batch.events);
     }
+    if (pending.size === 0) pendingThreadDetailEventsByEnvironment.delete(environmentId);
 
     if (applicableEvents.length === 0) {
       continue;
     }
 
+    // Keep the existing event order and coalescing barriers within each
+    // publication. The only frames held over are independent chat content.
+    applicableEvents.sort((left, right) => left.sequence - right.sequence);
     applyRecoveredEventBatch(applicableEvents, environmentId);
-    for (const event of applicableEvents) {
-      if (event.aggregateKind === "thread") {
-        const threadId = ThreadId.make(event.aggregateId);
-        // Do not re-seed the sequence watermark if applying this batch evicted
-        // or disposed the thread's detail subscription (for example, when an
-        // over-capacity background thread settles to idle); otherwise reopening
-        // it at the same snapshotSequence would be rejected as stale.
-        if (
-          threadDetailSubscriptions.has(getThreadDetailSubscriptionKey(environmentId, threadId))
-        ) {
-          markAppliedThreadDetailSequence(environmentId, threadId, event.sequence);
-        }
+    // Admission is strictly increasing per chat. Advance once per owner;
+    // publishing can evict a background chat or replace its subscription.
+    for (const { entry, events } of ready) {
+      const { threadId } = entry;
+      if (
+        threadDetailSubscriptions.get(getThreadDetailSubscriptionKey(environmentId, threadId)) ===
+        entry
+      ) {
+        markAppliedThreadDetailSequence(environmentId, threadId, events.at(-1)!.sequence);
       }
     }
   }
@@ -530,16 +550,42 @@ function flushPendingThreadDetailEvents(): void {
 function applyThreadDetailSnapshot(
   entry: ThreadDetailSubscriptionEntry,
   snapshot: OrchestrationThreadDetailSnapshot,
+  bufferedEvents: readonly OrchestrationEvent[] = [],
 ): void {
   const current = readLastAppliedThreadDetailSequence(entry.environmentId, entry.threadId);
   if (!shouldApplyThreadDetailSnapshot({ current, snapshot })) {
+    for (const event of bufferedEvents) enqueueThreadDetailEvent(entry, event);
     return;
   }
 
-  useStore
-    .getState()
-    .syncServerThreadDetail(snapshot.thread, entry.environmentId, snapshot.snapshotSequence);
-  markAppliedThreadDetailSequence(entry.environmentId, entry.threadId, snapshot.snapshotSequence);
+  // During digest verification a busy chat can already have moved on. Fold
+  // its pending frame and verified buffer into the baseline *before* the
+  // store notifies React. A newer snapshot supersedes only its own prefix.
+  const { environmentId, threadId } = entry;
+  const queued = takePendingThreadDetailEvents(environmentId, threadId);
+  let sequence = snapshot.snapshotSequence;
+  const tail: OrchestrationEvent[] = [];
+  for (const events of [queued, bufferedEvents]) {
+    for (const event of events) {
+      if (
+        event.aggregateKind !== "thread" ||
+        event.aggregateId !== threadId ||
+        event.sequence <= sequence
+      )
+        continue;
+      tail.push(event);
+      sequence = event.sequence;
+    }
+  }
+  entry.catchUpUntil = performance.now() + THREAD_DETAIL_CATCH_UP_WINDOW_MS;
+  if (tail.length) applyRecoveredEventBatch(tail, environmentId, snapshot);
+  else useStore.getState().syncServerThreadDetail(snapshot.thread, environmentId, sequence);
+  // Reconciliation of the combined result can evict an unretained chat.
+  if (
+    threadDetailSubscriptions.get(getThreadDetailSubscriptionKey(environmentId, threadId)) === entry
+  ) {
+    markAppliedThreadDetailSequence(environmentId, threadId, sequence);
+  }
 }
 
 function resetThreadDetailSnapshotHydration(entry: ThreadDetailSubscriptionEntry): void {
@@ -670,14 +716,11 @@ function receiveThreadDetailSnapshotChunk(
           return;
         }
 
-        applyThreadDetailSnapshot(entry, snapshot);
         entry.snapshotVerificationInFlight = false;
         const bufferedEvents = entry.bufferedSnapshotEvents;
         entry.bufferedSnapshotEvents = [];
         entry.bufferedSnapshotEventBytes = 0;
-        for (const event of bufferedEvents) {
-          applyEnvironmentThreadDetailEvent(event, entry.environmentId);
-        }
+        applyThreadDetailSnapshot(entry, snapshot, bufferedEvents);
       })
       .catch(() => {
         if (entry.snapshotGeneration === generation) {
@@ -801,10 +844,19 @@ function attachThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry): b
   }
 
   resetThreadDetailSnapshotHydration(entry);
-  entry.unsubscribe = connection.client.orchestration.subscribeThread(
+  // A retained entry can be attached to a new connection while the previous
+  // transport still has queued callbacks. Retire the exact listener before
+  // unsubscribe so a late frame cannot seed its replacement's batch.
+  let listening = true;
+  const unsubscribe = connection.client.orchestration.subscribeThread(
     { threadId: entry.threadId },
     (item) => {
+      if (!listening || entry.snapshotRecoveryTimeoutId !== null) return;
       if (item.kind === "snapshot") {
+        if (item.snapshot.thread.id !== entry.threadId) {
+          scheduleThreadDetailSnapshotRecovery(entry, "assembly-invalid");
+          return;
+        }
         resetThreadDetailSnapshotHydration(entry);
         applyThreadDetailSnapshot(entry, item.snapshot);
         return;
@@ -813,10 +865,19 @@ function attachThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry): b
         receiveThreadDetailSnapshotChunk(entry, item);
         return;
       }
-      if (bufferThreadDetailEventDuringSnapshot(entry, item.event)) {
+      const event = item.event;
+      if (
+        event.aggregateKind !== "thread" ||
+        event.aggregateId !== entry.threadId ||
+        ("threadId" in event.payload && event.payload.threadId !== entry.threadId)
+      ) {
+        scheduleThreadDetailSnapshotRecovery(entry, "assembly-invalid");
         return;
       }
-      applyEnvironmentThreadDetailEvent(item.event, entry.environmentId);
+      if (bufferThreadDetailEventDuringSnapshot(entry, event)) {
+        return;
+      }
+      enqueueThreadDetailEvent(entry, event);
     },
     {
       // Detail streams carry assistant text, tool logs, and turn terminal
@@ -825,6 +886,17 @@ function attachThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry): b
       retryNonTransportErrors: true,
     },
   );
+  // A synchronous first item can already have requested recovery before
+  // subscribeThread hands us its cleanup function.
+  if (entry.snapshotRecoveryTimeoutId !== null) {
+    listening = false;
+    unsubscribe();
+    return true;
+  }
+  entry.unsubscribe = () => {
+    listening = false;
+    unsubscribe();
+  };
   return true;
 }
 
@@ -841,24 +913,15 @@ function watchThreadDetailSubscriptionConnection(entry: ThreadDetailSubscription
   attachThreadDetailSubscription(entry);
 }
 
-function clearPendingThreadDetailEventsForThread(
+function takePendingThreadDetailEvents(
   environmentId: EnvironmentId,
   threadId: ThreadId,
-): void {
-  const key = getThreadDetailSubscriptionKey(environmentId, threadId);
-  pendingThreadDetailSequenceByKey.delete(key);
-  const pendingEvents = pendingThreadDetailEventsByEnvironment.get(environmentId);
-  if (!pendingEvents) {
-    return;
-  }
-  const remaining = pendingEvents.filter(
-    (event) => !(event.aggregateKind === "thread" && event.aggregateId === threadId),
-  );
-  if (remaining.length === 0) {
-    pendingThreadDetailEventsByEnvironment.delete(environmentId);
-  } else if (remaining.length !== pendingEvents.length) {
-    pendingThreadDetailEventsByEnvironment.set(environmentId, remaining);
-  }
+): OrchestrationEvent[] {
+  const pending = pendingThreadDetailEventsByEnvironment.get(environmentId);
+  const batch = pending?.get(threadId);
+  pending?.delete(threadId);
+  if (pending?.size === 0) pendingThreadDetailEventsByEnvironment.delete(environmentId);
+  return batch?.events ?? [];
 }
 
 function disposeThreadDetailSubscriptionByKey(key: string): boolean {
@@ -879,7 +942,7 @@ function disposeThreadDetailSubscriptionByKey(key: string): boolean {
   // slices so reopening the thread later hydrates cleanly from a fresh
   // snapshot without retaining unbounded closed-thread transcripts in RAM.
   lastAppliedThreadDetailSequenceByKey.delete(key);
-  clearPendingThreadDetailEventsForThread(entry.environmentId, entry.threadId);
+  takePendingThreadDetailEvents(entry.environmentId, entry.threadId);
   useStore.getState().evictServerThreadDetail?.(entry.threadId, entry.environmentId);
   return true;
 }
@@ -893,6 +956,7 @@ function disposeThreadDetailSubscriptionsForEnvironment(environmentId: Environme
 }
 
 function detachThreadDetailSubscriptionsForEnvironment(environmentId: EnvironmentId): void {
+  clearPendingThreadDetailEventsForEnvironment(environmentId);
   for (const entry of threadDetailSubscriptions.values()) {
     if (entry.environmentId !== environmentId) {
       continue;
@@ -1004,38 +1068,19 @@ function reconcileThreadDetailSubscriptionEvictionForEnvironment(
 export function retainThreadDetailSubscription(
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  usage: "observer" | "timeline" = "observer",
 ): () => void {
   const key = getThreadDetailSubscriptionKey(environmentId, threadId);
   const existing = threadDetailSubscriptions.get(key);
-  if (existing) {
-    clearThreadDetailSubscriptionEviction(existing);
-    existing.refCount += 1;
-    existing.lastAccessedAt = Date.now();
-    if (!attachThreadDetailSubscription(existing)) {
-      watchThreadDetailSubscriptionConnection(existing);
-    }
-    let released = false;
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      existing.refCount = Math.max(0, existing.refCount - 1);
-      existing.lastAccessedAt = Date.now();
-      if (existing.refCount === 0) {
-        reconcileThreadDetailSubscriptionEvictionState(existing);
-        evictIdleThreadDetailSubscriptionsToCapacity();
-      }
-    };
-  }
-
-  const entry: ThreadDetailSubscriptionEntry = {
+  const entry: ThreadDetailSubscriptionEntry = existing ?? {
     environmentId,
     threadId,
     unsubscribe: NOOP,
     unsubscribeConnectionListener: null,
-    refCount: 1,
+    refCount: 0,
+    timelineCount: 0,
     lastAccessedAt: Date.now(),
+    catchUpUntil: 0,
     evictionTimeoutId: null,
     snapshotAssembly: null,
     snapshotVerificationInFlight: false,
@@ -1044,11 +1089,26 @@ export function retainThreadDetailSubscription(
     bufferedSnapshotEventBytes: 0,
     snapshotRecoveryTimeoutId: null,
   };
-  threadDetailSubscriptions.set(key, entry);
+  if (existing) {
+    clearThreadDetailSubscriptionEviction(entry);
+    entry.lastAccessedAt = Date.now();
+  } else {
+    threadDetailSubscriptions.set(key, entry);
+  }
+  entry.refCount++;
+  // Follow-up queues, metadata dialogs and Atrium also retain the stream.
+  // A chat can become visible after hours away without ever dropping its
+  // last observer. Only the first visible pane begins a return window.
+  if (usage === "timeline") {
+    if (entry.timelineCount === 0) {
+      entry.catchUpUntil = performance.now() + THREAD_DETAIL_CATCH_UP_WINDOW_MS;
+    }
+    entry.timelineCount++;
+  }
   if (!attachThreadDetailSubscription(entry)) {
     watchThreadDetailSubscriptionConnection(entry);
   }
-  evictIdleThreadDetailSubscriptionsToCapacity();
+  if (!existing) evictIdleThreadDetailSubscriptionsToCapacity();
 
   let released = false;
   return () => {
@@ -1057,6 +1117,7 @@ export function retainThreadDetailSubscription(
     }
     released = true;
     entry.refCount = Math.max(0, entry.refCount - 1);
+    if (usage === "timeline") entry.timelineCount--;
     entry.lastAccessedAt = Date.now();
     if (entry.refCount === 0) {
       reconcileThreadDetailSubscriptionEvictionState(entry);
@@ -1256,6 +1317,7 @@ function reconcileSnapshotDerivedState() {
 function applyRecoveredEventBatch(
   events: ReadonlyArray<OrchestrationEvent>,
   environmentId: EnvironmentId,
+  snapshot?: OrchestrationThreadDetailSnapshot,
 ) {
   if (events.length === 0) {
     return;
@@ -1275,7 +1337,13 @@ function applyRecoveredEventBatch(
     void activeService?.queryInvalidationThrottler.maybeExecute();
   }
 
-  useStore.getState().applyOrchestrationEvents(uiEvents, environmentId);
+  if (snapshot) {
+    useStore
+      .getState()
+      .syncServerThreadDetail(snapshot.thread, environmentId, snapshot.snapshotSequence, uiEvents);
+  } else {
+    useStore.getState().applyOrchestrationEvents(uiEvents, environmentId);
+  }
   if (needsProjectUiSync) {
     syncProjectUiFromStore();
   }
@@ -1311,13 +1379,6 @@ function applyRecoveredEventBatch(
     }
   }
   reconcileThreadDetailSubscriptionEvictionForEnvironment(environmentId);
-}
-
-function applyEnvironmentThreadDetailEvent(
-  event: OrchestrationEvent,
-  environmentId: EnvironmentId,
-) {
-  enqueueThreadDetailEvent(event, environmentId);
 }
 
 function applyShellEvent(event: OrchestrationShellStreamEvent, environmentId: EnvironmentId) {
@@ -1649,7 +1710,6 @@ async function removeConnection(environmentId: EnvironmentId): Promise<boolean> 
   }
 
   lastAppliedProjectionVersionByEnvironment.delete(environmentId);
-  clearPendingThreadDetailEventsForEnvironment(environmentId);
   environmentConnections.delete(environmentId);
   emitEnvironmentConnectionRegistryChange();
   detachThreadDetailSubscriptionsForEnvironment(environmentId);
