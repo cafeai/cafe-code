@@ -15,7 +15,11 @@ import {
   type WorkLogRangeSummary,
 } from "@cafecode/contracts";
 import { CLAUDE_STEER_PROCESSING_TASK_PREFIX } from "@cafecode/shared/providerWorkLog";
-import { formatMcpToolCallDetail, toolActivityPreviewLine } from "@cafecode/shared/toolActivity";
+import {
+  formatMcpToolCallDetail,
+  readCodexWebActivity,
+  toolActivityPreviewLine,
+} from "@cafecode/shared/toolActivity";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -293,6 +297,25 @@ export function makeWorkLogRangeQuery(
   const textAt = (path: string) => sql`CASE WHEN json_type(a.payload_json, ${path}) = 'text'
     THEN substr(json_extract(a.payload_json, ${path}), 1, ${PREVIEW_SOURCE_MAX_LENGTH}) END`;
   const isTool = sql`s.kind IN ('tool.started','tool.updated','tool.completed')`;
+  // Project only bounded invocation fields from the selected rows. The
+  // adjacent results array can be large and is never part of a preview.
+  const webItem = sql`CASE WHEN ${isTool}
+    AND json_extract(a.payload_json, '$.itemType') = 'web_search'
+    AND json_extract(a.payload_json, '$.data.item.type') = 'webSearch'
+    THEN json_object(
+      'type', 'webSearch', 'query', ${textAt("$.data.item.query")},
+      'action', json_object(
+        'type', ${textAt("$.data.item.action.type")},
+        'url', ${textAt("$.data.item.action.url")},
+        'pattern', ${textAt("$.data.item.action.pattern")},
+        'query', ${textAt("$.data.item.action.query")},
+        'queries', json_array(
+          ${textAt("$.data.item.action.queries[0]")},
+          ${textAt("$.data.item.action.queries[1]")},
+          ${textAt("$.data.item.action.queries[2]")}
+        )
+      )
+    ) END`;
   // Codex names a file change only by its paths. Show the first and count the
   // others, as in "/repo/README.md +2".
   const changedFile = sql`${textAt("$.data.item.changes[0].path")} || CASE
@@ -370,6 +393,7 @@ export function makeWorkLogRangeQuery(
             description: Schema.NullOr(Schema.String),
             command: Schema.NullOr(Schema.String),
             detail: Schema.NullOr(Schema.String),
+            webItem: Schema.Unknown,
             mcpServer: Schema.NullOr(Schema.String),
             mcpTool: Schema.NullOr(Schema.String),
             mcpArguments: Schema.Unknown,
@@ -384,6 +408,7 @@ export function makeWorkLogRangeQuery(
           'id', activity_id, 'kind', kind, 'createdAt', created_at, 'failed', failed,
           'operationId', operation_id, 'label', label, 'itemType', item_type,
           'toolName', tool_name, 'description', description, 'command', command, 'detail', detail,
+          'webItem', json(web_item),
           'mcpServer', mcp_server, 'mcpTool', mcp_tool, 'mcpArguments', mcp_arguments
         ))
         FROM (
@@ -430,6 +455,7 @@ export function makeWorkLogRangeQuery(
               WHEN s.kind IN ('task.started','task.progress','task.completed')
                 THEN COALESCE(${textAt("$.summary")}, ${textAt("$.detail")})
               END AS detail,
+            ${webItem} AS web_item,
             CASE WHEN ${needsAcpMcpFallbackDetail} THEN ${acpMcpServer} END AS mcp_server,
             CASE WHEN ${needsAcpMcpFallbackDetail} THEN ${acpMcpTool} END AS mcp_tool,
             CASE WHEN ${needsAcpMcpFallbackDetail}
@@ -463,6 +489,7 @@ export function makeWorkLogRangeQuery(
             operationId,
             itemType,
             toolName,
+            webItem,
             mcpServer,
             mcpTool,
             mcpArguments,
@@ -476,13 +503,16 @@ export function makeWorkLogRangeQuery(
                     arguments: parseBoundedMcpArguments(mcpArguments),
                   })
                 : undefined;
-            const detail = toolActivityPreviewLine(
-              {
-                ...invocation,
-                detail: invocation.detail ?? mcpFallbackDetail ?? null,
-              },
-              WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
-            );
+            const web = readCodexWebActivity(webItem, WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH);
+            const detail = web
+              ? web.detail
+              : toolActivityPreviewLine(
+                  {
+                    ...invocation,
+                    detail: invocation.detail ?? mcpFallbackDetail ?? null,
+                  },
+                  WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
+                );
             return {
               id,
               kind,
@@ -496,6 +526,7 @@ export function makeWorkLogRangeQuery(
                   : { toolCallId: operationId }),
               ...(itemType !== null && isToolLifecycleItemType(itemType) ? { itemType } : {}),
               ...(isToolName(toolName) ? { toolName } : {}),
+              ...(web ? { webAction: web.action } : {}),
               ...(detail === undefined ? {} : { detail }),
             };
           },

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   deriveToolActivityPresentation,
   extractAcpMcpToolCall,
+  readCodexWebActivity,
   summarizeToolArguments,
   toolActivityPreviewLine,
 } from "./toolActivity.ts";
@@ -10,7 +11,52 @@ import {
 const shortLine = (input: Parameters<typeof toolActivityPreviewLine>[0]) =>
   toolActivityPreviewLine(input, 40);
 
+const codexWebItem = (action: unknown, query = "first ...") => ({
+  type: "webSearch",
+  query,
+  action,
+  get results(): never {
+    throw new Error("results must stay private");
+  },
+});
+
 describe("toolActivity", () => {
+  it("takes native web previews only from the bounded request fields", () => {
+    const queries = ["first", "sk-private-example-value-1234567890", "third\nline", "fourth"];
+    expect(readCodexWebActivity(codexWebItem({ type: "search", queries }))).toEqual({
+      action: "search",
+      detail: "first · [redacted] · third line",
+    });
+    expect(readCodexWebActivity(codexWebItem(null))).toEqual({
+      action: "browse",
+      detail: "first ...",
+    });
+    expect(readCodexWebActivity(codexWebItem({ type: "search", query: "single" }))?.detail).toBe(
+      "single",
+    );
+    expect(
+      readCodexWebActivity(
+        codexWebItem({ type: "findInPage", pattern: "\u202e" + "x".repeat(50_000) }),
+      )?.detail,
+    ).toBe("x".repeat(399) + "…");
+    expect(readCodexWebActivity({ type: "other", action: { type: "search" } })).toBeUndefined();
+  });
+
+  it("shows page locations without credentials, parameters, fragments or internal references", () => {
+    const address = "https://alice:password@example.org/page?key=private#secret";
+    expect(readCodexWebActivity(codexWebItem({ type: "openPage", url: address }, address))).toEqual(
+      {
+        action: "openPage",
+        detail: "https://example.org/page",
+      },
+    );
+    for (const url of ["turn0search1", "file:///private", "https://[invalid"]) {
+      expect(
+        readCodexWebActivity(codexWebItem({ type: "openPage", url }, url))?.detail,
+      ).toBeUndefined();
+    }
+  });
+
   it("normalizes command tools to a stable ran-command label", () => {
     expect(
       deriveToolActivityPresentation({

@@ -861,6 +861,8 @@ const workLogPreviewLine = (maximum: number) =>
   );
 
 export const WorkLogToolName = Schema.String.check(Schema.isPattern(/^[\w.-]{1,160}$/));
+export const WorkLogWebAction = Schema.Literals(["search", "openPage", "findInPage", "browse"]);
+export type WorkLogWebAction = typeof WorkLogWebAction.Type;
 
 // Collapsed cards carry bounded lines only: a label plus the start of the
 // command, path, query or public summary it names. Output, results, payloads
@@ -878,12 +880,19 @@ export const WorkLogPreviewItem = Schema.Struct({
   itemType: Schema.optional(workLogPreviewLine(64)),
   // Gives a known MCP action the same readable title as its live row.
   toolName: Schema.optional(WorkLogToolName),
+  // A native web tool can search, open a page, or find text within it.
+  webAction: Schema.optional(WorkLogWebAction),
   failed: Schema.Boolean,
   label: workLogPreviewLine(WORK_LOG_PREVIEW_LABEL_MAX_LENGTH),
   detail: Schema.optional(workLogPreviewLine(WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH)),
 }).check(
   Schema.makeFilter((item) => item.operationId === undefined || item.kind === "reasoning.summary"),
   Schema.makeFilter((item) => item.toolCallId === undefined || /^(?:tool|task)\./u.test(item.kind)),
+  Schema.makeFilter(
+    (item) =>
+      item.webAction === undefined ||
+      (item.itemType === "web_search" && item.kind.startsWith("tool.")),
+  ),
 );
 export type WorkLogPreviewItem = typeof WorkLogPreviewItem.Type;
 

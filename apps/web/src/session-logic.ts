@@ -33,6 +33,7 @@ import {
   classifySearchToolActivity,
   extractAcpMcpToolCall,
   formatMcpToolCallDetail,
+  readCodexWebActivity,
   summarizeToolArguments,
   unwrapKnownShellCommandWrapper,
 } from "@cafecode/shared/toolActivity";
@@ -67,10 +68,10 @@ import {
 } from "./codexMcpPresentation";
 import {
   readWebMcpInvocation,
-  webMcpHistoryTitle,
-  type WebMcpHistoryAction,
-  type WebMcpInvocation,
-} from "./webMcpPresentation";
+  webHistoryTitle,
+  type WebHistoryAction,
+  type WebInvocation,
+} from "./webActivityPresentation";
 import {
   readClaudeCommandInspection,
   readProviderPublicSummary,
@@ -150,9 +151,9 @@ export interface WorkLogEntry {
   tone: "thinking" | "tool" | "info" | "error";
   toolTitle?: string;
   displayToolTitle?: string;
-  /** Fixed presentation from observed MCP lifecycle metadata, never authority. */
+  /** Fixed presentation from observed tool lifecycle metadata, never authority. */
   cafeMcp?: CafeMcpHistoryAction;
-  webMcp?: WebMcpHistoryAction;
+  webAction?: WebHistoryAction;
   codexMcp?: CodexMcpHistoryAction;
   /** Present only for a currently running, exactly matched MCP call. */
   mcpProgress?: string;
@@ -208,7 +209,7 @@ export function workLogDisplayLabel(entry: WorkLogEntry): string {
 
 export function workLogDisplayToolTitle(entry: WorkLogEntry): string | undefined {
   if (entry.cafeMcp) return cafeMcpHistoryTitle(entry.cafeMcp);
-  if (entry.webMcp) return webMcpHistoryTitle(entry.webMcp);
+  if (entry.webAction) return webHistoryTitle(entry.webAction);
   if (entry.codexMcp) return codexMcpHistoryTitle(entry.codexMcp);
   // Resolve the current canonical lifecycle result after folding. Storing only
   // the start's display title would survive a later canonical completion.
@@ -256,7 +257,7 @@ interface DerivedWorkLogEntry extends WorkLogEntry {
   cafeMcpTool?: CafeMcpTool | null;
   cafeMcpPreview?: string;
   cafeMcpFailed?: boolean;
-  webMcpInvocation?: WebMcpInvocation | null;
+  webInvocation?: WebInvocation | null;
   codexMcpInvocation?: CodexMcpInvocation | null;
 }
 
@@ -1083,7 +1084,7 @@ export function deriveWorkLogEntries(
       cafeMcpTool,
       cafeMcpPreview,
       cafeMcpFailed,
-      webMcpInvocation,
+      webInvocation,
       codexMcpInvocation,
       ...entry
     }) => ({
@@ -1103,13 +1104,13 @@ export function deriveWorkLogEntries(
             },
           }
         : {}),
-      ...(webMcpInvocation
+      ...(webInvocation
         ? {
-            webMcp: {
-              action: webMcpInvocation.action ?? "browse",
-              ...(webMcpInvocation.preview ? { preview: webMcpInvocation.preview } : {}),
+            webAction: {
+              action: webInvocation.action ?? "browse",
+              ...(webInvocation.preview ? { preview: webInvocation.preview } : {}),
               state:
-                webMcpInvocation.failed || operationStatus === "failed" || entry.tone === "error"
+                webInvocation.failed || operationStatus === "failed" || entry.tone === "error"
                   ? ("failed" as const)
                   : activityKind === "tool.completed" || operationStatus === "completed"
                     ? ("completed" as const)
@@ -1686,14 +1687,22 @@ function toDerivedWorkLogEntry(
       ? payload.detail
       : null;
   const taskLabel = taskSummary || taskDetailAsLabel;
-  const detail = isTaskActivity
-    ? !taskDetailAsLabel &&
-      payload &&
-      typeof payload.detail === "string" &&
-      payload.detail.length > 0
-      ? stripTrailingExitCode(payload.detail).output
-      : null
-    : extractActivityDetail(activity.kind, payload, title ?? effectiveSummary);
+  // A retained Codex detail can be a quoted pattern or a shortened first
+  // query. Resolve the native action before the generic detail fallback.
+  const nativeWeb =
+    rawItemType === "web_search" && isCollapsibleToolLifecycleActivity(activity.kind)
+      ? readCodexWebActivity(rawData?.item)
+      : undefined;
+  const detail = nativeWeb
+    ? nativeWeb.detail
+    : isTaskActivity
+      ? !taskDetailAsLabel &&
+        payload &&
+        typeof payload.detail === "string" &&
+        payload.detail.length > 0
+        ? stripTrailingExitCode(payload.detail).output
+        : null
+      : extractActivityDetail(activity.kind, payload, title ?? effectiveSummary);
   const toolCallId =
     readWorkLogOperationIdentity(effectiveActivity)?.id ??
     (isTaskActivity ? null : extractToolCallId(payload));
@@ -1704,7 +1713,13 @@ function toDerivedWorkLogEntry(
   const itemStatus = asTrimmedString(item?.status);
   const exitCode = extractExitCode(payload);
   const cafeMcp = readCafeMcpInvocation(payload);
-  const webMcpInvocation = readWebMcpInvocation(payload);
+  const webInvocation: WebInvocation | null | undefined = nativeWeb
+    ? {
+        action: nativeWeb.action,
+        ...(nativeWeb.detail ? { preview: nativeWeb.detail } : {}),
+        failed: payload?.status === "failed" || payload?.status === "declined",
+      }
+    : readWebMcpInvocation(payload);
   const codexMcpInvocation = readCodexMcpInvocation(payload);
   const entryTone: WorkLogEntry["tone"] =
     activity.kind === "task.progress"
@@ -1729,7 +1744,7 @@ function toDerivedWorkLogEntry(
         itemStatus === "declined")) ||
     (itemType === "file_change" && (itemStatus === "failed" || itemStatus === "declined")) ||
     Boolean(cafeMcp?.failed) ||
-    Boolean(webMcpInvocation?.failed) ||
+    Boolean(webInvocation?.failed) ||
     Boolean(codexMcpInvocation?.failed) ||
     ((itemType === "mcp_tool_call" || itemType === "dynamic_tool_call") &&
       isMcpToolPayloadFailed(payload, item, undefined));
@@ -1811,9 +1826,9 @@ function toDerivedWorkLogEntry(
     if (cafeMcp.preview) entry.cafeMcpPreview = cafeMcp.preview;
     entry.cafeMcpFailed = cafeMcp.failed;
   }
-  if (webMcpInvocation !== undefined) entry.webMcpInvocation = webMcpInvocation;
+  if (webInvocation !== undefined) entry.webInvocation = webInvocation;
   if (codexMcpInvocation !== undefined) entry.codexMcpInvocation = codexMcpInvocation;
-  if (itemType === "web_search") {
+  if (itemType === "web_search" && !nativeWeb) {
     const nativeToolName = asRecord(payload?.data)?.nativeToolName;
     if (title === "Searched the web" || nativeToolName === "web_search") {
       entry.displayToolTitle = uiText("Searched the web");
@@ -2170,7 +2185,7 @@ function mergeDerivedWorkLogEntries(
     !next.failed &&
     next.tone !== "error" &&
     !next.cafeMcpFailed &&
-    !next.webMcpInvocation?.failed &&
+    !next.webInvocation?.failed &&
     !next.codexMcpInvocation?.failed;
   const resolvedFailed = nextExplicitSuccess
     ? undefined
@@ -2201,16 +2216,16 @@ function mergeDerivedWorkLogEntries(
       ? undefined
       : (next.cafeMcpPreview ??
         (cafeMcpTool === previous.cafeMcpTool ? previous.cafeMcpPreview : undefined));
-  const webMcpInvocation =
-    next.webMcpInvocation === undefined
+  const webInvocation =
+    next.webInvocation === undefined
       ? itemTypeChanged
         ? null
-        : previous.webMcpInvocation
-      : next.webMcpInvocation === null
+        : previous.webInvocation
+      : next.webInvocation === null
         ? null
         : {
-            ...(next.webMcpInvocation.action === undefined ? previous.webMcpInvocation : {}),
-            ...next.webMcpInvocation,
+            ...(next.webInvocation.action === undefined ? previous.webInvocation : {}),
+            ...next.webInvocation,
           };
   const codexMcpInvocation =
     next.codexMcpInvocation === undefined
@@ -2251,7 +2266,7 @@ function mergeDerivedWorkLogEntries(
     ...(resolvedFailureDetailTruncated ? { failureDetailTruncated: true } : {}),
     ...(cafeMcpTool !== undefined ? { cafeMcpTool } : {}),
     ...(cafeMcpPreview !== undefined ? { cafeMcpPreview } : {}),
-    ...(webMcpInvocation !== undefined ? { webMcpInvocation } : {}),
+    ...(webInvocation !== undefined ? { webInvocation } : {}),
     ...(codexMcpInvocation !== undefined ? { codexMcpInvocation } : {}),
     ...(displayToolTitle !== undefined ? { displayToolTitle } : {}),
     ...(detail ? { detail } : {}),
@@ -2590,8 +2605,7 @@ function extractToolDetail(
     return null;
   }
 
-  // Older persisted Codex activities predate the adapter's canonical `detail`
-  // mapping but retain the original webSearch item under `data`.
+  // Other providers and legacy search records can omit a canonical detail.
   const persistedWebSearchQuery = extractPersistedWebSearchQuery(payload);
   if (persistedWebSearchQuery) {
     return persistedWebSearchQuery;

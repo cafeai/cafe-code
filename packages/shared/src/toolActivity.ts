@@ -1,4 +1,4 @@
-import type { ToolLifecycleItemType } from "@cafecode/contracts";
+import type { ToolLifecycleItemType, WorkLogWebAction } from "@cafecode/contracts";
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -308,6 +308,10 @@ export function toolActivityPreviewLine(
     (command
       ? unwrapKnownShellCommandWrapper(command)
       : stripTrailingExitCode(input.detail ?? undefined));
+  return toolTextPreviewLine(source, maxLength);
+}
+
+function toolTextPreviewLine(source: string | undefined, maxLength: number): string | undefined {
   const line = source && sanitizeToolArgumentText(source);
   if (!line) return undefined;
   if (line.length <= maxLength) return line;
@@ -316,8 +320,12 @@ export function toolActivityPreviewLine(
   return `${prefix.trimEnd()}…`;
 }
 
-function ownValue(value: unknown, key: string): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+function ownValue(value: unknown, key: string | number): unknown {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    (Array.isArray(value) && typeof key !== "number")
+  ) {
     return undefined;
   }
   try {
@@ -523,6 +531,76 @@ function isEquivalent(left: string | undefined, right: string | undefined): bool
   const normalizedLeft = normalizeEquivalentValue(left)?.toLowerCase();
   const normalizedRight = normalizeEquivalentValue(right)?.toLowerCase();
   return normalizedLeft !== undefined && normalizedLeft === normalizedRight;
+}
+
+function webInput(value: unknown): string | undefined {
+  return typeof value === "string" ? value.slice(0, 4_096).trim() || undefined : undefined;
+}
+
+function webPageLocation(value: string | undefined): string | undefined {
+  if (!value || !/^https?:\/\//iu.test(value)) return undefined;
+  try {
+    const url = new URL(value);
+    // Do not echo credentials, signed query parameters or fragment data.
+    return url.origin + url.pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Codex calls every native browsing step webSearch. Its top-level query is
+ * display prose (even a quoted pattern or a shortened batch). Read the actual
+ * request, never results, for both live and retained work. */
+export function readCodexWebActivity(
+  item: unknown,
+  maxLength = TOOL_ARGUMENT_PREVIEW_MAX_CHARS,
+):
+  | {
+      readonly action: WorkLogWebAction;
+      readonly detail: string | undefined;
+    }
+  | undefined {
+  if (ownValue(item, "type") !== "webSearch") return undefined;
+  const action = ownValue(item, "action");
+  const query = webInput(ownValue(item, "query"));
+  const type = ownValue(action, "type");
+  switch (type) {
+    case "search": {
+      const queries = ownValue(action, "queries");
+      const batch: string[] = [];
+      if (Array.isArray(queries)) {
+        // As with web.run, preview at most three queries. The saved work
+        // reader selects only these indices, even for a very large batch.
+        for (let i = 0; i < 3; i++) {
+          const text = webInput(ownValue(queries, i));
+          if (text) batch.push(text);
+        }
+      }
+      return {
+        action: type,
+        detail: toolTextPreviewLine(
+          batch.join(" · ") || webInput(ownValue(action, "query")) || query,
+          maxLength,
+        ),
+      };
+    }
+    case "openPage":
+      return {
+        action: type,
+        detail: toolTextPreviewLine(
+          webPageLocation(webInput(ownValue(action, "url")) ?? query),
+          maxLength,
+        ),
+      };
+    case "findInPage":
+      return {
+        action: type,
+        detail: toolTextPreviewLine(webInput(ownValue(action, "pattern")) ?? query, maxLength),
+      };
+    default:
+      // Starts can lack an action. Older records may still have a query.
+      return { action: "browse", detail: toolTextPreviewLine(query, maxLength) };
+  }
 }
 
 export type SearchToolCategory = "web_search" | "web_fetch" | "file_search";

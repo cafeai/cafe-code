@@ -3501,7 +3501,7 @@
       "apps/web/src/components/chat/SubagentDetailView.tsx:140",
       "apps/web/src/components/chat/schedulePresentation.ts:138",
       "apps/web/src/components/chat/taskProgressPresentation.ts:32",
-      "apps/web/src/session-logic.ts:1257"
+      "apps/web/src/session-logic.ts:1258"
     ]
   },
   "Completing Claude sign-in…": {
@@ -10533,7 +10533,7 @@
   },
   "Opened web page": {
     "message": "Opened web page",
-    "locations": ["apps/web/src/session-logic.ts:1821", "apps/web/src/session-logic.ts:1839"]
+    "locations": ["apps/web/src/session-logic.ts:1836", "apps/web/src/session-logic.ts:1854"]
   },
   "Opening Cafe…": {
     "message": "Opening Cafe…",
@@ -11680,7 +11680,7 @@
   },
   "Provider turn start failed": {
     "message": "Provider turn start failed",
-    "locations": ["apps/web/src/session-logic.ts:1049", "apps/web/src/workLogPresentation.ts:214"]
+    "locations": ["apps/web/src/session-logic.ts:1050", "apps/web/src/workLogPresentation.ts:214"]
   },
   "Provider turn start interrupted": {
     "message": "Provider turn start interrupted",
@@ -13609,7 +13609,7 @@
   },
   "Searched the web": {
     "message": "Searched the web",
-    "locations": ["apps/web/src/session-logic.ts:1819", "apps/web/src/session-logic.ts:1834"]
+    "locations": ["apps/web/src/session-logic.ts:1834", "apps/web/src/session-logic.ts:1849"]
   },
   "Searching workspace skills…": {
     "message": "Searching workspace skills…",
@@ -16779,7 +16779,7 @@
   },
   "Turn accepted · {settings}": {
     "message": "Turn accepted · {settings}",
-    "locations": ["apps/web/src/session-logic.ts:1792"]
+    "locations": ["apps/web/src/session-logic.ts:1807"]
   },
   "Turn at {time}": {
     "message": "Turn at {time}",
@@ -19580,11 +19580,11 @@
   },
   "{count, plural, one {{formatted} file} other {{formatted} files}}{suffix}": {
     "message": "{count, plural, one {{formatted} file} other {{formatted} files}}{suffix}",
-    "locations": ["apps/web/src/session-logic.ts:2481"]
+    "locations": ["apps/web/src/session-logic.ts:2496"]
   },
   "{count, plural, one {{formatted} line} other {{formatted} lines}}": {
     "message": "{count, plural, one {{formatted} line} other {{formatted} lines}}",
-    "locations": ["apps/web/src/session-logic.ts:2463"]
+    "locations": ["apps/web/src/session-logic.ts:2478"]
   },
   "{count, plural, one {{formatted} token} other {{formatted} tokens}}": {
     "message": "{count, plural, one {{formatted} token} other {{formatted} tokens}}",
@@ -19712,7 +19712,7 @@
     "locations": [
       "apps/web/src/components/chat/ThreadGoalControl.tsx:139",
       "apps/web/src/lib/codexRateLimits.ts:156",
-      "apps/web/src/session-logic.ts:383"
+      "apps/web/src/session-logic.ts:384"
     ]
   },
   "{hours}h {minutes}m": {
@@ -19798,7 +19798,7 @@
     "locations": [
       "apps/web/src/components/chat/ThreadGoalControl.tsx:140",
       "apps/web/src/lib/codexRateLimits.ts:157",
-      "apps/web/src/session-logic.ts:386"
+      "apps/web/src/session-logic.ts:387"
     ]
   },
   "{minutes}m {seconds}s": {
@@ -19981,10 +19981,10 @@
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:64",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:142",
       "apps/web/src/components/settings/usageStatsPresentation.ts:39",
-      "apps/web/src/session-logic.ts:366",
-      "apps/web/src/session-logic.ts:374",
-      "apps/web/src/session-logic.ts:389",
-      "apps/web/src/session-logic.ts:392"
+      "apps/web/src/session-logic.ts:367",
+      "apps/web/src/session-logic.ts:375",
+      "apps/web/src/session-logic.ts:390",
+      "apps/web/src/session-logic.ts:393"
     ]
   },
   "{size} MB": {
@@ -20021,7 +20021,7 @@
   },
   "{state, select, running {Browsing the web} completed {Browsed the web} other {Web browsing}}": {
     "message": "{state, select, running {Browsing the web} completed {Browsed the web} other {Web browsing}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:159"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:162"]
   },
   "{state, select, running {Checking Cafe Code action receipt} completed {Checked Cafe Code action receipt} other {Cafe Code · Action receipt lookup}}": {
     "message": "{state, select, running {Checking Cafe Code action receipt} completed {Checked Cafe Code action receipt} other {Cafe Code · Action receipt lookup}}",
@@ -20041,7 +20041,7 @@
   },
   "{state, select, running {Checking the time} completed {Checked the time} other {Time check}}": {
     "message": "{state, select, running {Checking the time} completed {Checked the time} other {Time check}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:154"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:157"]
   },
   "{state, select, running {Checking video tool info} completed {Checked video tool info} other {Video tool information}}": {
     "message": "{state, select, running {Checking video tool info} completed {Checked video tool info} other {Video tool information}}",
@@ -20093,7 +20093,7 @@
   },
   "{state, select, running {Following web links} completed {Followed web links} other {Web link navigation}}": {
     "message": "{state, select, running {Following web links} completed {Followed web links} other {Web link navigation}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:139"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:142"]
   },
   "{state, select, running {Inspecting video} completed {Inspected video} other {Video inspection}}": {
     "message": "{state, select, running {Inspecting video} completed {Inspected video} other {Video inspection}}",
@@ -20125,7 +20125,11 @@
   },
   "{state, select, running {Opening web pages} completed {Opened web pages} other {Web page request}}": {
     "message": "{state, select, running {Opening web pages} completed {Opened web pages} other {Web page request}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:134"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:137"]
+  },
+  "{state, select, running {Opening web page} completed {Opened web page} other {Web page request}}": {
+    "message": "{state, select, running {Opening web page} completed {Opened web page} other {Web page request}}",
+    "locations": ["apps/web/src/webActivityPresentation.ts:127"]
   },
   "{state, select, running {Pausing Cafe Code scheduled follow-up} completed {Paused Cafe Code scheduled follow-up} other {Cafe Code · Scheduled follow-up pause request}}": {
     "message": "{state, select, running {Pausing Cafe Code scheduled follow-up} completed {Paused Cafe Code scheduled follow-up} other {Cafe Code · Scheduled follow-up pause request}}",
@@ -20209,15 +20213,19 @@
   },
   "{state, select, running {Searching for images} completed {Searched for images} other {Image search}}": {
     "message": "{state, select, running {Searching for images} completed {Searched for images} other {Image search}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:129"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:122"]
+  },
+  "{state, select, running {Searching the page} completed {Searched the page} other {Find in page}}": {
+    "message": "{state, select, running {Searching the page} completed {Searched the page} other {Find in page}}",
+    "locations": ["apps/web/src/webActivityPresentation.ts:132"]
   },
   "{state, select, running {Searching the web} completed {Searched the web} other {Web search}}": {
     "message": "{state, select, running {Searching the web} completed {Searched the web} other {Web search}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:124"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:117"]
   },
   "{state, select, running {Searching within web pages} completed {Searched within web pages} other {Search within web pages}}": {
     "message": "{state, select, running {Searching within web pages} completed {Searched within web pages} other {Search within web pages}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:144"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:147"]
   },
   "{state, select, running {Submitting Cafe Code answer} completed {Submitted Cafe Code answer} other {Cafe Code · Answer submission}}": {
     "message": "{state, select, running {Submitting Cafe Code answer} completed {Submitted Cafe Code answer} other {Cafe Code · Answer submission}}",
@@ -20229,7 +20237,7 @@
   },
   "{state, select, running {Taking page screenshots} completed {Took page screenshots} other {Page screenshot request}}": {
     "message": "{state, select, running {Taking page screenshots} completed {Took page screenshots} other {Page screenshot request}}",
-    "locations": ["apps/web/src/webMcpPresentation.ts:149"]
+    "locations": ["apps/web/src/webActivityPresentation.ts:152"]
   },
   "{state, select, running {Unarchiving Cafe Code thread} completed {Unarchived Cafe Code thread} other {Cafe Code · Chat unarchive request}}": {
     "message": "{state, select, running {Unarchiving Cafe Code thread} completed {Unarchived Cafe Code thread} other {Cafe Code · Chat unarchive request}}",

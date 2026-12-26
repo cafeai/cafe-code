@@ -8,7 +8,7 @@ import {
   type WorkLogRangeSummary,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
-import { deriveWorkLogEntries } from "../../session-logic";
+import { deriveWorkLogEntries, workLogDisplayToolTitle } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import {
   checkedWorkSummaries,
@@ -69,6 +69,43 @@ const past: MessagesTimelineRow = {
   summary: { turnId, isHistoricalTurn: true, snapshotEntryCount: 0, previewEntries: [] },
 };
 describe("chronological history", () => {
+  it("names saved native web actions without guessing from old labels or punctuation", () => {
+    const receipt = summary(0, 10, 1);
+    const cases = [
+      { webAction: "findInPage", detail: "1G+1U" },
+      { webAction: "openPage", detail: "https://example.com/guide" },
+      { webAction: "browse" },
+      { webAction: "search", detail: "'quoted query'" },
+      { webAction: "findInPage", failed: true },
+      { detail: "'older server'" },
+    ] satisfies Partial<WorkLogPreviewItem>[];
+    const preview: WorkLogPreviewItem[] = [];
+    for (const [index, fields] of cases.entries()) {
+      preview.push({
+        ...receipt.preview[0]!,
+        id: EventId.make(`web-${index}`),
+        createdAt: time(index + 1),
+        itemType: "web_search",
+        label: "Web search",
+        ...fields,
+      });
+    }
+    const { entries } = workPreview(
+      { ...receipt, totalCount: preview.length, failedCount: 1, preview },
+      [],
+      new Set(),
+    );
+    expect(entries.map((entry) => workLogDisplayToolTitle(entry) ?? entry.label)).toEqual([
+      "Searched the page",
+      "Opened web page",
+      "Browsed the web",
+      "Searched the web",
+      "Find in page",
+      "Web search",
+    ]);
+    expect(entries[0]?.webAction?.preview).toBe("1G+1U");
+  });
+
   it("folds adjacent, identical computer calls at display time without swallowing failures or turn boundaries", () => {
     const item = {
       ...summary(0, 10, 1).preview[0]!,

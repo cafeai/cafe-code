@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readWebMcpInvocation, webMcpHistoryTitle } from "./webMcpPresentation";
+import { readWebMcpInvocation, webHistoryTitle } from "./webActivityPresentation";
 
 function payload(args?: unknown) {
   return {
@@ -91,7 +91,7 @@ describe("search-service MCP history presentation", () => {
   ] as const)("describes the requested web operation: %j", (args, title, preview) => {
     const invocation = readWebMcpInvocation(payload(args))!;
     expect(invocation.preview).toBe(preview);
-    expect(webMcpHistoryTitle({ action: invocation.action!, state: "completed" })).toBe(title);
+    expect(webHistoryTitle({ action: invocation.action!, state: "completed" })).toBe(title);
   });
 
   it("uses a general web label for mixed, unknown or unavailable commands", () => {
@@ -170,7 +170,7 @@ describe("search-service MCP history presentation", () => {
       ).toBe(failed);
     }
     expect(readWebMcpInvocation({ ...base, status: "declined" })?.failed).toBe(true);
-    expect(webMcpHistoryTitle({ action: "search", state: "running" })).toBe("Searching the web");
-    expect(webMcpHistoryTitle({ action: "search", state: "failed" })).toBe("Web search");
+    expect(webHistoryTitle({ action: "search", state: "running" })).toBe("Searching the web");
+    expect(webHistoryTitle({ action: "search", state: "failed" })).toBe("Web search");
   });
 });

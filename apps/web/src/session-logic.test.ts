@@ -3294,6 +3294,49 @@ describe("deriveWorkLogEntries", () => {
     });
   });
 
+  it("replaces a generic Codex web start with the actual page action, including on replay", () => {
+    const base = { itemType: "web_search", title: "Web search", itemId: "web-1" };
+    const started = makeActivity({
+      turnId: "turn",
+      sequence: 1,
+      summary: "Web search started",
+      payload: {
+        ...base,
+        data: { item: { type: "webSearch", query: "", action: null } },
+      },
+    });
+    const completed = makeActivity({
+      turnId: "turn",
+      sequence: 2,
+      kind: "tool.completed",
+      summary: "Web search",
+      payload: {
+        ...base,
+        detail: "'1G+1U'",
+        data: {
+          item: {
+            type: "webSearch",
+            query: "'1G+1U'",
+            action: { type: "findInPage", url: null, pattern: "1G+1U" },
+            results: [{ snippet: "private result" }],
+          },
+        },
+      },
+    });
+    const pending = { ...started, kind: "tool.updated" };
+    expect(deriveWorkLogEntries([started], TurnId.make("turn"))).toEqual([]);
+    expect(workLogDisplayToolTitle(deriveWorkLogEntries([pending], undefined)[0]!)).toBe(
+      "Browsing the web",
+    );
+    for (const events of [[started, completed], [pending, completed], [completed]]) {
+      const entries = deriveWorkLogEntries(events, undefined);
+      expect(entries).toHaveLength(1);
+      expect(workLogDisplayToolTitle(entries[0]!)).toBe("Searched the page");
+      expect(entries[0]!.detail).toBe("1G+1U");
+      expect(JSON.stringify(entries)).not.toContain("private result");
+    }
+  });
+
   it("shows only the latest live Codex MCP poll at its own start and clears it on exit", () => {
     const turn = TurnId.make("t1");
     const live = { showLiveMcpProgress: true };
@@ -3427,7 +3470,7 @@ describe("deriveWorkLogEntries", () => {
       detail,
       itemType: "mcp_tool_call",
       toolTitle: "MCP tool call",
-      webMcp: { action: "search", preview: "Path ORAM", state: "completed" },
+      webAction: { action: "search", preview: "Path ORAM", state: "completed" },
     });
     const failed = {
       ...completed,

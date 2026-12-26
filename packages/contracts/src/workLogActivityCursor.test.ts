@@ -281,7 +281,12 @@ describe("message-bounded work-log requests", () => {
     };
     for (const item of [older, named, { ...named, itemType: "added_by_a_newer_server" }])
       expect(isPreviewItem(item), JSON.stringify(item)).toBe(true);
+    const web = { ...older, itemType: "web_search", webAction: "findInPage" };
+    expect(isPreviewItem(web)).toBe(true);
+    expect(isPreviewItem({ ...web, webAction: "unrecognized" })).toBe(false);
+    expect(isPreviewItem({ ...web, kind: "task.completed" })).toBe(false);
     for (const unsafe of [
+      { webAction: "openPage" },
       { detail: "first line\nsecond line" },
       { detail: "safe\u202Eunsafe" },
       { detail: "x".repeat(WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH + 1) },

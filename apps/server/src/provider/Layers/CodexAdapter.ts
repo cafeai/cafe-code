@@ -108,7 +108,11 @@ import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import { readMatchingCodexCompactionObservationField } from "@cafecode/shared/codexCompactionDiagnostics";
-import { computerUseCaption, summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import {
+  computerUseCaption,
+  readCodexWebActivity,
+  summarizeToolArguments,
+} from "@cafecode/shared/toolActivity";
 import {
   makeProviderDiagnostic,
   readProviderDiagnosticSummary,
@@ -1524,6 +1528,13 @@ function pluginCommandAttribution(item: CodexLifecycleItem): string | undefined 
   return scriptPath ? `${pluginId} (${scriptPath})` : pluginId;
 }
 
+const webActionTitles = {
+  search: "Web search",
+  openPage: "Open web page",
+  findInPage: "Find in page",
+  browse: "Web browsing",
+};
+
 function itemTitle(itemType: CanonicalItemType, item: CodexLifecycleItem): string | undefined {
   switch (itemType) {
     case "assistant_message":
@@ -1544,8 +1555,6 @@ function itemTitle(itemType: CanonicalItemType, item: CodexLifecycleItem): strin
       return "Tool call";
     case "collab_agent_tool_call":
       return "Subagent task";
-    case "web_search":
-      return "Web search";
     case "image_view":
       return "Image view";
     case "image_generation":
@@ -1615,9 +1624,6 @@ function itemDetail(item: CodexLifecycleItem): string | undefined {
     "command" in item ? item.command : undefined,
     "title" in item ? item.title : undefined,
     "summary" in item ? item.summary : undefined,
-    // Codex web-search lifecycle items carry their user-visible search text in
-    // `query` rather than the title/summary fields used by other tool items.
-    "query" in item ? item.query : undefined,
     "text" in item ? item.text : undefined,
     "path" in item ? item.path : undefined,
     "prompt" in item ? item.prompt : undefined,
@@ -3291,8 +3297,27 @@ function codexSubagentItemProgress(item: CodexLifecycleItem): string | undefined
       return tool ? `Used ${tool}` : "Used a tool";
     }
     case "webSearch": {
-      const query = boundedSingleLine(item.query, CODEX_SUBAGENT_PROGRESS_MAX_CHARS - 13);
-      return query ? `Searched for ${query}` : "Searched the web";
+      const web = readCodexWebActivity(item);
+      const detail = web?.detail;
+      switch (web?.action) {
+        case "search":
+          return boundedSingleLine(
+            detail ? `Searched for ${detail}` : "Searched the web",
+            CODEX_SUBAGENT_PROGRESS_MAX_CHARS,
+          );
+        case "findInPage":
+          return boundedSingleLine(
+            detail ? `Searched the page for ${detail}` : "Searched the page",
+            CODEX_SUBAGENT_PROGRESS_MAX_CHARS,
+          );
+        case "openPage":
+          return boundedSingleLine(
+            detail ? `Opened ${detail}` : "Opened web page",
+            CODEX_SUBAGENT_PROGRESS_MAX_CHARS,
+          );
+        default:
+          return "Browsed the web";
+      }
     }
     default:
       return undefined;
@@ -3674,8 +3699,9 @@ function mapItemLifecycle(
     return undefined;
   }
 
-  const detail = itemDetail(item);
-  const title = itemTitle(itemType, item);
+  const web = item.type === "webSearch" ? readCodexWebActivity(item) : undefined;
+  const detail = web ? web.detail : itemDetail(item);
+  const title = web ? webActionTitles[web.action] : itemTitle(itemType, item);
   const status =
     lifecycle === "item.started"
       ? "inProgress"

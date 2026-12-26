@@ -627,6 +627,75 @@ it("allows explicit historical close/reopen after reconnect without eagerly rest
   }
 });
 
+it("distinguishes web searches, page opens and find-in-page in Codex work rows", async () => {
+  const turnId = TurnId.make("web-turn");
+  const items = [
+    {
+      query: "packing guide ...",
+      action: { type: "search", queries: ["packing guide", "file formats"] },
+    },
+    { query: "", action: { type: "openPage", url: "https://example.org/packing.md" } },
+    { query: "", action: { type: "other" } },
+    { query: "'1G+1U'", action: { type: "findInPage", pattern: "1G+1U", url: null } },
+  ];
+  const activities = items.map((item, index) => ({
+    id: EventId.make(`web-${index}`),
+    turnId,
+    createdAt: `2026-04-13T12:00:0${index + 1}.000Z`,
+    sequence: index + 1,
+    kind: "tool.completed",
+    tone: "tool" as const,
+    summary: "Web search",
+    payload: {
+      itemId: `web-${index}`,
+      itemType: "web_search",
+      title: "Web search",
+      detail: item.query,
+      data: { item: { type: "webSearch", ...item } },
+    },
+  }));
+  const root = document.documentElement;
+  const previousClass = root.className;
+  const previousFont = root.style.fontSize;
+  const screen = await render(
+    <div style={{ width: 360, maxWidth: "100%" }} className="bg-background">
+      <MessagesTimeline
+        {...buildProps()}
+        activeProvider={ProviderDriverKind.make("codex")}
+        timelineEntries={deriveTimelineEntries([], [], deriveWorkLogEntries(activities, turnId))}
+      />
+    </div>,
+  );
+  try {
+    for (const name of [
+      "Searched the web - packing guide · file formats",
+      "Opened web page - https://example.org/packing.md",
+      "Browsed the web",
+      "Searched the page - 1G+1U",
+    ]) {
+      await expect.element(page.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    const card = document.querySelector<HTMLElement>("[data-work-log]")!;
+    await document.fonts.ready;
+    for (const dark of [false, true]) {
+      root.classList.toggle("dark", dark);
+      for (const scale of [80, 130]) {
+        applyInterfaceScalePercent(scale);
+        expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
+        const find = page
+          .getByRole("button", { name: "Searched the page - 1G+1U" })
+          .element()
+          .querySelector("p")!;
+        expect(find.scrollWidth).toBeLessThanOrEqual(find.clientWidth + 1);
+      }
+    }
+  } finally {
+    root.className = previousClass;
+    root.style.fontSize = previousFont;
+    await screen.unmount();
+  }
+});
+
 it("names individual Computer Use steps and folds only adjacent repeats", async () => {
   const turnId = TurnId.make("computer-turn");
   const longCaption =

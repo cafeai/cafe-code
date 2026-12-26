@@ -5054,7 +5054,7 @@ function workEntryPreview(
     | "command"
     | "changedFiles"
     | "cafeMcp"
-    | "webMcp"
+    | "webAction"
     | "codexMcp"
     | "mcpProgress"
     | "itemType"
@@ -5069,7 +5069,7 @@ function workEntryPreview(
   // The random MCP server suffix and raw IDs remain in hover details; the
   // compact row describes the action without repeating connection plumbing.
   if (workEntry.cafeMcp) return workEntry.cafeMcp.preview ?? null;
-  if (workEntry.webMcp) return workEntry.webMcp.preview ?? null;
+  if (workEntry.webAction) return workEntry.webAction.preview ?? null;
   if (workEntry.codexMcp) {
     if (workEntry.codexMcp.previewPath) {
       return formatWorkspaceRelativePath(workEntry.codexMcp.previewPath, workspaceRoot);
@@ -5146,7 +5146,7 @@ function workEntryIcon(workEntry: TimelineWorkEntry): LucideIcon {
         return WrenchIcon;
     }
   }
-  if (workEntry.itemType === "web_search" || workEntry.webMcp) return GlobeIcon;
+  if (workEntry.itemType === "web_search" || workEntry.webAction) return GlobeIcon;
   if (workEntry.itemType === "image_view") return EyeIcon;
   if (workEntry.itemType === "image_generation") return ImageIcon;
 
@@ -5209,7 +5209,7 @@ function toolWorkEntryHeading(workEntry: TimelineWorkEntry): string {
     workEntry.label.startsWith("Command run")
   )
     return uiText("Ran command");
-  if (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp)
+  if (workEntry.cafeMcp || workEntry.webAction || workEntry.codexMcp)
     return workLogDisplayToolTitle(workEntry) ?? workEntry.label;
   if (workEntryFailed(workEntry)) {
     // A request to change a file need not have applied. A process exit,
@@ -5337,7 +5337,7 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
     ? caption
       ? `${toolHeading} - ${actionLabel}`
       : actionLabel
-    : (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp) && workEntry.detail
+    : (workEntry.cafeMcp || workEntry.webAction || workEntry.codexMcp) && workEntry.detail
       ? `${heading} - ${workEntry.detail}`
       : displayText;
   const hasChangedFiles = (workEntry.changedFiles?.length ?? 0) > 0;

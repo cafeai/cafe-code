@@ -6382,6 +6382,63 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("names native web operations by their actions for both root and child work", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      const examples = [
+        { query: "'1G+1U'", action: { type: "findInPage", pattern: "1G+1U", url: null } },
+        { query: "", action: { type: "openPage", url: "https://example.org/page" } },
+        { query: "", action: { type: "other" } },
+        { query: "one ...", action: { type: "search", queries: ["one", "two"] } },
+      ];
+      const events = yield* Stream.take(adapter.streamEvents, examples.length * 2).pipe(
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      for (const child of [false, true]) {
+        for (const [i, example] of examples.entries()) {
+          const id = `web-${child}-${i}`;
+          yield* runtime.emit({
+            id: asEventId(id),
+            kind: "notification",
+            provider: ProviderDriverKind.make("codex"),
+            createdAt: "2026-01-01T00:00:01.000Z",
+            method: child ? "codex.subagent/itemCompleted" : "item/completed",
+            threadId: asThreadId("thread-1"),
+            turnId: asTurnId("turn-1"),
+            itemId: asItemId(id),
+            payload: {
+              threadId: child ? "native-child" : "provider-thread-1",
+              turnId: child ? "child-turn" : "turn-1",
+              completedAtMs: 1_767_225_601_000,
+              item: { type: "webSearch", id, ...example },
+            },
+          } satisfies ProviderEvent);
+        }
+      }
+      const rows = Array.from(yield* Fiber.join(events));
+      assert.deepEqual(
+        rows.map((row) =>
+          row.type === "item.completed"
+            ? [row.payload.title, row.payload.detail]
+            : row.type === "task.progress"
+              ? row.payload.description
+              : undefined,
+        ),
+        [
+          ["Find in page", "1G+1U"],
+          ["Open web page", "https://example.org/page"],
+          ["Web browsing", undefined],
+          ["Web search", "one · two"],
+          "Searched the page for 1G+1U",
+          "Opened https://example.org/page",
+          "Browsed the web",
+          "Searched for one · two",
+        ],
+      );
+    }),
+  );
+
   it.effect(
     "keeps a public Computer Use caption without scripting, screenshots or private errors",
     () =>
@@ -8942,7 +8999,7 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
           [
             "Provider retry · 1",
             "Provider retry · 1",
-            "Searched for synthetic",
+            "Browsed the web",
             "Provider retry · 2",
             undefined,
           ],

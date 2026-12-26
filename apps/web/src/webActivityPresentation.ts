@@ -1,23 +1,16 @@
+import type { WorkLogWebAction } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
 import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
 import { isMcpToolPayloadFailed } from "./codexMcpPresentation";
 
-type WebMcpAction =
-  | "search"
-  | "images"
-  | "open"
-  | "click"
-  | "find"
-  | "screenshot"
-  | "time"
-  | "browse";
-export interface WebMcpInvocation {
-  readonly action?: WebMcpAction;
+type WebAction = WorkLogWebAction | "images" | "open" | "click" | "find" | "screenshot" | "time";
+export interface WebInvocation {
+  readonly action?: WebAction;
   readonly preview?: string;
   readonly failed: boolean;
 }
-export interface WebMcpHistoryAction {
-  readonly action: WebMcpAction;
+export interface WebHistoryAction {
+  readonly action: WebAction;
   readonly preview?: string;
   readonly state: "running" | "completed" | "failed";
 }
@@ -50,7 +43,7 @@ const commands = [
 /** Presentation only: match retained invocation metadata, never titles, detail
  * prose or result text. A recognized name grants no server or tool authority.
  * Undefined means no invocation metadata; null explicitly clears a prior match. */
-export function readWebMcpInvocation(payload: unknown): WebMcpInvocation | null | undefined {
+export function readWebMcpInvocation(payload: unknown): WebInvocation | null | undefined {
   const itemType = own(payload, "itemType");
   if (itemType !== "mcp_tool_call" && itemType !== "dynamic_tool_call") return undefined;
   const data = own(payload, "data");
@@ -118,7 +111,7 @@ export function readWebMcpInvocation(payload: unknown): WebMcpInvocation | null 
   return { action, failed, ...(preview ? { preview } : {}) };
 }
 
-export function webMcpHistoryTitle({ action, state }: WebMcpHistoryAction): string {
+export function webHistoryTitle({ action, state }: WebHistoryAction): string {
   switch (action) {
     case "search":
       return uiText(
@@ -128,6 +121,16 @@ export function webMcpHistoryTitle({ action, state }: WebMcpHistoryAction): stri
     case "images":
       return uiText(
         "{state, select, running {Searching for images} completed {Searched for images} other {Image search}}",
+        { state },
+      );
+    case "openPage":
+      return uiText(
+        "{state, select, running {Opening web page} completed {Opened web page} other {Web page request}}",
+        { state },
+      );
+    case "findInPage":
+      return uiText(
+        "{state, select, running {Searching the page} completed {Searched the page} other {Find in page}}",
         { state },
       );
     case "open":

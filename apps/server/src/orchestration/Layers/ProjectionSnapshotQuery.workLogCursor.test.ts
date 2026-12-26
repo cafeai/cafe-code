@@ -1370,6 +1370,71 @@ it.layer(fixtureLayer)("chronological work log blocks", (it) => {
           },
           { itemType: "dynamic_tool_call", detail: "yarn test" },
         ],
+        [
+          {
+            itemType: "web_search",
+            detail: "'1G+1U'",
+            data: {
+              item: {
+                type: "webSearch",
+                query: "'1G+1U'",
+                action: { type: "findInPage", pattern: "1G+1U", url: null },
+                results: [{ snippet: "private-result" }],
+              },
+            },
+          },
+          { itemType: "web_search", webAction: "findInPage", detail: "1G+1U" },
+        ],
+        [
+          {
+            itemType: "web_search",
+            detail: "https://example.org/guide?token=private",
+            data: {
+              item: {
+                type: "webSearch",
+                action: { type: "openPage", url: "https://example.org/guide?token=private" },
+              },
+            },
+          },
+          { itemType: "web_search", webAction: "openPage", detail: "https://example.org/guide" },
+        ],
+        // A literal find pattern must not pass through shell exit-code stripping.
+        [
+          {
+            itemType: "web_search",
+            data: {
+              item: {
+                type: "webSearch",
+                action: { type: "findInPage", pattern: "build <exited with exit code 1>" },
+              },
+            },
+          },
+          {
+            itemType: "web_search",
+            webAction: "findInPage",
+            detail: "build <exited with exit code 1>",
+          },
+        ],
+        [
+          {
+            itemType: "web_search",
+            detail: "first ...",
+            data: {
+              item: {
+                type: "webSearch",
+                action: { type: "search", query: null, queries: ["first", "second", "third"] },
+              },
+            },
+          },
+          { itemType: "web_search", webAction: "search", detail: "first · second · third" },
+        ],
+        [
+          {
+            itemType: "web_search",
+            data: { item: { type: "webSearch", query: "", action: { type: "other" } } },
+          },
+          { itemType: "web_search", webAction: "browse" },
+        ],
         // A last ACP update with only a result saves that result as the detail.
         [
           {

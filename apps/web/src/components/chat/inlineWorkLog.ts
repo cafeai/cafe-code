@@ -197,7 +197,7 @@ export function workEntryFailed(entry: WorkLogEntry) {
     entry.failed ||
     entry.tone === "error" ||
     entry.cafeMcp?.state === "failed" ||
-    entry.webMcp?.state === "failed" ||
+    entry.webAction?.state === "failed" ||
     entry.codexMcp?.state === "failed" ||
     entry.commandInspection?.status === "failed" ||
     entry.providerDiagnostic?.summary.status === "error"
@@ -264,6 +264,15 @@ function savedWorkEntry(item: WorkLogPreviewItem, turnId: TurnId): WorkLogEntry 
     ...(attemptLabel ? { displayLabel: attemptLabel } : {}),
     ...(item.detail && !isTask ? { detail: item.detail } : {}),
     ...(itemType && isToolLifecycleItemType(itemType) ? { itemType } : {}),
+    ...(itemType === "web_search" && item.webAction
+      ? {
+          webAction: {
+            action: item.webAction,
+            state,
+            ...(item.detail ? { preview: item.detail } : {}),
+          },
+        }
+      : {}),
     ...(cafeTool ? { cafeMcp: { tool: cafeTool, state } } : {}),
     ...(computer?.icon === "computer"
       ? {
