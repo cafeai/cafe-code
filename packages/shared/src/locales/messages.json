@@ -31,7 +31,7 @@
     "message": " Code",
     "locations": [
       "apps/web/src/components/CafeCodeWordmark.tsx:42",
-      "apps/web/src/components/OnboardingScreen.tsx:1355"
+      "apps/web/src/components/OnboardingScreen.tsx:1365"
     ]
   },
   " Copy": {
@@ -437,7 +437,7 @@
   "Accent color": {
     "message": "Accent color",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1302",
+      "apps/web/src/components/OnboardingScreen.tsx:1312",
       "apps/web/src/components/settings/AddProviderInstanceForm.tsx:336",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:2061"
     ]
@@ -695,7 +695,7 @@
   "Add project base directory": {
     "message": "Add project base directory",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1491",
+      "apps/web/src/components/OnboardingScreen.tsx:1501",
       "apps/web/src/components/settings/SettingsPanels.tsx:556"
     ]
   },
@@ -722,7 +722,7 @@
   },
   "Add token refresh tests": {
     "message": "Add token refresh tests",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1088"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1098"]
   },
   "Add variable": {
     "message": "Add variable",
@@ -734,7 +734,7 @@
   },
   "Added coverage for expired grants.": {
     "message": "Added coverage for expired grants.",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1092"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1102"]
   },
   "Additional CLI arguments passed on session start.": {
     "message": "Additional CLI arguments passed on session start.",
@@ -1128,7 +1128,7 @@
   },
   "App accent color": {
     "message": "App accent color",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1321"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1331"]
   },
   "App icon": {
     "message": "App icon",
@@ -1143,7 +1143,7 @@
   },
   "App name": {
     "message": "App name",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1332"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1342"]
   },
   "App permission": {
     "message": "App permission",
@@ -1316,7 +1316,7 @@
   "Ask anything…": {
     "message": "Ask anything…",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1103",
+      "apps/web/src/components/OnboardingScreen.tsx:1113",
       "apps/web/src/components/chat/ChatComposer.tsx:4642"
     ]
   },
@@ -1599,7 +1599,7 @@
     "locations": [
       "apps/web/src/components/CommandPalette.tsx:1549",
       "apps/web/src/components/CommandPalette.tsx:1777",
-      "apps/web/src/components/OnboardingScreen.tsx:1666",
+      "apps/web/src/components/OnboardingScreen.tsx:1676",
       "apps/web/src/contextMenuView.tsx:238"
     ]
   },
@@ -1657,8 +1657,8 @@
   "Background effects": {
     "message": "Background effects",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1428",
-      "apps/web/src/components/OnboardingScreen.tsx:1433",
+      "apps/web/src/components/OnboardingScreen.tsx:1438",
+      "apps/web/src/components/OnboardingScreen.tsx:1443",
       "apps/web/src/components/settings/AmbianceSettings.tsx:146",
       "apps/web/src/components/settings/AmbianceSettings.tsx:162",
       "apps/web/src/components/settings/settingsReset.ts:45",
@@ -1755,7 +1755,7 @@
   },
   "Branding name": {
     "message": "Branding name",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1336"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1346"]
   },
   "Bridge pauses": {
     "message": "Bridge pauses",
@@ -1768,7 +1768,7 @@
   "Browse": {
     "message": "Browse",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1499",
+      "apps/web/src/components/OnboardingScreen.tsx:1509",
       "apps/web/src/components/Sidebar.tsx:3443",
       "apps/web/src/components/settings/ConnectorList.tsx:67",
       "apps/web/src/components/settings/SettingsPanels.tsx:560"
@@ -3631,7 +3631,7 @@
   "Connect a provider": {
     "message": "Connect a provider",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1521",
+      "apps/web/src/components/OnboardingScreen.tsx:1531",
       "apps/web/src/components/OnboardingScreen.tsx:623"
     ]
   },
@@ -4437,7 +4437,7 @@
   "Could not open the folder picker": {
     "message": "Could not open the folder picker",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1244",
+      "apps/web/src/components/OnboardingScreen.tsx:1254",
       "apps/web/src/components/settings/SettingsPanels.tsx:487"
     ]
   },
@@ -4732,7 +4732,7 @@
     "message": "Could not upload that image.",
     "locations": [
       "apps/web/src/brandingImages.ts:180",
-      "apps/web/src/components/OnboardingScreen.tsx:1224",
+      "apps/web/src/components/OnboardingScreen.tsx:1234",
       "apps/web/src/components/settings/SidebarAppearanceSettings.tsx:187"
     ]
   },
@@ -5000,7 +5000,7 @@
   "Custom": {
     "message": "Custom",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1371",
+      "apps/web/src/components/OnboardingScreen.tsx:1381",
       "apps/web/src/components/chat/CodexPostTurnControl.tsx:40",
       "apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:789",
       "apps/web/src/components/global-dictation/writingStyles.ts:35",
@@ -5193,7 +5193,7 @@
   },
   "Default accent color": {
     "message": "Default accent color",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1307"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1317"]
   },
   "Default context window (tokens)": {
     "message": "Default context window (tokens)",
@@ -6706,7 +6706,7 @@
   },
   "Failed to clear follow-up queue.": {
     "message": "Failed to clear follow-up queue.",
-    "locations": ["apps/web/src/components/ChatView.tsx:9537"]
+    "locations": ["apps/web/src/components/ChatView.tsx:9532"]
   },
   "Failed to copy": {
     "message": "Failed to copy",
@@ -6747,7 +6747,7 @@
   "Failed to interrupt active turn.": {
     "message": "Failed to interrupt active turn.",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:10038",
+      "apps/web/src/components/ChatView.tsx:10033",
       "apps/web/src/components/ChatView.tsx:8174"
     ]
   },
@@ -6820,7 +6820,7 @@
   },
   "Failed to resume follow-up queue.": {
     "message": "Failed to resume follow-up queue.",
-    "locations": ["apps/web/src/components/ChatView.tsx:9569"]
+    "locations": ["apps/web/src/components/ChatView.tsx:9564"]
   },
   "Failed to revert messages.": {
     "message": "Failed to revert messages.",
@@ -6889,11 +6889,11 @@
   },
   "Failed to submit approval decision.": {
     "message": "Failed to submit approval decision.",
-    "locations": ["apps/web/src/components/ChatView.tsx:10072"]
+    "locations": ["apps/web/src/components/ChatView.tsx:10067"]
   },
   "Failed to submit user input.": {
     "message": "Failed to submit user input.",
-    "locations": ["apps/web/src/components/ChatView.tsx:10193"]
+    "locations": ["apps/web/src/components/ChatView.tsx:10188"]
   },
   "Failed to update HTTPS.": {
     "message": "Failed to update HTTPS.",
@@ -7383,7 +7383,7 @@
   },
   "Get started": {
     "message": "Get started",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1676"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1686"]
   },
   "Git": {
     "message": "Git",
@@ -8010,7 +8010,7 @@
   },
   "Install guide": {
     "message": "Install guide",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:906"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:916"]
   },
   "Install manually": {
     "message": "Install manually",
@@ -8773,8 +8773,8 @@
   "Make it yours": {
     "message": "Make it yours",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1260",
-      "apps/web/src/components/OnboardingScreen.tsx:1524"
+      "apps/web/src/components/OnboardingScreen.tsx:1270",
+      "apps/web/src/components/OnboardingScreen.tsx:1534"
     ]
   },
   "Manage connectors on the primary computer.": {
@@ -8822,7 +8822,7 @@
   "Match color": {
     "message": "Match color",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1370",
+      "apps/web/src/components/OnboardingScreen.tsx:1380",
       "apps/web/src/components/settings/SidebarAppearanceSettings.tsx:235"
     ]
   },
@@ -9464,7 +9464,7 @@
   "Next": {
     "message": "Next",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1677",
+      "apps/web/src/components/OnboardingScreen.tsx:1687",
       "apps/web/src/components/atrium/TaskAtrium.tsx:774",
       "apps/web/src/components/chat/ClaudeDeliveryPriorityPicker.tsx:29",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:48",
@@ -10116,7 +10116,7 @@
   "Off": {
     "message": "Off",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1369",
+      "apps/web/src/components/OnboardingScreen.tsx:1379",
       "apps/web/src/components/chat/TraitsPicker.tsx:578",
       "apps/web/src/components/settings/AmbianceSettings.tsx:405",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:999",
@@ -10197,7 +10197,7 @@
   },
   "Onboarding steps": {
     "message": "Onboarding steps",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1635"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1645"]
   },
   "Once": {
     "message": "Once",
@@ -11448,7 +11448,7 @@
   },
   "Projects folder": {
     "message": "Projects folder",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1482"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1492"]
   },
   "Projects from the same repository share one sidebar row.": {
     "message": "Projects from the same repository share one sidebar row.",
@@ -12525,7 +12525,7 @@
   "Replace": {
     "message": "Replace",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1392",
+      "apps/web/src/components/OnboardingScreen.tsx:1402",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:533",
       "apps/web/src/components/settings/RenderPluginSettings.tsx:341"
     ]
@@ -12654,7 +12654,7 @@
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:228",
       "apps/web/src/components/MermaidBlock.tsx:192",
-      "apps/web/src/components/OnboardingScreen.tsx:1409",
+      "apps/web/src/components/OnboardingScreen.tsx:1419",
       "apps/web/src/components/chat/CodexContextWindowControl.tsx:483",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:289"
     ]
@@ -13295,7 +13295,7 @@
   },
   "Save this queued follow-up before sending it.": {
     "message": "Save this queued follow-up before sending it.",
-    "locations": ["apps/web/src/components/chat/followUpQueuePersistence.ts:539"]
+    "locations": ["apps/web/src/components/chat/followUpQueuePersistence.ts:541"]
   },
   "Save to queue": {
     "message": "Save to queue",
@@ -14252,8 +14252,8 @@
   "Sidebar image": {
     "message": "Sidebar image",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1362",
-      "apps/web/src/components/OnboardingScreen.tsx:1365",
+      "apps/web/src/components/OnboardingScreen.tsx:1372",
+      "apps/web/src/components/OnboardingScreen.tsx:1375",
       "apps/web/src/components/settings/SidebarAppearanceSettings.tsx:230"
     ]
   },
@@ -14476,7 +14476,7 @@
   "Skip": {
     "message": "Skip",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1607",
+      "apps/web/src/components/OnboardingScreen.tsx:1617",
       "apps/web/src/components/chat/ComposerAsyncQuestionsPanel.tsx:529",
       "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx:367"
     ]
@@ -14822,7 +14822,7 @@
   },
   "Step {current} of {total}": {
     "message": "Step {current} of {total}",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1593"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1603"]
   },
   "Step {value0} / {value1}": {
     "message": "Step {value0} / {value1}",
@@ -15929,8 +15929,8 @@
   "Theme": {
     "message": "Theme",
     "locations": [
-      "apps/web/src/components/OnboardingScreen.tsx:1282",
-      "apps/web/src/components/OnboardingScreen.tsx:1287",
+      "apps/web/src/components/OnboardingScreen.tsx:1292",
+      "apps/web/src/components/OnboardingScreen.tsx:1297",
       "apps/web/src/components/settings/SettingsPanels.tsx:435",
       "apps/web/src/components/settings/SettingsPanels.tsx:673",
       "apps/web/src/components/settings/settingsSearchIndex.ts:184",
@@ -17397,7 +17397,7 @@
   },
   "Upload": {
     "message": "Upload",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1391"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1401"]
   },
   "Upload copies of files or images. Workspace @ references stay linked.": {
     "message": "Upload copies of files or images. Workspace @ references stay linked.",
@@ -18083,7 +18083,7 @@
   },
   "Welcome": {
     "message": "Welcome",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1518"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1528"]
   },
   "Welcome to <slot1></slot1>": {
     "message": "Welcome to <slot1></slot1>",
@@ -18091,7 +18091,7 @@
   },
   "Welcome to {value0}": {
     "message": "Welcome to {value0}",
-    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1589"]
+    "locations": ["apps/web/src/components/OnboardingScreen.tsx:1599"]
   },
   "When": {
     "message": "When",
@@ -20345,7 +20345,7 @@
   },
   "{title} (fork)": {
     "message": "{title} (fork)",
-    "locations": ["apps/web/src/components/ChatView.tsx:10663"]
+    "locations": ["apps/web/src/components/ChatView.tsx:10658"]
   },
   "{title} started": {
     "message": "{title} started",

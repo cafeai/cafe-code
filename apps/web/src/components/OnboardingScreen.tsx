@@ -901,7 +901,17 @@ function ProvidersPage({
                     size="xs"
                     variant="outline"
                     className="h-7 gap-1.5 px-2.5"
-                    onClick={() => openExternalUrl(guidance.installUrl!)}
+                    render={
+                      <a
+                        href={guidance.installUrl}
+                        rel="noreferrer"
+                        target="_blank"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          openExternalUrl(event.currentTarget.href);
+                        }}
+                      />
+                    }
                   >
                     {uiText("Install guide", undefined, undefined, uiLocale)}
                     <ExternalLinkIcon aria-hidden="true" className="size-3" />

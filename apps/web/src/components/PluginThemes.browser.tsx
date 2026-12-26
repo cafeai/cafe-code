@@ -54,7 +54,14 @@ function Scene({ plugins }: { plugins: readonly RenderPlugin[] }) {
       <Tint />
       <PluginViews placement="chat" />
       <ChatMarkdown cwd={undefined} text={"```typescript\n" + snippet + "\n```"} />
-      <ChatFileDocument text={snippet} name="test.ts" kind="text" line={null} interactiveHtml={false} wordWrap />
+      <ChatFileDocument
+        text={snippet}
+        name="test.ts"
+        kind="text"
+        line={null}
+        interactiveHtml={false}
+        wordWrap
+      />
     </PluginSurface>
   );
 }

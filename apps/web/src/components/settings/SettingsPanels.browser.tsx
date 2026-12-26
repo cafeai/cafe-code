@@ -3970,8 +3970,11 @@ describe("settings panels", () => {
     expect(listHeading.getBoundingClientRect().top + main.scrollTop).toBeGreaterThanOrEqual(
       main.getBoundingClientRect().top,
     );
-    const download = page.getByRole("link", { name: "https://ai.astrea.systems/downloads" });
-    const login = page.getByRole("button", { name: "Log in", exact: true });
+    const astreaCard = page.getByRole("listitem").filter({
+      has: page.getByRole("heading", { name: "AstreaAI", exact: true }),
+    });
+    const download = astreaCard.getByRole("link", { name: "Install guide", exact: true });
+    const login = astreaCard.getByRole("button", { name: "Log in", exact: true });
     await expect.element(download).toHaveAttribute("href", "https://ai.astrea.systems/downloads");
     await expect.element(login).not.toBeInTheDocument();
     setServerConfigSnapshot({

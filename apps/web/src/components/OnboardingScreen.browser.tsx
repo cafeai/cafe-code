@@ -129,20 +129,17 @@ describe("onboarding provider status", () => {
       },
     });
 
-    await expect.element(page.getByText("Not set up", { exact: true })).toBeVisible();
-    const codexCard = page
-      .getByRole("heading", { name: "Codex", exact: true })
-      .element()
-      .closest("li")!;
-    const geminiCard = page
-      .getByRole("heading", { name: "Gemini", exact: true })
-      .element()
-      .closest("li")!;
-    expect(geminiCard.textContent).toContain("Not set up");
-
-    const installCodexBtn = codexCard.querySelector("button")!;
-    expect(installCodexBtn.textContent).toContain("Install");
-    installCodexBtn.click();
+    const providerCard = (name: string) =>
+      page.getByRole("listitem").filter({
+        has: page.getByRole("heading", { name, exact: true }),
+      });
+    const codexCard = providerCard("Codex");
+    const geminiCard = providerCard("Gemini");
+    await expect.element(geminiCard.getByText("Not set up", { exact: true })).toBeVisible();
+    await expect
+      .element(geminiCard.getByRole("button", { name: "Install", exact: true }))
+      .toBeVisible();
+    await codexCard.getByRole("button", { name: "Install", exact: true }).click();
     expect(fixture.install).toHaveBeenCalledWith({
       provider: ProviderDriverKind.make("codex"),
       instanceId: ProviderInstanceId.make("codex"),
@@ -164,7 +161,9 @@ describe("onboarding provider status", () => {
         },
       ],
     });
-    await expect.element(page.getByText("Downloading v0.179.0…", { exact: true })).toBeVisible();
+    await expect
+      .element(codexCard.getByText("Downloading v0.179.0…", { exact: true }))
+      .toBeVisible();
 
     publishConfig({
       ...fixture.config!,
@@ -188,7 +187,9 @@ describe("onboarding provider status", () => {
         },
       ],
     });
-    await expect.element(page.getByText("Managed", { exact: true })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Log in", exact: true })).toBeVisible();
+    await expect.element(codexCard.getByText("Managed", { exact: true })).toBeVisible();
+    await expect
+      .element(codexCard.getByRole("button", { name: "Log in", exact: true }))
+      .toBeVisible();
   });
 });

@@ -107,6 +107,24 @@ describe("follow-up queue persistence", () => {
     expect(raw(storage)).toBe(before);
     expect(persistence.claim(claim(native), native).ok).toBe(false);
   });
+  it("retains legacy ordinary edits with web off and isolates native accounts with the same flag", async () => {
+    const storage = createMemoryStorage();
+    const persistence = createFollowUpQueuePersistence(storage);
+    const ordinary = { ...item(), axiomWebEnabled: false };
+    expect((await persistence.save(environmentA, [ordinary])).ok).toBe(true);
+    const before = raw(storage);
+    expect(persistence.load(environmentA)).toMatchObject({
+      ok: true,
+      value: { pending: [{ id: ordinary.id }] },
+    });
+    const native = {
+      ...ordinary,
+      provider: ProviderDriverKind.make("axiom"),
+      modelSelection: { ...ordinary.modelSelection, instanceId: ProviderInstanceId.make("custom") },
+    };
+    expect((await persistence.replacePending(ordinary, native)).ok).toBe(false);
+    expect(raw(storage)).toBe(before);
+  });
   it("never replays or silently removes private legacy rows", async () => {
     const storage = createMemoryStorage();
     const persistence = createFollowUpQueuePersistence(storage);

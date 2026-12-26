@@ -9463,11 +9463,6 @@ function ChatViewContent(props: ChatViewProps) {
     const replacement: FollowUpQueueItem = {
       ...original,
       ...snapshot,
-      axiomCommand: snapshot.provider === "axiom" ? snapshot.axiomCommand : undefined,
-      axiomWebEnabled: snapshot.provider === "axiom" ? snapshot.axiomWebEnabled === true : false,
-      ...(snapshot.provider === "axiom" && snapshot.axiomMcpRevision !== undefined
-        ? { axiomMcpRevision: snapshot.axiomMcpRevision }
-        : {}),
       blockedReason: null,
       dispatchState: "pending",
     };

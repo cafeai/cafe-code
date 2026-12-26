@@ -24,6 +24,7 @@ const requestSchema = Schema.decodeUnknownSync(
     ),
     action: Schema.Struct({
       kind: Schema.String,
+      threadId: Schema.optional(Schema.String),
       ids: Schema.optional(Schema.Array(Schema.String)),
       offset: Schema.optional(Schema.Number),
       length: Schema.optional(Schema.Number),
@@ -82,6 +83,12 @@ export const makeAstreaContentFixture = (threadId: ThreadId, instanceId: Provide
         if (accountId !== state.account)
           return yield* AcpErrors.AcpRequestError.invalidParams("secret");
         assert.equal(profile, profileId);
+        if (method === "_axiom/thread/binding") {
+          assert.equal(action.kind, "verify");
+          assert.equal(action.threadId, state.nativeId);
+          assert.equal(creationId, state.creationId);
+          return { accountId, profileId, creationId, threadId: action.threadId };
+        }
         if (method === "_axiom/thread/media" && resource) {
           assert.equal(thread, state.nativeId);
           assert.equal(creationId, state.creationId);

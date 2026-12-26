@@ -249,7 +249,9 @@ function requiresNativeStorage(item: FollowUpQueuePersistenceItem | PersistedIte
     item.provider === "axiom" ||
     item.modelSelection.instanceId === "axiom" ||
     item.axiomCommand !== undefined ||
-    item.axiomWebEnabled !== undefined ||
+    // Earlier local queue edits wrote false for every other provider too.
+    // The driver and instance checks above still reject private rows with web off.
+    item.axiomWebEnabled === true ||
     item.axiomMcpRevision !== undefined ||
     !!item.files?.some((file) => file.id.startsWith("astrea_")) ||
     item.images.some((image) => image.id.startsWith("astrea_"))

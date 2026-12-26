@@ -1,11 +1,11 @@
-import { ORCHESTRATION_WS_METHODS, WS_METHODS, WsRpcGroup } from "@cafecode/contracts";
+import { WsRpcGroup } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { RpcMessage, RpcSerialization, RpcServer } from "effect/unstable/rpc";
+import { RpcMessage, RpcSchema, RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 type RpcServerInstance = RpcServer.RpcServer<any>;
 
@@ -57,18 +57,13 @@ interface BrowserWsRpcHarnessOptions {
   ) => ReadonlyArray<unknown> | undefined;
 }
 
-const STREAM_METHODS = new Set<string>([
-  ORCHESTRATION_WS_METHODS.subscribeShell,
-  ORCHESTRATION_WS_METHODS.subscribeThread,
-  WS_METHODS.subscribeServerConfig,
-  WS_METHODS.subscribeServerLifecycle,
-  WS_METHODS.serverOpenBehaviorTerminal,
-  WS_METHODS.serverSubscribeBehaviorPlugins,
-  WS_METHODS.serverSubscribeBehaviorView,
-  WS_METHODS.serverSubscribeProviderCommands,
-  WS_METHODS.serverSubscribeProviderQuota,
-  WS_METHODS.serverSubscribeGeminiQuotaRefresh,
-]);
+// Every stream needs a real subscription even when the fixture has no
+// initial values. A unary reply can terminate unrelated streams on the socket.
+const STREAM_METHODS = new Set<string>(
+  Array.from(WsRpcGroup.requests)
+    .filter(([, rpc]) => RpcSchema.isStreamSchema(rpc.successSchema))
+    .map(([method]) => method),
+);
 
 const ALL_RPC_METHODS = Array.from(WsRpcGroup.requests.keys());
 
