@@ -28,6 +28,15 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import {
+  linkAstreaEvent,
+  astreaRetryBody,
+  checkAstreaCopy,
+  prepareAstreaEvent,
+  resolveAstreaEvent,
+  resolveAstreaQueue,
+} from "../../provider/astreaEvents.ts";
+import { readAstreaAttachment } from "../../provider/astreaMedia.ts";
 
 import {
   metricAttributes,
@@ -668,7 +677,24 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       return;
     }
 
-    const attachmentPairs = readMatchingRetryAttachmentPairs(command, existing.payloadJson);
+    const privateBody = yield* astreaRetryBody(
+      sql,
+      command.threadId,
+      command.message.messageId,
+      existing.sequence,
+    ).pipe(
+      Effect.mapError(
+        () =>
+          new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Could not verify the original AstreaAI message.",
+          }),
+      ),
+    );
+    const attachmentPairs = readMatchingRetryAttachmentPairs(
+      command,
+      privateBody ?? existing.payloadJson,
+    );
     if (attachmentPairs === null) {
       return yield* new OrchestrationCommandInvariantError({
         commandType: command.type,
@@ -684,13 +710,19 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     const attachmentContentMatches = yield* Effect.forEach(
       attachmentPairs,
       ({ original, retry }) =>
-        haveSameAttachmentContent(sql, {
-          threadId: command.threadId,
-          originalAttachmentId: original.id,
-          originalSizeBytes: original.sizeBytes,
-          retryAttachmentId: retry.id,
-          retrySizeBytes: retry.sizeBytes,
-        }),
+        privateBody !== undefined
+          ? Effect.gen(function* () {
+              const first = yield* readAstreaAttachment(sql, original.id, command.threadId);
+              const latest = yield* readAstreaAttachment(sql, retry.id, command.threadId);
+              return first.bytes.equals(latest.bytes);
+            }).pipe(Effect.orElseSucceed(() => false))
+          : haveSameAttachmentContent(sql, {
+              threadId: command.threadId,
+              originalAttachmentId: original.id,
+              originalSizeBytes: original.sizeBytes,
+              retryAttachmentId: retry.id,
+              retrySizeBytes: retry.sizeBytes,
+            }),
       { concurrency: 1 },
     );
     if (attachmentContentMatches.some((matches) => !matches)) {
@@ -1109,9 +1141,48 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             : undefined;
         const nativeQuestionResponseCommand =
           envelope.command.type === "thread.mcp-user-input.respond" ? envelope.command : undefined;
+        const privacyFailure = () =>
+          new OrchestrationCommandInvariantError({
+            commandType: envelope.command.type,
+            detail:
+              "AstreaAI encrypted content could not be verified. Check the account and CLI. Copying a private chat or switching its provider is unsupported.",
+          });
+        let admittedReadModel = commandReadModel;
+        // A duplicate starts with thread.created. Refuse the entire operation
+        // before reserving an orphan destination or staging its title.
+        if (
+          envelope.command.type === "thread.duplicate" ||
+          envelope.command.type === "thread.fork" ||
+          envelope.command.type === "thread.fork.commit"
+        ) {
+          yield* checkAstreaCopy(
+            sql,
+            commandReadModel,
+            envelope.command.sourceThreadId,
+            envelope.command.targetThreadId,
+          ).pipe(Effect.mapError(privacyFailure));
+        }
+        if (
+          envelope.command.type === "thread.follow-up.dispatch" ||
+          envelope.command.type === "thread.follow-up.send-now"
+        ) {
+          const id = envelope.command.threadId;
+          const target = commandReadModel.threads.find((t) => t.id === id);
+          if (target?.queuedFollowUps?.length) {
+            const items = yield* resolveAstreaQueue(sql, id, target.queuedFollowUps).pipe(
+              Effect.mapError(privacyFailure),
+            );
+            admittedReadModel = {
+              ...commandReadModel,
+              threads: commandReadModel.threads.map((t) =>
+                t === target ? { ...target, queuedFollowUps: items } : t,
+              ),
+            };
+          }
+        }
         const decide = (
           scheduledFollowUpVerified = false,
-          readModel = commandReadModel,
+          readModel = admittedReadModel,
           followUpQueueDispatchVerified = false,
         ) =>
           decideOrchestrationCommand({
@@ -1145,10 +1216,23 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         if (envelope.command.type === "thread.follow-up.enqueue") {
           yield* assertFollowUpMessageIdentityAvailable(envelope.command);
         }
+        // Stage ordinary turns before acquiring the SQLite writer. If commit
+        // is interrupted only AstreaAI can have an unreferenced encrypted item.
+        const prepare = (
+          planned: Omit<OrchestrationEvent, "sequence">,
+          model: OrchestrationReadModel,
+        ) => prepareAstreaEvent(sql, model, planned).pipe(Effect.mapError(privacyFailure));
+        const prepared =
+          ordinaryEventBase === undefined
+            ? undefined
+            : yield* Effect.forEach(
+                Array.isArray(ordinaryEventBase) ? ordinaryEventBase : [ordinaryEventBase],
+                (event) => prepare(event, admittedReadModel),
+              );
         const committedCommand = yield* withWriteTransaction(
           sql,
           Effect.gen(function* () {
-            let decisionReadModel = commandReadModel;
+            let decisionReadModel = admittedReadModel;
             if (questionResolutionCommand !== undefined) {
               // Acquire the writer before reading the exact saved activity.
               // Fresh handled indexes merge even across independent clients;
@@ -1402,8 +1486,15 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             const committedEvents: OrchestrationEvent[] = [];
             let nextCommandReadModel = decisionReadModel;
 
-            for (const nextEvent of eventBases) {
-              const savedEvent = yield* eventStore.append(nextEvent);
+            for (const [index, nextEvent] of eventBases.entries()) {
+              const staged = prepared
+                ? prepared[index]
+                : yield* prepare(nextEvent, decisionReadModel);
+              const savedEvent = yield* eventStore.append(staged?.redacted ?? nextEvent);
+              if (staged)
+                yield* linkAstreaEvent(sql, staged.ref, savedEvent.sequence).pipe(
+                  Effect.mapError(privacyFailure),
+                );
               nextCommandReadModel = yield* projectCommandReadModelEvent(
                 nextCommandReadModel,
                 savedEvent,
@@ -1418,7 +1509,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                   Effect.provideService(SqlClient.SqlClient, sql),
                 );
               }
-              committedEvents.push(savedEvent);
+              committedEvents.push(
+                staged ? { ...staged.original, sequence: savedEvent.sequence } : savedEvent,
+              );
             }
             if (guardedForkCommand !== undefined && decisionReadModel !== commandReadModel) {
               // The fork events affect only the target. Do not retain the
@@ -1744,7 +1837,13 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   );
 
   const readEvents: OrchestrationEngineShape["readEvents"] = (fromSequenceExclusive, limit) =>
-    eventStore.readFromSequence(fromSequenceExclusive, limit);
+    eventStore
+      .readFromSequence(fromSequenceExclusive, limit)
+      .pipe(
+        Stream.mapEffect((event) =>
+          resolveAstreaEvent(sql, event).pipe(Effect.orElseSucceed(() => event)),
+        ),
+      );
 
   const dispatch: OrchestrationEngineShape["dispatch"] = (command) =>
     Effect.gen(function* () {

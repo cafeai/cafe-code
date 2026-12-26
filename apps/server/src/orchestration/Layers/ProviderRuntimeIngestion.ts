@@ -4156,47 +4156,51 @@ const make = Effect.gen(function* () {
         currentRuntimeId != null &&
         (!runtimeGenerationVerified || incomingRuntimeId !== currentRuntimeId);
       const capturedDiagnostic =
-        event.diagnostic ??
-        (event.type === "runtime.error"
-          ? makeProviderDiagnostic({
-              status: "error",
-              subject: { kind: "unknown" },
-              observedAt: event.createdAt,
-              source: event.provider,
-              ...(event.raw?.method ? { method: event.raw.method } : {}),
-              native: {
-                eventId: event.eventId,
-                turnId: event.turnId,
-                subagentRuntimeId: event.subagentRuntimeId,
-              },
-              // An absent detail is absent, not an "omitted" field: keep the
-              // copy complete so an exact terminal echo can still fold.
-              payload: {
-                error: {
+        event.provider === "axiom"
+          ? undefined
+          : (event.diagnostic ??
+            (event.type === "runtime.error"
+              ? makeProviderDiagnostic({
+                  status: "error",
+                  subject: { kind: "unknown" },
+                  observedAt: event.createdAt,
+                  source: event.provider,
+                  ...(event.raw?.method ? { method: event.raw.method } : {}),
+                  native: {
+                    eventId: event.eventId,
+                    turnId: event.turnId,
+                    subagentRuntimeId: event.subagentRuntimeId,
+                  },
+                  // An absent detail is absent, not an "omitted" field: keep the
+                  // copy complete so an exact terminal echo can still fold.
+                  payload: {
+                    error: {
+                      message: event.payload.message,
+                      ...(event.payload.detail !== undefined
+                        ? { detail: event.payload.detail }
+                        : {}),
+                    },
+                  },
                   message: event.payload.message,
-                  ...(event.payload.detail !== undefined ? { detail: event.payload.detail } : {}),
-                },
-              },
-              message: event.payload.message,
-            })
-          : event.type === "turn.completed" &&
-              normalizeRuntimeTurnState(event.payload.state) === "failed" &&
-              typeof event.payload.errorMessage === "string"
-            ? makeProviderDiagnostic({
-                status: "error",
-                subject: { kind: "unknown" },
-                observedAt: event.createdAt,
-                source: event.provider,
-                ...(event.raw?.method ? { method: event.raw.method } : {}),
-                native: {
-                  eventId: event.eventId,
-                  turnId: event.turnId,
-                  subagentRuntimeId: event.subagentRuntimeId,
-                },
-                payload: { error: { message: event.payload.errorMessage } },
-                message: event.payload.errorMessage,
-              })
-            : undefined);
+                })
+              : event.type === "turn.completed" &&
+                  normalizeRuntimeTurnState(event.payload.state) === "failed" &&
+                  typeof event.payload.errorMessage === "string"
+                ? makeProviderDiagnostic({
+                    status: "error",
+                    subject: { kind: "unknown" },
+                    observedAt: event.createdAt,
+                    source: event.provider,
+                    ...(event.raw?.method ? { method: event.raw.method } : {}),
+                    native: {
+                      eventId: event.eventId,
+                      turnId: event.turnId,
+                      subagentRuntimeId: event.subagentRuntimeId,
+                    },
+                    payload: { error: { message: event.payload.errorMessage } },
+                    message: event.payload.errorMessage,
+                  })
+                : undefined));
       const diagnosticTurnId = toTurnId(event.turnId) ?? null;
       const diagnosticIdentity = {
         threadId: thread.id,

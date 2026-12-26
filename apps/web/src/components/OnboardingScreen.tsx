@@ -20,7 +20,11 @@ import {
   UploadIcon,
 } from "lucide-react";
 
-import type { ProviderDriverKind, ServerProvider } from "@cafecode/contracts";
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderDriverKind,
+  type ServerProvider,
+} from "@cafecode/contracts";
 import {
   DEFAULT_APP_ACCENT_COLOR,
   DEFAULT_BRAND_WORDMARK_PREFIX,
@@ -83,8 +87,11 @@ const THEME_CHOICES = [
  */
 function providerGuidance(
   driver: ProviderDriverKind,
-): { readonly installUrl: string; readonly loginCommand: string } | null {
-  switch (driver as string) {
+): { readonly installUrl: string; readonly loginCommand: string | null } | null {
+  switch (driver) {
+    case "axiom":
+      // AstreaAI uses the native browser flow for the configured account.
+      return { installUrl: "https://ai.astrea.systems/downloads", loginCommand: null };
     case "codex":
       return { installUrl: "https://developers.openai.com/codex/cli", loginCommand: "codex login" };
     case "claudeAgent":
@@ -120,16 +127,15 @@ function ExternalLink({ href }: { readonly href: string }) {
 }
 
 /**
- * Login guidance shown when a provider is installed but signed out: the manual
- * login command plus — on platforms where the server offers it (Windows) — a
- * one-click button that launches the provider's login flow.
+ * Offer manual commands where supported. Only the server can authorize the
+ * one-click login flow for the configured native account.
  */
 function ProviderLoginGuidance({
   provider,
   loginCommand,
 }: {
   readonly provider: ServerProvider;
-  readonly loginCommand: string;
+  readonly loginCommand: string | null;
 }) {
   const uiLocale = useUiLocale();
 
@@ -137,7 +143,7 @@ function ProviderLoginGuidance({
   const canLogIn = provider.authActions?.login === true;
   const instanceId = provider.instanceId;
   const driver = provider.driver;
-  const displayName = provider.displayName ?? String(driver);
+  const displayName = provider.displayName ?? PROVIDER_DISPLAY_NAMES[driver] ?? String(driver);
 
   const logIn = useCallback(() => {
     setIsLoggingIn(true);
@@ -197,10 +203,14 @@ function ProviderLoginGuidance({
 
   return (
     <div className="mt-2 grid gap-1.5">
-      <span className="text-muted-foreground text-xs">
-        {uiText("Log in by running", undefined, undefined, uiLocale)}
-      </span>
-      <LoginCommand command={loginCommand} />
+      {loginCommand ? (
+        <>
+          <span className="text-muted-foreground text-xs">
+            {uiText("Log in by running", undefined, undefined, uiLocale)}
+          </span>
+          <LoginCommand command={loginCommand} />
+        </>
+      ) : null}
       {canLogIn ? (
         <Button
           className="mt-0.5 h-7 w-fit gap-1.5 px-2 text-xs"
@@ -264,6 +274,7 @@ function ProviderActionArea({
   const authStatus = provider?.auth.status;
   const email = provider?.auth.email;
 
+  if (guidance?.loginCommand === null && provider?.enabled === false) return null;
   if (installed && authStatus === "authenticated") {
     if (!email?.trim()) return null;
     return (
@@ -292,6 +303,12 @@ function ProviderActionArea({
   }
 
   if (guidance && provider) {
+    if (
+      guidance.loginCommand === null &&
+      (authStatus !== "unauthenticated" || provider.authActions?.login !== true)
+    ) {
+      return null;
+    }
     return <ProviderLoginGuidance loginCommand={guidance.loginCommand} provider={provider} />;
   }
 
@@ -788,7 +805,8 @@ export function OnboardingScreen() {
         </Button>
       </header>
 
-      <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+      {/* Tall provider lists must start inside the scrollable area at larger type sizes. */}
+      <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center-safe overflow-y-auto px-6 py-8">
         {/* `key` replays the entrance animation on each step change. */}
         <div className="contents" key={step}>
           {step === "intro" ? <IntroPage /> : null}

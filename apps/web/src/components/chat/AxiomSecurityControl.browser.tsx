@@ -14,10 +14,11 @@ import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { AxiomSecurityControl, axiomSecurityLabel } from "./AxiomSecurityControl";
 
-const fixture = vi.hoisted(() => ({ subscribe: vi.fn(), refresh: vi.fn() }));
+const fixture = vi.hoisted(() => ({ subscribe: vi.fn(), refresh: vi.fn(), migration: vi.fn() }));
 vi.mock("../../environments/runtime", () => ({
   requireEnvironmentConnection: () => ({
     client: {
+      orchestration: { astreaMigration: fixture.migration },
       server: {
         subscribeProviderSecurity: fixture.subscribe,
         refreshProviderSecurity: fixture.refresh,
@@ -34,7 +35,13 @@ const input = {
   runtimeId: SubagentRuntimeId.make("10000000-0000-4000-8000-000000000001"),
   modelId: "test-model",
 };
-const props = { environmentId: EnvironmentId.make("local"), input, connected: true, idle: true };
+const props = {
+  environmentId: EnvironmentId.make("local"),
+  input,
+  connected: true,
+  idle: true,
+  nativeStorage: true,
+};
 const report = (): ProviderSecurityReport => {
   const now = Math.floor(Date.now() / 1000);
   return {
@@ -69,13 +76,45 @@ beforeEach(() => {
   setUiLocale("en");
   fixture.subscribe.mockReset().mockReturnValue(vi.fn());
   fixture.refresh.mockReset();
+  fixture.migration.mockReset();
 });
 afterEach(() => {
   setUiLocale(originalLocale);
   vi.clearAllMocks();
 });
 
-describe("Axiom composer attestation inspector", () => {
+describe("AstreaAI composer attestation inspector", () => {
+  it("reviews this chat without migrating until the user confirms the exact local inventory", async () => {
+    const target = {
+      instanceId: input.instanceId,
+      threadId: input.threadId,
+      contentScope: "active-account",
+    };
+    const counts = { messageCount: 2, eventCount: 7, attachmentCount: 1 };
+    fixture.migration
+      .mockResolvedValueOnce({ ...counts, state: "ready", confirmation: "review-token" })
+      .mockResolvedValueOnce({ ...counts, state: "migrated" });
+    await render(<AxiomSecurityControl {...props} migrationTarget={target} input={null} />);
+    await page.getByRole("button", { name: "Verification unavailable" }).click();
+    expect(fixture.migration).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "Review local history" }).click();
+    await expect.poll(() => fixture.migration.mock.calls.length).toBe(1);
+    expect(fixture.migration).toHaveBeenCalledExactlyOnceWith({ ...target, action: "preview" });
+    const migrate = page.getByRole("button", { name: "Move to AstreaAI" });
+    await expect.element(migrate).toBeDisabled();
+    await page.getByRole("checkbox", { name: /I agree to remove/ }).click();
+    await migrate.click();
+    await expect.poll(() => fixture.migration.mock.calls.length).toBe(2);
+    expect(fixture.migration).toHaveBeenLastCalledWith({
+      ...target,
+      action: "migrate",
+      confirmation: "review-token",
+    });
+    await expect
+      .element(page.getByText(/Cafe Code removed the reviewed local history/))
+      .toBeVisible();
+    await userEvent.keyboard("{Escape}");
+  });
   it("shows scoped evidence, opens without a provider call, copies only public evidence and restores focus", async () => {
     await render(<AxiomSecurityControl {...props} />);
     await expect.poll(() => fixture.subscribe.mock.calls.length).toBe(1);
@@ -83,7 +122,22 @@ describe("Axiom composer attestation inspector", () => {
     publish(value);
     const trigger = page.getByRole("button", { name: "Attestation verified", exact: true });
     await trigger.click();
-    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await expect.element(page.getByRole("dialog", { name: "AstreaAI verification" })).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          "AstreaAI encrypts new chat content and drafts. Cafe Code keeps project and thread metadata. Earlier local copies may remain. External tools have their own data policies.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    setUiLocale("ja");
+    await expect
+      .element(page.getByText(/新しいチャットの内容と下書きを暗号化します/))
+      .toBeVisible();
+    setUiLocale("ko");
+    await expect.element(page.getByText(/새 채팅 내용과 초안을 암호화합니다/)).toBeVisible();
+    setUiLocale("en");
     await expect.element(page.getByText("SNP router", { exact: true })).toBeVisible();
     expect(fixture.refresh).not.toHaveBeenCalled();
     await page.getByRole("button", { name: "Copy public report" }).click();

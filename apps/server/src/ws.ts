@@ -9,6 +9,15 @@ import {
 import { CafeSecretsStoreError, getThreadSecretsStore } from "./secrets/store.ts";
 import { axiomConfigurationKey } from "./provider/acp/AxiomAcpSupport.ts";
 import {
+  astreaDraft,
+  isAstreaSelection,
+  ownAstreaThread,
+  readAstreaOwner,
+} from "./provider/astreaPrivacy.ts";
+import { resolveAstreaTitle } from "./provider/astreaEvents.ts";
+import { makeAstreaMigration } from "./provider/astreaMigration.ts";
+import { AstreaContentError } from "./provider/astreaContent.ts";
+import {
   readOwnedProviderSecurity,
   subscribeProviderSecurity,
 } from "./provider/providerSecuritySubscription.ts";
@@ -586,6 +595,7 @@ const makeWsRpcLayer = (
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const serverSettings = yield* ServerSettingsService;
       const historyRegistry = yield* Effect.serviceOption(ProviderInstanceRegistry);
+      const migrateAstrea = makeAstreaMigration();
       const reviewUnavailable = () =>
         new OrchestrationGetSnapshotError({
           message: "Could not verify provider history. Review the deletion again.",
@@ -815,6 +825,22 @@ const makeWsRpcLayer = (
       const enrichOrchestrationEvents = (events: ReadonlyArray<OrchestrationEvent>) =>
         Effect.forEach(events, enrichProjectEvent, { concurrency: 4 });
 
+      const displayShell = <T extends { readonly id: ThreadId; readonly title: string }>(
+        shell: T,
+      ) =>
+        shell.title === "AstreaAI" && Option.isSome(secretSql)
+          ? resolveAstreaTitle(secretSql.value, shell).pipe(Effect.orElseSucceed(() => shell))
+          : Effect.succeed(shell);
+      const displaySnapshot = <
+        T extends {
+          readonly threads: readonly import("@cafecode/contracts").OrchestrationThreadShell[];
+        },
+      >(
+        snapshot: T,
+      ) =>
+        Effect.forEach(snapshot.threads, (thread) => displayShell(thread), { concurrency: 4 }).pipe(
+          Effect.map((threads) => ({ ...snapshot, threads })),
+        );
       const toShellStreamEvent = (
         event: OrchestrationEvent,
       ): Effect.Effect<Option.Option<OrchestrationShellStreamEvent>, never, never> => {
@@ -1152,6 +1178,52 @@ const makeWsRpcLayer = (
           secretOperation(() => threadSecrets.remove(input.threadId, input.id), input),
         [WS_METHODS.threadSecretsClear]: (input) =>
           secretOperation(() => threadSecrets.clear(input.threadId), input),
+        [ORCHESTRATION_WS_METHODS.astreaMigration]: (input) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.astreaMigration,
+            Effect.gen(function* () {
+              const denied = () =>
+                new OrchestrationDispatchCommandError({
+                  message:
+                    "AstreaAI could not verify this migration. Refresh the preview on the host.",
+                });
+              yield* requireSameMachineOwnerSession(denied);
+              if (Option.isNone(secretSql) || Option.isNone(historyRegistry))
+                return yield* denied();
+              const instance = yield* historyRegistry.value.getInstance(input.instanceId);
+              if (!instance?.enabled || instance.driverKind !== "axiom") return yield* denied();
+              return yield* migrateAstrea(
+                secretSql.value,
+                input,
+                config.attachmentsDir,
+                instance.nativeHistory,
+                requireSameMachineOwnerSession(() => new AstreaContentError()),
+              ).pipe(Effect.mapError(denied));
+            }),
+          ),
+        [ORCHESTRATION_WS_METHODS.astreaDraft]: (input) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.astreaDraft,
+            Effect.gen(function* () {
+              const denied = () =>
+                new OrchestrationDispatchCommandError({
+                  message:
+                    "AstreaAI encrypted drafts are unavailable. Check the active account and CLI.",
+                });
+              yield* requireActiveSession(denied);
+              if (Option.isNone(secretSql)) return yield* denied();
+              return yield* astreaDraft(secretSql.value, input).pipe(
+                Effect.mapError((error) =>
+                  error.code === "conflict"
+                    ? new OrchestrationDispatchCommandError({
+                        message:
+                          "The AstreaAI draft changed on another device. Reload the draft before saving.",
+                      })
+                    : denied(),
+                ),
+              );
+            }),
+          ),
         [ORCHESTRATION_WS_METHODS.dispatchCommand]: (receivedCommand) =>
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.dispatchCommand,
@@ -1163,6 +1235,41 @@ const makeWsRpcLayer = (
                   }),
               );
               let command = receivedCommand;
+              if (
+                Option.isSome(secretSql) &&
+                (command.type === "thread.create" ||
+                  command.type === "thread.turn.start" ||
+                  command.type === "thread.turn.steer" ||
+                  command.type === "thread.follow-up.enqueue" ||
+                  command.type === "thread.follow-up.update")
+              ) {
+                const sql = secretSql.value;
+                const deny = () =>
+                  new OrchestrationDispatchCommandError({
+                    message:
+                      "AstreaAI could not verify this chat's account. Refresh the provider and try again.",
+                  });
+                const owner = yield* readAstreaOwner(sql, command.threadId).pipe(
+                  Effect.mapError(deny),
+                );
+                const selected =
+                  command.type === "thread.turn.steer"
+                    ? undefined
+                    : (command.modelSelection?.instanceId ??
+                      (command.type === "thread.turn.start"
+                        ? command.bootstrap?.createThread?.modelSelection.instanceId
+                        : undefined));
+                const instanceId = selected ?? owner?.instanceId;
+                if (owner || command.astreaContentScope || isAstreaSelection(sql, instanceId)) {
+                  if (!instanceId || !command.astreaContentScope) return yield* deny();
+                  yield* ownAstreaThread(
+                    sql,
+                    command.threadId,
+                    instanceId,
+                    command.astreaContentScope,
+                  ).pipe(Effect.mapError(deny));
+                }
+              }
               if (
                 (receivedCommand.type === "thread.follow-up.update" ||
                   receivedCommand.type === "thread.follow-up.remove") &&
@@ -1352,6 +1459,7 @@ const makeWsRpcLayer = (
             ORCHESTRATION_WS_METHODS.subscribeShell,
             Effect.gen(function* () {
               const snapshot = yield* projectionSnapshotQuery.getShellSnapshot().pipe(
+                Effect.flatMap(displaySnapshot),
                 Effect.tapError((cause) =>
                   Effect.logError("orchestration shell snapshot load failed", { cause }),
                 ),
@@ -1371,6 +1479,18 @@ const makeWsRpcLayer = (
                 })
                 .pipe(
                   Stream.mapEffect(toShellStreamEvent),
+                  Stream.mapEffect((item) =>
+                    Option.isSome(item) && item.value.kind === "thread-upserted"
+                      ? Effect.gen(function* () {
+                          const event = item.value;
+                          if (event.kind !== "thread-upserted") return item;
+                          return Option.some({
+                            ...event,
+                            thread: yield* displayShell(event.thread),
+                          });
+                        })
+                      : Effect.succeed(item),
+                  ),
                   Stream.map((event) =>
                     Option.map(event, (value) =>
                       compatibleStandaloneShellEvent(value, input.includeStandaloneChats),
@@ -1413,6 +1533,7 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.getArchivedShellSnapshot,
             projectionSnapshotQuery.getArchivedShellSnapshot().pipe(
+              Effect.flatMap(displaySnapshot),
               Effect.map((snapshot) =>
                 compatibleStandaloneShellSnapshot(snapshot, input.includeStandaloneChats),
               ),
@@ -1433,6 +1554,7 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.getDeletedShellSnapshot,
             projectionSnapshotQuery.getDeletedShellSnapshot().pipe(
+              Effect.flatMap(displaySnapshot),
               Effect.map((snapshot) =>
                 compatibleStandaloneShellSnapshot(snapshot, input.includeStandaloneChats),
               ),
@@ -2101,7 +2223,7 @@ const makeWsRpcLayer = (
             const before = yield* authority;
             if (!before)
               return yield* new OrchestrationGetSnapshotError({
-                message: "The selected Axiom session changed.",
+                message: "The selected AstreaAI session changed.",
               });
             const result = yield* providerService
               .manageMcp({ ...input, configurationKey: before.configuration })
@@ -2110,7 +2232,7 @@ const makeWsRpcLayer = (
                   () =>
                     new OrchestrationGetSnapshotError({
                       message:
-                        "Axiom could not apply this MCP action. Refresh the settings and wait for active work to finish.",
+                        "AstreaAI could not apply this MCP action. Refresh the settings and wait for active work to finish.",
                     }),
                 ),
               );
@@ -2134,7 +2256,7 @@ const makeWsRpcLayer = (
             const before = yield* authority;
             if (!before)
               return yield* new OrchestrationGetSnapshotError({
-                message: "The selected Axiom session changed.",
+                message: "The selected AstreaAI session changed.",
               });
             const result = yield* providerService
               .refreshSecurity({ ...input, configurationKey: before.configuration })
@@ -2142,7 +2264,7 @@ const makeWsRpcLayer = (
                 Effect.mapError(
                   () =>
                     new OrchestrationGetSnapshotError({
-                      message: "Axiom could not refresh verification for this session.",
+                      message: "AstreaAI could not refresh verification for this session.",
                     }),
                 ),
               );

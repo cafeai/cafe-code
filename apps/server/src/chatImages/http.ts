@@ -1,6 +1,8 @@
 import { CHAT_IMAGES_PATH, CHAT_VIDEOS_PATH } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { readGeneratedAstreaMedia } from "../provider/astreaGeneratedMedia.ts";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { ServerAuth } from "../auth/Services/ServerAuth.ts";
 import { respondToAuthError } from "../auth/http.ts";
@@ -19,6 +21,7 @@ type Media = typeof ChatImages.Service;
 /** Both kinds share authentication, ownership input and failure handling. Each
  * has its own admission count, so a long video cannot make images fail. */
 const mediaRequest = <E, R>(
+  kind: "image" | "video",
   serve: (
     media: Media,
     owner: { threadId: string; messageId: string; source: string | null },
@@ -40,9 +43,31 @@ const mediaRequest = <E, R>(
     if (!threadId || !messageId || threadId.length > 512 || messageId.length > 1024)
       return refuse(400);
     if (source !== null && source.length > 32_768) return refuse(400);
+    const offset = kind === "video" && source !== null ? (searchParams.get("offset") ?? "") : "0";
+    if (!/^\d{1,9}$/u.test(offset)) return refuse(400);
     if (activeReads >= 4) return refuse(429);
     activeReads++;
-    return yield* serve(yield* ChatImages, { threadId, messageId, source }, searchParams).pipe(
+    return yield* Effect.gen(function* () {
+      const database = yield* Effect.serviceOption(SqlClient.SqlClient);
+      if (Option.isSome(database)) {
+        const native = yield* readGeneratedAstreaMedia(database.value, {
+          threadId,
+          messageId,
+          source,
+          kind,
+          offset: Number(offset),
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
+        if (native === null) return refuse(404);
+        if (native)
+          return native.kind === "manifest"
+            ? HttpServerResponse.jsonUnsafe(native.metadata, { headers })
+            : HttpServerResponse.uint8Array(native.bytes, {
+                contentType: native.metadata.mimeType,
+                headers,
+              });
+      }
+      return yield* serve(yield* ChatImages, { threadId, messageId, source }, searchParams);
+    }).pipe(
       Effect.catch(() => Effect.succeed(refuse(503))),
       Effect.ensuring(
         Effect.sync(() => {
@@ -53,28 +78,31 @@ const mediaRequest = <E, R>(
   }).pipe(Effect.catchTag("AuthError", respondToAuthError));
 };
 
-export const handleChatImageRequest = mediaRequest((images, { threadId, messageId, source }) =>
-  Effect.gen(function* () {
-    if (source === null) {
-      // An image can be visible before the reply finishes. Resolve complete
-      // nodes from the current saved text here, without putting a parser on
-      // the token path or accepting a client-supplied file to publish.
-      yield* images.publish(threadId, messageId);
-      return HttpServerResponse.jsonUnsafe(yield* images.manifest(threadId, messageId), {
-        headers,
-      });
-    }
-    const image = yield* images.read(threadId, messageId, source);
-    return image
-      ? HttpServerResponse.uint8Array(image.bytes, {
-          contentType: image.metadata.mimeType,
+export const handleChatImageRequest = mediaRequest(
+  "image",
+  (images, { threadId, messageId, source }) =>
+    Effect.gen(function* () {
+      if (source === null) {
+        // An image can be visible before the reply finishes. Resolve complete
+        // nodes from the current saved text here, without putting a parser on
+        // the token path or accepting a client-supplied file to publish.
+        yield* images.publish(threadId, messageId);
+        return HttpServerResponse.jsonUnsafe(yield* images.manifest(threadId, messageId), {
           headers,
-        })
-      : refuse(404);
-  }),
+        });
+      }
+      const image = yield* images.read(threadId, messageId, source);
+      return image
+        ? HttpServerResponse.uint8Array(image.bytes, {
+            contentType: image.metadata.mimeType,
+            headers,
+          })
+        : refuse(404);
+    }),
 );
 
 export const handleChatVideoRequest = mediaRequest(
+  "video",
   (media, { threadId, messageId, source }, params) =>
     Effect.gen(function* () {
       if (source === null) {

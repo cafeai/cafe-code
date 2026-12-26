@@ -949,7 +949,7 @@ function useUsageCostFigures(usage: UsageStatsGetResult, mode: Mode) {
     displayedUnpricedPercent,
     recordedSince,
     recordingUtc,
-    /** Axiom and OpenCode report costs without a cache-savings breakdown. */
+    /** AstreaAI and OpenCode report costs without a cache-savings breakdown. */
     cacheSavingsNotRecorded:
       view.rollup.reportedCost !== undefined &&
       usage.tokenBreakdown.every((row) => row.provider === "axiom" || row.provider === "opencode"),
@@ -1028,7 +1028,7 @@ function CostEstimateExplanation({
     <>
       {reported
         ? uiText(
-            "Includes costs reported by Axiom and OpenCode, with standard API-rate estimates for other usage. OpenCode may report zero when pricing is unavailable. Only recorded requests are included; this is not the account-wide bill.",
+            "Includes costs reported by AstreaAI and OpenCode, with standard API-rate estimates for other usage. OpenCode may report zero when pricing is unavailable. Only recorded requests are included; this is not the account-wide bill.",
             undefined,
             undefined,
             uiLocale,
@@ -1053,7 +1053,7 @@ function CostEstimateExplanation({
 function cacheSavingsExplanation(reported: boolean, locale: UiLocale): string {
   return reported
     ? uiText(
-        "Axiom and OpenCode report costs without a cache savings breakdown. Cache savings for other providers use their estimated rates.",
+        "AstreaAI and OpenCode report costs without a cache savings breakdown. Cache savings for other providers use their estimated rates.",
         undefined,
         undefined,
         locale,

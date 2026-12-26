@@ -41,6 +41,16 @@ import {
 } from "@cafecode/shared/cafeSecrets";
 import { getThreadSecretsStore } from "../secrets/store.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import {
+  astreaAttachmentInstance,
+  isAstreaHandle,
+  normalizeAstreaAttachments,
+} from "../provider/astreaMedia.ts";
+
+const encryptedError = () =>
+  new OrchestrationDispatchCommandError({
+    message: "An encrypted attachment is unavailable or cannot be verified.",
+  });
 
 const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchCommandError);
 
@@ -380,8 +390,25 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
     const normalizeAttachmentsForThread = Effect.fn(function* (
       threadId: ThreadId,
       attachments: readonly UploadOrPersistedChatAttachment[],
-      options?: { readonly allowExistingImageHandles?: boolean },
+      options?: {
+        readonly allowExistingImageHandles?: boolean;
+        readonly instanceId?: ProviderInstanceId | undefined;
+      },
     ): Effect.fn.Return<ReadonlyArray<ChatAttachment>, OrchestrationDispatchCommandError> {
+      if (!attachments.length) return [];
+      const astrea = yield* astreaAttachmentInstance(sql, threadId, options?.instanceId).pipe(
+        Effect.mapError(encryptedError),
+      );
+      if (astrea)
+        return yield* normalizeAstreaAttachments(
+          sql,
+          threadId,
+          astrea,
+          attachments,
+          options?.allowExistingImageHandles === true,
+        ).pipe(Effect.mapError(encryptedError));
+      if (attachments.some((a) => "id" in a && isAstreaHandle(a.id)))
+        return yield* encryptedError();
       if (
         attachments.reduce((total, attachment) => total + attachment.sizeBytes, 0) >
         PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
@@ -642,7 +669,10 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
       const normalizedAttachments = yield* normalizeAttachmentsForThread(
         command.threadId,
         command.attachments,
-        { allowExistingImageHandles: command.type === "thread.follow-up.update" },
+        {
+          instanceId: command.modelSelection.instanceId,
+          allowExistingImageHandles: command.type === "thread.follow-up.update",
+        },
       );
 
       return {
@@ -714,6 +744,10 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
     const normalizedAttachments = yield* normalizeAttachmentsForThread(
       command.threadId,
       command.message.attachments,
+      {
+        instanceId:
+          command.type === "thread.turn.start" ? command.modelSelection?.instanceId : undefined,
+      },
     );
 
     return {

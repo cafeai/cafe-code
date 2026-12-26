@@ -1510,6 +1510,8 @@ const assertBrowserApiCorsHeaders = (headers: HeaderBag) => {
     "traceparent",
     "x-cafe-attachment-lifecycle",
     "x-cafe-attachment-name",
+    "x-cafe-content-scope",
+    "x-cafe-provider-instance",
     "x-cafe-thread-id",
   ]);
 };
@@ -7264,6 +7266,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         "traceparent",
         "x-cafe-attachment-lifecycle",
         "x-cafe-attachment-name",
+        "x-cafe-content-scope",
+        "x-cafe-provider-instance",
         "x-cafe-thread-id",
       ]);
     }).pipe(Effect.provide(makeHttpServerTestLayer())),

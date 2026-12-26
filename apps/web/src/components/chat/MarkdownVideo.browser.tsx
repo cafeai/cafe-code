@@ -95,6 +95,28 @@ function fixture(text = MARKDOWN, streaming = false, threadId = "chat") {
 }
 const player = () => document.querySelector("video");
 
+it("routes opaque AstreaAI video references through the authenticated chat media reader", async () => {
+  const source = "/astrea-media/opaque.webm";
+  mocks.fileRequest.mockImplementation(async (_environment, _path, _init, params) =>
+    params.offset === undefined
+      ? new Response(
+          JSON.stringify([{ source, mimeType, width: 64, height: 36, sizeBytes: video.length }]),
+        )
+      : respond(params),
+  );
+  const revoked = vi.spyOn(URL, "revokeObjectURL");
+  const screen = await render(fixture("![Demo](" + source + ")"));
+  await expect.poll(() => player()?.readyState ?? 0).toBeGreaterThanOrEqual(1);
+  const src = player()?.src;
+  expect(src).toMatch(/^blob:/);
+  expect(requests().map(({ path, params }) => [path, params])).toEqual([
+    ["/api/chat-videos", { threadId: "chat", messageId: "assistant-a" }],
+    ["/api/chat-videos", { threadId: "chat", messageId: "assistant-a", source, offset: "0" }],
+  ]);
+  await screen.unmount();
+  expect(revoked).toHaveBeenCalledWith(src);
+});
+
 it("loads a small clip with its first frame and keeps it through reply updates", async () => {
   const revoked = vi.spyOn(URL, "revokeObjectURL");
   const screen = await render(fixture(MARKDOWN, true));

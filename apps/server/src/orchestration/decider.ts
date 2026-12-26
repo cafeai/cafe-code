@@ -2066,7 +2066,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail:
-            "Native Axiom commands require an idle conversation and explicit input without attachments or automatic continuation.",
+            "Native AstreaAI commands require an idle conversation and explicit input without attachments or automatic continuation.",
         });
       }
       if (command.scheduledFollowUp !== undefined) {
@@ -2471,7 +2471,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       if (command.axiomCommand !== undefined) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
-          detail: "Native Axiom commands cannot steer an active turn.",
+          detail: "Native AstreaAI commands cannot steer an active turn.",
         });
       }
       const targetThread = yield* requireThread({
@@ -2824,7 +2824,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
-          detail: "Select the existing Codex, OpenCode or Axiom conversation before compacting.",
+          detail: "Select the existing Codex, OpenCode or AstreaAI conversation before compacting.",
         });
       }
       if (threadHasUnsettledTurnStart(thread)) {

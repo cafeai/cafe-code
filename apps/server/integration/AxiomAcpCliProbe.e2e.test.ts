@@ -9,6 +9,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, describe, type TestContext } from "vitest";
 import {
   AxiomSettings,
+  EventId,
+  MessageId,
+  OrchestrationEvent,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderMcpState,
@@ -23,7 +26,28 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as AcpSchema from "effect-acp/schema";
+import { createEmptyReadModel, projectEvent } from "../src/orchestration/projector.ts";
+import { OrchestrationEventStoreLive } from "../src/persistence/Layers/OrchestrationEventStore.ts";
+import * as NodeSqliteClient from "../src/persistence/NodeSqliteClient.ts";
+import { runMigrations } from "../src/persistence/Migrations.ts";
+import { OrchestrationEventStore } from "../src/persistence/Services/OrchestrationEventStore.ts";
+import {
+  astreaContent,
+  astreaContentScope,
+  registerAstreaContent,
+} from "../src/provider/astreaContent.ts";
+import {
+  linkAstreaEvent,
+  resolveAstreaThread,
+  saveAstreaEvent,
+} from "../src/provider/astreaEvents.ts";
+import { readAstreaAttachment, storeAstreaAttachment } from "../src/provider/astreaMedia.ts";
+import { astreaDraft, ownAstreaThread } from "../src/provider/astreaPrivacy.ts";
+import { astreaClientItemId, makeAstreaThreadStore } from "../src/provider/astreaThreadStore.ts";
+import { makePersistentProviderDaemonEventJournal } from "../src/providerDaemon/EventJournal.ts";
+import { makeProviderDaemonCommandLedger } from "../src/providerDaemon/CommandLedger.ts";
 import { ServerConfig } from "../src/config.ts";
 import { AxiomDriver } from "../src/provider/Drivers/AxiomDriver.ts";
 import { selectAxiomPermissionOption } from "../src/provider/Layers/AxiomAdapter.ts";
@@ -50,6 +74,7 @@ if (debugBinaryPath !== undefined && !path.isAbsolute(debugBinaryPath)) {
 }
 
 const decodeAxiomSettings = Schema.decodeSync(AxiomSettings);
+const decodeOrchestrationEvent = Schema.decodeUnknownEffect(OrchestrationEvent);
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const debugSettings = () => decodeAxiomSettings({ binaryPath: debugBinaryPath! });
 
@@ -66,7 +91,7 @@ function makeIsolatedSpawner(
   return ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
       if (!ChildProcess.isStandardCommand(command)) {
-        return yield* Effect.die(new Error("Expected one exact native AxiomCLI child."));
+        return yield* Effect.die(new Error("Expected one exact native AstreaAI CLI child."));
       }
       const handle = yield* nativeSpawner.spawn(
         ChildProcess.make(command.command, command.args, {
@@ -253,8 +278,8 @@ async function createLoopbackHttpsFixture(
   };
 }
 
-describe("Native AxiomCLI ACP qualification", () => {
-  it("qualifies native Axiom ACP and extension metadata without a conversation or inference", async () => {
+describe("Native AstreaAI CLI ACP qualification", () => {
+  it("qualifies native AstreaAI ACP and extension metadata without a conversation or inference", async () => {
     const tracked: TrackedChild[] = [];
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -279,11 +304,13 @@ describe("Native AxiomCLI ACP qualification", () => {
         expect(initialized.agentInfo?.name).toBe("axiomcli");
         expect(extension.features.securityEvidence).toBe(4);
         expect(extension.features.attachments).toBe(2);
-        expect(extension.features.desktopChat).toBe(1);
         expect(extension.features.desktopAgent).toBe(1);
         expect(extension.features.webConsent).toBe(1);
 
         const reviewed = AXIOM_CURRENT_INITIALIZE_RESPONSE.agentCapabilities._meta.axiom.features;
+        expect(extension.features.desktopChat).toBe(reviewed.desktopChat);
+        expect(extension.features.localPayload).toBe(reviewed.localPayload);
+        expect(extension.features.imageResources).toBe(reviewed.imageResources);
         expect(extension.features.activity).toBe(reviewed.activity);
         expect(extension.features.desktopMcp).toBe(reviewed.desktopMcp);
         expect(extension.features.commandInvocation).toBe(reviewed.commandInvocation);
@@ -315,7 +342,7 @@ describe("Native AxiomCLI ACP qualification", () => {
 
         const driver = yield* AxiomDriver.create({
           instanceId,
-          displayName: "Axiom",
+          displayName: "AstreaAI",
           enabled: true,
           environment: [],
           processEnvironment: environment,
@@ -425,7 +452,7 @@ describe("Native AxiomCLI ACP qualification", () => {
         const driverScope = yield* Scope.make("sequential");
         const driver = yield* AxiomDriver.create({
           instanceId,
-          displayName: "Axiom",
+          displayName: "AstreaAI",
           enabled: true,
           environment: [],
           processEnvironment: environment,
@@ -490,7 +517,417 @@ const createDebugAuthFixture = async (context: TestContext) => {
   };
 };
 
-describe.skipIf(!debugBinaryPath)("Native AxiomCLI debug-runner ACP lifecycle", () => {
+// A separate opt-in because the released 0.2.4 executable predates threadBinding.
+// This exercises the Cafe storage and runtime boundary, outside the renderer,
+// daemon journal and orchestration pipeline. The echo home is disposable.
+it.skipIf(process.env.CAFE_ASTREAAI_BINDING_E2E !== "1")(
+  "recovers a bound AstreaAI turn and draft from a cold control connection",
+  async (context) => {
+    if (!debugBinaryPath)
+      throw new Error("Set CAFE_AXIOMCLI_DEBUG_PATH to the binding-capable debug CLI.");
+    const authFixture = await createDebugAuthFixture(context);
+    const tracked: TrackedChild[] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cafe-astrea-binding-" });
+        const cafe = path.join(root, "cafe");
+        const workspace = path.join(root, "project");
+        const nativeHome = path.join(root, "native");
+        for (const dir of [cafe, workspace, nativeHome]) yield* fileSystem.makeDirectory(dir);
+        const env = authFixture.envFor(nativeHome, "echo");
+        const spawner = makeIsolatedSpawner(
+          yield* ChildProcessSpawner.ChildProcessSpawner,
+          env,
+          tracked,
+        );
+        const filename = path.join(cafe, "store.db");
+        const threadId = ThreadId.make(randomUUID());
+        const messageId = MessageId.make(randomUUID());
+        const instanceId = ProviderInstanceId.make("axiom");
+        const clientItemId = astreaClientItemId(threadId, messageId);
+        const prompt = randomUUID(),
+          draft = randomUUID();
+        const storage = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* runMigrations();
+          return {
+            sql,
+            store: makeAstreaThreadStore({
+              sql,
+              instanceId,
+              scope: "profile",
+              profileId: "a".repeat(64),
+            }),
+          };
+        });
+        const checkCafe = Effect.promise(async () => {
+          // Include sidecars while SQLite is open, then repeat after close.
+          const files = await fs.readdir(cafe);
+          expect(files).toContain("store.db");
+          for (const name of files) {
+            const bytes = await fs.readFile(path.join(cafe, name));
+            for (const marker of [prompt, draft]) {
+              expect(bytes.includes(marker)).toBe(false);
+              expect(bytes.includes(Buffer.from(marker, "utf16le"))).toBe(false);
+            }
+          }
+        });
+        const first = yield* Effect.gen(function* () {
+          const { sql, store } = yield* storage;
+          const now = "2026-12-25T00:00:00Z";
+          yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at)
+            VALUES(${threadId},NULL,'Locked',${now},${now})`;
+          let features: Readonly<Record<string, number>> = {};
+          const runtime = yield* makeAxiomRuntime(
+            debugSettings(),
+            {
+              cwd: workspace,
+              frontend: "desktop-chat",
+              bindThread: (connection) => store.open({ ...connection, threadId, cwd: workspace }),
+            },
+            (identity) => {
+              features = identity.binding?.features ?? {};
+            },
+            env,
+          );
+          yield* Stream.runForEach(runtime.getEvents(), (event) =>
+            event._tag === "EventStreamBarrier"
+              ? Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
+          const started = yield* runtime.start();
+          const agent = yield* configureAxiomDesktopSession(runtime, started.sessionId, {
+            cwd: workspace,
+            enabled: true,
+            permission: "approve_commands",
+          });
+          const connection = { request: runtime.request, features };
+          yield* store.draft(connection, threadId, { kind: "put", text: draft });
+          expect(yield* store.lookup(connection, threadId, messageId)).toBeUndefined();
+          const result = yield* runtime.prompt({
+            prompt: [{ type: "text", text: prompt }],
+            _meta: {
+              axiom: {
+                clientItemId,
+                attachments: [],
+                webEnabled: false,
+                agentRevision: agent.revision,
+              },
+            },
+          });
+          expect(result.stopReason).toBe("end_turn");
+          yield* runtime.finishPromptEvents;
+          yield* checkCafe;
+          return started.sessionId;
+        }).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.scoped,
+        );
+        yield* assertAllTrackedExited(tracked);
+        yield* checkCafe;
+        // Rebuild the store from disk, with no live session, cursor or native ID.
+        yield* Effect.gen(function* () {
+          const { store } = yield* storage;
+          const { client, extension } = yield* makeAxiomControl(debugSettings(), workspace, env);
+          const connection = { request: client.raw.request, features: extension.features };
+          const prior = yield* store.lookup(connection, threadId, messageId);
+          expect(prior?.status).toBe("completed");
+          const page = yield* store.readPage(connection, threadId);
+          const users = page.items.filter((i) => i.kind === "user_message");
+          expect(users).toHaveLength(1);
+          expect(users[0]?.id).toBe(prior?.itemId);
+          expect(users[0]?.clientItemId).toBe(clientItemId);
+          expect(users[0]?.content === prompt).toBe(true);
+          expect(
+            page.items.some((i) => i.kind === "assistant_message" && i.content.includes(prompt)),
+          ).toBe(true);
+          expect((yield* store.draft(connection, threadId, { kind: "get" })) === draft).toBe(true);
+          yield* store.draft(connection, threadId, { kind: "remove" });
+          expect(yield* store.draft(connection, threadId, { kind: "get" })).toBeUndefined();
+          yield* checkCafe;
+        }).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.scoped,
+        );
+        yield* Effect.gen(function* () {
+          const { store, sql } = yield* storage;
+          const runtime = yield* makeAxiomRuntime(
+            debugSettings(),
+            {
+              cwd: workspace,
+              frontend: "desktop-chat",
+              bindThread: (connection) => store.open({ ...connection, threadId, cwd: workspace }),
+            },
+            () => {},
+            env,
+          );
+          const reopened = yield* runtime.start();
+          expect(reopened.sessionId === first).toBe(true);
+          expect(yield* sql`SELECT 1 FROM provider_native_history`).toHaveLength(1);
+        }).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.scoped,
+        );
+        yield* assertAllTrackedExited(tracked);
+        yield* checkCafe;
+      }).pipe(Effect.timeout(30_000), Effect.provide(NodeServices.layer), Effect.scoped),
+    );
+  },
+  35_000,
+);
+
+it.skipIf(process.env.CAFE_ASTREAAI_BINDING_E2E !== "1")(
+  "restores private AstreaAI content from a cold client and rejects a wrong account",
+  async (context) => {
+    if (!debugBinaryPath)
+      throw new Error("Set CAFE_AXIOMCLI_DEBUG_PATH to the content-capable debug CLI.");
+    const owner = await createDebugAuthFixture(context);
+    const tracked: TrackedChild[] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cafe-astrea-content-" });
+        const cafe = path.join(root, "cafe");
+        const nativeHome = path.join(root, "native");
+        const workspace = path.join(root, "project");
+        for (const dir of [cafe, nativeHome, workspace]) yield* fileSystem.makeDirectory(dir);
+        const filename = path.join(cafe, "store.db");
+        const instanceId = ProviderInstanceId.make("axiom");
+        const threadId = ThreadId.make(randomUUID());
+        const profileId = "a".repeat(64);
+        const otherThread = ThreadId.make(randomUUID());
+        const title = randomUUID();
+        const prompt = randomUUID();
+        const draft = randomUUID();
+        const attachmentName = `${randomUUID()}.txt`;
+        const daemonBody = randomUUID();
+        const ledgerInput = randomUUID();
+        const ledgerResult = randomUUID();
+        const bytes = Buffer.from(randomUUID());
+        const now = "2026-12-25T00:00:00Z";
+        const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const setup = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* runMigrations();
+          const env = owner.envFor(nativeHome, "echo");
+          const spawner = makeIsolatedSpawner(nativeSpawner, env, tracked);
+          yield* registerAstreaContent({
+            sql,
+            instanceId,
+            profileId,
+            enabled: true,
+            open: makeAxiomControl(debugSettings(), workspace, env).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.map(({ client, extension }) => ({
+                request: client.raw.request,
+                features: extension.features,
+              })),
+            ),
+          });
+          return { sql, events: yield* OrchestrationEventStore };
+        });
+        const checkCafe = Effect.promise(async () => {
+          const files = await fs.readdir(cafe);
+          expect(files).toContain("store.db");
+          for (const name of files) {
+            const contents = await fs.readFile(path.join(cafe, name));
+            for (const marker of [
+              title,
+              prompt,
+              draft,
+              attachmentName,
+              daemonBody,
+              ledgerInput,
+              ledgerResult,
+              bytes.toString(),
+              bytes.toString("base64"),
+              "local-test-account",
+            ]) {
+              expect(contents.includes(marker)).toBe(false);
+              expect(contents.includes(Buffer.from(marker, "utf16le"))).toBe(false);
+            }
+          }
+        });
+        const composer = yield* Effect.gen(function* () {
+          const { sql, events } = yield* setup;
+          // An unsent draft and its original bytes predate the first native chat.
+          const content = yield* ownAstreaThread(sql, threadId, instanceId);
+          // The isolated echo account is fixed. Simulate a second Cafe thread
+          // pinned to a different account, without opening an OS-backed store.
+          yield* sql`INSERT INTO astrea_content_owners (thread_id,instance_id,account_key,profile_id)
+            VALUES(${otherThread},${instanceId},${"0".repeat(64)},${profileId})`;
+          const scope = { threadId, instanceId, contentScope: astreaContentScope(content) };
+          const journal = yield* makePersistentProviderDaemonEventJournal();
+          yield* journal.publish({
+            provider: ProviderDriverKind.make("axiom"),
+            providerInstanceId: instanceId,
+            eventId: EventId.make(randomUUID()),
+            threadId,
+            createdAt: now,
+            type: "runtime.warning",
+            payload: { message: daemonBody },
+          });
+          const ledger = yield* makeProviderDaemonCommandLedger();
+          const receipt = yield* ledger.runOnce(
+            {
+              method: "sendTurn",
+              commandId: randomUUID(),
+              payload: { threadId, input: ledgerInput, attachments: [] },
+            },
+            Effect.succeed({ ok: true, value: ledgerResult }),
+          );
+          expect(receipt.ok && receipt.value === ledgerResult).toBe(true);
+          const attachment = yield* storeAstreaAttachment(sql, threadId, content, {
+            type: "file",
+            name: attachmentName,
+            mimeType: "text/plain",
+            bytes,
+            provisional: false,
+          });
+          const savedDraft = yield* astreaDraft(sql, {
+            ...scope,
+            slot: "draft",
+            action: "save",
+            revision: 0,
+            draft: { prompt: draft, attachments: [attachment] },
+          });
+          expect(savedDraft.revision).toBe(1);
+          const stale = yield* Effect.exit(
+            astreaDraft(sql, {
+              ...scope,
+              slot: "draft",
+              action: "save",
+              revision: 0,
+              draft: { prompt: "stale", attachments: [] },
+            }),
+          );
+          expect(Exit.isFailure(stale)).toBe(true);
+          const created = { threadId, createdAt: now, updatedAt: now };
+          for (const item of [
+            {
+              type: "thread.created",
+              payload: {
+                ...created,
+                projectId: null,
+                title,
+                modelSelection: { instanceId, model: "alternate-model" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+              },
+            },
+            {
+              type: "thread.message-sent",
+              payload: {
+                ...created,
+                messageId: MessageId.make(randomUUID()),
+                role: "user",
+                text: prompt,
+                attachments: [attachment],
+                turnId: null,
+                streaming: false,
+              },
+            },
+          ]) {
+            const event = yield* decodeOrchestrationEvent({
+              ...item,
+              sequence: 0,
+              eventId: randomUUID(),
+              aggregateKind: "thread",
+              aggregateId: threadId,
+              occurredAt: now,
+              commandId: null,
+              causationEventId: null,
+              correlationId: null,
+              metadata: {},
+            });
+            const saved = yield* saveAstreaEvent(content, threadId, event);
+            if (!saved) return yield* Effect.die(new Error("Missing private event reference."));
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                const row = yield* events.append(saved.redacted);
+                yield* linkAstreaEvent(sql, saved.ref, row.sequence);
+              }),
+            );
+          }
+          yield* checkCafe;
+          return scope;
+        }).pipe(
+          Effect.provide(OrchestrationEventStoreLive),
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+          Effect.scoped,
+        );
+        yield* assertAllTrackedExited(tracked);
+        yield* checkCafe;
+
+        // Reopen both stores and reproject the actual content-free event journal.
+        // Every client starts a fresh control child using a loopback-only account.
+        yield* Effect.gen(function* () {
+          const { sql, events } = yield* setup;
+          let model = createEmptyReadModel(now);
+          for (const event of yield* Stream.runCollect(events.readAll())) {
+            model = yield* projectEvent(model, event);
+          }
+          const thread = model.threads[0];
+          if (!thread) return yield* Effect.die(new Error("Missing projected thread."));
+          expect(thread.title === "AstreaAI").toBe(true);
+          expect(thread.messages[0]?.text === "").toBe(true);
+          expect(thread.messages[0]?.attachments?.length ?? 0).toBe(0);
+          const load = astreaDraft(sql, { ...composer, slot: "draft", action: "load" });
+          const restore = resolveAstreaThread(sql, thread);
+          const active = yield* astreaContent(sql, instanceId);
+          const wrongDraft = astreaDraft(sql, {
+            ...composer,
+            threadId: otherThread,
+            slot: "draft",
+            action: "load",
+          });
+          expect(Exit.isFailure(yield* Effect.exit(wrongDraft))).toBe(true);
+          const wrongThread = resolveAstreaThread(sql, { ...thread, id: otherThread });
+          expect(Exit.isFailure(yield* Effect.exit(wrongThread))).toBe(true);
+          const saved = yield* load;
+          expect(saved.revision).toBe(1);
+          expect(saved.draft?.prompt === draft).toBe(true);
+          const restored = yield* restore;
+          const journal = yield* makePersistentProviderDaemonEventJournal();
+          const [replayed] = yield* journal.replayPageAfter(0);
+          expect(
+            replayed?.event.type === "runtime.warning" &&
+              replayed.event.payload.message === daemonBody,
+          ).toBe(true);
+          expect(restored.title === title).toBe(true);
+          expect(restored.messages[0]?.text === prompt).toBe(true);
+          const attachment = restored.messages[0]?.attachments?.[0];
+          if (!attachment) return yield* Effect.die(new Error("Missing private attachment."));
+          expect(attachment.name === attachmentName).toBe(true);
+          const result = yield* readAstreaAttachment(sql, attachment.id, threadId, attachment);
+          expect(result.bytes.equals(bytes)).toBe(true);
+          const crossThread = yield* Effect.exit(
+            readAstreaAttachment(sql, attachment.id, ThreadId.make(randomUUID())),
+          );
+          expect(Exit.isFailure(crossThread)).toBe(true);
+          const hits = yield* active.search(threadId, prompt);
+          expect(hits.some((row) => row.snippet?.includes(prompt))).toBe(true);
+          yield* checkCafe;
+        }).pipe(
+          Effect.provide(OrchestrationEventStoreLive),
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+          Effect.scoped,
+        );
+        yield* assertAllTrackedExited(tracked);
+        yield* checkCafe;
+      }).pipe(Effect.timeout(30_000), Effect.provide(NodeServices.layer), Effect.scoped),
+    );
+  },
+  35_000,
+);
+
+describe.skipIf(!debugBinaryPath)("Native AstreaAI CLI debug-runner ACP lifecycle", () => {
   it("supports desktop session setup, MCP list, /help, multi-turn streaming, stop, resume, and model/thinking switching (echo)", async (context) => {
     const authFixture = await createDebugAuthFixture(context);
     const tracked: TrackedChild[] = [];
@@ -535,13 +972,13 @@ describe.skipIf(!debugBinaryPath)("Native AxiomCLI debug-runner ACP lifecycle", 
           permission: "approve_commands",
         });
 
-        const mcpList = yield* runtime1
-          .request("_axiom/desktop/mcp", {
-            threadId: started1.sessionId,
-            action: { kind: "list" },
-          })
-          .pipe(Effect.flatMap((value) => decodeAxiom(ProviderMcpState, value)));
-        expect(mcpList.servers).toEqual([]);
+        const mcpList = yield* runtime1.request("_axiom/desktop/mcp", {
+          threadId: started1.sessionId,
+          action: { kind: "list" },
+        });
+        expect(mcpList).toMatchObject({ remoteSupported: true, v3Supported: false });
+        expect((yield* decodeAxiom(ProviderMcpState, mcpList)).servers).toEqual([]);
+        expect(started1.sessionId).not.toMatch(/^[\da-f]{8}-[\da-f]{4}-8/iu);
 
         const helpResult = yield* runtime1
           .request("_axiom/session/command", {
@@ -944,7 +1381,7 @@ describe.skipIf(!debugBinaryPath)("Native AxiomCLI debug-runner ACP lifecycle", 
           const scope = yield* Scope.make("sequential");
           const driver = yield* AxiomDriver.create({
             instanceId: ProviderInstanceId.make("axiom-debug-negative"),
-            displayName: "Axiom",
+            displayName: "AstreaAI",
             enabled: true,
             environment: [],
             processEnvironment: env,

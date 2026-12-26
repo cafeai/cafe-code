@@ -1,3 +1,4 @@
+import { resolveAstreaQueue } from "../../provider/astreaEvents.ts";
 import {
   CommandId,
   type FollowUpQueueBlockedCode,
@@ -27,6 +28,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { fileAttachmentStoragePaths } from "../../fileAttachmentStore.ts";
+import { isAstreaHandle, readAstreaAttachment } from "../../provider/astreaMedia.ts";
 import {
   isThreadBusyForFollowUpDispatch,
   readThreadFollowUpState,
@@ -228,6 +230,23 @@ const make = Effect.gen(function* () {
       }
 
       for (const attachment of head.attachments) {
+        if (instance.driverKind === "axiom" || isAstreaHandle(attachment.id)) {
+          if (
+            instance.driverKind === "axiom" &&
+            isAstreaHandle(attachment.id) &&
+            (yield* Effect.isSuccess(
+              readAstreaAttachment(sql, attachment.id, threadId, attachment),
+            ))
+          )
+            continue;
+          yield* blockHeadItem({
+            threadId,
+            item: head,
+            blockedCode: "attachments-unavailable",
+            blockedReason: "One or more encrypted attachments for this follow-up are unavailable.",
+          });
+          return false;
+        }
         const commitmentRows = yield* sql<{ readonly attachmentId: string }>`
           SELECT attachment_id AS "attachmentId"
           FROM attachment_content_commitments
@@ -313,7 +332,9 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const head = state.items[0];
+    const head = (yield* resolveAstreaQueue(sql, threadId, state.items).pipe(
+      Effect.orElseSucceed(() => []),
+    ))[0];
     if (!head || head.blockedCode !== null) {
       return;
     }

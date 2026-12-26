@@ -45,6 +45,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
+import { registerPrivateFixture } from "../../provider/astreaPrivacy.testSupport.ts";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -934,6 +935,8 @@ describe("ProviderCommandReactor", () => {
       );
     const fixtureScope = await Effect.runPromise(Scope.make("sequential"));
     scope = fixtureScope;
+    if (modelSelection.instanceId === "axiom")
+      await Effect.runPromise(registerPrivateFixture(sql).pipe(Scope.provide(fixtureScope)));
     const startReactor = () => {
       const start = reactor.start().pipe(Scope.provide(scope!));
       // Layer construction logs and later start() logs execute in different
@@ -7788,7 +7791,7 @@ describe("ProviderCommandReactor", () => {
           providerInstanceId: ProviderInstanceId.make("opencode"),
         }),
       ),
-    ).rejects.toThrow("existing Codex, OpenCode or Axiom");
+    ).rejects.toThrow("existing Codex, OpenCode or AstreaAI");
     expect(harness.compactThread).not.toHaveBeenCalled();
   });
 
@@ -8822,7 +8825,7 @@ describe("ProviderCommandReactor", () => {
     },
   );
 
-  it("preserves raw explicit Axiom commands and injects custom instructions on the first ordinary prompt", async () => {
+  it("preserves raw explicit AstreaAI commands and injects custom instructions on the first ordinary prompt", async () => {
     const harness = await createHarness({
       distinctNativeTurns: true,
       threadModelSelection: { instanceId: ProviderInstanceId.make("axiom"), model: "native-model" },
@@ -9104,39 +9107,21 @@ describe("ProviderCommandReactor", () => {
         }>`SELECT pending FROM projection_thread_context_bootstraps WHERE thread_id = ${target}`,
       );
 
-    it("retains copied context when an explicit Axiom command cannot deliver it", async () => {
+    it("rejects a private AstreaAI copy before a target or bootstrap can be published", async () => {
       const harness = await createHarness({
         threadModelSelection: {
           instanceId: ProviderInstanceId.make("axiom"),
           model: "native-model",
         },
       });
-      await copy(harness);
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("copy-axiom-command"),
-          threadId: target,
-          message: {
-            messageId: asMessageId("copy-axiom-help"),
-            role: "user",
-            text: "/help",
-            attachments: [],
-          },
-          axiomCommand: { name: "help" },
-          runtimeMode: "full-access",
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          createdAt: "2026-01-01T00:00:03.000Z",
-        }),
-      );
-      await waitFor(
-        async () =>
-          (await harness.readThreadDetail(target))?.activities.some(
-            (entry) => entry.kind === "provider.turn.start.failed",
-          ) === true,
-      );
-      await harness.drain();
-      expect(await pending(harness)).toEqual([{ pending: 1 }]);
+      await expect(copy(harness)).rejects.toThrow("Copying a private chat");
+      expect(
+        await Effect.runPromise(
+          harness.sql`SELECT 1 FROM astrea_content_owners WHERE thread_id=${target}`,
+        ),
+      ).toEqual([]);
+      expect(await pending(harness)).toEqual([]);
+      expect(await harness.readThreadDetail(target)).toBeUndefined();
       expect(harness.startSession).not.toHaveBeenCalled();
       expect(harness.sendTurn).not.toHaveBeenCalled();
     });
@@ -14188,7 +14173,7 @@ describe("ProviderCommandReactor", () => {
     expect(encodeJsonString(queued?.payload)).not.toContain("x.ai/interject");
   });
 
-  it("queues changed Axiom web consent with its exact account and value (daemon)", async () => {
+  it("queues changed AstreaAI web consent with its exact account and value (daemon)", async () => {
     const harness = await createHarness({
       liveSteer: "supported",
       providerInstances: {
@@ -14251,7 +14236,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     await waitFor(async () => {
-      const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+      const thread = await harness.readThreadDetail(threadId);
       return (
         thread?.activities.some(
           (activity) =>
@@ -14263,7 +14248,7 @@ describe("ProviderCommandReactor", () => {
       );
     });
 
-    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    const thread = await harness.readThreadDetail(threadId);
     const queued = thread?.activities.find(
       (activity) => activity.kind === "provider.turn.steer.failed",
     );
@@ -15700,7 +15685,7 @@ describe("ProviderCommandReactor", () => {
     expect(retryInput).toContain("Current user request:\nRetry attempt in project 2");
   });
 
-  it("handles OpenCode and Axiom workspace moves with fresh sessions and gates Axiom slash commands until context delivers", async () => {
+  it("handles OpenCode and AstreaAI workspace moves with fresh sessions and gates AstreaAI slash commands until context delivers", async () => {
     const now = "2026-01-01T00:00:00.000Z";
     const threadId = ThreadId.make("thread-1");
 

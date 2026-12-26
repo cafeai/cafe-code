@@ -14,7 +14,6 @@
  */
 import {
   defaultInstanceIdForDriver,
-  PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
@@ -125,18 +124,21 @@ export function resolveComposerProviderInstance(input: {
  * `ProviderInstanceConfig.displayName` through to the snapshot, that value
  * will take precedence over this fallback.
  */
-function humanizeInstanceId(instanceId: ProviderInstanceId): string {
+function humanizeInstanceId(
+  instanceId: ProviderInstanceId,
+  driverKind: ProviderDriverKind,
+): string {
   return instanceId
     .replace(/[_-]+/g, " ")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .split(" ")
     .filter((token) => token.length > 0)
-    .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
+    .map((token, index) =>
+      index === 0 && driverKind === "axiom" && token === driverKind
+        ? formatProviderDriverKindLabel(driverKind)
+        : token.charAt(0).toUpperCase() + token.slice(1),
+    )
     .join(" ");
-}
-
-function driverKindLabel(driverKind: ProviderDriverKind): string {
-  return PROVIDER_DISPLAY_NAMES[driverKind] ?? formatProviderDriverKindLabel(driverKind);
 }
 
 export function normalizeProviderAccentColor(value: string | undefined): string | undefined {
@@ -157,7 +159,7 @@ export function normalizeProviderAccentColor(value: string | undefined): string 
  *      distinguishable in tooltips and list labels today.
  *   3. The snapshot's `displayName` (if any) — default instance, trust
  *      whatever label the driver stamped.
- *   4. `driverKindLabel(driverKind)` — nothing else on hand, so use the
+ *   4. `formatProviderDriverKindLabel(driverKind)` — nothing else on hand, so use the
  *      canonical brand label from contracts (falling back to a generic
  *      title-case of the kind slug).
  */
@@ -168,12 +170,12 @@ function resolveInstanceDisplayName(
   isDefault: boolean,
 ): string {
   const trimmedSnapshotName = snapshot.displayName?.trim();
-  const kindLabel = driverKindLabel(driverKind);
+  const kindLabel = formatProviderDriverKindLabel(driverKind);
   if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) {
     return trimmedSnapshotName;
   }
   if (!isDefault) {
-    const humanized = humanizeInstanceId(instanceId);
+    const humanized = humanizeInstanceId(instanceId, driverKind);
     if (humanized.length > 0) return humanized;
   }
   return trimmedSnapshotName || kindLabel;

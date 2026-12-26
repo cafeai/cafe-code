@@ -76,6 +76,7 @@ vi.mock("./catalog", () => ({
     }),
   },
   useSavedEnvironmentRuntimeStore: {
+    subscribe: () => () => {},
     getState: () => ({
       byId: mockSavedRuntimeById,
       ensure: vi.fn(),

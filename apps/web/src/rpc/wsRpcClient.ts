@@ -207,6 +207,8 @@ export interface WsRpcClient {
       typeof ORCHESTRATION_WS_METHODS.previewThreadDeletion
     >;
     readonly hardDeleteThread: RpcUnaryMethod<typeof ORCHESTRATION_WS_METHODS.hardDeleteThread>;
+    readonly astreaDraft: RpcUnaryMethod<typeof ORCHESTRATION_WS_METHODS.astreaDraft>;
+    readonly astreaMigration: RpcUnaryMethod<typeof ORCHESTRATION_WS_METHODS.astreaMigration>;
     readonly setFollowUpEditHold: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.setFollowUpEditHold
     >;
@@ -619,6 +621,10 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         ),
       hardDeleteThread: (input) =>
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.hardDeleteThread](input)),
+      astreaDraft: (input) =>
+        transport.request((client) => client[ORCHESTRATION_WS_METHODS.astreaDraft](input)),
+      astreaMigration: (input) =>
+        transport.request((client) => client[ORCHESTRATION_WS_METHODS.astreaMigration](input)),
       setFollowUpEditHold: (input) =>
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.setFollowUpEditHold](input)),
       markThreadRead: (input) =>

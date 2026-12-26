@@ -44,7 +44,13 @@ import {
   normalizeAttachmentRelativePath,
   resolveAttachmentRelativePath,
 } from "./attachmentPaths.ts";
-import { resolveAttachmentPathById } from "./attachmentStore.ts";
+import { resolveAttachmentPathById, parseAttachmentIdFromRelativePath } from "./attachmentStore.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import {
+  isAstreaHandle,
+  readAstreaAttachment,
+  privateLegacyAttachment,
+} from "./provider/astreaMedia.ts";
 import { resolveStaticDir, ServerConfig } from "./config.ts";
 import { readHttpsTrustCertificate } from "./httpsCertificate.ts";
 import { BrowserTraceCollector } from "./observability/Services/BrowserTraceCollector.ts";
@@ -1023,7 +1029,7 @@ export const attachmentsRouteLayer = HttpRouter.add(
   "GET",
   `${ATTACHMENTS_ROUTE_PREFIX}/*`,
   Effect.gen(function* () {
-    yield* requireAuthenticatedRequest;
+    const viewer = yield* requireAuthenticatedRequest;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = HttpServerRequest.toURL(request);
     if (Option.isNone(url)) {
@@ -1039,6 +1045,39 @@ export const attachmentsRouteLayer = HttpRouter.add(
 
     const isIdLookup =
       !normalizedRelativePath.includes("/") && !normalizedRelativePath.includes(".");
+    if (isIdLookup && isAstreaHandle(normalizedRelativePath)) {
+      const sql = yield* SqlClient.SqlClient;
+      const missing = HttpServerResponse.text("Not Found", {
+        status: 404,
+        headers: { "cache-control": "no-store" },
+      });
+      const stored = yield* readAstreaAttachment(sql, normalizedRelativePath).pipe(Effect.option);
+      if (Option.isNone(stored) || stored.value.attachment.type !== "image") return missing;
+      if (viewer.role !== "owner") {
+        const visible = yield* sql`SELECT 1 FROM projection_threads
+          WHERE thread_id=${stored.value.threadId} AND deleted_at IS NULL`.pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        if (!visible.length) return missing;
+      }
+      return HttpServerResponse.uint8Array(stored.value.bytes, {
+        contentType: stored.value.attachment.mimeType,
+        headers: {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'; sandbox",
+        },
+      });
+    }
+    const legacyId = isIdLookup
+      ? normalizedRelativePath
+      : parseAttachmentIdFromRelativePath(normalizedRelativePath);
+    if (legacyId && (yield* privateLegacyAttachment(yield* SqlClient.SqlClient, legacyId))) {
+      return HttpServerResponse.text("Not Found", {
+        status: 404,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     const filePath = isIdLookup
       ? resolveAttachmentPathById({
           attachmentsDir: config.attachmentsDir,

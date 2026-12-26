@@ -291,6 +291,8 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<
 // ── Provider display names ────────────────────────────────────────────
 
 const GEMINI_DRIVER_KIND = ProviderDriverKind.make("gemini");
+// Persisted driver and instance IDs remain "axiom" across the product rename.
+export const ASTREAAI_DISPLAY_NAME = "AstreaAI";
 
 export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>> = {
   [CODEX_DRIVER_KIND]: "Codex",
@@ -299,4 +301,5 @@ export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>>
   [ProviderDriverKind.make("muse")]: "Muse Code",
   [GROK_DRIVER_KIND]: "Grok Build",
   [OPENCODE_DRIVER_KIND]: "OpenCode",
+  [ProviderDriverKind.make("axiom")]: ASTREAAI_DISPLAY_NAME,
 };

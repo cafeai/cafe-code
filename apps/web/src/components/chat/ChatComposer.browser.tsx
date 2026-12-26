@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  type AstreaDraftInput,
+  type AstreaDraftResult,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
@@ -15,13 +17,19 @@ import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
 import { ChatPaneContext } from "../../chatPaneContext";
-import { useComposerDraftStore } from "../../composerDraftStore";
+import {
+  COMPOSER_DRAFT_STORAGE_KEY,
+  flushComposerDraftPersistence,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
+import { flushAstreaDraft } from "../../astreaDrafts";
 import "../../index.css";
 import type { Thread } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
 
 const {
+  astreaDraft,
   quotaConnection,
   subscribeQuota,
   subscribeGeminiQuotaRefresh,
@@ -29,6 +37,10 @@ const {
   refreshProviderModels,
   imageOptimizeTarget,
 } = vi.hoisted(() => ({
+  astreaDraft: vi.fn(async (input: AstreaDraftInput): Promise<AstreaDraftResult> => ({
+    revision: input.action === "load" ? 0 : input.revision + 1,
+    draft: input.action === "save" ? input.draft : null,
+  })),
   quotaConnection: { connected: false },
   manageProviderMcp: vi.fn(),
   refreshProviderModels: vi.fn(),
@@ -67,6 +79,9 @@ vi.mock("../../hooks/useSettings", () => {
 vi.mock("../../environments/runtime", () => {
   const connection = {
     client: {
+      orchestration: {
+        astreaDraft,
+      },
       server: {
         subscribeProviderQuota: subscribeQuota,
         subscribeGeminiQuotaRefresh,
@@ -108,6 +123,9 @@ function provider(
     driver: ProviderDriverKind.make(driver),
     instanceId: ProviderInstanceId.make(id),
     displayName: label,
+    ...(driver === "axiom"
+      ? { contentStorage: "astrea-native", contentScope: "account-scope" }
+      : {}),
     enabled: true,
     installed: true,
     version: "fixture-version",
@@ -911,19 +929,96 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
-  it("uses the existing composer tab for Axiom and clears its inspector when the selected model changes", async () => {
+  it("restores native AstreaAI image and text drafts, writes only routing metadata and locks on sign-out", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const account = provider("axiom", "custom", "Personal");
+      const activeThread = thread();
+      activeThread.modelSelection = createModelSelection(account.instanceId, "grok-code-fast-1");
+      activeThread.session = {
+        ...activeThread.session!,
+        provider: ProviderDriverKind.make("axiom"),
+        providerInstanceId: account.instanceId,
+      };
+      const value = "private-acp-prompt";
+      const dataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aTcAAAAASUVORK5CYII=";
+      astreaDraft.mockClear().mockResolvedValueOnce({
+        revision: 3,
+        draft: {
+          prompt: value,
+          attachments: [
+            {
+              type: "image",
+              name: "private-file.png",
+              mimeType: "image/png",
+              sizeBytes: 68,
+              dataUrl,
+            },
+          ],
+        },
+      });
+      await using fixture = await mountComposer(
+        860,
+        {
+          providerStatuses: [...providers, account],
+          activeThread,
+          activeThreadModelSelection: activeThread.modelSelection,
+          promptRef: { current: "" },
+        },
+        owner,
+      );
+      const editor = fixture.host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+      await owner.observe("assertion", () => expect.poll(() => editor.textContent).toBe(value));
+      expect(fixture.composerRef.current?.getSendContext().images[0]?.name).toBe(
+        "private-file.png",
+      );
+      await owner.observe("keyboard", () => page.elementLocator(editor).fill("next-private-text"));
+      expect(await flushAstreaDraft(fixture.props.composerDraftTarget)).toBe(true);
+      const saved = astreaDraft.mock.calls.find(([input]) => input.action === "save")?.[0];
+      expect(saved).toMatchObject({
+        action: "save",
+        revision: 3,
+        instanceId: "custom",
+        threadId: activeThread.id,
+        contentScope: "account-scope",
+        draft: { prompt: "next-private-text", attachments: [{ dataUrl }] },
+      });
+      expect(flushComposerDraftPersistence()).toBe(true);
+      const raw = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
+      expect(raw).toContain('"nativeInstanceId":"custom"');
+      for (const content of [
+        value,
+        "private-file.png",
+        dataUrl,
+        "next-private-text",
+        "account-scope",
+      ])
+        expect(raw).not.toContain(content);
+      await fixture.update({
+        providerStatuses: [...providers, { ...account, auth: { status: "unauthenticated" } }],
+      });
+      await owner.observe("assertion", () =>
+        expect.element(page.getByText(/Sign in and update AstreaAI/)).toBeVisible(),
+      );
+      expect(editor.textContent).not.toContain("next-private-text");
+      expect(fixture.onSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it("uses the existing composer tab for AstreaAI and clears its inspector when the selected model changes", async () => {
     const axiom: ServerProvider = {
-      ...provider("axiom", "axiom-personal", "Axiom personal"),
+      ...provider("axiom", "axiom-personal", "AstreaAI personal"),
       models: [
         {
           slug: "axiom-model",
-          name: "Axiom model",
+          name: "AstreaAI model",
           isCustom: false,
           capabilities: createModelCapabilities({ optionDescriptors: [] }),
         },
         {
           slug: "axiom-other",
-          name: "Axiom other model",
+          name: "AstreaAI other model",
           isCustom: false,
           capabilities: createModelCapabilities({ optionDescriptors: [] }),
         },
@@ -945,7 +1040,7 @@ describe("provider-specific composer menu actions", () => {
     const tab = document.querySelector<HTMLElement>(".cafe-composer-tab")!;
     await expect.element(page.elementLocator(tab)).toHaveAttribute("data-popup-open", "false");
     await page.getByRole("button", { name: "Verification unavailable", exact: true }).click();
-    await expect.element(page.getByRole("dialog", { name: "Axiom verification" })).toBeVisible();
+    await expect.element(page.getByRole("dialog", { name: "AstreaAI verification" })).toBeVisible();
     await expect.element(page.elementLocator(tab)).toHaveAttribute("data-popup-open", "true");
     useComposerDraftStore
       .getState()
@@ -954,7 +1049,7 @@ describe("provider-specific composer menu actions", () => {
         createModelSelection(axiom.instanceId, "axiom-other"),
       );
     await expect
-      .element(page.getByRole("dialog", { name: "Axiom verification" }))
+      .element(page.getByRole("dialog", { name: "AstreaAI verification" }))
       .not.toBeInTheDocument();
     await expect.element(page.elementLocator(tab)).toHaveAttribute("data-popup-open", "false");
     expect(fixture.onSend).not.toHaveBeenCalled();
@@ -963,7 +1058,7 @@ describe("provider-specific composer menu actions", () => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {
       const axiom: ServerProvider = {
-        ...provider("axiom", "axiom-personal", "Axiom personal"),
+        ...provider("axiom", "axiom-personal", "AstreaAI personal"),
         models: ["axiom-model", "axiom-other"].map((slug) => ({
           slug,
           name: slug,
@@ -1049,11 +1144,11 @@ describe("provider-specific composer menu actions", () => {
       expect(fixture.onSend).not.toHaveBeenCalled();
     });
   });
-  it("marks Axiom compaction only after a deliberate menu selection and withdraws edited intent", async (context) => {
+  it("marks AstreaAI compaction only after a deliberate menu selection and withdraws edited intent", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {
       const axiom: ServerProvider = {
-        ...provider("axiom", "axiom-personal", "Axiom personal"),
+        ...provider("axiom", "axiom-personal", "AstreaAI personal"),
         models: [
           {
             slug: "native-model",
@@ -1224,7 +1319,7 @@ describe("provider-specific composer menu actions", () => {
       const geminiInstance = ProviderInstanceId.make("gemini");
       const axiomInstance = ProviderInstanceId.make("axiom");
       const geminiProvider = provider("gemini", geminiInstance, "Gemini");
-      const axiomProvider = provider("axiom", axiomInstance, "Axiom");
+      const axiomProvider = provider("axiom", axiomInstance, "AstreaAI");
       const geminiThread = {
         ...thread("composer-attachment-chat"),
         modelSelection: createModelSelection(geminiInstance, "gemini-4-neon"),
@@ -1323,7 +1418,7 @@ describe("provider-specific composer menu actions", () => {
       );
       imageOptimizeTarget.bytes = undefined;
 
-      // 3. Unoptimizable >5 MiB image on Axiom reports Axiom's 5MB limit.
+      // 3. Unoptimizable >5 MiB image on AstreaAI reports AstreaAI's 5MB limit.
       const axiomThread = {
         ...thread("composer-axiom-chat"),
         modelSelection: createModelSelection(axiomInstance, "grok-code-fast-1"),

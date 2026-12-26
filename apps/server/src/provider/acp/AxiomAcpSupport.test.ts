@@ -6,6 +6,10 @@ import {
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
+import * as Cause from "effect/Cause";
+import * as AcpErrors from "effect-acp/errors";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import {
@@ -14,6 +18,8 @@ import {
   axiomAccountKey,
   axiomAccountRateLimitsFromBilling,
   axiomConfigurationKey,
+  axiomCompatibilityMessage,
+  axiomMcpSelectionIsReviewable,
   axiomUsdCreditBalance,
   applyAxiomSelection,
   axiomSpawnInput,
@@ -23,11 +29,15 @@ import {
   negotiateAxiom,
   validateAxiomEvidence,
 } from "./AxiomAcpSupport.ts";
-import { AxiomSettings, ProviderInstanceId } from "@cafecode/contracts";
+import { AxiomSettings, ProviderInstanceId, ProviderMcpState } from "@cafecode/contracts";
 import {
   AXIOM_CURRENT_INITIALIZE_RESPONSE,
   axiomContractInitializeResponse,
 } from "../testUtils/axiomAcpContractFixture.ts";
+
+const decodeSettings = Schema.decodeSync(AxiomSettings);
+const decodeMcp = Schema.decodeUnknownSync(ProviderMcpState);
+const isEvidence = Schema.is(ProviderAttestationEvidence);
 
 export const evidenceFixture = (
   now = Math.floor(ProviderDateTime.toEpochMillis(ProviderDateTime.nowUnsafe()) / 1000),
@@ -47,7 +57,7 @@ export const evidenceFixture = (
   providerClaims: [],
 });
 
-describe("Axiom native protocol admission", () => {
+describe("AstreaAI native protocol admission", () => {
   it.effect(
     "never retries an unsupported background probe with interactive credential access",
     () =>
@@ -63,7 +73,7 @@ describe("Axiom native protocol admission", () => {
             ChildProcess.make(process.execPath, ["-e", "process.exit(2)"], { shell: false }),
           );
         });
-        const settings = Schema.decodeSync(AxiomSettings)({});
+        const settings = decodeSettings({ binaryPath: process.execPath });
         const result = yield* makeAxiomBackgroundControl(
           settings,
           process.cwd(),
@@ -137,7 +147,20 @@ describe("Axiom native protocol admission", () => {
       Effect.gen(function* () {
         const extension = yield* negotiateAxiom(AXIOM_CURRENT_INITIALIZE_RESPONSE);
         expect(extension.features.activity).toBe(2);
-        expect(extension.features.desktopMcp).toBe(2);
+        expect(extension.features.desktopChat).toBe(2);
+        expect(extension.features.desktopMcp).toBe(3);
+        expect(AXIOM_CLIENT_CAPABILITIES._meta.axiom.features).toMatchObject({
+          desktopChat: 1,
+          desktopMcp: 2,
+          localPayload: 2,
+          threadBinding: 1,
+        });
+        expect(AXIOM_CLI_CLIENT_CAPABILITIES._meta.axiom.features).toMatchObject({
+          desktopChat: 0,
+          desktopMcp: 0,
+          localPayload: 0,
+          threadBinding: 0,
+        });
         expect(extension.features.billing).toBe(9);
         expect(extension.features.videoResources).toBe(1);
         expect(extension.features.sessionContinuation).toBe(1);
@@ -153,17 +176,24 @@ describe("Axiom native protocol admission", () => {
         );
       }),
   );
-  it.effect("admits only the reviewed compatible activity and desktop MCP versions", () =>
-    Effect.gen(function* () {
-      for (const activity of [1, 2]) {
-        for (const desktopMcp of [1, 2]) {
-          const response = axiomContractInitializeResponse("10000000-0000-4000-8000-000000000001");
-          response.agentCapabilities._meta.axiom.features.activity = activity;
-          response.agentCapabilities._meta.axiom.features.desktopMcp = desktopMcp;
-          yield* negotiateAxiom(response);
+  it.effect(
+    "admits only the reviewed compatible activity, saved chat and desktop MCP versions",
+    () =>
+      Effect.gen(function* () {
+        for (const activity of [1, 2]) {
+          for (const desktopMcp of [1, 2, 3]) {
+            const response = axiomContractInitializeResponse(
+              "10000000-0000-4000-8000-000000000001",
+            );
+            response.agentCapabilities._meta.axiom.features.activity = activity;
+            response.agentCapabilities._meta.axiom.features.desktopMcp = desktopMcp;
+            for (const desktopChat of [1, 2]) {
+              response.agentCapabilities._meta.axiom.features.desktopChat = desktopChat;
+              yield* negotiateAxiom(response);
+            }
+          }
         }
-      }
-    }),
+      }),
   );
   it.effect(
     "rejects absent or unreviewed required contracts with the exact local feature name",
@@ -173,7 +203,9 @@ describe("Axiom native protocol admission", () => {
           ["activity", 0],
           ["activity", 3],
           ["desktopMcp", 0],
-          ["desktopMcp", 3],
+          ["desktopMcp", 4],
+          ["desktopChat", 0],
+          ["desktopChat", 3],
           ["securityEvidence", 3],
           ["securityEvidence", 5],
           ["account", 1],
@@ -186,8 +218,13 @@ describe("Axiom native protocol admission", () => {
           const features: Record<string, number> = response.agentCapabilities._meta.axiom.features;
           features[feature] = version;
           const failure = yield* negotiateAxiom(response).pipe(Effect.flip);
-          expect(failure.message).toContain(`Unsupported Axiom ${feature} contract ${version}`);
+          expect(failure.message).toContain(`Unsupported AstreaAI ${feature} contract ${version}`);
+          expect(axiomCompatibilityMessage(Cause.fail(failure))).toBe(failure.message);
         }
+        const remote = AcpErrors.AcpRequestError.invalidParams(
+          "Unsupported AstreaAI private error",
+        );
+        expect(axiomCompatibilityMessage(Cause.fail(remote))).toBeUndefined();
         const missing = axiomContractInitializeResponse("10000000-0000-4000-8000-000000000001");
         const features: Record<string, number> = missing.agentCapabilities._meta.axiom.features;
         delete features.commandInvocation;
@@ -225,8 +262,77 @@ describe("Axiom native protocol admission", () => {
       expect("futureOptionalFeature" in AXIOM_CLIENT_CAPABILITIES._meta.axiom.features).toBe(false);
     }),
   );
+  it.effect(
+    "discovers native aliases in order without probing the workspace or overriding a configured binary",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-astrea-cli-" });
+        const settings = decodeSettings({});
+        const environment = { PATH: root };
+        expect(axiomSpawnInput(settings, root, environment)).toBeNull();
+        expect(
+          (yield* makeAxiomBackgroundControl(settings, root, environment).pipe(Effect.flip))._tag,
+        ).toBe("AcpSpawnError");
+        for (const alias of ["axiomcli", "astrea", "astreaai"]) {
+          const file = path.join(root, alias + (process.platform === "win32" ? ".EXE" : ""));
+          yield* fs.writeFileString(file, "fixture");
+          if (process.platform !== "win32") {
+            yield* fs.chmod(file, 0o600);
+            expect(axiomSpawnInput(settings, root, environment)?.command).not.toBe(file);
+            yield* fs.chmod(file, 0o700);
+          }
+          expect(axiomSpawnInput(settings, root, environment)?.command).toBe(file);
+          expect(axiomSpawnInput(settings, root, environment, "cli")?.command).toBe(file);
+        }
+        expect(axiomSpawnInput(settings, root, { PATH: "." })).toBeNull();
+        for (const binaryPath of ["axiomcli", "custom-command", path.join(root, "missing")]) {
+          expect(axiomSpawnInput({ ...settings, binaryPath }, root, environment)?.command).toBe(
+            binaryPath,
+          );
+        }
+        expect(axiomConfigurationKey(settings)).toBe(
+          axiomConfigurationKey({ binaryPath: "axiomcli" }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+  it("requires a complete and visible v3 selection before granting a remote MCP revision", () => {
+    const name = "mcp__remote__lookup";
+    const server = {
+      name: "remote",
+      enabled: true,
+      status: "tested",
+      command: "",
+      args: [],
+      environmentKeys: [],
+      remote: { url: "https://example.invalid/mcp", auth: "none" },
+      toolCount: 1,
+      tools: [{ name, description: "Public lookup", schemaHash: "hash" }],
+      credentialId: "never-forward",
+      diagnostics: "never-forward",
+    };
+    const raw = {
+      revision: 5,
+      remoteSupported: true,
+      servers: [server],
+      selectedTools: [name],
+      serverSelections: { remote: { mode: "all" } },
+    };
+    const state = decodeMcp(raw);
+    expect(JSON.stringify(state)).not.toContain("never-forward");
+    expect(axiomMcpSelectionIsReviewable(raw, state)).toBe(true);
+    for (const altered of [
+      { ...raw, servers: [{ ...server, toolCount: 600 }] },
+      { ...raw, servers: [{ ...server, supportsResources: true }] },
+      { ...raw, serverSelections: { remote: { mode: "exclude", tools: [name] } } },
+      { ...raw, remoteSupported: false },
+      { ...raw, selectedTools: ["hidden"] },
+    ])
+      expect(axiomMcpSelectionIsReviewable(altered, decodeMcp(altered))).toBe(false);
+  });
   it("uses structured native argv, including executable paths with spaces", () => {
-    const settings = Schema.decodeSync(AxiomSettings)({
+    const settings = decodeSettings({
       binaryPath: "/Applications/Example App/bin/axiomcli",
     });
     expect(axiomSpawnInput(settings, process.cwd(), { EXAMPLE: "$(inert)" })).toEqual({
@@ -237,13 +343,13 @@ describe("Axiom native protocol admission", () => {
     });
     expect(axiomAccountKey("private-account")).toMatch(/^[a-f0-9]{64}$/);
     expect(axiomAccountKey("private-account")).not.toContain("private-account");
-    expect(axiomSpawnInput(settings, process.cwd(), undefined, "cli").args).toEqual([
+    expect(axiomSpawnInput(settings, process.cwd(), undefined, "cli")?.args).toEqual([
       "acp",
       "--frontend",
       "cli",
     ]);
     expect(
-      axiomSpawnInput(settings, process.cwd(), undefined, "desktop-chat", "forbidden").args,
+      axiomSpawnInput(settings, process.cwd(), undefined, "desktop-chat", "forbidden")?.args,
     ).toEqual(["acp", "--frontend", "desktop-chat", "--no-keychain-ui"]);
   });
   it.effect("requires desktop contracts for chats while allowing isolated CLI helpers", () =>
@@ -273,7 +379,7 @@ describe("Axiom native protocol admission", () => {
         1001,
       ),
     ).toEqual(evidence);
-    expect(Schema.is(ProviderAttestationEvidence)(evidence)).toBe(true);
+    expect(isEvidence(evidence)).toBe(true);
     // A valid report for the same model id on another provider is not evidence for this session.
     expect(() =>
       validateAxiomEvidence(
@@ -308,7 +414,7 @@ describe("Axiom native protocol admission", () => {
     expect(axiomUsdCreditBalance(0n, 100_000_000n)).toBe("$0.00");
     expect(axiomUsdCreditBalance(-150_000_000n, 100_000_000n)).toBe("-$1.50");
   });
-  it("projects Axiom subscription weekly allowance and pay-per-use USD credits into account rate limits", () => {
+  it("projects AstreaAI subscription weekly allowance and pay-per-use USD credits into account rate limits", () => {
     const checkedAt = "2026-11-24T05:20:00.000Z";
     const projected = axiomAccountRateLimitsFromBilling({
       checkedAt,
@@ -339,7 +445,7 @@ describe("Axiom native protocol admission", () => {
       checkedAt,
       rateLimits: {
         limitId: "axiom-credit",
-        limitName: "Axiom · Starter",
+        limitName: "AstreaAI · Starter",
         planType: "starter",
         primary: {
           usedPercent: 8.123,
@@ -368,7 +474,7 @@ describe("Axiom native protocol admission", () => {
       checkedAt,
       rateLimits: {
         limitId: "axiom-credit",
-        limitName: "Axiom",
+        limitName: "AstreaAI",
         credits: {
           hasCredits: true,
           unlimited: false,

@@ -7,6 +7,8 @@ export const browserApiCorsAllowedHeaders = [
   "x-cafe-thread-id",
   "x-cafe-attachment-name",
   "x-cafe-attachment-lifecycle",
+  "x-cafe-provider-instance",
+  "x-cafe-content-scope",
   "mcp-protocol-version",
 ] as const;
 

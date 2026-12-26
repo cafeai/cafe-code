@@ -4,6 +4,8 @@ Windows is lower priority than macOS and Linux. Scope Windows fixes narrowly so 
 
 ## Processes, Shells & Shims
 
+- Automatic AstreaAI discovery checks absolute PATH directories for `astreaai.exe`, `astrea.exe`, then `axiomcli.exe`. Configure the native executable directly if only a batch shim is on PATH.
+
 - **Never fall back to raw shells.** Native `.exe`/`.com` executables launch directly with `shell: false` and literal structured argv. `.cmd`/`.bat` shims cannot be spawned directly with `shell: false`:
   - Codex uses the shared `makeCodexCommand` builder (`docs/codex-command-fixtures.md`).
   - Known VS Code-family editor batch shims resolve via bounded, non-evaluating inspection to their native executable and CLI entrypoint inside the installation.

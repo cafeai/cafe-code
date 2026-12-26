@@ -73,6 +73,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as SqlError from "effect/unstable/sql/SqlError";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { resolveAstreaThread, resolveAstreaActivities } from "../../provider/astreaEvents.ts";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import { readThreadForkSourceVersion } from "../threadForkSourceVersion.ts";
 
@@ -5809,6 +5810,12 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 "ProjectionSnapshotQuery.getThreadTurnActivityPage:transaction",
               )(cause),
         ),
+        Effect.flatMap((page) =>
+          resolveAstreaActivities(sql, page.threadId, page.activities).pipe(
+            Effect.map((activities) => ({ ...page, activities })),
+            Effect.orElseSucceed(() => page),
+          ),
+        ),
       );
 
   const getThreadTurnWorkLogPresence: ProjectionSnapshotQueryShape["getThreadTurnWorkLogPresence"] =
@@ -6182,7 +6189,15 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         if (Option.isNone(shell)) return Option.none();
         const context = {
           ...shell.value,
-          activities: rows.map(mapActivityRow),
+          activities: yield* resolveAstreaActivities(sql, threadId, rows.map(mapActivityRow)).pipe(
+            Effect.mapError(
+              () =>
+                new PersistenceDecodeError({
+                  operation: "ProjectionSnapshotQuery.astreaQuestions",
+                  issue: "Encrypted questions unavailable.",
+                }),
+            ),
+          ),
           pendingRequestRetentionTruncated: rows[0]?.pendingRequestRetentionTruncated === 1,
         };
         // Legacy rows may lack ledger sequences. The same ordering repair as
@@ -6228,7 +6243,18 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       if (!hydration.complete && !hydration.retired) {
         yield* scheduleLifecycleHydration(threadId);
       }
-      return detail;
+      if (Option.isNone(detail)) return detail;
+      return Option.some(
+        yield* resolveAstreaThread(sql, detail.value).pipe(
+          Effect.mapError(
+            () =>
+              new PersistenceDecodeError({
+                operation: "ProjectionSnapshotQuery.astreaContent",
+                issue: "AstreaAI encrypted chat is locked.",
+              }),
+          ),
+        ),
+      );
     });
 
   const getThreadDetailSnapshotById: ProjectionSnapshotQueryShape["getThreadDetailSnapshotById"] = (
@@ -6270,7 +6296,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       if (Option.isNone(threadDetail)) return Option.none();
       return Option.some({
         snapshotSequence: computeSnapshotSequence(stateRows),
-        thread: threadDetail.value,
+        thread: yield* resolveAstreaThread(
+          sql,
+          threadDetail.value,
+          computeSnapshotSequence(stateRows),
+        ).pipe(Effect.orElseSucceed(() => threadDetail.value)),
       });
     });
 

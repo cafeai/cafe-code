@@ -1,3 +1,4 @@
+import { ASTREAAI_DISPLAY_NAME } from "@cafecode/contracts";
 import type {
   EnvironmentId,
   ScopedThreadRef,
@@ -188,6 +189,27 @@ function hasImmediateQueuedFollowUpForThread(
   }
   const head = envState.queuedFollowUpsByThreadId?.[threadId]?.[0];
   return head !== undefined && head.blockedCode === null && editingItemId !== head.id;
+}
+
+// OS and background notifications can outlive the viewer session and the
+// authenticated environment. A missing provider is not permission to use a title.
+function notificationTitle(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  title: string,
+  provider?: string,
+) {
+  const owner =
+    provider ??
+    useStore.getState().environmentStateById[environmentId]?.sidebarThreadSummaryById?.[threadId]
+      ?.session?.provider;
+  if (
+    owner === "axiom" ||
+    useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(environmentId, threadId))
+      ?.nativeInstanceId
+  )
+    return ASTREAAI_DISPLAY_NAME;
+  return owner ? title.slice(0, 256) : "Cafe Code";
 }
 
 /**
@@ -525,7 +547,7 @@ export function DesktopNotificationWatcher() {
           envTags.add(notification.tag);
 
           void deliverDeviceNotification({
-            title: notification.title.slice(0, 256),
+            title: notificationTitle(envId, notification.threadId, notification.title),
             body: localizedNotificationBody(notification.kind),
             tag: notification.tag,
             pageNotifications: pageNotificationsByTagRef.current,
@@ -735,7 +757,12 @@ export function DesktopNotificationWatcher() {
           return;
         }
         void sendDesktopNotification({
-          title: thread.title.slice(0, 256),
+          title: notificationTitle(
+            thread.environmentId,
+            thread.id,
+            thread.title,
+            thread.session?.provider,
+          ),
           body:
             kind === "user-input"
               ? uiText("Waiting for your input", undefined, undefined, getUiLocale())

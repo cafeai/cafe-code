@@ -1,3 +1,4 @@
+import { createDeferredPromise } from "../../lib/deferredPromise";
 import { retireComposerOutbox } from "../../composerOutbox";
 import { activateSavedRelay, pairSavedRelay } from "../relay/saved";
 import type { ActiveRelay } from "../relay/active";
@@ -82,7 +83,8 @@ import {
 import type { SidebarThreadSummary, ThreadSession } from "~/types";
 import { useUiStateStore } from "~/uiStateStore";
 import type { WsProtocolCloseContext } from "../../rpc/protocol";
-import { getServerConfig } from "../../rpc/serverState";
+import { getServerConfig, onProvidersUpdated } from "../../rpc/serverState";
+import { createAstreaAccountWatcher, retireAstreaAccount } from "../../astreaPrivacy";
 import { projectServerConfigSettings } from "../../rpc/serverConfigSettingsProjection";
 import { WsTransport } from "../../rpc/wsTransport";
 import { getWsConnectionStatus } from "../../rpc/wsConnectionState";
@@ -122,6 +124,8 @@ type ThreadDetailSubscriptionEntry = {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   unsubscribe: () => void;
+  suspended?: boolean;
+  subscriptionOwner?: object;
   unsubscribeConnectionListener: (() => void) | null;
   refCount: number;
   lastAccessedAt: number;
@@ -212,21 +216,6 @@ const THREAD_DETAIL_SNAPSHOT_RECOVERY_DELAY_MS = 1_000;
 const BROWSER_RESUME_RECONNECT_COOLDOWN_MS = 2_000;
 const INITIAL_SERVER_CONFIG_SNAPSHOT_WAIT_MS = 150;
 const NOOP = () => undefined;
-
-function createDeferredPromise<T>() {
-  let resolve: ((value: T) => void) | null = null;
-  const promise = new Promise<T>((nextResolve) => {
-    resolve = nextResolve;
-  });
-
-  return {
-    promise,
-    resolve: (value: T) => {
-      resolve?.(value);
-      resolve = null;
-    },
-  };
-}
 
 async function waitForConfigSnapshot(
   promise: Promise<ServerConfig>,
@@ -784,6 +773,7 @@ function shouldEvictThreadDetailSubscription(entry: ThreadDetailSubscriptionEntr
 }
 
 function attachThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry): boolean {
+  if (entry.suspended) return true;
   if (entry.snapshotRecoveryTimeoutId !== null) {
     return false;
   }
@@ -801,9 +791,12 @@ function attachThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry): b
   }
 
   resetThreadDetailSnapshotHydration(entry);
+  const owner = {};
+  entry.subscriptionOwner = owner;
   entry.unsubscribe = connection.client.orchestration.subscribeThread(
     { threadId: entry.threadId },
     (item) => {
+      if (entry.subscriptionOwner !== owner || entry.suspended) return;
       if (item.kind === "snapshot") {
         resetThreadDetailSnapshotHydration(entry);
         applyThreadDetailSnapshot(entry, item.snapshot);
@@ -2497,6 +2490,48 @@ export function startEnvironmentConnectionService(queryClient: QueryClient): () 
     .catch(() => undefined);
 
   const unsubscribeBrowserResumeReconnects = subscribeBrowserResumeReconnects();
+  const accounts = createAstreaAccountWatcher((environmentId, instanceId, available) => {
+    for (const threadId of retireAstreaAccount(environmentId, instanceId)) {
+      const key = getThreadDetailSubscriptionKey(environmentId, threadId);
+      lastAppliedThreadDetailSequenceByKey.delete(key);
+      clearPendingThreadDetailEventsForThread(environmentId, threadId);
+      const entry = threadDetailSubscriptions.get(key);
+      if (!entry) continue;
+      delete entry.subscriptionOwner;
+      entry.suspended = !available;
+      entry.unsubscribe();
+      entry.unsubscribe = NOOP;
+      clearThreadDetailSnapshotRecovery(entry);
+      resetThreadDetailSnapshotHydration(entry);
+      if (available && !attachThreadDetailSubscription(entry))
+        watchThreadDetailSubscriptionConnection(entry);
+    }
+  });
+  const unsubscribePrimaryAccounts = onProvidersUpdated(({ providers }) => {
+    const id = readKnownPrimaryEnvironmentId();
+    if (id) accounts.update(id, providers);
+  });
+  const updateRemoteAccounts = ({
+    byId,
+  }: ReturnType<typeof useSavedEnvironmentRuntimeStore.getState>) => {
+    for (const [key, state] of Object.entries(byId)) {
+      const id = state.serverConfig?.environment.environmentId;
+      if (id && id === key)
+        accounts.update(
+          id,
+          state.authState === "requires-auth" ? [] : (state.serverConfig?.providers ?? []),
+        );
+    }
+  };
+  updateRemoteAccounts(useSavedEnvironmentRuntimeStore.getState());
+  const unsubscribeRemoteAccounts = useSavedEnvironmentRuntimeStore.subscribe((next, previous) => {
+    if (next.byId === previous.byId) return;
+    for (const state of Object.values(previous.byId)) {
+      const id = state.serverConfig?.environment.environmentId;
+      if (id && !next.byId[id]?.serverConfig) accounts.update(id, []);
+    }
+    updateRemoteAccounts(next);
+  });
 
   activeService = {
     queryClient,
@@ -2505,6 +2540,9 @@ export function startEnvironmentConnectionService(queryClient: QueryClient): () 
     stop: () => {
       unsubscribeSavedEnvironments();
       unsubscribeBrowserResumeReconnects();
+      unsubscribePrimaryAccounts();
+      unsubscribeRemoteAccounts();
+      accounts.dispose();
       queryInvalidationThrottler.cancel();
     },
   };

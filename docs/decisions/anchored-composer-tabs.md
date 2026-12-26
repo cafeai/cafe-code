@@ -3,7 +3,7 @@
 Status: Implemented under the user's request for compact delivery controls; minimized tabs now form a shallow lip with a lowered caret.
 
 One generic **Composer tools** tab above the composer contains controls belonging
-to the selected provider. Axiom uses it for verification and MCP controls. Claude message delivery
+to the selected provider. AstreaAI uses it for verification and MCP controls. Claude message delivery
 lives only in the existing extra-options menu.
 Keep the tab visible whenever that provider has controls, including when their
 actions are temporarily unavailable. Providers without tab controls, including Codex, Claude and Grok,

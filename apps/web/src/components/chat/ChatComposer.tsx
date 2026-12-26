@@ -90,6 +90,9 @@ import { type ComposerCommandItem, ComposerCommandMenu } from "./ComposerCommand
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ClaudeDeliveryPriorityPicker } from "./ClaudeDeliveryPriorityPicker";
+import { hasBoundAstreaDraft, hasComposerPayload, useAstreaDraft } from "../../astreaDrafts";
+import { astreaContentScope } from "../../astreaPrivacy";
+import { AstreaMigrationReview } from "./AstreaMigrationReview";
 import { AxiomSecurityControl } from "./AxiomSecurityControl";
 import { AxiomMcpControl } from "./AxiomMcpControl";
 import { AxiomWebSearchControl } from "./AxiomWebSearchControl";
@@ -1264,19 +1267,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     threadId: activeThreadId,
   };
   useEffect(() => {
-    if (composerFiles.length === 0) {
+    if (composerDraft.nativeInstanceId || composerFiles.length === 0) {
       setFileDraftPersistenceFailed(false);
       return;
     }
     setFileDraftPersistenceFailed(!flushComposerDraftPersistence());
-  }, [composerFiles]);
+  }, [composerDraft.nativeInstanceId, composerFiles]);
   const blockedComposerFiles = composerFiles.some(
     (file) =>
       file.status !== "ready" ||
       file.environmentId !== environmentId ||
       file.targetThreadId !== activeThreadId,
   );
-  const blockedComposerAttachments = blockedComposerFiles || optimizingImageCount > 0;
   const nonPersistedComposerImageIds = composerDraft.nonPersistedImageIds;
 
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
@@ -1383,11 +1385,82 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Exact lookup keeps display and outbound `ModelSelection` aligned.
   const selectedComposerModelOptions = composerModelOptions?.[selectedInstanceId];
 
+  // A missing or disabled custom account must never silently route content
+  // through the picker's fallback driver while provider discovery is pending.
+  const requestedInstanceId = explicitSelectedInstanceId ?? selectedInstanceId;
+  const requestedProvider = providerStatuses.find(
+    (provider) => provider.instanceId === requestedInstanceId,
+  );
+  const configuredDriver = settings.providerInstances?.[requestedInstanceId]?.driver;
+  const unresolvedProvider =
+    !requestedProvider &&
+    !configuredDriver &&
+    !Object.hasOwn(settings.providers, requestedInstanceId) &&
+    !activeThread?.session?.provider;
+  const serverInstanceId = isServerThread
+    ? (activeThread?.session?.providerInstanceId ?? activeThreadModelSelection?.instanceId)
+    : undefined;
+  const serverOwnsNative =
+    serverInstanceId &&
+    (activeThread?.session?.provider === "axiom" ||
+      serverInstanceId === "axiom" ||
+      settings.providerInstances?.[serverInstanceId]?.driver === "axiom" ||
+      providerStatuses.some(
+        (status) => status.instanceId === serverInstanceId && status.driver === "axiom",
+      ));
+  const nativeInstanceId =
+    (serverOwnsNative ? serverInstanceId : undefined) ??
+    composerDraft.nativeInstanceId ??
+    (requestedProvider?.driver === "axiom" ||
+    configuredDriver === "axiom" ||
+    requestedInstanceId === "axiom" ||
+    activeThread?.session?.provider === "axiom"
+      ? requestedInstanceId
+      : selectedProvider === "axiom"
+        ? selectedInstanceId
+        : undefined);
+  const contentScope =
+    nativeInstanceId && nativeInstanceId === selectedInstanceId && selectedProvider === "axiom"
+      ? astreaContentScope(requestedProvider)
+      : undefined;
+  const nativeDraft = useAstreaDraft(
+    composerDraftTarget,
+    environmentId,
+    activeThreadId,
+    nativeInstanceId,
+    contentScope,
+  );
+  const draftLocked = unresolvedProvider || nativeDraft.status !== "ready";
+  const blockedComposerAttachments =
+    blockedComposerFiles || optimizingImageCount > 0 || draftLocked;
+
   const handleProviderModelSelect = useCallback(
     (instanceId: ProviderInstanceId, model: string) => {
       const entry = providerInstanceEntries.find(
         (candidate) => candidate.instanceId === instanceId,
       );
+      if (
+        (nativeInstanceId || entry?.driverKind === "axiom") &&
+        instanceId !== (nativeInstanceId ?? selectedInstanceId) &&
+        (isServerThread ||
+          hasComposerPayload(
+            useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+          ) ||
+          optimizingImageCount > 0 ||
+          hasBoundAstreaDraft(composerDraftTarget) ||
+          nativeDraft.status === "loading")
+      ) {
+        toastManager.add({
+          type: "error",
+          title: uiText(
+            "Start a new chat to switch AstreaAI accounts or providers.",
+            undefined,
+            undefined,
+            uiLocale,
+          ),
+        });
+        return;
+      }
       const currentOptions = composerModelOptions?.[instanceId];
       const nextOptions = entry
         ? getModelOptionsForModelChange({
@@ -1403,7 +1476,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         nextOptions !== currentOptions ? nextOptions : undefined,
       );
     },
-    [composerModelOptions, onProviderModelSelect, providerInstanceEntries],
+    [
+      composerModelOptions,
+      onProviderModelSelect,
+      providerInstanceEntries,
+      nativeInstanceId,
+      selectedInstanceId,
+      isServerThread,
+      composerDraftTarget,
+      optimizingImageCount,
+      nativeDraft.status,
+      uiLocale,
+    ],
   );
 
   // Resolve the active instance's snapshot by `instanceId` so a custom
@@ -2224,7 +2308,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !isComposerApprovalState &&
     pendingUserInputs.length === 0;
   const isComposerDictationUnavailable =
-    isSendBusy || isConnecting || environmentUnavailable !== null;
+    draftLocked || isSendBusy || isConnecting || environmentUnavailable !== null;
   const isComposerDictationEnabled = showComposerDictation && !isComposerDictationUnavailable;
   const hasComposerHeader = isComposerApprovalState || pendingUserInputs.length > 0;
   const showCollapsedMobilePromptRow =
@@ -2537,6 +2621,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Image persist effect
   // ------------------------------------------------------------------
   useEffect(() => {
+    if (nativeInstanceId || unresolvedProvider) return;
     let cancelled = false;
     void (async () => {
       if (composerImages.length === 0) {
@@ -2596,6 +2681,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [
     composerDraftTarget,
     clearComposerDraftPersistedAttachments,
+    nativeInstanceId,
+    unresolvedProvider,
     composerImages,
     getComposerDraft,
     syncComposerDraftPersistedAttachments,
@@ -2746,6 +2833,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const finishComposerDictation = composerDictation.finish;
   const composerEditorDisabled =
+    draftLocked ||
     isSendBusy ||
     isConnecting ||
     composerDictation.isEditingLocked ||
@@ -3336,6 +3424,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // ------------------------------------------------------------------
   const uploadTailRef = useRef<Promise<void>>(Promise.resolve());
   const queueFileUpload = (file: ComposerFileAttachment) => {
+    if (draftLocked) return;
     const target = composerDraftTarget;
     const update = (patch: Partial<ComposerFileAttachment>) => {
       const store = useComposerDraftStore.getState();
@@ -3346,7 +3435,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     uploadTailRef.current = uploadTailRef.current.then(async () => {
       if (!file.file) return;
       try {
+        const current = useComposerDraftStore.getState().getComposerDraft(target);
+        if (
+          current?.nativeInstanceId !== nativeInstanceId ||
+          current?.nativeContentScope !== contentScope ||
+          (nativeInstanceId && !contentScope)
+        )
+          throw new Error("Upload owner changed");
         const attachment = await uploadFileAttachment({
+          ...(nativeInstanceId && contentScope
+            ? { nativeStorage: { instanceId: nativeInstanceId, contentScope } }
+            : {}),
           environmentId: file.environmentId,
           targetThreadId: file.targetThreadId,
           file: file.file,
@@ -3391,6 +3490,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const nextImages: ComposerImageAttachment[] = [];
     const store = useComposerDraftStore.getState();
     const currentDraft = store.getComposerDraft(owner.target);
+    if (
+      currentDraft?.nativeInstanceId !== nativeInstanceId ||
+      currentDraft?.nativeContentScope !== contentScope
+    )
+      return;
     const nextFiles: ComposerFileAttachment[] = [];
     let nextAttachmentCount =
       (currentDraft?.images.length ?? 0) + (currentDraft?.files.length ?? 0);
@@ -3506,7 +3610,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const addComposerImages = (files: File[]) => {
-    if (!activeThreadId || files.length === 0) return;
+    if (draftLocked || !activeThreadId || files.length === 0) return;
     if (isSendBusy) {
       toastManager.add({
         type: "error",
@@ -3892,6 +3996,81 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       className="@container/composer mx-auto flow-root w-full min-w-0 max-w-208"
       data-chat-composer-form="true"
     >
+      {nativeDraft.status === "legacy" && activeThreadId && contentScope ? (
+        <div className="mb-2 max-h-[40dvh] space-y-2 overflow-y-auto rounded-lg border border-border bg-background p-3 text-xs">
+          <p>
+            {uiText(
+              "Move this chat’s local history to AstreaAI on the host device before sending new messages.",
+              undefined,
+              undefined,
+              uiLocale,
+            )}
+          </p>
+          {environmentId === primaryEnvironmentId ? (
+            <AstreaMigrationReview
+              key={JSON.stringify([activeThreadId, selectedInstanceId, contentScope])}
+              environmentId={environmentId}
+              target={{ threadId: activeThreadId, instanceId: selectedInstanceId, contentScope }}
+              enabled={
+                environmentUnavailable === null &&
+                !isConnecting &&
+                phase !== "running" &&
+                !isSendBusy
+              }
+              onMigrated={nativeDraft.retry}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {nativeDraft.status === "conflict" ? (
+        <div role="alert" className="mb-2 space-y-2 text-xs text-muted-foreground">
+          <p>
+            {uiText(
+              "This draft changed on another device. Copy your edits before loading the latest version.",
+              undefined,
+              undefined,
+              uiLocale,
+            )}
+          </p>
+          <button type="button" className="underline" onClick={nativeDraft.retry}>
+            {uiText("Discard my edits and load the latest draft", undefined, undefined, uiLocale)}
+          </button>
+        </div>
+      ) : null}
+      {nativeDraft.status === "failed" || nativeDraft.status === "locked" || unresolvedProvider ? (
+        <div
+          role="alert"
+          className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+        >
+          <span className="min-w-0 flex-1">
+            {nativeDraft.status === "failed"
+              ? uiText(
+                  "AstreaAI could not sync this draft. Keep this page open and retry.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : nativeInstanceId
+                ? uiText(
+                    "Sign in and update AstreaAI to enable encrypted chat storage.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+                : uiText(
+                    "Select an available provider to continue.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+          </span>
+          {nativeDraft.status === "failed" ? (
+            <button type="button" className="underline" onClick={nativeDraft.retry}>
+              {uiText("Retry", undefined, undefined, uiLocale)}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <input
         ref={composerFileInputRef}
         type="file"
@@ -3944,6 +4123,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 <AxiomSecurityControl
                   key={axiomInspectorKey}
                   environmentId={environmentId}
+                  nativeStorage={!!contentScope && nativeDraft.status !== "legacy"}
+                  migrationTarget={
+                    isServerThread &&
+                    activeThreadId &&
+                    contentScope &&
+                    environmentId === primaryEnvironmentId &&
+                    nativeDraft.status !== "legacy"
+                      ? { instanceId: selectedInstanceId, threadId: activeThreadId, contentScope }
+                      : undefined
+                  }
                   onOpenChange={(open) => setAxiomInspectorState({ key: axiomInspectorKey, open })}
                   connected={environmentUnavailable === null && !isConnecting}
                   idle={phase !== "running" && !isSendBusy}

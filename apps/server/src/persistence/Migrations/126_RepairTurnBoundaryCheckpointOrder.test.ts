@@ -444,6 +444,9 @@ it.effect(
       ]);
 
       // 1. Fork cutoff filter keeps t-1 and t-2 and drops t-3 when forking at a-2.
+      // Check 126 in isolation above. Runtime readers below require the
+      // current database, including the provider content-ownership tables.
+      yield* runMigrations();
       const detailBefore = yield* snapshotQuery.getThreadDetailById(threadId);
       expect(Option.isSome(detailBefore)).toBe(true);
       const threadBefore = Option.getOrThrow(detailBefore);

@@ -48,6 +48,8 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
       getThreadTurnWorkLogPresence: rpcClient.orchestration.getThreadTurnWorkLogPresence,
       previewThreadDeletion: rpcClient.orchestration.previewThreadDeletion,
       hardDeleteThread: rpcClient.orchestration.hardDeleteThread,
+      astreaDraft: rpcClient.orchestration.astreaDraft,
+      astreaMigration: rpcClient.orchestration.astreaMigration,
       setFollowUpEditHold: rpcClient.orchestration.setFollowUpEditHold,
       markThreadRead: rpcClient.orchestration.markThreadRead,
       repairAssistantMessageFromProviderJournal:

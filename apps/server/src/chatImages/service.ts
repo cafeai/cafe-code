@@ -57,6 +57,7 @@ export const makeChatImages = Effect.gen(function* () {
       FROM chat_message_images AS images JOIN chat_image_assets AS assets ON images.digest = assets.digest
       WHERE images.thread_id = ${threadId} AND images.message_id = ${messageId}
         AND EXISTS (SELECT 1 FROM projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM astrea_content_owners WHERE thread_id=${threadId})
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})
     `;
       return rows.map(({ source, metadata }) => ({
@@ -105,6 +106,7 @@ export const makeChatImages = Effect.gen(function* () {
       WHERE messages.thread_id = ${threadId} AND messages.message_id = ${messageId}
         AND messages.role = 'assistant' AND sessions.provider_name IN ('codex', 'claudeAgent', 'gemini')
         AND threads.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM astrea_content_owners WHERE thread_id=${threadId})
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})`;
           const [row] = yield* owner;
           if (!row) return;
@@ -201,6 +203,7 @@ export const makeChatImages = Effect.gen(function* () {
       FROM chat_message_images AS images JOIN chat_image_assets AS assets ON assets.digest = images.digest
       WHERE images.thread_id = ${threadId} AND images.message_id = ${messageId} AND images.source = ${source}
         AND EXISTS (SELECT 1 FROM projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM astrea_content_owners WHERE thread_id=${threadId})
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})`;
       const row = rows[0];
       if (!row || createHash("sha256").update(row.bytes).digest("hex") !== row.digest) return null;
@@ -216,6 +219,7 @@ export const makeChatImages = Effect.gen(function* () {
       FROM chat_message_images AS images JOIN chat_image_assets AS assets ON assets.digest = images.digest
       WHERE images.thread_id = ${threadId} AND images.message_id = ${messageId} AND images.source = ${source}
         AND EXISTS (SELECT 1 FROM projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM astrea_content_owners WHERE thread_id=${threadId})
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})`;
       if (!row) return null;
       const stored = decodeStoredMetadata(row.metadata);

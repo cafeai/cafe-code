@@ -32,6 +32,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
@@ -77,6 +78,13 @@ import {
   sessionLifecycleSnapshot,
 } from "../sessionLifecycle.ts";
 import { derivePendingQuestionRequests } from "../pendingQuestions.ts";
+import { registerPrivateFixture } from "../../provider/astreaPrivacy.testSupport.ts";
+import { astreaDraft, ownAstreaThread } from "../../provider/astreaPrivacy.ts";
+import { readAstreaAttachment, storeAstreaAttachment } from "../../provider/astreaMedia.ts";
+import { makeAstreaMigration } from "../../provider/astreaMigration.ts";
+import { makePersistentProviderDaemonEventJournal } from "../../providerDaemon/EventJournal.ts";
+import { makeProviderDaemonCommandLedger } from "../../providerDaemon/CommandLedger.ts";
+import { makeNativeHistory } from "../../provider/nativeHistory.ts";
 
 const asProjectId = (value: string): ProjectId => ProjectId.make(value);
 const asMessageId = (value: string): MessageId => MessageId.make(value);
@@ -685,10 +693,10 @@ describe("durable inline question handling", () => {
       // Both earlier storage and native-response guards admit these exact
       // inputs. Combining the full question text and answer exceeds the
       // receipt's independent 1 MiB UTF-8 budget; UTF-16 counts alone miss it.
-      expect(Buffer.byteLength(JSON.stringify(payload), "utf8")).toBeLessThan(1_048_576);
-      expect(Buffer.byteLength(JSON.stringify({ answers, unanswered: {} }), "utf8")).toBeLessThan(
-        65_536,
-      );
+      expect(Buffer.byteLength(serializeTestRows(payload), "utf8")).toBeLessThan(1_048_576);
+      expect(
+        Buffer.byteLength(serializeTestRows({ answers, unanswered: {} }), "utf8"),
+      ).toBeLessThan(65_536);
       await system.run(
         system.engine.dispatch({
           type: "thread.activity.append",
@@ -830,7 +838,7 @@ describe("durable inline question handling", () => {
           const payload =
             changed === "malformed"
               ? "invalid JSON with private question text"
-              : JSON.stringify({
+              : serializeTestRows({
                   questions: [{ title: "Which route?", options: [] }],
                   extra: "x".repeat(1_048_576),
                 });
@@ -840,7 +848,7 @@ describe("durable inline question handling", () => {
         const command = resolution(`reject-${changed}-question`, [0]);
         const result = await system.run(Effect.exit(system.engine.dispatch(command)));
         expect(result._tag).toBe("Failure");
-        expect(JSON.stringify(result)).not.toContain("private question text");
+        expect(serializeTestRows(result)).not.toContain("private question text");
         const rows = await system.run(system.sql<{ count: number }>`
           SELECT COUNT(*) AS count FROM orchestration_events
           WHERE command_id = ${command.commandId}
@@ -1194,7 +1202,7 @@ describe("OrchestrationEngine scheduled admission transaction", () => {
     const system = await createScheduledSystem();
     try {
       await system.run(
-        system.sql`UPDATE projection_threads SET model_selection_json = ${JSON.stringify({ ...modelSelection, model: "new-human-selection" })} WHERE thread_id = ${threadId}`,
+        system.sql`UPDATE projection_threads SET model_selection_json = ${serializeTestRows({ ...modelSelection, model: "new-human-selection" })} WHERE thread_id = ${threadId}`,
       );
       await expect(system.run(system.engine.dispatch(system.command))).rejects.toThrow(
         "Scheduled follow-up authorization no longer matches this chat.",
@@ -6154,5 +6162,356 @@ describe("OrchestrationEngine", () => {
       system.sql`SELECT 1 FROM projection_threads WHERE thread_id = ${activeThreadId}`,
     );
     expect(activeRows).toHaveLength(0);
+  });
+});
+
+const serializeTestRows = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+describe("AstreaAI native-only storage", () => {
+  it("hydrates the live, queued, and cold view without putting any body into Cafe SQL or daemon receipts", async () => {
+    const system = await createOrchestrationSystem();
+    const { sql, engine, snapshotQuery } = system;
+    const threadId = ThreadId.make("fixture-private");
+    const marker = "synthetic-body-62d8e3";
+    const createdAt = now();
+    try {
+      await system.run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const control = yield* registerPrivateFixture(sql);
+            const { instanceId, contentScope } = control;
+            const modelSelection = { instanceId, model: "auto" };
+            const draft = { instanceId, contentScope, threadId, slot: "draft" as const };
+            yield* astreaDraft(sql, {
+              ...draft,
+              action: "save",
+              revision: 0,
+              draft: { prompt: marker + "-draft", attachments: [] },
+            });
+            yield* engine.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("private-create"),
+              threadId,
+              title: marker + "-title",
+              description: marker + "-description",
+              projectId: null,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdAt,
+            });
+            yield* engine.dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.make("private-send"),
+              threadId,
+              message: {
+                messageId: MessageId.make("private-id"),
+                role: "user",
+                text: marker + "-prompt",
+                attachments: [],
+              },
+              modelSelection,
+              titleSeed: marker + "-title",
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdAt,
+            });
+            yield* engine.dispatch({
+              type: "thread.activity.append",
+              commandId: CommandId.make("private-activity"),
+              threadId,
+              activity: {
+                id: EventId.make("private-act"),
+                tone: "info",
+                kind: "tool.started",
+                summary: marker + "-tool",
+                payload: { description: marker + "-tool-data" },
+                turnId: null,
+                createdAt,
+              },
+              createdAt,
+            });
+            yield* engine.dispatch({
+              type: "thread.follow-up.enqueue",
+              commandId: CommandId.make("private-enqueue"),
+              threadId,
+              itemId: FollowUpQueueItemId.make("private-queue"),
+              promptText: marker + "-queue",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              attachments: [],
+              createdAt,
+            });
+            const ledger = yield* makeProviderDaemonCommandLedger().pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
+            const request = {
+              method: "sendTurn" as const,
+              commandId: "private-transport",
+              payload: { threadId, input: marker + "-ledger", attachments: [] },
+            };
+            const answer = { ok: true as const, value: { result: marker + "-ledger-response" } };
+            expect(yield* ledger.runOnce(request, Effect.succeed(answer))).toEqual(answer);
+            expect((yield* ledger.runOnce(request, Effect.die("duplicate submission"))).ok).toBe(
+              false,
+            );
+            const journal = yield* makePersistentProviderDaemonEventJournal().pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
+            const record = yield* journal.publish({
+              provider: ProviderDriverKind.make("axiom"),
+              providerInstanceId: instanceId,
+              threadId,
+              type: "runtime.warning",
+              eventId: EventId.make("private-journal"),
+              payload: { message: marker + "-journal" },
+              createdAt,
+            });
+            expect(yield* journal.replayAfter(0)).toEqual([record]);
+            const detail = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+            expect(detail.title).toBe(marker + "-title");
+            expect(detail.description).toBe(marker + "-description");
+            expect(detail.messages[0]?.text).toBe(marker + "-prompt");
+            expect(detail.activities[0]?.payload).toEqual({ description: marker + "-tool-data" });
+            expect(detail.queuedFollowUps?.[0]?.promptText).toBe(marker + "-queue");
+            const itemId = FollowUpQueueItemId.make("private-queue");
+            yield* engine.dispatch({
+              type: "thread.follow-up.block",
+              commandId: CommandId.make("private-block"),
+              threadId,
+              itemId,
+              expectedRevision: 1,
+              blockedCode: "provider-unavailable",
+              blockedReason: marker + "-block",
+              updatedAt: now(),
+            });
+            const blocked = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+            expect(blocked.queuedFollowUps?.[0]).toMatchObject({
+              revision: 2,
+              promptText: marker + "-queue",
+              blockedReason: marker + "-block",
+            });
+            yield* engine.dispatch({
+              type: "thread.follow-up.resume",
+              commandId: CommandId.make("private-resume"),
+              threadId,
+              itemId,
+              resumedAt: now(),
+            });
+            const resumed = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+            expect(resumed.queuedFollowUps?.[0]).toMatchObject({
+              revision: 2,
+              promptText: marker + "-queue",
+              blockedReason: null,
+            });
+            const draftLoad = yield* astreaDraft(sql, { ...draft, action: "load" });
+            expect(draftLoad.draft?.prompt).toBe(marker + "-draft");
+            const replay = yield* Stream.runCollect(engine.readEvents(0));
+            expect(serializeTestRows(replay)).toContain(marker + "-prompt");
+            expect(
+              serializeTestRows([
+                yield* sql`SELECT * FROM orchestration_events`,
+                yield* sql`SELECT * FROM projection_threads`,
+                yield* sql`SELECT * FROM projection_thread_metadata`,
+                yield* sql`SELECT * FROM projection_thread_activities`,
+                yield* sql`SELECT * FROM projection_thread_messages`,
+                yield* sql`SELECT * FROM projection_thread_follow_ups`,
+                yield* sql`SELECT * FROM provider_daemon_commands`,
+                yield* sql`SELECT * FROM provider_daemon_events`,
+                yield* sql`SELECT * FROM astrea_content_references`,
+                yield* sql`SELECT * FROM astrea_content_owners`,
+              ]),
+            ).not.toContain(marker);
+            expect(
+              yield* Effect.isFailure(
+                engine.dispatch({
+                  type: "thread.meta.update",
+                  commandId: CommandId.make("private-switch"),
+                  threadId,
+                  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "other" },
+                }),
+              ),
+            ).toBe(true);
+            control.locked = true;
+            expect(yield* Effect.isFailure(snapshotQuery.getThreadDetailById(threadId))).toBe(true);
+            expect(serializeTestRows(yield* journal.replayAfter(0))).not.toContain(marker);
+            expect(
+              yield* Effect.isFailure(
+                engine.dispatch({
+                  type: "thread.meta.update",
+                  commandId: CommandId.make("private-locked"),
+                  threadId,
+                  title: marker + "-locked",
+                }),
+              ),
+            ).toBe(true);
+            control.locked = false;
+            expect(yield* journal.replayAfter(0)).toEqual([record]);
+          }),
+        ),
+      );
+    } finally {
+      await system.dispose();
+    }
+  });
+
+  it("requires an exact legacy preview and verifies encrypted readback before atomically replacing local bodies", async () => {
+    const system = await createOrchestrationSystem();
+    const { sql, engine, snapshotQuery } = system;
+    const threadId = ThreadId.make("fixture-legacy");
+    const createdAt = now();
+    const title = "synthetic-legacy-title-831";
+    const text = "synthetic-legacy-question-832";
+    try {
+      await system.run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const control = yield* registerPrivateFixture(sql);
+            const { instanceId, accountKey, contentScope } = control;
+            const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "auto" };
+            yield* engine.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("before-create"),
+              threadId,
+              title,
+              projectId: null,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdAt,
+            });
+            yield* engine.dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.make("before-turn"),
+              threadId,
+              message: {
+                messageId: MessageId.make("before-id"),
+                role: "user",
+                text,
+                attachments: [],
+              },
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdAt,
+            });
+            // Model a pre-upgrade database, including its original ownership receipt.
+            yield* sql`UPDATE projection_threads SET model_selection_json=json_set(model_selection_json,'$.instanceId','axiom') WHERE thread_id=${threadId}`;
+            yield* sql`UPDATE orchestration_events SET payload_json=json_set(payload_json,'$.modelSelection.instanceId','axiom')
+          WHERE stream_id=${threadId} AND json_type(payload_json,'$.modelSelection')='object'`;
+            const history = yield* makeNativeHistory({
+              driver: "axiom",
+              instanceId,
+              scope: Effect.succeed("test-scope"),
+              remove: () => Effect.die("migration must not delete provider history"),
+            }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+            yield* history.record({
+              threadId,
+              account: accountKey,
+              nativeId: "00000000-0000-4000-8000-000000000030",
+              created: true,
+              cwd: "/fixture",
+            });
+            const migrate = makeAstreaMigration();
+            const common = { threadId, instanceId, contentScope };
+            expect(
+              (yield* migrate(sql, { ...common, action: "preview" }, "", history, Effect.void))
+                .state,
+            ).toBe("blocked");
+            yield* sql`UPDATE projection_thread_sessions SET status='stopped' WHERE thread_id=${threadId}`;
+            // An old attachment might only exist in a projection. Never
+            // discard a body that cannot be recovered from the event log.
+            yield* sql`UPDATE projection_thread_messages SET attachments_json='[{}]' WHERE thread_id=${threadId}`;
+            expect(
+              (yield* migrate(sql, { ...common, action: "preview" }, "", history, Effect.void))
+                .state,
+            ).toBe("blocked");
+            yield* sql`UPDATE projection_thread_messages SET attachments_json=NULL WHERE thread_id=${threadId}`;
+            const preview = yield* migrate(
+              sql,
+              { ...common, action: "preview" },
+              "",
+              history,
+              Effect.void,
+            );
+            expect(preview.state).toBe("ready");
+            const input = {
+              ...common,
+              action: "migrate" as const,
+              confirmation: preview.confirmation,
+            };
+            expect(
+              yield* Effect.isFailure(
+                migrate(sql, { ...input, confirmation: "forged" }, "", history, Effect.void),
+              ),
+            ).toBe(true);
+            expect(control.values.size).toBe(0);
+            control.corruptRead = true;
+            expect(yield* Effect.isFailure(migrate(sql, input, "", history, Effect.void))).toBe(
+              true,
+            );
+            expect((yield* sql`SELECT text FROM projection_thread_messages`)[0]?.text).toBe(text);
+            control.corruptRead = false;
+            control.values.clear();
+            expect((yield* migrate(sql, input, "", history, Effect.void)).state).toBe("migrated");
+            expect((yield* sql`SELECT text FROM projection_thread_messages`)[0]?.text).toBe("");
+            expect(
+              serializeTestRows(yield* sql`SELECT payload_json FROM orchestration_events`),
+            ).not.toContain("synthetic-legacy");
+            const detail = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+            expect(detail.messages[0]?.text).toBe(text);
+            expect(detail.title).toBe(title);
+            expect((yield* migrate(sql, input, "", history, Effect.void)).state).toBe("native");
+            const journal = yield* makePersistentProviderDaemonEventJournal().pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
+            const warning = yield* journal.publish({
+              provider: ProviderDriverKind.make("axiom"),
+              providerInstanceId: instanceId,
+              threadId,
+              type: "runtime.warning",
+              eventId: EventId.make("post-migration"),
+              payload: { message: text },
+              createdAt,
+            });
+            expect(yield* journal.replayAfter(0)).toEqual([warning]);
+            const storage = yield* ownAstreaThread(sql, threadId, instanceId, contentScope);
+            const attachment = yield* storeAstreaAttachment(sql, threadId, storage, {
+              type: "file",
+              name: "legacy.txt",
+              mimeType: "text/plain",
+              bytes: Buffer.from(text),
+              provisional: false,
+            });
+            const readAttachment = readAstreaAttachment(sql, attachment.id, threadId);
+            expect((yield* readAttachment).bytes.toString()).toBe(text);
+            expect(serializeTestRows(yield* Stream.runCollect(engine.readEvents(0)))).toContain(
+              text,
+            );
+            control.nativeRemoved = true;
+            expect(yield* Effect.isFailure(readAttachment)).toBe(true);
+            expect(
+              yield* Effect.isFailure(ownAstreaThread(sql, threadId, instanceId, contentScope)),
+            ).toBe(true);
+            expect(serializeTestRows(yield* Stream.runCollect(engine.readEvents(0)))).not.toContain(
+              text,
+            );
+            expect(serializeTestRows(yield* journal.replayAfter(0))).not.toContain(text);
+            expect(yield* Effect.isFailure(snapshotQuery.getThreadDetailById(threadId))).toBe(true);
+            const locked = Option.getOrThrow(
+              yield* snapshotQuery.getThreadDetailSnapshotById(threadId),
+            );
+            expect(locked.thread.title).toBe("AstreaAI");
+            expect(locked.thread.messages[0]?.text).toBe("");
+          }),
+        ),
+      );
+    } finally {
+      await system.dispose();
+    }
   });
 });

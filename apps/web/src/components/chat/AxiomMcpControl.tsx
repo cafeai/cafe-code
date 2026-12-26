@@ -150,10 +150,10 @@ export function AxiomMcpControl({
       </DialogTrigger>
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{uiText("Axiom MCP tools", undefined, undefined, locale)}</DialogTitle>
+          <DialogTitle>{uiText("AstreaAI MCP tools", undefined, undefined, locale)}</DialogTitle>
           <DialogDescription>
             {uiText(
-              "Servers are saved to this Axiom account. Tool selection applies to this conversation. Changes require idle work.",
+              "Servers are saved to this AstreaAI account. Tool selection applies to this conversation. Changes require idle work.",
               undefined,
               undefined,
               locale,
@@ -172,7 +172,7 @@ export function AxiomMcpControl({
           {!input ? (
             <p className="text-sm text-muted-foreground">
               {uiText(
-                "Start an Axiom conversation to manage its MCP tools.",
+                "Start an AstreaAI conversation to manage its MCP tools.",
                 undefined,
                 undefined,
                 locale,
@@ -203,7 +203,7 @@ export function AxiomMcpControl({
                   title={
                     server.remote
                       ? uiText(
-                          "Edit this remote connection in Axiom.",
+                          "Edit this remote connection in AstreaAI.",
                           undefined,
                           undefined,
                           locale,

@@ -116,6 +116,7 @@ export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "prev
 }
 
 const PersistedComposerThreadDraftState = Schema.Struct({
+  nativeInstanceId: Schema.optionalKey(ProviderInstanceId),
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerFileAttachment)),
@@ -259,6 +260,10 @@ const PersistedComposerDraftStoreStorage = Schema.Struct({
  * thread (`ScopedThreadRef`). This is the editable payload shown in the composer.
  */
 export interface ComposerThreadDraftState {
+  /** Pinned before editing. This owner also covers off-screen queue-edit backups. */
+  nativeInstanceId?: ProviderInstanceId | undefined;
+  /** Volatile account binding. Never write native content or this hash to browser storage. */
+  nativeContentScope?: string | undefined;
   prompt: string;
   /** Chat-local web preference; account changes clear it and new chats start off. */
   axiomWebEnabled?: boolean | undefined;
@@ -781,7 +786,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   activeProvider: null,
 });
 
-function createEmptyThreadDraft(): ComposerThreadDraftState {
+export function createEmptyThreadDraft(): ComposerThreadDraftState {
   return {
     prompt: "",
     images: [],
@@ -801,6 +806,7 @@ function composerImageDedupKey(image: ComposerImageAttachment): string {
 
 function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
   return (
+    draft.nativeInstanceId === undefined &&
     draft.prompt.length === 0 &&
     draft.images.length === 0 &&
     draft.files.length === 0 &&
@@ -1249,7 +1255,7 @@ export function deriveEffectiveComposerModelState(input: {
 
 const QUEUE_EDIT_BACKUP_KEY_PREFIX = "queue-edit-backup:";
 
-function queueEditBackupKey(threadKey: string): string {
+export function queueEditBackupKey(threadKey: string): string {
   return `${QUEUE_EDIT_BACKUP_KEY_PREFIX}${threadKey}`;
 }
 
@@ -1317,7 +1323,7 @@ function revokeOrphanedPreviewUrls(
   }
 }
 
-function revokeOrphanedDraftPreviewUrls(
+export function revokeOrphanedDraftPreviewUrls(
   removedDrafts: ReadonlyArray<ComposerThreadDraftState | undefined>,
   retainedDraftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>,
 ): void {
@@ -1426,7 +1432,7 @@ function normalizeComposerTarget(
   return target;
 }
 
-function resolveComposerDraftKey(
+export function resolveComposerDraftKey(
   state: ComposerThreadLookupState,
   target: ComposerThreadTarget,
 ): string | null {
@@ -1915,6 +1921,20 @@ function normalizePersistedDraftsByThreadId(
     const normalizedThreadKey = isBackupKey
       ? queueEditBackupKey(normalizedOwnerKey)
       : normalizedOwnerKey;
+    const nativeInstanceId = normalizeProviderInstanceId(draftCandidate.nativeInstanceId);
+    if (nativeInstanceId) {
+      // Storage is untrusted. A reference cannot smuggle a body through hydration.
+      if (!isBackupKey) {
+        nextDraftsByThreadKey[normalizedThreadKey] = {
+          nativeInstanceId,
+          activeProvider: nativeInstanceId,
+          modelSelectionByProvider: compactModelSelectionByProvider(modelSelectionByProvider),
+          prompt: "",
+          attachments: [],
+        };
+      }
+      continue;
+    }
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
       attachments,
@@ -2111,6 +2131,17 @@ function migratePersistedComposerDraftStoreState(
   };
 }
 
+function hasNativeDraftEvidence(draft: ComposerThreadDraftState): boolean {
+  return (
+    draft.activeProvider === "axiom" ||
+    draft.axiomWebEnabled !== undefined ||
+    draft.axiomCommand !== undefined ||
+    draft.axiomMcpRevision !== undefined ||
+    draft.images.some((image) => image.persistedAttachmentId?.startsWith("astrea_")) ||
+    draft.files.some((file) => file.attachment?.id.startsWith("astrea_"))
+  );
+}
+
 function partializeComposerDraftStoreState(
   state: ComposerDraftStoreState,
 ): PersistedComposerDraftStoreState {
@@ -2119,6 +2150,30 @@ function partializeComposerDraftStoreState(
   > = {};
   for (const [threadKey, draft] of Object.entries(state.draftsByThreadKey)) {
     if (typeof threadKey !== "string" || threadKey.length === 0) {
+      continue;
+    }
+    const owner = resolveDraftOwnerKey(threadKey);
+    const nativeEvidence = hasNativeDraftEvidence(draft);
+    const nativeInstanceId =
+      draft.nativeInstanceId ??
+      (owner ? state.draftsByThreadKey[owner]?.nativeInstanceId : undefined) ??
+      (nativeEvidence ? draft.activeProvider : undefined);
+    if (!nativeInstanceId && nativeEvidence) continue;
+    if (nativeInstanceId) {
+      // Never send private text, commands, files, queue edits or image data URLs
+      // through JSON.stringify, including the beforeunload and legacy writers.
+      if (owner === threadKey) {
+        const selection = draft.modelSelectionByProvider[nativeInstanceId];
+        persistedDraftsByThreadKey[threadKey] = {
+          nativeInstanceId,
+          activeProvider: nativeInstanceId,
+          modelSelectionByProvider: selection
+            ? { [nativeInstanceId]: { instanceId: nativeInstanceId, model: selection.model } }
+            : {},
+          prompt: "",
+          attachments: [],
+        };
+      }
       continue;
     }
     const hasModelData =
@@ -2318,7 +2373,7 @@ function hydratePersistedComposerImageAttachment(
   }
 }
 
-function hydrateImagesFromPersisted(
+export function hydrateImagesFromPersisted(
   attachments: ReadonlyArray<PersistedComposerImageAttachment>,
 ): ComposerImageAttachment[] {
   return attachments.flatMap((attachment) => {
@@ -2349,6 +2404,9 @@ function toHydratedThreadDraft(
 
   return {
     prompt: persistedDraft.prompt,
+    ...(persistedDraft.nativeInstanceId
+      ? { nativeInstanceId: persistedDraft.nativeInstanceId }
+      : {}),
     images: hydrateImagesFromPersisted(persistedDraft.attachments),
     files: (persistedDraft.files ?? []).flatMap((value) => {
       const file = hydrateComposerFile(value);
@@ -2755,12 +2813,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             // into the exact server chat without replacing a newer composer.
             if (
               draft?.activeProvider &&
-              draft.axiomWebEnabled !== undefined &&
+              (draft.axiomWebEnabled !== undefined || draft.nativeInstanceId !== undefined) &&
               !next.draftsByThreadKey[targetKey]
             ) {
               next.draftsByThreadKey[targetKey] = {
                 ...createEmptyThreadDraft(),
                 activeProvider: draft.activeProvider,
+                nativeInstanceId: draft.nativeInstanceId,
+                nativeContentScope: draft.nativeContentScope,
                 axiomWebEnabled: draft.axiomWebEnabled,
               };
             }
@@ -2959,6 +3019,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...base,
               modelSelectionByProvider: nextMap,
               activeProvider: nextActiveProvider,
+              ...(base.nativeInstanceId &&
+              base.nativeInstanceId !== nextActiveProvider &&
+              !base.prompt &&
+              !base.images.length &&
+              !base.files.length &&
+              !base.queueEditingItemId
+                ? { nativeInstanceId: undefined, nativeContentScope: undefined }
+                : {}),
               ...(nextActiveProvider !== base.activeProvider
                 ? {
                     axiomWebEnabled: undefined,
@@ -2989,6 +3057,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ...state.draftsByThreadKey,
                 [threadKey]: {
                   ...current,
+                  nativeInstanceId: instanceId,
                   axiomMcpRevision: revision,
                   axiomMcpOwner: owner,
                   activeProvider: instanceId,
@@ -3012,6 +3081,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ...state.draftsByThreadKey,
                 [threadKey]: {
                   ...current,
+                  nativeInstanceId: instanceId,
                   activeProvider: instanceId,
                   axiomCommand: { name: command.name },
                 },
@@ -3031,7 +3101,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 [threadKey]: {
                   ...current,
                   axiomWebEnabled: enabled,
-                  ...(instanceId ? { activeProvider: instanceId } : {}),
+                  ...(instanceId
+                    ? { activeProvider: instanceId, nativeInstanceId: instanceId }
+                    : {}),
                 },
               },
             };
@@ -3464,7 +3536,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const backupKey = queueEditBackupKey(threadKey);
             const next = {
               ...state.draftsByThreadKey,
-              [threadKey]: state.draftsByThreadKey[backupKey] ?? createEmptyThreadDraft(),
+              [threadKey]: state.draftsByThreadKey[backupKey] ?? {
+                ...createEmptyThreadDraft(),
+                activeProvider: editing.nativeInstanceId ?? null,
+                nativeInstanceId: editing.nativeInstanceId,
+                nativeContentScope: editing.nativeContentScope,
+              },
             };
             delete next[backupKey];
             if (!retainImages) {

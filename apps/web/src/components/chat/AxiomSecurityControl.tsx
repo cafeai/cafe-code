@@ -9,6 +9,7 @@ import { uiText } from "@cafecode/shared/i18n";
 import { useUiLocale } from "~/i18n";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import { Button } from "../ui/button";
+import { AstreaMigrationReview, type AstreaMigrationTarget } from "./AstreaMigrationReview";
 import {
   Dialog,
   DialogHeader,
@@ -54,12 +55,16 @@ const timestamp = (seconds: number) =>
 export function AxiomSecurityControl({
   environmentId,
   input,
+  nativeStorage,
+  migrationTarget,
   connected,
   idle,
   onOpenChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly input: ProviderSecurityInput | null;
+  readonly nativeStorage?: boolean;
+  readonly migrationTarget?: AstreaMigrationTarget | undefined;
   readonly connected: boolean;
   readonly idle: boolean;
   readonly onOpenChange?: (open: boolean) => void;
@@ -213,10 +218,10 @@ export function AxiomSecurityControl({
         bottomStickOnMobile={false}
       >
         <DialogHeader>
-          <DialogTitle>{uiText("Axiom verification", undefined, undefined, locale)}</DialogTitle>
+          <DialogTitle>{uiText("AstreaAI verification", undefined, undefined, locale)}</DialogTitle>
           <DialogDescription>
             {uiText(
-              "Verified by local AxiomCLI. Attestation and reply authentication are separate checks.",
+              "The local AstreaAI CLI checks this evidence. Attestation and reply authentication are separate checks.",
               undefined,
               undefined,
               locale,
@@ -224,6 +229,34 @@ export function AxiomSecurityControl({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="space-y-5 break-words">
+          <p className="text-xs text-muted-foreground">
+            {nativeStorage
+              ? uiText(
+                  "AstreaAI encrypts new chat content and drafts. Cafe Code keeps project and thread metadata. Earlier local copies may remain. External tools have their own data policies.",
+                  undefined,
+                  undefined,
+                  locale,
+                )
+              : uiText(
+                  "Encrypted storage is unavailable. Earlier versions of Cafe Code may have saved a local copy of this chat.",
+                  undefined,
+                  undefined,
+                  locale,
+                )}
+          </p>
+          {open && migrationTarget ? (
+            <AstreaMigrationReview
+              key={JSON.stringify([
+                environmentId,
+                migrationTarget.instanceId,
+                migrationTarget.threadId,
+                migrationTarget.contentScope,
+              ])}
+              environmentId={environmentId}
+              target={migrationTarget}
+              enabled={connected && idle}
+            />
+          ) : null}
           <section className="space-y-2">
             <h3 className="text-sm font-medium">
               {uiText("Latest reply verification", undefined, undefined, locale)}
@@ -288,14 +321,6 @@ export function AxiomSecurityControl({
               </>
             ) : null}
           </section>
-          <p className="text-xs text-muted-foreground">
-            {uiText(
-              "The report describes the provider checks shown above. Local chat storage and external tools are outside inference encryption.",
-              undefined,
-              undefined,
-              locale,
-            )}
-          </p>
           {outdated ? (
             <label className="flex items-start gap-2 text-xs text-status-attention-foreground">
               <input
@@ -307,7 +332,7 @@ export function AxiomSecurityControl({
               />
               <span>
                 {uiText(
-                  "Accept Intel OutOfDate for this NEAR provider until AxiomCLI restarts. All other verification checks remain required.",
+                  "Accept Intel OutOfDate for this NEAR provider until the AstreaAI CLI restarts. All other verification checks remain required.",
                   undefined,
                   undefined,
                   locale,

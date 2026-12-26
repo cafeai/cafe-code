@@ -148,7 +148,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
           Option.match({
             onNone: () =>
               Effect.fail(
-                new TextGenerationError({ operation, detail: "Axiom ACP request timed out." }),
+                new TextGenerationError({ operation, detail: "AstreaAI ACP request timed out." }),
               ),
             onSome: (value) => Effect.succeed(value),
           }),
@@ -158,7 +158,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
             ? cause
             : new TextGenerationError({
                 operation,
-                detail: "Axiom ACP request failed.",
+                detail: "AstreaAI ACP request failed.",
               }),
         ),
       );
@@ -167,7 +167,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
       if (yield* Ref.get(overflow))
         return yield* new TextGenerationError({
           operation,
-          detail: "Axiom metadata output exceeded its bounded size.",
+          detail: "AstreaAI metadata output exceeded its bounded size.",
         });
       const trimmed = (yield* Ref.get(outputRef)).trim();
       if (!trimmed) {
@@ -175,8 +175,8 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
           operation,
           detail:
             promptResult.stopReason === "cancelled"
-              ? "Axiom ACP request was cancelled."
-              : "Axiom Agent returned empty output.",
+              ? "AstreaAI ACP request was cancelled."
+              : "AstreaAI Agent returned empty output.",
         });
       }
 
@@ -187,7 +187,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
             Effect.fail(
               new TextGenerationError({
                 operation,
-                detail: "Axiom Agent returned invalid structured output.",
+                detail: "AstreaAI Agent returned invalid structured output.",
               }),
             ),
         }),
@@ -198,7 +198,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
           ? cause
           : new TextGenerationError({
               operation,
-              detail: "Axiom ACP text generation failed.",
+              detail: "AstreaAI ACP text generation failed.",
             }),
       ),
       Effect.scoped,

@@ -1,7 +1,7 @@
 # Cafe Code
 
 A desktop and browser home for coding agents. Run Codex, Claude Code, Gemini,
-Grok Build, OpenCode, and Axiom side by side using your own subscriptions, with
+Grok Build, OpenCode, and AstreaAI side by side using your own subscriptions, with
 tabs, split panes, encrypted remote access, and sessions that keep working when
 you walk away.
 
@@ -18,7 +18,7 @@ Most coding-agent apps lock you into one vendor or bolt an entire IDE onto a
 chat box. Cafe refuses both.
 
 - **Native runtimes.** Cafe talks to Codex, Claude Code, Gemini, Grok Build,
-  OpenCode, and Axiom over their native protocols, using your own accounts and
+  OpenCode, and AstreaAI over their native protocols, using your own accounts and
   CLIs. You keep each provider's skills, slash commands, subagents, and
   approvals.
 - **One Full-access workflow.** Every current Cafe chat runs in Full access.
@@ -122,7 +122,7 @@ the composer.
 | Gemini     | Install [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) and use **Log in** in Settings or `agy acp --login`. | Cross-OS private homes, remote OAuth and account verification, thinking levels, steering, file attachments, `/usage` quotas, scheduling, MCP, Atrium.   |
 | Grok Build | Install [Grok Build](https://docs.x.ai/build/overview) and use **Log in** in Settings or `grok login`.                          | Early Access ACP runtime, device-code login, one-click CLI updates, private homes, live model/reasoning switching, thinking summaries, steering, usage. |
 | OpenCode   | Install [OpenCode](https://opencode.ai/docs/) with an upstream provider, or connect an existing OpenCode server.                | Local runtimes and remote server connections, per-step cost estimates, context occupancy, management MCP for local sessions.                            |
-| Axiom      | Install native AxiomCLI or the Axiom app, then click **Log In** in Cafe when prompted.                                          | Native ACP runtime, account-bound history, reply attestation verification, per-chat web search toggle, weekly allowance and microUSD credits.           |
+| AstreaAI   | Install a [compatible native CLI](docs/axiom-provider.md) with encrypted content support, then click **Log In** in Cafe.        | Native encrypted history, drafts and media, authenticated image and video playback, reply verification, per-chat web search and usage.                  |
 
 On Windows, the installer can prepare a reviewed offline Node, Codex, and Claude
 runtime bundle without touching your system PATH. You still sign in to each
@@ -236,7 +236,7 @@ Read [source development](docs/source-development.md),
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Workspace          | [Desk and tabs](docs/desk-tabs.md) · [Standalone chats](docs/standalone-chats.md) · [Settings layout](docs/settings-layout.md) · [Settings search](docs/settings-search.md) · [Keyboard shortcuts](KEYBINDINGS.md)                                                                                                                  |
 | Prompts and work   | [Attachments and queues](docs/file-attachments.md) · [Steer delivery](docs/steering-delivery.md) · [Live activity](docs/live-chat-activity.md) · [Subagent activity](docs/subagent-activity.md) · [Subagent limits](docs/subagent-concurrency.md)                                                                                   |
-| Providers          | [Codex](docs/codex-model-and-skill-picker.md) · [Claude tasks](docs/claude-task-controls.md) · [Claude actions](docs/claude-conversation-actions.md) · [Gemini](docs/gemini-provider.md) · [Grok Build](docs/grok-build.md) · [Axiom](docs/axiom-provider.md)                                                                       |
+| Providers          | [Codex](docs/codex-model-and-skill-picker.md) · [Claude tasks](docs/claude-task-controls.md) · [Claude actions](docs/claude-conversation-actions.md) · [Gemini](docs/gemini-provider.md) · [Grok Build](docs/grok-build.md) · [AstreaAI](docs/axiom-provider.md)                                                                    |
 | Security           | [Cafe Secrets](docs/cafe-secrets.md) · [Encrypted relay and WebRTC P2P](docs/relay.md) · [Remote servers, HTTPS, and 2FA](docs/remote-environments.md)                                                                                                                                                                              |
 | Automation         | [Scheduled follow-ups](docs/scheduled-followups.md) · [Management MCP](docs/cafe-mcp.md) · [Agent thread groups](docs/decisions/thread-groups-and-origin.md)                                                                                                                                                                        |
 | Rich output        | [Inline images and videos](docs/inline-images.md) · [Mermaid and PNG export](docs/mermaid-diagrams.md) · [Math](docs/markdown-math.md) · [Markdown file actions](docs/markdown-file-actions.md) · [Visualizations and MCP Apps](docs/agent-visualizations.md)                                                                       |
@@ -258,7 +258,7 @@ very different application in both scope and architecture since then:
   toggles, and Cafe-side permission wrappers in favor of one Full-access
   workflow backed by each provider's native rules and live approvals.
 - **Expanded native runtimes and isolation.** Added native Gemini, Grok Build,
-  and Axiom support alongside reworked Codex, Claude, and OpenCode runtimes,
+  and AstreaAI support alongside reworked Codex, Claude, and OpenCode runtimes,
   private multi-account provider homes, live quotas, Atrium, and separate
   Debug/Production data profiles.
 - **Resilient execution and remote access.** Built blue/green draining provider

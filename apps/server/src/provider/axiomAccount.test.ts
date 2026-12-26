@@ -8,9 +8,9 @@ import {
 } from "./axiomAccount.ts";
 
 const url =
-  "https://auth.axiom.stream/native/authorize?authorization_id=fixture&state=fixture-private-authorization-state";
+  "https://auth.ai.astrea.systems/native/authorize?authorization_id=fixture&state=fixture-private-authorization-state";
 
-describe("Axiom account status", () => {
+describe("AstreaAI account status", () => {
   it.each(["starting", "unavailable"] as const)(
     "does not call %s a signed-out account",
     (state) => {
@@ -45,18 +45,37 @@ describe("Axiom account status", () => {
   });
 });
 
-describe("Axiom native login boundary", () => {
+describe("AstreaAI native login boundary", () => {
+  it.each([
+    ["api-staging.ai.astrea.systems", "auth-staging.ai.astrea.systems"],
+    ["api.axiom.stream", "auth.axiom.stream"],
+    ["api-staging.axiom.stream", "auth-staging.axiom.stream"],
+  ])("limits the native login origin to the selected %s deployment", (api, auth) => {
+    const target = url.replace("auth.ai.astrea.systems", auth);
+    const env = { AXIOM_BASE_URL: "https://" + api };
+    expect(axiomLoginUrl(target, env)).toBe(target);
+    expect(axiomLoginUrl(url, env)).toBeNull();
+    expect(axiomLoginUrl(target, {})).toBeNull();
+    expect(axiomLoginUrl(url, { ...env, AXIOM_AUTH_URL: "https://auth.ai.astrea.systems" })).toBe(
+      url,
+    );
+  });
+  it.each(["/other", "?query", "#fragment"])("rejects a configuration with %s", (suffix) => {
+    expect(
+      axiomLoginUrl(url, { AXIOM_AUTH_URL: "https://auth.ai.astrea.systems" + suffix }),
+    ).toBeNull();
+  });
   it("admits only the configured native authorization origin and route", () => {
     expect(axiomLoginUrl(url, {})).toBe(url);
     expect(axiomLoginUrl(url, { AXIOM_AUTH_URL: "https://other.example" })).toBeNull();
-    const local = url.replace("https://auth.axiom.stream", "http://127.0.0.1:1234");
+    const local = url.replace("https://auth.ai.astrea.systems", "http://127.0.0.1:1234");
     expect(axiomLoginUrl(local, { AXIOM_AUTH_URL: "http://127.0.0.1:1234" })).toBe(local);
   });
   it.each([
     url.replace("https://", "javascript:"),
     url.replace("https://", "http://"),
-    url.replace("auth.axiom.stream", "auth.axiom.stream.evil.example"),
-    url.replace("auth.axiom.stream", "private@auth.axiom.stream"),
+    url.replace("auth.ai.astrea.systems", "auth.ai.astrea.systems.evil.example"),
+    url.replace("auth.ai.astrea.systems", "private@auth.ai.astrea.systems"),
     url.replace("/native/authorize", "/unrelated"),
     `${url}#fragment`,
     `${url}&extra=private`,

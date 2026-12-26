@@ -981,7 +981,7 @@ function McpWorkspace({
                   label={uiText("How global MCP servers work", undefined, undefined, uiLocale)}
                 >
                   {uiText(
-                    "Cafe Code injects enabled servers into new or reopened Claude, Codex, Gemini, Grok, and local OpenCode sessions without modifying provider config files. Remote OAuth tokens and sensitive credentials stay in Cafe Code's private encrypted store and are proxied over loopback. Axiom and external OpenCode servers are not automatically attached. Running chats keep their existing MCP connections until stopped and resumed.",
+                    "Cafe Code injects enabled servers into new or reopened Claude, Codex, Gemini, Grok, and local OpenCode sessions without modifying provider config files. Remote OAuth tokens and sensitive credentials stay in Cafe Code's private encrypted store and are proxied over loopback. AstreaAI and external OpenCode servers are not automatically attached. Running chats keep their existing MCP connections until stopped and resumed.",
                     undefined,
                     undefined,
                     uiLocale,

@@ -183,6 +183,24 @@ function assertOwnerRequests(owner: ImageOwner, offset: number) {
   }
 }
 
+it("loads AstreaAI images exclusively through the authenticated manifest and releases the URL", async () => {
+  const owner = { ...originalOwner, source: "/astrea-media/opaque.png" };
+  fetcher.mockImplementation(async (url) =>
+    new URL(url).searchParams.has("source")
+      ? new Response(new Uint8Array(image), { headers: { "content-type": "image/png" } })
+      : manifestResponse(owner, image, 320, 160),
+  );
+  const revoked = vi.spyOn(URL, "revokeObjectURL");
+  const screen = await render(ownerFixture(owner));
+  const chart = page.getByRole("img", { name: "Chart" });
+  await expect.element(chart).toBeVisible();
+  const source = chart.element().getAttribute("src");
+  expect(source).toMatch(/^blob:/);
+  assertOwnerRequests(owner, 0);
+  await screen.unmount();
+  expect(revoked).toHaveBeenCalledWith(source);
+});
+
 it("retains an image across fresh presentation inputs and uses the latest expansion callback", async () => {
   fetcher.mockImplementation(async (url) =>
     new URL(url).searchParams.has("source")

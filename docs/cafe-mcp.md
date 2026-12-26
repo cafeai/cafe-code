@@ -6,7 +6,7 @@
 
 Cafe supplies management MCP at launch to Codex, Claude, Gemini, Grok, local OpenCode and [Muse Code](muse-provider.md#cafe-management-tools), including explicit account homes. Ordinary provider sessions started outside Cafe do not gain a connection. Existing Cafe sessions adopt changes through their normal stop/resume lifecycle.
 
-Codex receives a private stdio server through the existing structured app-server configuration override. Claude receives the same private stdio specification through SDK query options, preserving user/project sources and permission callbacks. Antigravity receives it in the ACP request that opens or resumes a Gemini session. Local OpenCode receives a runtime-only inline configuration override in its Cafe-owned child process. Configured external OpenCode servers are unchanged. Grok retains its existing session-scoped authenticated ACP HTTP connection. Axiom remains unavailable until its native session MCP ownership/revision contract is implemented.
+Codex receives a private stdio server through the existing structured app-server configuration override. Claude receives the same private stdio specification through SDK query options, preserving user/project sources and permission callbacks. Antigravity receives it in the ACP request that opens or resumes a Gemini session. Local OpenCode receives a runtime-only inline configuration override in its Cafe-owned child process. Configured external OpenCode servers are unchanged. Grok retains its existing session-scoped authenticated ACP HTTP connection. AstreaAI remains unavailable until its native session MCP ownership/revision contract is implemented.
 
 Management tools have owner authority over Cafe projects, chats, providers and settings. Cafe adds no management approval prompt and does not modify provider approval policy. This is broader than scheduling's proposal/list/pause capability; enabling management never approves a recurring task.
 
@@ -592,7 +592,7 @@ On desktop upgrade, Cafe recognizes its old private connection and retires match
 **Settings → Agents → MCP servers** lets an owner define local (`stdio`) and remote Streamable HTTP (`http`) MCP servers once in Cafe Code and attach them automatically across supported providers without modifying native provider config files. Only an owner connection over a secure transport can view or manage the list.
 
 - **Supported providers**: Claude (`claudeAgent`), Codex (`codex`), Gemini (`gemini`), Grok (`grok`), and Cafe-owned local OpenCode (`opencode` when no external `serverUrl` is configured). Servers can be disabled globally or per provider.
-- Muse, Axiom and external OpenCode servers do not receive global MCP servers. Muse receives Cafe's private management connection separately.
+- Muse, AstreaAI and external OpenCode servers do not receive global MCP servers. Muse receives Cafe's private management connection separately.
 - **Session lifecycle**: Global MCP definitions are resolved fresh from disk when a provider session starts or resumes. Saving or disabling a server does not silently restart running chats; however, disabling, deleting, or disconnecting OAuth revokes active loopback proxy streams and rejects further proxied requests immediately.
 
 ### Connectors beside the prompt

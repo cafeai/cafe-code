@@ -15,6 +15,8 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as TestSqliteClient from "../persistence/TestSqliteClient.ts";
 import { makeNativeHistory, type NativeHistory } from "./nativeHistory.ts";
 import { makeNativeHistoryDeletion } from "./nativeHistoryDeletion.ts";
+import { registerPrivateFixture } from "./astreaPrivacy.testSupport.ts";
+import { astreaDraft } from "./astreaPrivacy.ts";
 
 const encodePreview = Schema.encodeEffect(Schema.fromJsonString(ThreadDeletionPreview));
 const threadId = ThreadId.make("cafe-chat");
@@ -188,4 +190,36 @@ it.effect(
       yield* f.purge;
       assert.lengthOf(f.received, 0);
     }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);
+
+it.effect(
+  "requires a reviewed private namespace deletion even before the first native prompt",
+  () =>
+    Effect.gen(function* () {
+      const { sql, create, trash, purge } = yield* fixture;
+      const { instanceId, contentScope, values } = yield* registerPrivateFixture(sql);
+      yield* sql`UPDATE projection_threads SET model_selection_json='{"instanceId":"axiom","model":"auto"}' WHERE thread_id=${threadId}`;
+      yield* astreaDraft(sql, {
+        action: "save",
+        threadId,
+        instanceId,
+        contentScope,
+        slot: "draft",
+        draft: { prompt: "isolated draft fixture", attachments: [] },
+        revision: 0,
+      });
+      const review = create();
+      const deletionId = CommandId.make("approve-private");
+      const preview = yield* review.preview({ threadId, trashCommandId: deletionId });
+      assert.lengthOf(preview.providers, 1);
+      yield* trash(deletionId);
+      const cleanup = yield* review.claim(threadId, preview.ticket);
+      assert.isTrue(yield* Effect.isFailure(review.claim(threadId, preview.ticket)));
+      assert.equal(values.size, 1);
+      yield* purge;
+      assert.equal(values.size, 1);
+      assert.equal((yield* cleanup).removed, 1);
+      assert.equal(values.size, 0);
+      assert.equal((yield* cleanup).removed, 0);
+    }).pipe(Effect.scoped, Effect.provide(TestSqliteClient.layerMemory())),
 );

@@ -249,6 +249,7 @@ describe("AcpSessionRuntime startup stderr", () => {
 });
 
 const makeInteractiveMockRuntime = (options: {
+  readonly beforeSession?: AcpSessionRuntime.AcpSessionRuntimeOptions["beforeSession"];
   readonly validateConfigOptionValues?: boolean;
   readonly retainCompletedToolCallUpdates?: boolean;
   readonly resumeSessionId?: string;
@@ -271,6 +272,7 @@ const makeInteractiveMockRuntime = (options: {
       cwd: process.cwd(),
       authMethodId: () => Effect.succeed(undefined),
       clientInfo: { name: "acp-optin-test", version: "0.0.0" },
+      ...(options.beforeSession ? { beforeSession: options.beforeSession } : {}),
       ...(options.resumeSessionId
         ? { resumeSessionId: options.resumeSessionId, resumeSessionPolicy: "acknowledged" as const }
         : {}),
@@ -395,6 +397,29 @@ describe("AcpSessionRuntime opt-in resume config & completed tool updates", () =
     }
     return send({ jsonrpc: "2.0", id: request.id, result: {} });
   };
+
+  it.effect("rejects a substituted or unacknowledged preflight target before any session RPC", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const policy of [{ resumeSessionId: "explicit" }, {}]) {
+          const methods: string[] = [];
+          const { runtime } = yield* makeInteractiveMockRuntime({
+            ...policy,
+            beforeSession: () => Effect.succeed({ cwd: process.cwd(), resumeSessionId: "other" }),
+            onRequest: (request, send) => {
+              methods.push(request.method);
+              return handleLoadConfig(request, send);
+            },
+          });
+          expect(yield* runtime.start().pipe(Effect.flip)).toMatchObject({
+            _tag: "AcpRequestError",
+            code: -32602,
+          });
+          expect(methods).toEqual(["initialize"]);
+        }
+      }),
+    ),
+  );
 
   it.effect(
     "skips client-side config option allowlist check only when validateConfigOptionValues is false",

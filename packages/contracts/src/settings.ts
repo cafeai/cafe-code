@@ -879,10 +879,11 @@ export const AxiomSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed(true)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
-    binaryPath: makeBinaryPathSetting("axiomcli").pipe(
+    // Empty selects automatic discovery. A saved executable name is always an explicit choice.
+    binaryPath: makeBinaryPathSetting("").pipe(
       Schema.annotateKey({
         title: "Binary path",
-        providerSettingsForm: { placeholder: "axiomcli", clearWhenEmpty: "omit" },
+        providerSettingsForm: { placeholder: "astreaai", clearWhenEmpty: "omit" },
       }),
     ),
   },

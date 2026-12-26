@@ -7,11 +7,14 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@cafecode/contracts";
 import { ServerConfig } from "../../config.ts";
 import { AxiomDriver, axiomModelToCafe } from "./AxiomDriver.ts";
+import { astreaContent, astreaContentScope } from "../astreaContent.ts";
+import * as TestSqliteClient from "../../persistence/TestSqliteClient.ts";
 import type { AxiomModel } from "../acp/AxiomAcpSupport.ts";
 import { AXIOM_CURRENT_INITIALIZE_RESPONSE } from "../testUtils/axiomAcpContractFixture.ts";
 
@@ -45,7 +48,7 @@ const model: AxiomModel = {
   fileMimeTypes: [],
 };
 
-describe("Axiom model presentation", () => {
+describe("AstreaAI model presentation", () => {
   it.each([
     { levels: ["disabled", "enabled"], selected: "enabled", label: "Enabled" },
     { levels: ["low", "medium", "high"], selected: "medium", label: "Medium" },
@@ -92,14 +95,18 @@ describe("Axiom model presentation", () => {
         );
         const driver = yield* AxiomDriver.create({
           instanceId: ProviderInstanceId.make("axiom-driver-test"),
-          displayName: "Axiom",
+          displayName: undefined,
           enabled: true,
           environment: [],
-          config: AxiomDriver.defaultConfig(),
+          config: { ...AxiomDriver.defaultConfig(), binaryPath: process.execPath },
         }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peerSpawner));
 
         const refreshed = yield* driver.snapshot.refresh;
+        expect(AxiomDriver.metadata.displayName).toBe("AstreaAI");
+        expect(refreshed.displayName).toBe("AstreaAI");
         expect(refreshed.auth.status).toBe("authenticated");
+        expect(refreshed.contentStorage).toBeUndefined();
+        expect(refreshed.message).toContain("Update AstreaAI CLI");
         expect(refreshed.models.map((entry) => entry.slug)).toEqual([
           "tinfoil-model",
           "near-model",
@@ -109,7 +116,7 @@ describe("Axiom model presentation", () => {
   );
 
   it.effect(
-    "retains Axiom accountRateLimits on same-account inconclusive billing and clears on account switch or sign-out",
+    "retains AstreaAI accountRateLimits on same-account inconclusive billing and clears on account switch or sign-out",
     () =>
       Effect.gen(function* () {
         let currentAccount: { readonly id: string; readonly displayName: string } | null = {
@@ -117,6 +124,12 @@ describe("Axiom model presentation", () => {
           displayName: "Alice",
         };
         let billingAvailable = true;
+        const response = structuredClone(AXIOM_CURRENT_INITIALIZE_RESPONSE);
+        Object.assign(response.agentCapabilities._meta.axiom.features, {
+          cafeContent: 1,
+          threadBinding: 1,
+          mediaRanges: 1,
+        });
         const encoder = new TextEncoder();
         const decoder = new TextDecoder();
 
@@ -144,7 +157,7 @@ describe("Axiom model presentation", () => {
                         yield* writeLine({
                           jsonrpc: "2.0",
                           id: message.id,
-                          result: AXIOM_CURRENT_INITIALIZE_RESPONSE,
+                          result: response,
                         });
                         break;
                       case "_axiom/account/status":
@@ -231,26 +244,37 @@ describe("Axiom model presentation", () => {
 
         const driver = yield* AxiomDriver.create({
           instanceId: ProviderInstanceId.make("axiom-quota-test"),
-          displayName: "Axiom",
+          displayName: "Private account",
           enabled: true,
           environment: [],
-          config: AxiomDriver.defaultConfig(),
+          config: { ...AxiomDriver.defaultConfig(), binaryPath: process.execPath },
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, makeMockPeerSpawner()),
         );
 
         const initial = yield* driver.snapshot.refresh;
+        const sql = yield* SqlClient.SqlClient;
+        const content = yield* astreaContent(sql, driver.instanceId);
+        expect(initial.contentStorage).toBe("astrea-native");
+        expect(initial.contentScope).toBe(astreaContentScope(content));
+        expect(initial.displayName).toBe("Private account");
         expect(initial.auth.status).toBe("authenticated");
         expect(initial.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
 
         // Same-account inconclusive billing keeps Alice's existing reading.
         billingAvailable = false;
         const retained = yield* driver.snapshot.refreshAccountUsage!;
+        expect(retained.contentScope).toBe(initial.contentScope);
         expect(retained.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
 
         // Switching native accounts clears Alice's stale limits immediately.
         currentAccount = { id: "acct-bob", displayName: "Bob" };
         const switched = yield* driver.snapshot.refreshAccountUsage!;
+        expect(switched.contentScope).toBeUndefined();
+        expect(switched.contentStorage).toBeUndefined();
+        expect(
+          yield* Effect.isFailure(astreaContent(sql, driver.instanceId, content.accountKey)),
+        ).toBe(true);
         expect(switched.accountRateLimits).toBeUndefined();
 
         // Re-establish limits for Bob, then sign out -> clears limits.
@@ -258,10 +282,13 @@ describe("Axiom model presentation", () => {
         const beforeIdentityRefresh = yield* driver.snapshot.refreshAccountUsage!;
         expect(beforeIdentityRefresh.accountRateLimits).toBeUndefined();
         const bobReady = yield* driver.snapshot.refresh;
+        expect(bobReady.contentScope).toBeDefined();
+        expect(bobReady.contentScope).not.toBe(initial.contentScope);
         expect(bobReady.accountRateLimits?.rateLimits.primary?.usedPercent).toBe(60);
         currentAccount = null;
         const signedOut = yield* driver.snapshot.refreshAccountUsage!;
         expect(signedOut.accountRateLimits).toBeUndefined();
-      }).pipe(Effect.provide(layer), Effect.scoped),
+        expect(signedOut.contentScope).toBeUndefined();
+      }).pipe(Effect.provide(layer), Effect.provide(TestSqliteClient.layerMemory()), Effect.scoped),
   );
 });

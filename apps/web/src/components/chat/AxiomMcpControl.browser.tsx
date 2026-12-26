@@ -57,6 +57,7 @@ it("opens without a call, reads explicitly, and selects tools with the received 
     />,
   );
   await page.getByRole("button", { name: "MCP tools", exact: true }).click();
+  await expect.element(page.getByRole("dialog", { name: "AstreaAI MCP tools" })).toBeVisible();
   expect(fixture.manage).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect

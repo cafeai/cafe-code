@@ -441,7 +441,7 @@ describe("ProviderModelPicker", () => {
     });
     try {
       await page.getByRole("button", { name: "GPT-5 Codex", exact: true }).click();
-      await expect.element(page.getByRole("button", { name: /^Axiom —/ })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: /^AstreaAI —/ })).toBeDisabled();
       expect(getSidebarProviderOrder()).toContain("axiom");
       expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
     } finally {

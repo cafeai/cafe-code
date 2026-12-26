@@ -1,4 +1,5 @@
 import {
+  ASTREAAI_DISPLAY_NAME,
   AxiomSettings,
   ClaudeSettings,
   CodexSettings,
@@ -11,7 +12,7 @@ import {
 import type * as Schema from "effect/Schema";
 import {
   AntigravityIcon,
-  AxiomIcon,
+  AstreaAIIcon,
   ClaudeAI,
   GrokIcon,
   MuseIcon,
@@ -84,8 +85,8 @@ export const PROVIDER_CLIENT_DEFINITIONS: readonly ProviderClientDefinition[] = 
   },
   {
     value: ProviderDriverKind.make("axiom"),
-    label: "Axiom",
-    icon: AxiomIcon,
+    label: ASTREAAI_DISPLAY_NAME,
+    icon: AstreaAIIcon,
     settingsSchema: AxiomSettings,
   },
 ];

@@ -32,6 +32,22 @@ function provider(input: {
 }
 
 describe("deriveProviderInstanceEntries", () => {
+  it("uses AstreaAI for built-in and generated labels while keeping IDs, custom names and disabled state", () => {
+    const driver = ProviderDriverKind.make("axiom");
+    const entries = deriveProviderInstanceEntries([
+      provider({ provider: driver, instanceId: "axiom", enabled: false }),
+      provider({ provider: driver, instanceId: "axiom_work" }),
+      provider({ provider: driver, instanceId: "axiom_private", displayName: "Personal Axiom" }),
+      provider({ provider: ProviderDriverKind.make("custom"), instanceId: "axiom_custom" }),
+    ]);
+    expect(entries.map(({ displayName }) => displayName)).toEqual([
+      "AstreaAI",
+      "AstreaAI Work",
+      "Personal Axiom",
+      "Axiom Custom",
+    ]);
+    expect(entries[0]).toMatchObject({ instanceId: "axiom", driverKind: "axiom", enabled: false });
+  });
   it("uses explicit instance id and driver kind from the snapshot", () => {
     const snapshot = provider({
       provider: ProviderDriverKind.make("codex"),

@@ -1,4 +1,5 @@
 import {
+  AxiomSettings,
   CodexSettings,
   ClaudeSettings,
   GrokSettings,
@@ -189,6 +190,17 @@ const ClaudeSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
   },
 };
 
+const AstreaAISettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
+  binaryPath: {
+    get label() {
+      return uiText("Binary path");
+    },
+    get description() {
+      return uiText("Leave blank to find the AstreaAI CLI automatically.");
+    },
+  },
+};
+
 const MuseSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
   binaryPath: {
     get label() {
@@ -249,22 +261,24 @@ const OpenCodeSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
   },
 };
 
+// Schema identity keeps unreviewed external providers out of the built-in copy.
+const copyBySchema = new Map<
+  ProviderClientDefinition["settingsSchema"],
+  Readonly<Record<string, DisplayMetadata>>
+>([
+  [AxiomSettings, AstreaAISettingsCopy],
+  [CodexSettings, CodexSettingsCopy],
+  [ClaudeSettings, ClaudeSettingsCopy],
+  [MuseSettings, MuseSettingsCopy],
+  [GrokSettings, GrokSettingsCopy],
+  [OpenCodeSettings, OpenCodeSettingsCopy],
+]);
+
 export function localizeProviderSettingsField(
   definition: ProviderClientDefinition,
   field: ProviderSettingsFieldModel,
 ): ProviderSettingsFieldModel {
-  const copy =
-    definition.settingsSchema === CodexSettings
-      ? CodexSettingsCopy
-      : definition.settingsSchema === ClaudeSettings
-        ? ClaudeSettingsCopy
-        : definition.settingsSchema === MuseSettings
-          ? MuseSettingsCopy
-          : definition.settingsSchema === GrokSettings
-            ? GrokSettingsCopy
-            : definition.settingsSchema === OpenCodeSettings
-              ? OpenCodeSettingsCopy
-              : null;
+  const copy = copyBySchema.get(definition.settingsSchema);
   const display = copy && Object.hasOwn(copy, field.key) ? copy[field.key] : undefined;
   return display ? { ...field, ...display } : field;
 }

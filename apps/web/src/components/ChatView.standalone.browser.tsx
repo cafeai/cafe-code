@@ -331,6 +331,84 @@ describe("ChatView full app (standalone)", () => {
       },
     );
 
+    it("loads a scoped AstreaAI draft over the RPC transport and consumes it after turn acceptance", async () => {
+      const { snapshot } = createRevertableSnapshot({ driver: "axiom" });
+      const prompt = "private browser integration test";
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: (next) => {
+          makeServerQueueFixture(next);
+          next.serverConfig = {
+            ...next.serverConfig,
+            providers: [
+              ...next.serverConfig.providers,
+              {
+                ...next.serverConfig.providers[0]!,
+                driver: ProviderDriverKind.make("axiom"),
+                instanceId: ProviderInstanceId.make("axiom"),
+                contentStorage: "astrea-native",
+                contentScope: "synthetic-account",
+              },
+            ],
+          };
+        },
+        resolveRpc: (body) => {
+          if (body._tag === ORCHESTRATION_WS_METHODS.astreaDraft) {
+            if (body.action === "load")
+              return body.slot === "draft"
+                ? { revision: 2, draft: { prompt, attachments: [] } }
+                : { revision: 0, draft: null };
+            return { revision: Number(body.revision) + 1, draft: body.draft ?? null };
+          }
+          if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) return { sequence: 12 };
+        },
+      });
+      try {
+        await waitForServerConfigToApply();
+        await waitForStandaloneComposerText(prompt);
+        expect(
+          wsRequests.filter(
+            (body) => body._tag === ORCHESTRATION_WS_METHODS.astreaDraft && body.action === "load",
+          ),
+        ).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              instanceId: "axiom",
+              threadId: THREAD_ID,
+              contentScope: "synthetic-account",
+              slot: "draft",
+            }),
+          ]),
+        );
+        (await waitForSendButton()).click();
+        await vi.waitFor(() =>
+          expect(wsRequests.find((body) => body.type === "thread.turn.start")).toMatchObject({
+            threadId: THREAD_ID,
+            astreaContentScope: "synthetic-account",
+            message: { text: prompt },
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(
+            wsRequests.find(
+              (body) =>
+                body._tag === ORCHESTRATION_WS_METHODS.astreaDraft && body.action === "delete",
+            ),
+          ).toMatchObject({
+            instanceId: "axiom",
+            threadId: THREAD_ID,
+            contentScope: "synthetic-account",
+            slot: "draft",
+            revision: 2,
+          }),
+        );
+        expect(Object.values(localStorage).join("")).not.toContain(prompt);
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
     it.each(["gemini", "axiom"] as const)(
       "hides revert control for unsupported provider %s",
       async (driver) => {
@@ -353,7 +431,13 @@ describe("ChatView full app (standalone)", () => {
           },
         });
         try {
-          await waitForComposerEditor();
+          if (driver === "axiom") {
+            await expect.element(page.getByText(/Sign in and update AstreaAI/)).toBeVisible();
+            expect(document.querySelector('[contenteditable="true"]')).toBeNull();
+            expect(
+              wsRequests.some((body) => body._tag === ORCHESTRATION_WS_METHODS.astreaDraft),
+            ).toBe(false);
+          } else await waitForComposerEditor();
           await vi.waitFor(() => {
             expect(
               selectThreadByRef(useStore.getState(), THREAD_REF)?.turnDiffSummaries,

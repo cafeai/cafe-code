@@ -408,6 +408,93 @@ describe("ChatView server-side follow-up queue", () => {
     });
   });
 
+  it("keeps AstreaAI follow-ups on the authenticated server even for a custom account", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "live-account-queue",
+    });
+    await owner.run(async () => {
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("prior"),
+        targetText: "running",
+        sessionStatus: "running",
+        history: "essential",
+      });
+      const instanceId = ProviderInstanceId.make("personal");
+      const turnId = TurnId.make("native-running");
+      const thread = base.threads[0]!;
+      const selection = createModelSelection(instanceId, "gpt-5");
+      const prompt = "private queued follow-up";
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: {
+          ...base,
+          threads: [
+            {
+              ...thread,
+              modelSelection: selection,
+              latestTurn: {
+                turnId,
+                state: "running",
+                requestedAt: isoAt(0),
+                startedAt: isoAt(0),
+                completedAt: null,
+                assistantMessageId: null,
+              },
+              session: {
+                ...thread.session!,
+                activeTurnId: turnId,
+                providerName: "axiom",
+                providerInstanceId: instanceId,
+              },
+            },
+          ],
+        },
+        configureFixture: (fixture) => {
+          enableServerFollowUpQueueCapability(fixture, "unsupported");
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            providers: [
+              ...fixture.serverConfig.providers,
+              {
+                ...fixture.serverConfig.providers[0]!,
+                driver: ProviderDriverKind.make("axiom"),
+                instanceId,
+                contentStorage: "astrea-native",
+                contentScope: "scope",
+              },
+            ],
+          };
+        },
+        resolveRpc: (body) => {
+          if (body._tag === ORCHESTRATION_WS_METHODS.astreaDraft)
+            return {
+              revision: body.action === "load" ? 0 : Number(body.revision) + 1,
+              draft: body.draft ?? null,
+            };
+          if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) return { sequence: 5 };
+        },
+      });
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () => page.getByTestId("composer-editor").fill(prompt));
+      await owner.own("controls", () =>
+        page.getByRole("button", { name: "Queue message", exact: true }).click(),
+      );
+      await owner.own("ack", () =>
+        vi.waitFor(() =>
+          expect(wsRequests.find((body) => body.type === "thread.follow-up.enqueue")).toMatchObject(
+            {
+              threadId: THREAD_ID,
+              astreaContentScope: "scope",
+              modelSelection: selection,
+              promptText: prompt,
+            },
+          ),
+        ),
+      );
+      expect(Object.values(localStorage).join("")).not.toContain(prompt);
+    });
+  });
+
   it("enqueues onto the server when running without client-side auto-dispatch on settle", async (context) => {
     const turnId = TurnId.make("turn-server-queue-running");
     const base = createSnapshotForTargetUser({

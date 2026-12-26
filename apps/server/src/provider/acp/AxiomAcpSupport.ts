@@ -2,16 +2,21 @@ import * as ProviderDateTime from "effect/DateTime";
 import { createHash } from "node:crypto";
 // Native provider path boundary: retain host drive, namespace and separator semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { isAbsolute } from "node:path";
+import { delimiter, isAbsolute } from "node:path";
+import { resolveCommandPath } from "@cafecode/shared/shell";
+import { readPlatformEnvValue } from "../ProviderInstanceEnvironment.ts";
 import {
+  ASTREAAI_DISPLAY_NAME,
   AxiomSettings,
   ProviderAttestationEvidence,
   ProviderAttestationStatus,
   ProviderInstanceEnvironment,
   type ModelSelection,
+  type ProviderMcpState,
   type ServerProviderAccountRateLimits,
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
+import type * as Cause from "effect/Cause";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
@@ -162,7 +167,7 @@ function formatAxiomPlanLabel(planKey: string | null | undefined): string | unde
     .join(" ");
 }
 
-/** Project Axiom credit billing (weekly subscription allowance + USD pay-per-use
+/** Project AstreaAI credit billing (weekly subscription allowance + USD pay-per-use
  * credits) or legacy microUSD billing status into Cafe's account quota snapshot. */
 export function axiomAccountRateLimitsFromBilling(input: {
   readonly checkedAt: string;
@@ -195,7 +200,7 @@ export function axiomAccountRateLimitsFromBilling(input: {
       checkedAt: input.checkedAt,
       rateLimits: {
         limitId: "axiom-credit",
-        limitName: planLabel ? `Axiom · ${planLabel}` : "Axiom",
+        limitName: planLabel ? `${ASTREAAI_DISPLAY_NAME} · ${planLabel}` : ASTREAAI_DISPLAY_NAME,
         ...(summary.subscription?.plan_key ? { planType: summary.subscription.plan_key } : {}),
         ...(summary.payment_review_required ? { spendControlReached: true } : {}),
         ...(hasValidWeeklyAllowance && usedPercent !== undefined
@@ -222,7 +227,7 @@ export function axiomAccountRateLimitsFromBilling(input: {
     checkedAt: input.checkedAt,
     rateLimits: {
       limitId: "axiom-credit",
-      limitName: "Axiom",
+      limitName: ASTREAAI_DISPLAY_NAME,
       credits: {
         hasCredits: microusd > 0n,
         unlimited: false,
@@ -236,10 +241,14 @@ export const AxiomVerification = Schema.Struct({
   evidence: Schema.NullOr(ProviderAttestationEvidence),
 });
 
-/** Reviewed against AxiomCLI 0.1.37 (axiom-desktop dev 4d3e819) FeatureVersions
+/** Reviewed against AstreaAI CLI 0.2.4 (axiom-desktop 54bcd139) FeatureVersions
  * and ExtensionState::negotiate in crates/axiom-acp-extension/src/lib.rs and
  * apps/axiomcli/src/acp/sessions.rs.
- * Activity v2 adds optional drafting notifications; MCP v2 adds remote transports;
+ * Native advertises its maximum versions, independently of Cafe's request.
+ * Request desktopChat v1 so the v2 temporary-store path remains disabled.
+ * Request MCP v2 for reviewed remote connections and flat tool selection.
+ * MCP v3-only actions and paginated selection are not enabled by this client.
+ * Activity v2 adds optional drafting notifications;
  * billing v9 is advertised natively while Cafe continues using billing v7
  * (`credits@3` summary). Only these reviewed contracts are admitted; the native
  * product version alone never grants compatibility. Command invocation is
@@ -254,6 +263,13 @@ export const AXIOM_CLIENT_CAPABILITIES = {
         desktopChat: 1,
         desktopAgent: 1,
         desktopMcp: 2,
+        threadBinding: 1,
+        cafeContent: 1,
+        mediaRanges: 1,
+        imageResources: 2,
+        imageGeneration: 4,
+        videoResources: 1,
+        localPayload: 2,
         webConsent: 1,
         account: 2,
         modelCatalog: 1,
@@ -280,6 +296,13 @@ export const AXIOM_CLI_CLIENT_CAPABILITIES = {
         desktopChat: 0,
         desktopAgent: 0,
         desktopMcp: 0,
+        threadBinding: 0,
+        cafeContent: 0,
+        mediaRanges: 0,
+        imageResources: 0,
+        imageGeneration: 0,
+        videoResources: 0,
+        localPayload: 0,
         webConsent: 0,
       },
     },
@@ -293,10 +316,88 @@ export const decodeAxiom = <S extends Schema.Top & { readonly DecodingServices: 
   Schema.decodeUnknownEffect(schema)(value).pipe(
     Effect.mapError(() =>
       AcpErrors.AcpRequestError.invalidParams(
-        "Axiom returned an invalid public protocol response.",
+        "AstreaAI returned an invalid public protocol response.",
       ),
     ),
   );
+
+const NativeMcpCatalog = Schema.Struct({
+  servers: Schema.Array(
+    Schema.Struct({
+      toolCount: Schema.optional(Count),
+      supportsResources: Schema.optional(Schema.Boolean),
+    }),
+  ).check(Schema.isMaxLength(32)),
+  serverSelections: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Union([
+        Schema.Struct({ mode: Schema.Literal("all") }),
+        Schema.Struct({
+          mode: Schema.Literals(["include", "exclude"]),
+          tools: Schema.Array(Text).check(Schema.isMaxLength(2048)),
+        }),
+      ]),
+    ),
+  ),
+});
+const decodeMcpCatalog = Schema.decodeUnknownOption(NativeMcpCatalog);
+
+/** A v3 peer may flatten a saved server rule into a *partial* selectedTools
+ * list, even when Cafe only requests v2. Verify the exact flat projection
+ * before granting a prompt the revision. Never publish the native DTO with
+ * credential references, diagnostics or headers to clients. */
+export function axiomMcpSelectionIsReviewable(value: unknown, state: ProviderMcpState) {
+  const decoded = decodeMcpCatalog(value);
+  if (Option.isNone(decoded)) return false;
+  const selected = new Set(state.selectedTools);
+  const unresolved = new Set(selected);
+  const rules = new Map(Object.entries(decoded.value.serverSelections ?? {}));
+  for (const [index, server] of state.servers.entries()) {
+    const rule = rules.get(server.name);
+    rules.delete(server.name);
+    const info = decoded.value.servers[index];
+    const active = server.tools.some((tool) => selected.has(tool.name));
+    if (!active && !rule) continue;
+    // A selected resource-capable server also grants implicit resource tools
+    // that cannot be approved through the flat Cafe tool picker.
+    if (
+      !server.enabled ||
+      !info ||
+      info.supportsResources ||
+      (server.remote && state.remoteSupported !== true)
+    )
+      return false;
+    if (rule && info.toolCount !== server.tools.length) return false;
+    const names = new Set(rule && rule.mode !== "all" ? rule.tools : []);
+    for (const { name } of server.tools) {
+      if (rule) {
+        const included =
+          rule.mode === "all" || (rule.mode === "include" ? names.has(name) : !names.has(name));
+        if (selected.has(name) !== included) return false;
+      }
+      unresolved.delete(name);
+    }
+  }
+  return unresolved.size === 0 && rules.size === 0;
+}
+
+class UnsupportedContract extends AcpErrors.AcpRequestError {
+  constructor(message: string) {
+    super({ code: -32602, errorMessage: message });
+  }
+}
+
+// Only messages built by our own negotiation code may reach provider health.
+// Remote JSON-RPC errors can use the same status and arbitrary error text.
+export function axiomCompatibilityMessage(cause: Cause.Cause<unknown>) {
+  for (const reason of cause.reasons) {
+    // @effect-diagnostics-next-line instanceOfSchema:off
+    if (reason._tag === "Fail" && reason.error instanceof UnsupportedContract)
+      return reason.error.message;
+  }
+  return undefined;
+}
 
 export function negotiateAxiom(
   result: AcpSchema.InitializeResponse,
@@ -305,13 +406,13 @@ export function negotiateAxiom(
   return Effect.gen(function* () {
     const extension = yield* decodeAxiom(AxiomExtension, result.agentCapabilities?._meta?.axiom);
     if (result.protocolVersion !== 1 || extension.protocolVersion.split(".")[0] !== "0") {
-      return yield* AcpErrors.AcpRequestError.invalidParams(
-        "AxiomCLI must support ACP v1 and Axiom extension family 0. Update the configured executable.",
+      return yield* new UnsupportedContract(
+        "AstreaAI CLI must support ACP v1 and extension family 0. Update the configured executable.",
       );
     }
     const required: Readonly<Record<string, readonly number[]>> = {
       ...(frontend === "desktop-chat"
-        ? { desktopChat: [1], desktopAgent: [1], desktopMcp: [1, 2], webConsent: [1] }
+        ? { desktopChat: [1, 2], desktopAgent: [1], desktopMcp: [1, 2, 3], webConsent: [1] }
         : {}),
       account: [2],
       modelCatalog: [1],
@@ -329,8 +430,8 @@ export function negotiateAxiom(
       if (!supported.includes(actual)) {
         // Names and accepted versions are local constants; only a decoded finite
         // integer enters this diagnostic. Never copy native error prose/metadata.
-        return yield* AcpErrors.AcpRequestError.invalidParams(
-          `Unsupported Axiom ${name} contract ${actual}; supported versions: ${supported.join(", ")}. Update AxiomCLI or Cafe Code to a compatible version.`,
+        return yield* new UnsupportedContract(
+          `Unsupported AstreaAI ${name} contract ${actual}. Cafe Code supports ${supported.join(", ")}. Update AstreaAI CLI or Cafe Code to a compatible version.`,
         );
       }
     }
@@ -348,7 +449,9 @@ export const axiomConfigurationKey = (config: unknown, environment: unknown = []
   return createHash("sha256")
     .update(
       JSON.stringify([
-        settings.binaryPath,
+        // Keep automatic discovery in the original default profile across
+        // executable alias changes. Explicit overrides keep distinct scopes.
+        settings.binaryPath || "axiomcli",
         "desktop-chat-v2",
         [...pairs].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       ]),
@@ -356,23 +459,44 @@ export const axiomConfigurationKey = (config: unknown, environment: unknown = []
     .digest("hex");
 };
 export const axiomAccountKey = (id: string) => createHash("sha256").update(id).digest("hex");
+function discoverAxiomExecutable(environment: NodeJS.ProcessEnv = process.env) {
+  // An empty or relative PATH entry may denote the untrusted chat workspace.
+  // Resolve once per launch and pass an absolute native executable to spawn.
+  const searchPath = readPlatformEnvValue(environment, "PATH") ?? process.env.PATH ?? "";
+  const PATH = searchPath
+    .split(delimiter)
+    .map((entry) => entry.trim().replace(/^"(.*)"$/u, "$1"))
+    .filter(isAbsolute)
+    .join(delimiter);
+  for (const alias of ["astreaai", "astrea", "axiomcli"]) {
+    const executable = resolveCommandPath(alias, { env: { PATH, PATHEXT: ".EXE" } });
+    if (executable) return executable;
+  }
+  return null;
+}
+const missingAxiomExecutable = () =>
+  new AcpErrors.AcpSpawnError({ cause: new Error("AstreaAI CLI was not found on PATH.") });
 export const axiomSpawnInput = (
   settings: AxiomSettings,
   cwd: string,
   environment?: NodeJS.ProcessEnv,
   frontend: AxiomFrontend = "desktop-chat",
   keychainUi: "interactive" | "forbidden" = "interactive",
-) => ({
-  command: settings.binaryPath || "axiomcli",
-  args: [
-    "acp",
-    "--frontend",
-    frontend,
-    ...(keychainUi === "forbidden" ? ["--no-keychain-ui"] : []),
-  ],
-  cwd,
-  ...(environment ? { env: environment } : {}),
-});
+) => {
+  const command = settings.binaryPath || discoverAxiomExecutable(environment);
+  if (!command) return null;
+  return {
+    command,
+    args: [
+      "acp",
+      "--frontend",
+      frontend,
+      ...(keychainUi === "forbidden" ? ["--no-keychain-ui"] : []),
+    ],
+    cwd,
+    ...(environment ? { env: environment } : {}),
+  };
+};
 
 /** Control-only connection never creates history or runs a prompt. Its scope
  * owns the exact child; stderr is drained and discarded, never diagnostics. */
@@ -385,6 +509,7 @@ export const makeAxiomControl = (
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const spawn = axiomSpawnInput(settings, cwd, environment, "desktop-chat", options.keychainUi);
+    if (!spawn) return yield* missingAxiomExecutable();
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawn.command, spawn.args, {
@@ -395,7 +520,12 @@ export const makeAxiomControl = (
       )
       .pipe(Effect.mapError((cause) => new AcpErrors.AcpSpawnError({ cause })));
     yield* Stream.runDrain(child.stderr).pipe(Effect.forkScoped());
-    const context = yield* Layer.build(AcpClient.layerChildProcess(child));
+    const context = yield* Layer.build(
+      AcpClient.layerChildProcess(child, {
+        logIncoming: false,
+        logOutgoing: false,
+      }),
+    );
     const client = yield* Effect.service(AcpClient.AcpClient).pipe(Effect.provide(context));
     const initialized = yield* client.agent.initialize({
       protocolVersion: 1,
@@ -426,11 +556,36 @@ export const ADMITTED_AXIOM_PROVIDER_IDS = ["near", "tinfoil", "axiom-direct"] a
 export const isAdmittedAxiomProvider = (providerId: string): boolean =>
   (ADMITTED_AXIOM_PROVIDER_IDS as readonly string[]).includes(providerId);
 
+// SessionId::new emits UUIDv4. desktopChat@2 reserves UUIDv8 for volatile
+// sessions, whose history disappears when the owning native process exits.
+export const AxiomSavedSessionId = Schema.String.check(Schema.isUUID(4));
+const isSavedSession = Schema.is(AxiomSavedSessionId);
+const invalidSession = () =>
+  AcpErrors.AcpRequestError.invalidParams(
+    "This AstreaAI conversation requires a durable native session.",
+  );
+
 export interface AxiomSessionIdentity {
   runtimeId: string;
   accountKey: string;
   frontend: AxiomFrontend;
+  // Only retained by the authenticated process. Resume cursors keep the
+  // account commitment and never serialize this binding or the raw account ID.
+  binding?: {
+    readonly nativeId: string;
+    readonly accountId: string;
+    readonly features: Readonly<Record<string, number>>;
+  };
 }
+
+/** Available only on the authenticated desktop connection, before session/load. */
+export interface AstreaBindingInput {
+  readonly request: (method: string, params: unknown) => Effect.Effect<unknown, AcpErrors.AcpError>;
+  readonly features: Readonly<Record<string, number>>;
+  readonly accountId: string;
+  readonly chatCwd: string;
+}
+
 export const makeAxiomRuntime = (
   settings: AxiomSettings,
   options: Omit<
@@ -440,28 +595,53 @@ export const makeAxiomRuntime = (
     | "clientCapabilities"
     | "authMethodId"
     | "beforeSession"
-    | "resolveSessionCwd"
-  > & { readonly frontend?: AxiomFrontend; readonly nativeResumeCwd?: string },
+    | "requestLogger"
+    | "protocolLogging"
+  > & {
+    readonly frontend?: AxiomFrontend;
+    readonly nativeResumeCwd?: string;
+    readonly bindThread?: (
+      input: AstreaBindingInput,
+    ) => Effect.Effect<string | undefined, AcpErrors.AcpError>;
+  },
   identity: (value: AxiomSessionIdentity) => void,
   environment?: NodeJS.ProcessEnv,
   expectedAccountKey?: string,
 ) => {
   const frontend = options.frontend ?? "desktop-chat";
-  let sessionCwd = options.nativeResumeCwd ?? options.cwd;
+  let boundId: string | undefined;
+  const spawn = axiomSpawnInput(settings, options.cwd, environment, frontend);
+  if (!spawn) return Effect.fail(missingAxiomExecutable());
   return makeSessionRuntime({
     ...options,
+    // ACP contains plaintext prompts, generated outputs and native attachments.
+    // A generic driver option spread must never enable either transcript writer.
+    requestLogger: () => Effect.void,
+    protocolLogging: { logIncoming: false, logOutgoing: false },
     cancelPromptLocally: false,
     resumeSessionPolicy: "acknowledged",
-    validateConfigOptionValues: !(frontend === "desktop-chat" && options.resumeSessionId),
+    // A bound conversation uses session/load even on its first opening.
+    // The local_restore config snapshot contains only the prior model.
+    get validateConfigOptionValues() {
+      return !(frontend === "desktop-chat" && (options.resumeSessionId || boundId));
+    },
     retainCompletedToolCallUpdates: true,
-    ...(frontend === "desktop-chat" && options.resumeSessionId
-      ? { sessionMeta: () => ({ axiom: { skipHistoryReplay: true } }) }
+    shouldEmitRawToolOutput: (output) =>
+      typeof output === "object" &&
+      output !== null &&
+      ("imageResource" in output || "videoResource" in output),
+    ...(frontend === "desktop-chat"
+      ? {
+          sessionMeta: (initialized) =>
+            options.resumeSessionId || boundId
+              ? { axiom: { skipHistoryReplay: true } }
+              : options.sessionMeta?.(initialized),
+        }
       : {}),
-    spawn: axiomSpawnInput(settings, options.cwd, environment, frontend),
+    spawn,
     clientInfo: { name: "cafe-code", version: "0.2.0" },
     clientCapabilities:
       frontend === "desktop-chat" ? AXIOM_CLIENT_CAPABILITIES : AXIOM_CLI_CLIENT_CAPABILITIES,
-    resolveSessionCwd: () => Effect.succeed(sessionCwd),
     // Axiom's initialize response intentionally offers no standard auth method.
     // Admission instead requires its negotiated native account status before
     // loading any history. Existing ACP drivers retain their explicit auth call.
@@ -474,28 +654,73 @@ export const makeAxiomRuntime = (
         );
         if (status.state !== "valid" || !status.account)
           return yield* AcpErrors.AcpRequestError.authRequired(
-            "Sign in to Axiom before starting a conversation.",
+            "Sign in to AstreaAI before starting a conversation.",
           );
         const accountKey = axiomAccountKey(status.account.id);
         if (expectedAccountKey !== undefined && expectedAccountKey !== accountKey)
           return yield* AcpErrors.AcpRequestError.authRequired(
-            "This conversation belongs to another Axiom account.",
+            "This conversation belongs to another AstreaAI account.",
           );
+        let cwd = options.nativeResumeCwd ?? options.cwd;
         if (frontend === "desktop-chat") {
+          if (options.resumeSessionId !== undefined && !isSavedSession(options.resumeSessionId))
+            return yield* invalidSession();
           const bootstrap = yield* request("_axiom/desktop/bootstrap", {}).pipe(
             Effect.flatMap((value) => decodeAxiom(AxiomDesktopBootstrap, value)),
           );
           if (!isAbsolute(bootstrap.chatCwd))
             return yield* AcpErrors.AcpRequestError.invalidParams(
-              "Axiom returned an invalid desktop workspace.",
+              "AstreaAI returned an invalid desktop workspace.",
             );
-          if (!options.resumeSessionId) sessionCwd = bootstrap.chatCwd;
+          if (!options.resumeSessionId) cwd = bootstrap.chatCwd;
           else if (!options.nativeResumeCwd || !isAbsolute(options.nativeResumeCwd))
             return yield* AcpErrors.AcpRequestError.invalidParams(
-              "The saved Axiom desktop workspace is invalid.",
+              "The saved AstreaAI desktop workspace is invalid.",
             );
+          if (options.bindThread) {
+            boundId = yield* options.bindThread({
+              request,
+              features: extension.features,
+              accountId: status.account.id,
+              chatCwd: bootstrap.chatCwd,
+            });
+            if (boundId) {
+              if (!isSavedSession(boundId)) return yield* invalidSession();
+              // Desktop gives a new thread a per-thread directory. After
+              // configuration it uses the canonical project directory instead.
+              const { thread, desktopAgent } = yield* request("_axiom/thread/timeline", {
+                threadId: boundId,
+                afterSequence: 0,
+                limit: 1,
+              }).pipe(Effect.flatMap((value) => decodeAxiom(AxiomDesktopThread, value)));
+              if (
+                thread.threadId !== boundId ||
+                thread.cwd !== desktopAgent.workingDirectory ||
+                !isAbsolute(thread.cwd) ||
+                (options.nativeResumeCwd && thread.cwd !== options.nativeResumeCwd)
+              )
+                return yield* AcpErrors.AcpRequestError.invalidParams(
+                  "The saved AstreaAI workspace changed.",
+                );
+              cwd = thread.cwd;
+            }
+          }
         }
-        identity({ runtimeId: extension.runtimeInstanceId, accountKey, frontend });
+        identity({
+          runtimeId: extension.runtimeInstanceId,
+          accountKey,
+          frontend,
+          ...(boundId
+            ? {
+                binding: {
+                  nativeId: boundId,
+                  accountId: status.account.id,
+                  features: extension.features,
+                },
+              }
+            : {}),
+        });
+        return { cwd, ...(boundId ? { resumeSessionId: boundId } : {}) };
       }),
   });
 };
@@ -515,12 +740,13 @@ export const configureAxiomDesktopSession = (
   },
 ) =>
   Effect.gen(function* () {
+    if (!isSavedSession(sessionId)) return yield* invalidSession();
     const fs = yield* FileSystem.FileSystem;
     const canonical = yield* fs
       .realPath(input.cwd)
       .pipe(
         Effect.mapError(() =>
-          AcpErrors.AcpRequestError.invalidParams("Cafe's Axiom workspace is unavailable."),
+          AcpErrors.AcpRequestError.invalidParams("Cafe's AstreaAI workspace is unavailable."),
         ),
       );
     const current = yield* runtime
@@ -533,18 +759,18 @@ export const configureAxiomDesktopSession = (
         current.desktopAgent.revision !== input.expectedRevision)
     )
       return yield* AcpErrors.AcpRequestError.invalidParams(
-        "The owned Axiom Agent configuration changed. Re-establish the conversation before sending.",
+        "The owned AstreaAI Agent configuration changed. Re-establish the conversation before sending.",
       );
     const currentCanonical = yield* fs
       .realPath(current.desktopAgent.workingDirectory)
       .pipe(
         Effect.mapError(() =>
-          AcpErrors.AcpRequestError.invalidParams("The native Axiom workspace is unavailable."),
+          AcpErrors.AcpRequestError.invalidParams("The native AstreaAI workspace is unavailable."),
         ),
       );
     if (input.expectedRevision !== undefined && currentCanonical !== canonical)
       return yield* AcpErrors.AcpRequestError.invalidParams(
-        "The native Axiom workspace no longer matches Cafe's conversation.",
+        "The native AstreaAI workspace no longer matches Cafe's conversation.",
       );
     if (
       currentCanonical === canonical &&
@@ -565,7 +791,9 @@ export const configureAxiomDesktopSession = (
       .realPath(result.agent.workingDirectory)
       .pipe(
         Effect.mapError(() =>
-          AcpErrors.AcpRequestError.invalidParams("The configured Axiom workspace is unavailable."),
+          AcpErrors.AcpRequestError.invalidParams(
+            "The configured AstreaAI workspace is unavailable.",
+          ),
         ),
       );
     if (
@@ -577,7 +805,7 @@ export const configureAxiomDesktopSession = (
       result.agent.revision !== current.desktopAgent.revision + 1
     )
       return yield* AcpErrors.AcpRequestError.invalidParams(
-        "Axiom did not confirm the exact requested workspace and Agent policy.",
+        "AstreaAI did not confirm the exact requested workspace and Agent policy.",
       );
     return result.agent;
   });
@@ -680,7 +908,7 @@ export function validateAxiomEvidence(
     )
   ) {
     throw new Error(
-      "Axiom verification evidence does not match the admitted model and provider contract.",
+      "AstreaAI verification evidence does not match the admitted model and provider contract.",
     );
   }
   return evidence;
