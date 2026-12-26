@@ -14,8 +14,10 @@
  */
 import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@cafecode/contracts";
 import * as Cache from "effect/Cache";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
 import { deleteClaudeHistory } from "../claudeNativeHistory.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -88,6 +90,20 @@ const CAPABILITIES_PROBE_TTL = Duration.subtract(
 
 const UPDATE_DEFINITION = CLAUDE_PROVIDER_MAINTENANCE;
 const UPDATE = makePackageManagedProviderMaintenanceResolver(UPDATE_DEFINITION);
+
+// Bind the exact selected environment at lookup time. Resolving it again
+// after --version could switch macOS login stores under the original key.
+class ClaudeProbeEnvironment extends Context.Service<ClaudeProbeEnvironment, NodeJS.ProcessEnv>()(
+  "cafecode/ClaudeProbeEnvironment",
+) {}
+
+const isClaudeInitializationTimeout = (snapshot: ServerProviderDraft): boolean =>
+  snapshot.installed &&
+  snapshot.status === "warning" &&
+  snapshot.auth.status === "unknown" &&
+  snapshot.probePhases?.some(
+    (phase) => phase.phase === "login-status" && phase.outcome === "timeout",
+  ) === true;
 
 export type ClaudeDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
@@ -247,9 +263,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
           }
         });
 
-      const nativeModelsRef = yield* Ref.make<ReadonlyArray<ClaudeNativeModel> | undefined>(
-        undefined,
-      );
+      // Only a live discovery in this login, selected environment and CLI version
+      // may survive a deadline. A cached provider id cannot establish that scope.
+      let loginGeneration = 0;
+      let discovery:
+        | {
+            readonly environment: NodeJS.ProcessEnv;
+            readonly version: string | null;
+            readonly authenticated: boolean;
+            readonly models: ServerProvider["models"];
+            readonly native: ReadonlyArray<ClaudeNativeModel> | undefined;
+          }
+        | undefined;
       const historyRoot = resolveEnvironment.pipe(
         Effect.map((env) => resolveClaudeConfigDirectory(path, env)),
       );
@@ -287,17 +312,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
         onAuthStatusChanged,
         onCredentialExpiryOwner: credentialExpiry.onOwner,
-        getModelCapabilities: (model: string) =>
-          Ref.get(nativeModelsRef).pipe(
-            Effect.map((models) =>
-              reconcileClaudeModelCapabilities(
-                getClaudeModelCapabilities(model),
-                findClaudeNativeModel(models, model),
-              ),
-            ),
-          ),
       };
-      const adapter = yield* makeClaudeAdapter(effectiveConfig, adapterOptions);
       const textGeneration = yield* makeClaudeTextGeneration(
         effectiveConfig,
         effectiveEnvironment,
@@ -307,33 +322,68 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       // Per-instance capabilities cache: include the resolved configuration
       // scope in each read key so an unresolved legacy probe cannot hide a later
       // conclusive terminal login behind the capabilities cache.
-      const capabilitiesProbeCache = yield* Cache.make({
-        capacity: 1,
-        timeToLive: CAPABILITIES_PROBE_TTL,
-        lookup: () =>
-          resolveEnvironment.pipe(
+      const capabilitiesProbeCache = yield* Cache.makeWith(
+        (_key: string) =>
+          ClaudeProbeEnvironment.pipe(
             Effect.flatMap((environment) => probeClaudeCapabilities(effectiveConfig, environment)),
-            Effect.tap((result) => Ref.set(nativeModelsRef, result?.models)),
             Effect.provideService(Path.Path, path),
           ),
-      });
+        {
+          capacity: 1,
+          requireServicesAt: "lookup",
+          // A cached timeout must not count as another missed deadline.
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) && exit.value.kind === "success"
+              ? CAPABILITIES_PROBE_TTL
+              : Duration.zero,
+        },
+      );
       const capabilitiesCacheKey = yield* makeClaudeCapabilitiesCacheKey(effectiveConfig);
 
-      const checkProvider = resolveEnvironment.pipe(
-        Effect.flatMap((environment) =>
-          checkClaudeProviderStatus(
-            effectiveConfig,
-            () =>
-              Cache.get(
-                capabilitiesProbeCache,
-                `${capabilitiesCacheKey}\0${environment.CLAUDE_CONFIG_DIR ?? "terminal"}`,
+      const checkProvider = Effect.gen(function* () {
+        const generation = loginGeneration;
+        const environment = yield* resolveEnvironment;
+        let native: ReadonlyArray<ClaudeNativeModel> | undefined;
+        const checked = yield* checkClaudeProviderStatus(
+          effectiveConfig,
+          (_, version) =>
+            Cache.get(
+              capabilitiesProbeCache,
+              `${capabilitiesCacheKey}\0${environment.CLAUDE_CONFIG_DIR ?? "terminal"}\0${version ?? ""}\0${generation}`,
+            ).pipe(
+              Effect.provideService(ClaudeProbeEnvironment, environment),
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  if (result.kind === "success") native = result.capabilities.models;
+                }),
               ),
-            environment,
-            Ref.get(authFailureRef),
-          ),
-        ),
-        Effect.tap((snapshot) => accountQuota.observeAuthentication(snapshot.auth)),
-        Effect.map(stampIdentity),
+            ),
+          environment,
+          Ref.get(authFailureRef),
+        );
+        if (generation === loginGeneration) {
+          yield* accountQuota.observeAuthentication(checked.auth);
+          // A completed handshake can narrow model options even without an
+          // account label. Only an authenticated one can survive a deadline.
+          if (checked.status === "ready" || (native && checked.status === "warning")) {
+            discovery = {
+              environment,
+              version: checked.version,
+              authenticated: checked.auth.status === "authenticated",
+              models: checked.models,
+              native,
+            };
+          } else if (
+            !isClaudeInitializationTimeout(checked) ||
+            discovery?.environment !== environment ||
+            !checked.version ||
+            discovery.version !== checked.version
+          ) {
+            discovery = undefined;
+          }
+        }
+        return stampIdentity(checked);
+      }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(Path.Path, path),
       );
@@ -357,6 +407,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
           // instances. The managed provider still owns staggered periodic and
           // explicit manual refreshes after that admission boundary.
           initialRefresh: "external",
+          isInconclusiveSnapshot: (snapshot) =>
+            discovery?.authenticated === true && isClaudeInitializationTimeout(snapshot),
         },
       }).pipe(
         Effect.mapError(
@@ -370,13 +422,35 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         ),
       );
 
+      const adapter = yield* makeClaudeAdapter(effectiveConfig, {
+        ...adapterOptions,
+        getModelCapabilities: (model) =>
+          // Use the very same catalogue as the picker. After the third timeout
+          // the managed snapshot drops the retained rows and their native caps.
+          baseSnapshot.getCurrentSnapshot!.pipe(
+            Effect.map((current) =>
+              reconcileClaudeModelCapabilities(
+                getClaudeModelCapabilities(model),
+                findClaudeNativeModel(
+                  discovery?.models === current.models ? discovery.native : undefined,
+                  model,
+                ),
+              ),
+            ),
+          ),
+      });
+
       const invalidateLocalProbeCaches = Cache.invalidateAll(capabilitiesProbeCache).pipe(
         Effect.andThen(authEnv.resetUnresolved),
       );
       const refreshBaseSnapshot = {
         ...baseSnapshot,
         refresh: invalidateLocalProbeCaches.pipe(Effect.andThen(baseSnapshot.refresh)),
-        refreshAfterAccountChange: invalidateLocalProbeCaches.pipe(
+        refreshAfterAccountChange: Effect.sync(() => {
+          loginGeneration++;
+          discovery = undefined;
+        }).pipe(
+          Effect.andThen(invalidateLocalProbeCaches),
           Effect.andThen(baseSnapshot.refreshAfterAccountChange ?? baseSnapshot.refresh),
         ),
       };

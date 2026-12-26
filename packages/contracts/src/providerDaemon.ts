@@ -1,3 +1,4 @@
+import { ComputerUseOperation, ComputerUseResult } from "./mcp.ts";
 import { ProviderMcpNativeInput, ProviderMcpResult } from "./providerMcp.ts";
 import { ServerProviderLoginInput, ServerProviderLoginResult } from "./server.ts";
 import {
@@ -789,6 +790,8 @@ export const ProviderDaemonRpcRequest = Schema.Union([
     payload: ServerProviderLoginInput,
   }),
   Schema.Struct({ method: Schema.Literal("manageMcp"), payload: ProviderMcpNativeInput }),
+  // No ledger or automatic replay for a user-requested REPL reset.
+  Schema.Struct({ method: Schema.Literal("computerUse"), payload: ComputerUseOperation }),
   Schema.Struct({
     method: Schema.Literal("readSecurity"),
     payload: ProviderSecurityReadInput,
@@ -947,6 +950,7 @@ export const ProviderDaemonRpcResultByMethod = {
   steerTurn: ProviderTurnSteerResult,
   loginProvider: ServerProviderLoginResult,
   manageMcp: ProviderMcpResult,
+  computerUse: ComputerUseResult,
   readSecurity: ProviderSecurityResult,
   refreshSecurity: ProviderSecurityResult,
   controlTask: ProviderTaskControlResult,

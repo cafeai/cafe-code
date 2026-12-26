@@ -462,6 +462,7 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
       request.method === "loginProvider" ||
       request.method === "refreshSecurity" ||
       request.method === "manageMcp" ||
+      request.method === "computerUse" ||
       isPrivateFailedRootRecoveryRequest(request) ||
       !isRetryableProviderDaemonControlError(cause)
     ) {
@@ -1742,6 +1743,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
         payload: input,
       }),
     loginProvider: (input) => guardedRpc({ method: "loginProvider", payload: input }),
+    computerUse: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "computerUse",
+        payload: input,
+      }),
     manageMcp: (input) =>
       guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
         method: "manageMcp",

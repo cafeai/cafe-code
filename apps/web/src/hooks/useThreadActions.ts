@@ -8,6 +8,7 @@ import {
 } from "@cafecode/client-runtime";
 import {
   type IsoDateTime,
+  type ClientOrchestrationCommand,
   type ScopedThreadRef,
   ThreadId,
   type ThreadGroupId,
@@ -17,6 +18,7 @@ import { isCodexHistoryRecoveryRequiredError } from "@cafecode/shared/codexHisto
 import { useRouter } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
+import { chatIsWorking } from "../lib/threadWork";
 import { getFallbackThreadIdAfterDelete } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { retireComposerOutbox } from "../composerOutbox";
@@ -391,7 +393,8 @@ export function useThreadActions() {
         throw new Error(uiText("Could not archive chat", undefined, undefined, uiLocale));
       }
       const { thread, threadRef } = resolved;
-      if (thread.session?.status === "running" && thread.session.activeTurnId != null) {
+      const shell = selectSidebarThreadSummaryByRef(useStore.getState(), threadRef);
+      if (chatIsWorking(thread) || (shell && chatIsWorking(shell))) {
         throw new Error(
           uiText("Can't archive a chat while it's running.", undefined, undefined, uiLocale),
         );
@@ -815,6 +818,73 @@ export function useThreadActions() {
     [reverseThreadRemoval, uiLocale],
   );
 
+  // Process large selections serially. Each dispatch is guarded by both
+  // the current client state and the server's expected project/turn.
+  // A failed acknowledgement never gets replayed or included in Undo.
+  const archiveOlderChats = useCallback(
+    async (
+      targets: readonly ScopedThreadRef[],
+      review: (
+        target: ScopedThreadRef,
+      ) => Extract<ClientOrchestrationCommand, { type: "thread.archive" }>["cleanup"] | null,
+      progress: (finished: number) => void,
+    ) => {
+      const workspace = useWorkspaceSelection.getState();
+      const owner = navigationOwner.current;
+      const archived: ScopedThreadRef[] = [];
+      const seen = new Set<string>();
+      for (const [index, target] of targets.entries()) {
+        if (
+          !owner ||
+          navigationOwner.current !== owner ||
+          useWorkspaceSelection.getState() !== workspace ||
+          readWorkspaceEnvironmentId() !== target.environmentId
+        )
+          break;
+        const key = scopedThreadKey(target);
+        const route = getCurrentRouteThreadRef();
+        if (seen.has(key) || (route && scopedThreadKey(route) === key)) continue;
+        seen.add(key);
+        const cleanup = review(target);
+        if (!cleanup) continue;
+        const api = readEnvironmentApi(target.environmentId);
+        if (!api) break;
+        try {
+          await api.orchestration.dispatchCommand({
+            type: "thread.archive",
+            commandId: newCommandId(),
+            threadId: target.threadId,
+            cleanup,
+          });
+          archived.push(target);
+        } catch {
+          // A lost connection can make the outcome ambiguous. Stop issuing
+          // commands and let the refreshed list show what still needs review.
+          break;
+        }
+        progress(index + 1);
+      }
+      for (const id of new Set(targets.map((t) => t.environmentId)))
+        refreshArchivedThreadsForEnvironment(id);
+      offerThreadRemovalUndo("archive", archived);
+      if (archived.length !== targets.length)
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: uiText("Some chats could not be archived", undefined, undefined, uiLocale),
+            description: uiText(
+              "Check chat history before trying again.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          }),
+        );
+      return archived.length;
+    },
+    [getCurrentRouteThreadRef, offerThreadRemovalUndo, uiLocale],
+  );
+
   /** Archive one chat immediately, then offer Undo. */
   const archiveThreadWithUndo = useCallback(
     async (target: ScopedThreadRef) => {
@@ -978,6 +1048,7 @@ export function useThreadActions() {
     updateThreadMetadata,
     archiveThread,
     archiveThreadWithUndo,
+    archiveOlderChats,
     unarchiveThread,
     restoreThread,
     deleteThread,

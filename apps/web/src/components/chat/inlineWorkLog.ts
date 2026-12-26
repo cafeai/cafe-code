@@ -10,6 +10,8 @@ import {
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 import { readCafeMcpInvocation } from "../../cafeMcpPresentation";
+import { finalizeCodexMcpAction, readCodexMcpInvocation } from "../../codexMcpPresentation";
+import { computerUseCaption } from "@cafecode/shared/toolActivity";
 import { messageTimelineTurnId, type WorkLogEntry } from "../../session-logic";
 import { workLogAttemptLabel } from "../../workLogPresentation";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
@@ -202,6 +204,33 @@ export function workEntryFailed(entry: WorkLogEntry) {
   );
 }
 
+// Fold only consecutive, successful calls with the same public description
+// in one displayed turn. Preserve the individual receipts for paging, total
+// counts, filters and the scroll reader. Never merge an in-flight action.
+export function groupComputerUseEntries(entries: readonly WorkLogEntry[]) {
+  const rows: { entry: WorkLogEntry; count: number }[] = [];
+  for (const entry of entries) {
+    const last = rows.at(-1);
+    if (
+      last &&
+      entry.turnId &&
+      last.entry.turnId === entry.turnId &&
+      entry.codexMcp?.action === "computer_use" &&
+      entry.codexMcp.state === "completed" &&
+      last.entry.codexMcp?.action === "computer_use" &&
+      last.entry.codexMcp.state === "completed" &&
+      entry.codexMcp.preview === last.entry.codexMcp.preview &&
+      !workEntryFailed(entry) &&
+      !workEntryFailed(last.entry)
+    ) {
+      last.count++;
+    } else {
+      rows.push({ entry, count: 1 });
+    }
+  }
+  return rows;
+}
+
 /** A live row can keep its first receipt's id while the server names the same
  * tool by its latest receipt. Match on the native tool or summary identity too,
  * so neither side mistakes one command for two. */
@@ -223,6 +252,8 @@ function savedWorkEntry(item: WorkLogPreviewItem, turnId: TurnId): WorkLogEntry 
   const isTask = item.kind.startsWith("task.");
   const { itemType, toolName } = item;
   const cafeTool = readCafeMcpInvocation({ itemType, data: { toolName } })?.tool;
+  const computer = readCodexMcpInvocation({ itemType, data: { toolName } });
+  const caption = computer?.action === "computer_use" ? computerUseCaption(item.detail) : undefined;
   const state = item.failed ? "failed" : item.kind === "tool.completed" ? "completed" : "running";
   const attemptLabel = item.failed ? workLogAttemptLabel(item.kind) : undefined;
   return {
@@ -234,6 +265,14 @@ function savedWorkEntry(item: WorkLogPreviewItem, turnId: TurnId): WorkLogEntry 
     ...(item.detail && !isTask ? { detail: item.detail } : {}),
     ...(itemType && isToolLifecycleItemType(itemType) ? { itemType } : {}),
     ...(cafeTool ? { cafeMcp: { tool: cafeTool, state } } : {}),
+    ...(computer?.icon === "computer"
+      ? {
+          codexMcp: finalizeCodexMcpAction(
+            { ...computer, ...(caption ? { preview: caption } : {}) },
+            state,
+          ),
+        }
+      : {}),
     ...(item.failed ? { failed: true } : {}),
     tone: item.kind.startsWith("tool.") ? "tool" : item.failed ? "error" : "info",
     savedPreview: true,

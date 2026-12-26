@@ -86,7 +86,13 @@ import {
 } from "./providerUsageReset.ts";
 import * as Rpc from "effect/unstable/rpc/Rpc";
 import * as RpcGroup from "effect/unstable/rpc/RpcGroup";
-import { CafeMcpError, CafeMcpStatus } from "./mcp.ts";
+import {
+  CafeMcpError,
+  CafeMcpStatus,
+  ComputerUseInput,
+  ComputerUseClearInput,
+  ComputerUseResult,
+} from "./mcp.ts";
 import {
   ProviderInteractionError,
   ProviderRespondToInteractionInput,
@@ -227,6 +233,8 @@ export const WS_METHODS = {
   // Server meta
   serverGetConfig: "server.getConfig",
   serverGetMcpStatus: "server.getMcpStatus",
+  serverSubscribeComputerUse: "server.subscribeComputerUse",
+  serverClearComputerUse: "server.clearComputerUse",
   globalMcpList: "globalMcp.list",
   globalMcpSave: "globalMcp.save",
   globalMcpDelete: "globalMcp.delete",
@@ -326,6 +334,16 @@ export const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
   error: Schema.Union([ClientSettingsError, KeybindingsConfigError, ServerSettingsError]),
 });
 
+export const WsServerSubscribeComputerUseRpc = Rpc.make(WS_METHODS.serverSubscribeComputerUse, {
+  payload: ComputerUseInput,
+  success: ComputerUseResult,
+  stream: true,
+});
+export const WsServerClearComputerUseRpc = Rpc.make(WS_METHODS.serverClearComputerUse, {
+  payload: ComputerUseClearInput,
+  success: ComputerUseResult,
+  error: CafeMcpError,
+});
 export const WsServerGetMcpStatusRpc = Rpc.make(WS_METHODS.serverGetMcpStatus, {
   payload: Schema.Struct({}),
   success: CafeMcpStatus,
@@ -1054,6 +1072,8 @@ export const WsRpcGroup = RpcGroup.make(
   }),
   WsServerGetConfigRpc,
   WsServerGetMcpStatusRpc,
+  WsServerSubscribeComputerUseRpc,
+  WsServerClearComputerUseRpc,
   WsGlobalMcpListRpc,
   WsGlobalMcpSaveRpc,
   WsGlobalMcpDeleteRpc,

@@ -6,13 +6,16 @@ import {
   ProviderInstanceId,
   ThreadGroupId,
   ThreadId,
+  TurnId,
   type OrchestrationShellSnapshot,
 } from "@cafecode/contracts";
 import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { page } from "vitest/browser";
 import type { render } from "vitest-browser-react";
+import { create } from "zustand";
 import { createScopedBrowserRender } from "./scopedRender.browser.fixture";
 
 import {
@@ -20,16 +23,21 @@ import {
   useComposerDraftStore,
   type ComposerImageAttachment,
 } from "../composerDraftStore";
+import { createDeskState, reduceDesk } from "../deskModel";
+import { useDeskStore } from "../deskStore";
 import {
   resetWorkspaceEnvironmentForTests,
   selectWorkspaceEnvironment,
 } from "../environments/workspace";
 import { writePrimaryEnvironmentDescriptor } from "../environments/primary";
+import { desktopThreadNotificationTag } from "../lib/desktopNotifications";
 import { useStore } from "../store";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import { CommandDialog } from "./ui/command";
-import { Sidebar as UiSidebar, SidebarProvider } from "./ui/sidebar";
+import { Sidebar as UiSidebar, SidebarProvider, SidebarTrigger } from "./ui/sidebar";
+
+const useRouteParams = create<Record<string, string>>(() => ({}));
 
 const mocks = vi.hoisted(() => ({
   showMenu: vi.fn(),
@@ -52,11 +60,13 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
     useLocation: (opts?: { select?: (loc: { pathname: string }) => unknown }) =>
       opts?.select ? opts.select({ pathname: "/" }) : { pathname: "/" },
     useNavigate: () => mocks.navigate,
-    useParams: (opts?: { select?: (params: Record<string, string>) => unknown }) =>
-      opts?.select ? opts.select({}) : {},
+    useParams: (opts?: { select?: (params: Record<string, string>) => unknown }) => {
+      const params = useRouteParams();
+      return opts?.select ? opts.select(params) : params;
+    },
     useRouter: () => ({
       navigate: mocks.navigate,
-      state: { location: { pathname: "/" } },
+      state: { location: { pathname: "/" }, matches: [] },
     }),
   };
 });
@@ -108,15 +118,39 @@ vi.mock("../hooks/useSettings", async () => {
   };
 });
 
-vi.mock("../hooks/useThreadActions", () => ({
-  useThreadActions: () => ({
-    archiveThreadWithUndo: vi.fn(),
-    moveThreadsToTrash: vi.fn(),
-    moveThreadToTrash: vi.fn(),
-    duplicateThread: vi.fn(),
-    deleteThreadGroup: vi.fn(),
+vi.mock("../lib/archivedThreadsState", () => ({
+  useArchivedThreadSnapshots: () => ({
+    snapshots: [
+      {
+        environmentId: ENV_ID,
+        snapshot: {
+          threads: [
+            makeShellThread("archived-alpha", { archivedAt: NOW_ISO }),
+            makeShellThread("archived-beta", { projectId: PROJECT_B_ID, archivedAt: NOW_ISO }),
+          ],
+        },
+      },
+    ],
+    error: null,
+    isLoading: false,
+    refresh: vi.fn(),
   }),
+  refreshArchivedThreadsForEnvironment: vi.fn(),
 }));
+
+vi.mock("../hooks/useThreadActions", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../hooks/useThreadActions")>();
+  return {
+    useThreadActions: () => ({
+      ...original.useThreadActions(),
+      archiveThreadWithUndo: vi.fn(),
+      moveThreadsToTrash: vi.fn(),
+      moveThreadToTrash: vi.fn(),
+      duplicateThread: vi.fn(),
+      deleteThreadGroup: vi.fn(),
+    }),
+  };
+});
 
 vi.mock("../hooks/useHandleNewThread", () => ({
   useNewThreadHandler: () => ({
@@ -145,6 +179,7 @@ vi.mock("./ui/toast", async (importOriginal) => {
   };
 });
 
+import { DesktopNotificationWatcher } from "./DesktopNotificationWatcher";
 import Sidebar from "./Sidebar";
 
 const ENV_ID = EnvironmentId.make("sidebar-projects-fixture-env");
@@ -223,17 +258,25 @@ function createSidebarFixture(context: TestContext) {
   const owner = createScopedBrowserRender(context);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return {
-    async mount() {
-      const screen = await owner.render(
+    async mount({ notifications = false, open = true } = {}) {
+      const content = (
         <QueryClientProvider client={queryClient}>
+          {notifications ? <DesktopNotificationWatcher /> : null}
           <CommandDialog open={false}>
-            <SidebarProvider defaultOpen>
-              <UiSidebar collapsible="none">
+            <SidebarProvider defaultOpen={open}>
+              <UiSidebar
+                collapsible={notifications ? "offcanvas" : "none"}
+                className="cafe-thread-sidebar"
+              >
                 <Sidebar />
               </UiSidebar>
+              {notifications && <SidebarTrigger className="md:hidden" />}
             </SidebarProvider>
           </CommandDialog>
-        </QueryClientProvider>,
+        </QueryClientProvider>
+      );
+      const screen = await owner.render(
+        notifications ? <StrictMode>{content}</StrictMode> : content,
       );
       return { screen, host: screen.container };
     },
@@ -273,6 +316,8 @@ beforeEach(async (context) => {
     standaloneChatsExpanded: true,
     projectsSectionExpanded: true,
     expandedThreadGroupKeys: [],
+    pinnedThreadKeys: new Set(),
+    threadLastOpenedAtById: {},
     threadLastVisitedAtById: {},
   });
   useComposerDraftStore.setState({
@@ -284,6 +329,8 @@ beforeEach(async (context) => {
 
 afterEach(async () => {
   await activeFixture.cleanup();
+  vi.unstubAllGlobals();
+  useRouteParams.setState({}, true);
   useThreadSelectionStore.getState().clearSelection();
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
@@ -521,6 +568,351 @@ function makeShellThread(
     ...overrides,
   };
 }
+
+function completedChat(index: number) {
+  const at = new Date(Date.now() - (index + 1) * 86_400_000).toISOString();
+  return makeShellThread("chat-" + index, {
+    createdAt: at,
+    latestUserMessageAt: at,
+    updatedAt: at,
+    lastReadAt: at,
+    latestTurn: {
+      turnId: TurnId.make("turn-" + index),
+      requestedAt: at,
+      startedAt: at,
+      completedAt: at,
+      state: "completed",
+      assistantMessageId: null,
+    },
+  });
+}
+
+const pinFixtureChat = (index: number, value: boolean) =>
+  useUiStateStore
+    .getState()
+    .setThreadPinned(
+      scopedThreadKey(scopeThreadRef(ENV_ID, ThreadId.make("chat-" + index))),
+      value,
+    );
+
+function standaloneChats() {
+  return Array.from({ length: 60 }, (_, i) => ({ ...completedChat(i), projectId: null }));
+}
+
+function installChatNotifications() {
+  const listeners = new Set<(tag: string) => void>();
+  vi.stubGlobal("desktopBridge", {
+    showNotification: vi.fn(),
+    onNotificationClick: (listener: (tag: string) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  mocks.navigate.mockImplementation(({ params }) => useRouteParams.setState(params, true));
+  return (threadId: ThreadId) => {
+    expect(listeners.size).toBe(1);
+    for (const listener of listeners)
+      listener(desktopThreadNotificationTag(scopeThreadRef(ENV_ID, threadId)));
+  };
+}
+
+function sidebarViewport(host: HTMLElement) {
+  const viewport = host
+    .querySelector('[data-sidebar="content"]')
+    ?.closest('[data-slot="scroll-area-viewport"]');
+  if (!(viewport instanceof HTMLElement)) throw new Error("Expected a scrolling sidebar");
+  return viewport;
+}
+
+function centerDistance(viewport: HTMLElement, row: Element) {
+  const bounds = viewport.getBoundingClientRect();
+  const item = row.getBoundingClientRect();
+  return Math.abs((item.top + item.bottom - bounds.top - bounds.bottom) / 2);
+}
+
+describe("Chat notification navigation", () => {
+  it("consumes a Web Push launch once and waits for the chat list to load", async () => {
+    const initialUrl = window.location.href;
+    const initialState = window.history.state;
+    const params = { environmentId: ENV_ID, threadId: ThreadId.make("chat-30") };
+    useRouteParams.setState(params, true);
+    window.history.replaceState(null, "", `/${ENV_ID}/chat-30?fromNotification=1`);
+    mocks.navigate.mockImplementation(() =>
+      window.history.replaceState(null, "", `/${ENV_ID}/chat-30`),
+    );
+    try {
+      const { host, screen } = await activeFixture.mount({ notifications: true });
+      expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({
+        to: "/$environmentId/$threadId",
+        params,
+        replace: true,
+        search: {},
+      });
+      seedShellSnapshot(standaloneChats());
+      const row = screen.getByTestId("thread-row-chat-30");
+      await expect.element(row).toHaveAttribute("data-active", "true");
+      await expect.poll(() => centerDistance(sidebarViewport(host), row.element())).toBeLessThan(1);
+    } finally {
+      window.history.replaceState(initialState, "", initialUrl);
+    }
+  });
+
+  it("reveals an overflow chat, respects manual scrolling and centers a repeat notification", async () => {
+    const notify = installChatNotifications();
+    const chats = standaloneChats();
+    seedShellSnapshot(chats);
+    const target = chats[30]!;
+    const { host, screen } = await activeFixture.mount({ notifications: true, open: false });
+    const viewport = sidebarViewport(host);
+    const row = screen.getByTestId(`thread-row-${target.id}`);
+    expect(row.query()).toBeNull();
+    notify(target.id);
+    await expect.element(row).toHaveAttribute("data-active", "true");
+    expect(host.querySelector('[data-slot="sidebar"]')).toHaveAttribute("data-state", "expanded");
+    await expect.poll(() => centerDistance(viewport, row.element())).toBeLessThan(1);
+
+    viewport.scrollTop = 0;
+    useRouteParams.setState({ environmentId: ENV_ID, threadId: chats[31]!.id }, true);
+    await expect.element(row).toHaveAttribute("data-active", "false");
+    expect(viewport.scrollTop).toBe(0);
+    notify(chats[31]!.id);
+    const next = screen.getByTestId(`thread-row-${chats[31]!.id}`);
+    await expect.poll(() => centerDistance(viewport, next.element())).toBeLessThan(1);
+    notify(chats[0]!.id);
+    await expect.poll(() => viewport.scrollTop).toBe(0);
+  });
+
+  it("reopens Hidden for the current nested chat and clamps to the end of the list", async () => {
+    const notify = installChatNotifications();
+    const projectKey = `${ENV_ID}:/tmp/alpha`;
+    mocks.settingsOverrides = {
+      hiddenSidebarProjectKeys: [projectKey],
+      sidebarThreadPreviewCount: 15,
+    };
+    useUiStateStore.setState({ projectExpandedById: { [projectKey]: false } });
+    const groupId = ThreadGroupId.make("group");
+    const target = makeShellThread("nested", { projectId: null, groupId });
+    seedShellSnapshot([
+      ...Array.from({ length: 15 }, (_, i) => ({ ...completedChat(i), projectId: null })),
+      ...Array.from({ length: 15 }, (_, i) => ({
+        ...completedChat(i + 15),
+        projectId: PROJECT_B_ID,
+      })),
+      makeShellThread("owner", {
+        ownedGroups: [{ id: groupId, title: "Group", createdAt: NOW_ISO }],
+      }),
+      target,
+    ]);
+    useRouteParams.setState({ environmentId: ENV_ID, threadId: target.id }, true);
+    const { host, screen } = await activeFixture.mount({ notifications: true });
+    await activeFixture.input(() => screen.getByTestId("sidebar-hidden-projects-toggle").click());
+    const viewport = sidebarViewport(host);
+    viewport.scrollTop = 0;
+    const row = screen.getByTestId("thread-row-nested");
+    await expect.element(row).not.toBeInTheDocument();
+    notify(target.id);
+    await expect.element(row).toHaveAttribute("data-active", "true");
+    await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+    expect(viewport.scrollTop).toBeCloseTo(viewport.scrollHeight - viewport.clientHeight, 0);
+    expect(row.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().bottom,
+    );
+    expect(useUiStateStore.getState().projectExpandedById[projectKey]).toBe(false);
+  });
+
+  it("waits for Desk to open the chat, then reveals its folded pane through a conflicting filter", async () => {
+    const notify = installChatNotifications();
+    const previous = useDeskStore.getState().desk;
+    const target = makeShellThread("desk-target");
+    const other = makeShellThread("desk-other", { hasPendingUserInput: true });
+    seedShellSnapshot([target, other]);
+    const desk = reduceDesk(createDeskState(ENV_ID), { type: "sidebarMode", mode: "desk" });
+    const withTab = reduceDesk(desk, {
+      type: "open",
+      target: { kind: "server", threadRef: scopeThreadRef(ENV_ID, other.id) },
+    });
+    useDeskStore.setState({
+      desk: reduceDesk(withTab, { type: "toggleSidebarGroup", groupId: withTab.activeGroupId }),
+    });
+    try {
+      const { screen } = await activeFixture.mount({ notifications: true });
+      await activeFixture.input(() =>
+        screen.getByRole("button", { name: "Filter Desk chats by status" }).click(),
+      );
+      await activeFixture.input(() =>
+        page.getByRole("menuitemradio", { name: /Needs you/ }).click(),
+      );
+      notify(target.id);
+      await expect.poll(() => useRouteParams.getState().threadId).toBe(target.id);
+      expect(useDeskStore.getState().desk.groups[desk.activeGroupId]?.sidebarCollapsed).toBe(true);
+      useDeskStore.getState().dispatch({
+        type: "open",
+        target: { kind: "server", threadRef: scopeThreadRef(ENV_ID, target.id) },
+      });
+      await expect
+        .element(screen.getByRole("button", { name: target.title, exact: true }))
+        .toHaveAttribute("data-active", "true");
+      await expect
+        .element(screen.getByRole("button", { name: "Clear Desk filter" }))
+        .not.toBeInTheDocument();
+    } finally {
+      await activeFixture.cleanup();
+      useDeskStore.setState({ desk: previous });
+      localStorage.removeItem(`cafe-code:desk:v1:${ENV_ID}`);
+    }
+  });
+
+  it("leaves the mobile chat unobstructed and centers it when the drawer opens", async () => {
+    await activeFixture.input(() => page.viewport(430, 740));
+    const notify = installChatNotifications();
+    const chats = standaloneChats();
+    seedShellSnapshot(chats);
+    const { screen } = await activeFixture.mount({ notifications: true });
+    notify(chats[30]!.id);
+    await expect.poll(() => useRouteParams.getState().threadId).toBe(chats[30]!.id);
+    expect(page.getByRole("dialog").query()).toBeNull();
+    await activeFixture.input(() => screen.getByRole("button", { name: "Toggle Sidebar" }).click());
+    const row = page.getByTestId("thread-row-chat-30");
+    await expect.element(row).toHaveAttribute("data-active", "true");
+    await expect
+      .poll(() => centerDistance(sidebarViewport(document.body), row.element()))
+      .toBeLessThan(1);
+  });
+
+  it("drops a pending reveal if you navigate away before opening the drawer", async () => {
+    await activeFixture.input(() => page.viewport(430, 740));
+    const notify = installChatNotifications();
+    const chats = standaloneChats();
+    seedShellSnapshot(chats);
+    const { screen } = await activeFixture.mount({ notifications: true });
+    const target = chats[30]!.id;
+    await act(async () => notify(target));
+    await act(async () =>
+      useRouteParams.setState({ environmentId: ENV_ID, threadId: chats[0]!.id }, true),
+    );
+    await act(async () =>
+      useRouteParams.setState({ environmentId: ENV_ID, threadId: target }, true),
+    );
+    await activeFixture.input(() => screen.getByRole("button", { name: "Toggle Sidebar" }).click());
+    await expect.element(page.getByRole("button", { name: "Show 54 more chats" })).toBeVisible();
+    expect(page.getByTestId(`thread-row-${target}`).query()).toBeNull();
+  });
+});
+
+describe("Project chat history", () => {
+  it("pins an older chat into the compact preview, then unpins it using the row menu", async () => {
+    const fixture = activeFixture;
+    seedShellSnapshot(Array.from({ length: 23 }, (_, i) => completedChat(i)));
+    const { screen, host } = await fixture.mount();
+    await expect
+      .element(screen.getByTestId("sidebar-thread-overflow-label"))
+      .toHaveTextContent("Show all 20");
+    await fixture.input(() => screen.getByTestId("sidebar-thread-overflow-toggle").click());
+    await expect.poll(() => host.querySelectorAll("[data-thread-item]").length).toBe(20);
+    await fixture.input(() => screen.getByTestId("sidebar-thread-overflow-toggle").click());
+    await fixture.input(() => screen.getByTestId("project-chat-history").click());
+    await expect.element(page.getByText("Older chats (3)")).toBeVisible();
+    await fixture.input(() => page.getByRole("searchbox").fill("chat-22"));
+    await expect
+      .element(page.getByRole("button", { name: "chat-21", exact: true }))
+      .not.toBeInTheDocument();
+    await fixture.input(() => page.getByRole("button", { name: "Pin chat-22" }).click());
+    await expect.element(page.getByText("No matching chats")).toBeVisible();
+    await fixture.input(() => page.getByRole("button", { name: "Close", exact: true }).click());
+    const row = screen.getByTestId("thread-row-chat-22");
+    await expect.element(row).toBeVisible();
+    expect(host.querySelector("[data-testid^='thread-row-']")?.getAttribute("data-testid")).toBe(
+      "thread-row-chat-22",
+    );
+    await expect.element(row.getByRole("img", { name: "Pinned" })).toBeVisible();
+    mocks.showMenu.mockResolvedValueOnce("unpin");
+    await fixture.input(() => row.click({ button: "right" }));
+    expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({ id: "unpin", label: "Unpin chat" });
+    await expect.element(row).not.toBeInTheDocument();
+    mocks.showMenu.mockResolvedValueOnce("pin");
+    await fixture.input(() => screen.getByTestId("thread-row-chat-3").click({ button: "right" }));
+    await expect
+      .element(screen.getByTestId("thread-row-chat-3").getByRole("img", { name: "Pinned" }))
+      .toBeVisible();
+  });
+  it("keeps exceptions across cutoffs and archives only reviewed chats in this project", async () => {
+    const fixture = activeFixture;
+    seedShellSnapshot([
+      ...Array.from({ length: 23 }, (_, i) => completedChat(i)),
+      makeShellThread("elsewhere", { projectId: PROJECT_B_ID }),
+    ]);
+    const { screen } = await fixture.mount();
+    await fixture.input(() => screen.getByTestId("project-chat-history").click());
+    await fixture.input(() => page.getByText("Clean up…", { exact: true }).click());
+    await expect.element(page.getByRole("button", { name: "Archive 3" })).toBeVisible();
+    await fixture.input(() => page.getByText("chat-21", { exact: true }).click());
+    await fixture.input(() => page.getByRole("button", { name: "21 chats kept" }).click());
+    await expect.element(page.getByText("Unchecked chats")).toBeVisible();
+    await fixture.input(() => page.getByRole("button", { name: "Back to cleanup" }).click());
+    await fixture.input(() => page.getByText("30 days", { exact: true }).click());
+    await expect.element(page.getByText("No chats to archive")).toBeVisible();
+    await fixture.input(() => page.getByText("7 days", { exact: true }).click());
+    await fixture.input(() => page.getByRole("button", { name: "Archive 2" }).click());
+    await expect.poll(() => mocks.dispatchCommand.mock.calls.length).toBe(2);
+    expect(mocks.dispatchCommand.mock.calls.map((call) => call[0].threadId)).toEqual([
+      "chat-22",
+      "chat-20",
+    ]);
+    expect(mocks.dispatchCommand.mock.calls[0]?.[0]).toMatchObject({
+      type: "thread.archive",
+      cleanup: { projectId: PROJECT_A_ID, turnId: "turn-22" },
+    });
+    await expect.poll(() => mocks.toastAdd.mock.calls.length).toBe(1);
+    expect(mocks.toastAdd.mock.calls[0]?.[0].title).toBe("2 chats archived");
+  });
+  it("rechecks the reviewed set as pins change and never selects a newly eligible chat", async () => {
+    const fixture = activeFixture;
+
+    seedShellSnapshot(Array.from({ length: 23 }, (_, i) => completedChat(i)));
+    pinFixtureChat(22, true);
+    const { screen } = await fixture.mount();
+    await fixture.input(() => screen.getByTestId("project-chat-history").click());
+    await fixture.input(() => page.getByText("Clean up…", { exact: true }).click());
+    await expect.element(page.getByRole("button", { name: "Archive 2" })).toBeVisible();
+    pinFixtureChat(22, false);
+    pinFixtureChat(21, true);
+    await fixture.input(() => page.getByRole("button", { name: "Archive 1" }).click());
+    await expect.poll(() => mocks.toastAdd.mock.calls.length).toBe(1);
+    expect(mocks.dispatchCommand.mock.calls.map(([cmd]) => cmd.threadId)).toEqual(["chat-20"]);
+  });
+  it("opens the selected older chat in its own environment", async () => {
+    const fixture = activeFixture;
+    seedShellSnapshot(Array.from({ length: 23 }, (_, i) => completedChat(i)));
+    const { screen } = await fixture.mount();
+    await fixture.input(() => screen.getByTestId("project-chat-history").click());
+    await fixture.input(() => page.getByRole("button", { name: "chat-21", exact: true }).click());
+    await expect.element(page.getByTestId("project-history-dialog")).not.toBeInTheDocument();
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { threadId: "chat-21", environmentId: ENV_ID } }),
+    );
+    expect(mocks.dispatchCommand).not.toHaveBeenCalled();
+  });
+  it("scopes archive restore to the selected project and promotes restored chats", async () => {
+    const fixture = activeFixture;
+    seedShellSnapshot([completedChat(0)]);
+    mocks.showMenu.mockResolvedValueOnce("history");
+    const { screen } = await fixture.mount();
+    await fixture.input(() =>
+      screen.getByRole("button", { name: "Alpha Project", exact: true }).click({ button: "right" }),
+    );
+    await fixture.input(() => page.getByText("Archived (1)").click());
+    await expect.element(page.getByText("archived-beta")).not.toBeInTheDocument();
+    await fixture.input(() => page.getByRole("button", { name: "Restore", exact: true }).click());
+    await expect
+      .poll(() => mocks.dispatchCommand.mock.calls[0]?.[0])
+      .toMatchObject({ type: "thread.unarchive", threadId: "archived-alpha" });
+    expect(
+      useUiStateStore.getState().threadLastOpenedAtById[
+        scopedThreadKey(scopeThreadRef(ENV_ID, ThreadId.make("archived-alpha")))
+      ],
+    ).toBeDefined();
+  });
+});
 
 describe("Sidebar nested thread-group status summaries (U086-05)", () => {
   it("shows nested thread-group approval status on a collapsed project and respects descendant visit cursors", async () => {

@@ -9,9 +9,10 @@ import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
 import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
 import {
   type ComputerUseRegistration,
-  makeComputerUseCleanup,
+  type PreparedComputerUse,
   resolveComputerUse,
 } from "../codexComputerUse.ts";
+import { makeComputerUseLifecycle } from "../computerUseLifecycle.ts";
 import type { SchedulingSessionBinding } from "../../scheduledFollowups/sessionRuntime.ts";
 import {
   globalMcpSelection,
@@ -22,6 +23,8 @@ import {
   CODEX_MAX_CONCURRENT_SUBAGENTS,
   type CodexTransientFailureCategory,
   type CodexCompactionObservation,
+  type ComputerUseOperation,
+  type ComputerUseResult,
   DEFAULT_MODEL,
   validCodexContextWindowOverride,
   EventId,
@@ -559,10 +562,7 @@ export const deleteCodexHistory = (options: {
 
 export interface CodexSessionRuntimeOptions {
   readonly recordHistory?: import("../nativeHistory.ts").NativeHistory["record"];
-  readonly computerUse?: {
-    readonly registration: ComputerUseRegistration;
-    readonly settingsPath: string;
-  };
+  readonly computerUse?: PreparedComputerUse;
   readonly customInstructions?: string | undefined;
   /** Current private binding only; refreshes native context on resume without
    * changing user input or conferring execution/approval authority. */
@@ -818,6 +818,7 @@ export type CodexFailedRootRetirementResult =
   | { readonly retired: false; readonly reason: ProviderDaemonFailedRootRetirementRefusal };
 
 export interface CodexSessionRuntimeShape {
+  readonly computerUse?: (input: ComputerUseOperation) => Effect.Effect<ComputerUseResult>;
   /** Private owner-only MCP Apps transport. No UI-selected provider/session. */
   readonly mcpApps?: {
     readonly catalog: (
@@ -1846,7 +1847,10 @@ function buildThreadStartParams(input: {
     };
   }
   return {
-    developerInstructions: buildCafeCodexDeveloperInstructions(input),
+    developerInstructions: buildCafeCodexDeveloperInstructions({
+      ...input,
+      computerUseEnabled: Boolean(input.computerUse && input.runtimeMode === "full-access"),
+    }),
     cwd: input.cwd,
     environments: buildLocalCodexTurnEnvironments({
       cwd: input.cwd,
@@ -7012,7 +7016,7 @@ export const makeCodexSessionRuntime = (
     const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
       Effect.provide(clientContext),
     );
-    let computerUseCleanup: ReturnType<typeof makeComputerUseCleanup> | undefined;
+    let computerUseLifecycle: ReturnType<typeof makeComputerUseLifecycle> | undefined;
     const serverNotifications = yield* Queue.unbounded<CodexServerNotification>();
     const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
     const observeNotification = (notification: CodexServerNotification) =>
@@ -7596,11 +7600,26 @@ export const makeCodexSessionRuntime = (
           input.focusTurnId === (yield* Ref.get(latestHistoryRootTurnRef))
         ) {
           const turn = input.providerThread.turns.find((entry) => entry.id === input.focusTurnId);
-          if (turn)
+          if (turn) {
+            // A focused read may be the only terminal evidence after a lost
+            // notification. It can settle an admitted call, never create one.
+            if (
+              turn.status !== "inProgress" &&
+              computerUseLifecycle &&
+              !(yield* Ref.get(closedRef))
+            ) {
+              yield* computerUseLifecycle.finishIn(
+                runtimeScope,
+                input.providerThread.id,
+                turn.id,
+                turn.status === "interrupted" ? "Interrupt" : "Stop",
+              );
+            }
             yield* applyHistorySafetyToNotification({
               method: "turn/completed",
               params: { threadId: input.providerThread.id, turn },
             });
+          }
         }
         const historyBlocked = yield* historySafety.knownBlocked(input.providerThread.id);
         const builtEvents = buildCodexThreadSnapshotBackfillEvents({
@@ -8987,22 +9006,30 @@ export const makeCodexSessionRuntime = (
         // above remains safe; no guessed generation or lifecycle is published.
         if (!nativeNotificationAdmitted) return;
 
-        if (computerUseCleanup && !(yield* Ref.get(closedRef))) {
+        if (computerUseLifecycle && rootProviderThreadId && !(yield* Ref.get(closedRef))) {
           const source = readNotificationThreadId(notification);
           const turn = readNotificationTurnId(notification);
           if (source && turn && (source === rootProviderThreadId || childRoute !== undefined)) {
             if (notification.method === "item/started") {
-              computerUseCleanup.started(source, turn, readRecord(notification.params)?.item);
-            } else if (notification.method === "turn/completed") {
-              const status = readNotificationTurnStatus(notification);
-              yield* computerUseCleanup.finish(
+              computerUseLifecycle.started(
                 source,
                 turn,
-                status === "interrupted" || status === "cancelled"
-                  ? "Interrupt"
-                  : source === rootProviderThreadId
-                    ? "Stop"
-                    : "SubagentStop",
+                readRecord(notification.params)?.item,
+                rootProviderThreadId,
+              );
+            } else if (notification.method === "item/completed") {
+              computerUseLifecycle.completed(source, turn, readRecord(notification.params)?.item);
+            } else if (notification.method === "turn/completed") {
+              const status = readNotificationTurnStatus(notification);
+              yield* computerUseLifecycle.finishIn(
+                runtimeScope,
+                source,
+                turn,
+                source !== rootProviderThreadId
+                  ? "SubagentStop"
+                  : status === "interrupted" || status === "cancelled"
+                    ? "Interrupt"
+                    : "Stop",
               );
             }
           }
@@ -9685,15 +9712,36 @@ export const makeCodexSessionRuntime = (
       const requestedModel = normalizeCodexModelSlug(options.model);
 
       const computerUse =
-        options.computerUse &&
-        options.runtimeMode === "full-access" &&
-        initialized.platformOs === "macos"
-          ? yield* resolveComputerUse({ client, prepared: options.computerUse, cwd: options.cwd })
+        options.computerUse && options.runtimeMode === "full-access"
+          ? yield* resolveComputerUse({
+              client,
+              prepared: options.computerUse,
+              platformOs: initialized.platformOs,
+              cwd: options.cwd,
+            })
           : undefined;
-      if (computerUse) {
-        computerUseCleanup = makeComputerUseCleanup((params) =>
-          client.request("mcpServer/tool/call", params),
+      if (computerUse && options.computerUse) {
+        // Collapse bursts without queuing a screenshot, script or native ID.
+        // Subscribers always re-read the actual live owner, including on reconnect.
+        const changes = yield* Queue.sliding<void>(1);
+        yield* Stream.fromQueue(changes).pipe(
+          Stream.runForEach(() =>
+            emitEvent({
+              kind: "notification",
+              threadId: options.threadId,
+              method: "cafecode/computerUseChanged",
+              payload: {},
+            }),
+          ),
+          Effect.forkIn(runtimeScope),
         );
+        computerUseLifecycle = makeComputerUseLifecycle({
+          platform: options.computerUse.platform,
+          call: (params) => client.request("mcpServer/tool/call", params),
+          onChange: () => {
+            Queue.offerUnsafe(changes, undefined);
+          },
+        });
       }
       const admittedGlobalMcpServers =
         options.globalMcpServers && options.globalMcpServers.length > 0
@@ -9926,7 +9974,7 @@ export const makeCodexSessionRuntime = (
       for (const pending of (yield* Ref.get(pendingInteractionsRef)).values()) {
         yield* Deferred.succeed(pending.answers, { __cafeInteraction: { action: "cancel" } });
       }
-      if (computerUseCleanup) yield* computerUseCleanup.close;
+      if (computerUseLifecycle) yield* computerUseLifecycle.close;
       yield* updateSession(sessionRef, {
         status: "closed",
         activeTurnId: undefined,
@@ -10039,6 +10087,21 @@ export const makeCodexSessionRuntime = (
       start,
       closeIfIdle,
       closeIfFailedRoot,
+      computerUse: (input) =>
+        Effect.gen(function* () {
+          if (
+            !computerUseLifecycle ||
+            input.threadId !== options.threadId ||
+            input.runtimeId !== subagentRuntimeId ||
+            (yield* Ref.get(closedRef))
+          )
+            return { report: null };
+          const report =
+            input.action === "read"
+              ? computerUseLifecycle.report()
+              : yield* computerUseLifecycle.clear(input.revision);
+          return { report: (yield* Ref.get(closedRef)) ? null : report };
+        }),
       mcpApps: {
         catalog: (nativeThreadId, server) =>
           Effect.gen(function* () {

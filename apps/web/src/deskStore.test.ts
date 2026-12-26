@@ -67,6 +67,20 @@ describe("Desk store", () => {
     expect(store.getState().focusedThread).toBeNull();
   });
 
+  it("returns to the visible chat from another pane without re-entering Focus", () => {
+    const { store, storage } = resizableStore();
+    const { dispatch, focusThread, bindEnvironment } = store.getState();
+    dispatch({ type: "sidebarMode", mode: "desk" });
+    const saved = serializeDesk(store.getState().desk);
+    focusThread({ environmentId, threadId: ThreadId.make("same-id") });
+    expect(store.getState().desk.activeGroupId).toBe("g2");
+    bindEnvironment(otherEnvironment);
+    bindEnvironment(environmentId);
+    expect(store.getState().focusedThread).toBeNull();
+    expect(store.getState().desk.activeGroupId).toBe("g1");
+    expect(storage.getItem(deskStorageKey(environmentId))).toBe(saved);
+  });
+
   it("persists local sidebar folds per environment without changing tabs, focus, editors or the synced layout", () => {
     const { store, storage } = resizableStore();
     const { dispatch, showDraftEditor } = store.getState();
@@ -171,7 +185,7 @@ describe("Desk store", () => {
     expect(reopened.getState().desk.groups.g1?.tabs).toEqual([]);
   });
 
-  it("persists kept tabs but drops temporary previews across restart and environment changes", () => {
+  it("persists kept tabs but drops temporary previews across restart", () => {
     const storage = createMemoryStorage();
     const store = createDeskStore(() => storage);
     store.getState().bindEnvironment(environmentId);
@@ -188,6 +202,52 @@ describe("Desk store", () => {
     store.getState().bindEnvironment(environmentId);
     expect(store.getState().desk.groups.g1?.previewTabKey).toBeUndefined();
     expect(store.getState().desk.groups.g1?.tabs).toEqual([deskTabKey(target())]);
+  });
+
+  it("returns to each server's last preview without keeping it or reviving a closed chat", () => {
+    const storage = createMemoryStorage();
+    const store = createDeskStore(() => storage);
+    const { bindEnvironment, dispatch, setOpenPolicy } = store.getState();
+    const kept: ThreadRouteTarget = {
+      kind: "server",
+      threadRef: { environmentId, threadId: ThreadId.make("kept") },
+    };
+    bindEnvironment(environmentId);
+    dispatch({ type: "open", target: kept });
+    const saved = serializeDesk(store.getState().desk);
+    const synced = toWorkspaceDeskState(store.getState().desk, 1);
+    dispatch({ type: "open", target: target(), preview: true });
+    bindEnvironment(otherEnvironment);
+    expect(store.getState().desk.targets).toEqual({});
+    setOpenPolicy("single");
+    dispatch({ type: "open", target: target(otherEnvironment) });
+
+    bindEnvironment(environmentId);
+    setOpenPolicy("tabs");
+    store.getState().applyServerDesk(environmentId, synced);
+    expect(store.getState().desk.groups.g1).toMatchObject({
+      tabs: [deskTabKey(kept), deskTabKey(target())],
+      activeTabKey: deskTabKey(target()),
+      previewTabKey: deskTabKey(target()),
+    });
+    expect(serializeDesk(store.getState().desk)).toBe(saved);
+    expect(toWorkspaceDeskState(store.getState().desk, 1)).toEqual(synced);
+    expect(storage.getItem(deskStorageKey(environmentId))).toBe(saved);
+    dispatch({ type: "close", tabKey: deskTabKey(target()) });
+    expect(store.getState().desk.closed).toEqual([]);
+
+    bindEnvironment(otherEnvironment);
+    const remoteKey = deskTabKey(target(otherEnvironment));
+    expect(store.getState().desk.groups.g1).toMatchObject({
+      tabs: [remoteKey],
+      activeTabKey: remoteKey,
+      previewTabKey: remoteKey,
+    });
+    bindEnvironment(environmentId);
+    expect(store.getState().desk.groups.g1?.tabs).toEqual([deskTabKey(kept)]);
+    bindEnvironment(null);
+    bindEnvironment(otherEnvironment);
+    expect(store.getState().desk.groups.g1?.tabs).toEqual([]);
   });
 
   it("dismisses a preview for a pending editor without consuming editor ownership", () => {
@@ -396,6 +456,9 @@ describe("Desk store", () => {
     expect(() => store.getState().bindEnvironment(environmentId)).not.toThrow();
     expect(() => store.getState().dispatch({ type: "open", target: target() })).not.toThrow();
     expect(store.getState().desk.groups.g1!.tabs).toEqual([deskTabKey(target())]);
+    store.getState().bindEnvironment(otherEnvironment);
+    store.getState().bindEnvironment(environmentId);
+    expect(store.getState().desk.groups.g1?.activeTabKey).toBe(deskTabKey(target()));
   });
 
   it("does not rewrite storage for no-op actions or repeat bindings", () => {

@@ -10,6 +10,8 @@ import {
   COMPACT_FOOTER_VIEWPORT,
   isoAt,
   SUBAGENT_RUNTIME_ID,
+  createSnapshotForTargetUser,
+  waitForLayout,
   waitForComposerEditor,
   waitForSendButton,
   mountChatView,
@@ -23,10 +25,12 @@ import {
   type OrchestrationReadModel,
   ProviderInstanceId,
   SubagentRuntimeId,
+  WS_METHODS,
 } from "@cafecode/contracts";
+import { VisualizationApiError } from "@cafecode/contracts/visualizationApi";
 import { describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { type NormalizedWsRpcRequestBody } from "../../test/wsRpcHarness";
+import { failBrowserWsRpc, type NormalizedWsRpcRequestBody } from "../../test/wsRpcHarness";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { selectSidebarThreadSummaryByRef, selectThreadByRef, useStore } from "../store";
 import { toastManager } from "./ui/toast";
@@ -34,6 +38,36 @@ import { createChatViewCallerOwner } from "./chatViewCallerOwner.test.fixture";
 
 describe("ChatView full app (recovery-footer)", () => {
   registerChatViewBrowserHooks();
+
+  it("keeps failed visualization discovery out of an ordinary chat", async () => {
+    const snapshot = createSnapshotForTargetUser({
+      targetMessageId: MessageId.make("ordinary-chat"),
+      targetText: "Review the changes",
+      history: "essential",
+    });
+    const list = vi.fn(() =>
+      failBrowserWsRpc(new VisualizationApiError({ message: "History unavailable" })),
+    );
+    const mounted = await mountChatView({
+      viewport: COMPACT_FOOTER_VIEWPORT,
+      snapshot,
+      configureFixture: (fixture) => {
+        fixture.serverConfig = { ...fixture.serverConfig, visualizationsReadable: true };
+      },
+      resolveRpc: (body) => (body._tag === WS_METHODS.visualizationsList ? list() : undefined),
+    });
+    try {
+      await waitForComposerEditor();
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      await waitForLayout();
+      expect(document.body.textContent).not.toContain("Visualization history could not refresh.");
+      expect(document.body.textContent).not.toContain("History unavailable");
+      expect(page.getByRole("button", { name: "Refresh", exact: true }).query()).toBeNull();
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
 
   const snapshotWithClaudeBackgroundWork = (): OrchestrationReadModel => {
     const base = createSnapshotWithActiveSubagent();

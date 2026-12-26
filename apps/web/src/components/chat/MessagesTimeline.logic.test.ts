@@ -1293,6 +1293,108 @@ describe("deriveMessagesTimelineRows", () => {
     expect(messages[0]?.turnId).toBeNull();
   });
 
+  it("attaches Claude refusals to the matching live or historical failure row", () => {
+    const turnId = "refused" as TurnId;
+    const createdAt = "2026-01-01T00:00:00Z";
+    const user = {
+      kind: "message" as const,
+      id: "input",
+      createdAt,
+      message: {
+        id: "input" as MessageId,
+        role: "user" as const,
+        text: "Fixture",
+        createdAt,
+        streaming: false,
+        originatingTurn: { turnId, state: "error" as const },
+      },
+    };
+    const entry = {
+      id: "failure",
+      turnId,
+      createdAt,
+      label: "Provider error",
+      tone: "error" as const,
+      providerDiagnostic: {
+        recorded: true,
+        category: "usage-policy" as const,
+        claudeRefusalKey: "frontier_llm" as const,
+        summary: {
+          version: 1 as const,
+          status: "error" as const,
+          subject: { kind: "root" as const },
+        },
+      },
+    };
+    const work = { kind: "work" as const, id: entry.id, createdAt, entry };
+    const base = {
+      completionDividerAfterEntryId: null,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      revertTurnCountByUserMessageId: new Map(),
+    };
+    const live = deriveMessagesTimelineRows({ ...base, timelineEntries: [user, work] });
+    expect(live.map((row) => row.kind)).toEqual(["message", "work", "response-failure"]);
+    const blocked = { kind: "response-failure", turnId, claudeRefusalKey: "frontier_llm" };
+    expect(live.at(-1)).toMatchObject(blocked);
+    const historical = deriveMessagesTimelineRows({
+      ...base,
+      timelineEntries: [user],
+      historicalWorkLogSummariesByTurnId: new Map([
+        [turnId, { turnId, snapshotEntryCount: 1, previewEntries: [entry] }],
+      ]),
+    });
+    expect(historical.map((row) => row.kind)).toEqual([
+      "message",
+      "historical-work",
+      "response-failure",
+    ]);
+    expect(historical.at(-1)).toMatchObject(blocked);
+    const unrelated = deriveMessagesTimelineRows({
+      ...base,
+      timelineEntries: [user, { ...work, entry: { ...entry, turnId: "other" as TurnId } }],
+    });
+    expect(unrelated.at(-1)).toMatchObject({ kind: "response-failure", turnId });
+    expect(unrelated.at(-1)).not.toHaveProperty("claudeRefusalKey");
+    // A terminal activity can arrive after the generic error. The virtualizer
+    // must replace that row even though the failed turn and timestamp match.
+    const initial = computeStableMessagesTimelineRows(unrelated, { byId: new Map(), result: [] });
+    expect(computeStableMessagesTimelineRows(live, initial).result.at(-1)).toMatchObject(blocked);
+    const unkeyed = {
+      ...entry,
+      providerDiagnostic: {
+        recorded: true,
+        category: entry.providerDiagnostic.category,
+        summary: entry.providerDiagnostic.summary,
+      },
+    };
+    const withoutKey = (provider: string) =>
+      deriveMessagesTimelineRows({
+        ...base,
+        timelineEntries: [user],
+        historicalWorkLogSummariesByTurnId: new Map([
+          [
+            turnId,
+            {
+              turnId,
+              provider: ProviderDriverKind.make(provider),
+              snapshotEntryCount: 1,
+              previewEntries: [unkeyed],
+            },
+          ],
+        ]),
+      }).at(-1);
+    expect(withoutKey("claudeAgent")).toMatchObject({ claudeRefusalKey: null });
+    expect(withoutKey("codex")).not.toHaveProperty("claudeRefusalKey");
+    expect(
+      deriveMessagesTimelineRows({
+        ...base,
+        timelineEntries: [user, work],
+        suppressResponseFailureTurnId: turnId,
+      }).map((row) => row.kind),
+    ).toEqual(["message", "work"]);
+  });
+
   it("reports a failed response once after the turn's output, unless recovery owns it", () => {
     const turnId = "failed-turn" as TurnId;
     const userMessage = {

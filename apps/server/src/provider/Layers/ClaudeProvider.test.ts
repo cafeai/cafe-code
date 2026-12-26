@@ -14,8 +14,10 @@ import { ClaudeSettings } from "@cafecode/contracts";
 import { assert, beforeEach, describe, it } from "@effect/vitest";
 import { vi } from "vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: vi.fn(),
@@ -119,7 +121,8 @@ describe("probeClaudeCapabilities", () => {
         assert.isFalse(NodeFS.existsSync(probeCwd));
 
         assert.isTrue(closed);
-        assert.deepStrictEqual(result, {
+        if (result.kind !== "success") assert.fail("Expected a completed Claude initialization");
+        assert.deepStrictEqual(result.capabilities, {
           email: "user@example.com",
           subscriptionType: undefined,
           tokenSource: undefined,
@@ -159,11 +162,44 @@ describe("probeClaudeCapabilities", () => {
         Effect.provide(Path.layer),
       );
 
-      assert.isUndefined(result);
+      assert.deepStrictEqual(result, { kind: "error" });
       if (typeof capturedCwd !== "string") {
         assert.fail("Expected probeClaudeCapabilities to pass a cwd before failing.");
       }
       assert.isFalse(NodeFS.existsSync(capturedCwd));
     }),
+  );
+
+  it.effect(
+    "reports the SDK deadline separately and closes the hung query without sending input",
+    () =>
+      Effect.gen(function* () {
+        const started = Promise.withResolvers<void>();
+        let captured: ClaudeQueryOptions | undefined;
+        const close = vi.fn();
+        claudeQueryMock.mockImplementation(({ options }) => {
+          captured = options;
+          return {
+            initializationResult: () => {
+              started.resolve();
+              return new Promise<never>(() => {});
+            },
+            close,
+          } as unknown as ClaudeQuery;
+        });
+        const fiber = yield* probeClaudeCapabilities(mockClaudeSettings, {}).pipe(
+          Effect.provide(Path.layer),
+          Effect.forkChild,
+        );
+        yield* Effect.promise(() => started.promise);
+        yield* TestClock.adjust(7_999);
+        assert.strictEqual(close.mock.calls.length, 0);
+        yield* TestClock.adjust(1);
+        assert.deepStrictEqual(yield* Fiber.join(fiber), { kind: "timeout" });
+        assert.strictEqual(close.mock.calls.length, 1);
+        assert.isTrue(captured?.abortController?.signal.aborted);
+        if (typeof captured?.cwd !== "string") assert.fail("Expected an isolated probe directory");
+        assert.isFalse(NodeFS.existsSync(captured.cwd));
+      }),
   );
 });

@@ -108,7 +108,7 @@ import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import { readMatchingCodexCompactionObservationField } from "@cafecode/shared/codexCompactionDiagnostics";
-import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import { computerUseCaption, summarizeToolArguments } from "@cafecode/shared/toolActivity";
 import {
   makeProviderDiagnostic,
   readProviderDiagnosticSummary,
@@ -1594,6 +1594,8 @@ function itemDetail(item: CodexLifecycleItem): string | undefined {
   }
 
   if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
+    if (item.type === "mcpToolCall" && item.server === "cua_repl" && item.tool === "js")
+      return computerUseCaption(readRecordValue(item.arguments)?.title);
     const namespace = item.type === "mcpToolCall" ? item.server : item.namespace;
     const toolName = boundedSingleLine(
       [namespace, item.tool]
@@ -4062,6 +4064,15 @@ function mapToRuntimeEvents(
     ];
   }
 
+  if (event.method === "cafecode/computerUseChanged") {
+    return [
+      {
+        type: "session.configured",
+        ...runtimeEventBase(event, canonicalThreadId, { rawPayload: {} }),
+        payload: { config: {}, computerUseChanged: true },
+      },
+    ];
+  }
   if (event.method === "thread/settings/updated") {
     const payload = readPayload(
       EffectCodexSchema.V2ThreadSettingsUpdatedNotification,
@@ -8181,6 +8192,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     cancelFailedRootRecovery,
     steerTurn,
     interruptTurn,
+    computerUse: (input) =>
+      Effect.suspend(() => {
+        const session = sessions.get(input.threadId);
+        if (
+          input.instanceId !== boundInstanceId ||
+          !session ||
+          session.stopped ||
+          session.subagentRuntimeId !== input.runtimeId ||
+          !session.runtime.computerUse
+        )
+          return Effect.succeed({ report: null });
+        return session.runtime.computerUse(input);
+      }),
     compactThread,
     getGoal,
     setGoal,

@@ -4,28 +4,56 @@ import { describe, expect, it, vi } from "vitest";
 import { webAppIconUrl } from "@cafecode/shared/webAppBranding";
 
 type PushEvent = { data: { json: () => unknown }; waitUntil: (work: Promise<void>) => void };
+type ClickEvent = Pick<PushEvent, "waitUntil"> & {
+  notification: { data: { threadPath: string }; close: () => void };
+};
 const source = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
 
 function fixture(focused = false) {
   const listeners = new Map<string, (event: PushEvent) => void>();
+  let onClick: (event: ClickEvent) => void;
+  const focus = vi.fn();
+  const navigate = vi.fn();
+  const openWindow = vi.fn();
   const showNotification = vi.fn(async (_title: string, _options: unknown) => {});
   const fetch = vi.fn();
   runInNewContext(source, {
     URL,
     fetch,
     self: {
-      addEventListener: (name: string, listener: (event: PushEvent) => void) =>
-        listeners.set(name, listener),
+      addEventListener(name: string, listener: (event: PushEvent | ClickEvent) => void) {
+        if (name === "notificationclick") onClick = listener;
+        else listeners.set(name, listener);
+      },
       registration: { showNotification },
       clients: {
+        openWindow,
         matchAll: async () =>
-          focused ? [{ focused: true, url: "https://cafe.invalid/env/thread" }] : [],
+          focused
+            ? [{ focused: true, url: "https://cafe.invalid/env/thread", focus, navigate }]
+            : [],
       },
     },
   });
   return {
     showNotification,
     fetch,
+    focus,
+    navigate,
+    openWindow,
+    click: async (threadPath: string) => {
+      let pending: Promise<void> | undefined;
+      const close = vi.fn();
+      onClick({
+        notification: { data: { threadPath }, close },
+        waitUntil: (work) => {
+          pending = work;
+        },
+      });
+      expect(close).toHaveBeenCalledOnce();
+      expect(pending).toBeDefined();
+      await pending;
+    },
     push: async (payload: unknown) => {
       let pending: Promise<void> | undefined;
       listeners.get("push")!({
@@ -39,6 +67,27 @@ function fixture(focused = false) {
     },
   };
 }
+
+describe("push notification navigation", () => {
+  it("marks chat launches in both existing and new windows for a sidebar reveal", async () => {
+    const existing = fixture(true);
+    await existing.click("/env/thread");
+    expect(existing.focus).toHaveBeenCalledOnce();
+    expect(existing.navigate).toHaveBeenCalledExactlyOnceWith("/env/thread?fromNotification=1");
+    expect(existing.openWindow).not.toHaveBeenCalled();
+
+    const fresh = fixture();
+    await fresh.click("/other/chat");
+    expect(fresh.openWindow).toHaveBeenCalledExactlyOnceWith("/other/chat?fromNotification=1");
+  });
+
+  it("leaves fallback navigation unmarked", async () => {
+    const worker = fixture();
+    await worker.click("/");
+    await worker.click("//foreign.invalid/chat");
+    expect(worker.openWindow.mock.calls).toEqual([["/"], ["/"]]);
+  });
+});
 
 describe("push notification artwork", () => {
   it("uses the exact custom icon and badge selected by the delivering server", async () => {

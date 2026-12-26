@@ -44,8 +44,12 @@ An owner-scoped controller keeps one request, one coalesced latest invalidation,
 and the current viewport demand. It retains at most 1,000 compact references and
 20 page coverage records. Far-old navigation seeks directly; it never fills an
 intervening gap. Only actual visibility of a page's last chart admits its cursor.
-Live invalidation retires stale absence coverage but keeps stable entry objects;
-only newest/current viewport boundaries are refreshed. Alternating latest versus
+Opening a visible, hydrated chat discovers durable history independently of its
+bounded activity tail. During a turn, completed MCP or dynamic tools and child
+task updates can signal publication. Turn completion also checks for late results.
+Ordinary command, file and token activity leaves coverage intact. The final
+row's upper bound and the latest page share one read. Live invalidation retires
+stale absence coverage but keeps stable entry objects. Alternating latest versus
 viewport work and alternating the viewport's two edges prevent sustained new
 publication from starving historical review.
 
@@ -65,9 +69,10 @@ retirement and App-operation consent remain separate and unchanged.
 
 The reader rejects invalid positions, non-descending/out-of-window pages, repeated
 invocations within a page and stalled cursors. A bounded demand ledger refuses
-cycles or repeated failed coverage in the same visible read generation; explicit
-retry or a changed current viewport/revision does not create an unbounded queue.
-Errors retain admitted metadata and expose only the existing quiet refresh action.
+cycles or repeated failed coverage in the same visible read generation. A failed
+read keeps the current owner's admitted metadata without adding a chat banner
+or manual refresh control. Navigation, a fresh publication hint or a new
+authenticated connection can resume discovery. Losing the owner clears the rows.
 Unabortable requests retain their sole permit until settlement; retired owner
 responses cannot publish or dispatch trailing work. No automatic provider launch,
 timer, permission relaxation or hidden source prefetch is introduced.

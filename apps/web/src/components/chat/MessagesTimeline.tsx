@@ -12,7 +12,10 @@ import { ClaudeCommandWorkEntry, ProviderSummaryWorkEntry } from "./ProviderOper
 import { ProviderSummaryDialog } from "./ProviderSummaryDialog";
 import { compactCommandPreview, type ProviderPublicSummary } from "./providerOperationVisibility";
 import { ProviderDiagnosticWorkEntry } from "./ProviderDiagnosticWorkEntry";
-import type { ProviderDiagnosticAction } from "../../providerDiagnostic";
+import {
+  providerDiagnosticCategoryPresentation,
+  type ProviderDiagnosticAction,
+} from "../../providerDiagnostic";
 import {
   CHAT_IMAGE_MAX_BYTES,
   PROVIDER_DISPLAY_NAMES,
@@ -169,7 +172,12 @@ import {
   type TimelineScrollDebugListState,
 } from "./timelineScrollDebug";
 import { useInlineWorkLog } from "./useInlineWorkLog";
-import { workAnchorTurnId, workEntryFailed, workPreview } from "./inlineWorkLog";
+import {
+  groupComputerUseEntries,
+  workAnchorTurnId,
+  workEntryFailed,
+  workPreview,
+} from "./inlineWorkLog";
 import { mergeWorkLogRangeEntries } from "./WorkLogRangeReader.logic";
 import {
   createWorkLogBookmark,
@@ -2776,9 +2784,8 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
 
 /**
  * A delivered message whose provider turn ended in error. The message itself
- * is not marked unsent; the failure sits after that turn's content and says
- * what Retry does. It contains only fixed Cafe copy. Provider error details
- * stay in the work log above.
+ * is not marked unsent. A Claude block uses this same row with its public
+ * reason key and no resend action. Private details stay in the work log.
  */
 function ResponseFailureTimelineRow({
   row,
@@ -2796,30 +2803,47 @@ function ResponseFailureTimelineRow({
       : row.provider && Object.hasOwn(PROVIDER_DISPLAY_NAMES, row.provider)
         ? PROVIDER_DISPLAY_NAMES[row.provider]
         : undefined;
-  const retry = ctx.onResendUserMessage;
+  const blocked = row.claudeRefusalKey !== undefined;
+  const retry = blocked ? undefined : ctx.onResendUserMessage;
   return (
     <div
       className="flex flex-wrap items-start gap-x-2.5 gap-y-2 rounded-xl border border-status-error/30 bg-status-error/5 px-3 py-2.5 text-sm"
       data-response-failure-turn-id={row.turnId}
     >
       <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-status-error" />
-      <div className="min-w-0 flex-1">
-        <div className="font-medium" role="status">
-          {provider
-            ? uiText("{provider} stopped before finishing", { provider }, undefined, uiLocale)
-            : uiText("The agent stopped before finishing", undefined, undefined, uiLocale)}
+      {blocked ? (
+        <div
+          className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-medium"
+          role="status"
+        >
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {providerDiagnosticCategoryPresentation("usage-policy", uiLocale).title}
+          </span>{" "}
+          {row.claudeRefusalKey ? (
+            <code className="min-w-0 font-mono text-xs text-status-error-foreground [overflow-wrap:anywhere]">
+              [{row.claudeRefusalKey}]
+            </code>
+          ) : null}
         </div>
-        <div className="text-muted-foreground text-xs">
-          {resent
-            ? uiText("Sent again below", undefined, undefined, uiLocale)
-            : uiText(
-                "Retry sends your message again. Work already done is kept.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
+      ) : (
+        <div className="min-w-0 flex-1">
+          <div className="font-medium" role="status">
+            {provider
+              ? uiText("{provider} stopped before finishing", { provider }, undefined, uiLocale)
+              : uiText("The agent stopped before finishing", undefined, undefined, uiLocale)}
+          </div>
+          <div className="text-muted-foreground text-xs">
+            {resent
+              ? uiText("Sent again below", undefined, undefined, uiLocale)
+              : uiText(
+                  "Retry sends your message again. Work already done is kept.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+          </div>
         </div>
-      </div>
+      )}
       {retry && !resent ? (
         <Button
           type="button"
@@ -4384,9 +4408,10 @@ const HistoricalWorkLogReader = memo(function HistoricalWorkLogReader({
               </p>
             ) : (
               <div className="space-y-0.5">
-                {visibleEntries.map((workEntry) => (
+                {groupComputerUseEntries(visibleEntries).map(({ entry: workEntry, count }) => (
                   <SimpleWorkEntryRow
                     key={`historical-work-row:${workEntry.id}`}
+                    count={count}
                     workEntry={workEntry}
                     workspaceRoot={workspaceRoot}
                   />
@@ -4545,9 +4570,10 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
           if (atBottom) setNewEntries(0);
         }}
       >
-        {props.entries.map((workEntry) => (
+        {groupComputerUseEntries(props.entries).map(({ entry: workEntry, count }) => (
           <div key={`work-row:${workEntry.id}`} data-work-entry-id={workEntry.id}>
             <OrdinaryWorkEntryRow
+              count={count}
               workEntry={workEntry}
               workspaceRoot={props.workspaceRoot}
               {...(props.autoExpandFailures ? { autoExpandFailure: true } : {})}
@@ -5197,6 +5223,7 @@ function toolWorkEntryHeading(workEntry: TimelineWorkEntry): string {
 }
 
 const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
+  count: number;
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
 }) {
@@ -5204,6 +5231,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
 });
 
 const OrdinaryWorkEntryRow = memo(function OrdinaryWorkEntryRow(props: {
+  count?: number;
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   autoExpandFailure?: boolean;
@@ -5244,6 +5272,7 @@ const OrdinaryWorkEntryRow = memo(function OrdinaryWorkEntryRow(props: {
 });
 
 const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
+  count?: number;
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   autoExpandFailure?: boolean;
@@ -5258,27 +5287,47 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
   const canOpenLocalEditor =
     getLocalShellCapabilities(activeThreadEnvironmentId).canOpenLocalEditor;
   const isFailed = workEntryFailed(workEntry);
+  const computerAction =
+    workEntry.codexMcp?.action === "computer_use" &&
+    workEntry.codexMcp.state !== "failed" &&
+    !isFailed;
+  const runningComputer = computerAction && workEntry.codexMcp?.state === "running";
   const icon = createElement(workEntryIcon(workEntry), {
-    className: "size-3",
+    className: cn("size-3", runningComputer && "text-status-running"),
     "aria-hidden": true,
   });
-  const heading = uiPresentation.toolWorkEntryHeading(workEntry);
+  const toolHeading = uiPresentation.toolWorkEntryHeading(workEntry);
+  const caption = computerAction ? workEntry.codexMcp?.preview : undefined;
+  const heading = caption ?? toolHeading;
+  const repeats = props.count && props.count > 1 ? props.count : undefined;
+  const actionLabel = repeats
+    ? uiText(
+        "{action} · {count, plural, one {# action} other {# actions}}",
+        { action: heading, count: repeats },
+        undefined,
+        uiLocale,
+      )
+    : heading;
   const rawPreview = uiPresentation.workEntryPreview(workEntry, workspaceRoot, isFailed);
   const preview =
-    rawPreview &&
-    normalizeCompactToolLabel(rawPreview).toLowerCase() ===
-      normalizeCompactToolLabel(heading).toLowerCase()
+    caption ||
+    (rawPreview &&
+      normalizeCompactToolLabel(rawPreview).toLowerCase() ===
+        normalizeCompactToolLabel(heading).toLowerCase())
       ? null
       : rawPreview;
   const rawCommand = workEntryRawCommand(workEntry);
   const headingClass = cn(
     "truncate leading-5",
-    rawCommand ? "text-xs" : "text-2xs",
-    workToneClass(workEntry.tone),
+    rawCommand || computerAction ? "text-xs" : "text-2xs",
+    runningComputer ? "text-foreground" : workToneClass(workEntry.tone),
   );
-  const displayText = preview ? `${heading} - ${preview}` : heading;
-  const inspectionText =
-    (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp) && workEntry.detail
+  const displayText = preview ? `${heading} - ${preview}` : actionLabel;
+  const inspectionText = computerAction
+    ? caption
+      ? `${toolHeading} - ${actionLabel}`
+      : actionLabel
+    : (workEntry.cafeMcp || workEntry.webMcp || workEntry.codexMcp) && workEntry.detail
       ? `${heading} - ${workEntry.detail}`
       : displayText;
   const hasChangedFiles = (workEntry.changedFiles?.length ?? 0) > 0;
@@ -5535,7 +5584,10 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
             </div>
           ) : (
             <Tooltip>
-              <TooltipTrigger className="block min-w-0 w-full text-left" aria-label={displayText}>
+              <TooltipTrigger
+                className="flex min-w-0 w-full items-center gap-1.5 text-left"
+                aria-label={runningComputer ? inspectionText : displayText}
+              >
                 <p className={headingClass}>
                   {heading}
                   {preview && (
@@ -5545,6 +5597,14 @@ const OrdinaryWorkEntryContent = memo(function OrdinaryWorkEntryContent(props: {
                     </span>
                   )}
                 </p>
+                {repeats ? (
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 text-2xs tabular-nums text-subtle-foreground"
+                  >
+                    {uiText("×{count}", { count: repeats }, undefined, uiLocale)}
+                  </span>
+                ) : null}
               </TooltipTrigger>
               <TooltipPopup className="max-w-[min(720px,calc(100vw-2rem))]">
                 <p className="whitespace-pre-wrap wrap-break-word text-xs leading-5">

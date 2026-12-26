@@ -12,7 +12,13 @@ export function previewFormat(name: string) {
   if (/\.(md|mdown|markdown|mdx)$/iu.test(name)) return "markdown";
   if (/\.html?$/iu.test(name)) return "html";
   // SVG, scripts and source files are displayed only as inert text.
-  if (extensions.test(name) || /^(readme|license|makefile|dockerfile)$/iu.test(name)) return "text";
+  if (
+    extensions.test(name) ||
+    /^(?:readme|license|makefile|dockerfile|\.(?:editorconfig|gitattributes|gitignore|dockerignore|prettierignore|npmignore))$/iu.test(
+      name,
+    )
+  )
+    return "text";
   return "download";
 }
 

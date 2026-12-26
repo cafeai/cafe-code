@@ -85,6 +85,57 @@ const insert = (id: string, projectId: string | null, text: string) =>
 
 it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links", (it) => {
   it.effect(
+    "serves hidden workspace files only for a saved Full access link and binds each part to that mode",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const dir = path.join((yield* ServerConfig).baseDir, "mockups");
+        const prototype = ".explorations/project-chat-history/index.html";
+        const absolute = href(path.join(dir, prototype));
+        const publicFile = "demo.html";
+        const document = "<button>Busy day</button>";
+        const allowed = [prototype, ".design/.demo.html", ".gitignore", publicFile];
+        const blocked = [".env.local", ".git/config", ".ssh/config", ".design/credentials.json"];
+        yield* Effect.promise(async () => {
+          for (const file of [...allowed, ...blocked]) {
+            const target = path.join(dir, file);
+            await mkdir(path.dirname(target), { recursive: true });
+            await writeFile(target, document);
+          }
+        });
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+          VALUES ('mockups','Mockups',${dir},'[]',${time},${time})`;
+        yield* insert(
+          "demo",
+          "mockups",
+          [...allowed, absolute, ...blocked]
+            .map((file) => `**[Try the prototype](${file})**`)
+            .join("\n\n"),
+        );
+        for (const file of [...allowed, absolute]) {
+          const metadata = yield* readInfo(yield* request("demo", file));
+          assert.isTrue(metadata.fullAccess);
+          const part = { revision: metadata.revision, offset: 0 };
+          const response = yield* request("demo", file, { part });
+          assert.equal(yield* Effect.promise(() => response.text()), document);
+        }
+        for (const file of blocked) assert.equal((yield* request("demo", file)).status, 404);
+        assert.equal((yield* request("demo", prototype, { role: "guest" })).status, 403);
+        assert.equal((yield* request("demo", prototype, { messageId: "other" })).status, 404);
+
+        const { revision } = yield* readInfo(yield* request("demo", publicFile));
+        yield* sql`UPDATE projection_threads SET runtime_mode='approval-required' WHERE thread_id='demo'`;
+        assert.equal((yield* request("demo", prototype)).status, 404);
+        assert.equal((yield* request("demo", absolute)).status, 404);
+        assert.equal(
+          (yield* request("demo", publicFile, { part: { revision, offset: 0 } })).status,
+          404,
+        );
+        assert.isFalse((yield* readInfo(yield* request("demo", publicFile))).fullAccess);
+      }),
+  );
+
+  it.effect(
     "classifies a standalone chat’s absolute links without disclosing or reading outside files",
     () =>
       Effect.gen(function* () {

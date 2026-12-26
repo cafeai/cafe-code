@@ -262,6 +262,7 @@ const SessionConfiguredPayload = Schema.Struct({
   // stay in the owner's volatile ProviderSession and the metadata subscription.
   quotaReportChanged: Schema.optional(Schema.Boolean),
   securityReportChanged: Schema.optional(Schema.Boolean),
+  computerUseChanged: Schema.optional(Schema.Boolean),
 });
 export type SessionConfiguredPayload = typeof SessionConfiguredPayload.Type;
 

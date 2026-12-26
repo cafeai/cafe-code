@@ -36,7 +36,7 @@ const ALL_AVAILABLE: SettingsSearchAvailability = {
   keepAwake: true,
   desktop: true,
   macDesktop: true,
-  macProviderHost: true,
+  computerUseHost: true,
 };
 
 const ENTRIES = [
@@ -196,12 +196,12 @@ describe("settings search ranking", () => {
     ).toEqual(["appearance.sidebarDevBadge"]);
   });
 
-  it("finds Computer Use by its native name on a Mac provider host from a web client", () => {
+  it("finds Computer Use by its native name on a supported provider host from a web client", () => {
     const entries = settingsSearchStaticEntries({
       keepAwake: false,
       desktop: false,
       macDesktop: false,
-      macProviderHost: true,
+      computerUseHost: true,
     });
     expect(
       search("cua_repl", "en", entries).flatMap((group) =>

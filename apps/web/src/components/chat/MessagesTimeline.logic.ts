@@ -1,5 +1,6 @@
 import * as Equal from "effect/Equal";
 import { uiText } from "@cafecode/shared/i18n";
+import type { ClaudeRefusalKey } from "@cafecode/shared/providerDiagnostic";
 import {
   primaryClaudeSummaryKey,
   messageTimelineTurnId,
@@ -88,6 +89,8 @@ export type MessagesTimelineRow =
       turnId: TurnId;
       userMessageId: MessageId;
       provider: ProviderDriverKind | undefined;
+      /** Null means a confirmed Claude block without a recognized public key. */
+      claudeRefusalKey?: ClaudeRefusalKey | null;
     }
   | { kind: "working"; id: string; createdAt: string | null };
 
@@ -415,7 +418,20 @@ export function deriveMessagesTimelineRows(input: {
   const primarySummaryKeys = new Set<string>();
   const primarySummaryCountByTurn = new Map<TurnId, number>();
   const providerByTurn = new Map<TurnId, ProviderDriverKind>();
+  const policyErrors = new Map<TurnId, ClaudeRefusalKey | null>();
+  const rememberPolicyError = (entry: WorkLogEntry) => {
+    const diagnostic = entry.providerDiagnostic;
+    if (
+      entry.turnId &&
+      diagnostic?.category === "usage-policy" &&
+      diagnostic.summary.status === "error" &&
+      diagnostic.summary.subject.kind === "root"
+    ) {
+      policyErrors.set(entry.turnId, diagnostic.claudeRefusalKey ?? null);
+    }
+  };
   for (const entry of input.timelineEntries) {
+    if (entry.kind === "work") rememberPolicyError(entry.entry);
     if (
       entry.kind === "work" &&
       entry.entry.turnId &&
@@ -507,17 +523,26 @@ export function deriveMessagesTimelineRows(input: {
   const flushResponseFailure = () => {
     if (!pendingResponseFailure) return;
     const { turnId } = pendingResponseFailure;
+    // A chat can switch providers. A validated Claude key can outlive the
+    // configuration row, but a generic policy error alone cannot identify Claude.
+    const historical = input.historicalWorkLogSummariesByTurnId?.get(turnId);
+    const provider = providerByTurn.get(turnId) ?? historical?.provider;
+    if (historical && !policyErrors.has(turnId)) {
+      for (const entry of historical.previewEntries) {
+        if (entry.turnId === turnId) rememberPolicyError(entry);
+      }
+    }
+    const key = policyErrors.get(turnId);
     nextRows.push({
       kind: "response-failure",
       id: `response-failure:${turnId}`,
       createdAt: nextRows.at(-1)?.createdAt ?? pendingResponseFailure.createdAt,
       turnId,
       userMessageId: pendingResponseFailure.userMessageId,
-      // A chat can switch providers. Only a configuration from this turn
-      // identifies who was answering when the response stopped.
-      provider:
-        providerByTurn.get(turnId) ??
-        input.historicalWorkLogSummariesByTurnId?.get(turnId)?.provider,
+      provider,
+      ...(key !== undefined && (provider === "claudeAgent" || (!provider && key !== null))
+        ? { claudeRefusalKey: key }
+        : {}),
     });
     pendingResponseFailure = null;
   };
@@ -775,7 +800,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.createdAt === current.createdAt &&
         a.turnId === current.turnId &&
         a.userMessageId === current.userMessageId &&
-        a.provider === current.provider
+        a.provider === current.provider &&
+        a.claudeRefusalKey === current.claudeRefusalKey
       );
     }
 

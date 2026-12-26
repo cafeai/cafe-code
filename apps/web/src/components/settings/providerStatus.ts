@@ -77,6 +77,35 @@ export function getProviderCredentialExpiryPresentation(
   };
 }
 
+/** The local initialization check cannot establish a usage limit or a rejected login.
+ * Interpret only its typed outcome. Older servers supply their own detail. */
+export function getClaudeSignInWarning(provider: ServerProvider, locale?: UiLocale) {
+  if (
+    provider.driver !== "claudeAgent" ||
+    !provider.enabled ||
+    !provider.installed ||
+    provider.status !== "warning" ||
+    provider.auth.status !== "unknown"
+  )
+    return null;
+
+  const outcome = provider.probePhases?.find((phase) => phase.phase === "login-status")?.outcome;
+  const detail =
+    outcome === "timeout"
+      ? uiText(
+          "The background check timed out. Cafe will check again.",
+          undefined,
+          undefined,
+          locale,
+        )
+      : outcome === "error"
+        ? uiText("Cafe couldn’t complete the sign-in check.", undefined, undefined, locale)
+        : outcome === "success"
+          ? uiText("Claude didn’t report a sign-in status.", undefined, undefined, locale)
+          : (provider.message ?? null);
+  return { headline: uiText("Sign-in not verified", undefined, undefined, locale), detail };
+}
+
 /**
  * Derive the headline + detail copy shown under a provider's name in the
  * settings page. Prefers `provider.message` for server-supplied detail and
@@ -131,6 +160,8 @@ export function getProviderSummary(
     };
   }
   if (provider.status === "warning") {
+    const signInWarning = getClaudeSignInWarning(provider, locale);
+    if (signInWarning) return signInWarning;
     return {
       headline: uiText("Needs attention"),
       detail: provider.message ?? uiText("Installed, but it couldn't be fully verified."),

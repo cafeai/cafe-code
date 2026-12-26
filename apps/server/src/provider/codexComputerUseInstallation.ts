@@ -13,8 +13,13 @@ import { ServerSettings } from "@cafecode/contracts";
 import { fromLenientJson } from "@cafecode/shared/schemaJson";
 import * as Schema from "effect/Schema";
 import { readMcpFile } from "../mcp/privateFiles.ts";
+import {
+  inspectWindowsComputerUse,
+  type WindowsComputerUseInstallation,
+} from "./codexComputerUseWindows.ts";
 
 type Installation =
+  | WindowsComputerUseInstallation
   | { readonly status: Exclude<CodexComputerUseInstallation, "installed"> }
   | { readonly status: "installed"; readonly resources: string; readonly helper: string };
 
@@ -78,6 +83,7 @@ export async function inspectCodexComputerUse(
     verify: signatureMatches,
   },
 ): Promise<Installation | undefined> {
+  if (host.platform === "win32") return inspectWindowsComputerUse();
   if (host.platform !== "darwin") return undefined;
   try {
     const helper = join(host.home, ".codex/computer-use/Codex Computer Use.app");

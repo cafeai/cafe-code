@@ -18,6 +18,7 @@ export interface StandaloneCatalogEntry {
 export function buildStandaloneCatalog(input: {
   readonly threads: readonly SidebarThreadSummary[];
   readonly sortOrder: SidebarThreadSortOrder;
+  readonly pins?: ReadonlySet<string>;
 }): StandaloneCatalogEntry[] {
   return input.threads
     .filter((thread) => thread.projectId === null && thread.archivedAt === null)
@@ -26,6 +27,9 @@ export function buildStandaloneCatalog(input: {
       thread,
     }))
     .toSorted((left, right) => {
+      const pinOrder =
+        Number(input.pins?.has(right.key) ?? false) - Number(input.pins?.has(left.key) ?? false);
+      if (pinOrder) return pinOrder;
       const leftTimestamp = getThreadSortTimestamp(left.thread, input.sortOrder);
       const rightTimestamp = getThreadSortTimestamp(right.thread, input.sortOrder);
       return (

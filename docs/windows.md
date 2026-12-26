@@ -35,6 +35,18 @@ Windows is lower priority than macOS and Linux. Scope Windows fixes narrowly so 
 - **NSIS packaging (`electron-builder`):** Omit `electron` from staged runtime `dependencies` (keep it only in `devDependencies`). Unsigned builds use `win.signExecutable=false` (not `signAndEditExecutable=false`) and `CAFE_CODE_DESKTOP_SIGNED=false`. Run managed-provider bootstrap hidden in-process under an OS `FileShare.None` guard.
 - **Source launcher:** `Start-CafeCode.ps1` must pick one `Get-Command` Node executable deterministically when multiple matches exist.
 
+## Codex Computer Use
+
+The [ChatGPT desktop app](https://learn.chatgpt.com/docs/app/windows) must be installed for the Windows user running the Cafe server. Open it once and set up **Settings → Computer Use → Any App**. Windows uses the foreground desktop, mouse and keyboard. Keep the target visible, stay available for approval prompts and stop the task before using that desktop yourself. See [OpenAI’s platform guide](https://learn.chatgpt.com/docs/computer-use) and [Cafe’s setup instructions](codex-computer-use.md).
+
+Cafe queries [Get-AppxPackage](https://learn.microsoft.com/en-us/powershell/module/appx/get-appxpackage) for the current user through a fixed noninteractive Windows PowerShell command. It accepts a healthy, fully staged, Store-signed `OpenAI.Codex_2p2nqsd0c76g0` package with the expected publisher, versioned WindowsApps directory and x64 or Arm64 architecture. The standalone CLI, WSL and unpacked developer copies lack this integration. The check never opens a window, sends input, changes ACLs, copies a runtime or edits the user’s Codex settings.
+
+The [official x64 and Arm64 MSIX distributions](https://learn.chatgpt.com/docs/enterprise/windows-deployment) at version 26.1218.6710.0 contain `@oai/cua-repl` 0.1.9 and `@oai/sky` 0.8.8 under `app\resources\cua_node\bin\node_modules`. Both architectures use `bin\node.exe`, `bin\node_repl.exe` and `app\resources\codex.exe`. Sky’s app-scoped Windows client launches `@oai\sky\bin\windows\codex-computer-use.exe` on x64 or `codex-computer-use-arm64.exe` on Arm64. Cafe supplies that path as `OAI_SKY_WINDOWS_BIN` with `OAI_SKY_WINDOWS_API=windows` and `SKY_CUA_NATIVE_PIPE=0`. The OpenAI desktop app owns its separate native pipe and Swift capture helper.
+
+Cafe loads JavaScript from the protected package. Where the Windows account can open all required binaries with read and execute access, it uses them in place. Otherwise, it looks for the matching runtime and CLI already staged by ChatGPT under `%LOCALAPPDATA%\OpenAI\Codex`. It derives both cache keys from the installed [MSIX block map](https://learn.microsoft.com/en-us/windows/msix/desktop/managing-your-msix-deployment-update) and verifies the bytes of each executable against its specific package role. Missing, redirected, modified or unrecognized components leave Computer Use unavailable. Open or update ChatGPT, finish setup and check again in Cafe.
+
+The installation check cannot establish whether policy permits launching a process or controlling a particular app. When qualifying a new build on native Windows, verify both the direct package and cached layouts, check the native MCP catalog, and confirm that a denied app stays blocked and that interrupting a turn releases input. macOS retains its independent code-signature checks. Linux skips this probe.
+
 ## Desktop Titlebar Overlay (`wco`)
 
 - Windows Electron surfaces that occupy the titlebar (top-edge Desk panes, Atrium, expanded Markdown table dialog) reserve the visible `wco` overlay (`titlebar-area-x`/`y`/`width`/`height`, fallback 40px caption / 138px right controls) and keep interactive controls and portalled dialogs non-draggable.

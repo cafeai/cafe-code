@@ -158,6 +158,29 @@ describe("Grok sandbox provider summary", () => {
 });
 
 describe("provider status summary copy", () => {
+  it.each([
+    ["timeout", "The background check timed out. Cafe will check again."],
+    ["error", "Cafe couldn’t complete the sign-in check."],
+    ["success", "Claude didn’t report a sign-in status."],
+  ] as const)(
+    "explains the Claude sign-in check outcome %s only for an unknown login",
+    (outcome, detail) => {
+      const provider = makeProvider({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "warning",
+        message: "Other provider detail",
+        probePhases: [{ phase: "login-status", outcome, durationMs: 150 }],
+      });
+      expect(getProviderSummary(provider)).toEqual({ headline: "Sign-in not verified", detail });
+      expect(
+        getProviderSummary({ ...provider, status: "error", auth: { status: "unauthenticated" } }),
+      ).toEqual({ headline: "Not signed in", detail: provider.message });
+      expect(getProviderSummary({ ...provider, driver: ProviderDriverKind.make("codex") })).toEqual(
+        { headline: "Needs attention", detail: provider.message },
+      );
+    },
+  );
+
   it("shows a short neutral checking state before the server reports a provider", () => {
     expect(getProviderSummary(undefined)).toEqual({ headline: "Checking…", detail: null });
   });

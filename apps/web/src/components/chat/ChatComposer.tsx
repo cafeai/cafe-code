@@ -147,6 +147,7 @@ import {
 } from "../../subagentConcurrency";
 import { CornerSparkles, VisualLayers } from "../../renderPlugins/useRenderSlot";
 import { ComposerActivityStatus } from "./ComposerActivityStatus";
+import { ComputerUseControl, useComputerUseSession } from "./ComputerUseControl";
 import type { ChatActivityPresentation } from "./chatActivity";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import { useRelayImageResource } from "../../environments/relay/media";
@@ -304,7 +305,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   isRunning: boolean;
   recoveryStopAvailable?: boolean | undefined;
   connectingStopAvailable?: boolean | undefined;
-  backgroundStopAvailable?: boolean | undefined;
+  pinnedStopAvailable?: boolean | undefined;
   stopInFlight?: boolean | undefined;
   isSendBusy: boolean;
   isConnecting: boolean;
@@ -348,7 +349,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         isRunning={props.isRunning}
         recoveryStopAvailable={props.recoveryStopAvailable}
         connectingStopAvailable={props.connectingStopAvailable}
-        backgroundStopAvailable={props.backgroundStopAvailable}
+        pinnedStopAvailable={props.pinnedStopAvailable}
         stopInFlight={props.stopInFlight}
         isSendBusy={props.isSendBusy}
         isQueueEditing={props.isQueueEditing ?? false}
@@ -2023,6 +2024,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? connectionStatus.phase === "connected"
       : savedConnectionState === "connected";
   const commandsRuntimeId = activeThread?.session?.subagentRuntimeId;
+  // A saved preference or a historical tool row cannot establish which tools
+  // this live provider owns. Only the subscription can make the control visible.
+  const { session: computerUse, holdStop } = useComputerUseSession(
+    environmentId,
+    commandsConnected &&
+      !environmentUnavailable &&
+      !isConnecting &&
+      isServerThread &&
+      activeThreadId &&
+      activeThread?.id === activeThreadId &&
+      activeThread.environmentId === environmentId &&
+      activeThread.session?.provider === "codex" &&
+      activeThread.session.providerInstanceId === selectedInstanceId &&
+      commandsRuntimeId
+      ? { threadId: activeThreadId, instanceId: selectedInstanceId, runtimeId: commandsRuntimeId }
+      : null,
+  );
+  // Reuse the existing two-button footer, including queue editing and
+  // pending questions. A report cannot grant a new right to interrupt.
+  const pinComputerStop = phase === "running" && holdStop;
+  const pinnedStopAvailable = backgroundStopAvailable || pinComputerStop;
   const commandsInput = useMemo<ProviderCommandsInput | null>(
     () =>
       (selectedProvider === "claudeAgent" || selectedProvider === "axiom") &&
@@ -2242,15 +2264,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const setTaskPopoverOpen = (open: boolean) => setTaskPopoverState({ key: taskPopoverKey, open });
   const composerFooterActionLayoutKey = useMemo(() => {
     if (activePendingProgress) {
-      return `pending:${activePendingProgress.questionIndex}:${activePendingProgress.isLastQuestion}:${activePendingIsResponding}:dictation:${showComposerDictation}`;
+      return `pending:${pinnedStopAvailable}:${activePendingProgress.questionIndex}:${activePendingProgress.isLastQuestion}:${activePendingIsResponding}:dictation:${showComposerDictation}`;
     }
     if (
       phase === "running" ||
       recoveryStopAvailable ||
       connectingStopAvailable ||
-      backgroundStopAvailable
+      pinnedStopAvailable
     ) {
-      return `running:${phase}:${recoveryStopAvailable}:${connectingStopAvailable}:${backgroundStopAvailable}:${composerSendState.hasSendableContent}:${postSubmitInterruptGuardActive}:dictation:${showComposerDictation}`;
+      return `running:${phase}:${recoveryStopAvailable}:${connectingStopAvailable}:${pinnedStopAvailable}:${composerSendState.hasSendableContent}:${postSubmitInterruptGuardActive}:dictation:${showComposerDictation}`;
     }
     return `idle:${composerSendState.hasSendableContent}:${isSendBusy}:${isConnecting}:dictation:${showComposerDictation}`;
   }, [
@@ -2262,7 +2284,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     phase,
     recoveryStopAvailable,
     connectingStopAvailable,
-    backgroundStopAvailable,
+    pinnedStopAvailable,
     postSubmitInterruptGuardActive,
     prompt,
     showComposerDictation,
@@ -3882,8 +3904,57 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       />
     ) : null;
 
-  // Render
-  // ------------------------------------------------------------------
+  // Approval buttons and interaction cards can replace the entire footer.
+  // Keep exactly one interrupt target reachable while the computer is held.
+  const stopInStatus =
+    holdStop &&
+    pinnedStopAvailable &&
+    (isComposerApprovalState ||
+      activePendingUserInput?.interaction !== undefined ||
+      (isComposerCollapsedMobile &&
+        hasComposerHeader &&
+        !activePendingProgress?.activeQuestion?.multiSelect));
+  const compactStop =
+    (phase === "running" ||
+      recoveryStopAvailable ||
+      connectingStopAvailable ||
+      pinnedStopAvailable) &&
+    (!postSubmitInterruptGuardActive || pinComputerStop) ? (
+      <button
+        type="button"
+        data-composer-stop=""
+        className="focus-ring flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white transition-[background-color,opacity,scale] duration-(--duration-fast) ease-out hover:bg-destructive active:scale-98 disabled:pointer-events-none disabled:opacity-50"
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={handleInterruptPrimaryAction}
+        disabled={
+          stopInFlight ||
+          ((recoveryStopAvailable || connectingStopAvailable || pinnedStopAvailable) &&
+            environmentUnavailable !== null)
+        }
+        aria-label={
+          recoveryStopAvailable
+            ? uiText("Stop recovery", undefined, undefined, uiLocale)
+            : connectingStopAvailable || pinnedStopAvailable
+              ? uiText("Stop", undefined, undefined, uiLocale)
+              : uiText("Stop generation", undefined, undefined, uiLocale)
+        }
+      >
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+          <rect x="2" y="2" width="8" height="8" rx="1.5" />
+        </svg>
+      </button>
+    ) : null;
+  const activityStatus = activity
+    ? {
+        activity,
+        turnStartedAt: activityStartedAt,
+        generationRate: activityGenerationRate,
+        onOpenTasks: () => {
+          if (sessionRailVisible) onFocusSessionRail?.();
+          else setTaskPopoverOpen(true);
+        },
+      }
+    : null;
   const hasFollowUpQueue = followUpQueueItems.length > 0 || steeringFollowUpItems.length > 0;
   return (
     <form
@@ -3905,7 +3976,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ref={ambianceComposerRing ? composerRingFrameRef : undefined}
         className={cn(
           "group relative isolate rounded-2xl p-px transition-[color,background-color,border-color] duration-(--duration-slow) motion-reduce:transition-none",
-          showAxiomComposerTools ? "mt-9 pointer-coarse:mt-12" : activity ? "mt-6" : undefined,
+          showAxiomComposerTools
+            ? "mt-9 pointer-coarse:mt-12"
+            : stopInStatus
+              ? "mt-7"
+              : activity
+                ? "mt-6"
+                : computerUse && "has-[>[data-chat-composer-status]>[data-computer-use]]:mt-6",
           composerProviderState.composerFrameClassName ??
             (ambianceComposerRing ? "cafe-ambiance-composer-frame" : undefined),
         )}
@@ -3914,24 +3991,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onDragLeave={onComposerDragLeave}
         onDrop={onComposerDrop}
       >
-        {activity || showAxiomComposerTools ? (
+        {activity || showAxiomComposerTools || computerUse ? (
           <div
+            data-chat-composer-status=""
             data-chat-composer-tab={showAxiomComposerTools ? "true" : undefined}
-            className="absolute left-0 right-6 bottom-full -z-10 -mb-1 flex items-end justify-end gap-2"
+            className={cn(
+              "absolute left-0 bottom-full -z-10 -mb-1 flex items-end justify-end gap-2",
+              showAxiomComposerTools ? "right-6" : "right-1",
+            )}
           >
-            {activity ? (
+            {computerUse ? (
+              <ComputerUseControl
+                key={computerUse.key}
+                session={computerUse}
+                activity={activityStatus}
+                stopInFlight={stopInFlight}
+                running={phase === "running" || backgroundStopAvailable}
+                focusComposer={focusComposer}
+              />
+            ) : activityStatus ? (
               <div className="min-w-0 flex-1 overflow-hidden pb-1">
-                <ComposerActivityStatus
-                  activity={activity}
-                  turnStartedAt={activityStartedAt}
-                  generationRate={activityGenerationRate}
-                  onOpenTasks={() => {
-                    if (sessionRailVisible) onFocusSessionRail?.();
-                    else setTaskPopoverOpen(true);
-                  }}
-                />
+                <ComposerActivityStatus {...activityStatus} />
               </div>
             ) : null}
+            {stopInStatus ? <div className="shrink-0 pb-1">{compactStop}</div> : null}
             {showAxiomComposerTools ? (
               <ComposerTab
                 label={uiText("Composer tools", undefined, undefined, uiLocale)}
@@ -4200,7 +4283,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       isRunning={false}
                       recoveryStopAvailable={recoveryStopAvailable}
                       connectingStopAvailable={connectingStopAvailable}
-                      backgroundStopAvailable={backgroundStopAvailable}
+                      pinnedStopAvailable={pinnedStopAvailable}
                       stopInFlight={stopInFlight}
                       isSendBusy={isComposerPrimaryActionBusy}
                       isConnecting={isConnecting}
@@ -4270,43 +4353,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
               ) : null}
-              {(phase === "running" ||
-                recoveryStopAvailable ||
-                connectingStopAvailable ||
-                backgroundStopAvailable) &&
-              !postSubmitInterruptGuardActive ? (
-                <button
-                  type="button"
-                  data-composer-stop=""
-                  className="focus-ring flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white transition-[background-color,opacity,scale] duration-(--duration-fast) ease-out hover:bg-destructive active:scale-98 disabled:pointer-events-none disabled:opacity-50"
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={handleInterruptPrimaryAction}
-                  disabled={
-                    stopInFlight ||
-                    ((recoveryStopAvailable ||
-                      connectingStopAvailable ||
-                      backgroundStopAvailable) &&
-                      environmentUnavailable !== null)
-                  }
-                  aria-label={
-                    recoveryStopAvailable
-                      ? uiText("Stop recovery", undefined, undefined, uiLocale)
-                      : connectingStopAvailable || backgroundStopAvailable
-                        ? uiText("Stop", undefined, undefined, uiLocale)
-                        : uiText("Stop generation", undefined, undefined, uiLocale)
-                  }
-                >
-                  <svg
-                    width="10"
-                    height="10"
-                    viewBox="0 0 12 12"
-                    fill="currentColor"
-                    aria-hidden="true"
-                  >
-                    <rect x="2" y="2" width="8" height="8" rx="1.5" />
-                  </svg>
-                </button>
-              ) : null}
+              {compactStop}
             </div>
           ) : null}
 
@@ -4632,7 +4679,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 isComposerFooterCompact ? "gap-1.5" : "gap-2 sm:gap-0",
               )}
             >
-              <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 [scrollbar-width:none] @max-[22rem]/composer:gap-0 [&::-webkit-scrollbar]:hidden">
                 <ComposerAttachImageButton
                   preserveComposerFocusOnPointerDown
                   disabled={pendingUserInputs.length > 0 || activeThreadId === null}
@@ -4766,7 +4813,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   isRunning={phase === "running"}
                   recoveryStopAvailable={recoveryStopAvailable}
                   connectingStopAvailable={connectingStopAvailable}
-                  backgroundStopAvailable={backgroundStopAvailable}
+                  pinnedStopAvailable={pinnedStopAvailable}
                   stopInFlight={stopInFlight}
                   isSendBusy={isComposerPrimaryActionBusy}
                   isQueueEditing={props.queueEditing ?? false}

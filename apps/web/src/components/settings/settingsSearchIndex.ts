@@ -23,7 +23,7 @@ export interface SettingsSearchAvailability {
   /** Mac desktop app (global dictation). */
   readonly macDesktop: boolean;
   /** Codex and the signed Computer Use helper run on the selected server. */
-  readonly macProviderHost?: boolean;
+  readonly computerUseHost?: boolean;
   /** Desktop shell that can change this computer's app icon. */
   readonly appIcon?: boolean;
   /** Source desktop build that renders the sidebar Dev badge. */
@@ -639,7 +639,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     kind: "setting",
     title: (locale) => uiText("Computer Use with Codex", undefined, undefined, locale),
     section: section.agentAccess,
-    available: (availability) => availability.macProviderHost === true,
+    available: (availability) => availability.computerUseHost === true,
     keywords: (locale) =>
       uiText(
         "OpenAI, ChatGPT, control apps, screenshots, accessibility, cua_repl",

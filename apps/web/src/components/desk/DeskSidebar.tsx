@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -47,6 +48,7 @@ import {
   resolveThreadStatusPill,
 } from "../Sidebar.logic";
 import { useScheduledFollowupPresence } from "../chat/scheduledFollowupPresence";
+import { ChatPinIndicator } from "../ChatPinIndicator";
 import { ThreadStatusLabel } from "../ThreadStatusLabel";
 import { SidebarNewChatButton } from "../sidebar/SidebarNewChatButton";
 import {
@@ -96,6 +98,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   target,
   depth,
   selected,
+  notificationRowRef,
   preview,
   onActivate,
   onKeepOpen,
@@ -107,6 +110,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   target: ThreadRouteTarget;
   depth: number;
   selected: boolean;
+  notificationRowRef?: RefCallback<HTMLLIElement> | undefined;
   preview: boolean;
   onActivate: () => void;
   onKeepOpen: () => void;
@@ -311,6 +315,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
 
   return (
     <SidebarMenuSubItem
+      ref={notificationRowRef}
       className="group/desk-row w-full"
       data-desk-chat-row
       style={sidebarNestingIndentStyle(depth)}
@@ -369,6 +374,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
             <ThreadStatusLabel status={metadata.status} />
+            {metadata.threadRef ? <ChatPinIndicator threadRef={metadata.threadRef} /> : null}
             {editing ? (
               <input
                 ref={inputRef}
@@ -767,7 +773,11 @@ export function DeskSidebar({
   const dispatch = useDeskStore((state) => state.dispatch);
   const openChat = useOpenDeskSidebarChat(onNavigate);
   const drafts = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
-  const { index: threadGroupIndex } = useContext(SidebarThreadGroupContext);
+  const {
+    index: threadGroupIndex,
+    activeThreadKey: routeKey,
+    notificationRowRef,
+  } = useContext(SidebarThreadGroupContext);
   const expandedGroupKeys = useUiStateStore((state) => state.expandedThreadGroupKeys);
   const setThreadGroupExpanded = useUiStateStore((state) => state.setThreadGroupExpanded);
   const panes = useMemo(
@@ -810,6 +820,24 @@ export function DeskSidebar({
     [candidates, shells],
   );
   const filtered = filter === "all" ? null : (matches?.[filter] ?? []);
+  // Route sync can select an existing tab in another pane or open a new
+  // preview. Wait for its actual owner before changing a disclosure.
+  const revealPane =
+    notificationRowRef && !focused
+      ? panes.find(
+          ({ group, activeThreadKey }) =>
+            group.id === desk.activeGroupId && activeThreadKey === routeKey,
+        )?.group
+      : undefined;
+  if (revealPane && filtered && !filtered.some((match) => match.threadKey === routeKey)) {
+    setSelection(null);
+  }
+  const expandPane = !filtered && revealPane?.sidebarCollapsed ? revealPane : null;
+  useLayoutEffect(() => {
+    if (expandPane && useDeskStore.getState().desk === desk) {
+      dispatch({ type: "toggleSidebarGroup", groupId: expandPane.id });
+    }
+  }, [expandPane, desk, dispatch]);
   const filterLabels = {
     all: uiText("All Desk chats", undefined, undefined, uiLocale),
     attention: uiText("Needs you", undefined, undefined, uiLocale),
@@ -884,6 +912,9 @@ export function DeskSidebar({
           target={target}
           depth={0}
           selected
+          notificationRowRef={
+            scopedThreadKey(focused) === routeKey ? notificationRowRef : undefined
+          }
           preview={group?.previewTabKey === key}
           chatActions={chatActions}
           deskSnapshot={desk}
@@ -1068,6 +1099,7 @@ export function DeskSidebar({
           activePathOnly: boolean,
         ): ReactNode => {
           const { target, threadKey, tabKey } = entry;
+          const selected = desk.activeGroupId === groupId && group.activeTabKey === tabKey;
           const groups =
             !filtered && threadKey ? threadGroupIndex.groupsByOwnerKey.get(threadKey) : undefined;
           return (
@@ -1078,7 +1110,10 @@ export function DeskSidebar({
                 chatActions={chatActions}
                 deskSnapshot={desk}
                 menuOwnership={menuOwnership}
-                selected={desk.activeGroupId === groupId && group.activeTabKey === tabKey}
+                selected={selected}
+                notificationRowRef={
+                  selected && threadKey === routeKey ? notificationRowRef : undefined
+                }
                 preview={tabKey !== undefined && group.previewTabKey === tabKey}
                 onActivate={() => {
                   if (tabKey) {

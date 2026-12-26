@@ -50,6 +50,8 @@ import { makeProviderActivityDiagnosticStore } from "../../persistence/Layers/Pr
 import {
   deriveProviderDiagnosticCategory,
   makeProviderDiagnostic,
+  readClaudeRefusalKey,
+  readProviderDiagnosticErrorBody,
 } from "@cafecode/shared/providerDiagnostic";
 import { makeDrainableWorker } from "@cafecode/shared/DrainableWorker";
 
@@ -4287,12 +4289,25 @@ const make = Effect.gen(function* () {
               // copy only. Kept beside the strict v1 summary so older
               // renderers still read it; it selects copy, never authority.
               const category = deriveProviderDiagnosticCategory(capturedDiagnostic.snapshot);
+              const claudeRefusalKey =
+                category === "usage-policy" &&
+                event.provider === "claudeAgent" &&
+                event.type === "turn.completed" &&
+                event.payload.stopReason === "refusal" &&
+                capturedDiagnostic.summary.status === "error" &&
+                capturedDiagnostic.summary.subject.kind === "root" &&
+                capturedDiagnostic.snapshot.method === "claude/result/error"
+                  ? readClaudeRefusalKey(
+                      readProviderDiagnosticErrorBody(capturedDiagnostic.snapshot.json)?.refusalKey,
+                    )
+                  : undefined;
               activity = {
                 ...activity,
                 payload: {
                   ...payload,
                   providerDiagnostic: capturedDiagnostic.summary,
                   ...(category !== undefined ? { providerDiagnosticCategory: category } : {}),
+                  ...(claudeRefusalKey !== undefined ? { claudeRefusalKey } : {}),
                   ...(capturedDiagnostic.summary.status === "error" &&
                   capturedDiagnostic.summary.subject.kind === "root" &&
                   typeof message === "string" &&

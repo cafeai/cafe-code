@@ -13,10 +13,12 @@ import {
   ProviderDriverKind,
   ServerProviderModel as ServerProviderModelSchema,
   type ServerProviderModel,
+  type ServerProviderProbePhaseDiagnostics,
   type ServerProviderSlashCommand,
 } from "@cafecode/contracts";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -473,6 +475,11 @@ type ClaudeCapabilitiesProbe = {
   readonly models?: ReadonlyArray<ClaudeNativeModel> | undefined;
 };
 
+export type ClaudeCapabilitiesResult =
+  | { readonly kind: "success"; readonly capabilities: ClaudeCapabilitiesProbe }
+  | { readonly kind: "timeout" }
+  | { readonly kind: "error" };
+
 function parseClaudeInitializationCommands(
   commands: ReadonlyArray<ClaudeSlashCommand> | undefined,
 ): ReadonlyArray<ServerProviderSlashCommand> {
@@ -545,6 +552,13 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
   });
 }
 
+const CAPABILITIES_PROBE_RETIREMENT_TIMEOUT_MS = 1_000;
+
+class ClaudeCommandPreparationError extends Data.TaggedError("ClaudeCommandPreparationError")<{
+  readonly message: string;
+  readonly reason: WindowsCommandErrorReason;
+}> {}
+
 /**
  * Probe account information by spawning a lightweight Claude Agent SDK
  * session and reading the initialization result.
@@ -555,20 +569,13 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
  * account info and slash commands) but never starts an API request to
  * Anthropic. We read the init data and then abort the subprocess.
  *
- * This is used as a fallback when `claude auth status` does not include
- * subscription type information.
+ * Keep the deadline separate from SDK errors and a completed handshake
+ * with no account data. Only the deadline permits bounded status retention.
  */
-const CAPABILITIES_PROBE_RETIREMENT_TIMEOUT_MS = 1_000;
-
-class ClaudeCommandPreparationError extends Data.TaggedError("ClaudeCommandPreparationError")<{
-  readonly message: string;
-  readonly reason: WindowsCommandErrorReason;
-}> {}
-
 const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment: NodeJS.ProcessEnv = process.env,
-) => {
+): Effect.Effect<ClaudeCapabilitiesResult, never, Path.Path> => {
   const abort = new AbortController();
   const processObserver = makeClaudeQueryProcessObserver(() => {});
   let activeQuery: ReturnType<typeof claudeQuery> | undefined;
@@ -641,9 +648,11 @@ const probeClaudeCapabilities = (
   ).pipe(
     Effect.timeoutOption(CAPABILITIES_PROBE_TIMEOUT_MS),
     Effect.result,
-    Effect.map((result) => {
-      if (Result.isFailure(result)) return undefined;
-      return Option.isSome(result.success) ? result.success.value : undefined;
+    Effect.map((result): ClaudeCapabilitiesResult => {
+      if (Result.isFailure(result)) return { kind: "error" };
+      return Option.isSome(result.success)
+        ? { kind: "success", capabilities: result.success.value }
+        : { kind: "timeout" };
     }),
   );
 };
@@ -685,7 +694,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   claudeSettings: ClaudeSettings,
   resolveCapabilities?: (
     claudeSettings: ClaudeSettings,
-  ) => Effect.Effect<ClaudeCapabilitiesProbe | undefined>,
+    version: string | null,
+  ) => Effect.Effect<ClaudeCapabilitiesResult>,
   environment: NodeJS.ProcessEnv = process.env,
   // Neither the capabilities probe (never sends an authenticated request) nor
   // `claude auth status` (reads local credential material only) can detect an
@@ -723,12 +733,25 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  const versionProbe = yield* runClaudeCommand(
+  const [versionDuration, versionProbe] = yield* runClaudeCommand(
     claudeSettings,
     ["--version"],
     environment,
     platform,
-  ).pipe(Effect.timeoutOption(DEFAULT_TIMEOUT_MS), Effect.result);
+  ).pipe(Effect.timeoutOption(DEFAULT_TIMEOUT_MS), Effect.result, Effect.timed);
+  const phases: ServerProviderProbePhaseDiagnostics[] = [
+    {
+      phase: "version",
+      outcome: Result.isFailure(versionProbe)
+        ? "error"
+        : Option.isNone(versionProbe.success)
+          ? "timeout"
+          : versionProbe.success.value.code === 0
+            ? "success"
+            : "error",
+      durationMs: Math.max(0, Math.floor(Duration.toMillis(versionDuration))),
+    },
+  ];
 
   if (Result.isFailure(versionProbe)) {
     const error = versionProbe.failure;
@@ -748,14 +771,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       models: allModels,
       probe: {
         installed: !preparationRefused && !missing,
+        phases,
         version: null,
         status: "error",
         auth: { status: "unknown" },
-        message: preparationRefused
-          ? "Claude Agent CLI command availability could not be verified. Check the binary selected in provider settings."
-          : missing
-            ? missingMessage
-            : `Failed to execute Claude Agent CLI health check: ${error instanceof Error ? error.message : String(error)}.`,
+        // Spawn errors can contain the executable path or launcher output.
+        message: missing
+          ? missingMessage
+          : "Claude Agent CLI command availability could not be verified. Check the binary selected in provider settings.",
       },
     });
   }
@@ -768,6 +791,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       models: allModels,
       probe: {
         installed: true,
+        phases,
         version: null,
         status: "error",
         auth: { status: "unknown" },
@@ -786,6 +810,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       models: allModels,
       probe: {
         installed: true,
+        phases,
         // A failed launcher can print dependency versions or private output.
         // Only a successful --version result can establish native capability
         // evidence; keep failed output out of both status and repair guidance.
@@ -808,10 +833,16 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const modelUpgradeMessage = formatClaudeModelUpgradeMessage(parsedVersion);
 
   const authFailureSeen = resolveAuthFailure !== undefined && (yield* resolveAuthFailure);
-  const capabilities =
+  const [loginDuration, result] = yield* Effect.timed(
     !authFailureSeen && resolveCapabilities
-      ? yield* resolveCapabilities(claudeSettings).pipe(Effect.orElseSucceed(() => undefined))
-      : undefined;
+      ? resolveCapabilities(claudeSettings, parsedVersion)
+      : Effect.succeed(undefined),
+  );
+  phases.push({
+    phase: "login-status",
+    outcome: result?.kind ?? "skipped",
+    durationMs: Math.max(0, Math.floor(Duration.toMillis(loginDuration))),
+  });
   // A shared snapshot refresh may already be awaiting initialization when a
   // real turn fails. Recheck before publication so that local metadata cannot
   // overwrite that newer authentication failure.
@@ -825,6 +856,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         installed: true,
         version: parsedVersion,
         status: "error",
+        phases,
         auth: { status: "unauthenticated" },
         message:
           "Claude reported an authentication failure. Sign in from Settings or run `claude auth login` in a terminal, then refresh Claude.",
@@ -832,22 +864,22 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  const slashCommands = capabilities?.slashCommands ?? [];
-  const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
-
-  if (!capabilities) {
+  if (result?.kind !== "success") {
     return buildServerProvider({
       presentation: CLAUDE_PRESENTATION,
       enabled: claudeSettings.enabled,
       checkedAt,
       models,
-      slashCommands: dedupedSlashCommands,
       probe: {
         installed: true,
         version: parsedVersion,
+        phases,
         status: "warning",
         auth: { status: "unknown" },
-        message: "Could not verify Claude authentication status from initialization result.",
+        message:
+          result?.kind === "timeout"
+            ? "The Claude sign-in check timed out."
+            : "Could not complete the Claude sign-in check.",
       },
     });
   }
@@ -856,6 +888,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // reported login material can establish local authentication; a first-party
   // `none` token source overrides old account labels. External backends own
   // their authentication independently of Claude's OAuth login.
+  const { capabilities } = result;
   const tokenSource = capabilities.tokenSource?.trim();
   const apiKeySource = capabilities.apiKeySource?.trim();
   const hasApiKey = Boolean(apiKeySource && apiKeySource !== "none");
@@ -889,10 +922,11 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         ? gateClaudeUltracodeCapabilities(model.capabilities, parsedVersion)
         : model.capabilities,
     })),
-    slashCommands: dedupedSlashCommands,
+    slashCommands: dedupeSlashCommands(capabilities.slashCommands),
     probe: {
       installed: true,
       version: parsedVersion,
+      phases,
       status:
         authStatus === "unauthenticated"
           ? "error"

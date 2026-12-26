@@ -43,7 +43,7 @@ export function ChatFileLink({
   return (
     <button
       type="button"
-      className="cursor-pointer break-all text-left text-primary underline decoration-current/50 underline-offset-3 hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring"
+      className="chat-markdown-file-button cursor-pointer text-left focus-visible:ring-2 focus-visible:ring-current"
       title={file.request.source}
       onClick={(event) =>
         open(file, event.currentTarget, event.metaKey || event.ctrlKey ? "preview" : undefined)

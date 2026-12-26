@@ -75,7 +75,11 @@ import {
 import { ArchivedToolPayloadRedactor } from "../archivedToolPrivacy.ts";
 import { parseCliArgs } from "@cafecode/shared/cliArgs";
 import { CLAUDE_RESPONSE_LIMIT_MESSAGE } from "@cafecode/shared/claudeResponseLimits";
-import { makeProviderDiagnostic } from "@cafecode/shared/providerDiagnostic";
+import {
+  type ClaudeRefusalKey,
+  makeProviderDiagnostic,
+  readClaudeRefusalKey,
+} from "@cafecode/shared/providerDiagnostic";
 import { awaitProcessShutdownEvidence } from "../../processShutdownObservation.ts";
 import { expandHomePath } from "../../pathExpansion.ts";
 import { sanitizeClaudeThinkingDiagnostics } from "../claudeThinkingDiagnostics.ts";
@@ -548,16 +552,6 @@ type ClaudeForwardCompatibleSystemMessage =
     })
   | (Record<string, unknown> & {
       readonly type: "system";
-      readonly subtype: "model_refusal_no_fallback";
-      readonly content: string;
-      readonly original_model?: string;
-      readonly request_id?: string;
-      readonly api_refusal_category?: string;
-      readonly api_refusal_explanation?: string;
-      readonly refused_user_message_uuid?: string;
-    })
-  | (Record<string, unknown> & {
-      readonly type: "system";
       readonly subtype: "worker_shutting_down";
       readonly reason?: string;
     })
@@ -666,6 +660,8 @@ interface ClaudeFailureDiagnostic {
     readonly errorType?: ClaudeTypedAssistantError;
     readonly apiErrorStatus?: number;
     readonly startupFailureReason?: "config_file_invalid";
+    readonly stopReason?: "refusal";
+    readonly refusalKey?: ClaudeRefusalKey;
   };
 }
 
@@ -691,6 +687,10 @@ function makeClaudeFailureDiagnostic(
     },
   };
 }
+
+type ClaudeResponseError =
+  | { readonly kind: "limit" }
+  | { readonly kind: "refusal"; readonly key: ClaudeRefusalKey | undefined };
 
 interface ClaudeTurnState {
   readonly turnId: TurnId;
@@ -721,12 +721,12 @@ interface ClaudeTurnState {
    * assistant frame is diagnostic, not a terminal result or generated answer;
    * retain the native session binding until its authoritative result settles.
    */
-  responseLimitError?:
-    | {
+  responseError?:
+    | (ClaudeResponseError & {
         readonly sessionId: string;
         /** Bounded witnesses remain valid if command lifecycle arrives first. */
         readonly promptUuids: ReadonlySet<string>;
-      }
+      })
     | undefined;
   /**
    * Latest typed `SDKAssistantMessageError` code on an exact primary frame in
@@ -3073,17 +3073,17 @@ type ClaudePromptCorrelation = {
 function knownClaudePromptUuids(
   context: ClaudeSessionContext,
   message: ClaudePromptCorrelation,
-  responseLimitPromptUuids?: ReadonlySet<string>,
+  responsePromptUuids?: ReadonlySet<string>,
 ): ReadonlyArray<string> | undefined {
   if (message.user_message_uuid === undefined && message.user_message_uuids === undefined) {
     return undefined;
   }
 
   const known = new Set<string>();
-  // Response-limit and accepted-Stop paths may qualify a result against their
+  // Response diagnostics and accepted-Stop paths may qualify a result against their
   // exact witnesses after a terminal command lifecycle retired the input.
   // Ordinary prompt bookkeeping always consults only the live ownership map.
-  const admittedUuids = responseLimitPromptUuids ?? context.promptLifecycleByUuid;
+  const admittedUuids = responsePromptUuids ?? context.promptLifecycleByUuid;
   const admit = (value: unknown) => {
     // Inputs are exact Cafe-minted UUIDs. Do not trim, invent, or retain an
     // unknown provider identity; the short length gate also bounds map hashing.
@@ -3231,7 +3231,7 @@ function resultPrimaryError(result: SDKResultMessage): string | undefined {
 }
 
 function isClaudeAuthFailureResult(message: SDKMessage): message is SDKResultMessage {
-  if (message.type !== "result") {
+  if (message.type !== "result" || message.stop_reason === "refusal") {
     return false;
   }
   const record = message as Record<string, unknown>;
@@ -3532,52 +3532,64 @@ function isBoundedClaudePublicNativeMessageId(id: unknown): id is string {
   return typeof id === "string" && id.length > 0 && id.length <= 1_024;
 }
 
-function isPrimaryClaudeResponseLimitAssistantMessage(message: SDKMessage): boolean {
+function isPrimaryClaudeResponseDiagnostic(message: SDKMessage): boolean {
+  // Some CLI producers send usage-only message_delta frames without a delta.
   return (
-    message.type === "assistant" &&
-    message.error === "max_output_tokens" &&
+    ((message.type === "assistant" &&
+      (message.error === "max_output_tokens" || message.message?.stop_reason === "refusal")) ||
+      (message.type === "stream_event" &&
+        message.event.type === "message_delta" &&
+        message.event.delta?.stop_reason === "refusal")) &&
     hasExactPrimaryClaudeParent(message)
   );
 }
 
-/**
- * Limit telemetry cannot establish native identity or create a synthetic turn.
- * Check before ensureThreadId, which ordinarily adopts identities from SDK
- * conversation frames. Exact optional prompt stamps must belong to this query;
- * an explicit foreign stamp cannot borrow the legacy uncorrelated fallback.
- */
-function isCurrentClaudeResponseLimitAssistantMessage(
-  context: ClaudeSessionContext,
-  message: SDKMessage,
-): boolean {
-  if (!isPrimaryClaudeResponseLimitAssistantMessage(message) || message.type !== "assistant") {
-    return false;
-  }
-  const promptUuids = knownClaudePromptUuids(context, message);
-  return (
-    !context.stopped &&
-    context.turnState !== undefined &&
-    context.session.activeTurnId === context.turnState.turnId &&
-    context.resumeSessionId !== undefined &&
-    context.lastThreadStartedId === context.resumeSessionId &&
-    message.session_id === context.resumeSessionId &&
-    (promptUuids === undefined || promptUuids.length > 0)
-  );
+function claudeRefusalKeyFromStop(stop: object): ClaudeRefusalKey | undefined {
+  const details = recordValue(ownClaudeData(stop, "stop_details"));
+  return details && ownClaudeData(details, "type") === "refusal"
+    ? readClaudeRefusalKey(ownClaudeData(details, "category"))
+    : undefined;
 }
 
-/** Public summaries cannot acquire conversation/turn authority from their text. */
-function isCurrentClaudePublicSummaryMessage(context: ClaudeSessionContext, message: SDKMessage) {
+// A single request can produce a notice, a synthetic assistant frame and
+// a streaming delta. The result carries the stop reason but can omit the key.
+// Keep only the current request's bounded evidence, never the provider prose.
+function rememberClaudeResponseError(
+  context: ClaudeSessionContext,
+  message: ClaudePromptCorrelation & { readonly session_id: string },
+  error: ClaudeResponseError,
+) {
+  const turn = context.turnState;
+  if (!turn) return;
+  const sessionId = message.session_id;
+  const prompts = knownClaudePromptUuids(context, message);
+  if (prompts?.length === 0) return;
+  const previous = turn.responseError;
+  const sameRequest =
+    previous?.sessionId === sessionId &&
+    previous.kind === error.kind &&
+    (prompts === undefined || prompts.some((id) => previous.promptUuids.has(id)));
+  // A delta without stop_details may follow a more specific SDK notice.
+  if (sameRequest && error.kind === "refusal" && !error.key) return;
+  const promptUuids = new Set(prompts ?? (sameRequest ? previous.promptUuids : undefined));
+  if (prompts === undefined && !sameRequest) {
+    for (const id of context.promptLifecycleByUuid.keys()) {
+      promptUuids.add(id);
+      if (promptUuids.size >= CLAUDE_PROMPT_CORRELATION_LIMIT) break;
+    }
+  }
+  turn.responseError = { ...error, sessionId, promptUuids };
+}
+
+/** Presentation metadata cannot establish a session or acquire another turn. */
+function isCurrentClaudePrimaryResponse(context: ClaudeSessionContext, message: SDKMessage) {
   if (message.type !== "assistant" && message.type !== "stream_event") return false;
   const prompts = knownClaudePromptUuids(context, message);
   return (
     hasExactPrimaryClaudeParent(message) &&
-    !context.stopped &&
-    !context.authFailureSeen &&
+    hasCurrentClaudeTaskSession(context, message) &&
     context.turnState !== undefined &&
     context.session.activeTurnId === context.turnState.turnId &&
-    context.resumeSessionId !== undefined &&
-    context.lastThreadStartedId === context.resumeSessionId &&
-    message.session_id === context.resumeSessionId &&
     (prompts === undefined || prompts.length > 0)
   );
 }
@@ -5148,6 +5160,9 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
 });
 
 function turnStatusFromResult(result: SDKResultMessage): ProviderRuntimeTurnStatus {
+  // A refusal can arrive in a "success" envelope. The final result, not
+  // an earlier streaming stop, decides whether native recovery succeeded.
+  if (result.stop_reason === "refusal") return "failed";
   const errors = resultErrorsText(result);
   if (isInterruptedResult(result)) {
     return "interrupted";
@@ -6459,7 +6474,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (
       !turn ||
       turn.publicSummaryFallbackDisabled ||
-      !isCurrentClaudePublicSummaryMessage(context, message) ||
+      !isCurrentClaudePrimaryResponse(context, message) ||
       message.error !== undefined ||
       !isBoundedClaudePublicNativeMessageId(message.message.id)
     )
@@ -6814,11 +6829,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
     const nextThreadId = message.session_id;
     if (context.resumeSessionId !== undefined && context.resumeSessionId !== nextThreadId) {
-      // A response-limit witness belongs only to the previous conversation;
+      // A response diagnostic belongs only to the previous conversation;
       // even a delayed result that later re-adopts that id cannot reuse it.
       context.activeStreamMessageUsage = undefined;
       context.lastKnownTokenUsage = undefined;
-      if (context.turnState) context.turnState.responseLimitError = undefined;
+      if (context.turnState) context.turnState.responseError = undefined;
       yield* flushPublicSummaries(context, "failed");
       retirePublicSummaryBlocks(context.turnState);
       context.turnState?.publicSummaryBlocks.clear();
@@ -7274,7 +7289,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     turnState.assistantTextBlockOrder.splice(0);
     turnState.pendingAssistantSnapshots.splice(0);
     turnState.assistantNativeMessageKey = undefined;
-    turnState.responseLimitError = undefined;
+    turnState.responseError = undefined;
     turnState.reportedAssistantSnapshotKeys.clear();
     turnState.reportedSubagentMessageKeys.clear();
     turnState.nextSyntheticAssistantBlockIndex = -1;
@@ -7390,7 +7405,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // one exists, so ingestion recognizes the echo and keeps a single row.
     const failure =
       status === "failed" && errorMessage
-        ? turnState.failureDiagnostic?.lifecycleMessage === errorMessage
+        ? turnState.failureDiagnostic?.lifecycleMessage === errorMessage &&
+          (turnState.failureDiagnostic.body.stopReason === undefined ||
+            result?.stop_reason === "refusal")
           ? turnState.failureDiagnostic
           : makeClaudeFailureDiagnostic(turnState, "claude/turn/failed", errorMessage)
         : undefined;
@@ -7537,10 +7554,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
     if (!isNestedAgentStream && event.type === "message_start" && context.turnState) {
       yield* flushPublicSummaries(context);
-      // A later native request supersedes earlier limit telemetry. Its own
+      // A later native request supersedes earlier error telemetry. Its own
       // authoritative result determines success/failure; a recovered response
       // must never inherit the failed request's presentation category.
-      context.turnState.responseLimitError = undefined;
+      context.turnState.responseError = undefined;
       context.turnState.assistantNativeMessageKey =
         typeof event.message.id === "string"
           ? createHash("sha256").update(Buffer.from(event.message.id, "utf16le")).digest("hex")
@@ -7600,6 +7617,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           };
         }
       } else if (event.type === "message_delta") {
+        if (event.delta?.stop_reason === "refusal" && primaryPresentationAdmitted) {
+          rememberClaudeResponseError(context, message, {
+            kind: "refusal",
+            key: claudeRefusalKeyFromStop(event.delta),
+          });
+        }
         const active = context.activeStreamMessageUsage;
         const sessionId = claudeMessageSessionId(message);
         const deltaMessageId = claudeStreamDeltaMessageId(message);
@@ -7682,7 +7705,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         }
         if (event.delta.type === "thinking_delta") {
           if (
-            isCurrentClaudePublicSummaryMessage(context, message) &&
+            isCurrentClaudePrimaryResponse(context, message) &&
             rememberBoundedClaudeKey(
               context.turnState.reportedPublicSummaryStreamKeys,
               `${context.turnState.publicSummaryNativeMessageKey}:${event.index}:${claudeAssistantSnapshotKey(message.uuid)}`,
@@ -7836,7 +7859,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const { index, content_block: block } = event;
       if (block.type === "thinking") {
         if (
-          isCurrentClaudePublicSummaryMessage(context, message) &&
+          isCurrentClaudePrimaryResponse(context, message) &&
           context.turnState &&
           rememberBoundedClaudeKey(
             context.turnState.reportedPublicSummaryStreamKeys,
@@ -7932,7 +7955,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const { index } = event;
       const nativeKey = context.turnState?.publicSummaryNativeMessageKey;
       const summaryBlock =
-        nativeKey && isCurrentClaudePublicSummaryMessage(context, message)
+        nativeKey && isCurrentClaudePrimaryResponse(context, message)
           ? context.turnState?.publicSummaryBlocks.get(`${nativeKey}:${index}`)
           : undefined;
       if (summaryBlock) {
@@ -8377,39 +8400,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (message.type !== "assistant") {
       return;
     }
-    // Record only the exact primary frame's typed SDK error code. Nested
-    // agents' errors and arbitrary prose never classify the root failure.
-    const typedAssistantError = readClaudeTypedAssistantError(message.error);
+    // SDK 0.3.353 wraps refusals as synthetic invalid_request blocks. The
+    // response limit uses a similar synthetic frame. Neither belongs in
+    // Markdown or fork history. Only the result can settle this response.
+    // https://code.claude.com/docs/en/agent-sdk/typescript#sdkassistantmessage
+    const refusal = message.message?.stop_reason === "refusal";
+    const typedAssistantError = refusal ? undefined : readClaudeTypedAssistantError(message.error);
     if (context.turnState && typedAssistantError && hasExactPrimaryClaudeParent(message)) {
       context.turnState.primaryAssistantError = typedAssistantError;
     }
-    if (context.turnState && isCurrentClaudeResponseLimitAssistantMessage(context, message)) {
-      const promptUuids = knownClaudePromptUuids(context, message);
-      const promptWitnesses = new Set(promptUuids);
-      if (promptUuids === undefined) {
-        // Stop iterating at the bound rather than materializing the whole
-        // accepted-input queue merely to retain one segment's witnesses.
-        for (const uuid of context.promptLifecycleByUuid.keys()) {
-          promptWitnesses.add(uuid);
-          if (promptWitnesses.size >= CLAUDE_PROMPT_CORRELATION_LIMIT) break;
-        }
+    if (isPrimaryClaudeResponseDiagnostic(message)) {
+      if (isCurrentClaudePrimaryResponse(context, message)) {
+        rememberClaudeResponseError(
+          context,
+          message,
+          refusal
+            ? { kind: "refusal", key: claudeRefusalKeyFromStop(message.message) }
+            : { kind: "limit" },
+        );
+        acknowledgeKnownClaudePromptsStarted(context, message);
       }
-      acknowledgeKnownClaudePromptsStarted(context, message);
-      context.turnState.responseLimitError = {
-        sessionId: message.session_id,
-        promptUuids: promptWitnesses,
-      };
-      // Qualified SDK 0.3.288 / bundled CLI 2.1.288 emits this category as a
-      // separate synthetic one-text diagnostic after bounded native recovery;
-      // genuine public partial blocks have already been yielded separately.
-      // Do not append diagnostic prose as an answer, complete the turn, or send
-      // input. Await the result and retain all already-received public content.
-      // https://code.claude.com/docs/en/agent-sdk/typescript#sdkassistantmessage
       return;
     }
     if (isClaudeAuthFailureAssistantMessage(message)) {
       if (context.turnState) {
-        context.turnState.responseLimitError = undefined;
+        context.turnState.responseError = undefined;
         context.turnState.primaryAssistantError ??= "authentication_failed";
       }
       context.authFailureSeen = true;
@@ -8442,7 +8457,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             block.type === "mcp_tool_use",
         ) &&
         context.turnState &&
-        context.turnState.responseLimitError !== undefined &&
+        context.turnState.responseError !== undefined &&
         !context.turnState.reportedAssistantSnapshotKeys.has(
           claudeAssistantSnapshotKey(message.uuid),
         )
@@ -8450,7 +8465,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // A replay of public text already projected before the limit is not
         // evidence of recovery. New primary blocks can supersede the marker;
         // streaming producers also clear it at the stronger message_start edge.
-        context.turnState.responseLimitError = undefined;
+        context.turnState.responseError = undefined;
       }
       acknowledgeKnownClaudePromptsStarted(context, message);
     }
@@ -8689,25 +8704,41 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
       if (authFailure) context.turnState.primaryAssistantError ??= "authentication_failed";
     }
-    const responseLimitError = context.turnState?.responseLimitError;
-    const resultPromptUuids = knownClaudePromptUuids(
-      context,
-      message,
-      responseLimitError?.promptUuids,
-    );
-    const responseLimitFailure =
+    const responseError = context.turnState?.responseError;
+    const resultPromptUuids = knownClaudePromptUuids(context, message, responseError?.promptUuids);
+    const matchedError =
       status === "failed" &&
       !context.authFailureSeen &&
-      responseLimitError !== undefined &&
-      responseLimitError.sessionId === message.session_id &&
+      responseError !== undefined &&
+      responseError.sessionId === message.session_id &&
       (resultPromptUuids === undefined || resultPromptUuids.length > 0) &&
       !authFailure;
-    const errorMessage =
-      status !== "completed" && !stoppedExecution
-        ? responseLimitFailure
+    const refusal = message.stop_reason === "refusal";
+    let errorMessage: string | undefined;
+    if (refusal) {
+      const key =
+        claudeRefusalKeyFromStop(message) ??
+        (matchedError && responseError.kind === "refusal" ? responseError.key : undefined);
+      errorMessage = key ? `[${key}]` : "Claude turn failed.";
+      // Preserve the original error only in the private terminal disclosure.
+      // A queued result may settle later through command_lifecycle.
+      if (context.turnState) {
+        context.turnState.failureDiagnostic = {
+          method: "claude/result/error",
+          lifecycleMessage: errorMessage,
+          body: {
+            message: resultPrimaryError(message) ?? errorMessage,
+            stopReason: "refusal",
+            ...(key ? { refusalKey: key } : {}),
+          },
+        };
+      }
+    } else if (status !== "completed" && !stoppedExecution) {
+      errorMessage =
+        matchedError && responseError.kind === "limit"
           ? CLAUDE_RESPONSE_LIMIT_MESSAGE
-          : (resultPrimaryError(message) ?? resultErrors[0] ?? "Claude turn failed.")
-        : undefined;
+          : (resultPrimaryError(message) ?? resultErrors[0] ?? "Claude turn failed.");
+    }
     if (
       configurationFailure &&
       errorMessage &&
@@ -8790,7 +8821,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             pendingPromptCount,
           },
         );
-      } else {
+      } else if (!refusal) {
+        // Refusals already have a terminal diagnostic. A preliminary error
+        // would duplicate it if the private text needed redaction.
         yield* emitRuntimeError(context, errorMessage ?? "Claude turn failed.");
       }
     }
@@ -9436,22 +9469,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             : {}),
           ...(message.retracted_message_uuids !== undefined
             ? { retractedMessageUuids: message.retracted_message_uuids }
-            : {}),
-          ...(message.refused_user_message_uuid !== undefined
-            ? { refusedUserMessageUuid: message.refused_user_message_uuid }
-            : {}),
-        });
-        return;
-      case "model_refusal_no_fallback":
-        yield* emitRuntimeWarning(context, message.content, {
-          subtype: message.subtype,
-          originalModel: message.original_model,
-          requestId: message.request_id,
-          ...(message.api_refusal_category !== undefined
-            ? { apiRefusalCategory: message.api_refusal_category }
-            : {}),
-          ...(message.api_refusal_explanation !== undefined
-            ? { apiRefusalExplanation: message.api_refusal_explanation }
             : {}),
           ...(message.refused_user_message_uuid !== undefined
             ? { refusedUserMessageUuid: message.refused_user_message_uuid }
@@ -10735,7 +10752,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       message.type === "stream_event" && message.event.type === "content_block_start"
         ? captureClaudeToolTaskOwner(context, message)
         : undefined;
-    const primaryPresentationAdmitted = isCurrentClaudePublicSummaryMessage(context, message);
+    const primaryPresentationAdmitted = isCurrentClaudePrimaryResponse(context, message);
     const publicSummaryAdmitted =
       primaryPresentationAdmitted && context.turnState?.publicSummaryFallbackDisabled !== true;
     if (
@@ -10878,11 +10895,64 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         boundInspectionResult = true;
       }
     }
+    if (message.type === "system" && message.subtype === "model_refusal_no_fallback") {
+      // This notice can precede the synthetic error. It cannot start a turn
+      // or adopt a session. An unbound notice must not classify another send.
+      const id = ownClaudeData(message, "refused_user_message_uuid");
+      if (
+        foregroundTurn &&
+        context.turnState === foregroundTurn &&
+        context.session.activeTurnId === foregroundTurn.turnId &&
+        sessions.get(context.session.threadId) === context &&
+        hasCurrentClaudeTaskSession(context, message) &&
+        hasExactPrimaryClaudeAdvisoryScope(message) &&
+        typeof id === "string"
+      ) {
+        rememberClaudeResponseError(
+          context,
+          { session_id: message.session_id, user_message_uuid: id },
+          {
+            kind: "refusal",
+            key: readClaudeRefusalKey(ownClaudeData(message, "api_refusal_category")),
+          },
+        );
+      }
+      return;
+    }
+    if (message.type === "result" && message.stop_reason === "refusal") {
+      // Reject stale or task-scoped refusals before ensureThreadId can
+      // adopt their session and before they can consume a queued prompt.
+      if (
+        !resultFrame ||
+        !foregroundTurn ||
+        context.turnState !== foregroundTurn ||
+        context.stopped ||
+        sessions.get(context.session.threadId) !== context ||
+        context.session.activeTurnId !== foregroundTurn.turnId ||
+        (context.resumeSessionId !== undefined && message.session_id !== context.resumeSessionId)
+      )
+        return;
+      const stamps = readClaudeSteerCorrelationUuids(resultFrame);
+      if (
+        (resultFrame.user_message_uuid !== undefined ||
+          resultFrame.user_message_uuids !== undefined) &&
+        !stamps?.some(
+          (id) =>
+            id === foregroundTurn.turnId ||
+            context.promptLifecycleByUuid.has(id) ||
+            foregroundTurn.responseError?.promptUuids.has(id),
+        )
+      )
+        return;
+    }
     if (
-      isPrimaryClaudeResponseLimitAssistantMessage(message) &&
-      !isCurrentClaudeResponseLimitAssistantMessage(context, message)
+      isPrimaryClaudeResponseDiagnostic(message) &&
+      (!primaryPresentationAdmitted ||
+        !hasExactPrimaryClaudeAdvisoryScope(message) ||
+        context.turnState !== foregroundTurn ||
+        sessions.get(context.session.threadId) !== context)
     ) {
-      // Keep foreign/idle/pre-init limit diagnostics only in the protected
+      // Keep foreign/idle/pre-init response diagnostics only in the protected
       // native log. They have no authority to rebind identity, start a turn,
       // overwrite received text or categorize another response's result.
       return;
@@ -10966,7 +11036,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       context.lastKnownTokenUsage = undefined;
       context.unansweredCapability = undefined;
       context.workflowSnapshots.clear();
-      if (context.turnState) context.turnState.responseLimitError = undefined;
+      if (context.turnState) context.turnState.responseError = undefined;
       yield* flushPublicSummaries(context, "failed");
       retirePublicSummaryBlocks(context.turnState);
       context.turnState?.publicSummaryBlocks.clear();
@@ -11230,7 +11300,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       context.steerReceiptsByUuid.clear();
       const credentialExpiryOwner = context.credentialExpiryOwner;
       context.credentialExpiryOwner = undefined;
-      if (context.turnState) context.turnState.responseLimitError = undefined;
+      if (context.turnState) context.turnState.responseError = undefined;
       // A caller may already have requested native closure, but the exact
       // reader is still owned until its required join completes. Keep the fence
       // through cleanup and cancellation as well as a thrown close; otherwise a

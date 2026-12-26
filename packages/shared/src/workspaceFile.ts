@@ -6,9 +6,17 @@ import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import path from "node:path";
 
-// A path presented as a chat file must pass the same exclusions in the
-// workspace server and the desktop's one-shot reader, independently.
-export function allowedChatFileParts(relative: string) {
+// Project dot directories can contain ordinary deliverables. Keep common
+// credential stores and repository internals private even in Full access.
+const privateDotPath =
+  /^\.(?:git|gitconfig|git-credentials|ssh|aws|azure|gnupg|kube|docker|netrc|npmrc|pypirc|env(?:\..*)?|credentials(?:\.json)?|secrets?|.*_history)$/iu;
+
+// Only the server can establish membership in a registered workspace. The
+// desktop's one-shot reader and external link classification stay strict.
+export function allowedChatFileParts(
+  relative: string,
+  scope: "full-access-workspace" | "standard" = "standard",
+) {
   const windows = process.platform === "win32";
   const parts = relative.split(path.sep);
   return (
@@ -16,9 +24,13 @@ export function allowedChatFileParts(relative: string) {
     parts.length <= 96 &&
     !parts.some(
       (part) =>
-        part.startsWith(".") ||
+        !part ||
+        part === "." ||
+        part === ".." ||
+        (part.startsWith(".") &&
+          (scope !== "full-access-workspace" || privateDotPath.test(part))) ||
         (windows && (/[. ]$/u.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/iu.test(part))) ||
-        /^(?:id_(?:rsa|dsa|ecdsa|ed25519)|credentials(?:\.json)?|\.?env|.*\.(?:key|p12|pfx|pem))$/iu.test(
+        /^(?:id_(?:rsa|dsa|ecdsa|ed25519)|auth\.json|credentials(?:\.json)?|env|.*\.(?:key|p12|pfx|pem))$/iu.test(
           part,
         ),
     )

@@ -1,5 +1,6 @@
+import { buildProjectChatLists, canCleanUpChat, DAY_MS } from "./sidebar/projectChats";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProviderDriverKind, ThreadGroupId } from "@cafecode/contracts";
+import { ProviderDriverKind, ThreadGroupId, SubagentRuntimeId } from "@cafecode/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 
 import {
@@ -47,6 +48,29 @@ import {
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
+function testLists(
+  threadsByProjectKey: ReadonlyMap<string, readonly SidebarThreadSummary[]>,
+  groupIndex: ReturnType<typeof buildSidebarThreadGroupIndex>,
+  environmentId: EnvironmentId,
+  previewCount: number,
+) {
+  return buildProjectChatLists({
+    threadsByProjectKey,
+    groupIndex,
+    environmentId,
+    previewCount,
+    now: 0,
+    sortOrder: "updated_at",
+    navigation: {
+      pins: new Set(),
+      opened: {},
+      visits: {},
+      scheduled: {},
+      drafts: new Set(),
+      activeKey: null,
+    },
+  }).lists;
+}
 function makeLatestTurn(overrides?: {
   completedAt?: string | null;
   startedAt?: string | null;
@@ -406,6 +430,7 @@ describe("buildSidebarThreadContextMenuItems", () => {
     expect(items.map((item) => item.id)).toEqual([
       "copy-thread-id",
       "rename",
+      "pin",
       "edit-metadata",
       "fork",
       "move",
@@ -461,6 +486,7 @@ describe("buildSidebarThreadContextMenuItems", () => {
     expect(items.map((item) => item.id)).toEqual([
       "copy-thread-id",
       "rename",
+      "pin",
       "edit-metadata",
       "fork",
       "move",
@@ -1142,6 +1168,140 @@ function threadKeyOf(thread: Pick<SidebarThreadSummary, "environmentId" | "id">)
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 }
 
+describe("project chat history", () => {
+  const now = Date.parse("2026-12-10T00:00:00Z");
+  const at = (age: number) => new Date(now - age).toISOString();
+  const recent = Array.from({ length: 20 }, (_, i) =>
+    makeSidebarSummary("recent-" + i, { latestUserMessageAt: at((i + 1) * 3600000) }),
+  );
+  const session = {
+    provider: ProviderDriverKind.make("codex"),
+    status: "running" as const,
+    orchestrationStatus: "running" as const,
+    createdAt: at(10 * DAY_MS),
+    updatedAt: at(9 * DAY_MS),
+  };
+  function project(
+    threads: SidebarThreadSummary[],
+    navigation: Partial<Parameters<typeof buildProjectChatLists>[0]["navigation"]> = {},
+    time = now,
+  ) {
+    const result = buildProjectChatLists({
+      threadsByProjectKey: new Map([["project", threads]]),
+      environmentId: localEnvironmentId,
+      groupIndex: buildSidebarThreadGroupIndex(threads),
+      previewCount: 2,
+      sortOrder: "created_at",
+      now: time,
+      navigation: {
+        pins: new Set(),
+        opened: {},
+        visits: {},
+        scheduled: {},
+        drafts: new Set(),
+        activeKey: null,
+        ...navigation,
+      },
+    });
+    return { ...result.lists.get("project")!, nextExpiry: result.nextExpiry };
+  }
+  it("keeps the newest 20 plus every chat used in the last 48 hours, inclusive", () => {
+    const boundary = makeSidebarSummary("boundary", { latestUserMessageAt: at(2 * DAY_MS) });
+    const lastOpen = makeSidebarSummary("opened");
+    const freshTurn = makeSidebarSummary("completed", {
+      latestTurn: makeLatestTurn({ completedAt: at(DAY_MS) }),
+      lastReadAt: at(DAY_MS),
+    });
+    const metadata = makeSidebarSummary("metadata", { updatedAt: at(0) });
+    const rows = [...recent, boundary, lastOpen, freshTurn, metadata];
+    const navigation = { opened: { [threadKeyOf(lastOpen)]: at(DAY_MS) } };
+    const before = project(rows, navigation);
+    expect(before.recent).toHaveLength(23);
+    expect(before.older.map((row) => row.thread)).toEqual([metadata]);
+    expect(before.nextExpiry).toBe(now + 1);
+    const after = project(rows, navigation, now + 1);
+    expect(after.older.map((row) => row.thread)).toEqual([boundary, metadata]);
+    expect(project(rows, navigation, now + 60 * DAY_MS).recent).toHaveLength(20);
+  });
+  it("keeps old pins and live work visible without displacing the newest twenty", () => {
+    const pinned = makeSidebarSummary("pinned");
+    const running = makeSidebarSummary("running", { session });
+    const starting = makeSidebarSummary("starting", {
+      session: { ...session, status: "connecting", orchestrationStatus: "starting" },
+    });
+    const pending = makeSidebarSummary("turn", {
+      latestTurn: { ...makeLatestTurn(), state: "running", completedAt: null },
+    });
+    const other = makeSidebarSummary("other");
+    const result = project([...recent, pinned, running, starting, pending, other], {
+      pins: new Set([threadKeyOf(pinned)]),
+    });
+    expect(result.recent).toHaveLength(24);
+    expect(result.preview[0]).toBe(pinned);
+    expect(result.preview).toEqual(expect.arrayContaining([running, starting, pending]));
+    expect(result.older.map((row) => row.thread)).toEqual([other]);
+  });
+  it("keeps current background work out of history and ignores a retired runtime", () => {
+    const runtimeId = SubagentRuntimeId.make("10000000-0000-4000-8000-000000000001");
+    const ready = {
+      ...session,
+      status: "ready" as const,
+      orchestrationStatus: "ready" as const,
+      subagentRuntimeId: runtimeId,
+    };
+    const liveWork = { runtimeId, taskCount: 1, agentCount: 0 };
+    const worker = makeSidebarSummary("background", { session: ready, liveWork });
+    const stale = makeSidebarSummary("stale", {
+      session: {
+        ...ready,
+        subagentRuntimeId: SubagentRuntimeId.make("10000000-0000-4000-8000-000000000002"),
+      },
+      liveWork,
+    });
+    const unknown = makeSidebarSummary("unknown", {
+      session: ready,
+      liveWork: { ...liveWork, taskCount: 0, unconfirmedAgentIds: ["unconfirmed"] },
+    });
+    const result = project([...recent, worker, stale, unknown]);
+    expect(result.preview).toEqual(expect.arrayContaining([worker, unknown]));
+    expect(result.older.map((row) => row.thread)).toEqual([stale]);
+  });
+  it("protects active, unread, waiting, drafted and scheduled chats and nested work", () => {
+    const draft = makeSidebarSummary("draft");
+    const active = makeSidebarSummary("active");
+    const scheduled = makeSidebarSummary("scheduled");
+    const groupId = ThreadGroupId.make("nested");
+    const owner = makeSidebarSummary("owner", {
+      ownedGroups: [{ id: groupId, title: "workers", createdAt: at(10 * DAY_MS) }],
+    });
+    const child = makeSidebarSummary("child", { groupId, session });
+    const unread = makeSidebarSummary("unread", { latestTurn: makeLatestTurn() });
+    const waiting = makeSidebarSummary("waiting", { hasPendingUserInput: true });
+    const idle = makeSidebarSummary("finished", {
+      latestTurn: makeLatestTurn(),
+      lastReadAt: at(12 * DAY_MS),
+    });
+    const result = project(
+      [...recent, owner, child, active, unread, draft, scheduled, waiting, idle],
+      {
+        drafts: new Set([threadKeyOf(draft)]),
+        activeKey: threadKeyOf(active),
+        scheduled: { [localEnvironmentId]: { [scheduled.id]: at(-DAY_MS) } },
+      },
+    );
+    expect(result.older.map((row) => row.thread)).toEqual([idle]);
+    expect(result.recent).toHaveLength(26);
+    expect(result.recent).toContain(owner);
+    expect(result.recent).not.toContain(child);
+    const row = result.older[0]!;
+    expect(canCleanUpChat(row, now - 7 * DAY_MS)).toBe(true);
+    expect(canCleanUpChat({ ...row, thread: { ...idle, groupId } }, now)).toBe(false);
+    expect(
+      canCleanUpChat({ ...row, thread: { ...idle, ownedGroups: owner.ownedGroups } }, now),
+    ).toBe(false);
+  });
+});
+
 describe("computeVisibleSidebarThreadKeys", () => {
   const remoteEnvironmentId = EnvironmentId.make("environment-remote");
   const projectA = { projectKey: "logical-a" };
@@ -1239,8 +1399,7 @@ describe("computeVisibleSidebarThreadKeys", () => {
       shownProjects: [projectA],
       hiddenProjectsOpen: false,
       hiddenProjects: [hiddenProject],
-      threadsByProjectKey,
-      sidebarThreadSortOrder: "updated_at",
+      projectChatLists: testLists(threadsByProjectKey, threadGroupIndex, localEnvironmentId, 2),
       projectExpandedById: {},
       expandedThreadListsByProject: new Set(),
       threadGroupIndex,
@@ -1268,8 +1427,7 @@ describe("computeVisibleSidebarThreadKeys", () => {
       shownProjects: [projectA],
       hiddenProjectsOpen: true,
       hiddenProjects: [hiddenProject],
-      threadsByProjectKey,
-      sidebarThreadSortOrder: "updated_at",
+      projectChatLists: testLists(threadsByProjectKey, threadGroupIndex, localEnvironmentId, 2),
       projectExpandedById: {},
       expandedThreadListsByProject: new Set(),
       threadGroupIndex,
@@ -1334,8 +1492,7 @@ describe("computeVisibleSidebarThreadKeys", () => {
         shownProjects: [projectA, projectB],
         hiddenProjectsOpen: false,
         hiddenProjects: [],
-        threadsByProjectKey,
-        sidebarThreadSortOrder: "updated_at",
+        projectChatLists: testLists(threadsByProjectKey, threadGroupIndex, localEnvironmentId, 5),
         projectExpandedById: { [projectA.projectKey]: false, [projectB.projectKey]: false },
         expandedThreadListsByProject: new Set(),
         threadGroupIndex,
@@ -1355,8 +1512,7 @@ describe("computeVisibleSidebarThreadKeys", () => {
       shownProjects: [projectA, projectB],
       hiddenProjectsOpen: false,
       hiddenProjects: [],
-      threadsByProjectKey,
-      sidebarThreadSortOrder: "updated_at",
+      projectChatLists: testLists(threadsByProjectKey, threadGroupIndex, localEnvironmentId, 5),
       projectExpandedById: { [projectA.projectKey]: false, [projectB.projectKey]: true },
       expandedThreadListsByProject: new Set(),
       threadGroupIndex,
@@ -1478,13 +1634,17 @@ describe("multi-project multi-select Trash resolution policy", () => {
       shownProjects: [projectA, projectB, projectCollapsed],
       hiddenProjectsOpen: false,
       hiddenProjects: [projectHidden],
-      threadsByProjectKey: new Map<string, readonly SidebarThreadSummary[]>([
-        [projectA.projectKey, [aParent, archivedThread, remoteThread]],
-        [projectB.projectKey, [bTopLevel, bGroupedPeer, aExpandedChild]],
-        [projectCollapsed.projectKey, [collapsedProjectThread]],
-        [projectHidden.projectKey, [hiddenProjectThread]],
-      ]),
-      sidebarThreadSortOrder: "updated_at",
+      projectChatLists: testLists(
+        new Map<string, readonly SidebarThreadSummary[]>([
+          [projectA.projectKey, [aParent, archivedThread, remoteThread]],
+          [projectB.projectKey, [bTopLevel, bGroupedPeer, aExpandedChild]],
+          [projectCollapsed.projectKey, [collapsedProjectThread]],
+          [projectHidden.projectKey, [hiddenProjectThread]],
+        ]),
+        threadGroupIndex,
+        localEnvironmentId,
+        1,
+      ),
       projectExpandedById: {
         [projectA.projectKey]: true,
         [projectB.projectKey]: true,

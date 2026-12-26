@@ -199,6 +199,12 @@ export const mergeProviderSnapshot = (
   );
   const reconciledProvider =
     streakReconciledProvider.probeDiagnostics?.lastOutcome === "inconclusive" &&
+    // A live Claude driver already scoped retained discovery to its login.
+    // Do not replace it with an older registry copy (possibly another login).
+    !(
+      streakReconciledProvider.driver === "claudeAgent" &&
+      hasConclusiveProviderAuthState(streakReconciledProvider)
+    ) &&
     streakReconciledProvider.probeDiagnostics.consecutiveInconclusiveCount <
       DEFAULT_PROVIDER_INCONCLUSIVE_FAILURE_THRESHOLD &&
     hasConclusiveProviderAuthState(previousProvider)
@@ -234,11 +240,12 @@ export const mergeProviderSnapshot = (
     ...catalogueProvider,
     // A trusted Codex producer explicitly distinguishes static fallback from
     // successful native discovery. Both are complete catalogues; a generic
-    // union would revive retired fallback rows or native omissions. Gemini's
-    // discovery likewise reports a complete account catalogue (or no choices
-    // after failed discovery). Other snapshots retain sparse merging.
+    // union would revive retired fallback rows or native omissions. Claude
+    // and Gemini also supply complete catalogues. Merging old rows here
+    // would undo an account switch, a CLI downgrade or a timeout threshold.
     models:
       catalogueProvider.driver === "gemini" ||
+      catalogueProvider.driver === "claudeAgent" ||
       (catalogueProvider.driver === "grok" &&
         catalogueProvider.status === "ready" &&
         catalogueProvider.models.length > 0) ||

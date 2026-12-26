@@ -1,7 +1,7 @@
 # Markdown file actions
 
 Created: 2026-10-02 16:43:01 JST (UTC+0900)
-Last updated: 2026-12-25 JST (UTC+0900)
+Last updated: 2026-12-26 JST (UTC+0900)
 Implementation status: complete. Verification commands and the separate native GUI acceptance boundary are documented below; platform CI results belong to the tested PR revision.
 
 Cafe's chat renderer recognizes filesystem destinations and presents the existing user-initiated Open, Reveal and copy-path actions. This is not a new file-management interface or a filesystem sandbox. It does not create, modify or delete files, and provider text never grants a native shell capability.
@@ -9,6 +9,10 @@ Cafe's chat renderer recognizes filesystem destinations and presents the existin
 ## Responsibilities and boundaries
 
 **Word wrap** in the file drawer starts on for plain text, code and the Source view of Markdown and HTML. Changing it updates all chats on this device and persists across restarts. Wrapping preserves the original text and line numbers. Turn it off to scroll horizontally through wide lines.
+
+For a saved workspace link, the server reads the chat's current access mode during inspection and each part transfer. Full access admits ordinary project dotfiles and dot directories. The revision includes the mode so a change between inspection and transfer invalidates the download. The drawer retires open previews and pending actions when the chat's access changes.
+
+Interactive HTML requires Full access in both the current chat and the server's file metadata. The drawer mounts the original document inside an opaque-origin sandbox on **Preview**. A fixed outer frame supplies the content security policy before any authored markup loads and blocks navigation of the contained page to an external URL. Inline scripts, form handlers, fragment changes and reloads work without a Cafe bridge. **Source**, closing the drawer or leaving the chat unmounts the document. Older servers without access metadata and one-time desktop snapshots retain static HTML rendering.
 
 Standalone chats keep their workspace directory on the server. For a saved assistant link with a valid absolute destination outside that directory, the authenticated inspection endpoint returns only an `outside-workspace` classification. It never checks whether that file exists or returns its bytes. File parts, protected paths, missing workspace files and stale or unrelated messages remain unavailable. Absolute links inside the registered workspace keep the usual preview and download behavior.
 

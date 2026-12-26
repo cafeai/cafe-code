@@ -1,3 +1,5 @@
+import { computerUseCaption } from "@cafecode/shared/toolActivity";
+
 /** Compatibility-only filtering for private tools in older provider history.
  * These names do not register tools or grant any runtime capability. */
 export function isArchivedPrivateToolServer(name: string): boolean {
@@ -71,6 +73,13 @@ export function redactCodexDesktopToolPayload(value: unknown, depth = 0): unknow
     typeof item.server === "string" &&
     (item.server === "cua_repl" || isArchivedPrivateToolServer(item.server))
   ) {
+    // Preserve only OpenAI's explicit public title and failure bit. Never
+    // infer a caption from JavaScript, input text, an app title or a result.
+    const title =
+      item.server === "cua_repl" && item.tool === "js" && isRecord(item.arguments)
+        ? computerUseCaption(item.arguments.title)
+        : undefined;
+    const failed = item.error || (isRecord(item.result) && item.result.isError === true);
     return {
       id: item.id,
       type: item.type,
@@ -78,9 +87,9 @@ export function redactCodexDesktopToolPayload(value: unknown, depth = 0): unknow
       tool: item.tool,
       status: item.status,
       duration: item.duration,
-      arguments: {},
+      arguments: title ? { title } : {},
       result: null,
-      error: item.error
+      error: failed
         ? { message: item.server === "cua_repl" ? "Computer Use failed." : "Archived tool failed." }
         : null,
     };

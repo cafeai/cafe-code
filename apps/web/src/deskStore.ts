@@ -19,9 +19,11 @@ import {
   type DeskState,
 } from "./deskModel";
 import type { StateStorage } from "./lib/storage";
+import type { ThreadRouteTarget } from "./threadRoutes";
 
 export const DESK_STORAGE_PREFIX = "cafe-code:desk:v1:";
 export const DESK_RESIZE_PERSIST_INTERVAL_MS = 200;
+const MAX_SERVER_RETURN_TARGETS = 64;
 
 export interface DeskStoreState {
   readonly desk: DeskState;
@@ -87,9 +89,27 @@ function browserStorage(): StateStorage | null {
   }
 }
 
+// Standalone editors overlay a pane. Project drafts, like server chats, are tabs.
+type DeskReturnTarget = ThreadRouteTarget | { kind: "editor"; draftId: DraftId };
+
+function deskReturnTarget({
+  desk,
+  focusedThread,
+  activeDraftId,
+}: DeskStoreState): DeskReturnTarget | undefined {
+  // Follow the same visible chat as the route writer. Focus itself ends on switch.
+  if (focusedThread) return { kind: "server", threadRef: focusedThread };
+  if (activeDraftId) return { kind: "editor", draftId: activeDraftId };
+  const key = desk.groups[desk.activeGroupId]?.activeTabKey;
+  return key ? desk.targets[key] : undefined;
+}
+
 /** A separate factory makes storage denial and environment switching testable
  * without providers, authenticated APIs, or the singleton application store. */
 export function createDeskStore(resolveStorage: () => StateStorage | null = browserStorage) {
+  // Saved layouts deliberately omit previews and standalone editors. Remember
+  // just the selected identity in this window while its server is inactive.
+  const returnTargets = new Map<EnvironmentId, DeskReturnTarget>();
   let pendingResize: DeskState | null = null;
   let pendingResizeBase: DeskState | null = null;
   let pendingResizeNotifyStructural = false;
@@ -275,6 +295,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
       // environment, so a delayed callback cannot publish into its successor.
       flushPersistence();
       if (environmentId === null) {
+        returnTargets.clear();
         set({
           desk: createDeskState(),
           draftEditors: {},
@@ -282,6 +303,18 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
           serverDeskRevision: null,
         });
         return;
+      }
+      const target = returnTargets.get(environmentId);
+      returnTargets.delete(environmentId);
+      const current = get();
+      const leaving = deskReturnTarget(current);
+      if (current.desk.environmentId !== null && leaving) {
+        returnTargets.set(current.desk.environmentId, leaving);
+        // A long-lived window can visit and remove many different servers.
+        if (returnTargets.size > MAX_SERVER_RETURN_TARGETS) {
+          const oldest = returnTargets.keys().next().value;
+          if (oldest !== undefined) returnTargets.delete(oldest);
+        }
       }
       let raw: string | null = null;
       try {
@@ -293,10 +326,18 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
       } catch {
         // Storage denial affects persistence, never whether chats can open.
       }
+      const saved = hydrateDesk(raw, environmentId);
+      // Restore before route sync sees the underlying tab. A preview open selects
+      // an existing tab in place and never pins a missing chat. Normal catalog
+      // reconciliation still rejects stale IDs before writing the route.
+      const draftId = target?.kind === "editor" ? target.draftId : null;
       set({
-        desk: hydrateDesk(raw, environmentId),
-        draftEditors: {},
-        activeDraftId: null,
+        desk:
+          target && target.kind !== "editor"
+            ? reduceDesk(saved, { type: "open", target, preview: true })
+            : saved,
+        draftEditors: draftId ? { [draftId]: { draftId, groupId: saved.activeGroupId } } : {},
+        activeDraftId: draftId,
         serverDeskRevision: null,
       });
     },

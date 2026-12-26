@@ -87,6 +87,11 @@ self.addEventListener("notificationclick", (event) => {
     event.notification.data && typeof event.notification.data.threadPath === "string"
       ? event.notification.data.threadPath
       : "/";
+  // Web Push opens a document, bypassing the in-page notification listener.
+  // Mark only a chat route; the renderer consumes this on arrival.
+  const destination = /^\/[^/?#\\]+\/[^/?#\\]+$/.test(threadPath)
+    ? `${threadPath}?fromNotification=1`
+    : "/";
 
   event.waitUntil(
     (async () => {
@@ -99,7 +104,7 @@ self.addEventListener("notificationclick", (event) => {
           await client.focus();
           if ("navigate" in client) {
             try {
-              await client.navigate(threadPath);
+              await client.navigate(destination);
             } catch {
               // Navigation can be refused (cross-origin redirects, detached
               // clients); focusing the app is still the right outcome.
@@ -108,7 +113,7 @@ self.addEventListener("notificationclick", (event) => {
           return;
         }
       }
-      await self.clients.openWindow(threadPath);
+      await self.clients.openWindow(destination);
     })(),
   );
 });

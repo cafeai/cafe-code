@@ -1,5 +1,9 @@
 # Axiom provider
 
+This guide describes the existing adapter. See the
+[AstreaAI integration plan](astreaai-integration-plan.md) for the 0.2.4
+compatibility gaps, proposed rename and encrypted content storage.
+
 Cafe connects to a separately installed native AxiomCLI using
 `axiomcli acp --frontend desktop-chat` for new interactive chats. AxiomCLI owns account credentials, its account-local
 native conversation history, tool policy, provider encryption and cryptographic

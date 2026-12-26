@@ -5,7 +5,10 @@ import { memo, useState } from "react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { CircleAlertIcon, XIcon } from "lucide-react";
 import { formatProviderDriverKindLabel } from "../../providerModels";
-import { getProviderCredentialExpiryPresentation } from "../settings/providerStatus";
+import {
+  getClaudeSignInWarning,
+  getProviderCredentialExpiryPresentation,
+} from "../settings/providerStatus";
 
 export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   status,
@@ -20,6 +23,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   if (!status || status.status === "disabled" || (status.status === "ready" && !expiry))
     return null;
   const expiryOnly = status.status === "ready" && expiry !== null;
+  const signInWarning = getClaudeSignInWarning(status, uiLocale);
 
   // Health checks can refresh checkedAt while reporting the same actionable
   // state. Keep a dismissal stable across those polls so a transient provider
@@ -33,14 +37,18 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   // provider's own explanation when it supplied one.
   const title = expiryOnly
     ? expiry.headline
-    : status.status === "error"
-      ? uiText("{provider} unavailable", { provider: providerLabel }, undefined, uiLocale)
-      : uiText("{provider} limited", { provider: providerLabel }, undefined, uiLocale);
+    : signInWarning
+      ? uiText("{provider} sign-in not verified", { provider: providerLabel }, undefined, uiLocale)
+      : status.status === "error"
+        ? uiText("{provider} unavailable", { provider: providerLabel }, undefined, uiLocale)
+        : uiText("{provider} limited", { provider: providerLabel }, undefined, uiLocale);
   const message = expiryOnly
     ? expiry.detail
-    : [status.message?.trim(), status.status === "warning" ? expiry?.detail : null]
-        .filter(Boolean)
-        .join(" ") || null;
+    : signInWarning
+      ? signInWarning.detail
+      : [status.message?.trim(), status.status === "warning" ? expiry?.detail : null]
+          .filter(Boolean)
+          .join(" ") || null;
 
   if (isDismissed) {
     return null;

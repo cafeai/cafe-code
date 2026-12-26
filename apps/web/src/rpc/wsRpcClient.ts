@@ -102,6 +102,10 @@ export interface WsRpcClient {
   readonly server: {
     readonly usageReset: RpcUnaryMethod<typeof WS_METHODS.serverUsageReset>;
     readonly getMcpStatus: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetMcpStatus>;
+    readonly subscribeComputerUse: RpcInputStreamMethod<
+      typeof WS_METHODS.serverSubscribeComputerUse
+    >;
+    readonly clearComputerUse: RpcUnaryMethod<typeof WS_METHODS.serverClearComputerUse>;
     readonly listGlobalMcp: (
       input?: Parameters<RpcUnaryMethod<typeof WS_METHODS.globalMcpList>>[0],
     ) => ReturnType<RpcUnaryMethod<typeof WS_METHODS.globalMcpList>>;
@@ -321,6 +325,14 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) => client[WS_METHODS.providerResolveInteractionUrl](input)),
       getConfig: () => transport.request((client) => client[WS_METHODS.serverGetConfig]({})),
       getMcpStatus: () => transport.request((client) => client[WS_METHODS.serverGetMcpStatus]({})),
+      subscribeComputerUse: (input, listener, options) =>
+        transport.subscribe(
+          (client) => client[WS_METHODS.serverSubscribeComputerUse](input),
+          listener,
+          { ...options, tag: WS_METHODS.serverSubscribeComputerUse },
+        ),
+      clearComputerUse: (input) =>
+        transport.request((client) => client[WS_METHODS.serverClearComputerUse](input)),
       listGlobalMcp: (input = {}) =>
         transport.request((client) => client[WS_METHODS.globalMcpList](input)),
       saveGlobalMcp: (input) =>

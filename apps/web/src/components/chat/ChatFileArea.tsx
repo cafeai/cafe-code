@@ -37,12 +37,14 @@ interface OpenPreview {
 export function ChatFileArea({
   environmentId,
   threadId,
+  fullAccess,
   visible,
   preview,
   children,
 }: {
   environmentId: EnvironmentId;
   threadId: string;
+  fullAccess: boolean;
   visible: boolean;
   preview: boolean | null;
   children: ReactNode;
@@ -60,17 +62,18 @@ export function ChatFileArea({
     selected.file.request.threadId === threadId
       ? selected
       : null;
-  // Retire pending menus and transfers on pane reuse, even when the visible
-  // chat has the same thread ID on another server. Never key the chat itself.
-  const [scope, setScope] = useState({ environmentId, threadId, visible });
+  // Retire the document and pending actions on access changes or pane reuse,
+  // even for the same thread ID on another server. Never key the chat itself.
+  const [scope, setScope] = useState({ environmentId, threadId, fullAccess, visible });
   const current = useRef<typeof scope | null>(null);
   const pending = useRef<AbortController | null>(null);
   if (
     scope.environmentId !== environmentId ||
     scope.threadId !== threadId ||
+    scope.fullAccess !== fullAccess ||
     scope.visible !== visible
   ) {
-    setScope({ environmentId, threadId, visible });
+    setScope({ environmentId, threadId, fullAccess, visible });
     setSelected(null);
     setExpanded(false);
   }
@@ -197,6 +200,7 @@ export function ChatFileArea({
               <ChatFileDrawer
                 key={active.id}
                 file={active.file}
+                fullAccess={fullAccess}
                 initialOutside={active.outside}
                 expanded={expanded}
                 narrow={narrow}

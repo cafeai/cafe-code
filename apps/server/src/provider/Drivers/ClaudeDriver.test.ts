@@ -28,6 +28,9 @@ import { claudeCommandsConfigurationKey } from "../claudeCommands.ts";
 import { readBoundProviderCommands } from "../providerCommandsSubscription.ts";
 import { deterministicProviderProbePhaseOffsetMs } from "../providerProbePolicy.ts";
 import { NoOpProviderEventLoggers, ProviderEventLoggers } from "../Layers/ProviderEventLoggers.ts";
+import type { ClaudeAdapterLiveOptions } from "../Layers/ClaudeAdapter.ts";
+import type { ClaudeCapabilitiesResult } from "../Layers/ClaudeProvider.ts";
+import { mergeProviderSnapshot } from "../Layers/ProviderRegistry.ts";
 import { deriveProviderInstanceConfigMap } from "../Layers/ProviderInstanceRegistryHydration.ts";
 import { makeProviderInstanceRegistry } from "../Layers/ProviderInstanceRegistryLive.ts";
 import { ClaudeDriver } from "./ClaudeDriver.ts";
@@ -35,6 +38,7 @@ import { ClaudeDriver } from "./ClaudeDriver.ts";
 type ProbeClaudeCapabilitiesFn =
   (typeof import("../Layers/ClaudeProvider.ts"))["probeClaudeCapabilities"];
 let probeCapabilitiesOverride: ProbeClaudeCapabilitiesFn | undefined;
+let getModelCapabilities: ClaudeAdapterLiveOptions["getModelCapabilities"];
 
 vi.mock("../Layers/ClaudeProvider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../Layers/ClaudeProvider.ts")>();
@@ -54,8 +58,9 @@ vi.mock("../Layers/ClaudeAdapter.ts", async (importOriginal) => {
     makeClaudeAdapter: (
       settings: Parameters<typeof actual.makeClaudeAdapter>[0],
       options?: Parameters<typeof actual.makeClaudeAdapter>[1],
-    ) =>
-      actual.makeClaudeAdapter(settings, {
+    ) => {
+      getModelCapabilities = options?.getModelCapabilities;
+      return actual.makeClaudeAdapter(settings, {
         ...options,
         createQuery: () => {
           let resolveEnd: (() => void) | undefined;
@@ -81,7 +86,8 @@ vi.mock("../Layers/ClaudeAdapter.ts", async (importOriginal) => {
             waitForExit: () => ended,
           };
         },
-      }),
+      });
+    },
   };
 });
 
@@ -382,59 +388,244 @@ describe("ClaudeDriver continuation group key", () => {
   );
 });
 
+function authenticatedClaude(email: string): ClaudeCapabilitiesResult {
+  return {
+    kind: "success",
+    capabilities: {
+      email,
+      subscriptionType: "max",
+      tokenSource: "oauth",
+      apiProvider: "firstParty",
+      slashCommands: [{ name: "native-review" }],
+      models: [
+        { value: "native-only", displayName: "Native only" },
+        { value: "claude-opus-5-6", displayName: "Opus", supportsFastMode: false },
+      ],
+    },
+  };
+}
+
+const probeInstanceId = ProviderInstanceId.make("claude_periodic_ttl_test");
+
+const makeProbeDriver = (version: () => string, versionDelay = 0) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-ttl-" });
+    const customHome = path.join(tmpDir, "claude-home");
+    // A native Windows path reaches the fake spawner without a PATH search for a real executable.
+    const mockBinary = path.join(
+      tmpDir,
+      process.platform === "win32" ? "mock-claude.exe" : "mock-claude",
+    );
+    const encoder = new TextEncoder();
+
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.gen(function* () {
+        if (versionDelay) yield* Effect.sleep(Duration.millis(versionDelay));
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          stdin: Sink.drain,
+          stdout: Stream.make(encoder.encode(version() + " (Claude Code)\n")),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      }),
+    );
+
+    return yield* ClaudeDriver.create({
+      instanceId: probeInstanceId,
+      displayName: "Claude",
+      enabled: true,
+      environment: [],
+      config: {
+        ...ClaudeDriver.defaultConfig(),
+        binaryPath: mockBinary,
+        homePath: customHome,
+      },
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(tmpDir, tmpDir),
+          Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers),
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          TestHttpClientLive,
+        ),
+      ),
+    );
+  });
+
 describe("ClaudeDriver periodic capabilities probe TTL", () => {
+  it.effect(
+    "requires a real successful check, tolerates two deadlines and expires discovery on the third",
+    () =>
+      Effect.gen(function* () {
+        let probes = 0;
+        let result: ClaudeCapabilitiesResult = { kind: "timeout" };
+        probeCapabilitiesOverride = () =>
+          Effect.sync(() => {
+            probes++;
+            return result;
+          });
+        const { snapshot } = yield* makeProbeDriver(() => "2.1.358");
+        const cold = yield* snapshot.refresh;
+        expect(cold.auth.status).toBe("unknown");
+        expect(cold.status).toBe("warning");
+        expect(cold.probePhases?.at(-1)?.outcome).toBe("timeout");
+        result = authenticatedClaude("first@example.test");
+        const initial = yield* snapshot.refresh;
+        expect(initial.auth.status).toBe("authenticated");
+
+        // Miss a manual check just before the next periodic tick. That tick
+        // must launch another query, not replay the previous missed deadline.
+        const period = 300_000;
+        yield* TestClock.adjust(
+          period + deterministicProviderProbePhaseOffsetMs(probeInstanceId, period) - 1_000,
+        );
+        result = { kind: "timeout" };
+        const first = yield* snapshot.refresh;
+        expect(probes).toBe(3);
+        yield* TestClock.adjust(1_000);
+        const second = yield* snapshot.getCurrentSnapshot!;
+        expect(probes).toBe(4);
+        for (const retained of [first, second]) {
+          expect(retained.auth).toEqual(initial.auth);
+          expect(retained.models).toBe(initial.models);
+          expect(retained.checkedAt).toBe(initial.checkedAt);
+          expect(retained.status).toBe("ready");
+        }
+        expect(second.probeDiagnostics?.consecutiveInconclusiveCount).toBe(2);
+        const older = {
+          ...initial,
+          auth: { ...initial.auth, email: "older@example.test" },
+          models: [],
+          slashCommands: [],
+        };
+        const published = mergeProviderSnapshot(older, second);
+        expect(published.auth).toEqual(initial.auth);
+        expect(published.models).toEqual(initial.models);
+        expect(published.slashCommands).toEqual(initial.slashCommands);
+        yield* TestClock.adjust(1);
+        const third = yield* snapshot.refresh;
+        expect(third.probeDiagnostics?.consecutiveInconclusiveCount).toBe(3);
+        for (const exposed of [third, mergeProviderSnapshot(second, third)]) {
+          expect(exposed.status).toBe("warning");
+          expect(exposed.auth).toEqual({ status: "unknown" });
+          expect(exposed.message).toContain("timed out");
+          expect(exposed.models.some((model) => model.slug === "native-only")).toBe(false);
+          expect(exposed.slashCommands).toEqual([]);
+        }
+        expect(
+          (yield* getModelCapabilities!("claude-opus-5-6")).optionDescriptors?.some(
+            (descriptor) => descriptor.id === "fastMode",
+          ),
+        ).toBe(true);
+        result = authenticatedClaude("new@example.test");
+        const recovered = yield* snapshot.refresh;
+        expect(recovered.auth.email).toBe("new@example.test");
+        expect(recovered.probeDiagnostics?.consecutiveInconclusiveCount).toBe(0);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            probeCapabilitiesOverride = undefined;
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+      ),
+  );
+
+  it.effect(
+    "never treats a changed CLI, rejected login, SDK error or missing account as a transient timeout",
+    () =>
+      Effect.gen(function* () {
+        let version = "2.1.358";
+        const { snapshot } = yield* makeProbeDriver(() => version);
+        const refresh = (result: ClaudeCapabilitiesResult) => {
+          probeCapabilitiesOverride = () => Effect.succeed(result);
+          return snapshot.refresh;
+        };
+        const healthy = authenticatedClaude("known@example.test");
+        yield* refresh(healthy);
+        version = "2.1.301";
+        const downgraded = yield* refresh({ kind: "timeout" });
+        expect(downgraded.status).toBe("warning");
+        expect(downgraded.auth.status).toBe("unknown");
+        expect(downgraded.models.some((row) => row.slug === "claude-opus-5-6")).toBe(false);
+
+        const empty = {
+          email: undefined,
+          tokenSource: undefined,
+          subscriptionType: undefined,
+          slashCommands: [],
+          models: [{ value: "claude-opus-5-6", displayName: "Opus", supportsFastMode: false }],
+        };
+        version = "2.1.358";
+        yield* refresh(healthy);
+        const missing = yield* refresh({ kind: "success", capabilities: empty });
+        expect(missing.status).toBe("warning");
+        expect(missing.auth.status).toBe("unknown");
+        expect(missing.probePhases?.at(-1)?.outcome).toBe("success");
+        expect(
+          (yield* getModelCapabilities!("claude-opus-5-6")).optionDescriptors?.some(
+            (descriptor) => descriptor.id === "fastMode",
+          ),
+        ).toBe(false);
+        const afterMissing = yield* refresh({ kind: "timeout" });
+        expect(afterMissing.auth.status).toBe("unknown");
+        expect(afterMissing.status).toBe("warning");
+        yield* refresh(healthy);
+        const failed = yield* refresh({ kind: "error" });
+        expect(failed.status).toBe("warning");
+        expect(failed.auth.status).toBe("unknown");
+        expect(failed.probePhases?.at(-1)?.outcome).toBe("error");
+        yield* refresh(healthy);
+        yield* refresh({ kind: "timeout" });
+        const signedOut = yield* refresh({
+          kind: "success",
+          capabilities: { ...empty, apiProvider: "firstParty", tokenSource: "none" },
+        });
+        expect(signedOut.status).toBe("error");
+        expect(signedOut.auth.status).toBe("unauthenticated");
+        expect(signedOut.probeDiagnostics?.consecutiveInconclusiveCount).toBe(0);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            probeCapabilitiesOverride = undefined;
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+      ),
+  );
+
   it.effect(
     "refreshes capabilities on every 5-minute periodic tick and recovers from a timed-out probe on the next tick",
     () =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-driver-ttl-" });
-        const customHome = path.join(tmpDir, "claude-home");
-        // A native Windows path reaches the fake spawner without a PATH search for a real executable.
-        const mockBinary = path.join(
-          tmpDir,
-          process.platform === "win32" ? "mock-claude.exe" : "mock-claude",
-        );
-        const instanceId = ProviderInstanceId.make("claude_periodic_ttl_test");
         const refreshIntervalMs = 5 * 60_000;
         const phaseOffsetMs = deterministicProviderProbePhaseOffsetMs(
-          instanceId,
+          probeInstanceId,
           refreshIntervalMs,
         );
-        const encoder = new TextEncoder();
-
-        const spawner = ChildProcessSpawner.make(() =>
-          Effect.gen(function* () {
-            yield* Effect.sleep(Duration.millis(50));
-            return ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(1),
-              stdin: Sink.drain,
-              stdout: Stream.make(encoder.encode("2.1.301 (Claude Code)\n")),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            });
-          }),
-        );
-
         let probeCalls = 0;
         const scriptedProbes: ReadonlyArray<{
           readonly durationMs: number;
           readonly email?: string;
         }> = [
           { durationMs: 1_000, email: "initial@example.test" },
-          { durationMs: 8_000 }, // timed-out capabilities probe -> returns undefined
+          { durationMs: 8_000 }, // timed-out capabilities probe
           { durationMs: 1_000, email: "recovered@example.test" },
           { durationMs: 1_000, email: "refreshed@example.test" },
           { durationMs: 1_000, email: "manual@example.test" },
         ];
-        probeCapabilitiesOverride = (() =>
+        probeCapabilitiesOverride = () =>
           Effect.gen(function* () {
             const index = probeCalls++;
             const step = scriptedProbes[index] ?? {
@@ -442,37 +633,12 @@ describe("ClaudeDriver periodic capabilities probe TTL", () => {
               email: `extra-${index}@example.test`,
             };
             yield* Effect.sleep(Duration.millis(step.durationMs));
-            if (step.email === undefined) {
-              return undefined;
-            }
-            return {
-              email: step.email,
-              subscriptionType: "max",
-              tokenSource: "oauth",
-              slashCommands: [],
-            };
-          })) as ProbeClaudeCapabilitiesFn;
+            return step.email === undefined
+              ? { kind: "timeout" as const }
+              : authenticatedClaude(step.email);
+          });
 
-        const claude = yield* ClaudeDriver.create({
-          instanceId,
-          displayName: "Claude",
-          enabled: true,
-          environment: [],
-          config: {
-            ...ClaudeDriver.defaultConfig(),
-            binaryPath: mockBinary,
-            homePath: customHome,
-          },
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              ServerConfig.layerTest(tmpDir, tmpDir),
-              Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers),
-              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              TestHttpClientLive,
-            ),
-          ),
-        );
+        const claude = yield* makeProbeDriver(() => "2.1.358", 50);
 
         // External initial refresh policy: nothing runs until refresh is admitted.
         expect(probeCalls).toBe(0);
@@ -491,8 +657,26 @@ describe("ClaudeDriver periodic capabilities probe TTL", () => {
         yield* TestClock.adjust(Duration.millis(1_000 + 50 + 8_000));
         expect(probeCalls).toBe(2);
         const afterTimeout = yield* claude.snapshot.getCurrentSnapshot!;
-        expect(afterTimeout.status).toBe("warning");
-        expect(afterTimeout.auth.status).toBe("unknown");
+        expect(afterTimeout.status).toBe("ready");
+        expect(afterTimeout.auth).toEqual(initial.auth);
+        expect(afterTimeout.checkedAt).toBe(initial.checkedAt);
+        expect(afterTimeout.message).toBeUndefined();
+        expect(afterTimeout.probeDiagnostics).toMatchObject({
+          lastOutcome: "inconclusive",
+          consecutiveInconclusiveCount: 1,
+        });
+        expect(afterTimeout.probePhases).toEqual([
+          { phase: "version", outcome: "success", durationMs: 50 },
+          { phase: "login-status", outcome: "timeout", durationMs: 8_000 },
+        ]);
+        expect(afterTimeout.models).toEqual(initial.models);
+        expect(afterTimeout.slashCommands).toEqual([{ name: "native-review" }]);
+        expect(afterTimeout.models.some((model) => model.slug === "native-only")).toBe(true);
+        expect(
+          (yield* getModelCapabilities!("claude-opus-5-6")).optionDescriptors?.some(
+            (descriptor) => descriptor.id === "fastMode",
+          ),
+        ).toBe(false);
 
         // Periodic tick 2 fires 5 minutes after tick 1's fixed grid start.
         // Because tick 1 spent 8_050ms probing, tick 2 arrives 291_950ms later;
@@ -502,6 +686,7 @@ describe("ClaudeDriver periodic capabilities probe TTL", () => {
         const afterRecovery = yield* claude.snapshot.getCurrentSnapshot!;
         expect(afterRecovery.status).toBe("ready");
         expect(afterRecovery.auth.email).toBe("recovered@example.test");
+        expect(afterRecovery.probeDiagnostics?.consecutiveInconclusiveCount).toBe(0);
 
         // Periodic tick 3 fires 5 minutes after tick 2's fixed grid start and refreshes again.
         yield* TestClock.adjust(Duration.millis(refreshIntervalMs - 1_050 + 1_050));
@@ -599,7 +784,8 @@ describe("ClaudeDriver account changes", () => {
           }),
         );
 
-        probeCapabilitiesOverride = () => Effect.succeed(undefined);
+        probeCapabilitiesOverride = () =>
+          Effect.succeed(authenticatedClaude("previous@example.test"));
         const claude = yield* ClaudeDriver.create({
           instanceId,
           displayName: "Claude",
@@ -621,10 +807,20 @@ describe("ClaudeDriver account changes", () => {
           ),
         );
 
+        const previous = yield* claude.snapshot.refresh;
+        expect(previous.auth.email).toBe("previous@example.test");
         const before = yield* claude.readAccountQuota!;
         expect(before.report).not.toBeNull();
         expect(before.isCurrent?.()).toBe(true);
+        probeCapabilitiesOverride = () => Effect.succeed({ kind: "timeout" });
         expect(yield* claude.adapter.login!()).toBe("authenticated");
+        const current = yield* claude.snapshot.getCurrentSnapshot!;
+        for (const snapshot of [current, mergeProviderSnapshot(previous, current)]) {
+          expect(snapshot.status).toBe("warning");
+          expect(snapshot.auth).toEqual({ status: "unknown" });
+          expect(snapshot.models.some((model) => model.slug === "native-only")).toBe(false);
+          expect(snapshot.slashCommands).toEqual([]);
+        }
         expect(before.isCurrent?.()).toBe(false);
         expect((yield* claude.readAccountQuota!).report).toBeNull();
       }).pipe(

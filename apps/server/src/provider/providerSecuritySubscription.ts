@@ -1,7 +1,5 @@
 import type { ProviderSecurityInput, ProviderSecurityResult } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
-import * as Queue from "effect/Queue";
-import * as Stream from "effect/Stream";
 
 export interface ProviderSecurityAuthority {
   readonly key: string;
@@ -30,35 +28,3 @@ export const readOwnedProviderSecurity = (
       return { report: null };
     return result;
   });
-
-export const subscribeProviderSecurity = (
-  read: Effect.Effect<ProviderSecurityResult>,
-  invalidations: readonly Stream.Stream<unknown>[],
-) =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const queue = yield* Queue.sliding<void>(1);
-      yield* Effect.addFinalizer(() => Queue.shutdown(queue));
-      let generation = 0;
-      for (const source of invalidations)
-        yield* Stream.runForEach(source, () =>
-          Effect.sync(() => {
-            generation++;
-          }).pipe(Effect.andThen(Queue.offer(queue, undefined))),
-        ).pipe(Effect.forkScoped({ startImmediately: true }));
-      yield* Queue.offer(queue, undefined);
-      return Stream.fromQueue(queue).pipe(
-        Stream.mapEffect(() =>
-          Effect.gen(function* () {
-            const started = generation;
-            const result = yield* read.pipe(
-              Effect.timeout(5_000),
-              Effect.catchCause(() => Effect.succeed({ report: null })),
-            );
-            return started === generation ? result : { report: null };
-          }),
-        ),
-        Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
-      );
-    }),
-  );

@@ -19,6 +19,22 @@ const TOOL_ARGUMENT_PREVIEW_MAX_DEPTH = 4;
 const TOOL_ARGUMENT_PREVIEW_MAX_KEYS = 16;
 const TOOL_ARGUMENT_PREVIEW_MAX_ARRAY_ITEMS = 12;
 
+// cua_repl.js has a dedicated, model-written public caption. Only admit a
+// short line of prose. A path, URL, code fragment, control, credential-shaped
+// value or oversized title loses the whole caption, never just its suffix.
+export function computerUseCaption(value: unknown): string | undefined {
+  if (
+    typeof value !== "string" ||
+    value.length > 120 ||
+    !/^\p{L}[\p{L}\p{M}\p{N} '’–—,-]*$/u.test(value) ||
+    /(?:[A-Za-z0-9-]{24}|\d{5}|\b(?:bearer|authorization|password|passcode|secret|token|api[ -]?key|otp|sk-\w+|ghp)\b)/iu.test(
+      value,
+    )
+  )
+    return;
+  return value.trim().replace(/ +/gu, " ");
+}
+
 function isSensitiveToolArgumentKey(key: string): boolean {
   const normalized = key.replace(/[^a-z0-9]/giu, "").toLowerCase();
   return (

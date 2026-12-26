@@ -33,8 +33,8 @@ export const hasConclusiveProviderAuthState = (snapshot: ServerProvider): boolea
 
 /**
  * Preserve only the provider/auth presentation that an inconclusive probe
- * could not authoritatively replace. Fresh installation/version/model data
- * still lands, while account-scoped usage remains bound to the same retained
+ * could not authoritatively replace. Fresh installation/version data still
+ * lands, while account-scoped usage remains bound to the same retained
  * auth identity. The timeout's human-facing warning is deliberately omitted;
  * its classified occurrence remains visible in the redacted diagnostics.
  */
@@ -47,12 +47,24 @@ export const retainConclusiveProviderState = (
     accountRateLimits: _inconclusiveRateLimits,
     ...inconclusiveWithoutPresentation
   } = inconclusive;
+  // Claude discovers models, native option restrictions and commands in
+  // the same handshake as the login. A timeout discovered none of them.
+  const retainClaudeDiscovery =
+    previous.driver === "claudeAgent" &&
+    inconclusive.driver === previous.driver &&
+    previous.instanceId === inconclusive.instanceId &&
+    previous.auth.status === "authenticated" &&
+    previous.version !== null &&
+    previous.version === inconclusive.version;
   return {
     ...inconclusiveWithoutPresentation,
     status: previous.status,
     // Retain the authenticated label under this existing bounded policy;
     // native query expiry is reprojected only by its still-live owning driver.
     auth: withoutClaudeCredentialExpiry(previous).auth,
+    ...(retainClaudeDiscovery
+      ? { models: previous.models, slashCommands: previous.slashCommands }
+      : {}),
     // `checkedAt` describes the public status/auth assertion. Keep its last
     // conclusive timestamp; the separate probe diagnostics record exactly
     // when the inconclusive attempt ran and how long it took.

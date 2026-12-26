@@ -206,32 +206,63 @@ private final class Power {
     }
 }
 
-/** Display sleep and system sleep are different native operations. In
- * particular, suppressing clamshell system sleep need not darken the internal
- * panel when no external monitor is connected. Use the same transient request
- * as Apple's `pmset displaysleepnow`, not brightness or display configuration.
- * Those would need persistent restoration and can strand a dark display.
- * https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.m
- */
+// A lid override can leave the panel fully lit. The system's signed pmset
+// has com.apple.private.SkyLight.displaycontrol. Resolving its private SPI
+// from this process does not give us the same authority. Keep the command
+// fixed, unprivileged and transient. Never touch brightness or saved settings.
 private final class LidDisplay {
     let power: Power
     var requestedSleep = false
+    private enum SleepCheck {
+        case inactive, waiting(until: Double), overdue, asleep
+    }
+    private var sleepCheck = SleepCheck.inactive
     var inventoryRefused = false
-    var framework: UnsafeMutableRawPointer?
     init(_ power: Power) { self.power = power }
-    deinit { if let framework { dlclose(framework) } }
 
     func refused(_ phase: String) {
+        #if KEEP_AWAKE_TEST
+        // Fake transitions must never look like hardware observations in
+        // the user's unified log.
+        if mockRoot != nil { emit(["event": "test-display-refused", "phase": phase]); return }
+        #endif
         // Fixed, content-free phases only. Display control is optional; a
         // refusal must not release healthy work's separate system-sleep lease.
         switch phase {
         case "inventory": displayLog.warning("Display inventory unavailable; keeping the work lease")
         case "sleep": displayLog.warning("Display idle request refused; keeping the work lease")
+        case "unconfirmed": displayLog.warning("Built-in display sleep not confirmed after request")
         default: displayLog.warning("Display wake request refused; normal input wake remains available")
         }
-        #if KEEP_AWAKE_TEST
-        if mockRoot != nil { emit(["event": "test-display-refused", "phase": phase]) }
-        #endif
+    }
+
+    // pmset can report errors on stderr and still exit zero. Check on existing
+    // ticks. A late idle sleep and the first subsequent wake are useful for
+    // diagnosis, but neither authorizes another command or unbounded logging.
+    // https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.m
+    private func checkSleep(lid: Bool?, inventory: DisplayInventory) {
+        if lid == false || inventory == .external { sleepCheck = .inactive; return }
+        switch sleepCheck {
+        case .inactive: return
+        case .waiting, .overdue:
+            if inventory == .builtinAsleep {
+                sleepCheck = .asleep
+                #if KEEP_AWAKE_TEST
+                if mockRoot != nil { emit(["event": "test-display-confirmed"]); return }
+                #endif
+                displayLog.notice("Built-in display sleep confirmed with lid closed")
+            } else if case let .waiting(deadline) = sleepCheck, leaseNow() >= deadline {
+                sleepCheck = .overdue
+                refused("unconfirmed")
+            }
+        case .asleep:
+            guard inventory == .builtinAwake else { return }
+            sleepCheck = .inactive
+            #if KEEP_AWAKE_TEST
+            if mockRoot != nil { emit(["event": "test-display-relit"]); return }
+            #endif
+            displayLog.notice("Built-in display woke with lid closed")
+        }
     }
 
     #if KEEP_AWAKE_TEST
@@ -270,15 +301,31 @@ private final class LidDisplay {
         return value as? Bool
     }
 
-    func internalDisplayOnly() -> Bool? {
+    enum DisplayInventory {
+        case unknown, external, builtinAwake, builtinAsleep
+
+        var internalOnly: Bool? {
+            switch self {
+            case .unknown: return nil
+            case .external: return false
+            case .builtinAwake, .builtinAsleep: return true
+            }
+        }
+    }
+
+    func displayInventory() -> DisplayInventory {
         #if KEEP_AWAKE_TEST
         if mockRoot != nil {
             if mockValue("external-displays") == "refused" {
                 if !inventoryRefused { inventoryRefused = true; refused("inventory") }
-                return nil
+                return .unknown
             }
             inventoryRefused = false
-            switch mockValue("external-displays") { case "no": return true; case "yes": return false; default: return nil }
+            switch mockValue("external-displays") {
+            case "no": return mockValue("display-state") == "0" ? .builtinAsleep : .builtinAwake
+            case "yes": return .external
+            default: return .unknown
+            }
         }
         #endif
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
@@ -286,47 +333,108 @@ private final class LidDisplay {
         guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success,
               count <= ids.count else {
             if !inventoryRefused { inventoryRefused = true; refused("inventory") }
-            return nil
+            return .unknown
         }
         inventoryRefused = false
-        // RequestDisplaysIdle affects all displays. Admit only an observed
-        // built-in-only topology; this snapshot cannot make hotplug atomic.
-        // macOS retains its ordinary clamshell handling with other monitors.
-        return count > 0 ? ids.prefix(Int(count)).allSatisfy { CGDisplayIsBuiltin($0) != 0 } : nil
+        guard count > 0 else { return .unknown }
+        // displaysleepnow affects every display. Never blank another monitor,
+        // including a mirror. A sleeping panel remains on the online list.
+        let online = ids.prefix(Int(count))
+        guard online.allSatisfy({ CGDisplayIsBuiltin($0) != 0 && CGDisplayIsInMirrorSet($0) == 0 }) else { return .external }
+        return online.allSatisfy { CGDisplayIsAsleep($0) != 0 } ? .builtinAsleep : .builtinAwake
     }
 
-    func modernDisplayIdle() throws -> Bool {
-        #if KEEP_AWAKE_TEST
-        if mockRoot != nil {
-            if mockValue("display-refused") == "yes" || mockValue("display-primary-refused") == "yes" { return false }
-            try mockAction("sleep"); return true
-        }
-        #endif
-        // Newer macOS, including Apple Silicon, uses the display manager.
-        // Resolve its one-shot SPI from a fixed OS framework; no PATH command
-        // or detached display-control child can outlive this exact worker.
-        if framework == nil {
-            framework = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL)
-        }
-        if let framework, let symbol = dlsym(framework, "SLSDisplayManagerRequestDisplaysIdle") {
-            typealias RequestIdle = @convention(c) () -> Int32
-            let request = unsafeBitCast(symbol, to: RequestIdle.self)
-            return request() == CGError.success.rawValue
-        }
-        return false
+    // Dispatch cannot consume the supervisor's EOF during synchronous native
+    // IO. Watch the private pipe for hangup/error without reading a renewal
+    // or treating buffered bytes as permission to extend this lease.
+    func supervisorConnected(waitMilliseconds: Int32 = 0) -> Bool {
+        // Darwin ignores a zero events mask on a pipe, even after EOF.
+        // POLLHUP also catches a close with unconsumed data still queued.
+        var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLHUP), revents: 0)
+        return Darwin.poll(&input, 1, waitMilliseconds) == 0
     }
 
-    func sleepDisplay() throws {
-        if try modernDisplayIdle() { return }
+    // A false result means no child was started. Once started, join this
+    // exact child before issuing a wake or completing worker retirement.
+    func runDisplaySleep(current: () -> Bool) throws -> Bool {
+        var executable = "/usr/bin/pmset"
+        var argument = "displaysleepnow"
         #if KEEP_AWAKE_TEST
         if mockRoot != nil {
-            if mockValue("display-refused") == "yes" { throw DisplayRefusal() }
-            try mockAction("sleep"); return
+            executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+            argument = "--test-display-command"
+            if mockValue("display-primary-refused") == "yes" { executable = "/dev/null" }
+            if mockValue("display-refused") == "yes" { argument = "--test-display-error" }
+            if mockValue("display-stalled") == "yes" { argument = "--test-display-stall" }
         }
         #endif
-        // Apple's pmset retains this legacy Intel path. It requests immediate
-        // display idle, including over an ordinary idle-display assertion.
-        // Also try it after a refused SkyLight request, not just a missing SPI.
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { return false }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawnattr_init(&attributes) == 0 else { return false }
+        defer { posix_spawnattr_destroy(&attributes) }
+        // No shell, PATH, provider environment, lease lock, or private pipes.
+        guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+              posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0) == 0,
+              posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0) == 0,
+              posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) == 0 else { return false }
+        var arguments = [strdup(executable), strdup(argument), nil]
+        defer { arguments.forEach { free($0) } }
+        var environment: [UnsafeMutablePointer<CChar>?] = [nil]
+        var pid: pid_t = 0
+        guard arguments[0] != nil, arguments[1] != nil, displayInventory() == .builtinAwake,
+              lidClosed() == true, current(), supervisorConnected() else { throw DisplayRefusal() }
+        guard posix_spawn(&pid, executable, &actions, &attributes, &arguments, &environment) == 0 else { return false }
+        #if KEEP_AWAKE_TEST
+        if mockRoot != nil, let born = birth(pid) {
+            emit(["event": "test-display-child", "pid": pid, "seconds": born.0, "micros": born.1])
+        }
+        #endif
+        // Bound this one synchronous operation below the supervisor's one
+        // second close grace. Only an unreaped child can be signalled.
+        let deadline = leaseNow() + 0.5
+        var status: Int32 = 0
+        var connected = true
+        while true {
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid {
+                guard status == 0 else { throw DisplayRefusal() }
+                return true
+            }
+            if result < 0 && errno == EINTR { continue }
+            guard result == 0 else { throw DisplayRefusal() }
+            let timedOut = leaseNow() >= deadline
+            if !connected || timedOut || !current() || lidClosed() != true ||
+                displayInventory().internalOnly != true {
+                _ = Darwin.kill(pid, SIGKILL)
+                while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+                #if KEEP_AWAKE_TEST
+                if mockRoot != nil { emit(["event": "test-display-cancelled", "timedOut": timedOut]) }
+                #endif
+                throw DisplayRefusal()
+            }
+            connected = supervisorConnected(waitMilliseconds: 20)
+        }
+    }
+
+    func sleepDisplay(current: () -> Bool) throws {
+        let launched = try runDisplaySleep(current: current)
+        if !launched {
+            // Only fall back when pmset could not be launched. Never issue a
+            // second action behind a slow or unconfirmed command.
+            guard displayInventory() == .builtinAwake, lidClosed() == true, current(), supervisorConnected() else { throw DisplayRefusal() }
+        }
+        #if KEEP_AWAKE_TEST
+        if mockRoot != nil {
+            if !launched { emit(["event": "test-display-fallback"]) }
+            if mockValue("display-no-effect") != "yes" { try mockAction("sleep") }
+            else { emit(["event": "test-display", "action": "ignored"]) }
+            return
+        }
+        #endif
+        if launched { return }
+        // Legacy Intel display path.
         let display = IORegistryEntryFromPath(kIOMainPortDefault, "IOService:/IOResources/IODisplayWrangler")
         guard display != 0 else { throw DisplayRefusal() }
         defer { IOObjectRelease(display) }
@@ -362,8 +470,9 @@ private final class LidDisplay {
     func update(current: () -> Bool, maySleep: () -> Bool = { true }, observe: ((Bool?, Bool?) throws -> Void)? = nil) throws {
         guard current() else { return }
         let physicalLid = lidClosed()
-        let internalOnly = physicalLid == true ? internalDisplayOnly() : nil
-        try observe?(physicalLid, internalOnly)
+        let inventory = physicalLid == true ? displayInventory() : .unknown
+        try observe?(physicalLid, inventory.internalOnly)
+        checkSleep(lid: physicalLid, inventory: inventory)
         guard let closed = physicalLid else { return }
         if !closed {
             inventoryRefused = false
@@ -373,19 +482,23 @@ private final class LidDisplay {
             requestedSleep = false
             do { try wakeDisplay() } catch is DisplayRefusal { refused("wake"); return }
             try publishSleepOwnership(false)
-        } else if maySleep(), !requestedSleep, internalOnly == true {
+        } else if maySleep(), !requestedSleep, inventory == .builtinAwake {
             // Recheck both native time and the actual lid after display lookup.
             guard current(), lidClosed() == true else { return }
             requestedSleep = true
             try publishSleepOwnership(true)
-            do { try sleepDisplay() } catch is DisplayRefusal { refused("sleep") }
+            do {
+                try sleepDisplay(current: current)
+                sleepCheck = .waiting(until: leaseNow() + 3)
+            } catch is DisplayRefusal { refused("sleep") }
             // Display transitions can change powerd's shared clamshell policy.
             // Reapply only after rechecking exact fresh work, never from a
             // stopped/expired worker or an unowned display callback.
-            if current() { try power.renew(current: current) }
+            if current(), supervisorConnected() { try power.renew(current: current) }
             // A quick open during synchronous native IPC must not leave a
             // delayed sleep request behind the user's physical open event.
             if current(), lidClosed() == false {
+                sleepCheck = .inactive
                 requestedSleep = false
                 do { try wakeDisplay() } catch is DisplayRefusal { refused("wake"); return }
                 try publishSleepOwnership(false)
@@ -649,7 +762,9 @@ private final class Supervisor {
             childLines = Lines(admitted.output, line: { [self] value in
                 guard child?.pid == admitted.pid, let event = value["event"] as? String else { return }
                 #if KEEP_AWAKE_TEST
-                if ["test-display", "test-display-tick", "test-display-refused", "test-power-renewed"].contains(event) { emit(value); return }
+                if ["test-display", "test-display-tick", "test-display-refused", "test-display-confirmed",
+                    "test-display-child", "test-display-cancelled", "test-display-fallback", "test-display-relit",
+                    "test-power-renewed"].contains(event) { emit(value); return }
                 #endif
                 workerHeartbeat = leaseNow()
                 if event == "ready" && !retired && !armed {
@@ -753,6 +868,18 @@ signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN); umask(0o077)
 guard getuid() != 0, getuid() == geteuid() else { emit(["event": "paused", "reason": "native-refused"]); Darwin.exit(1) }
 do {
     #if KEEP_AWAKE_TEST
+    // Exercise the same spawn, isolation, exit and timeout code without
+    // touching the host's display, even on a machine with an active lease.
+    if CommandLine.arguments.count == 2 {
+        switch CommandLine.arguments[1] {
+        case "--test-display-command":
+            guard fcntl(3, F_GETFD) == -1, getenv("PATH") == nil else { Darwin.exit(2) }
+            Darwin.exit(0)
+        case "--test-display-error": Darwin.exit(1)
+        case "--test-display-stall": sleep(10); Darwin.exit(0)
+        default: break
+        }
+    }
     if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--observe",
        let pid = Int32(CommandLine.arguments[2]), let seconds = UInt64(CommandLine.arguments[3]), let micros = UInt64(CommandLine.arguments[4]) {
         func live() -> Bool { guard let actual = birth(pid) else { return false }; return actual.0 == seconds && actual.1 == micros }

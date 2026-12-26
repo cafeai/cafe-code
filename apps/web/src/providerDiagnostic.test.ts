@@ -235,6 +235,32 @@ describe("provider diagnostic received-data presentation", () => {
     expect(details).not.toContain("Copy JSON");
   });
 
+  it("only admits a public Claude refusal key on an attributed root policy error", () => {
+    const payload = {
+      providerDiagnostic: { version: 1, status: "error", subject: { kind: "root" } },
+      providerDiagnosticCategory: "usage-policy",
+      claudeRefusalKey: "frontier_llm",
+    };
+    const read = (overrides: Record<string, unknown>) =>
+      deriveProviderDiagnosticWorkLogRecord(activity({ ...payload, ...overrides }, "runtime.error"))
+        ?.claudeRefusalKey;
+    expect(read({})).toBe("frontier_llm");
+    expect(read({ claudeRefusalKey: "private explanation" })).toBeUndefined();
+    expect(read({ providerDiagnosticCategory: "request-rejected" })).toBeUndefined();
+    expect(
+      read({
+        providerDiagnostic: {
+          ...payload.providerDiagnostic,
+          subject: { kind: "subagent", id: "child" },
+        },
+      }),
+    ).toBeUndefined();
+    expect(read({ providerDiagnostic: undefined })).toBeUndefined();
+    expect(
+      deriveProviderDiagnosticWorkLogRecord(activity(payload))?.claudeRefusalKey,
+    ).toBeUndefined();
+  });
+
   it("names published categories in collapsed labels without provider prose", () => {
     const record = deriveProviderDiagnosticWorkLogRecord(
       activity(

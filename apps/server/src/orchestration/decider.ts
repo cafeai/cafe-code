@@ -1631,7 +1631,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.archive": {
-      yield* requireThreadNotArchived({
+      const owner = yield* requireThreadNotArchived({
         readModel,
         command,
         threadId: command.threadId,
@@ -1639,10 +1639,37 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       const occurredAt = yield* nowIso;
       // Archiving a parent also archives its group members, otherwise live
       // members would vanish beneath a parent the sidebar no longer shows.
-      // Archive never stops sessions, so neither does the cascade.
       const members = collectArchiveClosure(readModel, command.threadId).threads.filter(
         (thread) => thread.id !== command.threadId && thread.archivedAt === null,
       );
+      // The transport can stop the owner's session after archive. Check here,
+      // in command order, even if the menu opened before a turn was accepted.
+      if (
+        [owner, ...members].some(
+          (thread) => threadHasUnsettledTurnStart(thread) || thread.latestTurn?.state === "running",
+        )
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "A chat is still running.",
+        });
+      }
+      const cleanup = command.cleanup;
+      if (
+        cleanup &&
+        (owner.projectId !== cleanup.projectId ||
+          owner.groupId != null ||
+          members.length > 0 ||
+          owner.latestTurn?.state !== "completed" ||
+          owner.latestTurn.turnId !== cleanup.turnId ||
+          owner.latestTurn.completedAt !== cleanup.completedAt ||
+          (owner.queuedFollowUps?.length ?? 0) > 0)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The chat changed after cleanup review.",
+        });
+      }
       const archived = (threadId: OrchestrationThread["id"]): PlannedOrchestrationEvent => ({
         ...withEventBase({
           aggregateKind: "thread",

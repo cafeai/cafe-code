@@ -67,12 +67,11 @@ async function mockDirectory(t) {
 function launch(t, args = [], heartbeat = false) {
   const owner = scope(t);
   if (owner.retired) throw new Error("Native fixture retired");
-  let retire = () => {};
   let resolveDone;
   const done = new Promise((resolve) => {
     resolveDone = resolve;
   });
-  owner.children.push({ retire: () => retire(), done });
+  owner.children.push({ retire, done });
   const child = spawn(executable, args, { shell: false, stdio: ["pipe", "pipe", "ignore"] });
   const events = [];
   const notices = new EventEmitter();
@@ -85,7 +84,7 @@ function launch(t, args = [], heartbeat = false) {
       child.stdin.write(JSON.stringify(typeof command === "string" ? { command } : command) + "\n");
   };
   const stopPings = () => clearInterval(heartbeatTimer);
-  retire = () => {
+  function retire() {
     stopPings();
     if (closed) return;
     child.stdin.end();
@@ -93,7 +92,7 @@ function launch(t, args = [], heartbeat = false) {
     killTimer ??= setTimeout(() => {
       if (!closed) child.kill("SIGKILL");
     }, 2500);
-  };
+  }
   child.stdin.on("error", () => {});
   child.once("error", () => {
     retire();
@@ -302,6 +301,11 @@ try {
         assert.equal(instance.events.filter((value) => value.event === "test-display").length, 0);
         await writeFile(join(path, "lid-state"), "closed");
         assert.equal((await instance.event("test-display")).action, "sleep");
+        await instance.event("test-display-confirmed");
+        assert.equal(
+          instance.events.some((event) => event.event === "test-display-fallback"),
+          false,
+        );
         assert.equal(await readFile(join(path, "display-state"), "utf8"), "0");
         assert.equal(await state(path), "1");
         await instance.event(
@@ -374,7 +378,7 @@ try {
       },
     );
     await test(
-      "a refused modern display request falls back and restores the shared lid bit without dropping work",
+      "an unavailable pmset falls back and restores the shared lid bit without dropping work",
       { timeout: 18000 },
       async (t) => {
         const path = await mockDirectory(t);
@@ -384,7 +388,9 @@ try {
         await writeFile(join(path, "display-resets-lid"), "yes", { mode: 0o600 });
         const instance = launch(t, ["--mock-root", path], true);
         await instance.event("active");
+        await instance.event("test-display-fallback");
         assert.equal((await instance.event("test-display")).action, "sleep");
+        await instance.event("test-display-confirmed");
         assert.equal(await state(path), "1");
         instance.retire();
         assert.equal((await instance.event("stopped")).resetAccepted, true);
@@ -392,6 +398,126 @@ try {
         assert.equal(await state(path), "0");
       },
     );
+    await test(
+      "a successful command that leaves the panel awake is reported once without retrying or dropping work",
+      { timeout: 18000 },
+      async (t) => {
+        const path = await mockDirectory(t);
+        await writeFile(join(path, "lid-state"), "closed", { mode: 0o600 });
+        await writeFile(join(path, "external-displays"), "no", { mode: 0o600 });
+        await writeFile(join(path, "display-no-effect"), "yes", { mode: 0o600 });
+        const instance = launch(t, ["--mock-root", path], true);
+        await instance.event("active");
+        assert.equal((await instance.event("test-display")).action, "ignored");
+        assert.equal((await instance.event("test-display-refused")).phase, "unconfirmed");
+        await instance.event("test-display-tick", 5);
+        assert.equal(instance.events.filter((event) => event.event === "test-display").length, 1);
+        assert.equal(
+          instance.events.filter((event) => event.event === "test-display-refused").length,
+          1,
+        );
+        assert.equal(
+          instance.events.some((event) => event.event === "test-display-confirmed"),
+          false,
+        );
+        assert.equal(
+          instance.events.some((event) => event.event === "test-display-fallback"),
+          false,
+        );
+        assert.equal(await state(path), "1");
+        // A later system idle transition and a wake are observations. They
+        // must not reissue the command or reset its one-per-close budget.
+        await writeFile(join(path, "display-state"), "0");
+        await instance.event("test-display-confirmed");
+        await writeFile(join(path, "display-state"), "1");
+        await instance.event("test-display-relit");
+        await writeFile(join(path, "lid-state"), "open");
+        assert.equal((await instance.event("test-display", 2)).action, "wake");
+        await writeFile(join(path, "display-no-effect"), "no");
+        await writeFile(join(path, "lid-state"), "closed");
+        assert.equal((await instance.event("test-display", 3)).action, "sleep");
+        await instance.event("test-display-confirmed", 2);
+        instance.retire();
+        assert.equal((await instance.done).code, 0);
+        assert.equal(await state(path), "0");
+      },
+    );
+    await test(
+      "a panel already asleep on admission gets neither a display command nor a synthetic wake",
+      { timeout: 18000 },
+      async (t) => {
+        const path = await mockDirectory(t);
+        await writeFile(join(path, "lid-state"), "closed", { mode: 0o600 });
+        await writeFile(join(path, "external-displays"), "no", { mode: 0o600 });
+        await writeFile(join(path, "display-state"), "0", { mode: 0o600 });
+        const instance = launch(t, ["--mock-root", path], true);
+        await instance.event("test-display-tick");
+        await writeFile(join(path, "lid-state"), "open");
+        await instance.event("test-display-tick", 2);
+        instance.retire();
+        assert.equal((await instance.done).code, 0);
+        assert.equal(
+          instance.events.some((event) => event.event === "test-display"),
+          false,
+        );
+        assert.equal(
+          instance.events.some((event) => event.event === "test-display-child"),
+          false,
+        );
+        assert.equal(await readFile(join(path, "display-state"), "utf8"), "0");
+      },
+    );
+    for (const cancellation of ["timeout", "reopen", "hotplug", "retirement"]) {
+      await test(
+        `a stalled display command is reaped on ${cancellation} without a late fallback`,
+        { timeout: 18000 },
+        async (t) => {
+          const path = await mockDirectory(t);
+          await writeFile(join(path, "lid-state"), "closed", { mode: 0o600 });
+          await writeFile(join(path, "external-displays"), "no", { mode: 0o600 });
+          await writeFile(join(path, "display-stalled"), "yes", { mode: 0o600 });
+          const instance = launch(t, ["--mock-root", path], true);
+          const command = await instance.event("test-display-child");
+          if (cancellation === "reopen") await writeFile(join(path, "lid-state"), "open");
+          if (cancellation === "hotplug") await writeFile(join(path, "external-displays"), "yes");
+          if (cancellation === "retirement") instance.retire();
+          assert.equal(
+            (await instance.event("test-display-cancelled")).timedOut,
+            cancellation === "timeout",
+          );
+          assert.equal((await instance.event("test-display-refused")).phase, "sleep");
+          const observer = launch(t, [
+            "--observe",
+            String(command.pid),
+            String(command.seconds),
+            String(command.micros),
+          ]);
+          assert.equal((await observer.event(["observing", "retired"])).event, "retired");
+          await observer.done;
+          if (cancellation !== "retirement") {
+            await instance.event("test-display-tick");
+            assert.equal(await state(path), "1");
+          }
+          instance.retire();
+          assert.equal((await instance.done).code, 0);
+          assert.equal(await state(path), "0");
+          assert.equal(
+            instance.events.some((event) => event.event === "test-display-fallback"),
+            false,
+          );
+          assert.equal(
+            instance.events.filter((event) => event.event === "test-display-child").length,
+            1,
+          );
+          assert.deepEqual(
+            instance.events
+              .filter((event) => event.event === "test-display")
+              .map((event) => event.action),
+            cancellation === "reopen" ? ["wake"] : [],
+          );
+        },
+      );
+    }
     await test(
       "refused display control retains work protection until its actual input expires",
       { timeout: 18000 },

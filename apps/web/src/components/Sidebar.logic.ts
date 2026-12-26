@@ -13,6 +13,7 @@ import {
 import type { SidebarThreadSummary, Thread } from "../types";
 import { cn, isMacPlatform } from "../lib/utils";
 import { isLatestTurnSettled } from "../session-logic";
+import type { ProjectChatList } from "./sidebar/projectChats";
 import type { StandaloneCatalogEntry } from "./sidebar/standaloneNavigation.logic";
 import {
   collectVisibleThreadsFromRoots,
@@ -53,6 +54,8 @@ export type ThreadTraversalDirection = "previous" | "next";
 export type SidebarThreadContextMenuAction =
   | "copy-thread-id"
   | "rename"
+  | "pin"
+  | "unpin"
   | "edit-metadata"
   | "fork"
   | "move"
@@ -68,6 +71,7 @@ export interface SidebarThreadContextMenuItem {
 }
 
 export function buildSidebarThreadContextMenuItems(input: {
+  readonly pinned?: boolean;
   readonly moveDisabled?: boolean;
   readonly debugEnabled: boolean;
   readonly repairRunning: boolean;
@@ -76,6 +80,9 @@ export function buildSidebarThreadContextMenuItems(input: {
   const items: SidebarThreadContextMenuItem[] = [
     { id: "copy-thread-id", label: uiText("Copy chat reference") },
     { id: "rename", label: uiText("Rename chat") },
+    input.pinned
+      ? { id: "unpin", label: uiText("Unpin chat") }
+      : { id: "pin", label: uiText("Pin chat") },
     { id: "edit-metadata", label: uiText("Edit metadata…") },
     { id: "fork", label: uiText("Duplicate chat"), disabled: input.forkDisabled === true },
     { id: "move", label: uiText("Move to project…"), disabled: input.moveDisabled === true },
@@ -704,8 +711,7 @@ export interface VisibleSidebarTopLevelInput {
   readonly shownProjects: readonly { readonly projectKey: string }[];
   readonly hiddenProjectsOpen: boolean;
   readonly hiddenProjects: readonly { readonly projectKey: string }[];
-  readonly threadsByProjectKey: ReadonlyMap<string, readonly SidebarThreadSummary[]>;
-  readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
+  readonly projectChatLists: ReadonlyMap<string, ProjectChatList>;
   readonly projectExpandedById: Readonly<Record<string, boolean>>;
   readonly expandedThreadListsByProject: ReadonlySet<string>;
   readonly threadGroupIndex?: SidebarThreadGroupIndex | undefined;
@@ -729,11 +735,10 @@ export function collectVisibleSidebarTopLevelThreads(
     routeThreadKey,
     shownProjects,
     sidebarThreadPreviewCount,
-    sidebarThreadSortOrder,
     standaloneCatalog,
     standaloneCatalogExpanded,
     standaloneChatsExpanded,
-    threadsByProjectKey,
+    projectChatLists,
     workspaceEnvironmentId,
   } = input;
   const threadGroupIndex = input.threadGroupIndex ?? EMPTY_SIDEBAR_THREAD_GROUP_INDEX;
@@ -760,34 +765,15 @@ export function collectVisibleSidebarTopLevelThreads(
     ? collapsedProjectsSectionProjects
     : [...shownProjects, ...(hiddenProjectsOpen ? hiddenProjects : [])];
   const visibleProjectThreads = visibleProjects.flatMap((project) => {
-    const projectThreads = sortThreads(
-      (threadsByProjectKey.get(project.projectKey) ?? []).filter(
+    const list = projectChatLists.get(project.projectKey);
+    if (!list) return [];
+    if (projectExpandedById[project.projectKey] === false) {
+      return list.recent.filter(
         (thread) =>
-          thread.archivedAt === null &&
-          matchesEnvironment(thread) &&
-          !nestedThreadKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
-      ),
-      sidebarThreadSortOrder,
-    );
-    const projectExpanded = projectExpandedById[project.projectKey] ?? true;
-    const pinnedCollapsedThread =
-      !projectExpanded && activeRootKey
-        ? (projectThreads.find(
-            (thread) =>
-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === activeRootKey,
-          ) ?? null)
-        : null;
-    const shouldShowThreadPanel = projectExpanded || pinnedCollapsedThread !== null;
-    if (!shouldShowThreadPanel) {
-      return [];
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === activeRootKey,
+      );
     }
-    const isThreadListExpanded = expandedThreadListsByProject.has(project.projectKey);
-    const hasOverflowingThreads = projectThreads.length > sidebarThreadPreviewCount;
-    const previewThreads =
-      isThreadListExpanded || !hasOverflowingThreads
-        ? projectThreads
-        : projectThreads.slice(0, sidebarThreadPreviewCount);
-    return pinnedCollapsedThread ? [pinnedCollapsedThread] : previewThreads;
+    return expandedThreadListsByProject.has(project.projectKey) ? list.recent : list.preview;
   });
 
   return [...visibleStandalone, ...visibleProjectThreads];

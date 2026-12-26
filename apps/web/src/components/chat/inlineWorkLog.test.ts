@@ -12,6 +12,7 @@ import { deriveWorkLogEntries } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import {
   checkedWorkSummaries,
+  groupComputerUseEntries,
   placeWorkSlots,
   planWorkSlots,
   workEntryFailed,
@@ -68,6 +69,37 @@ const past: MessagesTimelineRow = {
   summary: { turnId, isHistoricalTurn: true, snapshotEntryCount: 0, previewEntries: [] },
 };
 describe("chronological history", () => {
+  it("folds adjacent, identical computer calls at display time without swallowing failures or turn boundaries", () => {
+    const item = {
+      ...summary(0, 10, 1).preview[0]!,
+      itemType: "mcp_tool_call",
+      toolName: "cua_repl.js",
+      detail: "Inspecting the window",
+    };
+    const saved = workPreview({ ...summary(0, 10, 1), preview: [item] }, [], new Set());
+    const entry = saved.entries[0]!;
+    expect(entry.codexMcp).toMatchObject({
+      action: "computer_use",
+      state: "completed",
+      preview: item.detail,
+    });
+    const entries = [
+      entry,
+      { ...entry, id: "second" },
+      { ...entry, failed: true },
+      entry,
+      { ...entry, turnId: TurnId.make("elsewhere") },
+      { ...entry, codexMcp: { ...entry.codexMcp!, state: "running" as const } },
+    ];
+    expect(groupComputerUseEntries(entries).map((row) => row.count)).toEqual([2, 1, 1, 1, 1]);
+    expect(entries).toHaveLength(6);
+    const old = workPreview(
+      { ...summary(0, 10, 1), preview: [{ ...item, detail: "cua_repl.js" }] },
+      [],
+      new Set(),
+    );
+    expect(old.entries[0]?.codexMcp?.preview).toBeUndefined();
+  });
   it("replaces a historical disclosure only after the whole turn is covered, preserving empty gaps", () => {
     const rows = [message(0), past, message(5), message(10), message(15)];
     const plans = planWorkSlots(rows);

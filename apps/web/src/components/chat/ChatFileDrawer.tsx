@@ -54,6 +54,7 @@ import { decodePreview, type PreviewContent } from "./chatFilePreview";
 const Pdf = lazy(() => import("./ChatFilePdf"));
 interface Props {
   file: ChatFileSelection;
+  fullAccess: boolean;
   initialOutside: Extract<ChatFileTarget, { kind: "outside-workspace" }> | undefined;
   expanded: boolean;
   narrow: boolean;
@@ -169,6 +170,7 @@ function Loading() {
 
 function DrawerContent({
   file,
+  fullAccess,
   initialOutside,
   expanded,
   narrow,
@@ -392,6 +394,7 @@ function DrawerContent({
       return (
         <ChatFileDocument
           name={info.name}
+          interactiveHtml={fullAccess && !outside && info.fullAccess === true}
           text={view.text}
           line={info.line}
           kind={source ? "text" : view.kind}

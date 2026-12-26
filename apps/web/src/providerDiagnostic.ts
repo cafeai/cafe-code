@@ -9,6 +9,8 @@ import type {
 } from "@cafecode/contracts";
 import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import {
+  type ClaudeRefusalKey,
+  readClaudeRefusalKey,
   readProviderDiagnosticCategory,
   readProviderDiagnosticSummary,
 } from "@cafecode/shared/providerDiagnostic";
@@ -21,6 +23,7 @@ export interface ProviderDiagnosticWorkLogRecord {
   readonly recorded: boolean;
   /** Closed server-derived category; absent on older rows and unknown codes. */
   readonly category?: ProviderDiagnosticCategory;
+  readonly claudeRefusalKey?: ClaudeRefusalKey;
   /**
    * Reconnect observations folded into this error row. A lower bound when
    * `countLimited`; never an upstream attempt total or retry deadline.
@@ -88,7 +91,19 @@ export function deriveProviderDiagnosticWorkLogRecord(
   const summary = readProviderDiagnosticSummary(payload?.providerDiagnostic);
   if (summary) {
     const category = readProviderDiagnosticCategory(payload?.providerDiagnosticCategory);
-    return { summary, recorded: true, ...(category !== undefined ? { category } : {}) };
+    const claudeRefusalKey =
+      activity.kind === "runtime.error" &&
+      category === "usage-policy" &&
+      summary.status === "error" &&
+      summary.subject.kind === "root"
+        ? readClaudeRefusalKey(payload?.claudeRefusalKey)
+        : undefined;
+    return {
+      summary,
+      recorded: true,
+      ...(category !== undefined ? { category } : {}),
+      ...(claudeRefusalKey !== undefined ? { claudeRefusalKey } : {}),
+    };
   }
   if (activity.kind === "runtime.error") {
     return {

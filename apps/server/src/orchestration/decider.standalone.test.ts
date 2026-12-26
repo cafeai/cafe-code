@@ -364,6 +364,62 @@ describe("standalone orchestration admission", () => {
     expect(result.threads[0]).toEqual(standalone);
   });
 
+  it("archives only the exact reviewed completion, refusing a new turn, session or project", async () => {
+    const turnId = TurnId.make("reviewed-turn");
+    const finished = thread({
+      projectId,
+      latestTurn: {
+        turnId,
+        state: "completed",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        assistantMessageId: null,
+      },
+    });
+    const command = {
+      type: "thread.archive",
+      commandId: CommandId.make("cleanup"),
+      threadId: sourceId,
+      cleanup: { projectId, turnId, completedAt: now },
+    } satisfies OrchestrationCommand;
+    expect((await apply(command, model([finished]))).threads[0]?.archivedAt).not.toBeNull();
+    const changed = thread({
+      ...finished,
+      latestTurn: { ...finished.latestTurn!, turnId: TurnId.make("new-turn") },
+    });
+    await expect(decide(command, model([changed]))).rejects.toThrow("changed");
+    await expect(
+      decide(command, model([thread({ ...finished, projectId: null })])),
+    ).rejects.toThrow("changed");
+    await expect(
+      decide(
+        command,
+        model([
+          thread({
+            ...finished,
+            latestTurn: { ...finished.latestTurn!, state: "running", completedAt: null },
+          }),
+        ]),
+      ),
+    ).rejects.toThrow("running");
+    for (const status of ["starting", "running", "ready"] as const) {
+      const busy = thread({
+        ...finished,
+        session: {
+          threadId: sourceId,
+          status,
+          activeTurnId: status === "ready" ? turnId : null,
+          providerName: "codex",
+          runtimeMode: "full-access",
+          lastError: null,
+          updatedAt: now,
+        },
+      });
+      await expect(decide(command, model([busy]))).rejects.toThrow("running");
+    }
+  });
+
   it("archive, restore and rename retain standalone identity and conversation history", async () => {
     const initial = model([thread()]);
     const archived = await apply(

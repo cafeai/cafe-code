@@ -80,7 +80,7 @@ function hasLink(text: string, source: string) {
   return false;
 }
 
-function resolveFile(source: string, roots: readonly string[]) {
+function resolveFile(source: string, roots: readonly string[], fullAccess: boolean) {
   const [url, anchor] = source.split("#", 2);
   const decoded = decodeURIComponent(url!.split("?", 1)[0]!);
   const position = /:(\d{1,9})(?::(\d{1,9}))?$/u.exec(decoded);
@@ -109,7 +109,7 @@ function resolveFile(source: string, roots: readonly string[]) {
     if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep))
       return false;
     contained = true;
-    return allowedChatFileParts(relative);
+    return allowedChatFileParts(relative, fullAccess ? "full-access-workspace" : "standard");
   });
   // A protected or missing workspace file must never be reclassified as an
   // external link. Only an explicit absolute destination outside every root
@@ -137,11 +137,13 @@ const getOwner = ({ threadId, messageId }: ChatFileRequest) =>
     const sql = yield* SqlClient.SqlClient;
     const [row] = yield* sql<{
       text: string;
+      runtimeMode: string;
       projectId: string | null;
       root: string | null;
       additional: string | null;
     }>`
-    SELECT m.text, t.project_id AS "projectId", COALESCE(t.worktree_path,p.workspace_root) AS root,
+    SELECT m.text, t.runtime_mode AS "runtimeMode", t.project_id AS "projectId",
+      COALESCE(t.worktree_path,p.workspace_root) AS root,
       p.additional_workspace_roots_json AS additional
     FROM projection_thread_messages m JOIN projection_threads t ON t.thread_id=m.thread_id
     LEFT JOIN projection_projects p ON p.project_id=t.project_id AND p.deleted_at IS NULL
@@ -165,8 +167,9 @@ const serve = (input: ChatFileRequest) =>
     const before = yield* getOwner(input);
     if (!before || !(yield* Effect.try(() => hasLink(before.row.text, input.source))))
       return refuse(404);
+    const fullAccess = before.row.runtimeMode === "full-access";
     const { target, root, line, column } = yield* Effect.try(() =>
-      resolveFile(input.source, before.roots),
+      resolveFile(input.source, before.roots, fullAccess),
     );
     // Preserve both ownership checks for the classification. There is no
     // outside-workspace transfer, even with a revision from a different file.
@@ -191,6 +194,7 @@ const serve = (input: ChatFileRequest) =>
                   input.source,
                   target,
                   root,
+                  before.row.runtimeMode,
                   ...[stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String),
                 ]),
               )
@@ -199,6 +203,7 @@ const serve = (input: ChatFileRequest) =>
               const info = decodeInfo({
                 path: target,
                 name: path.basename(target),
+                fullAccess,
                 sizeBytes,
                 revision,
                 line,
@@ -227,6 +232,7 @@ const serve = (input: ChatFileRequest) =>
     return after &&
       after.roots[0] === before.roots[0] &&
       after.row.text === before.row.text &&
+      after.row.runtimeMode === before.row.runtimeMode &&
       after.row.projectId === before.row.projectId &&
       after.row.additional === before.row.additional
       ? response

@@ -59,6 +59,20 @@ primary assistant's typed `authentication_failed` error updates the provider
 status immediately. A subsequent failed result retains that evidence and
 retires the stale query even when it has no HTTP 401 status.
 
+Cafe checks Claude every five minutes. If the eight-second SDK initialization
+deadline expires, the same running provider can keep its last authenticated
+status, original check time, models, option restrictions and commands for two
+consecutive timeouts. The third timeout shows **Sign-in not verified** and
+restores the version-appropriate fallback models. A successful check resets
+the count. Each timeout requires a fresh attempt. No additional model request
+or automatic sign-in is involved.
+
+This grace period requires a successful check in the current login environment
+and the same CLI version. A new login, an explicit sign-out, a rejected turn,
+an SDK error or a completed check with missing login evidence cannot borrow the
+old account. Provider diagnostics record the duration and outcome of the
+version and sign-in checks without SDK output or credential data.
+
 The selected configuration scope also determines whether Claude reads `~/.claude/.claude.json` or `~/.claude.json`. Cafe's MCP installer retains both default targets. It does not merge unrelated user configuration between those files.
 
 ## Reported sign-in expiry

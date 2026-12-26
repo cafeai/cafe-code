@@ -4,6 +4,7 @@ export function buildCafeInstructions(input: {
   cwd: string;
   additionalDirectories?: readonly string[] | undefined;
   customInstructions?: string | undefined;
+  computerUseEnabled?: boolean | undefined;
 }): string {
   const roots = [input.cwd, ...(input.additionalDirectories ?? [])];
   const app = `<app-context>
@@ -17,7 +18,7 @@ Show relevant screenshots, charts, generated images and recordings in your reply
 Use absolute paths with forward slashes on Windows. For paths containing spaces, use ![Description](</absolute/path/image with spaces.png>).
 Do not embed files from outside these roots, symlinks, file:// URLs, raw HTML or base64 text. Create output files inside a workspace root before embedding them.
 Viewing a file with a tool is for your reasoning; embedding it in Markdown displays it to the user.
-</app-context>`;
+${input.computerUseEnabled ? "For each cua_repl.js call, give a short public title describing the action and its target in plain language. Omit paths, addresses, credentials, private content and typed text.\n" : ""}</app-context>`;
   const custom = input.customInstructions?.trim();
   return custom ? `${app}\n\n<user-instructions>\n${custom}\n</user-instructions>` : app;
 }

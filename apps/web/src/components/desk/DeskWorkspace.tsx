@@ -35,6 +35,7 @@ import type { ContextMenuItem } from "@cafecode/contracts";
 import { useShallow } from "zustand/react/shallow";
 import ChatView from "../ChatView";
 import { NoActiveThreadState } from "../NoActiveThreadState";
+import { ChatPinIndicator } from "../ChatPinIndicator";
 import { ThreadStatusLabel } from "../ThreadStatusLabel";
 import { SidebarInset } from "../ui/sidebar";
 import { DeskFocusButton } from "./DeskFocusButton";
@@ -475,6 +476,7 @@ function ChatTab({
         ) : (
           <ThreadStatusLabel status={meta.status} />
         )}
+        {meta.threadRef ? <ChatPinIndicator threadRef={meta.threadRef} /> : null}
         <span className="desk-tab-title">{meta.title}</span>
       </button>
       <Tooltip>

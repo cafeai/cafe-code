@@ -28,6 +28,7 @@ const testServices = Layer.mergeAll(
   Layer.succeed(ScheduledFollowups, {
     list: unused,
     summary: unused,
+    hasActiveForThread: unused,
     save: unused,
     setStatus: unused,
     runNow: unused,

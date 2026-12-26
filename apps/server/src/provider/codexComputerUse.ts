@@ -1,12 +1,9 @@
-import { CODEX_MAX_CONCURRENT_SUBAGENTS } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type { CodexAppServerClientShape } from "effect-codex-app-server/client";
-import type { CodexAppServerError } from "effect-codex-app-server/errors";
 import type {
   V2ConfigReadResponse,
   V2ConfigRequirementsReadResponse,
-  V2McpServerToolCallParams,
 } from "effect-codex-app-server/schema";
 import {
   computerUseOptedIn,
@@ -14,18 +11,25 @@ import {
   inspectCodexComputerUse,
 } from "./codexComputerUseInstallation.ts";
 
-export function computerUseRegistration(input: {
+type VerifiedRuntime = {
   readonly resources: string;
   readonly helper: string;
   readonly supportHome: string;
-}) {
-  const paths = computerUsePaths(input.resources);
+} & (
+  | { readonly platform?: "darwin" }
+  | { readonly platform: "win32"; readonly paths: ReturnType<typeof computerUsePaths> }
+);
+
+export function computerUseRegistration(input: VerifiedRuntime) {
+  const paths = input.platform === "win32" ? input.paths : computerUsePaths(input.resources);
   // Match OpenAI's unified-computer-use/.mcp.json and the launcher contract
   // in @oai/cua-repl/README.md. The launcher installs its own trusted Sky
   // service and JS banner. Never replace the approval policy or enable audio.
   return {
     command: paths.node,
     args: [paths.launcher],
+    // Do not put a project directory on the Windows DLL search path.
+    ...(input.platform === "win32" ? { cwd: input.resources } : {}),
     enabled: true,
     required: false,
     enabled_tools: ["js", "js_reset", "turn_ended"],
@@ -39,7 +43,15 @@ export function computerUseRegistration(input: {
       NODE_REPL_NODE_MODULE_DIRS: paths.modules,
       NODE_REPL_TRUSTED_CODE_PATHS: paths.modules,
       CODEX_CLI_PATH: paths.cli,
-      SKY_CUA_SERVICE_PATH: input.helper,
+      // Sky's Windows app-scoped transport starts its own helper. The native
+      // pipe belongs to OpenAI's desktop host and isn't available in Cafe.
+      ...(input.platform === "win32"
+        ? {
+            OAI_SKY_WINDOWS_BIN: input.helper,
+            OAI_SKY_WINDOWS_API: "windows",
+            SKY_CUA_NATIVE_PIPE: "0",
+          }
+        : { SKY_CUA_SERVICE_PATH: input.helper }),
       CODEX_HOME: input.supportHome,
       NODE_REPL_DISABLE_ANALYTICS: "1",
       OTEL_SDK_DISABLED: "true",
@@ -51,7 +63,7 @@ export type ComputerUseRegistration = ReturnType<typeof computerUseRegistration>
 export const prepareComputerUse = Effect.fn("Codex.prepareComputerUse")(
   function* (input: { readonly settingsPath: string; readonly fileSystem: FileSystem.FileSystem }) {
     if (
-      process.platform !== "darwin" ||
+      (process.platform !== "darwin" && process.platform !== "win32") ||
       !(yield* Effect.promise(() => computerUseOptedIn(input.settingsPath)))
     )
       return;
@@ -64,6 +76,7 @@ export const prepareComputerUse = Effect.fn("Codex.prepareComputerUse")(
     // discover a different account's auth, history or plugin registrations.
     const supportHome = yield* input.fileSystem.makeTempDirectoryScoped({ prefix: "cafe-cua-" });
     return {
+      platform: process.platform === "win32" ? ("windows" as const) : ("macos" as const),
       settingsPath: input.settingsPath,
       registration: computerUseRegistration({ ...installation, supportHome }),
     };
@@ -84,7 +97,14 @@ function record(value: unknown): value is Record<string, unknown> {
 export function allowsComputerUseRegistration(
   config: V2ConfigReadResponse["config"],
   requirements: V2ConfigRequirementsReadResponse["requirements"],
+  platform: "macos" | "windows" = "macos",
 ) {
+  const restrictions = config.computer_use;
+  const denied =
+    platform === "windows"
+      ? Object.values(restrictions?.windows?.aumids ?? {}).includes("deny") ||
+        restrictions?.windows?.exes?.some((rule) => rule.access === "deny")
+      : Object.values(restrictions?.macos?.bundle_ids ?? {}).includes("deny");
   if (
     requirements?.allowBrowserAndComputerUse === false ||
     requirements?.featureRequirements?.computer_use === false ||
@@ -92,8 +112,8 @@ export function allowsComputerUseRegistration(
     // registration has no documented way to carry those denials or managed
     // approval lifetimes into the standalone service. Defer to OpenAI.
     requirements?.computerUse != null ||
-    config.computer_use?.default_app_access === "deny" ||
-    Object.values(config.computer_use?.macos?.bundle_ids ?? {}).includes("deny") ||
+    restrictions?.default_app_access === "deny" ||
+    denied ||
     !record(config.mcp_servers) ||
     Object.hasOwn(config.mcp_servers, "cua_repl") ||
     !record(config.features) ||
@@ -106,15 +126,21 @@ export function allowsComputerUseRegistration(
   return !(record(plugin) && plugin.enabled === false);
 }
 
+export type PreparedComputerUse = NonNullable<
+  Effect.Success<ReturnType<typeof prepareComputerUse>>
+>;
 export const resolveComputerUse = (input: {
   readonly client: Pick<CodexAppServerClientShape, "request">;
-  readonly prepared: NonNullable<Effect.Success<ReturnType<typeof prepareComputerUse>>>;
+  readonly prepared: PreparedComputerUse;
+  readonly platformOs: string;
   readonly cwd: string;
 }) =>
   Effect.gen(function* () {
+    // In particular, a WSL app-server cannot run a native Windows registration.
+    if (input.platformOs !== input.prepared.platform) return;
     const { requirements } = yield* input.client.request("configRequirements/read", undefined);
     const { config } = yield* input.client.request("config/read", { cwd: input.cwd });
-    if (!allowsComputerUseRegistration(config, requirements)) return;
+    if (!allowsComputerUseRegistration(config, requirements, input.prepared.platform)) return;
     const catalog = yield* input.client.request("mcpServerStatus/list", {
       serverName: "cua_repl",
       detail: "toolsAndAuthOnly",
@@ -132,55 +158,3 @@ export const resolveComputerUse = (input: {
       Effect.logWarning("codex.computer-use.preflight-failed").pipe(Effect.as(undefined)),
     ),
   );
-
-type EndEvent = "Stop" | "Interrupt" | "SubagentStop";
-
-// Standalone MCP registrations don't inherit trusted plugin hooks. Mirror
-// OpenAI's unified-computer-use Stop, Interrupt and SubagentStop payloads
-// only for admitted live calls on this runtime, never history or user MCPs.
-export function makeComputerUseCleanup(
-  call: (
-    params: V2McpServerToolCallParams,
-  ) => Effect.Effect<{ readonly isError?: boolean | null }, CodexAppServerError>,
-) {
-  const pending = new Map<string, string>();
-  let closed = false;
-  const finish = (threadId: string, turnId: string, event: EndEvent) =>
-    Effect.suspend(() => {
-      if (pending.get(threadId) !== turnId) return Effect.void;
-      pending.delete(threadId);
-      const warning = Effect.logWarning("codex.computer-use.cleanup-failed");
-      return call({
-        threadId,
-        server: "cua_repl",
-        tool: "turn_ended",
-        arguments: { hook_event_name: event, session_id: threadId, turn_id: turnId },
-      }).pipe(
-        Effect.timeout("2 seconds"),
-        Effect.flatMap((result) => (result.isError ? warning : Effect.void)),
-        Effect.catch(() => warning),
-      );
-    });
-  return {
-    started(threadId: string, turnId: string, item: unknown) {
-      if (
-        !closed &&
-        record(item) &&
-        item.type === "mcpToolCall" &&
-        item.server === "cua_repl" &&
-        (item.tool === "js" || item.tool === "js_reset") &&
-        (pending.has(threadId) || pending.size <= CODEX_MAX_CONCURRENT_SUBAGENTS)
-      ) {
-        pending.set(threadId, turnId);
-      }
-    },
-    finish,
-    close: Effect.suspend(() => {
-      closed = true;
-      return Effect.forEach([...pending], ([thread, turn]) => finish(thread, turn, "Interrupt"), {
-        concurrency: 4,
-        discard: true,
-      }).pipe(Effect.timeoutOption("2 seconds"), Effect.asVoid);
-    }),
-  };
-}

@@ -1371,6 +1371,11 @@ const ThreadArchiveCommand = Schema.Struct({
   type: Schema.Literal("thread.archive"),
   commandId: CommandId,
   threadId: ThreadId,
+  // A cleanup preview authorizes just this completed turn and project, never
+  // a later conversation or a subtree attached after the user reviewed it.
+  cleanup: Schema.optional(
+    Schema.Struct({ projectId: ProjectId, turnId: TurnId, completedAt: IsoDateTime }),
+  ),
 });
 
 const ThreadUnarchiveCommand = Schema.Struct({

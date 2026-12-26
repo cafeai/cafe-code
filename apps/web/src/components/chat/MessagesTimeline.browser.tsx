@@ -126,6 +126,7 @@ vi.mock("@legendapp/list/react", async () => {
 import { MessagesTimeline } from "./MessagesTimeline";
 import { SubagentDetailView, type SubagentDetailSelection } from "./SubagentDetailView";
 import { deriveTimelineEntries, deriveWorkLogEntries } from "../../session-logic";
+import { applyInterfaceScalePercent } from "../../interfaceScale";
 import { createChatViewFixtureRetirement } from "../chatViewFixtureRetirement.test.fixture";
 
 const publicSummaryFixtureRetirement = createChatViewFixtureRetirement();
@@ -623,6 +624,80 @@ it("allows explicit historical close/reopen after reconnect without eagerly rest
   } finally {
     await screen.unmount();
     __resetEnvironmentApiOverridesForTests();
+  }
+});
+
+it("names individual Computer Use steps and folds only adjacent repeats", async () => {
+  const turnId = TurnId.make("computer-turn");
+  const longCaption =
+    "Checking the position of the toolbar buttons in the settings menu after resizing the app window to a narrow layout";
+  const titles = [
+    "Checking the app window",
+    "Resizing the window",
+    "Inspecting the toolbar",
+    "Inspecting the toolbar",
+    longCaption,
+    longCaption,
+    "Opening the settings menu",
+  ];
+  const activities = titles.map((title, index) => ({
+    id: EventId.make(`computer-${index}`),
+    turnId,
+    createdAt: `2026-04-13T12:00:0${index + 1}.000Z`,
+    sequence: index + 1,
+    kind: index === titles.length - 1 ? "tool.updated" : "tool.completed",
+    tone: "tool" as const,
+    summary: "MCP tool call",
+    payload: {
+      itemId: `computer-${index}`,
+      itemType: "mcp_tool_call",
+      status: index === titles.length - 1 ? "inProgress" : "completed",
+      data: { item: { server: "cua_repl", tool: "js", arguments: title ? { title } : {} } },
+    },
+  }));
+  const screen = await render(
+    <div style={{ width: 360, maxWidth: "100%" }}>
+      <MessagesTimeline
+        {...buildProps()}
+        activeProvider={ProviderDriverKind.make("codex")}
+        timelineEntries={deriveTimelineEntries([], [], deriveWorkLogEntries(activities, turnId))}
+      />
+    </div>,
+  );
+  try {
+    await page.getByRole("button", { name: "Show 1 more" }).click();
+    await expect.element(page.getByText("Checking the app window")).toBeVisible();
+    await expect.element(page.getByText("Opening the settings menu")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Inspecting the toolbar · 2 actions" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Using computer - Opening the settings menu" }))
+      .toBeVisible();
+    const card = document.querySelector<HTMLElement>("[data-work-log]")!;
+    expect(card.querySelectorAll("[data-work-entry-id]")).toHaveLength(5);
+    expect(card.textContent).not.toContain("Using computer -");
+    const counts = page.getByText("×2", { exact: true }).all();
+    expect(counts).toHaveLength(2);
+    for (const count of counts) {
+      const box = count.element().getBoundingClientRect();
+      expect(box.width).toBeGreaterThan(0);
+      expect(box.right).toBeLessThanOrEqual(card.getBoundingClientRect().right);
+    }
+    expect(card.textContent).not.toContain("cua_repl");
+    const directory = import.meta.env.VITE_COMPUTER_USE_SCREENSHOT_DIR;
+    if (directory) {
+      await document.fonts.ready;
+      await Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+          .map((animation) => animation.finished),
+      );
+      await page.screenshot({ path: `${directory}/computer-use-work-log.png`, element: card });
+    }
+  } finally {
+    await screen.unmount();
   }
 });
 
@@ -1289,6 +1364,74 @@ function buildLongUserMessageText(tail = "deep hidden detail only after expand")
     index === 8 ? tail : `Line ${index + 1}: ${"verbose prompt content ".repeat(8).trim()}`,
   ).join("\n");
 }
+
+it("shows a Claude policy block and its key once below the Work log without a resend", async () => {
+  const turnId = TurnId.make("blocked-turn");
+  const user = buildUserTimelineEntry("Fixture");
+  const activity = {
+    id: EventId.make("blocked-diagnostic"),
+    turnId,
+    createdAt: "2026-04-13T12:00:02.000Z",
+    sequence: 2,
+    kind: "runtime.error",
+    tone: "error" as const,
+    summary: "Private provider message",
+    payload: {
+      providerDiagnostic: { version: 1, status: "error", subject: { kind: "root" } },
+      providerDiagnosticCategory: "usage-policy",
+      claudeRefusalKey: "frontier_llm",
+    },
+  };
+  const read = vi.fn();
+  __setEnvironmentApiOverrideForTests(EnvironmentId.make("environment-local"), {
+    orchestration: { getThreadActivityDiagnostic: read },
+  } as unknown as EnvironmentApi);
+  const root = document.documentElement;
+  const previousClass = root.className;
+  const previousFont = root.style.fontSize;
+  const screen = await render(
+    <div style={{ width: 340, maxWidth: "100%" }}>
+      <MessagesTimeline
+        {...buildProps()}
+        activeThreadId={ThreadId.make("claude-blocked-chat")}
+        onResendUserMessage={vi.fn()}
+        timelineEntries={[
+          { ...user, message: { ...user.message, originatingTurn: { turnId, state: "error" } } },
+          ...deriveTimelineEntries([], [], deriveWorkLogEntries([activity], turnId)),
+        ]}
+      />
+    </div>,
+  );
+  try {
+    const status = page.getByRole("status");
+    await expect.element(status).toHaveTextContent("Blocked by usage policy [frontier_llm]");
+    const key = page.getByText("[frontier_llm]", { exact: true });
+    await expect.element(key).toBeVisible();
+    expect(status.element().contains(key.element())).toBe(true);
+    expect(status.element().closest("[data-work-log]")).toBeNull();
+    expect(document.querySelectorAll("[data-response-failure-turn-id]")).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("stopped before finishing");
+    expect(document.body.textContent).not.toContain("Private provider message");
+    expect(document.body.textContent).not.toContain("Retry");
+    for (const dark of [false, true]) {
+      root.classList.toggle("dark", dark);
+      for (const scale of [80, 130]) {
+        applyInterfaceScalePercent(scale);
+        const row = status.element();
+        expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
+        expect(key.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+          row.getBoundingClientRect().right + 1,
+        );
+      }
+    }
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    root.className = previousClass;
+    root.style.fontSize = previousFont;
+    await screen.unmount();
+    __resetEnvironmentApiOverridesForTests();
+  }
+});
 
 it("names the provider of an interrupted response only from that turn, even after switching", async () => {
   const turnId = TurnId.make("interrupted-gemini-turn");

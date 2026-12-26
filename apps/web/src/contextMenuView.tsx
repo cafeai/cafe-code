@@ -17,6 +17,8 @@ import {
   PanelRightOpen,
   Pencil,
   Pin,
+  PinOff,
+  History,
   RotateCcw,
   SquareSplitHorizontal,
   SquareSplitVertical,
@@ -58,6 +60,9 @@ function decoration(id: string): { icon: LucideIcon; group: string } {
   // and move actions before the broader clipboard and Desk layout groups.
   if (id === "copy-thread-id") return { icon: Copy, group: "edit" };
   if (id.startsWith("rename")) return { icon: Pencil, group: "edit" };
+  if (id === "pin" || id === "unpin") return { icon: id === "pin" ? Pin : PinOff, group: "edit" };
+  if (id === "history") return { icon: History, group: "history" };
+  if (id === "cleanup") return { icon: Archive, group: "history" };
   if (id === "edit-metadata" || id === "secrets") return { icon: ArrowRight, group: "edit" };
   if (id === "fork" || id === "duplicate") return { icon: GitFork, group: "edit" };
   if (id === "move") return { icon: FolderInput, group: "edit" };

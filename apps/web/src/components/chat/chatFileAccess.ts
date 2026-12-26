@@ -97,7 +97,9 @@ export async function inspectFile(
     /[\p{Cc}\p{Cf}]/u.test(info.path) ||
     /[\\/\p{Cc}\p{Cf}]/u.test(info.name) ||
     info.path.split(/[\\/]/u).at(-1) !== info.name ||
-    info.name.startsWith(".")
+    info.name === "." ||
+    info.name === ".." ||
+    (info.name.startsWith(".") && info.fullAccess !== true)
   )
     throw new FileAttachmentRequestError("unavailable");
   return info;

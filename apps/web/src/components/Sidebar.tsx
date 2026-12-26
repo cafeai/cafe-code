@@ -7,12 +7,14 @@ import {
   ChevronRightIcon,
   FolderPlusIcon,
   PencilIcon,
+  HistoryIcon,
   PlusIcon,
   SearchIcon,
   SquarePenIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
+import { ChatPinIndicator } from "./ChatPinIndicator";
 import { ThreadStatusDot, ThreadStatusLabelView } from "./ThreadStatusIndicators";
 import { SegmentedControl } from "./ui/segmented-control";
 import { ProjectFavicon } from "./ProjectFavicon";
@@ -196,7 +198,16 @@ import {
   useThreadJumpHintVisibility,
   type HiddenThreadStatusSummary,
 } from "./Sidebar.logic";
-import { sortThreads } from "../lib/threadSort";
+import { chatIsWorking } from "../lib/threadWork";
+import {
+  chatKey,
+  EMPTY_PROJECT_CHATS,
+  MIN_RECENT_PROJECT_CHATS,
+  type ProjectChatList,
+} from "./sidebar/projectChats";
+import { useProjectChatLists } from "./sidebar/useProjectChatLists";
+import { useNotificationRowRef } from "./sidebar/notificationReveal";
+import { ProjectChatHistory } from "./sidebar/ProjectChatHistory";
 import { SidebarUpdatePill } from "./sidebar/SidebarUpdatePill";
 import { SidebarStatusBadge } from "./sidebar/SidebarStatusBadge";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -441,6 +452,7 @@ function buildThreadJumpLabelMap(input: {
 
 interface SidebarThreadRowProps {
   thread: SidebarThreadSummary;
+  notificationRowRef?: React.RefCallback<HTMLLIElement> | undefined;
   /** Rows inside an agent-created group are indented beneath their folder. */
   nestingDepth?: number;
   uiLocale: UiLocale;
@@ -711,6 +723,7 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
   const {
     orderedProjectThreadKeys,
     isActive,
+    notificationRowRef,
     jumpLabel,
     uiLocale,
     uiPresentation,
@@ -742,8 +755,7 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
   );
   const threadKey = scopedThreadKey(threadRef);
   const isHighlighted = isActive || isSelected;
-  const isThreadRunning =
-    thread.session?.status === "running" && thread.session.activeTurnId != null;
+  const isThreadRunning = chatIsWorking(thread);
   const threadStatus = resolveThreadStatusPill({
     thread: {
       ...thread,
@@ -877,6 +889,7 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
 
   return (
     <SidebarMenuSubItem
+      ref={notificationRowRef}
       className="w-full"
       data-thread-item
       style={sidebarNestingIndentStyle(nestingDepth)}
@@ -913,6 +926,7 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
                   : undefined
               }
             />
+            <ChatPinIndicator threadRef={threadRef} />
             {isRenaming ? (
               <SidebarThreadRenameInput
                 threadRef={threadRef}
@@ -1110,7 +1124,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
   const hasTooltipHost = useContext(SidebarRowTooltipHostContext);
-  const { index: threadGroupIndex } = useContext(SidebarThreadGroupContext);
+  const { index: threadGroupIndex, notificationRowRef } = useContext(SidebarThreadGroupContext);
   // Group members render beneath their parent chat, not as top-level rows.
   const entries = useMemo(
     () => allEntries.filter((entry) => !threadGroupIndex.nestedThreadKeys.has(entry.key)),
@@ -1149,6 +1163,24 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
     activeTarget?.kind === "server" ? scopedThreadKey(activeTarget.threadRef) : null;
   // A collapsed section still shows the open chat, via its top-level parent.
   const activeRootKey = sidebarRootThreadKey(threadGroupIndex, activeEntryKey);
+  useLayoutEffect(() => {
+    if (
+      notificationRowRef &&
+      sectionExpanded &&
+      !expanded &&
+      entries.findIndex((entry) => entry.key === activeRootKey) >= previewCount
+    ) {
+      onExpansionChange(true);
+    }
+  }, [
+    notificationRowRef,
+    sectionExpanded,
+    expanded,
+    entries,
+    activeRootKey,
+    previewCount,
+    onExpansionChange,
+  ]);
   const visibleEntries = useMemo(
     () =>
       !sectionExpanded
@@ -1307,7 +1339,8 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       const api = readLocalApi();
       const thread = rowsByKey.get(scopedThreadKey(threadRef));
       if (!api || !thread) return;
-      const running = thread.session?.status === "running" && thread.session.activeTurnId != null;
+      const running = chatIsWorking(thread);
+      const pinned = useUiStateStore.getState().pinnedThreadKeys.has(scopedThreadKey(threadRef));
       const duplicateAvailable =
         canDuplicateThread(thread) && !isThreadDuplicationPending(threadRef);
       const action = await api.contextMenu.show(
@@ -1317,6 +1350,9 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
             label: uiText("Copy chat reference", undefined, undefined, uiLocale),
           },
           { id: "rename", label: uiText("Rename", undefined, undefined, uiLocale) },
+          pinned
+            ? { id: "unpin", label: uiText("Unpin chat", undefined, undefined, uiLocale) }
+            : { id: "pin", label: uiText("Pin chat", undefined, undefined, uiLocale) },
           {
             id: "edit-metadata",
             label: uiText("Edit metadata…", undefined, undefined, uiLocale),
@@ -1345,6 +1381,12 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         ],
         position,
       );
+      if (action === "pin" || action === "unpin") {
+        const key = scopedThreadKey(threadRef);
+        if (rowsByKeyRef.current.has(key))
+          useUiStateStore.getState().setThreadPinned(key, action === "pin");
+        return;
+      }
       if (action === "rename") beginRename(threadRef, thread.title);
       else if (action === "edit-metadata")
         useThreadMetadataDialogStore.getState().open({ threadRef, title: thread.title });
@@ -1445,7 +1487,8 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       uiPresentation,
       isSelected: selectedThreadKeys.size > 0 && selectedThreadKeys.has(key),
       orderedProjectThreadKeys: orderedKeys,
-      isActive: activeTarget?.kind === "server" && scopedThreadKey(activeTarget.threadRef) === key,
+      isActive: activeEntryKey === key,
+      notificationRowRef: activeEntryKey === key ? notificationRowRef : undefined,
       jumpLabel: nestingDepth === 0 ? (jumpLabelByKey.get(key) ?? null) : null,
       isRenaming,
       renamingTitle: isRenaming ? renamingTitle : "",
@@ -1592,6 +1635,7 @@ interface SidebarProjectThreadListProps {
   beginRename: (threadRef: ScopedThreadRef, title: string) => void;
   attemptArchiveThread: (threadRef: ScopedThreadRef) => Promise<void>;
   onToggleThreadListExpanded: () => void;
+  onOpenHistory: (() => void) | null;
 }
 
 const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
@@ -1630,9 +1674,10 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     beginRename,
     attemptArchiveThread,
     onToggleThreadListExpanded,
+    onOpenHistory,
   } = props;
 
-  const { index: threadGroupIndex } = useContext(SidebarThreadGroupContext);
+  const { index: threadGroupIndex, notificationRowRef } = useContext(SidebarThreadGroupContext);
   const selectedThreadKeys = useThreadSelectionStore((state) => state.selectedThreadKeys);
 
   // Shared by top-level rows and members nested in agent-created groups.
@@ -1647,6 +1692,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
       isSelected: selectedThreadKeys.size > 0 && selectedThreadKeys.has(threadKey),
       orderedProjectThreadKeys,
       isActive: activeRouteThreadKey === threadKey,
+      notificationRowRef: activeRouteThreadKey === threadKey ? notificationRowRef : undefined,
       jumpLabel: nestingDepth === 0 ? (threadJumpLabelByKey.get(threadKey) ?? null) : null,
       isRenaming,
       renamingTitle: isRenaming ? renamingTitle : "",
@@ -1719,13 +1765,36 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
           hiddenCount={hiddenThreadCount}
           hiddenSummary={hiddenThreadSummary}
           onToggle={onToggleThreadListExpanded}
+          recentCount={
+            onOpenHistory && !isThreadListExpanded
+              ? renderedThreads.length + hiddenThreadCount
+              : undefined
+          }
         />
+      ) : null}
+      {projectExpanded && onOpenHistory ? (
+        <SidebarMenuSubItem className="w-full">
+          <SidebarMenuSubButton
+            render={<button type="button" />}
+            size="sm"
+            className="h-7 w-full translate-x-0 cursor-pointer gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+            data-testid="project-chat-history"
+            onClick={onOpenHistory}
+          >
+            <HistoryIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-left">
+              {uiText("Chat history", undefined, undefined, uiLocale)}
+            </span>
+            <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          </SidebarMenuSubButton>
+        </SidebarMenuSubItem>
       ) : null}
     </SidebarMenuSub>
   );
 });
 
 interface SidebarProjectItemProps {
+  chats: ProjectChatList;
   project: SidebarProjectSnapshot;
   bootstrappedEnvironmentIds: ReadonlySet<string>;
   desktopDebugEnabled: boolean;
@@ -1794,18 +1863,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       expandedThreadListsStore.expand(project.projectKey);
     }
   }, [expandedThreadListsStore, project.projectKey]);
-  const threadSortOrder = useSettings<SidebarThreadSortOrder>(
-    (settings) => settings.sidebarThreadSortOrder,
-  );
-  // Archive and Trash act at once and offer Undo in a toast. On mobile the
-  // archive action is always visible (no hover to reveal it) and sits near the
-  // screen edge, so it is easy to mis-tap: mobile keeps the two-step
-  // "tap archive -> tap Confirm" flow.
+  const [historyView, setHistoryView] = useState<"history" | "cleanup" | null>(null);
+  const openHistory = useCallback(() => setHistoryView("history"), []);
   const projectGroupingSettings = useSettings(selectProjectGroupingSettings);
   const { updateSettings } = useUpdateSettings();
-  const sidebarThreadPreviewCount = useSettings<SidebarThreadPreviewCount>(
-    (settings) => settings.sidebarThreadPreviewCount,
-  );
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const toggleProject = useUiStateStore((state) => state.toggleProject);
@@ -1954,19 +2015,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     [bootstrappedEnvironmentIds, project.memberProjects],
   );
 
-  const { visibleProjectThreads, orderedProjectThreadKeys } = useMemo(() => {
-    const visibleProjectThreads = sortThreads(
-      projectThreads.filter((thread) => thread.archivedAt === null),
-      threadSortOrder,
-    );
-    return {
-      orderedProjectThreadKeys: visibleProjectThreads.map((thread) =>
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      ),
-      visibleProjectThreads,
-    };
-  }, [projectThreads, threadSortOrder]);
-
+  const { recent: visibleProjectThreads, preview, older } = props.chats;
   const collapsedProjectThreads = useMemo(
     () =>
       projectExpanded
@@ -2028,49 +2077,39 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     );
   }, [activeRouteThreadKey, projectExpanded, threadGroupIndex, visibleProjectThreads]);
 
-  const hasOverflowingThreads = visibleProjectThreads.length > sidebarThreadPreviewCount;
-  const hiddenThreadCount = Math.max(0, visibleProjectThreads.length - sidebarThreadPreviewCount);
+  const hiddenThreadCount = visibleProjectThreads.length - preview.length;
+  const hasOverflowingThreads = hiddenThreadCount > 0;
   const shouldShowThreadPanel = projectExpanded || pinnedCollapsedThread !== null;
   const showEmptyThreadState =
     projectBootstrapComplete && projectExpanded && visibleProjectThreads.length === 0;
-
   const renderedThreads = useMemo(() => {
-    if (!shouldShowThreadPanel) {
+    if (!shouldShowThreadPanel) return EMPTY_SIDEBAR_THREADS;
+    if (pinnedCollapsedThread) return [pinnedCollapsedThread];
+    return isThreadListExpanded ? visibleProjectThreads : preview;
+  }, [
+    shouldShowThreadPanel,
+    pinnedCollapsedThread,
+    isThreadListExpanded,
+    visibleProjectThreads,
+    preview,
+  ]);
+  const orderedProjectThreadKeys = useMemo(() => renderedThreads.map(chatKey), [renderedThreads]);
+  const overflowProjectThreads = useMemo(() => {
+    if (!projectExpanded || !hasOverflowingThreads || isThreadListExpanded)
       return EMPTY_SIDEBAR_THREADS;
-    }
-    if (pinnedCollapsedThread) {
-      return [pinnedCollapsedThread];
-    }
-    if (isThreadListExpanded || !hasOverflowingThreads) {
-      return visibleProjectThreads;
-    }
-    return visibleProjectThreads.slice(0, sidebarThreadPreviewCount);
+    const shown = new Set(preview);
+    return collectSidebarThreadsWithGroupDescendants(
+      threadGroupIndex,
+      visibleProjectThreads.filter((thread) => !shown.has(thread)),
+    );
   }, [
     hasOverflowingThreads,
     isThreadListExpanded,
-    pinnedCollapsedThread,
-    shouldShowThreadPanel,
-    sidebarThreadPreviewCount,
+    projectExpanded,
+    preview,
+    threadGroupIndex,
     visibleProjectThreads,
   ]);
-
-  const overflowProjectThreads = useMemo(
-    () =>
-      !projectExpanded || !hasOverflowingThreads || isThreadListExpanded
-        ? EMPTY_SIDEBAR_THREADS
-        : collectSidebarThreadsWithGroupDescendants(
-            threadGroupIndex,
-            visibleProjectThreads.slice(sidebarThreadPreviewCount),
-          ),
-    [
-      hasOverflowingThreads,
-      isThreadListExpanded,
-      projectExpanded,
-      sidebarThreadPreviewCount,
-      threadGroupIndex,
-      visibleProjectThreads,
-    ],
-  );
   const hiddenThreadSummary = useHiddenThreadStatusSummary(
     overflowProjectThreads,
     overflowProjectThreads.length > 0,
@@ -2501,6 +2540,8 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         const clicked = await api.contextMenu.show(
           [
             buildTargetedItem("rename", uiText("Rename project", undefined, undefined, uiLocale)),
+            { id: "history", label: uiText("Chat history", undefined, undefined, uiLocale) },
+            { id: "cleanup", label: uiText("Clean up chats…", undefined, undefined, uiLocale) },
             buildTargetedItem(
               "directories",
               uiText("Configure additional directories…", undefined, undefined, uiLocale),
@@ -2532,6 +2573,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         );
 
         if (!clicked) {
+          return;
+        }
+        if (clicked === "history" || clicked === "cleanup") {
+          setHistoryView(clicked);
           return;
         }
         if (clicked === "visibility") {
@@ -2984,6 +3029,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         canDuplicateThread(thread) && !isThreadDuplicationPending(threadRef);
       const clicked = await api.contextMenu.show(
         uiPresentation.buildSidebarThreadContextMenuItems({
+          pinned: useUiStateStore.getState().pinnedThreadKeys.has(threadKey),
           debugEnabled: desktopDebugEnabled,
           repairRunning: threadRepairDialog?.phase === "running",
           forkDisabled: !duplicateAvailable,
@@ -2992,6 +3038,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         position,
       );
 
+      if (clicked === "pin" || clicked === "unpin") {
+        if (sidebarThreadByKeyRef.current.has(threadKey))
+          useUiStateStore.getState().setThreadPinned(threadKey, clicked === "pin");
+        return;
+      }
       if (clicked === "rename") {
         beginRename(threadRef, thread.title);
         return;
@@ -3197,7 +3248,28 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         beginRename={beginRename}
         attemptArchiveThread={attemptArchiveThread}
         onToggleThreadListExpanded={handleToggleThreadListExpanded}
+        onOpenHistory={
+          older.length > 0 || visibleProjectThreads.length >= MIN_RECENT_PROJECT_CHATS
+            ? openHistory
+            : null
+        }
       />
+      {historyView ? (
+        <ProjectChatHistory
+          key={project.environmentId}
+          project={project}
+          chats={props.chats}
+          initialView={historyView}
+          onClose={() => setHistoryView(null)}
+          onOpen={(threadRef) => {
+            if (getClientSettings().chatClickBehavior === "open")
+              useDeskStore
+                .getState()
+                .dispatch({ type: "open", target: { kind: "server", threadRef } });
+            navigateToThread(threadRef);
+          }}
+        />
+      ) : null}
 
       <ThreadRepairProgressDialog state={threadRepairDialog} onClose={closeThreadRepairDialog} />
 
@@ -3866,6 +3938,7 @@ interface SidebarProjectsContentProps {
   desktopUpdateButtonDisabled: boolean;
   handleDesktopUpdateButtonClick: () => void;
   desktopDebugEnabled: boolean;
+  projectChatLists: ReadonlyMap<string, ProjectChatList>;
   projectSortOrder: SidebarProjectSortOrder;
   threadSortOrder: SidebarThreadSortOrder;
   projectGroupingMode: SidebarProjectGroupingMode;
@@ -3943,6 +4016,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     desktopUpdateButtonDisabled,
     handleDesktopUpdateButtonClick,
     desktopDebugEnabled,
+    projectChatLists,
     projectSortOrder,
     threadSortOrder,
     projectGroupingMode,
@@ -4015,6 +4089,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
   // Props every project row shares; the per-row values are added at each use.
   const projectRowProps = (project: SidebarProjectSnapshot) => ({
+    chats: projectChatLists.get(project.projectKey) ?? EMPTY_PROJECT_CHATS,
     project,
     bootstrappedEnvironmentIds,
     desktopDebugEnabled,
@@ -4375,7 +4450,7 @@ export default function Sidebar() {
   const { updateSettings } = useUpdateSettings();
   const { handleNewThread, handleNewStandaloneChat } = useNewThreadHandler();
   const { archiveThreadWithUndo, moveThreadsToTrash, duplicateThread } = useThreadActions();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile, open, setOpen } = useSidebar();
   const routeThreadRef = useParams({
     strict: false,
     select: (params) => resolveThreadRouteRef(params),
@@ -4385,6 +4460,13 @@ export default function Sidebar() {
     select: (params) => resolveThreadRouteTarget(params),
   });
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
+  const notificationRowRef = useNotificationRowRef({
+    route: routeThreadRef,
+    workspace: workspaceEnvironmentId,
+    // Desktop keeps offscreen rows mounted. Leave the mobile chat unobstructed
+    // and let its row consume the request when the drawer opens.
+    openSidebar: !isMobile && !open ? setOpen : undefined,
+  });
   const keybindings = useDeviceKeybindings();
   const openAddProjectCommandPalette = useCommandPaletteStore((store) => store.openAddProject);
 
@@ -4468,8 +4550,8 @@ export default function Sidebar() {
     [projectPhysicalKeyByScopedRef, sidebarMode, visibleThreads],
   );
   const threadGroupContext = useMemo<SidebarThreadGroupContextValue>(
-    () => ({ index: threadGroupIndex, activeThreadKey: routeThreadKey }),
-    [routeThreadKey, threadGroupIndex],
+    () => ({ index: threadGroupIndex, activeThreadKey: routeThreadKey, notificationRowRef }),
+    [routeThreadKey, threadGroupIndex, notificationRowRef],
   );
 
   const sidebarProjects = useMemo<SidebarProjectSnapshot[]>(() => {
@@ -4537,6 +4619,14 @@ export default function Sidebar() {
     }
     return next;
   }, [sidebarThreads, physicalToLogicalKey, projectPhysicalKeyByScopedRef]);
+  const projectChatLists = useProjectChatLists({
+    threadsByProjectKey,
+    environmentId: workspaceEnvironmentId,
+    groupIndex: threadGroupIndex,
+    sortOrder: sidebarThreadSortOrder,
+    previewCount: sidebarThreadPreviewCount,
+    activeKey: routeThreadKey,
+  });
   const getCurrentSidebarShortcutContext = useCallback(
     () => ({
       modelPickerOpen,
@@ -4681,13 +4771,25 @@ export default function Sidebar() {
     dragInProgressRef.current = false;
   }, []);
 
+  const pins = useUiStateStore((s) => s.pinnedThreadKeys);
   const standaloneCatalog = useMemo(
     () =>
       buildStandaloneCatalog({
         threads: visibleThreads,
         sortOrder: sidebarThreadSortOrder,
+        pins,
       }),
-    [visibleThreads, sidebarThreadSortOrder],
+    [visibleThreads, sidebarThreadSortOrder, pins],
+  );
+  const standalonePreviewCount = useMemo(
+    () =>
+      Math.max(
+        sidebarThreadPreviewCount,
+        standaloneCatalog.filter(
+          (entry) => pins.has(entry.key) && !threadGroupIndex.nestedThreadKeys.has(entry.key),
+        ).length,
+      ),
+    [pins, sidebarThreadPreviewCount, standaloneCatalog, threadGroupIndex],
   );
   const [standaloneCatalogExpanded, setStandaloneCatalogExpanded] = useState(false);
   const sortedProjects = useMemo(() => {
@@ -4748,7 +4850,8 @@ export default function Sidebar() {
   });
   if (
     hiddenProjectsView.activeProjectKey !== activeHiddenProjectKey ||
-    hiddenProjectsView.threadKey !== routeThreadKey
+    hiddenProjectsView.threadKey !== routeThreadKey ||
+    (notificationRowRef && activeHiddenProjectKey !== null && !hiddenProjectsView.open)
   ) {
     setHiddenProjectsView({
       activeProjectKey: activeHiddenProjectKey,
@@ -4875,14 +4978,13 @@ export default function Sidebar() {
       standaloneCatalog,
       standaloneCatalogExpanded,
       routeThreadKey,
-      sidebarThreadPreviewCount,
+      sidebarThreadPreviewCount: standalonePreviewCount,
       projectsSectionExpanded,
       collapsedProjectsSectionProjects,
       shownProjects,
       hiddenProjectsOpen,
       hiddenProjects,
-      threadsByProjectKey,
-      sidebarThreadSortOrder,
+      projectChatLists,
       projectExpandedById: projectExpandedByIdForJumpHints,
       expandedThreadListsByProject: expandedThreadListsForJumpHints,
       threadGroupIndex,
@@ -4915,13 +5017,12 @@ export default function Sidebar() {
     routeThreadKey,
     showThreadJumpHints,
     shownProjects,
-    sidebarThreadPreviewCount,
-    sidebarThreadSortOrder,
+    standalonePreviewCount,
     standaloneCatalog,
     standaloneCatalogExpanded,
     standaloneChatsExpanded,
     threadGroupIndex,
-    threadsByProjectKey,
+    projectChatLists,
     uiPresentation,
     workspaceEnvironmentId,
   ]);
@@ -4933,14 +5034,13 @@ export default function Sidebar() {
     standaloneCatalog,
     standaloneCatalogExpanded,
     routeThreadKey,
-    sidebarThreadPreviewCount,
+    sidebarThreadPreviewCount: standalonePreviewCount,
     projectsSectionExpanded,
     collapsedProjectsSectionProjects,
     shownProjects,
     hiddenProjectsOpen,
     hiddenProjects,
-    threadsByProjectKey,
-    sidebarThreadSortOrder,
+    projectChatLists,
     threadGroupIndex,
   });
   visibleSidebarInputsRef.current = {
@@ -4951,14 +5051,13 @@ export default function Sidebar() {
     standaloneCatalog,
     standaloneCatalogExpanded,
     routeThreadKey,
-    sidebarThreadPreviewCount,
+    sidebarThreadPreviewCount: standalonePreviewCount,
     projectsSectionExpanded,
     collapsedProjectsSectionProjects,
     shownProjects,
     hiddenProjectsOpen,
     hiddenProjects,
-    threadsByProjectKey,
-    sidebarThreadSortOrder,
+    projectChatLists,
     threadGroupIndex,
   };
 
@@ -4982,8 +5081,7 @@ export default function Sidebar() {
         shownProjects: inputs.shownProjects,
         hiddenProjectsOpen: inputs.hiddenProjectsOpen,
         hiddenProjects: inputs.hiddenProjects,
-        threadsByProjectKey: inputs.threadsByProjectKey,
-        sidebarThreadSortOrder: inputs.sidebarThreadSortOrder,
+        projectChatLists: inputs.projectChatLists,
         projectExpandedById: uiState.projectExpandedById,
         expandedThreadListsByProject: expandedThreadListsStore.getSnapshot(),
         threadGroupIndex: inputs.threadGroupIndex,
@@ -5124,8 +5222,7 @@ export default function Sidebar() {
           shownProjects: visibleInputs.shownProjects,
           hiddenProjectsOpen: visibleInputs.hiddenProjectsOpen,
           hiddenProjects: visibleInputs.hiddenProjects,
-          threadsByProjectKey: visibleInputs.threadsByProjectKey,
-          sidebarThreadSortOrder: visibleInputs.sidebarThreadSortOrder,
+          projectChatLists: visibleInputs.projectChatLists,
           projectExpandedById: useUiStateStore.getState().projectExpandedById,
           expandedThreadListsByProject: expandedThreadListsStore.getSnapshot(),
           threadGroupIndex: visibleInputs.threadGroupIndex,
@@ -5391,7 +5488,7 @@ export default function Sidebar() {
                       onNewChat={createStandaloneChat}
                       newChatDisabled={!primaryEnvironmentBootstrapped}
                       entries={standaloneCatalog}
-                      previewCount={sidebarThreadPreviewCount}
+                      previewCount={standalonePreviewCount}
                       expanded={standaloneCatalogExpanded}
                       sectionExpanded={standaloneChatsExpanded}
                       onSectionExpandedChange={setStandaloneChatsExpanded}
@@ -5417,6 +5514,7 @@ export default function Sidebar() {
                   desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
                   handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
                   desktopDebugEnabled={desktopDebugEnabled}
+                  projectChatLists={projectChatLists}
                   projectSortOrder={sidebarProjectSortOrder}
                   threadSortOrder={sidebarThreadSortOrder}
                   projectGroupingMode={sidebarProjectGroupingMode}

@@ -29,6 +29,8 @@ export interface PersistedUiState {
   defaultAdvertisedEndpointKey?: string | null;
   navigationSidebarOpen?: boolean;
   threadLastVisitedAtById?: Record<string, string>;
+  threadLastOpenedAtById?: Record<string, string>;
+  pinnedThreadKeys?: string[];
   threadPlanSidebarOpenById?: Record<string, boolean>;
   composerTabCollapsed?: boolean;
   /** Legacy independent tab choices, read only during migration. */
@@ -71,6 +73,9 @@ export const MAX_COLLAPSED_QUOTA_BUCKET_IDS = 128;
 const MAX_QUOTA_BUCKET_ID_LENGTH = 256;
 
 export interface UiThreadState {
+  /** Local recency is independent of read cursors, which can be seeded at turn completion. */
+  threadLastOpenedAtById: Record<string, string>;
+  pinnedThreadKeys: ReadonlySet<string>;
   threadLastVisitedAtById: Record<string, string>;
   /**
    * Explicit per-thread plan/task sidebar preference keyed by scoped thread key.
@@ -140,6 +145,8 @@ const initialState: UiState = {
   standaloneChatsExpanded: true,
   projectsSectionExpanded: true,
   expandedThreadGroupKeys: [],
+  threadLastOpenedAtById: {},
+  pinnedThreadKeys: new Set(),
   threadLastVisitedAtById: {},
   threadPlanSidebarOpenById: {},
   composerTabCollapsed: false,
@@ -342,6 +349,14 @@ export function hydratePersistedUiState(parsed: PersistedUiState): UiState {
         : null,
     navigationSidebarOpen:
       typeof parsed.navigationSidebarOpen === "boolean" ? parsed.navigationSidebarOpen : true,
+    threadLastOpenedAtById: sanitizeThreadVisitRecord(parsed.threadLastOpenedAtById),
+    pinnedThreadKeys: new Set(
+      sanitizeBoundedKeys(
+        parsed.pinnedThreadKeys,
+        MAX_PERSISTED_THREAD_KEY_LENGTH,
+        MAX_PERSISTED_THREAD_VISIT_ENTRIES,
+      ).filter((key) => parseScopedThreadKey(key) !== null),
+    ),
     threadLastVisitedAtById: sanitizeThreadVisitRecord(parsed.threadLastVisitedAtById),
     threadPlanSidebarOpenById: sanitizeBooleanRecord(parsed.threadPlanSidebarOpenById),
     // Independent legacy tabs did not record gesture order. Preserve a valid
@@ -466,6 +481,8 @@ export function persistState(state: UiState): void {
         projectOrderCwds,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         navigationSidebarOpen: state.navigationSidebarOpen,
+        pinnedThreadKeys: [...state.pinnedThreadKeys],
+        threadLastOpenedAtById: state.threadLastOpenedAtById,
         threadLastVisitedAtById: state.threadLastVisitedAtById,
         threadPlanSidebarOpenById: state.threadPlanSidebarOpenById,
         composerTabCollapsed: state.composerTabCollapsed,
@@ -717,6 +734,20 @@ export function syncProjects(
   };
 }
 
+function retainThreadNavigation(state: UiState, keep: (key: string) => boolean) {
+  const pins = [...state.pinnedThreadKeys].filter(keep);
+  const opens = Object.fromEntries(
+    Object.entries(state.threadLastOpenedAtById).filter(([key]) => keep(key)),
+  );
+  return {
+    pinnedThreadKeys:
+      pins.length === state.pinnedThreadKeys.size ? state.pinnedThreadKeys : new Set(pins),
+    threadLastOpenedAtById: recordsEqual(state.threadLastOpenedAtById, opens)
+      ? state.threadLastOpenedAtById
+      : opens,
+  };
+}
+
 export function syncThreads(
   state: UiState,
   threads: readonly SyncThreadInput[],
@@ -735,6 +766,7 @@ export function syncThreads(
     // not hydrated yet (e.g. offline/reconnecting at startup).
     return parsed !== null && !hydratedEnvironmentIds.has(parsed.environmentId);
   };
+  const navigation = retainThreadNavigation(state, shouldKeepThreadKey);
   const nextThreadLastVisitedAtById = Object.fromEntries(
     Object.entries(state.threadLastVisitedAtById).filter(([threadId]) =>
       shouldKeepThreadKey(threadId),
@@ -755,6 +787,8 @@ export function syncThreads(
     }
   }
   if (
+    navigation.pinnedThreadKeys === state.pinnedThreadKeys &&
+    navigation.threadLastOpenedAtById === state.threadLastOpenedAtById &&
     recordsEqual(state.threadLastVisitedAtById, nextThreadLastVisitedAtById) &&
     recordsEqual(state.threadPlanSidebarOpenById, nextThreadPlanSidebarOpenById)
   ) {
@@ -762,6 +796,7 @@ export function syncThreads(
   }
   return {
     ...state,
+    ...navigation,
     threadLastVisitedAtById: nextThreadLastVisitedAtById,
     threadPlanSidebarOpenById: nextThreadPlanSidebarOpenById,
   };
@@ -779,6 +814,9 @@ export function removeThreadUiForNonPrimaryEnvironment(
   state: UiState,
   primaryEnvironmentId: EnvironmentId,
 ): UiState {
+  const navigation = retainThreadNavigation(state, (key) =>
+    isThreadUiKeyForPrimaryEnvironment(key, primaryEnvironmentId),
+  );
   const threadLastVisitedAtById = Object.fromEntries(
     Object.entries(state.threadLastVisitedAtById).filter(([threadKey]) =>
       isThreadUiKeyForPrimaryEnvironment(threadKey, primaryEnvironmentId),
@@ -790,6 +828,8 @@ export function removeThreadUiForNonPrimaryEnvironment(
     ),
   );
   if (
+    navigation.pinnedThreadKeys === state.pinnedThreadKeys &&
+    navigation.threadLastOpenedAtById === state.threadLastOpenedAtById &&
     recordsEqual(state.threadLastVisitedAtById, threadLastVisitedAtById) &&
     recordsEqual(state.threadPlanSidebarOpenById, threadPlanSidebarOpenById)
   ) {
@@ -797,9 +837,34 @@ export function removeThreadUiForNonPrimaryEnvironment(
   }
   return {
     ...state,
+    ...navigation,
     threadLastVisitedAtById,
     threadPlanSidebarOpenById,
   };
+}
+
+export function setThreadPinned(state: UiState, key: string, pinned: boolean): UiState {
+  if (
+    state.pinnedThreadKeys.has(key) === pinned ||
+    key.length > MAX_PERSISTED_THREAD_KEY_LENGTH ||
+    !parseScopedThreadKey(key)
+  )
+    return state;
+  const pinnedThreadKeys = new Set(state.pinnedThreadKeys);
+  if (pinned) pinnedThreadKeys.add(key);
+  else pinnedThreadKeys.delete(key);
+  return { ...state, pinnedThreadKeys };
+}
+
+export function markThreadOpened(state: UiState, key: string, at: string): UiState {
+  if (
+    key.length > MAX_PERSISTED_THREAD_KEY_LENGTH ||
+    !parseScopedThreadKey(key) ||
+    !Number.isFinite(Date.parse(at)) ||
+    Date.parse(state.threadLastOpenedAtById[key] ?? "") >= Date.parse(at)
+  )
+    return state;
+  return { ...state, threadLastOpenedAtById: { ...state.threadLastOpenedAtById, [key]: at } };
 }
 
 export function markThreadVisited(state: UiState, threadId: string, visitedAt?: string): UiState {
@@ -826,7 +891,12 @@ export function markThreadVisited(state: UiState, threadId: string, visitedAt?: 
 export function clearThreadUi(state: UiState, threadId: string): UiState {
   const hasVisitedState = threadId in state.threadLastVisitedAtById;
   const hasPlanSidebarState = threadId in state.threadPlanSidebarOpenById;
-  if (!hasVisitedState && !hasPlanSidebarState) {
+  if (
+    !hasVisitedState &&
+    !hasPlanSidebarState &&
+    !state.pinnedThreadKeys.has(threadId) &&
+    !(threadId in state.threadLastOpenedAtById)
+  ) {
     return state;
   }
   const nextThreadLastVisitedAtById = { ...state.threadLastVisitedAtById };
@@ -835,6 +905,7 @@ export function clearThreadUi(state: UiState, threadId: string): UiState {
   delete nextThreadPlanSidebarOpenById[threadId];
   return {
     ...state,
+    ...retainThreadNavigation(state, (key) => key !== threadId),
     threadLastVisitedAtById: nextThreadLastVisitedAtById,
     threadPlanSidebarOpenById: nextThreadPlanSidebarOpenById,
   };
@@ -1033,6 +1104,8 @@ interface UiStateStore extends UiState {
     hydratedEnvironmentIds?: ReadonlySet<EnvironmentId>,
   ) => void;
   removeThreadUiForNonPrimaryEnvironment: (primaryEnvironmentId: EnvironmentId) => void;
+  setThreadPinned: (key: string, pinned: boolean) => void;
+  markThreadOpened: (key: string) => void;
   markThreadVisited: (threadId: string, visitedAt?: string) => void;
   clearThreadUi: (threadId: string) => void;
   setThreadPlanSidebarOpen: (threadId: string, open: boolean) => void;
@@ -1062,6 +1135,8 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => syncThreads(state, threads, hydratedEnvironmentIds)),
   removeThreadUiForNonPrimaryEnvironment: (primaryEnvironmentId) =>
     set((state) => removeThreadUiForNonPrimaryEnvironment(state, primaryEnvironmentId)),
+  setThreadPinned: (key, pinned) => set((state) => setThreadPinned(state, key, pinned)),
+  markThreadOpened: (key) => set((state) => markThreadOpened(state, key, new Date().toISOString())),
   markThreadVisited: (threadId, visitedAt) =>
     set((state) => markThreadVisited(state, threadId, visitedAt)),
   clearThreadUi: (threadId) => set((state) => clearThreadUi(state, threadId)),
@@ -1110,6 +1185,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       applyingCrossTabStorageSync = true;
       useUiStateStore.setState((current) => ({
         ...current,
+        pinnedThreadKeys: incoming.pinnedThreadKeys,
+        threadLastOpenedAtById: mergeMonotonicThreadVisits(
+          current.threadLastOpenedAtById,
+          incoming.threadLastOpenedAtById,
+        ),
         threadLastVisitedAtById: mergeMonotonicThreadVisits(
           current.threadLastVisitedAtById,
           incoming.threadLastVisitedAtById,

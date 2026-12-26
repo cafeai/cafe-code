@@ -1481,13 +1481,15 @@ code {
   margin-top: 0.25rem;
 }
 
-.chat-markdown a {
+.chat-markdown a,
+.chat-markdown-file-button {
   color: var(--info-foreground);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--info-foreground) 40%, transparent);
 }
 
-.chat-markdown a:hover {
+.chat-markdown a:hover,
+.chat-markdown-file-button:hover {
   opacity: 0.8;
 }
 

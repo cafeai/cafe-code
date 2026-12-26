@@ -9,6 +9,7 @@ import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import { deskTabKey } from "../../deskModel";
+import { useUiStateStore } from "../../uiStateStore";
 import { useDeskStore } from "../../deskStore";
 import { isThreadDuplicationPending } from "../../lib/threadDuplication";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -49,7 +50,13 @@ function addItems(target: ThreadRouteTarget, items: ContextMenuItem[]): void {
   const phase = usePendingActions.getState().get(actionKey(metadata.threadRef));
   const pending = phase !== undefined;
   items.unshift({ id: "copy-thread-id", label: uiText("Copy chat reference") });
+  const pinned = useUiStateStore
+    .getState()
+    .pinnedThreadKeys.has(scopedThreadKey(metadata.threadRef));
   items.push(
+    pinned
+      ? { id: "unpin", label: uiText("Unpin chat") }
+      : { id: "pin", label: uiText("Pin chat") },
     {
       id: "duplicate",
       label: uiText("Duplicate chat"),
@@ -80,6 +87,14 @@ export function useDeskChatActions() {
   } = useThreadActions();
 
   const run = async (action: string, target: ThreadRouteTarget): Promise<boolean> => {
+    if (action === "pin" || action === "unpin") {
+      const metadata = readDeskTabMetadata(target);
+      if (metadata.threadRef && metadata.exists)
+        useUiStateStore
+          .getState()
+          .setThreadPinned(scopedThreadKey(metadata.threadRef), action === "pin");
+      return true;
+    }
     if (action === "move") {
       const metadata = readDeskTabMetadata(target);
       if (metadata.threadRef && metadata.exists && metadata.canMove)

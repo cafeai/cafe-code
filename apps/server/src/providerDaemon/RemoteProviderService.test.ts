@@ -25,7 +25,7 @@ import {
 } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { ProviderDaemonHttpStatusError } from "@cafecode/shared/providerDaemonHttp";
 import {
   resetProviderPipelineDiagnosticsForTest,
@@ -1085,6 +1085,31 @@ describe("RemoteProviderService", () => {
     assert.equal(bodies[0], bodies[1]);
     const decoded = JSON.parse(bodies[0] ?? "null") as { readonly commandId?: unknown };
     assert.equal(typeof decoded.commandId, "string");
+  });
+
+  it("never records or transport-replays a Computer Use reset after an uncertain response", async () => {
+    const request = {
+      method: "computerUse",
+      payload: {
+        action: "clear",
+        threadId: ThreadId.make("chat"),
+        instanceId: ProviderInstanceId.make("codex"),
+        runtimeId: SubagentRuntimeId.make(randomUUID()),
+        revision: randomUUID(),
+      },
+    } satisfies ProviderDaemonRpcRequest;
+    assert.deepEqual(attachCommandIdToMutatingProviderDaemonRequest(request), request);
+    const send = vi.fn(async () => {
+      throw Object.assign(new Error("synthetic reset"), { code: "ECONNRESET" });
+    });
+    await expect(
+      requestProviderDaemonRpcJsonWithStableRetry(
+        { httpBaseUrl: "http://127.0.0.1:3774", token: "synthetic-test-capability" },
+        request,
+        send,
+      ),
+    ).rejects.toThrow("synthetic reset");
+    assert.equal(send.mock.calls.length, 1);
   });
 
   it("never transport-replays private recovery requests after a reset", async () => {

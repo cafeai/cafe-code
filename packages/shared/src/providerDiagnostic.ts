@@ -365,6 +365,24 @@ export function readProviderDiagnosticCategory(
     : undefined;
 }
 
+// The SDK's category is an open string. Only known public keys may leave
+// private diagnostics, even if a future provider puts prose or an ID here.
+// https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/categories
+export function readClaudeRefusalKey(value: unknown) {
+  switch (value) {
+    case "bio":
+    case "cyber":
+    case "cryptanalysis":
+    case "frontier_llm":
+    case "general_harms":
+    case "reasoning_extraction":
+      return value;
+    default:
+      return undefined;
+  }
+}
+export type ClaudeRefusalKey = NonNullable<ReturnType<typeof readClaudeRefusalKey>>;
+
 // Codex app-server `codexErrorInfo` (generated protocol, rust-v0.162.1). The
 // unit variants are exact protocol codes; unknown/future codes stay
 // uncategorized rather than being guessed from accompanying prose.
@@ -451,6 +469,10 @@ export function deriveProviderDiagnosticCategory(snapshot: {
     );
     return status ?? CODEX_ERROR_CATEGORIES[variant];
   }
+  // Claude Code wraps a safeguard refusal as invalid_request. Only the
+  // terminal stop reason distinguishes it from a malformed request.
+  if (snapshot.method === "claude/result/error" && ownJsonValue(error, "stopReason") === "refusal")
+    return "usage-policy";
   const claudeType = ownJsonValue(error, "errorType");
   if (typeof claudeType === "string" && Object.hasOwn(CLAUDE_ERROR_CATEGORIES, claudeType)) {
     return CLAUDE_ERROR_CATEGORIES[claudeType];

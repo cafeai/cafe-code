@@ -67,6 +67,17 @@ describe("standalone shell catalog", () => {
       ]),
     );
   });
+  it("promotes only the exact pinned server chat ahead of more recent standalone chats", () => {
+    const pinned = thread("same", { environmentId: remote });
+    const other = thread("same");
+    const newest = thread("newest", { createdAt: "2026-10-05T01:00:00Z" });
+    const rows = buildStandaloneCatalog({
+      threads: [other, newest, pinned],
+      sortOrder: "created_at",
+      pins: new Set([scopedThreadKey(scopeThreadRef(remote, pinned.id))]),
+    });
+    expect(rows.map((row) => row.thread)).toEqual([pinned, newest, other]);
+  });
   it("uses the existing last-user-message order and actual timestamp offsets", () => {
     const rows = buildStandaloneCatalog({
       threads: [

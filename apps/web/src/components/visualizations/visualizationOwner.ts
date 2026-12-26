@@ -64,10 +64,10 @@ function readServerVisualizationsReadable(
   return undefined;
 }
 
-/** Matches the server's `privateVisualizationRead` owner + secure-transport gate
- * so non-owner, cleartext, or non-loopback-proxied remote connections don't
- * issue doomed list requests that leave a permanent refresh-failure banner. */
+/** Match the server's `privateVisualizationRead` owner and secure-transport
+ * checks before requesting compact history on this connection. */
 export function canReadVisualizationHistory(environmentId: EnvironmentId): boolean {
+  if (!readEnvironmentApi(environmentId)?.visualizations) return false;
   const connection = readEnvironmentConnection(environmentId);
   const serverReadable = readServerVisualizationsReadable(environmentId, connection);
   if (serverReadable === false) return false;

@@ -29,6 +29,7 @@ export function ComputerUseSettings({
   const [linkFailed, setLinkFailed] = useState(false);
   const title = uiText("Computer Use with Codex", undefined, undefined, locale);
   const installed = status.installation === "installed";
+  const windows = status.platform === "windows";
   const download = status.installation === "missing-app" || status.installation === "incompatible";
   const openHelp = async () => {
     setLinkFailed(false);
@@ -47,23 +48,37 @@ export function ComputerUseSettings({
         <>
           {title}
           <InfoTip label={uiText("About Computer Use", undefined, undefined, locale)}>
-            {uiText(
-              "Cafe connects OpenAI’s Computer Use tools when it starts a session for any Codex account. Running sessions keep their tools. Turning this off leaves your own Codex settings in place. macOS requires Screen Recording and Accessibility for Codex Computer Use.",
-              undefined,
-              undefined,
-              locale,
-            )}
+            {windows
+              ? uiText(
+                  "Cafe connects Computer Use for new Codex sessions on this PC. Running sessions keep their tools. Keep the target app visible on the unlocked desktop. Turning this off leaves your own Codex settings in place.",
+                  undefined,
+                  undefined,
+                  locale,
+                )
+              : uiText(
+                  "Cafe connects OpenAI’s Computer Use tools when it starts a session for any Codex account. Running sessions keep their tools. Turning this off leaves your own Codex settings in place. macOS requires Screen Recording and Accessibility for Codex Computer Use.",
+                  undefined,
+                  undefined,
+                  locale,
+                )}
           </InfoTip>
         </>
       }
       description={
         <span id={descriptionId}>
-          {uiText(
-            "Let Codex see and control apps on the Mac running Cafe. Full access may allow actions without another prompt.",
-            undefined,
-            undefined,
-            locale,
-          )}
+          {windows
+            ? uiText(
+                "Let Codex control the mouse and keyboard on the Windows PC running Cafe. It takes over the active desktop. Full access may allow actions without another prompt.",
+                undefined,
+                undefined,
+                locale,
+              )
+            : uiText(
+                "Let Codex see and control apps on the Mac running Cafe. Full access may allow actions without another prompt.",
+                undefined,
+                undefined,
+                locale,
+              )}
         </span>
       }
       control={
@@ -108,26 +123,47 @@ export function ComputerUseSettings({
           <div className="flex min-w-0 flex-1 basis-56 items-start gap-2 text-xs text-muted-foreground">
             <MonitorCogIcon aria-hidden className="size-4 shrink-0 text-foreground" />
             <span>
-              {status.installation === "missing-app"
-                ? uiText(
-                    "Install ChatGPT for macOS, then enable Any App in Settings → Computer Use.",
-                    undefined,
-                    undefined,
-                    locale,
-                  )
-                : status.installation === "missing-helper"
+              {windows
+                ? status.installation === "missing-app"
                   ? uiText(
-                      "In ChatGPT, open Settings → Computer Use and install Any App. Allow Screen Recording and Accessibility when prompted.",
+                      "Install ChatGPT for Windows, then open Settings → Computer Use and turn on Any App.",
                       undefined,
                       undefined,
                       locale,
                     )
-                  : uiText(
-                      "Cafe couldn’t verify OpenAI’s Computer Use tools. Update ChatGPT and reinstall Any App.",
+                  : status.installation === "missing-helper"
+                    ? uiText(
+                        "Open ChatGPT on this PC and set up Any App in Settings → Computer Use. Then start a Codex chat in ChatGPT to finish setup.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )
+                    : uiText(
+                        "Cafe couldn’t verify the Windows Computer Use tools. Update ChatGPT and check Any App in Settings → Computer Use.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )
+                : status.installation === "missing-app"
+                  ? uiText(
+                      "Install ChatGPT for macOS, then enable Any App in Settings → Computer Use.",
                       undefined,
                       undefined,
                       locale,
-                    )}
+                    )
+                  : status.installation === "missing-helper"
+                    ? uiText(
+                        "In ChatGPT, open Settings → Computer Use and install Any App. Allow Screen Recording and Accessibility when prompted.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )
+                    : uiText(
+                        "Cafe couldn’t verify OpenAI’s Computer Use tools. Update ChatGPT and reinstall Any App.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">

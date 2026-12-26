@@ -177,6 +177,39 @@ describe("MCP settings", () => {
       .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
       .toBeChecked();
   });
+  it("warns about the selected Windows host’s foreground input before enabling it", async () => {
+    harness.remote = true;
+    harness.getStatus.mockResolvedValue({
+      ...status,
+      computerUse: { platform: "windows", enabled: false, installation: "installed" },
+    });
+    mounted = await mount();
+    const toggle = page.getByRole("switch", { name: "Computer Use with Codex" });
+    await expect.element(toggle).toBeEnabled();
+    expect(document.body.textContent).toContain("takes over the active desktop");
+    expect(document.body.textContent).not.toContain("on the Mac");
+    await fixture.run(() => toggle.click());
+    expect(harness.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      codexComputerUseEnabled: true,
+    });
+    expect(harness.applySettings).not.toHaveBeenCalled();
+  });
+  it.each(["missing-app", "missing-helper", "incompatible"])(
+    "keeps Windows off for %s",
+    async (installation) => {
+      harness.getStatus.mockResolvedValue({
+        ...status,
+        computerUse: { platform: "windows", enabled: false, installation },
+      });
+      mounted = await mount();
+      await expect
+        .element(page.getByRole("switch", { name: "Computer Use with Codex" }))
+        .toBeDisabled();
+      expect(document.body.textContent).toContain("Any App");
+      expect(document.body.textContent).not.toMatch(/macOS|Screen Recording|Accessibility/);
+      expect(harness.updateSettings).not.toHaveBeenCalled();
+    },
+  );
   it("can turn off a saved preference when the app is gone and reports a failed write", async () => {
     harness.getStatus.mockResolvedValue({
       ...status,

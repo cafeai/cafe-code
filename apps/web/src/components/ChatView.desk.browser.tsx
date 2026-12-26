@@ -20,7 +20,7 @@ import {
   mountChatView,
   createSnapshotWithRuntimeTaskProgress,
 } from "./ChatViewBrowser.shared";
-import { scopeThreadRef } from "@cafecode/client-runtime";
+import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import {
   DEFAULT_WORKSPACE_STATE_SNAPSHOT,
   EventId,
@@ -363,6 +363,9 @@ describe("ChatView full app (desk)", () => {
       });
       const firstRow = page.getByTestId(`thread-row-${THREAD_ID}`);
       const secondRow = page.getByTestId(`thread-row-${secondId}`);
+      expect(
+        useUiStateStore.getState().threadLastOpenedAtById[scopedThreadKey(THREAD_REF)],
+      ).toBeDefined();
       // Explicitly keep the first chat before browsing another one.
       await owner.own("first-row", () => firstRow.dblClick());
       await owner.own("second-row", () => secondRow.click());
@@ -374,6 +377,9 @@ describe("ChatView full app (desk)", () => {
       const tab = page.getByRole("tab", { name: "Second Desk chat", exact: true });
       await owner.own("tab", () => expect.element(tab).toHaveAttribute("data-preview", "true"));
       owner.assertActive();
+      expect(
+        useUiStateStore.getState().threadLastOpenedAtById[scopedThreadKey(secondRef)],
+      ).toBeDefined();
       useComposerDraftStore.getState().setPrompt(secondRef, "Keep this unsent preview input");
       await owner.own("draft", () =>
         expect

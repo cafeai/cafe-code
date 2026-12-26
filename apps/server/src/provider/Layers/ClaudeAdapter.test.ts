@@ -406,6 +406,26 @@ function makeClaudeResponseLimitAssistant(input: {
   };
 }
 
+function makeClaudeRefusalDelta(sessionId: string, category: string): SDKMessage {
+  return {
+    type: "stream_event",
+    session_id: sessionId,
+    parent_tool_use_id: null,
+    uuid: "71000000-0000-4000-8000-000000000086",
+    event: {
+      type: "message_delta",
+      context_management: null,
+      delta: {
+        stop_reason: "refusal",
+        stop_details: { type: "refusal", category, explanation: null },
+        container: null,
+        stop_sequence: null,
+      },
+      usage: makeSuccessfulClaudeResult(sessionId).usage,
+    },
+  } as SDKMessage;
+}
+
 function makeHarness(config?: {
   readonly nativeVersion?: string;
   readonly subagentConcurrencySupported?: boolean;
@@ -15183,7 +15203,7 @@ describe("ClaudeAdapterLive", () => {
             event.payload.message ===
               "Claude refused the turn and no fallback model was configured.",
         ),
-        true,
+        false,
       );
       assert.equal(
         runtimeEvents.some(
@@ -22955,6 +22975,182 @@ describe("ClaudeAdapterLive", () => {
         }
     }).pipe(Effect.provide(harness.layer));
   });
+
+  for (const source of ["assistant", "notice", "stream", "result", "none"] as const) {
+    it.effect(`keeps a Claude refusal private and reports the ${source} key once`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const collected = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil((event) => event.type === "turn.completed"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+        const turn = yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "Fixture",
+          attachments: [],
+        });
+        const sessionId = "sdk-refusal";
+        emitWorkflowFixtureInit(harness.query, "2.1.353", sessionId);
+        const privateText = "API Error: synthetic safeguard detail [cyber] private-request-id";
+        const assistant = makeClaudeResponseLimitAssistant({
+          sessionId,
+          userMessageUuid: turn.turnId,
+          text: privateText,
+          error: "invalid_request",
+        });
+        const notice = {
+          type: "system",
+          subtype: "model_refusal_no_fallback",
+          session_id: sessionId,
+          uuid: "71000000-0000-4000-8000-000000000085",
+          refused_user_message_uuid: turn.turnId,
+          original_model: "claude-opus-5-6",
+          request_id: "private-request-id",
+          api_refusal_category: source === "notice" ? "frontier_llm" : null,
+          api_refusal_explanation: "private explanation",
+          content: privateText,
+        } satisfies Extract<SDKMessage, { subtype: "model_refusal_no_fallback" }>;
+        harness.query.emit({
+          ...notice,
+          refused_user_message_uuid: "71000000-0000-4000-8000-000000000087",
+          api_refusal_category: "cyber",
+        });
+        if (source !== "assistant") harness.query.emit(notice);
+        // The pinned Messages SDK still narrows category to bio | cyber.
+        // The Agent SDK/CLI already forwards frontier_llm on the wire.
+        const details = {
+          type: "refusal",
+          category: "frontier_llm",
+          explanation: "private explanation",
+        };
+        const synthetic = {
+          ...assistant,
+          message: {
+            ...assistant.message,
+            model: "<synthetic>",
+            stop_reason: "refusal",
+            stop_details: source === "assistant" ? details : null,
+          },
+        } as SDKAssistantMessage;
+        harness.query.emit(synthetic);
+        harness.query.emit(synthetic);
+        if (source === "stream")
+          harness.query.emit(makeClaudeRefusalDelta(sessionId, "frontier_llm"));
+        harness.query.emit({
+          ...makeSuccessfulClaudeResult(sessionId),
+          is_error: source !== "none",
+          result: privateText,
+          stop_reason: "refusal",
+          ...(source === "result" ? { stop_details: details } : {}),
+          user_message_uuid: turn.turnId,
+        });
+        const events = Array.from(yield* Fiber.join(collected));
+        const terminal = events.find((event) => event.type === "turn.completed");
+        assert.equal(terminal?.payload.state, "failed");
+        assert.equal(terminal?.payload.stopReason, "refusal");
+        const key = source === "none" ? undefined : "frontier_llm";
+        assert.equal(terminal?.payload.errorMessage, key ? `[${key}]` : "Claude turn failed.");
+        assert.equal(events.filter((event) => event.diagnostic !== undefined).length, 1);
+        assert.equal(terminal?.diagnostic?.snapshot.message, privateText);
+        assert.equal(
+          terminal?.diagnostic?.snapshot.json.includes("frontier_llm"),
+          key !== undefined,
+        );
+        assert.equal(
+          events.some(
+            (event) =>
+              event.type === "content.delta" ||
+              (event.type === "item.completed" && event.payload.itemType === "assistant_message") ||
+              (event.type === "runtime.warning" && event.payload.message === privateText),
+          ),
+          false,
+        );
+        assert.equal(
+          encodeProviderJsonString(yield* adapter.readThread(THREAD_ID)).includes(privateText),
+          false,
+        );
+        assert.deepEqual(harness.query.setModelCalls, []);
+        yield* adapter.stopSession(THREAD_ID);
+      }).pipe(Effect.provide(harness.layer));
+    });
+  }
+
+  it.effect(
+    "keeps a successful Claude reply after a refused attempt and ignores quoted refusal prose",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const collected = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil((event) => event.type === "turn.completed"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "approval-required" });
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Fixture", attachments: [] });
+        const sessionId = "sdk-refusal-recovery";
+        emitWorkflowFixtureInit(harness.query, "2.1.353", sessionId);
+        const error = makeClaudeResponseLimitAssistant({
+          sessionId,
+          text: "private refusal",
+          error: "invalid_request",
+        });
+        const refused: SDKAssistantMessage = {
+          ...error,
+          message: {
+            ...error.message,
+            stop_reason: "refusal",
+            stop_details: { type: "refusal", category: "bio", explanation: null },
+          },
+        };
+        harness.query.emit({ ...refused, session_id: "foreign-session" });
+        harness.query.emit(makeClaudeRefusalDelta("foreign-session", "cyber"));
+        harness.query.emit({
+          ...makeSuccessfulClaudeResult("foreign-session"),
+          is_error: true,
+          stop_reason: "refusal",
+          result: "foreign refusal",
+        });
+        harness.query.emit(refused);
+        const answer = "The log says API Error: safeguards flagged [frontier_llm]";
+        harness.query.emit(
+          makeClaudeResponseLimitAssistant({
+            sessionId,
+            text: answer,
+            uuid: "71000000-0000-4000-8000-000000000088",
+          }),
+        );
+        harness.query.emit({ ...makeSuccessfulClaudeResult(sessionId), result: answer });
+        const events = Array.from(yield* Fiber.join(collected));
+        assert.equal(
+          events.some(
+            (event) =>
+              event.type === "thread.started" &&
+              event.payload.providerThreadId === "foreign-session",
+          ),
+          false,
+        );
+        assert.equal(
+          events.find((event) => event.type === "turn.completed")?.payload.state,
+          "completed",
+        );
+        assert.equal(
+          events.some((event) => event.diagnostic !== undefined),
+          false,
+        );
+        assert.deepEqual(
+          events
+            .filter((event) => event.type === "content.delta")
+            .map((event) => event.payload.delta),
+          [answer],
+        );
+        yield* adapter.stopSession(THREAD_ID);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 
   it.effect(
     "preserves partial Claude output and authoritative usage when a typed response limit settles",

@@ -202,16 +202,18 @@ type TestClaudeCapabilities = {
 function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
   return () =>
     Effect.succeed({
-      email: undefined,
-      subscriptionType: undefined,
-      tokenSource: "claude.ai",
-      slashCommands: [],
-      ...overrides,
+      kind: "success" as const,
+      capabilities: {
+        email: undefined,
+        subscriptionType: undefined,
+        tokenSource: "claude.ai",
+        slashCommands: [],
+        ...overrides,
+      },
     });
 }
 
-const noClaudeCapabilities = () =>
-  Effect.sync(() => undefined as TestClaudeCapabilities | undefined);
+const noClaudeCapabilities = () => Effect.succeed({ kind: "error" as const });
 
 function mockHandle(result: { stdout: string; stderr: string; code: number }) {
   return ChildProcessSpawner.makeHandle({
@@ -4516,7 +4518,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             () =>
               Effect.sync(() => {
                 capabilityProbeCalls += 1;
-                return undefined;
+                return { kind: "error" as const };
               }),
             {},
           ).pipe(
@@ -4943,16 +4945,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
         }).pipe(Effect.provide(failingSpawnerLayer("spawn claude ENOENT"))),
       );
 
+      it.effect("keeps private launcher details out of Claude status and phase diagnostics", () =>
+        Effect.gen(function* () {
+          const status = yield* checkClaudeProviderStatus(mockClaudeSettings, claudeCapabilities());
+          assert.strictEqual(status.status, "error");
+          assert.strictEqual(status.probePhases?.[0]?.outcome, "error");
+          assert.notInclude(encodeProviderJsonString(status), "synthetic-private-launcher");
+        }).pipe(Effect.provide(failingSpawnerLayer("EACCES synthetic-private-launcher"))),
+      );
+
       it.effect("returns warning when the Claude initialization result is unavailable", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(mockClaudeSettings, noClaudeCapabilities);
           assert.strictEqual(status.status, "warning");
           assert.strictEqual(status.installed, true);
           assert.strictEqual(status.auth.status, "unknown");
-          assert.strictEqual(
-            status.message,
-            "Could not verify Claude authentication status from initialization result.",
-          );
+          assert.strictEqual(status.message, "Could not complete the Claude sign-in check.");
+          assert.deepStrictEqual(status.probePhases?.at(-1), {
+            phase: "login-status",
+            outcome: "error",
+            durationMs: 0,
+          });
         }).pipe(
           Effect.provide(
             mockSpawnerLayer((args) => {

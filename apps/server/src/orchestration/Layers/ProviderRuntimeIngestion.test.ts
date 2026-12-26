@@ -9444,6 +9444,76 @@ describe("ProviderRuntimeIngestion", () => {
     },
   );
 
+  it("publishes only the Claude refusal key on the terminal root diagnostic", async () => {
+    const harness = await createHarness();
+    const identity = {
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-claude-refused"),
+      provider: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000077"),
+    };
+    const createdAt = "2026-01-01T00:00:01.000Z";
+    const completedAt = "2026-01-01T00:00:02.000Z";
+    harness.setProviderSession({
+      ...identity,
+      runtimeMode: "full-access",
+      status: "ready",
+      createdAt,
+      updatedAt: completedAt,
+    });
+    harness.emit({
+      ...identity,
+      type: "turn.started",
+      eventId: asEventId("claude-refused-start"),
+      createdAt,
+      payload: {},
+    });
+    await harness.drain();
+    const error = {
+      message: "private refusal [cyber]",
+      stopReason: "refusal",
+      refusalKey: "frontier_llm",
+    };
+    const activityId = asEventId("claude-refused-end");
+    harness.emit({
+      ...identity,
+      type: "turn.completed",
+      eventId: activityId,
+      createdAt: completedAt,
+      payload: { state: "failed", stopReason: "refusal", errorMessage: "[frontier_llm]" },
+      diagnostic: makeProviderDiagnostic({
+        status: "error",
+        subject: { kind: "root" },
+        observedAt: completedAt,
+        source: "claudeAgent",
+        method: "claude/result/error",
+        message: error.message,
+        payload: { error },
+      }),
+    });
+    await harness.drain();
+    const thread = (await harness.readModel()).threads[0]!;
+    const errors = thread.activities.filter((entry) => entry.kind === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.payload).toMatchObject({
+      providerDiagnosticCategory: "usage-policy",
+      claudeRefusalKey: "frontier_llm",
+      providerDiagnostic: { status: "error", subject: { kind: "root" } },
+    });
+    expect(thread.latestTurn?.state).toBe("error");
+    expect(thread.session?.lastError).toBe("[frontier_llm]");
+    expect(JSON.stringify(errors)).not.toContain(error.message);
+    const retained = await Effect.runPromise(
+      makeProviderActivityDiagnosticStore(harness.sql).read({
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        activityId,
+      }),
+    );
+    expect(retained.diagnostic?.message).toBe(error.message);
+  });
+
   it("publishes one categorized row when a Codex terminal echo omits unrelated turn fields", async () => {
     const harness = await createHarness();
     const threadId = asThreadId("thread-1");

@@ -652,6 +652,28 @@ describe("Desk sidebar", () => {
     }
   });
 
+  it("pins and unpins the underlying chat without moving the Desk tab", async () => {
+    const { screen, onNavigate } = await setup();
+    const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
+    const before = useDeskStore.getState().desk;
+    try {
+      mocks.showMenu.mockResolvedValueOnce("pin");
+      openRowMenu(row.element());
+      await expect.element(row.getByRole("img", { name: "Pinned" })).toBeVisible();
+      mocks.showMenu.mockResolvedValueOnce("unpin");
+      openRowMenu(row.element());
+      await expect.element(row.getByRole("img", { name: "Pinned" })).not.toBeInTheDocument();
+      expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
+        id: "unpin",
+        label: "Unpin chat",
+      });
+      expect(useDeskStore.getState().desk).toBe(before);
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("keeps duplicate pending across repeated menu gestures and preserves the original tab", async () => {
     const { screen, onNavigate } = await setup();
     let acknowledge!: () => void;

@@ -33,6 +33,8 @@ async function withClient<A>(
   const service: ScheduledFollowupsShape = {
     save: vi.fn(() => Effect.succeed({ state: "pending_confirmation" } as ScheduledFollowupRecord)),
     list: vi.fn(() => Effect.succeed({ schedules: [], backendOnline: true as const })),
+    hasActiveForThread: () =>
+      Effect.die(new Error("Scheduling MCP must not access cleanup checks.")),
     summary: vi.fn(() => Effect.die("MCP must not read navigation summaries")),
     setStatus: vi.fn(() => Effect.succeed({ state: "paused" } as ScheduledFollowupRecord)),
     runNow: vi.fn(() => Effect.die("MCP must not run schedules")),

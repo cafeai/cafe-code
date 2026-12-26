@@ -16,6 +16,8 @@ import type {
   ServerProviderLoginInput,
   ServerProviderLoginResult,
   ProviderSecurityReadInput,
+  ComputerUseOperation,
+  ComputerUseResult,
   ProviderSecurityNativeRefreshInput,
   ProviderSecurityResult,
   ProviderTaskControlInput,
@@ -91,6 +93,9 @@ export interface ProviderServiceShape {
   readonly manageMcp?: (
     input: ProviderMcpNativeInput,
   ) => Effect.Effect<ProviderMcpResult, ProviderServiceError>;
+  readonly computerUse?: (
+    input: ComputerUseOperation,
+  ) => Effect.Effect<ComputerUseResult, ProviderServiceError>;
   readonly readSecurity?: (
     input: ProviderSecurityReadInput,
   ) => Effect.Effect<ProviderSecurityResult, ProviderServiceError>;

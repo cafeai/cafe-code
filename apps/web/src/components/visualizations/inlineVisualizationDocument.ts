@@ -1,9 +1,9 @@
 import type { VisualizationHostPresentation } from "@cafecode/contracts/visualizationHost";
 import { GENERATED_VISUALIZATION_FONT_APPENDIX } from "@cafecode/shared/visualizationFonts";
+import { INLINE_DOCUMENT_CSP } from "../../lib/inlineHtml";
 
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
-export const INLINE_VISUALIZATION_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+export const INLINE_VISUALIZATION_CSP = INLINE_DOCUMENT_CSP;
 
 const PRESENTATION_COLORS = {
   background: "--background",

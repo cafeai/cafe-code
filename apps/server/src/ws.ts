@@ -8,10 +8,9 @@ import {
 } from "@cafecode/shared/cafeSecrets";
 import { CafeSecretsStoreError, getThreadSecretsStore } from "./secrets/store.ts";
 import { axiomConfigurationKey } from "./provider/acp/AxiomAcpSupport.ts";
-import {
-  readOwnedProviderSecurity,
-  subscribeProviderSecurity,
-} from "./provider/providerSecuritySubscription.ts";
+import { readOwnedProviderSecurity } from "./provider/providerSecuritySubscription.ts";
+import { subscribeProviderReport } from "./provider/providerReportSubscription.ts";
+import { computerUseDenied, controlComputerUse } from "./provider/computerUseControl.ts";
 import type { ProviderSecurityInput } from "@cafecode/contracts";
 import * as Crypto from "node:crypto";
 
@@ -582,6 +581,13 @@ const makeWsRpcLayer = (
         normalizeDispatchCommand(command).pipe(Effect.provide(normalizationContext));
       const mcpAccess = {
         canManage: currentSession.role === "owner" && secureSecretTransport,
+      };
+      const computerUseAccess = {
+        owner: mcpAccess.canManage
+          ? requireActiveOwnerSession(computerUseDenied)
+          : Effect.fail(computerUseDenied()),
+        getThread: projectionSnapshotQuery.getThreadShellById,
+        run: providerService.computerUse,
       };
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const serverSettings = yield* ServerSettingsService;
@@ -1261,21 +1267,47 @@ const makeWsRpcLayer = (
                 return yield* startup.enqueueCommand(dispatchBootstrapTurnStart(command));
               }
               const normalizedCommand = yield* normalizeCommand(command);
-              const shouldStopSessionAfterArchive =
-                normalizedCommand.type === "thread.archive"
-                  ? yield* projectionSnapshotQuery
-                      .getThreadShellById(normalizedCommand.threadId)
-                      .pipe(
-                        Effect.map(
-                          Option.match({
-                            onNone: () => false,
-                            onSome: (thread) =>
-                              thread.session !== null && thread.session.status !== "stopped",
-                          }),
-                        ),
-                        Effect.catch(() => Effect.succeed(false)),
-                      )
-                  : false;
+              let shouldStopSessionAfterArchive = false;
+              if (normalizedCommand.type === "thread.archive") {
+                const shell = yield* projectionSnapshotQuery
+                  .getThreadShellById(normalizedCommand.threadId)
+                  .pipe(
+                    Effect.map(Option.getOrNull),
+                    Effect.catch(() => Effect.succeed(null)),
+                  );
+                // Live work and pending interactions are shell projections.
+                // Fail closed on an inconclusive batch read; the command decider
+                // also checks the selected turn and group in serialized order.
+                if (
+                  normalizedCommand.cleanup &&
+                  (!shell ||
+                    shell.hasPendingApprovals ||
+                    shell.hasPendingUserInput ||
+                    shell.hasActionableProposedPlan ||
+                    (shell.liveWork &&
+                      (shell.liveWork.agentCount > 0 ||
+                        shell.liveWork.taskCount > 0 ||
+                        shell.liveWork.unconfirmedAgentIds?.length ||
+                        shell.liveWork.unconfirmedAgentIdsTruncated)))
+                ) {
+                  return yield* new OrchestrationDispatchCommandError({
+                    message: "Chat is unavailable for cleanup.",
+                  });
+                }
+                if (normalizedCommand.cleanup) {
+                  // The sidebar schedule summary is cached and capped. A new
+                  // schedule or an inconclusive read must veto this archive.
+                  const scheduled = yield* scheduledFollowups
+                    .hasActiveForThread(normalizedCommand.threadId)
+                    .pipe(Effect.catch(() => Effect.succeed(true)));
+                  if (scheduled)
+                    return yield* new OrchestrationDispatchCommandError({
+                      message: "Chat is unavailable for cleanup.",
+                    });
+                }
+                shouldStopSessionAfterArchive =
+                  !!shell?.session && shell.session.status !== "stopped";
+              }
               const result = yield* dispatchNormalizedCommand(normalizedCommand);
               if (normalizedCommand.type === "thread.archive") {
                 if (shouldStopSessionAfterArchive) {
@@ -2048,7 +2080,7 @@ const makeWsRpcLayer = (
           if (currentSession.role !== "owner" || !secureSecretTransport)
             return Stream.concat(Stream.make({ report: null }), Stream.never);
           const authority = resolveSecurityAuthority(input);
-          return subscribeProviderSecurity(
+          return subscribeProviderReport(
             readOwnedProviderSecurity(input, authority, (configurationKey) =>
               providerService.readSecurity
                 ? providerService
@@ -2816,6 +2848,41 @@ const makeWsRpcLayer = (
             { "rpc.aggregate": "server" },
           ),
         [WS_METHODS.serverGetMcpStatus]: () => mcpManagement.status(mcpAccess),
+        [WS_METHODS.serverClearComputerUse]: (input) =>
+          controlComputerUse({ ...input, action: "clear" }, computerUseAccess),
+        [WS_METHODS.serverSubscribeComputerUse]: (input) => {
+          if (!mcpAccess.canManage)
+            return Stream.concat(Stream.make({ report: null }), Stream.never);
+          return subscribeProviderReport(
+            controlComputerUse({ ...input, action: "read" }, computerUseAccess).pipe(
+              Effect.catch(() => Effect.succeed({ report: null })),
+            ),
+            [
+              providerService.streamEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.threadId === input.threadId &&
+                    ((event.type === "session.configured" &&
+                      event.payload.computerUseChanged === true) ||
+                      event.type === "session.started" ||
+                      event.type === "session.exited"),
+                ),
+              ),
+              orchestrationEngine.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.aggregateId === input.threadId &&
+                    [
+                      "thread.archived",
+                      "thread.deleted",
+                      "thread.session-set",
+                      "thread.meta-updated",
+                    ].includes(event.type),
+                ),
+              ),
+            ],
+          );
+        },
         [WS_METHODS.globalMcpList]: (input) =>
           observeRpcEffect(
             WS_METHODS.globalMcpList,

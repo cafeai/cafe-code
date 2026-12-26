@@ -569,6 +569,48 @@ describe("thread groups", () => {
     expect(thread(model, "d")).toMatchObject({ deletedAt: null, groupId: null });
   });
 
+  it("refuses to archive a group with a newly running grandchild or expand a cleanup into a cascade", async () => {
+    const model = await seedTree();
+    const turnId = TurnId.make("reviewed-turn");
+    const turn = {
+      turnId,
+      state: "completed",
+      requestedAt: NOW,
+      startedAt: NOW,
+      completedAt: NOW,
+      assistantMessageId: null,
+    } as const;
+    const command = {
+      type: "thread.archive",
+      commandId: cid("guard"),
+      threadId: tid("coordinator"),
+    } satisfies OrchestrationCommand;
+    await expect(
+      apply(
+        {
+          ...model,
+          threads: model.threads.map((t) =>
+            t.id === "c"
+              ? { ...t, latestTurn: { ...turn, state: "running", completedAt: null } }
+              : t,
+          ),
+        },
+        command,
+      ),
+    ).rejects.toThrow("running");
+    await expect(
+      apply(
+        {
+          ...model,
+          threads: model.threads.map((t) =>
+            t.id === "coordinator" ? { ...t, latestTurn: turn } : t,
+          ),
+        },
+        { ...command, cleanup: { projectId: ProjectId.make("project"), turnId, completedAt: NOW } },
+      ),
+    ).rejects.toThrow("changed");
+  });
+
   it("archives members with their parent and unarchives only that cascade", async () => {
     let model = await seedTree();
     model = (

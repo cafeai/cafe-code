@@ -4682,6 +4682,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           return { state: null };
         return yield* adapter.manageMcp(input);
       }),
+    computerUse: (input) =>
+      Effect.gen(function* () {
+        const adapter = yield* registry.getByInstance(input.instanceId);
+        if (adapter.provider !== "codex" || !adapter.computerUse) return { report: null };
+        return yield* adapter.computerUse(input);
+      }),
     readSecurity: (input) =>
       Effect.gen(function* () {
         const adapter = yield* registry.getByInstance(input.instanceId);

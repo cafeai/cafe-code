@@ -8,6 +8,7 @@ import type { SidebarThreadSummary } from "../../types";
 import { selectProjectByRef, selectSidebarThreadSummaryByRef, useStore } from "../../store";
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import { useUiStateStore } from "../../uiStateStore";
+import { chatIsWorking } from "../../lib/threadWork";
 import { resolveThreadStatusPill } from "../Sidebar.logic";
 import { readScheduledFollowUpAt, useScheduledFollowUpAt } from "../chat/scheduledFollowupPresence";
 import { canDuplicateThread } from "../../lib/threadDuplication";
@@ -31,7 +32,7 @@ function deriveMetadata(
       ? (thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt)
       : (draft?.createdAt ?? null),
     threadRef: target.kind === "server" ? target.threadRef : (draft?.promotedTo ?? null),
-    working: thread?.session?.status === "running" || thread?.session?.status === "connecting",
+    working: !!thread && chatIsWorking(thread),
     attention: thread?.hasPendingApprovals === true || thread?.hasPendingUserInput === true,
     canDuplicate: canDuplicateThread(thread),
     canMove: canMoveThread(thread),

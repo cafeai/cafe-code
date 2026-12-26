@@ -1062,6 +1062,8 @@ describe("scheduled follow-up real-SQL service", () => {
     expect((await h.run(h.service.summary())).threads).toEqual([]);
     const schedule = await h.run(h.service.save({ ...draft, threadId }));
     await h.run(h.service.save({ ...draft, threadId: proposedThreadId }, "agent"));
+    expect(await h.run(h.service.hasActiveForThread(threadId))).toBe(true);
+    expect(await h.run(h.service.hasActiveForThread(proposedThreadId))).toBe(false);
     expect((await h.run(h.service.summary())).threads).toEqual([
       { threadId, nextRunAt: schedule.nextRunAt },
     ]);
@@ -1074,6 +1076,7 @@ describe("scheduled follow-up real-SQL service", () => {
       }),
     );
     expect((await h.run(h.service.summary())).threads).toEqual([]);
+    expect(await h.run(h.service.hasActiveForThread(threadId))).toBe(false);
   });
 
   it("claims once across independent scheduler instances sharing the database", async () => {

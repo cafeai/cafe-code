@@ -10328,7 +10328,7 @@ describe("openCodexThread", () => {
       type: "mcpToolCall",
       server: "cua_repl",
       tool: "js",
-      arguments: { code: "private-script" },
+      arguments: { code: "private-script", title: "Checking the toolbar" },
       result: { content: [{ type: "image", data: "private-image" }] },
     };
     for (const params of [{ item }, { thread: { turns: [{ items: [item] }] } }]) {
@@ -10337,7 +10337,10 @@ describe("openCodexThread", () => {
         stage: "decoded",
         payload: { method: "item/completed", params },
       });
-      assert.doesNotMatch(encodeProviderJsonString(diagnostic), /private-(script|image)/);
+      assert.doesNotMatch(
+        encodeProviderJsonString(diagnostic),
+        /private-(script|image)|Checking the toolbar/,
+      );
     }
   });
 
@@ -10373,6 +10376,10 @@ describe("openCodexThread", () => {
           );
           assert.equal(calls.length, 1);
           if (enabled && runtimeMode === "full-access") {
+            assert.match(
+              encodeProviderJsonString(calls),
+              /For each cua_repl\.js call, give a short public title/,
+            );
             assert.partialDeepStrictEqual(calls[0], {
               method,
               params: {

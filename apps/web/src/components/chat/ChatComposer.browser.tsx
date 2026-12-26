@@ -1,8 +1,11 @@
 import {
+  ApprovalRequestId,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  type ComputerUseReport,
+  type ComputerUseResult,
   type ProviderSessionQuotaInput,
   type ProviderSessionQuotaResult,
   type ServerProvider,
@@ -14,8 +17,11 @@ import { createRef } from "react";
 import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
+import { deferred } from "../../../test/deferred";
 import { ChatPaneContext } from "../../chatPaneContext";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { applyInterfaceScalePercent } from "../../interfaceScale";
+import type { WsRpcClient } from "../../rpc/wsRpcClient";
 import "../../index.css";
 import type { Thread } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
@@ -26,11 +32,15 @@ const {
   subscribeQuota,
   subscribeGeminiQuotaRefresh,
   manageProviderMcp,
+  subscribeComputerUse,
+  clearComputerUse,
   refreshProviderModels,
   imageOptimizeTarget,
 } = vi.hoisted(() => ({
   quotaConnection: { connected: false },
   manageProviderMcp: vi.fn(),
+  subscribeComputerUse: vi.fn<WsRpcClient["server"]["subscribeComputerUse"]>(),
+  clearComputerUse: vi.fn<WsRpcClient["server"]["clearComputerUse"]>(),
   refreshProviderModels: vi.fn(),
   subscribeGeminiQuotaRefresh: vi.fn(),
   imageOptimizeTarget: { bytes: undefined as number | undefined },
@@ -71,6 +81,8 @@ vi.mock("../../environments/runtime", () => {
         subscribeProviderQuota: subscribeQuota,
         subscribeGeminiQuotaRefresh,
         manageProviderMcp,
+        subscribeComputerUse,
+        clearComputerUse,
         refreshProviders: refreshProviderModels,
         getClientSettings: vi.fn().mockResolvedValue(null),
         updateClientSettings: vi.fn().mockResolvedValue(undefined),
@@ -555,6 +567,47 @@ function astraProvider(
   };
 }
 
+function computerUseFixture() {
+  const activeThread = thread();
+  const instanceId = activeThread.modelSelection.instanceId;
+  activeThread.session = { ...activeThread.session!, subagentRuntimeId: crypto.randomUUID() };
+  activeThread.modelSelection = createModelSelection(instanceId, "gpt-6.3-astra");
+  return {
+    activeThread,
+    activeThreadModelSelection: activeThread.modelSelection,
+    providerStatuses: [astraProvider(instanceId, "native", false)],
+    promptRef: { current: "Check the toolbar once more." },
+  };
+}
+
+function computerUseReport(
+  state: ComputerUseReport["state"],
+  platform: ComputerUseReport["platform"] = "macos",
+): ComputerUseReport {
+  return {
+    platform,
+    state,
+    revision: crypto.randomUUID(),
+    canClear: state !== "active" && state !== "cleaning",
+  };
+}
+
+async function captureComputerUse(owner: ComposerOwner, variant: string) {
+  const directory = import.meta.env.VITE_COMPUTER_USE_SCREENSHOT_DIR;
+  if (!directory) return;
+  await owner.observe("assertion", async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await Promise.allSettled(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map((animation) => animation.finished),
+    );
+    await page.screenshot({ path: `${directory}/computer-use-${variant}.png` });
+  });
+}
+
 describe("provider-specific composer menu actions", () => {
   it("sends the saved Codex model and options before the live catalog arrives", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
@@ -911,6 +964,292 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
+  it("keeps Stop beside the draft through Computer Use and fences late actions by runtime", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    const root = document.documentElement;
+    const originalFontSize = root.style.fontSize;
+    const originalClassName = root.className;
+    try {
+      await owner.run(async () => {
+        quotaConnection.connected = true;
+        const unsubscribe = vi.fn();
+        subscribeComputerUse.mockReturnValue(unsubscribe);
+        const sample = computerUseFixture();
+        const { activeThread } = sample;
+        const activity = {
+          label: "Working…",
+          attention: false,
+          agentCount: 1,
+          taskCount: 0,
+          canInspect: true,
+        };
+        const fixture = await mountComposer(740, { ...sample, phase: "running", activity }, owner);
+        fixture.host.style.marginInline = "auto";
+        fixture.host.style.paddingTop = "1rem";
+        root.classList.remove("dark");
+        applyInterfaceScalePercent(100);
+        await owner.observe("viewport", () => page.viewport(800, 220));
+        const [input, publish, options] = subscribeComputerUse.mock.calls[0]!;
+        expect(input).toEqual({
+          threadId: activeThread.id,
+          instanceId: "codex",
+          runtimeId: activeThread.session?.subagentRuntimeId,
+        });
+        const stop = page.getByRole("button", { name: "Stop", exact: true });
+        const send = page.getByRole("button", { name: "Queue message" });
+        const live = page.getByRole("button", { name: "Using computer…. Show tasks" });
+        const trigger = page.getByRole("button", { name: "Clear cursor", exact: true });
+        expect(fixture.host.querySelector("[data-computer-use]")).toBeNull();
+        expect(stop.query()).toBeNull();
+        publish({ report: computerUseReport("active") });
+        await owner.observe("assertion", () => expect.element(live).toBeVisible());
+        expect(page.getByText("Working…").query()).toBeNull();
+        expect(trigger.query()).toBeNull();
+        await owner.observe("assertion", () => expect.element(stop).toBeVisible());
+        await owner.observe("assertion", () => expect.element(send).toBeVisible());
+        await captureComputerUse(owner, "active");
+        root.classList.add("dark");
+        applyInterfaceScalePercent(130);
+        fixture.host.style.width = "406px";
+        await owner.observe("viewport", () => page.viewport(430, 295));
+        await owner.observe("assertion", () =>
+          vi.waitFor(() => {
+            const a = stop.element().getBoundingClientRect(),
+              b = send.element().getBoundingClientRect();
+            expect(a.right).toBeLessThanOrEqual(b.left);
+            expect(b.right).toBeLessThanOrEqual(window.innerWidth);
+            const picker = fixture.host.querySelector<HTMLElement>(
+              "[data-chat-provider-model-picker]",
+            )!;
+            const controls = picker.parentElement!;
+            expect(controls.scrollWidth).toBeLessThanOrEqual(controls.clientWidth + 1);
+            expect(picker.getBoundingClientRect().width).toBeGreaterThan(30);
+            expect(
+              document
+                .elementFromPoint(a.left + a.width / 2, a.top + a.height / 2)
+                ?.closest("button"),
+            ).toBe(stop.element());
+          }),
+        );
+        await captureComputerUse(owner, "active-narrow");
+        await owner.observe("controls", () => stop.click());
+        expect(fixture.props.onInterrupt).toHaveBeenCalledOnce();
+        const approval = {
+          requestId: ApprovalRequestId.make("computer-approval"),
+          requestKind: "file-read" as const,
+          createdAt,
+        };
+        await fixture.update({
+          activePendingApproval: approval,
+          pendingApprovals: [approval],
+          activity: {
+            ...activity,
+            label: "Waiting for approval",
+            attention: true,
+            canInspect: false,
+          },
+        });
+        await owner.observe("assertion", () =>
+          expect.element(page.getByText("Waiting for approval")).toBeVisible(),
+        );
+        expect(live.query()).toBeNull();
+        await owner.observe("controls", () => stop.click());
+        expect(fixture.props.onInterrupt).toHaveBeenCalledTimes(2);
+        expect(fixture.props.onRespondToApproval).not.toHaveBeenCalled();
+        await fixture.update({
+          activePendingApproval: null,
+          pendingApprovals: [],
+          activity: { ...activity, label: "Waiting for a background task to finish…" },
+        });
+        const pending = computerUseReport("pending");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          publish({ report: pending });
+          await owner.observe("assertion", () => expect.element(live).toBeVisible());
+          await vi.advanceTimersByTimeAsync(7999);
+          expect(trigger.query()).toBeNull();
+          await vi.advanceTimersByTimeAsync(1);
+        } finally {
+          vi.useRealTimers();
+        }
+        await owner.observe("assertion", () => expect.element(trigger).toBeVisible());
+        expect(stop.query()).not.toBeNull();
+        await captureComputerUse(owner, "pending");
+        fixture.host.style.paddingTop = "240px";
+        await owner.observe("viewport", () => page.viewport(430, 530));
+        await owner.observe("controls", () => trigger.click());
+        const panel = page.getByRole("dialog");
+        await owner.observe("assertion", () =>
+          vi.waitFor(() => expect(panel.element().textContent).toContain("Codex keeps working")),
+        );
+        const clear = panel.getByRole("button", { name: "Clear cursor" });
+        const ack = deferred<ComputerUseResult>();
+        clearComputerUse.mockReturnValueOnce(ack.promise);
+        await owner.observe("controls", () => clear.click());
+        await owner.observe("assertion", () => expect.element(clear).toBeDisabled());
+        expect(clearComputerUse).toHaveBeenCalledExactlyOnceWith({
+          ...input,
+          revision: pending.revision,
+        });
+        publish({ report: computerUseReport("cleaning") });
+        await owner.observe("assertion", () =>
+          vi.waitFor(() => expect(panel.element().textContent).toContain("Releasing control…")),
+        );
+        publish({ report: computerUseReport("active") });
+        ack.resolve({ report: computerUseReport("idle") });
+        await owner.observe("assertion", () =>
+          vi.waitFor(() =>
+            expect(panel.element().textContent).toContain("using the computer again"),
+          ),
+        );
+        expect(clear.query()).toBeNull();
+        await fixture.update({
+          activeThread: {
+            ...activeThread,
+            session: { ...activeThread.session!, subagentRuntimeId: crypto.randomUUID() },
+          },
+        });
+        expect(unsubscribe).toHaveBeenCalledOnce();
+        publish({ report: computerUseReport("active") });
+        await owner.observe("assertion", () => expect.element(live).not.toBeInTheDocument());
+        expect(panel.query()).toBeNull();
+        const [, current, currentOptions] = subscribeComputerUse.mock.calls[1]!;
+        current({ report: computerUseReport("active") });
+        await owner.observe("assertion", () => expect.element(live).toBeVisible());
+        currentOptions?.onResubscribe?.();
+        await owner.observe("assertion", () => expect.element(live).not.toBeInTheDocument());
+        expect(stop.query()).toBeNull();
+        options?.onResubscribe?.();
+        current({ report: null });
+        await fixture.setPane({ active: false, visible: false });
+        expect(unsubscribe).toHaveBeenCalledTimes(2);
+        expect(fixture.onSend).not.toHaveBeenCalled();
+      });
+    } finally {
+      root.style.fontSize = originalFontSize;
+      root.className = originalClassName;
+    }
+  });
+
+  it("hides unused Computer Use and discloses recovery only when relevant", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    const root = document.documentElement;
+    const originalFontSize = root.style.fontSize;
+    const originalClassName = root.className;
+    try {
+      await owner.run(async () => {
+        quotaConnection.connected = true;
+        subscribeComputerUse.mockReturnValue(vi.fn());
+        const fixture = await mountComposer(406, computerUseFixture(), owner);
+        const [, publish] = subscribeComputerUse.mock.calls[0]!;
+        const trigger = page.getByRole("button", { name: "Clear cursor", exact: true });
+        const dialog = page.getByRole("dialog");
+        const clear = dialog.getByRole("button", { name: "Clear cursor" });
+        const escape = async () => {
+          await owner.observe("keyboard", () => userEvent.keyboard("{Escape}"));
+          await owner.observe("assertion", () => expect.element(dialog).not.toBeInTheDocument());
+        };
+        fixture.host.style.marginInline = "auto";
+        fixture.host.style.paddingTop = "1rem";
+        root.classList.add("dark");
+        applyInterfaceScalePercent(130);
+        await owner.observe("viewport", () => page.viewport(430, 295));
+        const idle = { ...computerUseReport("idle"), canClear: false };
+        publish({ report: idle });
+        await owner.observe("assertion", () => expect.element(trigger).not.toBeInTheDocument());
+        expect(fixture.host.querySelector("[data-computer-use]")).toBeNull();
+        await captureComputerUse(owner, "unused");
+        publish({ report: computerUseReport("idle") });
+        await owner.observe("assertion", () => expect.element(trigger).toBeVisible());
+        await captureComputerUse(owner, "finished");
+        for (const [dark, scale] of [
+          [false, 80],
+          [true, 130],
+        ] as const) {
+          root.classList.toggle("dark", dark);
+          applyInterfaceScalePercent(scale);
+          fixture.host.style.paddingTop = scale === 80 ? "158px" : "242px";
+          await owner.observe("viewport", () => page.viewport(430, scale === 80 ? 335 : 525));
+          await owner.observe("controls", () => trigger.click());
+          await owner.observe("assertion", () => expect.element(clear).toBeVisible());
+          expect(dialog.element().textContent).toContain("temporary computer session");
+          expect(dialog.element().textContent).toContain("chat and app permissions");
+          await owner.observe("assertion", () =>
+            vi.waitFor(() => {
+              const popup = dialog.element().getBoundingClientRect(),
+                control = clear.element().getBoundingClientRect();
+              expect(popup.left).toBeGreaterThanOrEqual(0);
+              expect(popup.right).toBeLessThanOrEqual(window.innerWidth);
+              expect(popup.top).toBeGreaterThanOrEqual(0);
+              expect(popup.bottom).toBeLessThanOrEqual(window.innerHeight);
+              expect(control.right).toBeLessThanOrEqual(popup.right);
+              expect(control.bottom).toBeLessThanOrEqual(popup.bottom);
+              expect(
+                document.elementFromPoint(
+                  control.x + control.width / 2,
+                  control.y + control.height / 2,
+                ),
+              ).toBe(clear.element());
+            }),
+          );
+          await captureComputerUse(owner, String(scale));
+          if (scale === 80) await escape();
+        }
+        clearComputerUse.mockRejectedValueOnce(new Error("private provider details"));
+        await owner.observe("controls", () => clear.click());
+        await owner.observe("assertion", () =>
+          expect.element(dialog.getByRole("alert")).toBeVisible(),
+        );
+        expect(document.body.textContent).not.toContain("private provider details");
+        clearComputerUse.mockResolvedValueOnce({ report: idle });
+        await owner.observe("controls", () => clear.click());
+        await owner.observe("assertion", () =>
+          vi.waitFor(() => expect(dialog.element().textContent).toContain("Release confirmed")),
+        );
+        expect(trigger.query()).toBeNull();
+        expect(page.getByRole("button", { name: "Released", exact: true }).query()).not.toBeNull();
+        await captureComputerUse(owner, "confirmed");
+        await escape();
+        expect(fixture.props.focusComposer).toHaveBeenCalled();
+        expect(trigger.query()).toBeNull();
+        const warning = page.getByRole("button", { name: "Release not confirmed" });
+        for (const canClear of [true, false]) {
+          publish({ report: { ...computerUseReport("failed", "windows"), canClear } });
+          await owner.observe("assertion", () => expect.element(warning).toBeVisible());
+          await owner.observe("controls", () => warning.click());
+          await owner.observe("assertion", () =>
+            vi.waitFor(() => expect(dialog.element().textContent).toContain("Check the computer")),
+          );
+          const release = dialog.getByRole("button", { name: "Release control" });
+          expect(Boolean(release.query())).toBe(canClear);
+          expect(dialog.element().textContent).toContain("Codex didn’t confirm the release");
+          expect(dialog.element().textContent).toContain(canClear ? "reset" : "can’t try again");
+          await captureComputerUse(owner, canClear ? "failed" : "failed-unavailable");
+          if (canClear) {
+            clearComputerUse.mockResolvedValueOnce({
+              report: { ...computerUseReport("failed", "windows"), canClear: false },
+            });
+            await owner.observe("controls", () => release.click());
+            await owner.observe("assertion", () =>
+              vi.waitFor(() => expect(dialog.element().textContent).toContain("can’t try again")),
+            );
+            expect(release.query()).toBeNull();
+            expect(dialog.element().textContent).not.toContain("Release confirmed");
+          }
+          await escape();
+        }
+        await fixture.update({
+          environmentUnavailable: { label: "Offline", connectionState: "disconnected" },
+        });
+        await owner.observe("assertion", () => expect.element(warning).not.toBeInTheDocument());
+        expect(fixture.onSend).not.toHaveBeenCalled();
+      });
+    } finally {
+      root.style.fontSize = originalFontSize;
+      root.className = originalClassName;
+    }
+  });
+
   it("uses the existing composer tab for Axiom and clears its inspector when the selected model changes", async () => {
     const axiom: ServerProvider = {
       ...provider("axiom", "axiom-personal", "Axiom personal"),
@@ -1107,6 +1446,8 @@ describe("provider-specific composer menu actions", () => {
     subscribeQuota.mockReset();
     subscribeGeminiQuotaRefresh.mockReset();
     manageProviderMcp.mockReset();
+    subscribeComputerUse.mockReset();
+    clearComputerUse.mockReset();
     refreshProviderModels.mockReset().mockResolvedValue(undefined);
     useUiStateStore.setState({ composerTabCollapsed: false });
     useComposerDraftStore.setState({

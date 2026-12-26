@@ -1165,6 +1165,10 @@ const executeRpcRequest = (
               issue: "The provider owner does not support native login.",
             }),
           );
+    case "computerUse":
+      return providerService.computerUse
+        ? providerService.computerUse(request.payload)
+        : Effect.succeed({ report: null });
     case "manageMcp":
       return providerService.manageMcp
         ? providerService.manageMcp(request.payload)
@@ -2652,6 +2656,7 @@ const runProviderDaemonServerInternal = (
             rawBody !== null &&
             typeof rawBody === "object" &&
             ((rawBody as { method?: unknown }).method === "manageMcp" ||
+              (rawBody as { method?: unknown }).method === "computerUse" ||
               (rawBody as { method?: unknown }).method === "respondToInteraction" ||
               (rawBody as { method?: unknown }).method === "resolveInteractionUrl");
           // Detect private payloads before schema decoding: malformed values

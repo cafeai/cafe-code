@@ -10,6 +10,7 @@ import {
   useMemo,
   type MouseEventHandler,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -46,6 +47,7 @@ import {
 export interface SidebarThreadGroupContextValue {
   readonly index: SidebarThreadGroupIndex;
   readonly activeThreadKey: string | null;
+  readonly notificationRowRef?: RefCallback<HTMLLIElement> | undefined;
 }
 
 export const SidebarThreadGroupContext = createContext<SidebarThreadGroupContextValue>({

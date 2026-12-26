@@ -1,5 +1,5 @@
 import { uiText } from "@cafecode/shared/i18n";
-import { ChevronRightIcon, Clock3Icon } from "lucide-react";
+import { ChevronRightIcon, Clock3Icon, MousePointer2Icon } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { formatTokensPerSecond, type GenerationRate } from "~/lib/generationRate";
@@ -9,13 +9,9 @@ import { Spinner } from "../ui/spinner";
 import type { ChatActivityPresentation } from "./chatActivity";
 import { startElapsedTimeTicker } from "./elapsedTimeTicker";
 
-export function ComposerActivityStatus({
-  activity,
-  turnStartedAt,
-  generationRate,
-  onOpenTasks,
-}: {
+export interface ComposerActivityStatusProps {
   activity: ChatActivityPresentation;
+  usingComputer?: boolean;
   turnStartedAt?: string | null | undefined;
   /**
    * Measured output speed for this turn, shown beside the elapsed time. It
@@ -24,7 +20,15 @@ export function ComposerActivityStatus({
    */
   generationRate?: GenerationRate | null | undefined;
   onOpenTasks: () => void;
-}) {
+}
+
+export function ComposerActivityStatus({
+  activity,
+  usingComputer,
+  turnStartedAt,
+  generationRate,
+  onOpenTasks,
+}: ComposerActivityStatusProps) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
@@ -65,6 +69,11 @@ export function ComposerActivityStatus({
     <>
       {activity.attention ? (
         <Clock3Icon className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : usingComputer ? (
+        <MousePointer2Icon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 fill-current text-status-running"
+        />
       ) : (
         <Spinner
           className="size-3.5 shrink-0 motion-reduce:animate-none"
@@ -132,7 +141,11 @@ export function ComposerActivityStatus({
   );
   const className = cn(
     "flex min-w-0 max-w-full items-center gap-2 px-1 py-1 text-xs focus-ring rounded-sm",
-    activity.attention ? "text-status-attention-foreground" : "text-muted-foreground",
+    activity.attention
+      ? "text-status-attention-foreground"
+      : usingComputer
+        ? "font-medium text-foreground"
+        : "text-muted-foreground",
   );
   const revealProps = {
     onFocus: () => setFocused(true),

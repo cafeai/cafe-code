@@ -147,6 +147,12 @@ function installRegisteredConnection(
 }
 
 describe("registered visualization connection ownership", () => {
+  it("does not start history discovery before an environment has an API", () => {
+    expect(canReadVisualizationHistory(environmentId)).toBe(false);
+    installRegisteredConnection(installApi());
+    expect(canReadVisualizationHistory(environmentId)).toBe(true);
+  });
+
   it("keeps constructor semantics but revokes a replaced exact registry connection with the same peer", async () => {
     const api = installApi();
     const { connection, peer } = installRegisteredConnection(api);

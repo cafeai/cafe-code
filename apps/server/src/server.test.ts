@@ -88,6 +88,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SubagentRuntimeId,
+  ScheduledFollowupError,
   ScheduledFollowupId,
   ThreadId,
   TurnId,
@@ -744,6 +745,7 @@ const buildAppUnderTest = (options?: {
               ...options?.layers?.clientSettings,
             }),
             Layer.mock(ScheduledFollowups)({
+              hasActiveForThread: () => Effect.succeed(false),
               list: () => Effect.succeed({ schedules: [], backendOnline: true as const }),
               notification: () => Effect.succeed({ notify: true }),
               ...options?.layers?.scheduledFollowups,
@@ -4544,6 +4546,24 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             const status = yield* client[WS_METHODS.serverGetMcpStatus]({});
             assert.isFalse(status.canManage);
             assert.isUndefined(status.computerUse);
+            const computer = {
+              threadId: ThreadId.make("private-computer"),
+              instanceId: ProviderInstanceId.make("codex"),
+              runtimeId: SubagentRuntimeId.make("10000000-0000-4000-8000-000000000001"),
+            };
+            const observed = yield* Stream.runHead(
+              client[WS_METHODS.serverSubscribeComputerUse](computer),
+            );
+            assert.deepEqual(Option.getOrNull(observed), { report: null });
+            assert.equal(
+              (yield* Effect.exit(
+                client[WS_METHODS.serverClearComputerUse]({
+                  ...computer,
+                  revision: "10000000-0000-4000-8000-000000000002",
+                }),
+              ))._tag,
+              "Failure",
+            );
             assert.equal(
               (yield* Effect.exit(
                 client[WS_METHODS.serverUpdateSettings]({
@@ -8748,6 +8768,76 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         repositoryIdentity,
       );
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "refuses cleanup without a shell or with pending or background work before archive or session stop",
+    () =>
+      Effect.gen(function* () {
+        const dispatched: OrchestrationCommand[] = [];
+        yield* buildAppUnderTest({
+          layers: {
+            scheduledFollowups: {
+              hasActiveForThread: (id) =>
+                id === "unknown"
+                  ? Effect.fail(new ScheduledFollowupError({ message: "private failure" }))
+                  : Effect.succeed(id === "scheduled"),
+            },
+            orchestrationEngine: {
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command);
+                  return { sequence: dispatched.length };
+                }),
+            },
+            projectionSnapshotQuery: {
+              getThreadShellById: (id) =>
+                Effect.succeed(
+                  id === "absent"
+                    ? Option.none()
+                    : Option.some(
+                        makeDefaultOrchestrationThreadShell({
+                          id,
+                          hasPendingApprovals: id === "pending",
+                          ...(id === "working"
+                            ? {
+                                liveWork: {
+                                  runtimeId: SubagentRuntimeId.make(
+                                    "10000000-0000-4000-8000-000000000001",
+                                  ),
+                                  taskCount: 1,
+                                  agentCount: 0,
+                                },
+                              }
+                            : {}),
+                        }),
+                      ),
+                ),
+            },
+          },
+        });
+        const wsUrl = yield* getWsServerUrl("/ws");
+        for (const id of ["absent", "pending", "working", "scheduled", "unknown"]) {
+          const error = yield* Effect.flip(
+            Effect.scoped(
+              withWsRpcClient(wsUrl, (client) =>
+                client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                  type: "thread.archive",
+                  commandId: CommandId.make("archive-" + id),
+                  threadId: ThreadId.make(id),
+                  cleanup: {
+                    projectId: defaultProjectId,
+                    turnId: TurnId.make("turn"),
+                    completedAt: "2026-01-01T00:00:00.000Z",
+                  },
+                }),
+              ),
+            ),
+          );
+          assert.match(String(error), /unavailable for cleanup/);
+        }
+        assert.deepEqual(dispatched, []);
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
   it.effect("checks session status before archiving removes the thread from active lookups", () =>

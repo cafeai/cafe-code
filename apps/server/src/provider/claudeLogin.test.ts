@@ -111,6 +111,8 @@ describe("makeClaudeLogin", () => {
       Effect.gen(function* () {
         const native = yield* ChildProcessSpawner.ChildProcessSpawner;
         const fs = yield* FileSystem.FileSystem;
+        const loginInput = yield* Deferred.make<ChildProcessSpawner.ChildProcessHandle["stdin"]>();
+        const refreshed = yield* Deferred.make<void>();
         let succeededCalls = 0;
         let refreshCalls = 0;
         const launches: Array<{ args: ReadonlyArray<string>; browser: string | undefined }> = [];
@@ -126,16 +128,21 @@ describe("makeClaudeLogin", () => {
           }
           const url = process.env.CAFE_TEST_CLAUDE_URL;
           process.stdout.write("Opening browser to sign in…\\n" + url + "\\n");
-          setTimeout(() => process.exit(0), 60);
+          process.stdin.once("data", () => process.exit(0));
         `;
 
         const runWithMode = (mode: string) =>
           Effect.gen(function* () {
-            const spawner = makeFixtureSpawner(native, script, { CAFE_TEST_MODE: mode }, (cmd) =>
+            const fixture = makeFixtureSpawner(native, script, { CAFE_TEST_MODE: mode }, (cmd) =>
               launches.push({
                 args: cmd.args,
                 browser: cmd.options.env?.BROWSER,
               }),
+            );
+            const spawner = ChildProcessSpawner.make((command) =>
+              fixture
+                .spawn(command)
+                .pipe(Effect.tap((child) => Deferred.succeed(loginInput, child.stdin))),
             );
             return yield* makeClaudeLogin({
               binaryPath: process.execPath,
@@ -149,8 +156,9 @@ describe("makeClaudeLogin", () => {
               onLoginSucceeded: Effect.sync(() => {
                 succeededCalls++;
               }),
-              refresh: Effect.sync(() => {
+              refresh: Effect.gen(function* () {
                 refreshCalls++;
+                yield* Deferred.succeed(refreshed, undefined);
                 return { authenticated: true };
               }),
             });
@@ -166,8 +174,12 @@ describe("makeClaudeLogin", () => {
         const concurrentError = yield* normalLogin.login(Effect.succeed(false)).pipe(Effect.flip);
         expect(claudeLoginFailureMessage(concurrentError)).toBe(CLAUDE_LOGIN_ERRORS.pending);
 
-        // Wait for the child to exit 0 and invoke onLoginSucceeded + refresh.
-        yield* Effect.sleep("150 millis");
+        // Allow the fixture to exit only after checking the pending login.
+        yield* Stream.run(
+          Stream.encodeText(Stream.make("finish\n")),
+          yield* Deferred.await(loginInput),
+        );
+        yield* Deferred.await(refreshed);
         expect(succeededCalls).toBe(1);
         expect(refreshCalls).toBe(1);
 

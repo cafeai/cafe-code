@@ -21,7 +21,7 @@ interface ComposerPrimaryActionsProps {
   /** Recovery owns a stoppable context without making a failed root running. */
   recoveryStopAvailable?: boolean | undefined;
   connectingStopAvailable?: boolean | undefined;
-  backgroundStopAvailable?: boolean | undefined;
+  pinnedStopAvailable?: boolean | undefined;
   stopInFlight?: boolean | undefined;
   isSendBusy: boolean;
   isQueueEditing?: boolean;
@@ -68,14 +68,14 @@ const SEND_BUTTON_CLASS_NAME = cn(
   "enabled:cursor-pointer bg-primary/90 text-primary-foreground hover:bg-primary",
 );
 
-/** Stop for background work or an explicit recovery/start remains accessible even with a draft.
+/** Stop for Computer Use, background work or an explicit recovery/start remains accessible even with a draft.
  * Ordinary running turns retain their established send-before-stop behavior. */
 export function primaryStopState(input: {
   readonly isRunning: boolean;
   readonly isQueueEditing: boolean;
   readonly recoveryStopAvailable: boolean;
   readonly connectingStopAvailable: boolean;
-  readonly backgroundStopAvailable?: boolean;
+  readonly pinnedStopAvailable?: boolean;
   readonly hasSendableContent: boolean;
   readonly postSubmitInterruptGuardActive: boolean;
   readonly isEnvironmentUnavailable: boolean;
@@ -84,7 +84,7 @@ export function primaryStopState(input: {
   const contextStop =
     input.recoveryStopAvailable ||
     input.connectingStopAvailable ||
-    input.backgroundStopAvailable === true;
+    input.pinnedStopAvailable === true;
   return {
     visible:
       contextStop ||
@@ -93,7 +93,7 @@ export function primaryStopState(input: {
     showSend:
       !input.isQueueEditing &&
       !input.connectingStopAvailable &&
-      (input.isRunning || input.recoveryStopAvailable || input.backgroundStopAvailable === true) &&
+      (input.isRunning || input.recoveryStopAvailable || input.pinnedStopAvailable === true) &&
       (input.hasSendableContent || input.postSubmitInterruptGuardActive),
   };
 }
@@ -104,7 +104,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isRunning,
   recoveryStopAvailable = false,
   connectingStopAvailable = false,
-  backgroundStopAvailable = false,
+  pinnedStopAvailable = false,
   stopInFlight = false,
   isSendBusy,
   isQueueEditing = false,
@@ -120,12 +120,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
-  if (
-    isQueueEditing &&
-    !recoveryStopAvailable &&
-    !connectingStopAvailable &&
-    !backgroundStopAvailable
-  )
+  if (isQueueEditing && !recoveryStopAvailable && !connectingStopAvailable && !pinnedStopAvailable)
     return null;
   const pointerFocusProps = preserveComposerFocusOnPointerDown
     ? { onPointerDown: preventPointerFocus }
@@ -136,7 +131,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     isQueueEditing,
     recoveryStopAvailable,
     connectingStopAvailable,
-    backgroundStopAvailable,
+    pinnedStopAvailable,
     hasSendableContent,
     postSubmitInterruptGuardActive,
     isEnvironmentUnavailable,
@@ -156,7 +151,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       aria-label={
         recoveryStopAvailable
           ? uiText("Stop recovery", undefined, undefined, uiLocale)
-          : connectingStopAvailable || backgroundStopAvailable
+          : connectingStopAvailable || pinnedStopAvailable
             ? uiText("Stop", undefined, undefined, uiLocale)
             : uiText("Stop generation", undefined, undefined, uiLocale)
       }
@@ -172,7 +167,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       <div className={cn("flex items-center justify-end", compact ? "gap-1.5" : "gap-2")}>
         {/* Pending questions retain their existing navigation/submit policy.
             Context cancellation is independent from answering that request. */}
-        {recoveryStopAvailable || connectingStopAvailable || backgroundStopAvailable
+        {recoveryStopAvailable || connectingStopAvailable || pinnedStopAvailable
           ? stopAction
           : null}
         {pendingAction.questionIndex > 0 ? (
@@ -223,7 +218,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
-  if (isRunning || recoveryStopAvailable || connectingStopAvailable || backgroundStopAvailable) {
+  if (isRunning || recoveryStopAvailable || connectingStopAvailable || pinnedStopAvailable) {
     // Recovery keeps both actions when the draft can be sent. Starting a
     // provider instead keeps Stop in the formerly disabled connecting slot.
     const sendTemporarilyGuarded = postSubmitInterruptGuardActive && !hasSendableContent;

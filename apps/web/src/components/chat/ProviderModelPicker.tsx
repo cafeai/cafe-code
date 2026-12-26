@@ -163,6 +163,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       className={cn(
         "min-w-0 justify-start overflow-hidden whitespace-nowrap px-2 text-muted-foreground hover:text-foreground [&_svg]:mx-0",
         props.compact ? "max-w-64 shrink" : "max-w-48 shrink sm:max-w-56 sm:px-3",
+        activeEntry && "@max-[22rem]/composer:shrink-0 @max-[22rem]/composer:px-1",
         props.triggerClassName,
       )}
       disabled={props.disabled}
@@ -170,6 +171,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       <span
         className={cn(
           "flex min-w-0 w-full box-border items-center gap-2 overflow-hidden",
+          activeEntry && "@max-[22rem]/composer:gap-1",
           props.compact ? "sm:pl-1" : undefined,
         )}
       >
@@ -194,6 +196,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                   triggerSubtitle
                     ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1"
                     : "truncate",
+                  // In a tiny composer the label otherwise collapses down to
+                  // one letter or clips the caret when Stop appears beside Send.
+                  activeEntry && "@max-[22rem]/composer:sr-only",
                 )}
               />
             }

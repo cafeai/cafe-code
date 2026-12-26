@@ -65,6 +65,8 @@ export interface ScheduledFollowupsShape {
   ) => Operation<ScheduledFollowupListResult>;
   /** Owner navigation presence: chats with an enabled upcoming occurrence. */
   readonly summary: () => Operation<ScheduledFollowupSummaryResult>;
+  /** Exact cleanup guard, independent of the capped navigation summary. */
+  readonly hasActiveForThread: (threadId: ThreadId) => Operation<boolean>;
   readonly save: (
     input: ScheduledFollowupSaveInput,
     source?: "owner" | "agent",
@@ -339,6 +341,13 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           })),
         };
       }),
+    );
+
+  const hasActiveForThread: ScheduledFollowupsShape["hasActiveForThread"] = (threadId) =>
+    publicBoundary(
+      sql`SELECT 1 FROM scheduled_followups WHERE thread_id = ${threadId} AND state = 'active' LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+      ),
     );
 
   const save: ScheduledFollowupsShape["save"] = (raw, source = "owner", authority) =>
@@ -969,6 +978,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
   return {
     list,
     summary,
+    hasActiveForThread,
     save,
     setStatus,
     runNow,

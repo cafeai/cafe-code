@@ -82,9 +82,9 @@ paying account and click **Approve & enable**.
   your window closes.
 - **macOS closed-lid work.** Turn on **Keep awake** and **Work with the lid
   closed** in **Settings → General**. When your Mac has active agent work and no
-  external monitor, closing the lid puts the screen to sleep while agents keep
-  running. Cafe releases the hold once work finishes or battery and thermals get
-  tight.
+  external monitor, Cafe asks macOS to put the built-in display to sleep while
+  agents keep running. Cafe releases the hold once work finishes or battery and
+  thermals get tight.
 
 ### Inline secret isolation with Cafe Secrets
 

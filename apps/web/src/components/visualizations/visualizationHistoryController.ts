@@ -18,7 +18,6 @@ export interface VisualizationHistoryViewport {
 export interface VisualizationHistoryState {
   readonly entries: readonly VisualizationTimelineEntry[];
   readonly loading: boolean;
-  readonly failed: boolean;
 }
 
 const MIN_TIME = "0000-01-01T00:00:00.000Z";
@@ -71,43 +70,25 @@ export function createVisualizationHistoryController(options: {
   let preferViewport = false;
   let revision = 0;
   let viewport: VisualizationHistoryViewport | null = null;
-  let failedDemand: Demand | null = null;
-  let retryDemand: Demand | null = null;
   let navigationKey = "";
   let nextViewportEdge: "oldest" | "newest" = "newest";
   const attempted = new Set<string>();
   // Map order is the bounded reference LRU, not untrusted presentation order.
   const retained = new Map<string, VisualizationTimelineEntry>();
+  let entries: readonly VisualizationTimelineEntry[] = [];
   let pages: PageCoverage[] = [];
   const current = () => !closed && options.current();
   const publish = () => {
-    if (!current()) return;
-    options.publish({
-      entries: [...retained.values()].toSorted(
-        (a, b) =>
-          a.occurredAt.localeCompare(b.occurredAt) ||
-          visualizationEntryIdentity(a).localeCompare(visualizationEntryIdentity(b)),
-      ),
-      loading: inFlight,
-      failed: failedDemand !== null,
-    });
+    if (current()) options.publish({ entries, loading: inFlight });
   };
   const covered = (at: string) => pages.some((page) => page.lower <= at && at <= page.upper);
+  const takeLatest = (): Demand => {
+    latestRequested = false;
+    return { input: { threadId: options.threadId }, upper: MAX_TIME };
+  };
   const nextDemand = (): Demand | null => {
-    if (retryDemand) {
-      const demand = retryDemand;
-      retryDemand = null;
-      return demand;
-    }
-    if (latestRequested && !preferViewport) {
-      latestRequested = false;
-      return { input: { threadId: options.threadId }, upper: MAX_TIME };
-    }
-    if (!viewport) {
-      if (!latestRequested) return null;
-      latestRequested = false;
-      return { input: { threadId: options.threadId }, upper: MAX_TIME };
-    }
+    if (latestRequested && (!preferViewport || !viewport)) return takeLatest();
+    if (!viewport) return null;
     // A visible window can straddle two independently cached pages. Admit only
     // its two edges, not every page in a potentially enormous time interval.
     const edges =
@@ -115,7 +96,11 @@ export function createVisualizationHistoryController(options: {
         ? [viewport.newestAt, viewport.oldestAt]
         : [viewport.oldestAt, viewport.newestAt];
     for (const at of edges) {
-      if (!covered(at)) return { input: { threadId: options.threadId, atOrBefore: at }, upper: at };
+      if (covered(at)) continue;
+      // The final row's upper bound is exactly the latest page. Use one
+      // request and one attempt key even when that read fails.
+      if (at === MAX_TIME) return takeLatest();
+      return { input: { threadId: options.threadId, atOrBefore: at }, upper: at };
     }
     const visible = new Set(viewport.visibleEntryKeys);
     const boundary = pages.find(
@@ -127,20 +112,14 @@ export function createVisualizationHistoryController(options: {
         upper: boundary.lower,
         parent: boundary,
       };
-    if (!latestRequested) return null;
-    latestRequested = false;
-    return { input: { threadId: options.threadId }, upper: MAX_TIME };
+    return latestRequested ? takeLatest() : null;
   };
   const pump = () => {
     if (!current() || inFlight) return;
     const demand = nextDemand();
-    if (!demand || (failedDemand && demandKey(demand) === demandKey(failedDemand))) return;
+    if (!demand) return;
     const key = demandKey(demand);
-    if (attempted.has(key) || attempted.size >= MAX_PAGES) {
-      failedDemand = demand;
-      publish();
-      return;
-    }
+    if (attempted.has(key) || attempted.size >= MAX_PAGES) return;
     attempted.add(key);
     // A held latest request may accumulate more invalidations. Give the
     // current viewport the next turn before consuming another latest refresh;
@@ -150,7 +129,6 @@ export function createVisualizationHistoryController(options: {
       nextViewportEdge = demand.input.atOrBefore === viewport.newestAt ? "oldest" : "newest";
     inFlight = true;
     const requestRevision = revision;
-    failedDemand = null;
     publish();
     // A transport without cancellation still owns its sole permit until it
     // settles. Closing/replacing the owner revokes publication and all trailing
@@ -175,11 +153,13 @@ export function createVisualizationHistoryController(options: {
         )
           throw new Error("visualization-history-page-unavailable");
         const keys: string[] = [];
+        let changed = false;
         for (const entry of page.entries) {
           const key = visualizationEntryIdentity(entry);
           const previous = retained.get(key);
           const stable =
             previous && JSON.stringify(previous) === JSON.stringify(entry) ? previous : entry;
+          if (previous !== stable) changed = true;
           retained.delete(key);
           retained.set(key, stable);
           keys.push(key);
@@ -189,22 +169,40 @@ export function createVisualizationHistoryController(options: {
           if (retained.size <= MAX_REFERENCES) break;
           if (!protectedKeys.has(key)) retained.delete(key);
         }
+        if (changed) {
+          entries = [...retained.values()].toSorted(
+            (a, b) =>
+              a.occurredAt.localeCompare(b.occurredAt) ||
+              visualizationEntryIdentity(a).localeCompare(visualizationEntryIdentity(b)),
+          );
+        }
+        const lower =
+          page.nextCursor && page.entries.length ? page.entries.at(-1)!.occurredAt : MIN_TIME;
         if (requestRevision === revision) {
           if (demand.parent) demand.parent.continued = true;
           pages = pages.filter((known) => known.keys.every((key) => retained.has(key)));
           pages.push({
             upper: demand.upper,
-            lower:
-              page.nextCursor && page.entries.length ? page.entries.at(-1)!.occurredAt : MIN_TIME,
+            lower,
             keys,
             ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
             continued: false,
           });
           pages = pages.slice(-MAX_PAGES);
+        } else if (
+          demand.upper === MAX_TIME &&
+          viewport?.newestAt === MAX_TIME &&
+          viewport.oldestAt < lower
+        ) {
+          // A live update overtook this page. Its result cannot prove coverage,
+          // but it can tell us to give the other visible edge the next read.
+          nextViewportEdge = "oldest";
         }
       })
       .catch(() => {
-        if (current() && requestRevision === revision) failedDemand = demand;
+        // Keep admitted rows. A moved viewport may have reset the attempt
+        // ledger during this read. Only a newer revision can supersede it.
+        if (current() && requestRevision === revision) attempted.add(key);
       })
       .finally(() => {
         inFlight = false;
@@ -248,8 +246,10 @@ export function createVisualizationHistoryController(options: {
         value.atEnd,
       ]);
       if (navigationKey !== nextNavigationKey) {
+        // The first layout belongs to the initial discovery, even if the
+        // transport already rejected it before the list measured its rows.
+        if (navigationKey) attempted.clear();
         navigationKey = nextNavigationKey;
-        attempted.clear();
       }
       // Touch actual visible references so unrelated live invalidations cannot
       // evict/remount the chart currently being read.
@@ -260,27 +260,17 @@ export function createVisualizationHistoryController(options: {
           retained.set(key, entry);
         }
       }
-      // A held read will re-evaluate the latest viewport after it settles.
-      // Requeueing latest here can duplicate that same successful request and
-      // turn the attempted-demand cycle guard into a false refresh failure.
-      // Actual live invalidations retain their independent coalesced demand.
+      // A held read rechecks visibility on settlement. Only a new live
+      // invalidation needs to queue another latest read in the meantime.
       if (value.atEnd && !inFlight && !covered(value.newestAt)) latestRequested = true;
-      pump();
-    },
-    retry() {
-      if (!current() || !failedDemand) return;
-      retryDemand = failedDemand;
-      attempted.delete(demandKey(failedDemand));
-      failedDemand = null;
       pump();
     },
     close() {
       closed = true;
       retained.clear();
+      entries = [];
       pages = [];
       viewport = null;
-      retryDemand = null;
-      failedDemand = null;
       attempted.clear();
     },
   };

@@ -49,7 +49,7 @@ function deferred<Value>() {
   return { promise, resolve, reject };
 }
 function harness(list: (input: VisualizationListInput) => Promise<VisualizationListResult>) {
-  let state: VisualizationHistoryState = { entries: [], loading: false, failed: false };
+  let state: VisualizationHistoryState = { entries: [], loading: false };
   const waiters = new Set<() => void>();
   let scheduled = false;
   const notify = () => {
@@ -101,8 +101,55 @@ const viewport = (value: VisualizationTimelineEntry, keys: readonly string[] = [
 });
 
 describe("viewport-positioned visualization history", () => {
+  it("allows a fresh revision to recover a failed initial discovery without a manual retry", async () => {
+    const chart = entry(1);
+    const h = harness(
+      vi
+        .fn<() => Promise<VisualizationListResult>>()
+        .mockRejectedValueOnce(new Error("socket closed"))
+        .mockResolvedValue({ entries: [chart] }),
+    );
+    try {
+      h.controller.invalidate();
+      await h.waitUntil(() => !h.state().loading);
+      expect(h.state().entries).toEqual([]);
+      expect(h.list).toHaveBeenCalledOnce();
+      h.controller.invalidate();
+      expect(h.state().loading).toBe(true);
+      await h.waitUntil(() => !h.state().loading);
+      expect(h.list).toHaveBeenCalledTimes(2);
+      expect(h.state().entries).toEqual([chart]);
+    } finally {
+      h.controller.close();
+    }
+  });
+
+  it("uses a single latest read for the tail of a chat with no charts on each refresh", async () => {
+    const h = harness(async () => ({ entries: [] }));
+    const tail = {
+      oldestAt: entry(0).occurredAt,
+      newestAt: "9999-12-31T23:59:59.999Z",
+      visibleEntryKeys: [],
+      atEnd: true,
+    };
+    try {
+      h.controller.invalidate();
+      h.controller.observeViewport(tail);
+      await h.waitUntil(() => !h.state().loading);
+      for (let i = 0; i < 3; i++) {
+        h.controller.invalidate();
+        await h.waitUntil(() => !h.state().loading);
+        h.controller.observeViewport(tail);
+      }
+      expect(h.list).toHaveBeenCalledTimes(4);
+      for (const [input] of h.list.mock.calls) expect(input).toEqual({ threadId });
+    } finally {
+      h.controller.close();
+    }
+  });
+
   it.each(["empty", "populated"] as const)(
-    "does not report a refresh failure when the tail becomes visible during a pending %s history read",
+    "coalesces a tail that becomes visible during a pending %s history read",
     async (kind) => {
       const pending = deferred<VisualizationListResult>();
       const entries = kind === "empty" ? [] : [entry(1)];
@@ -121,10 +168,10 @@ describe("viewport-positioned visualization history", () => {
         h.controller.observeViewport(tail);
         pending.resolve({ entries });
         await h.waitUntil(() => h.state().loading === false);
-        expect(h.state()).toEqual({ entries, loading: false, failed: false });
+        expect(h.state()).toEqual({ entries, loading: false });
         h.controller.observeViewport(tail);
         expect(list).toHaveBeenCalledTimes(1);
-        expect(h.state().failed).toBe(false);
+        expect(h.state().loading).toBe(false);
       } finally {
         h.controller.close();
         pending.resolve({ entries: [] });
@@ -132,7 +179,7 @@ describe("viewport-positioned visualization history", () => {
     },
   );
 
-  it("does not turn a successful live refresh into a failure after newer invalidations retire its coverage", async () => {
+  it("coalesces tail reads while newer invalidations retire live coverage", async () => {
     const pending = Array.from({ length: 3 }, () => deferred<VisualizationListResult>());
     const list = vi.fn(
       (_input: VisualizationListInput) => pending[list.mock.calls.length - 1]!.promise,
@@ -151,8 +198,8 @@ describe("viewport-positioned visualization history", () => {
       h.controller.invalidate();
       pending[0]!.resolve({ entries: [] });
       await h.waitUntil(() => h.list.mock.calls.length === 2);
-      // Streaming chat revisions invalidate absence coverage while the reader
-      // alternates between the visible boundary and the latest history page.
+      // Streaming chat revisions invalidate absence coverage while a read
+      // already owns the latest page.
       h.controller.invalidate();
       pending[1]!.resolve({ entries: [] });
       await h.waitUntil(() => h.list.mock.calls.length === 3);
@@ -160,7 +207,7 @@ describe("viewport-positioned visualization history", () => {
       h.controller.observeViewport(tail);
       pending[2]!.resolve({ entries: [] });
       await h.waitUntil(() => h.state().loading === false);
-      expect(h.state()).toEqual({ entries: [], loading: false, failed: false });
+      expect(h.state()).toEqual({ entries: [], loading: false });
       expect(list).toHaveBeenCalledTimes(3);
     } finally {
       h.controller.close();
@@ -312,7 +359,7 @@ describe("viewport-positioned visualization history", () => {
     }
   });
 
-  it("retains admitted entries on failure, retries only the exact request, and rejects invalid hints", async () => {
+  it("retains entries through a failed seek, retries on navigation, and rejects invalid hints", async () => {
     const newest = entry(2_000),
       old = entry(2);
     const list = vi.fn(async (input: VisualizationListInput): Promise<VisualizationListResult> => {
@@ -335,15 +382,16 @@ describe("viewport-positioned visualization history", () => {
       });
       expect(list).toHaveBeenCalledTimes(1);
       h.controller.observeViewport(viewport(old));
-      await h.waitUntil(() => h.state().failed === true);
+      await h.waitUntil(() => !h.state().loading);
       expect(h.state().entries).toEqual([newest]);
       h.controller.observeViewport(viewport(old));
       expect(list).toHaveBeenCalledTimes(2);
-      h.controller.retry();
+      expect(h.state().loading).toBe(false);
+      h.controller.observeViewport(viewport(newest));
+      h.controller.observeViewport(viewport(old));
       await h.waitUntil(() => h.state().entries.length === 2 && h.state().loading === false);
       expect(h.state().entries).toEqual([old, newest]);
       expect(list.mock.calls[2]?.[0]).toEqual(list.mock.calls[1]?.[0]);
-      expect(h.state().failed).toBe(false);
     } finally {
       h.controller.close();
     }
@@ -371,10 +419,11 @@ describe("viewport-positioned visualization history", () => {
         await h.waitUntil(() => h.state().entries.length === 1 && h.state().loading === false);
         const stable = h.state().entries[0];
         h.controller.observeViewport(viewport(chart, [visualizationEntryIdentity(chart)]));
-        await h.waitUntil(() => h.state().failed === true);
+        await h.waitUntil(() => !h.state().loading);
         expect(list).toHaveBeenCalledTimes(kind === "stalled" ? 2 : 3);
         expect(h.state().entries[0]).toBe(stable);
         h.controller.observeViewport(viewport(chart, [visualizationEntryIdentity(chart)]));
+        expect(h.state().loading).toBe(false);
         expect(list).toHaveBeenCalledTimes(kind === "stalled" ? 2 : 3);
       } finally {
         h.controller.close();
@@ -406,35 +455,48 @@ describe("viewport-positioned visualization history", () => {
     }
   });
 
-  it("gives a far-old visible window its turn before a coalesced stream of newer invalidations", async () => {
-    const first = deferred<VisualizationListResult>(),
-      old = entry(1),
-      latest = entry(20_000);
-    const list = vi.fn(async (input: VisualizationListInput): Promise<VisualizationListResult> => {
-      if (list.mock.calls.length === 1) return first.promise;
-      if (input.atOrBefore) return { entries: [old] };
-      return { entries: [latest], nextCursor: "a0000000-0000-4000-8000-000000000000" };
-    });
-    const h = harness(list);
-    try {
-      h.controller.invalidate();
-      await h.waitUntil(() => h.list.mock.calls.length === 1);
-      h.controller.observeViewport(viewport(old));
-      for (let index = 0; index < 100; index += 1) h.controller.invalidate();
-      expect(list).toHaveBeenCalledTimes(1);
-      first.resolve({ entries: [latest], nextCursor: "a0000000-0000-4000-8000-000000000000" });
-      await h.waitUntil(() => h.state().loading === false && h.list.mock.calls.length === 3);
-      expect(list.mock.calls.map(([input]) => input)).toEqual([
-        { threadId },
-        { threadId, atOrBefore: old.occurredAt },
-        { threadId },
-      ]);
-      expect(h.state().entries).toEqual([old, latest]);
-    } finally {
-      first.resolve({ entries: [] });
-      h.controller.close();
-    }
-  });
+  it.each(["historical", "tail"])(
+    "serves the oldest visible %s row before coalesced live invalidations",
+    async (position) => {
+      const first = deferred<VisualizationListResult>(),
+        old = entry(1),
+        latest = entry(20_000);
+      const list = vi.fn(
+        async (input: VisualizationListInput): Promise<VisualizationListResult> => {
+          if (list.mock.calls.length === 1) return first.promise;
+          if (input.atOrBefore) return { entries: [old] };
+          return { entries: [latest], nextCursor: "a0000000-0000-4000-8000-000000000000" };
+        },
+      );
+      const h = harness(list);
+      try {
+        h.controller.invalidate();
+        await h.waitUntil(() => h.list.mock.calls.length === 1);
+        h.controller.observeViewport(
+          position === "tail"
+            ? {
+                ...viewport(old),
+                newestAt: "9999-12-31T23:59:59.999Z",
+                atEnd: true,
+              }
+            : viewport(old),
+        );
+        for (let index = 0; index < 100; index += 1) h.controller.invalidate();
+        expect(list).toHaveBeenCalledTimes(1);
+        first.resolve({ entries: [latest], nextCursor: "a0000000-0000-4000-8000-000000000000" });
+        await h.waitUntil(() => h.state().loading === false && h.list.mock.calls.length === 3);
+        expect(list.mock.calls.map(([input]) => input)).toEqual([
+          { threadId },
+          { threadId, atOrBefore: old.occurredAt },
+          { threadId },
+        ]);
+        expect(h.state().entries).toEqual([old, latest]);
+      } finally {
+        first.resolve({ entries: [] });
+        h.controller.close();
+      }
+    },
+  );
 
   it("refreshes a visible gap directly after a large live burst instead of trusting stale absence coverage", async () => {
     const initial = entry(1_000),

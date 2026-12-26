@@ -4,6 +4,7 @@ import {
   makeProviderDiagnostic,
   PROVIDER_DIAGNOSTIC_MAX_JSON_BYTES,
   providerDiagnosticTextHasCaptureMarker,
+  readClaudeRefusalKey,
   readProviderDiagnosticErrorBody,
   readProviderDiagnosticSummary,
   redactProviderDiagnosticText,
@@ -241,6 +242,27 @@ const categoryOf = (payload: unknown, method?: string) =>
   });
 
 describe("provider diagnostic categories", () => {
+  it("distinguishes a Claude refusal from a generic invalid request using only the result", () => {
+    const error = { errorType: "invalid_request", message: "API Error: [frontier_llm]" };
+    const refused = { error: { ...error, stopReason: "refusal" } };
+    expect(categoryOf(refused, "claude/result/error")).toBe("usage-policy");
+    expect(categoryOf(refused, "claude/turn/failed")).toBe("request-rejected");
+    expect(categoryOf({ error }, "claude/result/error")).toBe("request-rejected");
+    for (const key of [
+      "frontier_llm",
+      "cyber",
+      "bio",
+      "cryptanalysis",
+      "reasoning_extraction",
+      "general_harms",
+    ]) {
+      expect(readClaudeRefusalKey(key)).toBe(key);
+    }
+    for (const value of [null, "frontier_llm\n", "private_key", "toString", {}, ["bio"]]) {
+      expect(readClaudeRefusalKey(value)).toBeUndefined();
+    }
+  });
+
   it("maps exact Codex codexErrorInfo codes in notifications and terminal turns", () => {
     expect(categoryOf({ error: { message: "x", codexErrorInfo: "cyberPolicy" } })).toBe(
       "cyber-policy",

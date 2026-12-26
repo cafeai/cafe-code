@@ -207,10 +207,13 @@ and leaving other servers unchanged. Emptying the Recycle Bin affects only its
 history. Other connected servers keep their work and cached data, and do not
 appear in the selected server's catalogs or activity indicators.
 
-Switching while in Settings retains the current section; Back returns to the
-selected server's Desk. Opening a new chat deep link selects its server before
-Desk renders. Each server retains its own Desk layout, and drafts retain their
-environment, including repositories with matching identities on multiple servers.
+Switching back to a server in the same window returns you to its last selected
+chat, including a temporary preview or an unsent draft. A preview stays temporary
+until you keep it open. Switching while in Settings retains the current section.
+Back returns to the selected server's Desk. Opening a chat link takes you
+directly to that chat on its server. Each server retains its own Desk layout,
+and drafts retain their environment, including repositories with matching
+identities on multiple servers.
 Light/dark theme choices are remembered separately per saved server on this
 frontend device. Custom sidebar images load and upload using the selected server's
 authenticated connection. The saved connection registry remains available from

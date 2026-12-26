@@ -3,9 +3,28 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "../../hooks/useTheme";
 import { getChatCodeHighlighter } from "../../lib/chatCodeHighlighter";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
+import { INLINE_DOCUMENT_CSP } from "../../lib/inlineHtml";
 import ChatMarkdown from "../ChatMarkdown";
 
-function safeHtml(text: string, dark: boolean) {
+// Forms need submit events for local handlers. The enclosing document's
+// form-action policy still prevents a submission from leaving the preview.
+const interactiveSandbox = "allow-scripts allow-forms";
+
+function interactiveDocument(name: string, text: string) {
+  // A document's own CSP cannot stop it navigating its *own* frame. Keep a
+  // fixed outer document whose frame-src blocks replacement by a remote page.
+  // The inner srcdoc inherits its policy and preserves the original document,
+  // including root attributes, fragment changes and location.reload().
+  const frame = document.createElement("iframe");
+  frame.title = name;
+  frame.setAttribute("sandbox", interactiveSandbox);
+  frame.referrerPolicy = "no-referrer";
+  frame.srcdoc = text;
+  // Let the DOM serialize the untrusted title and source as attribute values.
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${INLINE_DOCUMENT_CSP}"><meta name="referrer" content="no-referrer"><style>html,body,iframe{display:block;margin:0;border:0;width:100%;height:100%}</style>${frame.outerHTML}`;
+}
+
+function staticDocument(text: string, dark: boolean) {
   // Parse in the inert template document first. Discard navigations (even
   // refresh and base URL changes), form controls, scripts and subdocuments.
   // The opaque sandbox has its own CSP before any authored styles or markup.
@@ -147,27 +166,31 @@ function Source({
 export function ChatFileDocument({
   text,
   name,
+  interactiveHtml,
   line,
   kind,
   wordWrap,
 }: {
   text: string;
   name: string;
+  interactiveHtml: boolean;
   line: number | null;
   kind: "markdown" | "html" | "text";
   wordWrap: boolean;
 }) {
   const { resolvedTheme } = useTheme();
-  const html = useMemo(
-    () => (kind === "html" ? safeHtml(text, resolvedTheme === "dark") : null),
-    [kind, text, resolvedTheme],
-  );
+  const html = useMemo(() => {
+    if (kind !== "html") return null;
+    return interactiveHtml
+      ? interactiveDocument(name, text)
+      : staticDocument(text, resolvedTheme === "dark");
+  }, [kind, interactiveHtml, name, text, resolvedTheme]);
   if (html !== null)
     return (
       <iframe
         className="h-full w-full border-0"
         title={name}
-        sandbox=""
+        sandbox={interactiveHtml ? interactiveSandbox : ""}
         referrerPolicy="no-referrer"
         srcDoc={html}
       />

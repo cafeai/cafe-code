@@ -65,14 +65,14 @@ export interface SettingsSearchNavItem {
   readonly activePaths?: ReadonlyArray<string>;
 }
 
-function searchAvailability(macProviderHost: boolean): SettingsSearchAvailability {
+function searchAvailability(computerUseHost: boolean): SettingsSearchAvailability {
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
   const desktop = Boolean(bridge);
   return {
     keepAwake: typeof bridge?.setPowerSaveBlockerState === "function",
     desktop,
     macDesktop: desktop && isMacPlatform(navigator.platform),
-    macProviderHost,
+    computerUseHost,
     appIcon: typeof bridge?.setAppIcon === "function",
     devBadge: isSidebarDevBadgeAvailable(),
     macKeepAwake:
@@ -83,7 +83,8 @@ function searchAvailability(macProviderHost: boolean): SettingsSearchAvailabilit
 
 function useSettingsSearchEntries() {
   const serverProviders = useServerProviders();
-  const macProviderHost = useServerConfig()?.environment.platform.os === "darwin";
+  const serverOs = useServerConfig()?.environment.platform.os;
+  const computerUseHost = serverOs === "darwin" || serverOs === "windows";
   const providerInstances = useSettings((settings) => settings.providerInstances);
   return useMemo(() => {
     const accounts = serverProviders
@@ -97,10 +98,10 @@ function useSettingsSearchEntries() {
         return { instanceId: String(provider.instanceId), name, driverLabel };
       });
     return [
-      ...settingsSearchStaticEntries(searchAvailability(macProviderHost)),
+      ...settingsSearchStaticEntries(searchAvailability(computerUseHost)),
       ...settingsSearchProviderEntries(accounts),
     ];
-  }, [macProviderHost, providerInstances, serverProviders]);
+  }, [computerUseHost, providerInstances, serverProviders]);
 }
 
 /**

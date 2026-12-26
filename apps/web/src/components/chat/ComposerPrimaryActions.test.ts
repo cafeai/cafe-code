@@ -41,11 +41,11 @@ describe("primary Stop during provider opening or recovery", () => {
       showSend: false,
     });
   });
-  it("keeps background Stop beside a draft without making the terminal root running", () => {
+  it("keeps a pinned Stop beside a draft without making the terminal root running", () => {
     const background = {
       ...opening,
       connectingStopAvailable: false,
-      backgroundStopAvailable: true,
+      pinnedStopAvailable: true,
     };
     expect(primaryStopState(background)).toEqual({
       visible: true,

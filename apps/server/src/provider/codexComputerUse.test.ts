@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
-import type { V2McpServerToolCallParams } from "effect-codex-app-server/schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { redactCodexDesktopToolPayload } from "./archivedToolPrivacy.ts";
 import {
   allowsComputerUseRegistration,
   computerUseRegistration,
-  makeComputerUseCleanup,
+  resolveComputerUse,
 } from "./codexComputerUse.ts";
 import {
   computerUseOptedIn,
@@ -34,7 +34,51 @@ async function fixture() {
   };
 }
 
+const redactComputerCall = (title: unknown, tool = "js") =>
+  redactCodexDesktopToolPayload({
+    thread: {
+      turns: [
+        {
+          items: [
+            {
+              type: "mcpToolCall",
+              server: "cua_repl",
+              tool,
+              status: "completed",
+              arguments: { title, code: "private script", text: "private keystrokes" },
+              result: { isError: true, content: ["private screenshot"] },
+            },
+          ],
+        },
+      ],
+    },
+  });
+
 describe("Codex Computer Use", () => {
+  it("never sends native Windows paths to a WSL or different-host app-server", async () => {
+    let called = false;
+    const registration = computerUseRegistration({
+      resources: "/app",
+      helper: "/helper",
+      supportHome: "/temporary",
+    });
+    const result = await Effect.runPromise(
+      resolveComputerUse({
+        prepared: { platform: "windows", registration, settingsPath: "/settings" },
+        client: {
+          request: () => {
+            called = true;
+            return Effect.die("unexpected preflight");
+          },
+        },
+        platformOs: "linux",
+        cwd: "/project",
+      }),
+    );
+    expect(result).toBeUndefined();
+    expect(called).toBe(false);
+  });
+
   it("is absent on other hosts and never runs a signature probe there", async () => {
     const host = await fixture();
     expect(await inspectCodexComputerUse({ ...host, platform: "linux" })).toBeUndefined();
@@ -150,6 +194,76 @@ describe("Codex Computer Use", () => {
     ).toBe(false);
   });
 
+  it("keeps Windows foreground control subject to the provider’s app restrictions", () => {
+    const config = { mcp_servers: {}, features: {} };
+    const exe = { publisher_name: "Acme", product_name: "Editor", access: "deny" as const };
+    expect(allowsComputerUseRegistration(config, null, "windows")).toBe(true);
+    for (const windows of [{ aumids: { "Contoso.App!App": "deny" as const } }, { exes: [exe] }]) {
+      expect(
+        allowsComputerUseRegistration({ ...config, computer_use: { windows } }, null, "windows"),
+      ).toBe(false);
+    }
+    expect(allowsComputerUseRegistration(config, { computerUse: { windows: {} } }, "windows")).toBe(
+      false,
+    );
+    const paths = {
+      node: "node.exe",
+      repl: "node_repl.exe",
+      cli: "codex.exe",
+      launcher: "cua-repl.mjs",
+      modules: "modules",
+    };
+    const registration = computerUseRegistration({
+      platform: "win32",
+      resources: "package",
+      paths,
+      helper: "verified-helper.exe",
+      supportHome: "isolated",
+    });
+    expect(registration).toMatchObject({
+      command: paths.node,
+      args: [paths.launcher],
+      env: {
+        CUA_REPL_ENABLED_SURFACES: "computer",
+        CUA_REPL_NODE_REPL_PATH: paths.repl,
+        NODE_REPL_TRUSTED_CODE_PATHS: paths.modules,
+        CODEX_CLI_PATH: paths.cli,
+        OAI_SKY_WINDOWS_BIN: "verified-helper.exe",
+        OAI_SKY_WINDOWS_API: "windows",
+        SKY_CUA_NATIVE_PIPE: "0",
+        CODEX_HOME: "isolated",
+      },
+    });
+    expect(registration.env).not.toHaveProperty("SKY_CUA_SERVICE_PATH");
+    expect(registration).not.toHaveProperty("default_tools_approval_mode");
+  });
+
+  it("keeps only the explicit bounded caption and failure bit even in nested history", () => {
+    const safe = JSON.stringify(redactComputerCall("Checking the toolbar"));
+    expect(safe).toContain("Checking the toolbar");
+    expect(safe).toContain("Computer Use failed.");
+    expect(safe).not.toContain("private");
+    expect(JSON.stringify(redactComputerCall("Resetting private state", "js_reset"))).not.toContain(
+      "private",
+    );
+    for (const title of [
+      undefined,
+      ["private"],
+      { text: "private" },
+      "Reading /Users/private/a",
+      "Checking C:\\private",
+      "Inspecting https://private.example",
+      "Private\ntext",
+      "Private\u202e",
+      "x".repeat(121),
+      "Bearer private",
+      "Typing password private",
+      "Testing sk-private",
+      "await cua.getState()",
+    ])
+      expect(redactComputerCall(title)).toEqual(redactComputerCall(undefined));
+  });
+
   it("uses only the desktop computer surface and a disposable CLI home", () => {
     const registration = computerUseRegistration({
       resources: "/App Resources",
@@ -168,40 +282,5 @@ describe("Codex Computer Use", () => {
     expect(registration.required).toBe(false);
     expect(registration).not.toHaveProperty("default_tools_approval_mode");
     expect(registration.enabled_tools).toEqual(["js", "js_reset", "turn_ended"]);
-  });
-
-  it("cleans only the exact admitted native turn once and interrupts remaining work on close", async () => {
-    const calls: V2McpServerToolCallParams[] = [];
-    const cleanup = makeComputerUseCleanup((params) =>
-      Effect.sync(() => {
-        calls.push(params);
-        return { isError: false };
-      }),
-    );
-    const item = { type: "mcpToolCall", server: "cua_repl", tool: "js" };
-    cleanup.started("root", "old", { ...item, server: "other" });
-    await Effect.runPromise(cleanup.finish("root", "old", "Stop"));
-    cleanup.started("root", "current", item);
-    cleanup.started("child", "current", item);
-    await Effect.runPromise(cleanup.finish("root", "old", "Stop"));
-    await Effect.runPromise(cleanup.finish("child", "current", "SubagentStop"));
-    await Effect.runPromise(cleanup.finish("child", "current", "SubagentStop"));
-    await Effect.runPromise(cleanup.finish("root", "current", "Stop"));
-    cleanup.started("root", "next", item);
-    await Effect.runPromise(cleanup.close);
-    cleanup.started("root", "retired", item);
-    await Effect.runPromise(cleanup.close);
-    expect(calls).toEqual(
-      [
-        ["child", "current", "SubagentStop"],
-        ["root", "current", "Stop"],
-        ["root", "next", "Interrupt"],
-      ].map(([threadId, turnId, event]) => ({
-        threadId,
-        server: "cua_repl",
-        tool: "turn_ended",
-        arguments: { session_id: threadId, turn_id: turnId, hook_event_name: event },
-      })),
-    );
   });
 });

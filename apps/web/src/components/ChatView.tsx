@@ -104,7 +104,6 @@ import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRo
 import { useDeskStore } from "../deskStore";
 import { getWorkspaceServerConfig } from "../environments/workspaceApi";
 import { MessageForkDialog } from "./chat/MessageForkDialog";
-import { Button } from "./ui/button";
 import { useThreadVisualizations } from "./visualizations/useThreadVisualizations";
 import {
   readInlineVisualizationPoolDiagnostics,
@@ -2436,6 +2435,16 @@ export default function ChatView(props: ChatViewProps) {
                 : "disconnected",
         }
       : null;
+  // Read cursors can point at a turn completed days before it was opened.
+  // Track real visits in the active pane, even with the mobile drawer closed.
+  const openedChatKey =
+    pane.active && pane.visible && routeKind === "server" && serverThread?.id
+      ? routeThreadKey
+      : null;
+  useEffect(() => {
+    if (openedChatKey) useUiStateStore.getState().markThreadOpened(openedChatKey);
+  }, [openedChatKey]);
+
   const activeThreadServerLastReadAt =
     routeKind === "server" ? serverThread?.lastReadAt : undefined;
   const activeEnvironmentSupportsServerReadState = Boolean(
@@ -3236,12 +3245,13 @@ export default function ChatView(props: ChatViewProps) {
       uiPresentation,
     ],
   );
-  const visualizations = useThreadVisualizations(
+  const visualizations = useThreadVisualizations({
     environmentId,
-    routeKind === "server" ? threadId : null,
-    pane.visible,
-    `${activeLatestTurn?.turnId ?? ""}:${threadActivities.at(-1)?.id ?? ""}`,
-  );
+    threadId: isServerThread && serverThreadDetailHydrated ? threadId : null,
+    foreground: pane.visible,
+    activities: threadActivities,
+    completedTurnId: activeLatestTurn?.completedAt ? activeLatestTurn.turnId : null,
+  });
   const visualizationPane = useVisualizationScope(
     environmentId,
     threadId,
@@ -11125,6 +11135,7 @@ export default function ChatView(props: ChatViewProps) {
       <ChatFileArea
         environmentId={activeThread.environmentId}
         threadId={activeThread.id}
+        fullAccess={isServerThread && serverThread.runtimeMode === "full-access"}
         visible={pane.visible}
         preview={settings.previewChatFiles}
       >
@@ -11140,25 +11151,6 @@ export default function ChatView(props: ChatViewProps) {
           <ProviderStatusBanner status={activeProviderStatus} />
           {/* Messages Wrapper */}
           <div className="relative flex min-h-0 flex-1 flex-col">
-            {visualizations.failed ? (
-              <div className="flex shrink-0 items-center justify-center gap-2 py-1 text-xs text-muted-foreground">
-                {visualizations.failed ? (
-                  <>
-                    <span role="status">
-                      {uiText(
-                        "Visualization history could not refresh.",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
-                    </span>
-                    <Button size="sm" variant="ghost" onClick={visualizations.refresh}>
-                      {uiText("Refresh", undefined, undefined, uiLocale)}
-                    </Button>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
             {/* Messages — LegendList handles virtualization and scrolling internally */}
             <MessagesTimeline
               visualizationPane={visualizationPane}

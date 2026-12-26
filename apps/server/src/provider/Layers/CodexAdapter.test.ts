@@ -6233,6 +6233,59 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
   );
 
   it.effect(
+    "keeps a public Computer Use caption without scripting, screenshots or private errors",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, runtime } = yield* startLifecycleRuntime();
+        const events = yield* Stream.take(adapter.streamEvents, 2).pipe(
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        const base = {
+          kind: "notification" as const,
+          provider: ProviderDriverKind.make("codex"),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          threadId: asThreadId("thread-1"),
+          turnId: asTurnId("turn-1"),
+        };
+        yield* runtime.emit({
+          ...base,
+          id: asEventId("computer-invalidated"),
+          method: "cafecode/computerUseChanged",
+          payload: {},
+        });
+        yield* runtime.emit({
+          ...base,
+          id: asEventId("computer-started"),
+          method: "item/started",
+          itemId: asItemId("tool"),
+          payload: {
+            threadId: "provider-thread-1",
+            turnId: "turn-1",
+            startedAtMs: 1_767_225_600_000,
+            item: {
+              type: "mcpToolCall",
+              id: "tool",
+              server: "cua_repl",
+              tool: "js",
+              status: "inProgress",
+              arguments: { title: "Checking the toolbar", code: "private code", other: "private" },
+              result: { content: [{ type: "image", data: "private screenshot" }] },
+            },
+          },
+        });
+        const [change, call] = yield* Fiber.join(events);
+        assert.deepEqual(change?.payload, { config: {}, computerUseChanged: true });
+        assert.equal(call?.type, "item.started");
+        if (call?.type === "item.started") {
+          assert.equal(call.payload.detail, "Checking the toolbar");
+          assert.match(encodeProviderJsonString(call.payload.data), /Checking the toolbar/);
+        }
+        assert.doesNotMatch(encodeProviderJsonString(call), /private/);
+      }),
+  );
+
+  it.effect(
     "preserves connected-app tool identity, arguments and actual MCP progress in the work log",
     () =>
       Effect.gen(function* () {

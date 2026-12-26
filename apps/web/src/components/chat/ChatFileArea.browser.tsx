@@ -50,6 +50,23 @@ function pdf() {
 }
 
 const revision = "f".repeat(64);
+const prototypeLink = ".explorations/project-chat-history/index.html";
+const prototypeHtml = `<!doctype html><html data-theme="custom"><body>
+  <form><button>Busy day</button></form>
+  <script>
+    const busy = location.hash === "#busy";
+    let parentAccess = false;
+    try { parentAccess = !!parent.parent.document; } catch {}
+    parent.parent.postMessage({
+      busy, parentAccess, theme: document.documentElement.dataset.theme,
+      bridge: "desktopBridge" in window,
+    }, "*");
+    document.querySelector("form").onsubmit = event => {
+      event.preventDefault();
+      location.hash = "busy";
+      location.reload();
+    };
+  </script></body></html>`;
 const longToken = "long_file_name_".repeat(24);
 const owner = createChatViewFixtureRetirement();
 const root = document.documentElement;
@@ -89,6 +106,23 @@ const fixture = (context: TestContext) => {
   return { ...scoped, click };
 };
 
+function fileContent(name: string) {
+  switch (name) {
+    case "index.html":
+      return prototypeHtml;
+    case "report.html":
+      return '<meta http-equiv="refresh" content="0; url=https://example.org"><h2>Report</h2><script>window.fail()</script><img src="/danger"><a href="https://example.org">Go</a>';
+    case "long.md":
+      return "# Notes\n\n  " + longToken + "\nEnd";
+    case "large.txt":
+      return longToken + "\n".repeat(12000);
+    case "two.pdf":
+      return pdf();
+    default:
+      return "# Report\n\n**Completed**\n\n![External](https://example.org/track.png)\n\n[Other](other.md)";
+  }
+}
+
 beforeEach(() => {
   owner.assertIdle();
   setUiLocale("en");
@@ -96,20 +130,13 @@ beforeEach(() => {
   request.mockImplementation(async (_env: string, _path: string, init: RequestInit) => {
     const input: ChatFileRequest = JSON.parse(String(init.body));
     const name = decodeURIComponent(input.source.split("/").at(-1)!);
-    const content =
-      name === "report.html"
-        ? '<meta http-equiv="refresh" content="0; url=https://example.org"><h2>Report</h2><script>window.fail()</script><img src="/danger"><a href="https://example.org">Go</a>'
-        : name === "long.md"
-          ? "# Notes\n\n  " + longToken + "\nEnd"
-          : name === "large.txt"
-            ? longToken + "\n".repeat(12000)
-            : name === "two.pdf"
-              ? pdf()
-              : "# Report\n\n**Completed**\n\n![External](https://example.org/track.png)\n\n[Other](other.md)";
+    const content = fileContent(name);
     if (!input.part)
       return Response.json({
         name,
-        path: `/workspace/${name}`,
+        path: `/workspace/${decodeURIComponent(input.source)}`,
+        // Legacy servers don't report the access mode.
+        ...(name === "report.html" ? {} : { fullAccess: true }),
         revision,
         sizeBytes: new TextEncoder().encode(content).length,
         line: null,
@@ -136,6 +163,7 @@ function view({
   environment = "remote",
   threadId = "old",
   width = 960,
+  fullAccess = true,
   preview = null,
   cwd,
   text,
@@ -143,6 +171,7 @@ function view({
   environment?: string;
   threadId?: string;
   width?: number;
+  fullAccess?: boolean;
   preview?: boolean | null;
   cwd?: string;
   text?: string;
@@ -150,7 +179,13 @@ function view({
   const environmentId = EnvironmentId.make(environment);
   return (
     <div style={{ display: "flex", width, height: 500 }}>
-      <ChatFileArea environmentId={environmentId} threadId={threadId} preview={preview} visible>
+      <ChatFileArea
+        environmentId={environmentId}
+        threadId={threadId}
+        fullAccess={fullAccess}
+        preview={preview}
+        visible
+      >
         <div data-chat-column="" className="min-w-0 flex-1">
           <ChatMarkdown
             cwd={cwd}
@@ -503,7 +538,82 @@ it("does not fetch a ZIP until Download and cannot carry a preview across server
   await expect.element(page.getByText("Executive handoff")).toBeVisible();
 });
 
-it("keeps authored HTML inert and strips refresh, scripts, network sources and navigation", async (context) => {
+it("runs the saved hidden prototype, keeps hash reloads local, and retires it on access loss", async (context) => {
+  const f = fixture(context);
+  const options = {
+    text: `**[Try the updated interactive prototype](${prototypeLink})**`,
+    cwd: "/workspace",
+    width: 355,
+  };
+  appearance("light", 130);
+  const screen = await f.render(view(options));
+  const reports: unknown[] = [];
+  const receive = (event: MessageEvent<unknown>) => {
+    const frame = document.querySelector<HTMLIFrameElement>("[data-chat-file-preview] iframe");
+    if (event.origin === "null" && event.source === frame?.contentWindow?.frames[0])
+      reports.push(event.data);
+  };
+  window.addEventListener("message", receive);
+  try {
+    await f.click("Try the updated interactive prototype");
+    const isolated = { parentAccess: false, bridge: false, theme: "custom" };
+    await vi.waitFor(() => expect(reports).toEqual([{ ...isolated, busy: false }]));
+    const frame = document.querySelector<HTMLIFrameElement>("[data-chat-file-preview] iframe")!;
+    expect(frame.contentDocument).toBeNull();
+    expect(frame.srcdoc).toContain("frame-src 'none'");
+    const outer = page.frameLocator(page.elementLocator(frame));
+    const demo = page.frameLocator(outer.getByTitle("index.html"));
+    await f.run(() => demo.getByRole("button", { name: "Busy day" }).click());
+    await vi.waitFor(() => expect(reports.at(-1)).toEqual({ ...isolated, busy: true }));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(request.mock.calls[0]![2].body).source).toBe(prototypeLink);
+    await f.click("Source");
+    expect(frame.isConnected).toBe(false);
+    expect(document.querySelector("[data-chat-file-preview] pre")?.textContent).toContain(
+      "location.reload()",
+    );
+    await f.click("Preview");
+    await vi.waitFor(() => expect(reports.at(-1)).toEqual({ ...isolated, busy: false }));
+    await f.run(() => screen.rerender(view({ ...options, fullAccess: false })));
+    expect(document.querySelector("[data-chat-file-preview]")).toBeNull();
+    await f.click("Try the updated interactive prototype");
+    await vi.waitFor(() => {
+      const inert = document.querySelector<HTMLIFrameElement>("[data-chat-file-preview] iframe");
+      expect(inert?.getAttribute("sandbox")).toBe("");
+      expect(inert?.srcdoc).not.toContain("location.reload()");
+    });
+  } finally {
+    window.removeEventListener("message", receive);
+  }
+});
+
+it("previews a linked project dotfile as source", async (context) => {
+  const f = fixture(context);
+  await f.render(view({ text: "[Ignore rules](.gitignore)", cwd: "/workspace" }));
+  await f.click("Ignore rules");
+  await expect.element(page.getByRole("heading", { name: ".gitignore" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Word wrap" })).toBeVisible();
+});
+
+it("keeps a one-time outside HTML snapshot static even in a Full access chat", async (context) => {
+  const f = fixture(context);
+  desktop();
+  const previewLocalChatFile = vi.fn().mockResolvedValue(new TextEncoder().encode(prototypeHtml));
+  vi.stubGlobal("desktopBridge", { previewLocalChatFile });
+  request.mockImplementation(outside);
+  await f.render(view({ environment: "local", text: "[Outside](/other/index.html)" }));
+  await f.click("Outside");
+  await f.click("Open in Cafe Code");
+  await vi.waitFor(() => {
+    const frame = document.querySelector<HTMLIFrameElement>("[data-chat-file-preview] iframe");
+    expect(frame?.getAttribute("sandbox")).toBe("");
+    expect(frame?.srcdoc).not.toContain("location.reload()");
+  });
+  expect(previewLocalChatFile).toHaveBeenCalledExactlyOnceWith("/other/index.html");
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("keeps HTML from legacy servers inert and strips refresh, scripts, network sources and navigation", async (context) => {
   const f = fixture(context);
   appearance("dark", 80);
   await f.render(view({ width: 500 }));

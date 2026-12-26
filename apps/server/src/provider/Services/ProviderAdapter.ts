@@ -19,6 +19,8 @@ import type {
   ProviderUserInputUnanswered,
   ProviderRuntimeEvent,
   ProviderSecurityReadInput,
+  ComputerUseOperation,
+  ComputerUseResult,
   ProviderSecurityNativeRefreshInput,
   ProviderSecurityResult,
   ProviderSendTurnInput,
@@ -175,6 +177,7 @@ export interface ProviderAdapterShape<TError> {
     readonly code: string;
   }) => Effect.Effect<void, TError>;
   readonly manageMcp?: (input: ProviderMcpNativeInput) => Effect.Effect<ProviderMcpResult, TError>;
+  readonly computerUse?: (input: ComputerUseOperation) => Effect.Effect<ComputerUseResult, TError>;
   readonly readSecurity?: (
     input: ProviderSecurityReadInput,
   ) => Effect.Effect<ProviderSecurityResult, TError>;

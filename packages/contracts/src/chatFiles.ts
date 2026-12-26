@@ -28,6 +28,9 @@ export type ChatFileRequest = typeof ChatFileRequest.Type;
 export const ChatFileInfo = Schema.Struct({
   path: bounded(32768),
   name: bounded(1024),
+  // Older servers omit this. Only an explicit Full access snapshot permits
+  // interactive workspace HTML, and its revision binds the same policy.
+  fullAccess: Schema.optionalKey(Schema.Boolean),
   sizeBytes: Schema.Number.check(
     Schema.isInt(),
     Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),

@@ -23,12 +23,14 @@ import { SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
 export const SidebarThreadOverflowToggle = memo(function SidebarThreadOverflowToggle({
   expanded,
   hiddenCount,
+  recentCount,
   hiddenSummary,
   onToggle,
 }: {
   expanded: boolean;
   /** Chats beyond the preview count. Counted while expanded too. */
   hiddenCount: number;
+  recentCount?: number | undefined;
   /** Ignored while expanded, when every chat is already visible. */
   hiddenSummary: HiddenThreadStatusSummary | null;
   onToggle: () => void;
@@ -39,7 +41,9 @@ export const SidebarThreadOverflowToggle = memo(function SidebarThreadOverflowTo
   const summary = expanded ? null : hiddenSummary;
   const label = expanded
     ? uiText("Show fewer", undefined, undefined, uiLocale)
-    : uiText("{count} more", { count: hiddenCount }, undefined, uiLocale);
+    : recentCount !== undefined
+      ? uiText("Show all {count}", { count: recentCount }, undefined, uiLocale)
+      : uiText("{count} more", { count: hiddenCount }, undefined, uiLocale);
   const accessibleLabel = expanded
     ? uiText("Show fewer chats", undefined, undefined, uiLocale)
     : uiText(

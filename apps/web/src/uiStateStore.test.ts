@@ -6,6 +6,8 @@ import {
   hydratePersistedProjectState,
   hydratePersistedUiState,
   markThreadVisited,
+  setThreadPinned,
+  markThreadOpened,
   PERSISTED_STATE_KEY,
   type PersistedUiState,
   persistState,
@@ -30,6 +32,8 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     standaloneChatsExpanded: true,
     projectsSectionExpanded: true,
     expandedThreadGroupKeys: [],
+    pinnedThreadKeys: new Set(),
+    threadLastOpenedAtById: {},
     threadLastVisitedAtById: {},
     threadPlanSidebarOpenById: {},
     composerTabCollapsed: false,
@@ -122,6 +126,28 @@ describe("uiStateStore pure functions", () => {
     expect(expanded.composerTabCollapsed).toBe(false);
     expect(setComposerTabCollapsed(expanded, false)).toBe(expanded);
     expect(expanded.threadPlanSidebarOpenById).toEqual({ [local]: true, [remote]: false });
+  });
+
+  it("isolates pins and opens, keeps offline environments and prunes removed chats", () => {
+    const local = "env-one:abc",
+      remote = "env-two:abc",
+      at = "2026-12-01T03:00:00.000Z";
+    const state = markThreadOpened(setThreadPinned(makeUiState(), remote, true), remote, at);
+    expect(state.pinnedThreadKeys.has(local)).toBe(false);
+    expect(state.threadLastVisitedAtById).toEqual({});
+    expect(setThreadPinned(state, remote, true)).toBe(state);
+    expect(syncThreads(state, [{ key: local }], new Set([EnvironmentId.make("env-one")]))).toBe(
+      state,
+    );
+    for (const cleaned of [
+      clearThreadUi(state, remote),
+      syncThreads(state, [{ key: local }]),
+      removeThreadUiForNonPrimaryEnvironment(state, EnvironmentId.make("env-one")),
+    ]) {
+      expect(cleaned.pinnedThreadKeys.size).toBe(0);
+      expect(cleaned.threadLastOpenedAtById).toEqual({});
+    }
+    expect(setThreadPinned(state, remote, false).pinnedThreadKeys.size).toBe(0);
   });
 
   it("markThreadVisited does not move visit state backwards under clock skew", () => {
@@ -548,6 +574,22 @@ describe("uiStateStore persistence round-trip", () => {
         threadCodeReviewCollapsedById: { ...tooManyInvalid, [key]: true },
       }).composerTabCollapsed,
     ).toBe(false);
+  });
+
+  it("rehydrates scoped pins and actual opens without accepting orphan keys", () => {
+    const key = "env-one:abc",
+      at = "2026-12-01T03:00:00.000Z";
+    persistState(markThreadOpened(setThreadPinned(makeUiState(), key, true), key, at));
+    const restored = hydratePersistedUiState(
+      JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}"),
+    );
+    expect([...restored.pinnedThreadKeys]).toEqual([key]);
+    expect(restored.threadLastOpenedAtById).toEqual({ [key]: at });
+    expect([
+      ...hydratePersistedUiState({
+        pinnedThreadKeys: [key, key, "unscoped", "env:", "", "env:" + "x".repeat(512)],
+      }).pinnedThreadKeys,
+    ]).toEqual([key]);
   });
 
   it("preserves all-collapsed project state across restart", () => {

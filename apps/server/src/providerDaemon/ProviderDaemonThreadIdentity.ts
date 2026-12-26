@@ -20,6 +20,7 @@ export function providerDaemonRequestThreadIds(
     case "cancelFailedRootRecovery":
     case "steerTurn":
     case "manageMcp":
+    case "computerUse":
     case "readSecurity":
     case "refreshSecurity":
     case "controlTask":

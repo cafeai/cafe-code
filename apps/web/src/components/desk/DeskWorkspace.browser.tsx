@@ -121,10 +121,15 @@ vi.mock("../../composerDraftStore", () => ({
     selector(mocks.composer),
 }));
 vi.mock("../ChatView.logic", () => ({ threadHasStarted: () => false }));
-vi.mock("../../uiStateStore", () => ({
-  useUiStateStore: (selector: (state: { sessionRailDocked: boolean }) => unknown) =>
-    selector({ sessionRailDocked: true }),
-}));
+vi.mock("../../uiStateStore", async () => {
+  const { create } = await import("zustand");
+  return {
+    useUiStateStore: create(() => ({
+      sessionRailDocked: true,
+      pinnedThreadKeys: new Set<string>(),
+    })),
+  };
+});
 vi.mock("../../commandPaletteStore", () => ({
   useCommandPaletteStore: { getState: () => ({ setOpen: mocks.palette }) },
 }));

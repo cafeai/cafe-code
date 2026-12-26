@@ -1,5 +1,5 @@
 import { uiText } from "@cafecode/shared/i18n";
-import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import { computerUseCaption, summarizeToolArguments } from "@cafecode/shared/toolActivity";
 
 export type CodexMcpIcon =
   | "video"
@@ -414,7 +414,7 @@ export function readCodexMcpInvocation(payload: unknown): CodexMcpInvocation | n
         failed,
       };
     }
-    const preview = readTitlePreview(args.value);
+    const preview = computerUseCaption(own(args.value, "title"));
     return {
       kind: "computer_use",
       action: "computer_use",

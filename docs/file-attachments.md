@@ -8,10 +8,11 @@ Click a workspace file link to preview the current file beside the conversation.
 
 File links open in Cafe Code by default, even if you previously picked a desktop editor. **Open externally** still uses that editor. To make ordinary clicks open an external app, choose it in **Settings → General → Open file links in**. Right-click a link for a one-time choice. The drawer toolbar also lets you copy the path, download the file, or reveal it on the local computer. A remote workspace never sends its path to a local application.
 
-- Switch between **Preview** and **Source** for Markdown and HTML. HTML is a static, sandboxed rendering. Scripts, forms, navigation and external resources are disabled. Source code and SVG open as text.
+- Switch between **Preview** and **Source** for Markdown and HTML. In a Full access chat, opening a workspace HTML preview runs the file's inline JavaScript. Buttons, local form handlers and embedded assets work. Keep the prototype in one HTML file because the preview does not load neighboring files or external resources. Switching to **Source** stops the page, and returning to **Preview** starts it over.
+- HTML runs in an isolated frame without access to Cafe's document or desktop bridge. Outside-workspace snapshots and files from servers that do not confirm Full access use a static HTML preview. Source code and SVG open as text.
 - PDF pages render locally. Supported images and videos open in the drawer. Archives and other binaries wait for **Download**. Transfers are limited to 64 MiB, text previews to 512 KiB and raster previews to 8 MiB.
 - Existing chats use the saved assistant link and its chat’s registered workspace. A moved, replaced or deleted file can make a link unavailable. Reopen the link to read the latest version. Cafe never rewrites old messages or creates a missing workspace for a preview.
-- Only an owner can fetch linked files. The server checks the saved message and workspace for each read. Hidden paths, parent traversal, symbolic links below the workspace, multiply linked files and common credential filenames are excluded. Ordinary web links continue to open in the browser.
+- Only an owner can fetch linked files. The server checks the saved message and workspace for each read. Full access includes ordinary hidden paths such as `.explorations/demo/index.html` and `.gitignore`. Parent traversal, symbolic links below the workspace, multiply linked files, repository internals such as `.git`, and common credential paths such as `.env.local` and `.ssh` remain excluded. Ordinary web links continue to open in the browser.
 
 ## Files and previews
 

@@ -151,6 +151,8 @@ export const makeMcpManagement = Effect.gen(function* () {
                     computerUse: {
                       enabled: settings.codexComputerUseEnabled,
                       installation: installation.status,
+                      platform:
+                        process.platform === "win32" ? ("windows" as const) : ("macos" as const),
                     },
                   }
                 : {}),

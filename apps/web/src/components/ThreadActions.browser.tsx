@@ -1,4 +1,11 @@
-import { CommandId, EnvironmentId, IsoDateTime, ThreadId } from "@cafecode/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  IsoDateTime,
+  ThreadId,
+  ProjectId,
+  TurnId,
+} from "@cafecode/contracts";
 import { CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE } from "@cafecode/shared/codexHistorySafety";
 import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
@@ -322,6 +329,23 @@ afterEach(async () => {
 });
 
 describe("archive action acknowledgement boundaries", () => {
+  it("refuses connecting, active and background work even after a stale menu click", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    const thread = mocks.threads[0]!;
+    for (const session of [
+      { status: "connecting" },
+      { status: "running" },
+      { status: "ready", activeTurnId: "still-running" },
+      { status: "ready", orchestrationStatus: "ready", subagentRuntimeId: "native" },
+    ]) {
+      thread.session = session;
+      mocks.summaryOverrides = { liveWork: { runtimeId: "native", taskCount: 1, agentCount: 0 } };
+      await expect(fixture.run(() => actions.archiveThread(target))).rejects.toThrow("running");
+    }
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(mocks.refreshArchived).not.toHaveBeenCalled();
+  });
   it("refuses a missing exact chat even when a peer environment has the same chat ID", async (context) => {
     const fixture = createDeleteActionFixture(context);
     const { actions } = await fixture.mount();
@@ -527,7 +551,64 @@ function undoToast(index = 0): UndoToastOptions {
   return options;
 }
 
+const cleanupReview = {
+  projectId: ProjectId.make("fixture-project"),
+  turnId: TurnId.make("t"),
+  completedAt: "2026-01-01T00:00:00.000Z",
+};
 describe("archive and Trash Undo", () => {
+  it("offers one Undo only for acknowledged cleanup targets and never replays failed requests", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    const refs = ["a", "b", "c", "d"].map((id) => ({
+      environmentId: target.environmentId,
+      threadId: ThreadId.make(id),
+    }));
+
+    mocks.dispatch
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("private failure"));
+    await fixture.run(() =>
+      actions.archiveOlderChats(
+        refs,
+        () => cleanupReview,
+        () => {},
+      ),
+    );
+    // The active route is skipped. No more commands after an ambiguous failure.
+    expect(mocks.dispatch.mock.calls.map(([cmd]) => cmd.threadId)).toEqual(["b", "c"]);
+    expect(mocks.refreshArchived).toHaveBeenCalledTimes(1);
+    expect(undoToast().title).toBe("Chat archived");
+    expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain("private failure");
+    undoToast().actionProps!.onClick!();
+    await vi.waitFor(() => expect(mocks.dispatch).toHaveBeenCalledTimes(3));
+    expect(mocks.dispatch.mock.calls[2]?.[0]).toMatchObject({
+      type: "thread.unarchive",
+      threadId: "b",
+    });
+  });
+  it("stops a cleanup batch on workspace change and skips rows no longer approved", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    const refs = ["b", "c", "d"].map((id) => ({
+      environmentId: target.environmentId,
+      threadId: ThreadId.make(id),
+    }));
+    const blocked = fixture.holdCompletion();
+    mocks.dispatch.mockImplementationOnce(blocked.start);
+    const work = fixture.run(() =>
+      actions.archiveOlderChats(
+        refs,
+        (ref) => (ref.threadId === "b" ? null : cleanupReview),
+        () => {},
+      ),
+    );
+    await blocked.entered;
+    mocks.workspace = { environmentId: "other" };
+    blocked.release();
+    await work;
+    expect(mocks.dispatch.mock.calls.map(([cmd]) => cmd.threadId)).toEqual(["c"]);
+  });
   it("archives at once and Undo unarchives exactly once (ignoring double clicks)", async (context) => {
     const fixture = createDeleteActionFixture(context);
     const { actions } = await fixture.mount();

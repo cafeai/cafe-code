@@ -43,6 +43,10 @@ import {
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import { isAgentCreatedChat } from "./Sidebar.logic";
 import {
+  cancelOtherNotificationReveals,
+  requestNotificationReveal,
+} from "./sidebar/notificationReveal";
+import {
   getThreadNotificationKind,
   isThreadNotificationPending,
   type ThreadNotificationKind,
@@ -216,6 +220,16 @@ export function DesktopNotificationWatcher() {
   const activeThreadKey =
     routeTarget?.kind === "server" ? scopedThreadKey(routeTarget.threadRef) : null;
   const activeRouteKey = routeTarget ? deskTabKey(routeTarget) : null;
+  // A service-worker click loads a new document. Capture its target before
+  // removing the URL marker so a Strict Mode effect replay can still reveal it.
+  const [pushLaunch] = useState(() =>
+    !isElectron &&
+    window.location.search === "?fromNotification=1" &&
+    routeTarget?.kind === "server"
+      ? routeTarget.threadRef
+      : null,
+  );
+  const pushUrlCleaned = useRef(false);
   const activeThreadKeyRef = useRef(activeThreadKey);
   activeThreadKeyRef.current = activeThreadKey;
   const activeRouteKeyRef = useRef(activeRouteKey);
@@ -252,12 +266,14 @@ export function DesktopNotificationWatcher() {
 
   useEffect(() => {
     isMountedRef.current = true;
+    if (pushLaunch) requestNotificationReveal(pushLaunch);
     const pageNotifications = pageNotificationsByTagRef.current;
     return () => {
       isMountedRef.current = false;
       pageNotifications.clear();
+      cancelOtherNotificationReveals(null);
     };
-  }, []);
+  }, [pushLaunch]);
 
   useEffect(() => {
     if (
@@ -273,6 +289,7 @@ export function DesktopNotificationWatcher() {
   }, [routeTarget]);
 
   useEffect(() => {
+    cancelOtherNotificationReveals(activeRouteKey);
     if (
       pendingTapRef.current !== null &&
       pendingTapRef.current.capturedRouteKey !== activeRouteKey
@@ -280,6 +297,17 @@ export function DesktopNotificationWatcher() {
       pendingTapRef.current = null;
     }
   }, [activeRouteKey]);
+
+  useEffect(() => {
+    if (!pushLaunch || pushUrlCleaned.current) return;
+    pushUrlCleaned.current = true;
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(pushLaunch),
+      replace: true,
+      search: {},
+    });
+  }, [pushLaunch, router]);
 
   const resolveNotificationTagTarget = (tag: string): NotificationTagResolution => {
     const currentThread = threadsRef.current.find(
@@ -330,6 +358,7 @@ export function DesktopNotificationWatcher() {
     useTaskAtriumStore.getState().setOpen(false);
     useCommandPaletteStore.getState().setOpen(false);
     useCommandPaletteStore.getState().clearOpenIntent();
+    requestNotificationReveal(threadRef);
     void router.navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(threadRef),

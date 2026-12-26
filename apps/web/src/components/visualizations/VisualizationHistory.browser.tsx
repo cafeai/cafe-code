@@ -1,11 +1,13 @@
 import "../../index.css";
 import {
   EnvironmentId,
+  EventId,
   MessageId,
   ProviderDriverKind,
   ThreadId,
   TurnId,
   type EnvironmentApi,
+  type OrchestrationThreadActivity,
 } from "@cafecode/contracts";
 import type {
   VisualizationListResult,
@@ -89,6 +91,7 @@ afterEach(async () => {
 
 type TimelineProps = ComponentProps<typeof MessagesTimeline>;
 const ignore = () => undefined;
+const noActivities: readonly OrchestrationThreadActivity[] = [];
 const emptyReverts = new Map<MessageId, number>();
 const time = (seconds: number) => new Date(Date.UTC(2026, 9, 12, 0, 0, seconds)).toISOString();
 function historyValue(index: number, seconds: number): VisualizationTimelineEntry {
@@ -117,7 +120,13 @@ function AutomaticHistoryFixture({
   onInitialLoad: () => void;
   onHistoryViewport: (value: VisualizationHistoryViewport) => void;
 }) {
-  const result = useThreadVisualizations(environmentId, threadId, true, "initial");
+  const result = useThreadVisualizations({
+    environmentId,
+    threadId,
+    foreground: true,
+    activities: noActivities,
+    completedTurnId: null,
+  });
   const [following, setFollowing] = useState(true);
   const stopFollowing = useCallback(() => setFollowing(false), []);
   const observeViewport = useCallback(
@@ -209,12 +218,20 @@ async function wheel(scroller: HTMLElement, deltaY: number) {
 }
 function HookFixture({
   onObserve,
+  activities = noActivities,
 }: {
   onObserve: (result: ReturnType<typeof useThreadVisualizations>) => void;
+  activities?: readonly OrchestrationThreadActivity[];
 }) {
   const [revision, setRevision] = useState(0),
     [thread, setThread] = useState(threadId);
-  const result = useThreadVisualizations(environmentId, thread, true, String(revision));
+  const result = useThreadVisualizations({
+    environmentId,
+    threadId: thread,
+    foreground: true,
+    activities,
+    completedTurnId: revision ? TurnId.make(`completed-${revision}`) : null,
+  });
   useLayoutEffect(() => {
     onObserve(result);
   });
@@ -224,13 +241,49 @@ function HookFixture({
       <button onClick={() => setThread(ThreadId.make("replacement-history-chat"))}>
         Switch chat
       </button>
-      {result.failed ? <button onClick={result.refresh}>Retry archive</button> : null}
       <output>{result.entries.map((value) => value.reference.title).join(",")}</output>
     </>
   );
 }
 
 describe("automatic compact visualization history", () => {
+  it("skips ordinary activity and discovers the first chart even when a later command shares its batch", async () => {
+    const api = installApi();
+    api.list.mockResolvedValueOnce({ entries: [] });
+    const command: OrchestrationThreadActivity = {
+      id: EventId.make("command"),
+      turnId: entry.turnId,
+      createdAt: time(1),
+      kind: "tool.completed",
+      tone: "tool",
+      summary: "Ran command",
+      payload: { itemType: "command_execution" },
+    };
+    const completion = {
+      ...command,
+      id: EventId.make("publication"),
+      createdAt: time(2),
+      payload: { itemType: "mcp_tool_call" },
+    };
+    const later = { ...command, id: EventId.make("later"), createdAt: time(3) };
+    const view = await render(<HookFixture onObserve={ignore} />);
+    try {
+      await vi.waitFor(() => expect(api.list).toHaveBeenCalledOnce());
+      await view.rerender(<HookFixture activities={[command]} onObserve={ignore} />);
+      expect(api.list).toHaveBeenCalledOnce();
+      await view.rerender(
+        <HookFixture activities={[command, completion, later]} onObserve={ignore} />,
+      );
+      await expect.element(page.getByText(entry.reference.title, { exact: true })).toBeVisible();
+      expect(api.list).toHaveBeenCalledTimes(2);
+      await view.rerender(<HookFixture activities={[later]} onObserve={ignore} />);
+      expect(api.list).toHaveBeenCalledTimes(2);
+      expect(api.details).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("loads an older chart at its chronological location after native scroll, including publication during a long message", async () => {
     const api = installApi();
     const old = historyValue(1, 15);
@@ -444,7 +497,7 @@ describe("automatic compact visualization history", () => {
     }
   });
 
-  it("keeps admitted references on failure and retries from the explicit refresh action", async () => {
+  it("keeps admitted references on failure and recovers on the next turn completion", async () => {
     const api = installApi();
     let observed: ReturnType<typeof useThreadVisualizations> | undefined;
     const view = await render(
@@ -456,18 +509,22 @@ describe("automatic compact visualization history", () => {
     );
     try {
       await vi.waitFor(() => expect(observed?.entries).toEqual([entry]));
+      const original = observed!.entries;
       api.list.mockRejectedValueOnce(new Error("private diagnostic"));
       await userEvent.click(page.getByRole("button", { name: "New live event", exact: true }));
-      await expect
-        .element(page.getByRole("button", { name: "Retry archive", exact: true }))
-        .toBeVisible();
-      expect(observed?.entries).toEqual([entry]);
-      await userEvent.click(page.getByRole("button", { name: "Retry archive", exact: true }));
       await vi.waitFor(() => {
-        expect(observed?.failed).toBe(false);
+        expect(api.list).toHaveBeenCalledTimes(2);
+        expect(observed?.loading).toBe(false);
+      });
+      expect(observed?.entries).toBe(original);
+      const next = historyValue(2, 20);
+      api.list.mockResolvedValueOnce({ entries: [entry, next] });
+      await userEvent.click(page.getByRole("button", { name: "New live event", exact: true }));
+      await vi.waitFor(() => {
+        expect(observed?.entries).toEqual([next, entry]);
         expect(api.list).toHaveBeenCalledTimes(3);
       });
-      expect(observed?.entries).toEqual([entry]);
+      expect(observed?.entries[1]).toBe(original[0]);
       expect(api.details).not.toHaveBeenCalled();
       expect(api.viewerTicket).not.toHaveBeenCalled();
     } finally {

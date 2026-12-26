@@ -43,6 +43,12 @@ sends the message again as new input. Work already
 done is kept. The row is hidden while Cafe's automatic recovery owns the failed
 turn. After an explicit retry it reads **Sent again below**.
 
+For a Claude refusal, the same row shows **Blocked by usage policy** and
+the recognized reason key, for example `[frontier_llm]`. The key is omitted
+when Claude supplies no recognized category. The row has no Retry button.
+The full provider error stays behind the Work log diagnostic. Cafe never
+infers a key from the text of an answer.
+
 ## Queued follow-ups and steers
 
 Each queue row shows its preview and at most one plain-text status line, never
