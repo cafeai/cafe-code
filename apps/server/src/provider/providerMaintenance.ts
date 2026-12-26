@@ -53,6 +53,12 @@ export interface ProviderMaintenanceExecutionBinding {
    */
   readonly expectedPnpmGlobalRoot?: string | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  /**
+   * When set, `ProviderMaintenanceRunner.updateProvider` executes Cafe's
+   * cross-platform managed provider installer (atomic generation swap)
+   * instead of spawning an external package manager process.
+   */
+  readonly managedInstallDriver?: ProviderDriverKind | undefined;
 }
 
 export interface ProviderLatestVersionBinding {
@@ -213,6 +219,7 @@ export function makeProviderMaintenanceCapabilities(input: {
   readonly executionEnv?: NodeJS.ProcessEnv | undefined;
   readonly expectedPnpmGlobalRoot?: string | undefined;
   readonly executionPlatform?: NodeJS.Platform | undefined;
+  readonly managedInstallDriver?: ProviderDriverKind | undefined;
   readonly latestVersionBinding?: ProviderLatestVersionBinding | undefined;
 }): ProviderMaintenanceCapabilities {
   const update =
@@ -226,7 +233,10 @@ export function makeProviderMaintenanceCapabilities(input: {
         };
   if (
     update !== null &&
-    (input.executionExecutable || input.executionEnv || input.expectedPnpmGlobalRoot)
+    (input.executionExecutable ||
+      input.executionEnv ||
+      input.expectedPnpmGlobalRoot ||
+      input.managedInstallDriver)
   ) {
     maintenanceExecutionBindings.set(update, {
       executable: input.executionExecutable ?? update.executable,
@@ -235,6 +245,7 @@ export function makeProviderMaintenanceCapabilities(input: {
         ? { expectedPnpmGlobalRoot: input.expectedPnpmGlobalRoot }
         : {}),
       ...(input.executionPlatform ? { platform: input.executionPlatform } : {}),
+      ...(input.managedInstallDriver ? { managedInstallDriver: input.managedInstallDriver } : {}),
     });
   }
   const capabilities: ProviderMaintenanceCapabilities = {

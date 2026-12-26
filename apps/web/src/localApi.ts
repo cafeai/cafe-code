@@ -201,6 +201,10 @@ function createBrowserLocalApi(rpcClient?: WsRpcClient): LocalApi {
         rpcClient
           ? rpcClient.server.submitProviderLoginCode(input)
           : Promise.reject(unavailableLocalBackendError()),
+      installProvider: (input) =>
+        rpcClient
+          ? rpcClient.server.installProvider(input)
+          : Promise.reject(unavailableLocalBackendError()),
       updateProvider: (input) =>
         rpcClient
           ? rpcClient.server.updateProvider(input)

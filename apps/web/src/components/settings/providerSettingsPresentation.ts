@@ -1,6 +1,7 @@
 import {
   CodexSettings,
   ClaudeSettings,
+  GeminiSettings,
   GrokSettings,
   MuseSettings,
   OpenCodeSettings,
@@ -12,6 +13,41 @@ import type { ProviderSettingsFieldModel } from "./ProviderSettingsForm";
 type DisplayMetadata = Pick<ProviderSettingsFieldModel, "label"> &
   Partial<Pick<ProviderSettingsFieldModel, "description" | "detail" | "placeholder" | "options">>;
 
+const RuntimeSourceCopy: DisplayMetadata = {
+  get label() {
+    return uiText("Runtime");
+  },
+  options: [
+    {
+      value: "system",
+      get label() {
+        return uiText("System CLI");
+      },
+      get description() {
+        return uiText("Use the provider CLI from PATH or the configured binary path.");
+      },
+    },
+    {
+      value: "managed",
+      get label() {
+        return uiText("Cafe-managed");
+      },
+      get description() {
+        return uiText("Installed and updated directly by Cafe Code.");
+      },
+    },
+    {
+      value: "bundled",
+      get label() {
+        return uiText("Bundled runtime");
+      },
+      get description() {
+        return uiText("Use Cafe Code's managed Windows runtime and provider install.");
+      },
+    },
+  ],
+};
+
 // This is presentation for Cafe's reviewed built-in schemas, not a translator
 // for received provider metadata or custom schemas. The canonical annotations
 // and every setting/option value stay unchanged for decoding and persistence.
@@ -21,31 +57,7 @@ const CodexSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
       return uiText("Binary path");
     },
   },
-  runtimeSource: {
-    get label() {
-      return uiText("Runtime");
-    },
-    options: [
-      {
-        value: "system",
-        get label() {
-          return uiText("System CLI");
-        },
-        get description() {
-          return uiText("Use the provider CLI from PATH or the configured binary path.");
-        },
-      },
-      {
-        value: "bundled",
-        get label() {
-          return uiText("Bundled runtime");
-        },
-        get description() {
-          return uiText("Use Cafe Code's managed Windows runtime and provider install.");
-        },
-      },
-    ],
-  },
+  runtimeSource: RuntimeSourceCopy,
   homePath: {
     get label() {
       return uiText("Codex home folder");
@@ -106,31 +118,7 @@ const ClaudeSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
       return uiText("Binary path");
     },
   },
-  runtimeSource: {
-    get label() {
-      return uiText("Runtime");
-    },
-    options: [
-      {
-        value: "system",
-        get label() {
-          return uiText("System CLI");
-        },
-        get description() {
-          return uiText("Use the provider CLI from PATH or the configured binary path.");
-        },
-      },
-      {
-        value: "bundled",
-        get label() {
-          return uiText("Bundled runtime");
-        },
-        get description() {
-          return uiText("Use Cafe Code's managed Windows runtime and provider install.");
-        },
-      },
-    ],
-  },
+  runtimeSource: RuntimeSourceCopy,
   homePath: {
     get label() {
       return uiText("Claude home folder");
@@ -222,7 +210,17 @@ const GrokSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
   },
 };
 
+const GeminiSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
+  runtimeSource: RuntimeSourceCopy,
+  binaryPath: {
+    get label() {
+      return uiText("Binary path");
+    },
+  },
+};
+
 const OpenCodeSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
+  runtimeSource: RuntimeSourceCopy,
   binaryPath: {
     get label() {
       return uiText("Binary path");
@@ -260,11 +258,13 @@ export function localizeProviderSettingsField(
         ? ClaudeSettingsCopy
         : definition.settingsSchema === MuseSettings
           ? MuseSettingsCopy
-          : definition.settingsSchema === GrokSettings
-            ? GrokSettingsCopy
-            : definition.settingsSchema === OpenCodeSettings
-              ? OpenCodeSettingsCopy
-              : null;
+          : definition.settingsSchema === GeminiSettings
+            ? GeminiSettingsCopy
+            : definition.settingsSchema === GrokSettings
+              ? GrokSettingsCopy
+              : definition.settingsSchema === OpenCodeSettings
+                ? OpenCodeSettingsCopy
+                : null;
   const display = copy && Object.hasOwn(copy, field.key) ? copy[field.key] : undefined;
   return display ? { ...field, ...display } : field;
 }

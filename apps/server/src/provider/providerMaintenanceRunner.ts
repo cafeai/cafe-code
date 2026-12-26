@@ -1,12 +1,19 @@
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
+  ServerProviderInstallError,
   ServerProviderUpdateError,
+  type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderInstallDiagnostics,
+  type ServerProviderInstallPhase,
+  type ServerProviderInstallState,
   type ServerProviderUpdatedPayload,
   type ServerProviderUpdateState,
   type ServerProviderUpdateDiagnostics,
+  type ServerSettings,
+  type ServerSettingsPatch,
 } from "@cafecode/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -25,10 +32,20 @@ import { HttpClient } from "effect/unstable/http";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import { compareSemverVersions, parseSemver } from "@cafecode/shared/semver";
 
+import { ServerConfig } from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeWindowsSafeCommand } from "./windowsCommand.ts";
 import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
+import { ProviderInstanceRegistryMutator } from "./Services/ProviderInstanceRegistryMutator.ts";
+import { deriveProviderInstanceConfigMap } from "./Layers/ProviderInstanceRegistryHydration.ts";
 import { prepareCodexProviderUpdate } from "./codexUpdatePreflight.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
+import {
+  installManagedProvider,
+  ManagedProviderInstallError,
+  resolveProviderInstallCapabilities,
+} from "./managedProviderInstaller.ts";
+import { resolveManagedProvidersRoot } from "./managedProviderRuntime.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   getProviderMaintenanceExecutionBinding,
@@ -37,6 +54,7 @@ import {
 import type { ProviderMaintenanceCapabilities } from "./providerMaintenance.ts";
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
+const isServerProviderInstallError = Schema.is(ServerProviderInstallError);
 
 const UPDATE_TIMEOUT_MS = 5 * 60_000;
 const UPDATE_OUTPUT_MAX_BYTES = 10_000;
@@ -59,6 +77,14 @@ export interface ProviderMaintenanceRunnerShape {
           readonly instanceId?: ProviderInstanceId | undefined;
         },
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderUpdateError>;
+  readonly installProvider: (
+    target:
+      | ProviderDriverKind
+      | {
+          readonly provider: ProviderDriverKind;
+          readonly instanceId?: ProviderInstanceId | undefined;
+        },
+  ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderInstallError>;
 }
 
 export class ProviderMaintenanceRunner extends Context.Service<
@@ -349,11 +375,162 @@ function makeUpdateState(input: {
   };
 }
 
+function makeInstallState(input: {
+  readonly status: ServerProviderInstallState["status"];
+  readonly phase?: ServerProviderInstallPhase | undefined;
+  readonly targetVersion?: string | undefined;
+  readonly startedAt: string | null;
+  readonly finishedAt: string | null;
+  readonly message: string | null;
+  readonly diagnostics?: ServerProviderInstallDiagnostics | undefined;
+}): ServerProviderInstallState {
+  return {
+    status: input.status,
+    ...(input.phase ? { phase: input.phase } : {}),
+    ...(input.targetVersion ? { targetVersion: input.targetVersion } : {}),
+    startedAt: input.startedAt,
+    finishedAt: input.finishedAt,
+    message: input.message,
+    ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
+  };
+}
+
+function installPhaseMessage(phase: ServerProviderInstallPhase, targetVersion?: string): string {
+  switch (phase) {
+    case "preflight":
+      return "Checking latest official release…";
+    case "downloading":
+      return targetVersion ? `Downloading v${targetVersion}…` : "Downloading provider package…";
+    case "verifying":
+      return "Verifying package integrity…";
+    case "extracting":
+      return "Unpacking provider runtime…";
+    case "probing":
+      return "Verifying installed CLI…";
+    case "activating":
+      return "Activating managed runtime…";
+    case "lifecycle":
+      return "Installing provider…";
+  }
+}
+
+function legacyManagedDriverKey(
+  driver: ProviderDriverKind,
+): "codex" | "claudeAgent" | "opencode" | null {
+  switch (String(driver)) {
+    case "codex":
+      return "codex";
+    case "claudeAgent":
+      return "claudeAgent";
+    case "opencode":
+      return "opencode";
+    default:
+      return null;
+  }
+}
+
+function buildManagedInstallSettingsPatch(input: {
+  readonly current: ServerSettings;
+  readonly provider: ProviderDriverKind;
+  readonly instanceId: ProviderInstanceId;
+}): { readonly patch: ServerSettingsPatch; readonly wasAlreadyManaged: boolean } {
+  const existingInstance = input.current.providerInstances[input.instanceId];
+  const isDefaultSlot = input.instanceId === defaultInstanceIdForDriver(input.provider);
+  const legacyDriver = legacyManagedDriverKey(input.provider);
+
+  if (existingInstance) {
+    const existingConfig =
+      existingInstance.config !== null &&
+      typeof existingInstance.config === "object" &&
+      !Array.isArray(existingInstance.config)
+        ? (existingInstance.config as Record<string, unknown>)
+        : {};
+    const wasAlreadyManaged =
+      existingInstance.enabled !== false && existingConfig.runtimeSource === "managed";
+    const nextInstance: ProviderInstanceConfig = {
+      ...existingInstance,
+      enabled: true,
+      config: {
+        ...existingConfig,
+        runtimeSource: "managed",
+      },
+    };
+    const legacyPatch =
+      isDefaultSlot && legacyDriver
+        ? {
+            providers: {
+              [legacyDriver]: {
+                enabled: true,
+                runtimeSource: "managed" as const,
+              },
+            },
+          }
+        : {};
+    return {
+      wasAlreadyManaged,
+      patch: {
+        ...legacyPatch,
+        providerInstances: {
+          ...input.current.providerInstances,
+          [input.instanceId]: nextInstance,
+        },
+      },
+    };
+  }
+
+  if (isDefaultSlot && legacyDriver) {
+    const legacyCurrent = input.current.providers[legacyDriver];
+    const wasAlreadyManaged =
+      legacyCurrent.enabled &&
+      "runtimeSource" in legacyCurrent &&
+      legacyCurrent.runtimeSource === "managed";
+    return {
+      wasAlreadyManaged,
+      patch: {
+        providers: {
+          [legacyDriver]: {
+            enabled: true,
+            runtimeSource: "managed" as const,
+          },
+        },
+      },
+    };
+  }
+
+  return {
+    wasAlreadyManaged: false,
+    patch: {
+      providerInstances: {
+        ...input.current.providerInstances,
+        [input.instanceId]: {
+          driver: input.provider,
+          enabled: true,
+          ...(String(input.provider) === "gemini" ? { nativeHomeMode: "private" as const } : {}),
+          config: {
+            runtimeSource: "managed",
+          },
+        },
+      },
+    },
+  };
+}
+
 export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const providerRegistry = yield* ProviderRegistry;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettingsService);
+  const instanceMutatorOption = yield* Effect.serviceOption(ProviderInstanceRegistryMutator);
   const runnerScope = yield* Effect.scope;
+  const managedProvidersRoot = resolveManagedProvidersRoot(
+    Option.isSome(serverConfigOption)
+      ? {
+          configuredBaseDir: serverConfigOption.value.configuredBaseDir,
+          baseDir: serverConfigOption.value.baseDir,
+        }
+      : undefined,
+  );
   const runMaintenanceCommand = (
     command: string,
     args: ReadonlyArray<string>,
@@ -369,7 +546,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     makeAlreadyRunningError: () =>
       new ServerProviderUpdateError({
         provider: ProviderDriverKind.make("unknown"),
-        reason: "An update is already running for this provider.",
+        reason: "A provider install or update is already running for this provider.",
       }),
   });
 
@@ -504,6 +681,81 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 message: "Updating provider.",
               }),
             );
+
+            const directExecutionBinding = getProviderMaintenanceExecutionBinding(update);
+            if (directExecutionBinding?.managedInstallDriver) {
+              yield* Ref.set(phaseRef, "command");
+              const installed = yield* installManagedProvider({
+                driver: directExecutionBinding.managedInstallDriver,
+                managedProvidersRoot,
+              }).pipe(
+                Effect.provideService(HttpClient.HttpClient, httpClient),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.result,
+              );
+              const finishedAt = yield* nowIso;
+              if (Result.isFailure(installed)) {
+                const failure = installed.failure;
+                const diagnostics = updateDiagnostics(
+                  failure.phase === "preflight" ? "preflight" : "command",
+                  failure.phase === "preflight" ? "preflight_failed" : "command_failed",
+                );
+                yield* Effect.logWarning("Managed provider update failed", {
+                  provider,
+                  instanceId,
+                  installPhase: failure.phase,
+                  installCategory: failure.category,
+                  diagnostics,
+                });
+                return yield* finish(
+                  makeUpdateState({
+                    status: "failed",
+                    startedAt,
+                    finishedAt,
+                    message: failure.message,
+                    diagnostics,
+                  }),
+                );
+              }
+              if (Option.isSome(instanceMutatorOption)) {
+                yield* instanceMutatorOption.value.reloadInstance?.(instanceId) ?? Effect.void;
+                yield* providerRegistry.syncInstances ?? Effect.void;
+              }
+              yield* Ref.set(phaseRef, "verification");
+              const { verifiedProviders } = yield* verifyRefreshedProvider(
+                provider,
+                capabilities,
+                instanceId,
+              );
+              const verification = classifyProviderUpdateVerification(
+                verifiedProviders,
+                installed.success.installedVersion,
+              );
+              const diagnostics =
+                verification.status === "succeeded"
+                  ? undefined
+                  : updateDiagnostics(
+                      "verification",
+                      verification.status === "failed"
+                        ? "runtime_check_failed"
+                        : "version_unverified",
+                    );
+              if (diagnostics) {
+                yield* Effect.logWarning("Managed provider update did not verify", {
+                  provider,
+                  instanceId,
+                  diagnostics,
+                });
+              }
+              return yield* finish(
+                makeUpdateState({
+                  ...verification,
+                  startedAt,
+                  finishedAt,
+                  ...(diagnostics ? { diagnostics } : {}),
+                }),
+              );
+            }
 
             // Resolve the selected Codex package and its host-native dependency
             // before an update can remove the currently working installation.
@@ -734,8 +986,255 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     );
   });
 
+  const installProvider: ProviderMaintenanceRunnerShape["installProvider"] = Effect.fn(
+    "ProviderMaintenanceRunner.installProvider",
+  )(function* (target) {
+    const provider = typeof target === "string" ? target : target.provider;
+    const instanceId =
+      typeof target === "string"
+        ? defaultInstanceIdForDriver(provider)
+        : (target.instanceId ?? defaultInstanceIdForDriver(provider));
+    const installCapabilities = resolveProviderInstallCapabilities(provider);
+    if (!installCapabilities.canInstall) {
+      return yield* new ServerProviderInstallError({
+        provider,
+        reason: "Automatic installation is not available for this provider on this platform.",
+      });
+    }
+
+    const targetKey = `instance:${instanceId}`;
+    const lockKey = `managed-provider:${String(provider)}`;
+    const setInstallState = (state: ServerProviderInstallState | null) =>
+      providerRegistry.setProviderMaintenanceActionState({
+        instanceId,
+        action: "install",
+        state,
+      });
+    const setQueuedState = setInstallState(
+      makeInstallState({
+        status: "queued",
+        phase: "lifecycle",
+        startedAt: null,
+        finishedAt: null,
+        message: "Waiting for another install or update to finish…",
+      }),
+    ).pipe(Effect.asVoid);
+
+    const startedAtRef = yield* Ref.make<string | null>(null);
+    const phaseRef = yield* Ref.make<ServerProviderInstallPhase>("lifecycle");
+    const targetVersionRef = yield* Ref.make<string | undefined>(undefined);
+
+    const runProviderInstall = Effect.fn("ProviderMaintenanceRunner.runProviderInstall")(
+      function* () {
+        const finish = (state: ServerProviderInstallState) =>
+          setInstallState(state).pipe(Effect.map((providers) => ({ providers })));
+
+        const executeInstall = Effect.fn("ProviderMaintenanceRunner.executeInstall")(function* () {
+          const startedAt = yield* nowIso;
+          yield* Ref.set(startedAtRef, startedAt);
+          yield* setInstallState(
+            makeInstallState({
+              status: "running",
+              phase: "preflight",
+              startedAt,
+              finishedAt: null,
+              message: installPhaseMessage("preflight"),
+            }),
+          );
+
+          const installed = yield* installManagedProvider({
+            driver: provider,
+            managedProvidersRoot,
+            onPhase: ({ phase, targetVersion }) =>
+              Effect.gen(function* () {
+                yield* Ref.set(phaseRef, phase);
+                if (targetVersion) {
+                  yield* Ref.set(targetVersionRef, targetVersion);
+                }
+                const knownVersion = targetVersion ?? (yield* Ref.get(targetVersionRef));
+                yield* setInstallState(
+                  makeInstallState({
+                    status: "running",
+                    phase,
+                    targetVersion: knownVersion,
+                    startedAt,
+                    finishedAt: null,
+                    message: installPhaseMessage(phase, knownVersion),
+                  }),
+                );
+              }),
+          }).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.result,
+          );
+
+          if (Result.isFailure(installed)) {
+            const failure = installed.failure;
+            const diagnostics: ServerProviderInstallDiagnostics = {
+              phase: failure.phase,
+              category: failure.category,
+            };
+            yield* Effect.logWarning("Managed provider installation failed", {
+              provider,
+              instanceId,
+              diagnostics,
+            });
+            return yield* finish(
+              makeInstallState({
+                status: "failed",
+                phase: failure.phase,
+                targetVersion: yield* Ref.get(targetVersionRef),
+                startedAt,
+                finishedAt: yield* nowIso,
+                message: failure.message,
+                diagnostics,
+              }),
+            );
+          }
+
+          let wasAlreadyManaged = false;
+          if (Option.isSome(serverSettingsOption)) {
+            const updatedSettings = yield* serverSettingsOption.value
+              .updateSettingsWith((current) => {
+                const prepared = buildManagedInstallSettingsPatch({
+                  current,
+                  provider,
+                  instanceId,
+                });
+                wasAlreadyManaged = prepared.wasAlreadyManaged;
+                return Effect.succeed(prepared.patch);
+              })
+              .pipe(
+                Effect.mapError(
+                  () =>
+                    new ManagedProviderInstallError({
+                      phase: "activating",
+                      category: "activation_failed",
+                    }),
+                ),
+              );
+            if (Option.isSome(instanceMutatorOption)) {
+              if (wasAlreadyManaged && instanceMutatorOption.value.reloadInstance) {
+                yield* instanceMutatorOption.value.reloadInstance(instanceId);
+              } else {
+                yield* instanceMutatorOption.value.reconcile(
+                  deriveProviderInstanceConfigMap(updatedSettings),
+                );
+              }
+              yield* providerRegistry.syncInstances ?? Effect.void;
+            }
+          } else if (Option.isSome(instanceMutatorOption)) {
+            yield* instanceMutatorOption.value.reloadInstance?.(instanceId) ?? Effect.void;
+            yield* providerRegistry.syncInstances ?? Effect.void;
+          }
+
+          yield* providerRegistry.refreshInstance(instanceId);
+          return yield* finish(
+            makeInstallState({
+              status: "succeeded",
+              phase: "activating",
+              targetVersion: installed.success.installedVersion,
+              startedAt,
+              finishedAt: yield* nowIso,
+              message: `Installed v${installed.success.installedVersion}.`,
+            }),
+          );
+        });
+
+        const recordFailedInstall = Effect.fn("ProviderMaintenanceRunner.recordFailedInstall")(
+          function* (cause: Cause.Cause<unknown>) {
+            const failure = Cause.squash(cause);
+            const isKnown = failure instanceof ManagedProviderInstallError;
+            const phase = isKnown ? failure.phase : yield* Ref.get(phaseRef);
+            const category: ServerProviderInstallDiagnostics["category"] = isKnown
+              ? failure.category
+              : Cause.hasInterruptsOnly(cause)
+                ? "interrupted"
+                : "unexpected_failure";
+            const diagnostics: ServerProviderInstallDiagnostics = { phase, category };
+            yield* Effect.logWarning("Managed provider installation failed before completion", {
+              provider,
+              instanceId,
+              diagnostics,
+            });
+            return yield* finish(
+              makeInstallState({
+                status: "failed",
+                phase,
+                targetVersion: yield* Ref.get(targetVersionRef),
+                startedAt: yield* Ref.get(startedAtRef),
+                finishedAt: yield* nowIso,
+                message: isKnown
+                  ? failure.message
+                  : "Provider installation failed before completion.",
+                diagnostics,
+              }),
+            );
+          },
+        );
+
+        return yield* executeInstall().pipe(Effect.catchCause(recordFailedInstall));
+      },
+    );
+
+    const installJob = commandCoordinator
+      .withCommandLock({
+        targetKey,
+        lockKey,
+        onQueued: setQueuedState,
+        onAcquiredExit: (exit) =>
+          Exit.isSuccess(exit)
+            ? Effect.void
+            : Effect.gen(function* () {
+                const phase = yield* Ref.get(phaseRef);
+                const diagnostics: ServerProviderInstallDiagnostics = {
+                  phase,
+                  category: Cause.hasInterruptsOnly(exit.cause)
+                    ? "interrupted"
+                    : "unexpected_failure",
+                };
+                yield* setInstallState(
+                  makeInstallState({
+                    status: "failed",
+                    phase,
+                    targetVersion: yield* Ref.get(targetVersionRef),
+                    startedAt: yield* Ref.get(startedAtRef),
+                    finishedAt: yield* nowIso,
+                    message: "Provider installation stopped before completion.",
+                    diagnostics,
+                  }),
+                );
+              }),
+        run: runProviderInstall(),
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          isServerProviderInstallError(error)
+            ? error
+            : isServerProviderUpdateError(error)
+              ? new ServerProviderInstallError({
+                  provider,
+                  reason: error.reason,
+                })
+              : new ServerProviderInstallError({
+                  provider,
+                  reason: "Provider installation could not be started.",
+                }),
+        ),
+      );
+
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const worker = yield* installJob.pipe(Effect.interruptible, Effect.forkIn(runnerScope));
+        return yield* restore(Fiber.join(worker));
+      }),
+    );
+  });
+
   return ProviderMaintenanceRunner.of({
     updateProvider,
+    installProvider,
   });
 });
 

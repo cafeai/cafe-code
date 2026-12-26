@@ -243,4 +243,26 @@ describe("managedProviderRuntime", () => {
       expect("OPENAI_API_KEY" in overlaid).toBe(false);
     }
   });
+
+  it("fails closed without falling back to PATH when managed mode is selected before installation", () => {
+    const emptyRoot = mkdtempSync(join(tmpdir(), "cafecode-managed-empty-"));
+    try {
+      const runtime = resolveProviderRuntimeEnvironment({
+        provider: codexDriver,
+        runtimeSource: "managed",
+        systemBinaryPath: "codex",
+        packageMaintenance: codexMaintenance,
+        platform: "darwin",
+        arch: "arm64",
+        managedProvidersRoot: emptyRoot,
+        baseEnv: { PATH: "/usr/local/bin:/usr/bin" },
+      });
+
+      expect(runtime.binaryPath).toBe("/__cafecode_managed_runtime_unavailable__/codex");
+      expect(runtime.unavailableReason).toContain("not installed yet");
+      expect(runtime.maintenanceCapabilities.update?.lockKey).toBe("managed-provider:codex");
+    } finally {
+      rmSync(emptyRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -84,6 +84,7 @@ import {
   isProviderUpdateActive,
   type ProviderUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
+import { isProviderInstallActive } from "./providerInstallPresentation";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { DRIVER_OPTIONS, getDriverOption } from "./providerDriverMeta";
 import { buildProviderInstanceUpdatePatch } from "./SettingsPanels.logic";
@@ -562,6 +563,7 @@ export function ProviderSettingsPanel({
   );
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
+  const serverConfig = useServerConfig(environmentId);
   const providers = useServerProviders();
   const primaryRole = useSyncExternalStore(
     subscribePrimarySessionRole,
@@ -639,6 +641,8 @@ export function ProviderSettingsPanel({
   const { busyKeys: restartingProviderRuntimeInstanceIds, run: runRestartOnce } =
     useBusyKeys<ProviderInstanceId>();
   const { busyKeys: loggingInProviderInstanceIds, run: runLoginOnce } =
+    useBusyKeys<ProviderInstanceId>();
+  const { busyKeys: installingProviderInstanceIds, run: runInstallOnce } =
     useBusyKeys<ProviderInstanceId>();
   const focusAccountBack = useCallback((button: HTMLButtonElement | null) => {
     button?.focus({ preventScroll: true });
@@ -732,6 +736,41 @@ export function ProviderSettingsPanel({
         }
       }),
     [runUpdateOnce, uiLocale],
+  );
+
+  const runProviderInstall = useCallback(
+    async (input: {
+      readonly driver: ProviderDriverKind;
+      readonly instanceId: ProviderInstanceId;
+      readonly displayName: string;
+    }) =>
+      runInstallOnce(input.instanceId, async () => {
+        try {
+          await ensureWorkspaceApi().server.installProvider({
+            provider: input.driver,
+            instanceId: input.instanceId,
+          });
+        } catch {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: uiText(
+                "Could not install {value0}",
+                { value0: input.displayName },
+                undefined,
+                uiLocale,
+              ),
+              description: uiText(
+                "Automatic installation could not be started.",
+                undefined,
+                undefined,
+                uiLocale,
+              ),
+            }),
+          );
+        }
+      }),
+    [runInstallOnce, uiLocale],
   );
 
   const restartProviderRuntime = useCallback(
@@ -1425,6 +1464,24 @@ export function ProviderSettingsPanel({
             ...modelPreferences,
             modelOrder,
           })
+        }
+        onRunInstall={
+          !remote &&
+          liveProvider &&
+          !liveProvider.installed &&
+          (liveProvider.installCapabilities?.canInstall ??
+            serverConfig?.providerInstallCapabilities?.[row.driver]?.canInstall ??
+            false)
+            ? () =>
+                void runProviderInstall({
+                  driver: row.driver,
+                  instanceId: row.instanceId,
+                  displayName: providerDisplayName,
+                })
+            : undefined
+        }
+        isInstalling={
+          installingProviderInstanceIds.has(row.instanceId) || isProviderInstallActive(liveProvider)
         }
         onRunUpdate={
           showInlineUpdateButton && updateCandidate

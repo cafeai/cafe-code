@@ -24,7 +24,7 @@ import {
   ProviderInstanceId,
   ProviderAccountGeneration,
 } from "./providerInstance.ts";
-import { ClientSettingsSchema, ServerSettings } from "./settings.ts";
+import { ClientSettingsSchema, ProviderCliRuntimeSource, ServerSettings } from "./settings.ts";
 import { ProviderPipelineDiagnostics } from "./providerPipelineDiagnostics.ts";
 import { WorkspaceStateSnapshot } from "./workspaceState.ts";
 
@@ -363,6 +363,64 @@ export const ServerProviderUpdateState = Schema.Struct({
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
+export const ServerProviderInstallCapabilities = Schema.Struct({
+  canInstall: Schema.Boolean,
+  strategy: Schema.Literals(["managed", "manual"]),
+});
+export type ServerProviderInstallCapabilities = typeof ServerProviderInstallCapabilities.Type;
+
+export const ServerProviderInstallStatus = Schema.Literals([
+  "idle",
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+]);
+export type ServerProviderInstallStatus = typeof ServerProviderInstallStatus.Type;
+
+export const ServerProviderInstallPhase = Schema.Literals([
+  "preflight",
+  "downloading",
+  "verifying",
+  "extracting",
+  "probing",
+  "activating",
+  "lifecycle",
+]);
+export type ServerProviderInstallPhase = typeof ServerProviderInstallPhase.Type;
+
+// Content-free operational metadata for managed provider installation.
+// Never attach raw paths, URLs, environment fragments or native process output.
+export const ServerProviderInstallDiagnostics = Schema.Struct({
+  phase: ServerProviderInstallPhase,
+  category: Schema.Literals([
+    "unsupported_provider",
+    "unsupported_platform",
+    "registry_unavailable",
+    "invalid_manifest",
+    "native_package_unavailable",
+    "download_failed",
+    "integrity_failed",
+    "extraction_failed",
+    "probe_failed",
+    "activation_failed",
+    "unexpected_failure",
+    "interrupted",
+  ]),
+});
+export type ServerProviderInstallDiagnostics = typeof ServerProviderInstallDiagnostics.Type;
+
+export const ServerProviderInstallState = Schema.Struct({
+  status: ServerProviderInstallStatus,
+  phase: Schema.optionalKey(ServerProviderInstallPhase),
+  targetVersion: Schema.optionalKey(TrimmedNonEmptyString),
+  startedAt: Schema.NullOr(IsoDateTime),
+  finishedAt: Schema.NullOr(IsoDateTime),
+  message: Schema.NullOr(TrimmedNonEmptyString),
+  diagnostics: Schema.optionalKey(ServerProviderInstallDiagnostics),
+});
+export type ServerProviderInstallState = typeof ServerProviderInstallState.Type;
+
 /**
  * A deliberately small, redacted account of the provider-status probe loop.
  *
@@ -473,6 +531,9 @@ export const ServerProvider = Schema.Struct({
   probePhases: Schema.optionalKey(ServerProviderProbePhaseDiagnosticsList),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),
+  runtimeSource: Schema.optionalKey(ProviderCliRuntimeSource),
+  installCapabilities: Schema.optionalKey(ServerProviderInstallCapabilities),
+  installState: Schema.optionalKey(ServerProviderInstallState),
 });
 export type ServerProvider = typeof ServerProvider.Type;
 
@@ -960,6 +1021,9 @@ export const ServerConfig = Schema.Struct({
   keybindings: ResolvedKeybindingsConfig,
   issues: ServerConfigIssues,
   providers: ServerProviders,
+  providerInstallCapabilities: Schema.optionalKey(
+    Schema.Record(ProviderDriverKind, ServerProviderInstallCapabilities),
+  ),
   availableEditors: Schema.Array(EditorId),
   terminal: Schema.optionalKey(TerminalAvailability),
   observability: ServerObservability,
@@ -1174,6 +1238,12 @@ export const ServerProviderUpdateInput = Schema.Struct({
 });
 export type ServerProviderUpdateInput = typeof ServerProviderUpdateInput.Type;
 
+export const ServerProviderInstallInput = Schema.Struct({
+  provider: ProviderDriverKind,
+  instanceId: Schema.optionalKey(ProviderInstanceId),
+});
+export type ServerProviderInstallInput = typeof ServerProviderInstallInput.Type;
+
 export const ServerProviderLoginMethod = Schema.Literals(["claudeai", "console", "sso"]);
 export type ServerProviderLoginMethod = typeof ServerProviderLoginMethod.Type;
 
@@ -1294,6 +1364,19 @@ export class ServerProviderUpdateError extends Schema.TaggedErrorClass<ServerPro
 ) {
   override get message(): string {
     return `Provider update failed for ${this.provider}: ${this.reason}`;
+  }
+}
+
+export class ServerProviderInstallError extends Schema.TaggedErrorClass<ServerProviderInstallError>()(
+  "ServerProviderInstallError",
+  {
+    provider: ProviderDriverKind,
+    reason: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect),
+  },
+) {
+  override get message(): string {
+    return `Provider install failed for ${this.provider}: ${this.reason}`;
   }
 }
 

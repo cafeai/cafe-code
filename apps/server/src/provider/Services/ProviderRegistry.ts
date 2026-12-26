@@ -12,6 +12,7 @@ import type {
   ServerProvider,
   ServerProviderAccountRateLimitSnapshot,
   ServerProviderAccountRateLimitWindow,
+  ServerProviderInstallState,
   ServerProviderUpdateState,
   ProviderUsageResetInput,
   ProviderUsageResetResult,
@@ -32,7 +33,19 @@ import type { ProviderAccountQuotaReading, ProviderInstance } from "../ProviderD
 import type { ProviderAdapterRequestError } from "../Errors.ts";
 import type { ProviderAdapterError } from "../Errors.ts";
 
-export type ProviderMaintenanceActionKind = "update";
+export type ProviderMaintenanceActionKind = "update" | "install";
+
+export type ProviderMaintenanceActionInput =
+  | {
+      readonly instanceId: ProviderInstanceId;
+      readonly action: "update";
+      readonly state: ServerProviderUpdateState | null;
+    }
+  | {
+      readonly instanceId: ProviderInstanceId;
+      readonly action: "install";
+      readonly state: ServerProviderInstallState | null;
+    };
 
 export interface ProviderRegistryShape {
   readonly loginProviderDeviceCode?: <SessionError>(
@@ -103,6 +116,13 @@ export interface ProviderRegistryShape {
   ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
   /**
+   * Synchronize live snapshot sources with the current `ProviderInstanceRegistry`
+   * immediately (for example, right after a managed provider install or update
+   * reconciles a newly activated generation).
+   */
+  readonly syncInstances?: Effect.Effect<void>;
+
+  /**
    * Refresh only account-usage metadata for one provider instance. This is a
    * no-op for providers without a usage-only capability and intentionally
    * never falls back to the provider's full binary health/authentication
@@ -142,15 +162,12 @@ export interface ProviderRegistryShape {
 
   /**
    * Apply volatile maintenance-action state to one configured instance.
-   * This state is never persisted to disk. Today only update actions are
-   * projected onto `ServerProvider.updateState`; install/auth actions can
-   * extend this action map without adding driver-scoped APIs.
+   * This state is never persisted to disk. Projects `"update"` onto
+   * `ServerProvider.updateState` and `"install"` onto `ServerProvider.installState`.
    */
-  readonly setProviderMaintenanceActionState: (input: {
-    readonly instanceId: ProviderInstanceId;
-    readonly action: ProviderMaintenanceActionKind;
-    readonly state: ServerProviderUpdateState | null;
-  }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+  readonly setProviderMaintenanceActionState: (
+    input: ProviderMaintenanceActionInput,
+  ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
   /**
    * Merge an event-sourced account rate-limit update into one instance's snapshot

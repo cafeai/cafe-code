@@ -294,6 +294,32 @@ describe("provider settings", () => {
     }
   });
 
+  it("accepts bundled and managed provider runtime sources in server settings patches", () => {
+    expect(
+      decodeServerSettingsPatch({
+        providers: {
+          codex: { runtimeSource: "bundled" },
+          claudeAgent: { runtimeSource: "managed" },
+          opencode: { runtimeSource: "managed" },
+        },
+      }),
+    ).toEqual({
+      providers: {
+        codex: { runtimeSource: "bundled" },
+        claudeAgent: { runtimeSource: "managed" },
+        opencode: { runtimeSource: "managed" },
+      },
+    });
+
+    expect(() =>
+      decodeServerSettingsPatch({
+        providers: {
+          codex: { runtimeSource: "global" },
+        },
+      }),
+    ).toThrow();
+  });
+
   it("enforces numeric boundaries and inherited defaults for Codex and Claude limits", () => {
     expect(decodeCodexSettings({}).maxConcurrentSubagents).toBeUndefined();
     expect(decodeCodexSettings({}).autoCompactTokenLimit).toBeUndefined();

@@ -30,6 +30,7 @@ import {
   type ServerProviderAccountRateLimits,
   type ServerProviderAccountRateLimitSnapshot,
   type ServerProviderAccountRateLimitWindow,
+  type ServerProviderInstallState,
   type ServerProviderUpdateState,
 } from "@cafecode/contracts";
 import * as Cause from "effect/Cause";
@@ -56,12 +57,17 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 
 import { ServerConfig } from "../../config.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
-import { ProviderRegistry, type ProviderRegistryShape } from "../Services/ProviderRegistry.ts";
+import {
+  ProviderRegistry,
+  type ProviderMaintenanceActionInput,
+  type ProviderRegistryShape,
+} from "../Services/ProviderRegistry.ts";
 import { ProviderAdapterRequestError } from "../Errors.ts";
 import {
   hydrateCachedProvider,
@@ -543,7 +549,13 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
     // configuration/account spelling matches the retired owner exactly.
     const catalogueOwners = new Map<ProviderInstanceId, ProviderInstance>();
     const maintenanceActionStatesRef = yield* Ref.make<
-      ReadonlyMap<ProviderInstanceId, { readonly update?: ServerProviderUpdateState | undefined }>
+      ReadonlyMap<
+        ProviderInstanceId,
+        {
+          readonly update?: ServerProviderUpdateState | undefined;
+          readonly install?: ServerProviderInstallState | undefined;
+        }
+      >
     >(new Map());
 
     // Live-source registry — the dynamic counterpart to the boot-time
@@ -594,14 +606,22 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
       provider: ServerProvider,
     ) {
       const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
-      const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
-      if (!updateState) {
-        const { updateState: _updateState, ...providerWithoutUpdateState } = provider;
-        return providerWithoutUpdateState;
+      const actions = maintenanceActionStates.get(provider.instanceId);
+      const updateState = actions?.update;
+      const installState = actions?.install;
+      if (!updateState && !installState) {
+        const {
+          updateState: _updateState,
+          installState: _installState,
+          ...providerWithoutMaintenanceState
+        } = provider;
+        return providerWithoutMaintenanceState;
       }
+      const { updateState: _updateState, installState: _installState, ...baseProvider } = provider;
       return {
-        ...provider,
-        updateState,
+        ...baseProvider,
+        ...(updateState ? { updateState } : {}),
+        ...(installState ? { installState } : {}),
       };
     });
 
@@ -831,18 +851,25 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
 
     const setProviderMaintenanceActionStateBody = Effect.fn(
       "setProviderMaintenanceActionStateBody",
-    )(function* (input: {
-      readonly instanceId: ProviderInstanceId;
-      readonly action: "update";
-      readonly state: ServerProviderUpdateState | null;
-    }) {
+    )(function* (input: ProviderMaintenanceActionInput) {
       yield* Ref.update(maintenanceActionStatesRef, (previous) => {
         const previousActions = previous.get(input.instanceId);
-        const nextActions = { ...previousActions };
-        if (input.state === null || input.state.status === "idle") {
-          delete nextActions[input.action];
+        const nextActions: {
+          update?: ServerProviderUpdateState | undefined;
+          install?: ServerProviderInstallState | undefined;
+        } = { ...previousActions };
+        if (input.action === "update") {
+          if (input.state === null || input.state.status === "idle") {
+            delete nextActions.update;
+          } else {
+            nextActions.update = input.state;
+          }
         } else {
-          nextActions[input.action] = input.state;
+          if (input.state === null || input.state.status === "idle") {
+            delete nextActions.install;
+          } else {
+            nextActions.install = input.state;
+          }
         }
 
         const next = new Map(previous);
@@ -1426,6 +1453,10 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId, expectedDriver) =>
         refreshInstance(instanceId, expectedDriver).pipe(Effect.catchCause(recoverRefreshFailure)),
+      syncInstances: syncLiveSources.pipe(
+        Effect.provideService(Scope.Scope, registryScope),
+        Effect.ignoreCause({ log: true }),
+      ),
       refreshInstanceAccountUsage: (instanceId, expectedDriver) => {
         const refresh = refreshInstanceAccountUsage(instanceId, expectedDriver);
         const admitted =

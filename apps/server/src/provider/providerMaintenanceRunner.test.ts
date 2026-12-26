@@ -1,12 +1,22 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, it, assert } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  ServerProviderInstallError,
+  ServerProviderUpdateError,
+  type ProviderInstanceConfigMap,
   type ServerProvider,
+  type ServerProviderInstallState,
   type ServerProviderUpdateState,
+  type ServerSettings,
 } from "@cafecode/contracts";
-import { ServerProviderUpdateError } from "@cafecode/contracts";
+import { applyServerSettingsPatch } from "@cafecode/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -21,9 +31,17 @@ import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
-import { ProviderRegistry, type ProviderRegistryShape } from "./Services/ProviderRegistry.ts";
+import {
+  ProviderRegistry,
+  type ProviderMaintenanceActionInput,
+  type ProviderRegistryShape,
+} from "./Services/ProviderRegistry.ts";
+import { ProviderInstanceRegistryMutator } from "./Services/ProviderInstanceRegistryMutator.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import { ServerConfig } from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { readActiveManagedProviderRecordSync } from "./managedProviderInstaller.ts";
+import { resolveManagedProvidersRoot } from "./managedProviderRuntime.ts";
 import {
   clearLatestProviderVersionCacheForTests,
   makePackageManagedProviderMaintenanceResolver,
@@ -40,14 +58,183 @@ import {
 
 const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
+const isServerProviderInstallError = Schema.is(ServerProviderInstallError);
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const GEMINI_DRIVER = ProviderDriverKind.make("gemini");
+const GROK_DRIVER = ProviderDriverKind.make("grok");
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
 const CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
 const GEMINI_INSTANCE_ID = ProviderInstanceId.make("gemini");
 const encoder = new TextEncoder();
+
+function buildTarHeader(input: {
+  readonly name: string;
+  readonly size: number;
+  readonly mode?: number;
+}): Buffer {
+  const header = Buffer.alloc(512, 0);
+  const writeString = (value: string, start: number, length: number) => {
+    Buffer.from(value, "utf8").copy(header, start, 0, length);
+  };
+  writeString(input.name, 0, 100);
+  writeString((input.mode ?? 0o755).toString(8).padStart(7, "0") + "\0", 100, 8);
+  writeString("0000000\0", 108, 8);
+  writeString("0000000\0", 116, 8);
+  writeString(input.size.toString(8).padStart(11, "0") + "\0", 124, 12);
+  writeString("00000000000\0", 136, 12);
+  header.fill(32, 148, 156);
+  writeString("0", 156, 1);
+  writeString("ustar\0", 257, 6);
+  writeString("00", 263, 2);
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) checksum += header[i]!;
+  writeString(checksum.toString(8).padStart(6, "0") + "\0 ", 148, 8);
+  return header;
+}
+
+function makeTarGzFixture(
+  entries: ReadonlyArray<{ readonly name: string; readonly content: string }>,
+): Buffer {
+  const chunks: Buffer[] = [];
+  for (const entry of entries) {
+    const payload = Buffer.from(entry.content, "utf8");
+    chunks.push(buildTarHeader({ name: entry.name, size: payload.byteLength }));
+    if (payload.byteLength > 0) {
+      chunks.push(payload);
+      const remainder = payload.byteLength % 512;
+      if (remainder !== 0) chunks.push(Buffer.alloc(512 - remainder, 0));
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  return gzipSync(Buffer.concat(chunks));
+}
+
+function makeManagedClaudeHttpClient(
+  version: string,
+  options?: {
+    readonly tamperDigest?: boolean;
+    readonly onTarballRequest?: () => Effect.Effect<void>;
+  },
+) {
+  const binaryEntry = process.platform === "win32" ? "package/claude.exe" : "package/claude";
+  const archive = makeTarGzFixture([
+    { name: binaryEntry, content: `#!/bin/sh\necho ${version}\n` },
+  ]);
+  const digestBytes = options?.tamperDigest ? Buffer.from("tampered-payload") : archive;
+  const integrity = `sha512-${createHash("sha512").update(digestBytes).digest("base64")}`;
+  const allPlatforms = [
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-x64",
+    "linux-arm64",
+    "linux-x64-musl",
+    "linux-arm64-musl",
+    "win32-x64",
+    "win32-arm64",
+  ];
+  const optionalDependencies = Object.fromEntries(
+    allPlatforms.map((suffix) => [`@anthropic-ai/claude-code-${suffix}`, version]),
+  );
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      if (request.url.endsWith(".tgz")) {
+        return (options?.onTarballRequest?.() ?? Effect.void).pipe(
+          Effect.as(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(new Uint8Array(archive), { status: 200 }),
+            ),
+          ),
+        );
+      }
+      if (request.url.endsWith("/latest")) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              name: "@anthropic-ai/claude-code",
+              version,
+              optionalDependencies,
+            }),
+          ),
+        );
+      }
+      const encodedMatch = request.url.match(/%40anthropic-ai%2F(claude-code-[^/]+)\//);
+      const nativeUnscoped = encodedMatch?.[1] ?? `claude-code-${process.platform}-${process.arch}`;
+      const nativePackage = `@anthropic-ai/${nativeUnscoped}`;
+      const tarballUrl = `https://registry.npmjs.org/${nativePackage}/-/${nativeUnscoped}-${version}.tgz`;
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            name: nativePackage,
+            version,
+            os: [process.platform],
+            cpu: [process.arch],
+            dist: { tarball: tarballUrl, integrity },
+          }),
+        ),
+      );
+    }),
+  );
+}
+
+function makeManagedGeminiHttpClient(version: string) {
+  const payload =
+    process.platform === "win32"
+      ? Buffer.from(`MZ-gemini-${version}`)
+      : makeTarGzFixture([{ name: "antigravity", content: `#!/bin/sh\necho ${version}\n` }]);
+  const sha512 = createHash("sha512").update(payload).digest("hex");
+  const ext = process.platform === "win32" ? ".exe" : ".tar.gz";
+  const artifactUrl = `https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}/antigravity${ext}`;
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      if (request.url === artifactUrl) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(new Uint8Array(payload), { status: 200 }),
+          ),
+        );
+      }
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json({ version, url: artifactUrl, sha512 })),
+      );
+    }),
+  );
+}
+
+function makeInMemoryServerSettingsLayer(initial: ServerSettings = DEFAULT_SERVER_SETTINGS) {
+  const settingsRef = Ref.makeUnsafe(initial);
+  const service = {
+    start: Effect.void,
+    ready: Effect.void,
+    getSettings: Ref.get(settingsRef),
+    updateSettings: (patch: Parameters<typeof applyServerSettingsPatch>[1]) =>
+      Ref.updateAndGet(settingsRef, (current) => applyServerSettingsPatch(current, patch)),
+    updateSettingsWith: (
+      prepare: (
+        current: ServerSettings,
+      ) => Effect.Effect<Parameters<typeof applyServerSettingsPatch>[1]>,
+    ) =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(settingsRef);
+        const patch = yield* prepare(current);
+        return yield* Ref.updateAndGet(settingsRef, (latest) =>
+          applyServerSettingsPatch(latest, patch),
+        );
+      }),
+    streamChanges: Stream.empty,
+  };
+  return {
+    settingsRef,
+    layer: Layer.succeed(ServerSettingsService, service as never),
+  };
+}
 
 afterEach(() => {
   clearLatestProviderVersionCacheForTests();
@@ -192,14 +379,32 @@ function makeRegistry(
       Array.isArray(initialProviders) ? initialProviders : [initialProviders],
     );
     const updateStatesRef = yield* Ref.make<ReadonlyArray<ServerProviderUpdateState>>([]);
+    const installStatesRef = yield* Ref.make<ReadonlyArray<ServerProviderInstallState>>([]);
 
     const setProviderMaintenanceActionState = Effect.fn(
       "providerMaintenanceRunner.test.setProviderMaintenanceActionState",
-    )(function* (input: {
-      readonly instanceId: ProviderInstanceId;
-      readonly action: "update";
-      readonly state: ServerProviderUpdateState | null;
-    }) {
+    )(function* (input: ProviderMaintenanceActionInput) {
+      if (input.action === "install") {
+        const installState = input.state;
+        if (installState) {
+          yield* Ref.update(installStatesRef, (states) => [...states, installState]);
+        }
+        return yield* Ref.updateAndGet(providersRef, (providers) =>
+          providers.map((candidate) => {
+            if (candidate.instanceId !== input.instanceId) {
+              return candidate;
+            }
+            if (!installState) {
+              const { installState: _installState, ...providerWithoutInstallState } = candidate;
+              return providerWithoutInstallState;
+            }
+            return {
+              ...candidate,
+              installState,
+            };
+          }),
+        );
+      }
       const updateState = input.state;
       if (updateState) {
         yield* Ref.update(updateStatesRef, (states) => [...states, updateState]);
@@ -237,6 +442,7 @@ function makeRegistry(
       registry,
       providersRef,
       updateStatesRef,
+      installStatesRef,
     };
   });
 }
@@ -1755,4 +1961,326 @@ describe("providerMaintenanceRunner", () => {
       },
     );
   }
+
+  it.effect(
+    "installs a managed provider, emits live phases, persists managed runtimeSource, and reconciles synchronously",
+    () => {
+      const events: Array<string> = [];
+      const reconciledMaps: Array<ProviderInstanceConfigMap> = [];
+      const settingsFixture = makeInMemoryServerSettingsLayer();
+      return Effect.gen(function* () {
+        const config = yield* ServerConfig;
+        const { registry, installStatesRef } = yield* makeRegistry({
+          ...baseClaudeProvider,
+          installed: false,
+          version: null,
+          status: "error",
+        });
+        const runner = yield* makeTestRunner({
+          ...registry,
+          syncInstances: Effect.sync(() => {
+            events.push("syncInstances");
+          }),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              events.push(`refresh:${instanceId}`);
+            }).pipe(Effect.andThen(registry.refreshInstance(instanceId))),
+        }).pipe(
+          Effect.provide(settingsFixture.layer),
+          Effect.provideService(ProviderInstanceRegistryMutator, {
+            reconcile: (configMap) =>
+              Effect.sync(() => {
+                reconciledMaps.push(configMap);
+                events.push("reconcile");
+              }),
+            reloadInstance: (instanceId) =>
+              Effect.sync(() => {
+                events.push(`reload:${instanceId}`);
+              }),
+          }),
+        );
+
+        const result = yield* runner.installProvider({
+          provider: CLAUDE_DRIVER,
+          instanceId: CLAUDE_INSTANCE_ID,
+        });
+        const finalState = result.providers[0]?.installState;
+        assert.strictEqual(finalState?.status, "succeeded");
+        assert.strictEqual(finalState?.targetVersion, "2.1.350");
+
+        const phases = (yield* Ref.get(installStatesRef)).map((state) => state.phase);
+        assert.includeMembers(phases, [
+          "preflight",
+          "downloading",
+          "verifying",
+          "extracting",
+          "probing",
+          "activating",
+        ]);
+
+        const updatedSettings = yield* Ref.get(settingsFixture.settingsRef);
+        assert.strictEqual(updatedSettings.providers.claudeAgent.runtimeSource, "managed");
+        assert.strictEqual(updatedSettings.providers.claudeAgent.enabled, true);
+        assert.strictEqual(reconciledMaps.length, 1);
+        assert.deepStrictEqual(events, [
+          "reconcile",
+          "syncInstances",
+          `refresh:${CLAUDE_INSTANCE_ID}`,
+        ]);
+
+        const managedRoot = resolveManagedProvidersRoot({
+          configuredBaseDir: config.configuredBaseDir,
+          baseDir: config.baseDir,
+        });
+        const active = readActiveManagedProviderRecordSync({
+          managedProvidersRoot: managedRoot,
+          driver: CLAUDE_DRIVER,
+        });
+        assert.strictEqual(active?.record.installedVersion, "2.1.350");
+        assert.isTrue(active ? existsSync(active.binaryPath) : false);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(process.cwd(), { prefix: "cafe-managed-install-claude-" }),
+            makeManagedClaudeHttpClient("2.1.350"),
+            mockSpawnerLayer(() => ({ stdout: "2.1.350 (Claude Code)\n", code: 0 })),
+          ).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "creates a private managed Gemini provider instance when installing Gemini for the first time",
+    () => {
+      const settingsFixture = makeInMemoryServerSettingsLayer();
+      const reconciledMaps: Array<ProviderInstanceConfigMap> = [];
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry([]);
+        const runner = yield* makeTestRunner(registry).pipe(
+          Effect.provide(settingsFixture.layer),
+          Effect.provideService(ProviderInstanceRegistryMutator, {
+            reconcile: (configMap) =>
+              Effect.sync(() => {
+                reconciledMaps.push(configMap);
+              }),
+          }),
+        );
+
+        yield* runner.installProvider({
+          provider: GEMINI_DRIVER,
+          instanceId: GEMINI_INSTANCE_ID,
+        });
+        const updatedSettings = yield* Ref.get(settingsFixture.settingsRef);
+        const geminiEntry = updatedSettings.providerInstances?.[GEMINI_INSTANCE_ID];
+        assert.strictEqual(geminiEntry?.driver, GEMINI_DRIVER);
+        assert.strictEqual(geminiEntry?.enabled, true);
+        assert.strictEqual(geminiEntry?.nativeHomeMode, "private");
+        assert.deepStrictEqual(geminiEntry?.config, { runtimeSource: "managed" });
+        assert.strictEqual(reconciledMaps.length, 1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(process.cwd(), { prefix: "cafe-managed-install-gemini-" }),
+            makeManagedGeminiHttpClient("0.42.0"),
+            mockSpawnerLayer(() => ({ stdout: "0.42.0\n", code: 0 })),
+          ).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      );
+    },
+  );
+
+  it.effect("refuses automatic installation for unsupported manual-only providers", () => {
+    let httpCalls = 0;
+    return Effect.gen(function* () {
+      const { registry, installStatesRef } = yield* makeRegistry();
+      const runner = yield* makeTestRunner(registry);
+      const exit = yield* runner.installProvider(GROK_DRIVER).pipe(Effect.exit);
+      assert.strictEqual(Exit.isFailure(exit), true);
+      if (Exit.isFailure(exit)) {
+        const error = Cause.squash(exit.cause);
+        assert.strictEqual(isServerProviderInstallError(error), true);
+      }
+      assert.strictEqual(httpCalls, 0);
+      assert.deepStrictEqual(yield* Ref.get(installStatesRef), []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => {
+              httpCalls += 1;
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(request, new Response("nope", { status: 500 })),
+              );
+            }),
+          ),
+          mockSpawnerLayer(() => ({ code: 0 })),
+        ),
+      ),
+    );
+  });
+
+  it.effect("does not mutate settings when managed install fails SHA-512 verification", () => {
+    const settingsFixture = makeInMemoryServerSettingsLayer();
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry({
+        ...baseClaudeProvider,
+        installed: false,
+        version: null,
+        status: "error",
+      });
+      const runner = yield* makeTestRunner(registry).pipe(Effect.provide(settingsFixture.layer));
+
+      const result = yield* runner.installProvider(CLAUDE_DRIVER);
+      const state = result.providers[0]?.installState;
+      assert.strictEqual(state?.status, "failed");
+      assert.deepStrictEqual(state?.diagnostics, {
+        phase: "verifying",
+        category: "integrity_failed",
+      });
+      const settingsAfter = yield* Ref.get(settingsFixture.settingsRef);
+      assert.strictEqual(settingsAfter.providers.claudeAgent.runtimeSource, "system");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "cafe-managed-install-badsha-" }),
+          makeManagedClaudeHttpClient("2.1.351", { tamperDigest: true }),
+          mockSpawnerLayer(() => ({ stdout: "2.1.351\n", code: 0 })),
+        ).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+  });
+
+  it.effect(
+    "runs managed provider updates atomically via managedInstallDriver, reloads the instance, and verifies the new version",
+    () => {
+      const events: Array<string> = [];
+      const spawnedCommands: Array<string> = [];
+      return Effect.gen(function* () {
+        const { registry, providersRef } = yield* makeRegistry({
+          ...baseClaudeProvider,
+          version: "2.1.300",
+        });
+        const runner = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () =>
+            Effect.succeed(
+              makeProviderMaintenanceCapabilities({
+                provider: CLAUDE_DRIVER,
+                packageName: "@anthropic-ai/claude-code",
+                updateExecutable: "cafe-managed",
+                updateArgs: ["update", "claudeAgent"],
+                updateLockKey: "managed-provider:claudeAgent",
+                managedInstallDriver: CLAUDE_DRIVER,
+              }),
+            ),
+          syncInstances: Effect.sync(() => {
+            events.push("syncInstances");
+          }),
+          refreshInstance: (instanceId) =>
+            Ref.updateAndGet(providersRef, (providers) =>
+              providers.map((provider) =>
+                provider.instanceId === instanceId ? { ...provider, version: "2.1.360" } : provider,
+              ),
+            ).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  events.push(`refresh:${instanceId}`);
+                }),
+              ),
+            ),
+        }).pipe(
+          Effect.provideService(ProviderInstanceRegistryMutator, {
+            reconcile: () => Effect.void,
+            reloadInstance: (instanceId) =>
+              Effect.sync(() => {
+                events.push(`reload:${instanceId}`);
+              }),
+          }),
+        );
+
+        const result = yield* runner.updateProvider({
+          provider: CLAUDE_DRIVER,
+          instanceId: CLAUDE_INSTANCE_ID,
+        });
+        assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+        assert.deepStrictEqual(events, [
+          `reload:${CLAUDE_INSTANCE_ID}`,
+          "syncInstances",
+          `refresh:${CLAUDE_INSTANCE_ID}`,
+        ]);
+        // Only the managed binary `--version` probe ran; no npm/claude update command ran.
+        assert.strictEqual(spawnedCommands.length, 1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(process.cwd(), { prefix: "cafe-managed-update-claude-" }),
+            makeManagedClaudeHttpClient("2.1.360"),
+            mockSpawnerLayer((command) => {
+              spawnedCommands.push(command);
+              return { stdout: "2.1.360 (Claude Code)\n", code: 0 };
+            }),
+          ).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      );
+    },
+  );
+
+  it.effect("refuses a concurrent install or update on the same provider instance", () => {
+    const startedLatch: { resolve: () => void } = { resolve: () => {} };
+    const releaseLatch: { resolve: () => void } = { resolve: () => {} };
+    const started = new Promise<void>((resolve) => {
+      startedLatch.resolve = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      releaseLatch.resolve = resolve;
+    });
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseClaudeProvider);
+      const runner = yield* makeTestRunner(registry);
+
+      const first = yield* runner.installProvider(CLAUDE_DRIVER).pipe(Effect.forkScoped);
+      yield* Effect.promise(() => started);
+
+      const secondInstall = yield* runner.installProvider(CLAUDE_DRIVER).pipe(Effect.exit);
+      assert.strictEqual(Exit.isFailure(secondInstall), true);
+      if (Exit.isFailure(secondInstall)) {
+        const error = Cause.squash(secondInstall.cause);
+        assert.strictEqual(isServerProviderInstallError(error), true);
+        if (isServerProviderInstallError(error)) {
+          assert.include(error.reason, "already running");
+        }
+      }
+
+      const concurrentUpdate = yield* runner.updateProvider(CLAUDE_DRIVER).pipe(Effect.exit);
+      assert.strictEqual(Exit.isFailure(concurrentUpdate), true);
+      if (Exit.isFailure(concurrentUpdate)) {
+        const error = Cause.squash(concurrentUpdate.cause);
+        assert.strictEqual(isServerProviderUpdateError(error), true);
+      }
+
+      releaseLatch.resolve();
+      const settled = yield* Fiber.join(first);
+      assert.strictEqual(settled.providers[0]?.installState?.status, "succeeded");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "cafe-managed-lock-claude-" }),
+          makeManagedClaudeHttpClient("2.1.365", {
+            onTarballRequest: () =>
+              Effect.sync(() => {
+                startedLatch.resolve();
+              }).pipe(Effect.andThen(Effect.promise(() => release))),
+          }),
+          mockSpawnerLayer(() => ({ stdout: "2.1.365 (Claude Code)\n", code: 0 })),
+        ).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+  });
 });

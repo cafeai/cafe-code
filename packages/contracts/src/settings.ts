@@ -563,7 +563,7 @@ const makeBinaryPathSetting = (fallback: string) =>
     Schema.withDecodingDefault(Effect.succeed(fallback)),
   );
 
-export const ProviderCliRuntimeSource = Schema.Literals(["system", "bundled"]);
+export const ProviderCliRuntimeSource = Schema.Literals(["system", "bundled", "managed"]);
 export type ProviderCliRuntimeSource = typeof ProviderCliRuntimeSource.Type;
 
 const ProviderCliRuntimeSourceOptions = [
@@ -571,6 +571,11 @@ const ProviderCliRuntimeSourceOptions = [
     value: "system",
     label: "System CLI",
     description: "Use the provider CLI from PATH or the configured binary path.",
+  },
+  {
+    value: "managed",
+    label: "Cafe-managed",
+    description: "Installed and updated directly by Cafe Code.",
   },
   {
     value: "bundled",
@@ -943,6 +948,16 @@ export const GeminiSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed(true)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
+    runtimeSource: ProviderCliRuntimeSourceSetting.pipe(
+      Schema.annotateKey({
+        title: "Runtime",
+        providerSettingsForm: {
+          control: "select",
+          options: ProviderCliRuntimeSourceOptions,
+          clearWhenEmpty: "omit",
+        },
+      }),
+    ),
     binaryPath: makeBinaryPathSetting("agy").pipe(
       Schema.annotateKey({
         title: "Binary path",
@@ -951,7 +966,7 @@ export const GeminiSettings = makeProviderSettingsSchema(
       }),
     ),
   },
-  { order: ["binaryPath"] },
+  { order: ["runtimeSource", "binaryPath"] },
 );
 export type GeminiSettings = typeof GeminiSettings.Type;
 
@@ -978,6 +993,16 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
     enabled: Schema.Boolean.pipe(
       Schema.withDecodingDefault(Effect.succeed(true)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    runtimeSource: ProviderCliRuntimeSourceSetting.pipe(
+      Schema.annotateKey({
+        title: "Runtime",
+        providerSettingsForm: {
+          control: "select",
+          options: ProviderCliRuntimeSourceOptions,
+          clearWhenEmpty: "omit",
+        },
+      }),
     ),
     binaryPath: makeBinaryPathSetting("opencode").pipe(
       Schema.annotateKey({
@@ -1018,7 +1043,7 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "serverUrl", "serverPassword"],
+    order: ["runtimeSource", "binaryPath", "serverUrl", "serverPassword"],
   },
 );
 export type OpenCodeSettings = typeof OpenCodeSettings.Type;
@@ -1235,6 +1260,7 @@ const GrokSettingsPatch = Schema.Struct({
 const OpenCodeSettingsPatch = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   binaryPath: Schema.optionalKey(TrimmedString),
+  runtimeSource: Schema.optionalKey(ProviderCliRuntimeSource),
   serverUrl: Schema.optionalKey(TrimmedString),
   serverPassword: Schema.optionalKey(TrimmedString),
   serverPasswordRedacted: Schema.optionalKey(Schema.Boolean),

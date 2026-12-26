@@ -1,16 +1,25 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type { ProviderCliRuntimeSource, ProviderDriverKind } from "@cafecode/contracts";
+import os from "node:os";
 import path from "node:path";
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 
+import {
+  fetchGeminiLatestManifestVersion,
+  managedSlugForDriver,
+  readActiveManagedProviderRecordSync,
+  resolveGeminiManifestPlatform,
+} from "./managedProviderInstaller.ts";
 import {
   makeManualOnlyProviderMaintenanceCapabilities,
   makeProviderMaintenanceCapabilities,
   type PackageManagedProviderMaintenanceDefinition,
+  type ProviderLatestVersionBinding,
   type ProviderMaintenanceCapabilities,
 } from "./providerMaintenance.ts";
 
 export const CAFE_CODE_MANAGED_RUNTIME_ROOT_ENV = "CAFE_CODE_MANAGED_RUNTIME_ROOT";
+export const CAFE_CODE_MANAGED_PROVIDERS_ROOT_ENV = "CAFE_CODE_MANAGED_PROVIDERS_ROOT";
 export const CAFE_CODE_BUNDLED_NODE_DIR_ENV = "CAFE_CODE_BUNDLED_NODE_DIR";
 export const CAFE_CODE_BUNDLED_NPM_PATH_ENV = "CAFE_CODE_BUNDLED_NPM_PATH";
 
@@ -38,9 +47,11 @@ export interface ResolveManagedProviderRuntimeOptions {
   readonly provider: ProviderDriverKind;
   readonly runtimeSource: ProviderCliRuntimeSource;
   readonly systemBinaryPath: string;
-  readonly packageMaintenance: PackageManagedProviderMaintenanceDefinition;
+  readonly packageMaintenance?: PackageManagedProviderMaintenanceDefinition | null | undefined;
   readonly baseEnv?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  readonly arch?: string | undefined;
+  readonly managedProvidersRoot?: string | undefined;
 }
 
 const PROVIDER_RUNTIME_METADATA = {
@@ -52,7 +63,40 @@ const PROVIDER_RUNTIME_METADATA = {
     slug: "claude",
     binaryName: "claude",
   },
+  opencode: {
+    slug: "opencode",
+    binaryName: "opencode",
+  },
+  gemini: {
+    slug: "gemini",
+    binaryName: "agy",
+  },
 } as const;
+
+export function resolveManagedProvidersRoot(input?: {
+  readonly configuredBaseDir?: string | undefined;
+  readonly baseDir?: string | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}): string {
+  const env = input?.env ?? process.env;
+  const explicit = readEnvValue(env, CAFE_CODE_MANAGED_PROVIDERS_ROOT_ENV);
+  if (explicit) {
+    return explicit;
+  }
+  const profileBase = input?.configuredBaseDir ?? input?.baseDir;
+  if (profileBase) {
+    return path.join(profileBase, "managed-providers");
+  }
+  const platform = input?.platform ?? process.platform;
+  if (platform === "win32") {
+    const localAppData = readEnvValue(env, "LOCALAPPDATA");
+    if (localAppData) {
+      return windowsPathFromSegments(localAppData, "CafeCode", "managed-providers");
+    }
+  }
+  return path.join(os.homedir(), ".cafe-code", "managed-providers");
+}
 
 function readWindowsEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const target = name.toUpperCase();
@@ -138,6 +182,9 @@ export function resolveManagedProviderRuntimeLayout(input: {
   readonly provider: ProviderDriverKind;
   readonly env?: NodeJS.ProcessEnv | undefined;
 }): ManagedProviderRuntimeLayout | null {
+  if (String(input.provider) !== "codex" && String(input.provider) !== "claudeAgent") {
+    return null;
+  }
   const metadata = providerRuntimeMetadata(input.provider);
   if (!metadata) {
     return null;
@@ -236,34 +283,174 @@ export function makeManagedProviderMaintenanceCapabilities(input: {
   });
 }
 
+function prependPlatformPathEntries(
+  env: NodeJS.ProcessEnv,
+  entries: ReadonlyArray<string>,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  if (platform === "win32") {
+    return prependWindowsPathEntries(env, entries);
+  }
+  const currentPath = env.PATH ?? "";
+  const nextPath = [...entries.filter((entry) => entry.trim().length > 0), currentPath]
+    .filter((entry) => entry.trim().length > 0)
+    .join(":");
+  return {
+    ...env,
+    PATH: nextPath,
+  };
+}
+
+function unavailableManagedBinaryPath(
+  provider: ProviderDriverKind,
+  platform: NodeJS.Platform,
+): string {
+  const metadata = providerRuntimeMetadata(provider);
+  const binaryName = metadata?.binaryName ?? "provider";
+  if (platform === "win32") {
+    return windowsPathFromSegments(
+      "C:\\",
+      "__CafeCodeManagedRuntimeUnavailable__",
+      `${binaryName}.exe`,
+    );
+  }
+  return path.posix.join("/", "__cafecode_managed_runtime_unavailable__", binaryName);
+}
+
+function makeManagedProviderLatestVersionBinding(input: {
+  readonly provider: ProviderDriverKind;
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+}): ProviderLatestVersionBinding | undefined {
+  if (String(input.provider) !== "gemini") {
+    return undefined;
+  }
+  const manifestPlatform = resolveGeminiManifestPlatform({
+    platform: input.platform,
+    arch: input.arch,
+  });
+  if (!manifestPlatform) return undefined;
+  return {
+    cacheKey: `gemini:manifest:${manifestPlatform}`,
+    fetchLatestVersion: () =>
+      fetchGeminiLatestManifestVersion({ platform: input.platform, arch: input.arch }),
+  };
+}
+
 export function resolveProviderRuntimeEnvironment(
   input: ResolveManagedProviderRuntimeOptions,
 ): ManagedProviderRuntimeResolution {
   const env = input.baseEnv ?? process.env;
+  const platform = input.platform ?? process.platform;
+  const arch = input.arch ?? process.arch;
+  const packageName = input.packageMaintenance?.npmPackageName ?? null;
+
   if (input.runtimeSource === "system") {
     return {
       runtimeSource: "system",
       binaryPath: input.systemBinaryPath,
       env,
       maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
-        provider: input.packageMaintenance.provider,
-        packageName: input.packageMaintenance.npmPackageName,
+        provider: input.provider,
+        packageName,
       }),
       layout: null,
       unavailableReason: null,
     };
   }
 
-  const platform = input.platform ?? process.platform;
+  if (input.runtimeSource === "managed") {
+    const slug = managedSlugForDriver(input.provider);
+    const latestVersionBinding = makeManagedProviderLatestVersionBinding({
+      provider: input.provider,
+      platform,
+      arch,
+    });
+    const managedMaintenanceCapabilities =
+      slug === null
+        ? makeManualOnlyProviderMaintenanceCapabilities({
+            provider: input.provider,
+            packageName,
+            latestVersionBinding,
+          })
+        : makeProviderMaintenanceCapabilities({
+            provider: input.provider,
+            packageName,
+            updateExecutable: "cafe-managed",
+            updateArgs: ["install", String(input.provider)],
+            updateLockKey: `managed-provider:${String(input.provider)}`,
+            managedInstallDriver: input.provider,
+            latestVersionBinding,
+          });
+    if (!slug) {
+      return {
+        runtimeSource: "managed",
+        binaryPath: unavailableManagedBinaryPath(input.provider, platform),
+        env,
+        maintenanceCapabilities: managedMaintenanceCapabilities,
+        layout: null,
+        unavailableReason: "This provider does not support Cafe-managed automatic installation.",
+      };
+    }
+
+    const managedRoot =
+      input.managedProvidersRoot ?? resolveManagedProvidersRoot({ env, platform });
+    const active = readActiveManagedProviderRecordSync({
+      managedProvidersRoot: managedRoot,
+      driver: input.provider,
+      platform,
+      arch,
+    });
+    if (!active) {
+      return {
+        runtimeSource: "managed",
+        binaryPath: unavailableManagedBinaryPath(input.provider, platform),
+        env,
+        maintenanceCapabilities: managedMaintenanceCapabilities,
+        layout: null,
+        unavailableReason:
+          "Cafe-managed provider runtime is not installed yet. Install it from Onboarding or Settings.",
+      };
+    }
+
+    const binaryDir = path.dirname(active.binaryPath);
+    const extraPathDirs = [binaryDir];
+    if (slug === "codex") {
+      // Codex native archives place companion ripgrep under vendor/<triple>/codex-path.
+      const codexPathDir = path.join(path.dirname(binaryDir), "codex-path");
+      try {
+        if (existsSync(codexPathDir)) {
+          extraPathDirs.push(codexPathDir);
+        }
+      } catch {
+        // Ignore optional helper directory probe failures.
+      }
+    }
+    const managedEnv = prependPlatformPathEntries(env, extraPathDirs, platform);
+    return {
+      runtimeSource: "managed",
+      binaryPath: active.binaryPath,
+      env: managedEnv,
+      maintenanceCapabilities: managedMaintenanceCapabilities,
+      layout: null,
+      unavailableReason: null,
+    };
+  }
+
   if (platform !== "win32") {
     return {
       runtimeSource: "bundled",
       binaryPath: unavailableBundledBinaryPath(input.provider, platform),
       env,
-      maintenanceCapabilities: makeManagedProviderMaintenanceCapabilities({
-        definition: input.packageMaintenance,
-        layout: null,
-      }),
+      maintenanceCapabilities: input.packageMaintenance
+        ? makeManagedProviderMaintenanceCapabilities({
+            definition: input.packageMaintenance,
+            layout: null,
+          })
+        : makeManualOnlyProviderMaintenanceCapabilities({
+            provider: input.provider,
+            packageName,
+          }),
       layout: null,
       unavailableReason:
         "Cafe Code bundled provider runtimes are currently supported only on Windows.",
@@ -271,15 +458,20 @@ export function resolveProviderRuntimeEnvironment(
   }
 
   const layout = resolveManagedProviderRuntimeLayout({ provider: input.provider, env });
-  if (!layout) {
+  if (!layout || !input.packageMaintenance) {
     return {
       runtimeSource: "bundled",
       binaryPath: unavailableBundledBinaryPath(input.provider, platform),
       env,
-      maintenanceCapabilities: makeManagedProviderMaintenanceCapabilities({
-        definition: input.packageMaintenance,
-        layout: null,
-      }),
+      maintenanceCapabilities: input.packageMaintenance
+        ? makeManagedProviderMaintenanceCapabilities({
+            definition: input.packageMaintenance,
+            layout: null,
+          })
+        : makeManualOnlyProviderMaintenanceCapabilities({
+            provider: input.provider,
+            packageName,
+          }),
       layout: null,
       unavailableReason:
         "Cafe Code could not resolve a managed provider runtime root. Set LOCALAPPDATA or CAFE_CODE_MANAGED_RUNTIME_ROOT.",

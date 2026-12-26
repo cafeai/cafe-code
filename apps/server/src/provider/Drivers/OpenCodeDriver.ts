@@ -59,6 +59,10 @@ import {
   type ProviderMaintenanceCapabilitiesResolver,
   type ProviderMaintenanceCapabilityResolutionOptions,
 } from "../providerMaintenance.ts";
+import {
+  resolveManagedProvidersRoot,
+  resolveProviderRuntimeEnvironment,
+} from "../managedProviderRuntime.ts";
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("opencode");
@@ -107,14 +111,15 @@ const OPENCODE_NATIVE_UPDATE = {
   isCommandPath: isOpenCodeNativeCommandPath,
 } as const;
 
-const UPDATE_V1 = makePackageManagedProviderMaintenanceResolver({
+const UPDATE_DEFINITION = {
   provider: DRIVER_KIND,
   npmPackageName: "opencode-ai",
   binaryNames: ["opencode"],
   packageEntryPoints: OPENCODE_ENTRY_POINTS,
   homebrewFormula: "anomalyco/tap/opencode",
   nativeUpdate: OPENCODE_NATIVE_UPDATE,
-});
+} as const;
+const UPDATE_V1 = makePackageManagedProviderMaintenanceResolver(UPDATE_DEFINITION);
 
 const UPDATE_V2 = makePackageManagedProviderMaintenanceResolver({
   provider: DRIVER_KIND,
@@ -255,14 +260,35 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
         driverKind: DRIVER_KIND,
         instanceId,
       });
-      const stampIdentity = withInstanceIdentity({
-        instanceId,
-        displayName,
-        accentColor,
-        continuationGroupKey: continuationIdentity.continuationKey,
+      const managedProvidersRoot = resolveManagedProvidersRoot({
+        configuredBaseDir: serverConfig.configuredBaseDir,
+        baseDir: serverConfig.baseDir,
+        env: processEnv,
+      });
+      const runtime = resolveProviderRuntimeEnvironment({
+        provider: DRIVER_KIND,
+        runtimeSource: config.runtimeSource,
+        systemBinaryPath: config.binaryPath,
+        packageMaintenance: UPDATE_DEFINITION,
+        baseEnv: processEnv,
+        managedProvidersRoot,
+      });
+      const effectiveConfig = {
+        ...config,
+        enabled,
+        binaryPath: runtime.binaryPath,
+      } satisfies OpenCodeSettings;
+      const effectiveEnv = runtime.env;
+      const stampIdentity = (snapshot: ServerProviderDraft): ServerProvider => ({
+        ...withInstanceIdentity({
+          instanceId,
+          displayName,
+          accentColor,
+          continuationGroupKey: continuationIdentity.continuationKey,
+        })(snapshot),
+        runtimeSource: effectiveConfig.runtimeSource,
       });
       const fileSystem = yield* FileSystem.FileSystem;
-      const effectiveConfig = { ...config, enabled } satisfies OpenCodeSettings;
       const isExternalServer = effectiveConfig.serverUrl.trim().length > 0;
       const resolveMaintenance = (observedVersion?: string | null) => {
         if (isExternalServer) {
@@ -274,11 +300,14 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
             }),
           );
         }
+        if (effectiveConfig.runtimeSource !== "system") {
+          return Effect.succeed(runtime.maintenanceCapabilities);
+        }
         return resolveProviderMaintenanceCapabilitiesEffect(
           makeOpenCodeMaintenanceResolver(observedVersion),
           {
             binaryPath: effectiveConfig.binaryPath,
-            env: processEnv,
+            env: effectiveEnv,
           },
         ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
       };
@@ -308,7 +337,7 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
           deleteOpenCodeHistory(
             openCodeRuntime,
             effectiveConfig,
-            processEnv,
+            effectiveEnv,
             observedVersion ? resolveOpenCodeProtocolForVersion(observedVersion) : undefined,
             target,
           ),
@@ -316,12 +345,12 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
       const adapter = yield* makeOpenCodeAdapter(effectiveConfig, {
         nativeHistory,
         instanceId,
-        environment: processEnv,
+        environment: effectiveEnv,
         getProtocol: () =>
           observedVersion ? resolveOpenCodeProtocolForVersion(observedVersion) : undefined,
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
       });
-      const textGeneration = yield* makeOpenCodeTextGeneration(effectiveConfig, processEnv, {
+      const textGeneration = yield* makeOpenCodeTextGeneration(effectiveConfig, effectiveEnv, {
         getProtocol: () =>
           observedVersion ? resolveOpenCodeProtocolForVersion(observedVersion) : undefined,
       });
@@ -329,7 +358,7 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
       const checkProvider = checkOpenCodeProviderStatus(
         effectiveConfig,
         serverConfig.cwd,
-        processEnv,
+        effectiveEnv,
       ).pipe(
         Effect.map(stampIdentity),
         Effect.tap((checked) => {

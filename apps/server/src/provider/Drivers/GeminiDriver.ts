@@ -49,6 +49,10 @@ import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { defaultProviderContinuationIdentity, type ProviderDriver } from "../ProviderDriver.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
 import { enrichProviderSnapshotWithVersionAdvisory } from "../providerMaintenance.ts";
+import {
+  resolveManagedProvidersRoot,
+  resolveProviderRuntimeEnvironment,
+} from "../managedProviderRuntime.ts";
 import { buildServerProvider, type ProviderProbeResult } from "../providerSnapshot.ts";
 
 const DRIVER = ProviderDriverKind.make("gemini");
@@ -228,15 +232,36 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
       const ownerScope = yield* Effect.scope;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fs = yield* FileSystem.FileSystem;
+      const serverConfig = yield* ServerConfig;
       const httpClient = yield* HttpClient.HttpClient;
-      const settings = { ...input.config, enabled: input.enabled };
-      const environment =
+      const baseEnvironment =
         input.processEnvironment ?? mergeProviderInstanceEnvironment(input.environment);
+      const managedProvidersRoot = resolveManagedProvidersRoot({
+        configuredBaseDir: serverConfig.configuredBaseDir,
+        baseDir: serverConfig.baseDir,
+        env: baseEnvironment,
+      });
+      const runtime = resolveProviderRuntimeEnvironment({
+        provider: DRIVER,
+        runtimeSource: input.config.runtimeSource,
+        systemBinaryPath: input.config.binaryPath,
+        baseEnv: baseEnvironment,
+        managedProvidersRoot,
+      });
+      const settings = {
+        ...input.config,
+        enabled: input.enabled,
+        binaryPath: runtime.binaryPath,
+      };
+      const environment = runtime.env;
       const probeOptions = { settings, nativeHome: input.nativeHome, environment, spawner, fs };
-      const resolveMaintenanceCapabilities = resolveGeminiMaintenanceCapabilitiesEffect({
-        binaryPath: settings.binaryPath,
-        env: environment,
-      }).pipe(Effect.provideService(FileSystem.FileSystem, fs));
+      const resolveMaintenanceCapabilities =
+        settings.runtimeSource === "system"
+          ? resolveGeminiMaintenanceCapabilitiesEffect({
+              binaryPath: settings.binaryPath,
+              env: environment,
+            }).pipe(Effect.provideService(FileSystem.FileSystem, fs))
+          : Effect.succeed(runtime.maintenanceCapabilities);
       let currentMaintenanceCapabilities = yield* resolveMaintenanceCapabilities;
       // Both probe paths run under this exact managed owner's snapshot
       // mutation permit. Keep only one observed report in memory. A rebuilt
@@ -356,6 +381,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         driver: DRIVER,
         instanceId: input.instanceId,
         displayName: input.displayName ?? DISPLAY_NAME,
+        runtimeSource: settings.runtimeSource,
         ...(input.accentColor ? { accentColor: input.accentColor } : {}),
         continuation: { groupKey: continuationIdentity.continuationKey },
       });

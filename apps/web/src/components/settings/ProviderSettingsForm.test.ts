@@ -13,6 +13,15 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
+  it("allows Gemini to select a managed CLI or a system binary", () => {
+    const gemini = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("gemini")]!;
+    const fields = deriveProviderSettingsFields(gemini);
+    expect(fields.map((field) => field.key)).toEqual(["runtimeSource", "binaryPath"]);
+    expect(fields.find((field) => field.key === "runtimeSource")?.options).toContainEqual(
+      expect.objectContaining({ value: "managed" }),
+    );
+  });
+
   it("preserves unknown config keys while omitting empty configurable fields", () => {
     const claude = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("claudeAgent")];
     expect(claude).toBeDefined();

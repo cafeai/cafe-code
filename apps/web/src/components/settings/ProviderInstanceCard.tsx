@@ -74,6 +74,12 @@ import type { DriverOption } from "./providerDriverMeta";
 import { ProviderSettingsForm, readProviderConfigString } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderUpdateFailureDetails } from "./ProviderUpdateFailureDetails";
+import {
+  getProviderInstallStatusLabel,
+  getProviderInstallStepIndex,
+  INSTALL_PHASE_STEP_COUNT,
+  isProviderInstallActive,
+} from "./providerInstallPresentation";
 import { GrokSandboxSettings } from "./GrokSandboxSettings";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
@@ -1249,6 +1255,8 @@ interface ProviderInstanceCardProps {
   readonly onHiddenModelsChange: (next: ReadonlyArray<string>) => void;
   readonly onFavoriteModelsChange: (next: ReadonlyArray<string>) => void;
   readonly onModelOrderChange: (next: ReadonlyArray<string>) => void;
+  readonly onRunInstall?: (() => void) | undefined;
+  readonly isInstalling?: boolean | undefined;
   readonly onRunUpdate?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
   readonly onLogIn?: (() => void) | undefined;
@@ -1305,6 +1313,8 @@ export function ProviderInstanceCard({
   onHiddenModelsChange,
   onFavoriteModelsChange,
   onModelOrderChange,
+  onRunInstall,
+  isInstalling = false,
   onRunUpdate,
   isUpdating = false,
   onLogIn,
@@ -1390,7 +1400,11 @@ export function ProviderInstanceCard({
     liveProvider?.versionAdvisory,
     { oneClickAvailable: !!onRunUpdate },
   );
-  const updateCommand = versionAdvisory?.updateCommand ?? null;
+  const updateCommand =
+    liveProvider?.runtimeSource === "managed" ? null : (versionAdvisory?.updateCommand ?? null);
+  const installState = liveProvider?.installState;
+  const installActive = isInstalling || isProviderInstallActive(liveProvider);
+  const installStepIndex = getProviderInstallStepIndex(installState);
   const FallbackIconComponent = driverOption?.icon;
   const displayName =
     instance.displayName?.trim() || driverOption?.label || String(instance.driver);
@@ -1614,6 +1628,11 @@ export function ProviderInstanceCard({
           <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             {titleHeadNode}
             {versionCodeNode}
+            {liveProvider?.runtimeSource === "managed" && liveProvider.installed ? (
+              <Badge variant="outline" size="sm">
+                {uiText("Managed", undefined, undefined, uiLocale)}
+              </Badge>
+            ) : null}
             {versionAdvisory ? (
               <Popover>
                 <PopoverTrigger
@@ -1742,6 +1761,27 @@ export function ProviderInstanceCard({
             className="flex min-w-0 flex-wrap items-center justify-end gap-2"
             data-provider-card-actions
           >
+            {onRunInstall ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="h-7 gap-1.5 px-2 text-xs"
+                disabled={installActive}
+                onClick={onRunInstall}
+              >
+                {installActive ? (
+                  <Spinner aria-hidden="true" className="size-3.5" />
+                ) : (
+                  <DownloadIcon className="size-3.5" />
+                )}
+                {installActive
+                  ? uiText("Installing…", undefined, undefined, uiLocale)
+                  : installState?.status === "failed"
+                    ? uiText("Retry install", undefined, undefined, uiLocale)
+                    : uiText("Install", undefined, undefined, uiLocale)}
+              </Button>
+            ) : null}
             {onLogIn ? (
               <Button
                 type="button"
@@ -1905,6 +1945,28 @@ export function ProviderInstanceCard({
             not change the available width and unexpectedly rewrap rows. */}
         <div className="mt-2 min-w-0 space-y-2" data-provider-card-details>
           {authRowNode}
+          {installActive ? (
+            <div className="grid gap-1.5">
+              <p className="text-xs text-muted-foreground">
+                {getProviderInstallStatusLabel(installState, uiLocale)}
+              </p>
+              <div className="flex max-w-xs items-center gap-1" aria-hidden="true">
+                {Array.from({ length: INSTALL_PHASE_STEP_COUNT }, (_, idx) => (
+                  <span
+                    key={idx}
+                    className={cn(
+                      "h-1 flex-1 rounded-full transition-colors duration-(--duration-base)",
+                      idx < installStepIndex ? "bg-primary" : "bg-muted",
+                    )}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : installState?.status === "failed" ? (
+            <p className="text-xs text-destructive-foreground">
+              {getProviderInstallStatusLabel(installState, uiLocale)}
+            </p>
+          ) : null}
           {driverKind === "muse" &&
           !privateMuse &&
           !onLogIn &&
