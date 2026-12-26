@@ -39,6 +39,7 @@ it("drops oversized text layers and releases the page stream", async () => {
   const page = { streamTextContent: () => stream } as PDFPageProxy;
   await expect(readPdfText(page, new AbortController().signal)).rejects.toThrow("PDF text limit");
   expect(cancel).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledWith(expect.any(Error));
   expect(stream.locked).toBe(false);
 });
 
@@ -59,9 +60,12 @@ it("cancels an in-flight search before it can jump or load another page", async 
   const pdf = { getPage, numPages: 5 } as unknown as PDFDocumentProxy;
   const work = searchPdf(pdf, "test", controller.signal, first);
   await ready;
-  controller.abort();
+  // The caller can abort with any value. PDF.js only accepts an Error on the
+  // worker channel, while the search caller should still see its own reason.
+  controller.abort("drawer closed");
   await expect(work).rejects.toBe(controller.signal.reason);
   expect(first).not.toHaveBeenCalled();
   expect(getPage).toHaveBeenCalledOnce();
   expect(cancel).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledWith(expect.any(Error));
 });

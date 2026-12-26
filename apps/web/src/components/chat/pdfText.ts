@@ -12,7 +12,12 @@ export const MAX_PDF_QUERY = 160;
 export async function readPdfText(page: PDFPageProxy, signal: AbortSignal) {
   signal.throwIfAborted();
   const reader = page.streamTextContent({ includeMarkedContent: false }).getReader();
-  const cancel = () => void reader.cancel().catch(() => undefined);
+  // PDF.js checks for an Error before marking its worker stream closed. Without
+  // one, the browser closes the reader but late worker chunks still reach it.
+  // Use a fixed reason for both aborts and limits. Keep the original failure
+  // local and don't wait for a worker that may already be shutting down.
+  const cancel = () =>
+    void reader.cancel(new Error("PDF text read cancelled")).catch(() => undefined);
   signal.addEventListener("abort", cancel, { once: true });
   const items: TextItem[] = [];
   const styles: TextContent["styles"] = Object.create(null);
