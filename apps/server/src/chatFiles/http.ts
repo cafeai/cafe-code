@@ -148,6 +148,8 @@ const getOwner = ({ threadId, messageId }: ChatFileRequest) =>
     FROM projection_thread_messages m JOIN projection_threads t ON t.thread_id=m.thread_id
     LEFT JOIN projection_projects p ON p.project_id=t.project_id AND p.deleted_at IS NULL
     WHERE m.thread_id=${threadId} AND m.message_id=${messageId} AND m.role='assistant'
+      AND NOT EXISTS (SELECT 1 FROM astrea_content_owners WHERE thread_id=${threadId})
+      AND NOT EXISTS (SELECT 1 FROM projection_thread_sessions WHERE thread_id=${threadId} AND provider_name='axiom')
       AND length(CAST(m.text AS BLOB)) <= 524288 AND t.deleted_at IS NULL
       AND (t.project_id IS NULL OR p.project_id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id=${threadId})`;

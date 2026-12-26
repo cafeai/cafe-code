@@ -14,6 +14,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { makeAxiomRuntime } from "../provider/acp/AxiomAcpSupport.ts";
 import { makeAxiomTextGeneration } from "./AxiomTextGeneration.ts";
 
+const fixtureSettings = Schema.decodeSync(AxiomSettings)({ binaryPath: process.execPath });
 const fixturePath = fileURLToPath(
   new URL("../provider/testUtils/axiomMockPeer.ts", import.meta.url),
 );
@@ -51,11 +52,7 @@ it.effect(
             ),
           ),
         );
-      const helpers = yield* makeAxiomTextGeneration(
-        Schema.decodeSync(AxiomSettings)({}),
-        {},
-        { makeRuntime },
-      ).pipe(
+      const helpers = yield* makeAxiomTextGeneration(fixtureSettings, {}, { makeRuntime }).pipe(
         Effect.provideService(AuxiliaryUsage, {
           installSink: () => Effect.void,
           record: (provider, snapshot) =>

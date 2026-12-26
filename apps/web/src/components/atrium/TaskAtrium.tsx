@@ -1,4 +1,5 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
+import { ASTREAAI_DISPLAY_NAME } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
 import { threadStatusDisplayLabel } from "../Sidebar.logic";
 import { UiMessage } from "~/i18n";
@@ -234,6 +235,8 @@ function useAtriumTint(): string {
 /** Display name for a provider driver slug. Unknown slugs render as-is. */
 function providerLabel(provider: string): string {
   switch (provider) {
+    case "axiom":
+      return ASTREAAI_DISPLAY_NAME;
     case "claudeAgent":
       return "Claude";
     case "codex":

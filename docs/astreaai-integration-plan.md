@@ -1,8 +1,28 @@
 # AstreaAI integration plan
 
 Proposed on 2026-12-25. The [current provider guide](axiom-provider.md) describes
-the existing Axiom adapter. This plan covers changes to Cafe Code and the
+the AstreaAI adapter. This plan covers changes to Cafe Code and the
 AstreaAI native client in `axiom-desktop`.
+
+## Implementation status
+
+The paired worktrees implement the AstreaAI rename, native account and thread
+binding, encrypted content over ACP, private drafts and follow-ups, authenticated
+media, and an owner-reviewed import for eligible legacy chats. Cafe persists
+structural events and references. Native presentation records preserve Cafe's
+ordering, IDs and tool displays alongside the native conversation. See the
+[storage and migration guide](axiom-provider.md#encrypted-chat-content),
+[binding store](../apps/server/src/provider/astreaThreadStore.ts),
+[event projection](../apps/server/src/provider/astreaEvents.ts) and
+[restart probes](../apps/server/integration/AxiomAcpCliProbe.e2e.test.ts).
+
+**Rollout remains separate.** A 0.2.4 CLI cannot accept the new private writes.
+Its schema 12 reader cannot open the upgraded schema 13 store. The delivery
+order and release criteria below remain the qualification checklist. Live
+credential-backed inference, long-duration runs, all supported operating
+systems and cleanup of older offline client copies require independent evidence.
+
+## Target architecture
 
 **Cafe owns projects and threads. AstreaAI alone persists their AstreaAI chat
 content, encrypted on the host that runs the CLI.** Cafe keeps its existing
@@ -30,14 +50,14 @@ AstreaAI's [encrypted storage](https://github.com/astrea-foundation/axiom-deskto
 and [inference protections](https://github.com/astrea-foundation/axiom-desktop/blob/v0.2.4/docs/privacy.md)
 stay native. Cafe never reads the native database or obtains its keys.
 
-## Starting evidence
+## Starting evidence before these changes
 
 Checked Cafe `1025d3666`, the installed AstreaAI 0.2.4 release and a separate
 0.2.4 debug executable on macOS. The [native probe](../apps/server/integration/AxiomAcpCliProbe.e2e.test.ts)
-fails at `desktopChat@2`. Direct initialization also reports `desktopMcp@3`.
-[Cafe's negotiation](../apps/server/src/provider/acp/AxiomAcpSupport.ts) admits
+failed at `desktopChat@2`. Direct initialization also reported `desktopMcp@3`.
+[Cafe's negotiation](../apps/server/src/provider/acp/AxiomAcpSupport.ts) admitted
 desktop chat v1 and MCP v1–2. The [login validator](../apps/server/src/provider/axiomAccount.ts)
-rejects the current default origin in a synthetic sign-in check.
+rejected the current default origin in a synthetic sign-in check.
 
 With the debug echo runner and isolated fixture storage, a fresh process
 recovered three user messages and replies over four pages, client IDs, original
@@ -109,6 +129,12 @@ Select the storage policy before accepting a draft, upload or message, including
 standalone chats before their first send. Derive it from server-owned provider
 and account state. Other providers retain their current storage behavior.
 
+Bind that policy to a draft or thread generation. The selected provider can
+change while a write is pending. Check the generation again on completion.
+Cover composer promotion, debounced saves, unload flushes, queue-edit backups,
+revert stashes and local queue migration. A disabled server queue must never
+send a native-only draft through the browser's ordinary local fallback.
+
 | Path                                                                                                                                                                                                                                        | Required change                                                                                                                                                                                                                                                                                                       |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Composer](../apps/web/src/composerDraftStore.ts), [browser queue](../apps/web/src/components/chat/followUpQueuePersistence.ts), [server queue](../apps/server/src/persistence/threadFollowUpQueue.ts)                                      | Use account-bound `_axiom/desktop/local-payload` for prompt and queue contents. Give pre-send drafts their own scoped IDs. Cafe manages ordering and claims by reference. Preserve web consent, command intent and reviewed Agent/MCP revisions. Add versioned native fields where today's typed envelopes lack them. |
@@ -119,8 +145,8 @@ and account state. Other providers retain their current storage behavior.
 
 Stage the input in AstreaAI and wait for its durable acknowledgement before
 Cafe marks it queued or ready. Bind one stable `clientItemId` to that submission
-across queue claims, process changes and lost acknowledgements. Add a bounded
-native lookup for the accepted item and turn outcome. Reconcile uncertain sends
+across queue claims, process changes and lost acknowledgements. Use the
+native binding lookup for the accepted item and turn outcome. Reconcile uncertain sends
 before offering retry. A duplicate rejection alone cannot establish completion.
 Release staged content after confirmed acceptance or explicit discard. Clean
 abandoned staging records only after proving they have no pending owner.

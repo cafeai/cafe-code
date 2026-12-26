@@ -740,8 +740,15 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
 
       const descriptor = yield* serverEnvironment.getDescriptor;
       const tag = serverThreadNotificationTag(descriptor.environmentId, input.threadId);
-      const title = input.title ?? shellOption.value.title;
-      const body = input.body ?? defaultBodyForKind(input.kind);
+      const privateThread =
+        shellOption.value.modelSelection.instanceId === "axiom" ||
+        (yield* sql`SELECT 1 FROM astrea_content_owners WHERE thread_id=${input.threadId}`.pipe(
+          Effect.match({ onFailure: () => true, onSuccess: (rows) => rows.length > 0 }),
+        ));
+      const title = privateThread ? "AstreaAI" : (input.title ?? shellOption.value.title);
+      const body = privateThread
+        ? defaultBodyForKind(input.kind)
+        : (input.body ?? defaultBodyForKind(input.kind));
 
       const dispatchPlan = yield* timerControlLock.withPermits(1)(
         Effect.gen(function* () {

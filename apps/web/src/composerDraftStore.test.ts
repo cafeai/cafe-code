@@ -207,7 +207,7 @@ describe("composer file and queue edit durability", () => {
   });
 
   it.each([false, true])(
-    "restores the chat's %s web preference after editing a queued message and reloading",
+    "keeps the chat's %s web preference out of browser storage during queue editing",
     (enabled) => {
       const store = useComposerDraftStore.getState();
       const account = ProviderInstanceId.make("axiom-personal");
@@ -227,9 +227,10 @@ describe("composer file and queue edit durability", () => {
       expect(store.getComposerDraft(ref)?.axiomWebEnabled).toBe(!enabled);
       const options = useComposerDraftStore.persist.getOptions();
       const persisted = options.partialize!(useComposerDraftStore.getState());
-      useComposerDraftStore.setState(
-        options.merge!(JSON.parse(JSON.stringify(persisted)), useComposerDraftStore.getState()),
-      );
+      const serialized = JSON.stringify(persisted);
+      expect(serialized).not.toContain("Original draft");
+      expect(serialized).not.toContain("web-queue");
+      expect(serialized).not.toContain("axiomWebEnabled");
       expect(store.getComposerDraft(ref)?.axiomWebEnabled).toBe(!enabled);
       store.finishQueueEdit(ref);
       expect(store.getComposerDraft(ref)?.prompt).toBe("Original draft");
@@ -237,7 +238,7 @@ describe("composer file and queue edit durability", () => {
     },
   );
 
-  it("retains only deliberately selected Axiom commands across edits and queue reloads", () => {
+  it("keeps deliberately selected AstreaAI commands in memory during queue editing", () => {
     const store = useComposerDraftStore.getState();
     const account = ProviderInstanceId.make("axiom-personal");
     store.setModelSelection(ref, createModelSelection(account, "native-model"));
@@ -257,9 +258,9 @@ describe("composer file and queue edit durability", () => {
     ).toBe(true);
     const options = useComposerDraftStore.persist.getOptions();
     const persisted = options.partialize!(useComposerDraftStore.getState());
-    useComposerDraftStore.setState(
-      options.merge!(JSON.parse(JSON.stringify(persisted)), useComposerDraftStore.getState()),
-    );
+    expect(JSON.stringify(persisted)).not.toContain("command-queue");
+    expect(JSON.stringify(persisted)).not.toContain("compact");
+    expect(JSON.stringify(persisted)).not.toContain("/help");
     expect(store.getComposerDraft(ref)?.axiomCommand).toEqual({ name: "compact" });
     expect(store.getComposerDraft(ref)?.axiomMcpRevision).toBe(4);
     store.finishQueueEdit(ref);
@@ -352,29 +353,34 @@ describe("composer file and queue edit durability", () => {
     expect(persisted).not.toContain("computerUse");
   });
 
-  it.each([false, true])("round-trips an empty chat's %s web preference", (enabled) => {
-    const store = useComposerDraftStore.getState();
-    const account = ProviderInstanceId.make("axiom-personal");
-    store.setModelSelection(ref, createModelSelection(account, "native-model"));
-    store.setAxiomWebEnabled(ref, true, account);
-    store.setAxiomWebEnabled(ref, enabled, account);
-    store.clearComposerContent(ref);
-    const options = useComposerDraftStore.persist.getOptions();
-    const persisted = options.partialize!(useComposerDraftStore.getState());
-    useComposerDraftStore.setState(
-      options.merge!(JSON.parse(JSON.stringify(persisted)), useComposerDraftStore.getState()),
-    );
-    expect(store.getComposerDraft(ref)?.axiomWebEnabled).toBe(enabled);
-    expect(store.getComposerDraft(ref)?.activeProvider).toBe(account);
-    expect(
-      store.getComposerDraft(scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, threadId))?.axiomWebEnabled,
-    ).not.toBe(true);
-    store.applyStickyState(ref, {
-      activeProvider: ProviderInstanceId.make("axiom-work"),
-      modelSelectionByProvider: {},
-    });
-    expect(store.getComposerDraft(ref)?.axiomWebEnabled).not.toBe(true);
-  });
+  it.each([false, true])(
+    "persists only the owner of an empty native chat with %s web consent",
+    (enabled) => {
+      const store = useComposerDraftStore.getState();
+      const account = ProviderInstanceId.make("axiom-personal");
+      store.setModelSelection(ref, createModelSelection(account, "native-model"));
+      store.setAxiomWebEnabled(ref, true, account);
+      store.setAxiomWebEnabled(ref, enabled, account);
+      store.clearComposerContent(ref);
+      const options = useComposerDraftStore.persist.getOptions();
+      const persisted = options.partialize!(useComposerDraftStore.getState());
+      useComposerDraftStore.setState(
+        options.merge!(JSON.parse(JSON.stringify(persisted)), useComposerDraftStore.getState()),
+      );
+      expect(store.getComposerDraft(ref)?.axiomWebEnabled).toBeUndefined();
+      expect(store.getComposerDraft(ref)?.nativeInstanceId).toBe(account);
+      expect(store.getComposerDraft(ref)?.activeProvider).toBe(account);
+      expect(
+        store.getComposerDraft(scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, threadId))
+          ?.axiomWebEnabled,
+      ).not.toBe(true);
+      store.applyStickyState(ref, {
+        activeProvider: ProviderInstanceId.make("axiom-work"),
+        modelSelectionByProvider: {},
+      });
+      expect(store.getComposerDraft(ref)?.axiomWebEnabled).not.toBe(true);
+    },
+  );
 
   it.each([false, true])(
     "restores a rejected send while preserving the chat's newer %s web preference",

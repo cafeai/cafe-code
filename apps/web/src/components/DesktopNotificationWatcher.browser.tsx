@@ -10,6 +10,7 @@ type FixtureThread = {
   readonly title: string;
   readonly hasPendingUserInput: boolean;
   readonly session: {
+    readonly provider: string;
     readonly status: "running" | "ready";
     readonly activeTurnId: TurnId | null;
   };
@@ -81,12 +82,15 @@ function runningThread(activeTurnId: TurnId = turnId): FixtureThread {
     id: threadId,
     title: "Opaque thread 日本語 한국어 /{title}",
     hasPendingUserInput: false,
-    session: { status: "running", activeTurnId },
+    session: { provider: "codex", status: "running", activeTurnId },
   };
 }
 
 function settledThread(): FixtureThread {
-  return { ...runningThread(), session: { status: "ready", activeTurnId: null } };
+  return {
+    ...runningThread(),
+    session: { provider: "codex", status: "ready", activeTurnId: null },
+  };
 }
 
 async function publish(change: () => void) {
@@ -149,6 +153,21 @@ afterEach(async () => {
 });
 
 describe("desktop completion notification race guards", () => {
+  it("keeps private AstreaAI titles out of device notifications", async () => {
+    const pending = pendingDecision();
+    const active = runningThread();
+    fixture.threads = [{ ...active, session: { ...active.session, provider: "axiom" } }];
+    await owner.mount(<DesktopNotificationWatcher />);
+    await publish(() => {
+      const settled = settledThread();
+      fixture.threads = [{ ...settled, session: { ...settled.session, provider: "axiom" } }];
+    });
+    await pending.finish();
+    expect(fixture.notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "AstreaAI" }),
+    );
+    expect(JSON.stringify(fixture.notify.mock.calls)).not.toContain(active.title);
+  });
   it("uses current locale when a delayed exact-turn policy resolves without re-admission", async () => {
     const pending = pendingDecision();
     await owner.mount(<DesktopNotificationWatcher />);

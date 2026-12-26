@@ -147,6 +147,8 @@ import Migration0123 from "./Migrations/123_VisualizationReferenceRetirement.ts"
 import Migration0124 from "./Migrations/124_AttachmentReferenceIndexes.ts";
 import Migration0125 from "./Migrations/125_NativeHistory.ts";
 import Migration0126 from "./Migrations/126_RepairTurnBoundaryCheckpointOrder.ts";
+import Migration0127 from "./Migrations/127_AstreaThreadBindings.ts";
+import Migration0128 from "./Migrations/128_AstreaContent.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -289,6 +291,8 @@ export const migrationEntries = [
   [124, "AttachmentReferenceIndexes", Migration0124],
   [125, "NativeHistory", Migration0125],
   [126, "RepairTurnBoundaryCheckpointOrder", Migration0126],
+  [127, "AstreaThreadBindings", Migration0127],
+  [128, "AstreaContent", Migration0128],
 ] as const;
 
 export const makeMigrationLoader = (

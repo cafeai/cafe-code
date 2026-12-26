@@ -19,6 +19,6 @@ The server reserves the reviewed records in one transaction before retiring the 
 | Gemini   | Antigravity previews and cleans the full conversation ID in the configured home. Cafe checks that the matching database disappeared.                                                          |
 | Grok     | The sessions command can also remove remote history. Cafe requires a matching login and the CLI's exact deletion acknowledgement.                                                             |
 | OpenCode | Cafe checks the original directory, server, activity and children before deletion. A child may be an independent fork, so Cafe keeps parents with children. A second read checks for absence. |
-| Axiom    | The same control connection verifies the account, requests a single-thread preview and consumes the native confirmation token once.                                                           |
+| AstreaAI | The same control connection verifies the account, requests a single-thread preview and consumes the native confirmation token once.                                                           |
 
 Provider history means the conversation accessible through the provider's supported operation. Providers control their own retention, backups and sync. A native failure never restores a permanently deleted Cafe chat.

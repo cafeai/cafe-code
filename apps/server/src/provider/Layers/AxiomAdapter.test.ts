@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   ApprovalRequestId,
   AxiomSettings,
+  MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
   SubagentRuntimeId,
@@ -23,6 +24,13 @@ import * as Data from "effect/Data";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { ServerConfig } from "../../config.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { runMigrations } from "../../persistence/Migrations.ts";
+import * as TestSqliteClient from "../../persistence/TestSqliteClient.ts";
+import { makeAstreaThreadStore, type AstreaThreadStore } from "../astreaThreadStore.ts";
+import { makeAstreaContentFixture } from "../testUtils/astreaContentFixture.ts";
+import { ownAstreaThread } from "../astreaPrivacy.ts";
+import { storeAstreaAttachment } from "../astreaMedia.ts";
 import { makeAxiomControl, makeAxiomRuntime } from "../acp/AxiomAcpSupport.ts";
 import { AXIOM_LOGIN_ERRORS } from "../axiomAccount.ts";
 import { makeAxiomAdapter, selectAxiomPermissionOption } from "./AxiomAdapter.ts";
@@ -38,6 +46,7 @@ class AxiomBrowserFixtureFailure extends Data.TaggedError("AxiomBrowserFixtureFa
 }
 const encodeProviderJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
+const fixtureSettings = Schema.decodeSync(AxiomSettings)({ binaryPath: process.execPath });
 const fixturePath = fileURLToPath(new URL("../testUtils/axiomMockPeer.ts", import.meta.url));
 const layer = ServerConfig.layerTest(process.cwd(), { prefix: "cafe-axiom-test-" }).pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -68,7 +77,7 @@ const loginFixture = (scenario: string, browserFailure = false, withSession = fa
           ),
         ),
       );
-    const adapter = yield* makeAxiomAdapter(Schema.decodeSync(AxiomSettings)({}), {
+    const adapter = yield* makeAxiomAdapter(fixtureSettings, {
       instanceId,
       makeControl: (...args) =>
         makeAxiomControl(...args).pipe(
@@ -104,7 +113,7 @@ const loginFixture = (scenario: string, browserFailure = false, withSession = fa
     };
   });
 
-describe("Axiom native sign-in", () => {
+describe("AstreaAI native sign-in", () => {
   it.effect("refuses sign-in while the separate daemon owns this account's sessions", () =>
     Effect.gen(function* () {
       const fixture = yield* loginFixture("login-signed-out");
@@ -154,7 +163,7 @@ describe("Axiom native sign-in", () => {
       expect(yield* fixture.adapter.login!()).toBe("started");
       yield* Deferred.await(fixture.refreshed);
       expect(fixture.opened).toEqual([
-        "https://auth.axiom.stream/native/authorize?authorization_id=fixture&state=fixture-private-authorization-state",
+        "https://auth.ai.astrea.systems/native/authorize?authorization_id=fixture&state=fixture-private-authorization-state",
       ]);
       expect(fixture.methods()).toEqual([
         "initialize",
@@ -207,6 +216,9 @@ describe("Axiom native sign-in", () => {
 
 const setupWith = (
   configuration: {
+    threadStore?: AstreaThreadStore;
+    sql?: SqlClient.SqlClient;
+    observeLog?: () => void;
     scenario?: string;
     interactionMode?: "plan" | "default";
     runtimeMode?: "approval-required" | "full-access";
@@ -221,8 +233,18 @@ const setupWith = (
       identity,
       environment,
       accountKey,
-    ) =>
-      makeAxiomRuntime(settings, options, identity, environment, accountKey).pipe(
+    ) => {
+      // Simulate a generic driver injecting logging dynamically despite the
+      // AstreaAI runtime's narrower TypeScript options.
+      const logger = () => Effect.sync(() => configuration.observeLog?.());
+      const dynamicOptions = configuration.observeLog
+        ? {
+            ...options,
+            requestLogger: logger,
+            protocolLogging: { logIncoming: true, logOutgoing: true, logger },
+          }
+        : options;
+      return makeAxiomRuntime(settings, dynamicOptions, identity, environment, accountKey).pipe(
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make(() =>
@@ -248,9 +270,12 @@ const setupWith = (
           ),
         ),
       );
-    const adapter = yield* makeAxiomAdapter(Schema.decodeSync(AxiomSettings)({}), {
+    };
+    const adapter = yield* makeAxiomAdapter(fixtureSettings, {
       instanceId,
       makeRuntime,
+      ...(configuration.sql ? { sql: configuration.sql } : {}),
+      ...(configuration.threadStore ? { threadStore: configuration.threadStore } : {}),
     });
     const events: ProviderRuntimeEvent[] = [];
     const completions = yield* Queue.unbounded<ProviderRuntimeEvent>();
@@ -311,7 +336,161 @@ const setupWith = (
   });
 const setup = setupWith();
 
-describe("Axiom scoped ACP adapter", () => {
+describe("AstreaAI scoped ACP adapter", () => {
+  it.effect(
+    "delivers encrypted file and image bytes, publishes streamed tool media once and suppresses ACP transcripts",
+    () =>
+      Effect.gen(function* () {
+        const { sql, state, register, project } = yield* makeAstreaContentFixture(
+          threadId,
+          instanceId,
+        );
+        state.account = "fixture-account";
+        yield* register();
+        yield* project;
+        const content = yield* ownAstreaThread(sql, threadId, instanceId);
+        const threadStore = makeAstreaThreadStore({
+          sql,
+          instanceId,
+          scope: "fixture",
+          profileId: content.profileId,
+        });
+        let logs = 0;
+        const { adapter, complete, events } = yield* setupWith({
+          scenario: "thread-binding",
+          threadStore,
+          sql,
+          observeLog: () => {
+            logs++;
+          },
+        });
+        const [binding] = yield* sql<{
+          nativeId: string;
+          creationId: string;
+        }>`SELECT native_id AS nativeId,creation_id AS creationId
+        FROM astrea_thread_bindings WHERE thread_id=${threadId}`;
+        state.nativeId = binding!.nativeId;
+        state.creationId = binding!.creationId;
+        state.media.set("native-image", Buffer.from("generated-image"));
+        state.media.set("native-video", Buffer.from("generated-video"));
+        const file = yield* storeAstreaAttachment(sql, threadId, content, {
+          type: "file",
+          name: "input.pdf",
+          mimeType: "application/pdf",
+          bytes: Buffer.from("private-file"),
+          provisional: false,
+        });
+        const image = yield* storeAstreaAttachment(sql, threadId, content, {
+          type: "image",
+          name: "input.png",
+          mimeType: "image/png",
+          bytes: Buffer.from("private-image"),
+          provisional: false,
+        });
+        const input = {
+          threadId,
+          messageId: MessageId.make("media-turn"),
+          input: "generated resources",
+          attachments: [file, image],
+        };
+        expect(
+          yield* Effect.isFailure(
+            adapter.sendTurn({ ...input, attachments: [{ ...file, id: "unowned" }] }),
+          ),
+        ).toBe(true);
+        yield* adapter.sendTurn(input);
+        yield* Deferred.await(complete);
+        const media = events.filter(
+          (event) =>
+            event.type === "content.delta" && event.payload.delta.includes("/astrea-media/"),
+        );
+        expect(
+          media,
+          encodeProviderJsonString({
+            requests: state.requests,
+            events: events.map((event) =>
+              event.type === "turn.completed" ? event.payload.state : event.type,
+            ),
+          }),
+        ).toHaveLength(1);
+        expect(media[0]).toMatchObject({
+          itemId: expect.stringMatching(/^astrea-media_[a-f0-9]{64}$/u),
+          payload: {
+            streamKind: "assistant_text",
+            delta: expect.stringMatching(/\.png\)\n\n!\[Generated video\].*\.mp4\)$/u),
+          },
+        });
+        expect(events.find((event) => event.type === "turn.completed")?.payload).toMatchObject({
+          state: "completed",
+        });
+        expect(logs).toBe(0);
+      }).pipe(Effect.provide(TestSqliteClient.layerMemory()), Effect.provide(layer), Effect.scoped),
+  );
+  it.effect(
+    "requires durable ownership and refuses an already accepted message before starting another bound turn",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        const now = "2026-12-25T00:00:00Z";
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at)
+        VALUES(${threadId},NULL,'Locked',${now},${now})`;
+        const threadStore = makeAstreaThreadStore({
+          sql,
+          instanceId,
+          scope: "fixture",
+          profileId: "a".repeat(64),
+        });
+        const { adapter, session, events, complete } = yield* setupWith({
+          scenario: "thread-binding",
+          threadStore,
+        });
+        expect(session.resumeCursor).toMatchObject({ schemaVersion: 3 });
+        expect(encodeProviderJsonString(session.resumeCursor)).not.toContain("fixture-account");
+        expect(yield* sql`SELECT 1 FROM provider_native_history WHERE owned=1`).toHaveLength(1);
+        expect(yield* Effect.isFailure(adapter.sendTurn({ threadId, input: "unidentified" }))).toBe(
+          true,
+        );
+        const message = {
+          threadId,
+          messageId: MessageId.make("stable-id"),
+          input: "normal prompt",
+        };
+        yield* adapter.sendTurn(message);
+        yield* Deferred.await(complete);
+        expect(yield* adapter.sendTurn(message).pipe(Effect.flip)).toMatchObject({
+          operation: "sendTurn",
+          issue: expect.stringContaining("already accepted"),
+        });
+        yield* sql`UPDATE provider_native_history SET claimed=1`;
+        expect(yield* Effect.isFailure(adapter.compactThread!(threadId))).toBe(true);
+        expect(
+          yield* Effect.isFailure(
+            adapter.sendTurn({ ...message, messageId: MessageId.make("another-id") }),
+          ),
+        ).toBe(true);
+        expect(events.filter((event) => event.type === "turn.started")).toHaveLength(1);
+      }).pipe(Effect.provide(TestSqliteClient.layerMemory()), Effect.provide(layer), Effect.scoped),
+  );
+  it.effect("rejects a temporary native session before admission", () =>
+    Effect.gen(function* () {
+      expect((yield* setupWith({ scenario: "temporary-session" }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      );
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+  it.effect(
+    "blocks v3 server grants missing from the v2 tool list even with a matching revision",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, events } = yield* setupWith({ scenario: "hidden-mcp" });
+        const denied = yield* adapter
+          .sendTurn({ threadId, input: "fixture", axiomMcpRevision: 0 })
+          .pipe(Effect.flip);
+        expect(denied.message).toContain("complete AstreaAI MCP selection");
+        expect(events.some((event) => event.type === "turn.started")).toBe(false);
+      }).pipe(Effect.provide(layer), Effect.scoped),
+  );
   it.effect("starts and sends with a disabled account-wide remote MCP connection", () =>
     Effect.gen(function* () {
       const { adapter, session, complete, readReport } = yield* setupWith({
@@ -795,7 +974,12 @@ describe("Axiom scoped ACP adapter", () => {
         expect(
           events.slice(cursor).filter((event) => event.type === "turn.completed"),
         ).toMatchObject([
-          { payload: { state: "failed", errorMessage: "Axiom could not complete this response." } },
+          {
+            payload: {
+              state: "failed",
+              errorMessage: "AstreaAI could not complete this response.",
+            },
+          },
         ]);
       }).pipe(Effect.provide(layer), Effect.scoped),
   );
@@ -806,7 +990,12 @@ describe("Axiom scoped ACP adapter", () => {
         yield* adapter.sendTurn({ threadId, input: prompt });
         yield* Deferred.await(complete);
         expect(events.filter((event) => event.type === "turn.completed")).toMatchObject([
-          { payload: { state: "failed", errorMessage: "Axiom could not complete this response." } },
+          {
+            payload: {
+              state: "failed",
+              errorMessage: "AstreaAI could not complete this response.",
+            },
+          },
         ]);
         expect((yield* adapter.listSessions())[0]?.status).toBe("error");
         expect((yield* readReport)?.reply.state).toBe("failed");
@@ -1191,7 +1380,7 @@ describe("Axiom scoped ACP adapter", () => {
       });
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
-  it.effect("maps Axiom -32001 RPC errors to an authentication-required detail", () =>
+  it.effect("maps AstreaAI -32001 RPC errors to an authentication-required detail", () =>
     Effect.gen(function* () {
       const { adapter } = yield* setupWith({ scenario: "auth-required-config" });
       const failure = yield* adapter
@@ -1207,7 +1396,7 @@ describe("Axiom scoped ACP adapter", () => {
         .pipe(Effect.flip);
       expect(failure).toMatchObject({
         _tag: "ProviderAdapterRequestError",
-        detail: "The Axiom provider requires authentication.",
+        detail: "The AstreaAI provider requires authentication.",
       });
     }).pipe(Effect.provide(layer), Effect.scoped),
   );

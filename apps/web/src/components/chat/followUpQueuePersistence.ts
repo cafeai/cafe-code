@@ -24,6 +24,7 @@ import type { StateStorage } from "../../lib/storage";
 import { createQueuedFollowUpFeedback } from "./queuedFollowUpFeedback";
 
 export const FOLLOW_UP_QUEUE_STORAGE_KEY = "cafe-code:follow-up-queue:v1";
+const ORDINARY_QUEUE_STORAGE_KEY = "cafe-code:follow-up-queue:v2";
 export const MAX_PERSISTED_FOLLOW_UPS_PER_ENVIRONMENT = 64;
 export const MAX_PERSISTED_FOLLOW_UP_QUEUE_BYTES = 80 * 1024 * 1024;
 const MAX_PERSISTED_FOLLOW_UPS = 512;
@@ -243,7 +244,20 @@ async function persistImage(image: ComposerImageAttachment): Promise<PersistedIm
   };
 }
 
+function requiresNativeStorage(item: FollowUpQueuePersistenceItem | PersistedItem): boolean {
+  return (
+    item.provider === "axiom" ||
+    item.modelSelection.instanceId === "axiom" ||
+    item.axiomCommand !== undefined ||
+    item.axiomWebEnabled !== undefined ||
+    item.axiomMcpRevision !== undefined ||
+    !!item.files?.some((file) => file.id.startsWith("astrea_")) ||
+    item.images.some((image) => image.id.startsWith("astrea_"))
+  );
+}
+
 function itemMetadata(item: FollowUpQueuePersistenceItem): PersistedItem {
+  if (requiresNativeStorage(item)) throw new Error(getINVALID_QUEUE());
   return decodeItem({
     id: item.id,
     environmentId: item.environmentId,
@@ -391,8 +405,12 @@ export function createFollowUpQueuePersistence(storage?: StateStorage) {
     return localStorage;
   };
   let generation = 0;
+  let writeKey = FOLLOW_UP_QUEUE_STORAGE_KEY;
   const read = (): PersistedItem[] => {
-    const raw = selectedStorage().getItem(FOLLOW_UP_QUEUE_STORAGE_KEY);
+    const storage = selectedStorage();
+    const ordinary = storage.getItem(ORDINARY_QUEUE_STORAGE_KEY);
+    writeKey = ordinary === null ? FOLLOW_UP_QUEUE_STORAGE_KEY : ORDINARY_QUEUE_STORAGE_KEY;
+    const raw = ordinary ?? storage.getItem(FOLLOW_UP_QUEUE_STORAGE_KEY);
     if (raw === null) return [];
     if (
       typeof raw !== "string" ||
@@ -403,9 +421,18 @@ export function createFollowUpQueuePersistence(storage?: StateStorage) {
     }
     const decoded = decodeQueue(JSON.parse(raw));
     validateItems(decoded.items);
+    if (decoded.items.some(requiresNativeStorage)) {
+      // Leave old private rows exactly as found until their owner decides
+      // what to do with them. Other accounts must still be able to queue,
+      // claim and remove their ordinary rows without rewriting private bytes.
+      writeKey = ORDINARY_QUEUE_STORAGE_KEY;
+      return decoded.items.filter((item) => !requiresNativeStorage(item));
+    }
     return [...decoded.items];
   };
   const write = (items: readonly PersistedItem[]): void => {
+    // Older clients may have left plaintext rows. Never rewrite or replay them.
+    if (items.some(requiresNativeStorage)) throw new Error(getINVALID_QUEUE());
     const decoded = decodeQueue({ version: 1, items });
     validateItems(decoded.items);
     const serialized = JSON.stringify(decoded);
@@ -416,10 +443,10 @@ export function createFollowUpQueuePersistence(storage?: StateStorage) {
       throw new Error(getINVALID_QUEUE());
     }
     const target = selectedStorage();
-    const result = target.setItem(FOLLOW_UP_QUEUE_STORAGE_KEY, serialized);
+    const result = target.setItem(writeKey, serialized);
     if (
       (result !== null && typeof result === "object" && "then" in result) ||
-      target.getItem(FOLLOW_UP_QUEUE_STORAGE_KEY) !== serialized
+      target.getItem(writeKey) !== serialized
     ) {
       throw new Error(getSTORAGE_FAILURE());
     }

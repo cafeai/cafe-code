@@ -59,7 +59,7 @@ export const loginBoundProviderAccount = Effect.fn("loginBoundProviderAccount")(
         ? "codex login"
         : instance.driverKind === "claudeAgent"
           ? "claude auth login"
-          : "axiomcli native sign-in",
+          : "AstreaAI native sign-in",
     outcome,
     message:
       outcome === "authenticated"

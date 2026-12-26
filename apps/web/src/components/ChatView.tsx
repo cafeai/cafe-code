@@ -102,6 +102,8 @@ import { sortThreads } from "../lib/threadSort";
 import { ChatReferenceContext } from "./chat/ChatReference";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
 import { useDeskStore } from "../deskStore";
+import { beginAstreaSubmission, flushAstreaDraft } from "../astreaDrafts";
+import { astreaContentScope, useAstreaViewerGeneration } from "../astreaPrivacy";
 import { getWorkspaceServerConfig } from "../environments/workspaceApi";
 import { MessageForkDialog } from "./chat/MessageForkDialog";
 import { useThreadVisualizations } from "./visualizations/useThreadVisualizations";
@@ -636,6 +638,7 @@ function chatInteractionModeForServer(
 }
 
 interface ComposerSendSnapshot {
+  readonly astreaContentScope?: string | undefined;
   readonly axiomCommand?: import("@cafecode/contracts").AxiomCommand | undefined;
   readonly axiomWebEnabled?: boolean;
   readonly axiomMcpRevision?: number;
@@ -696,6 +699,7 @@ function sameComposerContent(
   expected: ComposerThreadDraftState | null,
 ) {
   return (
+    current?.nativeContentScope === expected?.nativeContentScope &&
     current?.prompt === expected?.prompt &&
     current?.images === expected?.images &&
     current?.files === expected?.files &&
@@ -1226,6 +1230,11 @@ function useLocalDispatchState(input: {
 }
 
 export default function ChatView(props: ChatViewProps) {
+  const generation = useAstreaViewerGeneration(props.environmentId, props.threadId);
+  return <ChatViewContent key={generation} {...props} />;
+}
+
+function ChatViewContent(props: ChatViewProps) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
@@ -3884,7 +3893,16 @@ export default function ChatView(props: ChatViewProps) {
     sendInFlightRef,
   ]);
   useEffect(() => {
-    if (!desktopDebugEnabled) {
+    // Desktop debug snapshots are persisted. Even titles, queue labels and
+    // the current DOM can contain native chat text. Skip the whole snapshot.
+    if (
+      !desktopDebugEnabled ||
+      threadRevertProvider === "axiom" ||
+      selectedProvider === "axiom" ||
+      activeProviderStatus?.driver === "axiom" ||
+      (activeProviderInstanceId && !activeProviderStatus) ||
+      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.nativeInstanceId
+    ) {
       return;
     }
     const bridge = window.desktopBridge;
@@ -5380,6 +5398,38 @@ export default function ChatView(props: ChatViewProps) {
   const readComposerSnapshotForDispatch = (): ComposerSendSnapshot | null => {
     const sendCtx = composerRef.current?.getSendContext();
     if (!sendCtx || !activeThread) return null;
+    const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    const selectedInstance = sendCtx.selectedModelSelection.instanceId;
+    const destination = providerStatuses.find(
+      (provider) => provider.instanceId === selectedInstance,
+    );
+    const contentScope = astreaContentScope(destination);
+    if (
+      sendCtx.selectedProvider === "axiom" ||
+      destination?.driver === "axiom" ||
+      selectedInstance === "axiom" ||
+      draft?.nativeInstanceId ||
+      activeThread.session?.provider === "axiom" ||
+      settings.providerInstances?.[selectedInstance]?.driver === "axiom"
+    ) {
+      if (
+        !contentScope ||
+        sendCtx.selectedProvider !== "axiom" ||
+        draft?.nativeContentScope !== contentScope ||
+        draft.nativeInstanceId !== selectedInstance
+      ) {
+        setThreadError(
+          activeThread.id,
+          uiText(
+            "Sign in and update AstreaAI to enable encrypted chat storage.",
+            undefined,
+            undefined,
+            uiLocale,
+          ),
+        );
+        return null;
+      }
+    }
     if (
       sendCtx.images.length > 0 &&
       !modelAcceptsImages(
@@ -5430,6 +5480,7 @@ export default function ChatView(props: ChatViewProps) {
       modelSelection: sendCtx.selectedModelSelection,
       ...(sendCtx.selectedProvider === "axiom"
         ? {
+            astreaContentScope: contentScope,
             ...(sendCtx.axiomCommand ? { axiomCommand: sendCtx.axiomCommand } : {}),
             axiomWebEnabled: sendCtx.axiomWebEnabled === true,
             ...(sendCtx.axiomMcpRevision !== undefined
@@ -5507,6 +5558,12 @@ export default function ChatView(props: ChatViewProps) {
   }, [serverThread, unconfirmedEnqueue]);
 
   const restoreComposerSnapshotForRetry = (snapshot: ComposerSendSnapshot): boolean => {
+    if (
+      snapshot.astreaContentScope &&
+      snapshot.astreaContentScope !==
+        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.nativeContentScope
+    )
+      return false;
     const retryComposerImages = snapshot.images.map(cloneComposerImageForRetry);
     const restored = restoreComposerDraftContentIfEmpty(composerDraftTarget, {
       prompt: snapshot.promptText,
@@ -5597,6 +5654,18 @@ export default function ChatView(props: ChatViewProps) {
     } = {},
   ): Promise<boolean> => {
     if (!activeThread || sendInFlightRef.current || queueDispatchInFlightRef.current) return false;
+    if (snapshot.provider === "axiom" && (!isServerFollowUpQueue || !snapshot.astreaContentScope)) {
+      setThreadError(
+        activeThread.id,
+        uiText(
+          "Update Cafe Code and AstreaAI to queue messages with encrypted storage.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+      );
+      return false;
+    }
     const stopGenerationAtAdmission =
       manualStopGenerationByThreadIdRef.current[activeThread.id] ?? 0;
     const composerContentAtAdmission = useComposerDraftStore
@@ -5754,6 +5823,9 @@ export default function ChatView(props: ChatViewProps) {
         if (enqueueOwner.retired) return false;
         submitted = prior?.command ?? {
           type: "thread.follow-up.enqueue",
+          ...(snapshot.astreaContentScope
+            ? { astreaContentScope: snapshot.astreaContentScope }
+            : {}),
           commandId: newCommandId(),
           threadId: activeThread.id,
           itemId,
@@ -6122,7 +6194,7 @@ export default function ChatView(props: ChatViewProps) {
     item: FollowUpQueueItem,
     options?: { independentAnswer?: boolean },
   ) => {
-    if (!ownsQueuedThread(item.environmentId, item.threadId)) return;
+    if (!ownsQueuedThread(item.environmentId, item.threadId) || item.provider === "axiom") return;
     if (manualStopBarrierByThreadIdRef.current[item.threadId] !== undefined) return;
     // A Stop followed by a newer explicit input may clear the visible barrier
     // while this older attempt is still preparing attachments/settings. The
@@ -6716,6 +6788,7 @@ export default function ChatView(props: ChatViewProps) {
       // no await can interleave an account edit before command dispatch.
       const receipt = await api.orchestration.dispatchCommand({
         type: "thread.turn.steer",
+        ...(snapshot.astreaContentScope ? { astreaContentScope: snapshot.astreaContentScope } : {}),
         commandId: commandIdForSend,
         ...(snapshot.axiomCommand !== undefined ? { axiomCommand: snapshot.axiomCommand } : {}),
         ...(snapshot.axiomWebEnabled !== undefined
@@ -6934,6 +7007,21 @@ export default function ChatView(props: ChatViewProps) {
     snapshot: ComposerSendSnapshot,
     mode: "composer" | "resend" = "composer",
   ): Promise<ComposerSendSnapshot | null> => {
+    if (snapshot.provider === "axiom") {
+      const before = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      if (
+        !before?.nativeContentScope ||
+        before.nativeContentScope !== snapshot.astreaContentScope ||
+        before.nativeInstanceId !== snapshot.modelSelection.instanceId ||
+        !(await flushAstreaDraft(composerDraftTarget)) ||
+        !sameComposerContent(
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+          before,
+        ) ||
+        currentRouteThreadKeyRef.current !== routeThreadKey
+      )
+        return null;
+    }
     if (!needsCafeSecretAdmission(snapshot.promptText)) return snapshot;
     if (!activeThread || sendInFlightRef.current) return null;
     const capturedThreadKey = routeThreadKey;
@@ -7371,6 +7459,10 @@ export default function ChatView(props: ChatViewProps) {
     const sendAttemptThreadRef = routeThreadRef;
     const sendAttemptThreadKey = routeThreadKey;
     const sendAttemptComposerDraftTarget = composerDraftTarget;
+    const nativeDraftAtSend =
+      !resend && snapshot.astreaContentScope
+        ? useComposerDraftStore.getState().getComposerDraft(sendAttemptComposerDraftTarget)
+        : null;
     const isFirstMessage = !isServerThread || activeThread.messages.length === 0;
 
     // Another pane may have consumed the row while secret references were
@@ -7438,7 +7530,7 @@ export default function ChatView(props: ChatViewProps) {
 
     resend?.onAdmitted();
     setThreadError(threadIdForSend, null);
-    if (!resend) {
+    if (!resend && !nativeDraftAtSend) {
       promptRef.current = "";
       clearComposerDraftContent(sendAttemptComposerDraftTarget);
       composerRef.current?.resetCursorState();
@@ -7447,6 +7539,25 @@ export default function ChatView(props: ChatViewProps) {
 
     let turnStartSucceeded = false;
     let turnSubmitted = false;
+    const settleNativeSubmission = nativeDraftAtSend
+      ? beginAstreaSubmission(sendAttemptComposerDraftTarget)
+      : undefined;
+    const consumeNativeDraft = async () => {
+      if (!nativeDraftAtSend) return;
+      clearActiveComposerContent(nativeDraftAtSend);
+      if (!(await settleNativeSubmission?.(true))) {
+        setThreadError(
+          threadIdForSend,
+          uiText(
+            "AstreaAI could not sync this draft. Keep this page open and retry.",
+            undefined,
+            undefined,
+            uiLocale,
+          ),
+          sendAttemptThreadRef,
+        );
+      }
+    };
     const turnInteractionMode = chatInteractionModeForServer(
       activeThread.environmentId,
       ctxSelectedProvider,
@@ -7541,6 +7652,7 @@ export default function ChatView(props: ChatViewProps) {
       turnSubmitted = true;
       await api.orchestration.dispatchCommand({
         type: "thread.turn.start",
+        ...(snapshot.astreaContentScope ? { astreaContentScope: snapshot.astreaContentScope } : {}),
         commandId: newCommandId(),
         threadId: threadIdForSend,
         ...(snapshot.axiomCommand !== undefined ? { axiomCommand: snapshot.axiomCommand } : {}),
@@ -7579,6 +7691,7 @@ export default function ChatView(props: ChatViewProps) {
         createdAt: messageCreatedAt,
       });
 
+      await consumeNativeDraft();
       // The server admitted this attempt: a retried row is no longer "Sending".
       if (resend) {
         setOptimisticUserMessages((existing) =>
@@ -7608,7 +7721,7 @@ export default function ChatView(props: ChatViewProps) {
         }
       }
       turnStartSucceeded = true;
-    })().catch((err: unknown) => {
+    })().catch(async (err: unknown) => {
       // A failure while preparing settings or files precedes turn submission.
       // Only a lost turn-start response makes delivery itself uncertain.
       const uncertain = turnSubmitted && isIndeterminateTransportError(err);
@@ -7618,13 +7731,25 @@ export default function ChatView(props: ChatViewProps) {
           (message) => message.role === "user" && message.id === messageIdForSend,
         )
       ) {
+        await consumeNativeDraft();
         // The original message already reached the journal. The normal
         // optimistic-preview handoff owns cleanup, with no local retry row.
         return;
       }
+      await settleNativeSubmission?.(false);
       setOptimisticUserMessages((existing) =>
         existing.filter((message) => message.id !== messageIdForSend),
       );
+      if (nativeDraftAtSend && !uncertain) {
+        // The editor still owns an unsent native draft. A second outbox copy
+        // would offer two independent retries of one failed submission.
+        setThreadError(
+          threadIdForSend,
+          uiText("Failed to send message.", undefined, undefined, uiLocale),
+          sendAttemptThreadRef,
+        );
+        return;
+      }
       // Never consult the currently visible composer or use an optimistic
       // React render as a receipt. Even a synchronous rejection, or one that
       // arrives after this pane unmounts, belongs to the exact attempt owner.
@@ -7667,6 +7792,7 @@ export default function ChatView(props: ChatViewProps) {
         setThreadError(threadIdForSend, sendFailureMessage, sendAttemptThreadRef);
       }
     });
+    if (!turnSubmitted) await settleNativeSubmission?.(false);
     if (reservation.pending) reservation.release();
     setSendInFlight(false);
     if (!turnStartSucceeded) {
@@ -7727,7 +7853,13 @@ export default function ChatView(props: ChatViewProps) {
     };
     const source = readSource();
     const controls = readComposerSnapshotForDispatch();
-    if (!source || !controls) return;
+    if (
+      !source ||
+      !controls ||
+      (source.local?.snapshot.astreaContentScope &&
+        source.local.snapshot.astreaContentScope !== controls.astreaContentScope)
+    )
+      return;
     // Local unsent rows are replaced in place; saved rows remain in history.
     const sourceIsLocalRow = source.local !== undefined;
     let transferred = false;
@@ -8329,7 +8461,7 @@ export default function ChatView(props: ChatViewProps) {
           throw new Error("queued item changed");
         }
         stage = "draft";
-        if (draft && draft.images.length > 0) {
+        if (draft && !draft.nativeInstanceId && draft.images.length > 0) {
           const persistableImages = draft.images.filter((image) => !image.persistedAttachmentId);
           const persisted = await Promise.all(
             persistableImages.map(async (image) => ({
@@ -8342,7 +8474,11 @@ export default function ChatView(props: ChatViewProps) {
           );
           store.syncPersistedAttachments(composerDraftTarget, persisted);
         }
-        if (!flushComposerDraftPersistence()) {
+        if (
+          draft?.nativeInstanceId
+            ? !(await flushAstreaDraft(composerDraftTarget))
+            : !flushComposerDraftPersistence()
+        ) {
           throw new Error("draft persistence failed");
         }
         if (
@@ -8370,7 +8506,11 @@ export default function ChatView(props: ChatViewProps) {
         ) {
           throw new Error("beginQueueEdit failed");
         }
-        if (!flushComposerDraftPersistence()) {
+        if (
+          draft?.nativeInstanceId
+            ? !(await flushAstreaDraft(composerDraftTarget))
+            : !flushComposerDraftPersistence()
+        ) {
           store.finishQueueEdit(composerDraftTarget);
           throw new Error("edit persistence failed");
         }
@@ -8412,12 +8552,19 @@ export default function ChatView(props: ChatViewProps) {
                   undefined,
                   uiLocale,
                 )
-              : uiText(
-                  "The current draft could not be saved. Keep it open and retry editing the queue after freeing browser storage.",
-                  undefined,
-                  undefined,
-                  uiLocale,
-                );
+              : draft?.nativeInstanceId
+                ? uiText(
+                    "AstreaAI could not sync this draft. Keep this page open and retry.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+                : uiText(
+                    "The current draft could not be saved. Keep it open and retry editing the queue after freeing browser storage.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  );
         setThreadError(activeThread.id, message);
       } finally {
         setSendInFlight(false);
@@ -8893,6 +9040,23 @@ export default function ChatView(props: ChatViewProps) {
             readWorkspaceEnvironmentDescriptor(settled.environmentId)?.capabilities;
           const useServerQueue = supportsServerFollowUpQueue(targetCapabilities);
 
+          const contentScope = astreaContentScope(matchedProvider);
+          if (
+            (stashDriver === "axiom" || existingDraft?.nativeInstanceId) &&
+            (!useServerQueue || !contentScope || contentScope !== existingDraft?.nativeContentScope)
+          ) {
+            setThreadError(
+              settled.threadId,
+              uiText(
+                "Update Cafe Code and AstreaAI to queue messages with encrypted storage.",
+                undefined,
+                undefined,
+                uiLocale,
+              ),
+              targetRef,
+            );
+            return;
+          }
           if (useServerQueue) {
             const api = readEnvironmentApi(settled.environmentId);
             if (!api) {
@@ -8910,6 +9074,7 @@ export default function ChatView(props: ChatViewProps) {
               );
               await api.orchestration.dispatchCommand({
                 type: "thread.follow-up.enqueue",
+                ...(contentScope ? { astreaContentScope: contentScope } : {}),
                 commandId: newCommandId(),
                 threadId: settled.threadId,
                 itemId: FollowUpQueueItemId.make(newMessageId()),
@@ -9027,7 +9192,9 @@ export default function ChatView(props: ChatViewProps) {
         if (settled.files.length > 0) {
           draftStore.setFiles(settled.draftTarget, settled.files);
         }
-        flushComposerDraftPersistence();
+        if (draftStore.getComposerDraft(settled.draftTarget)?.nativeInstanceId)
+          await flushAstreaDraft(settled.draftTarget);
+        else flushComposerDraftPersistence();
 
         if (
           chatViewMountedRef.current &&
@@ -9065,6 +9232,10 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const persistQueueEditor = () => {
+    if (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.nativeInstanceId) {
+      void flushAstreaDraft(composerDraftTarget);
+      return;
+    }
     if (!flushComposerDraftPersistence())
       toastManager.add({
         type: "error",
@@ -9117,7 +9288,7 @@ export default function ChatView(props: ChatViewProps) {
       .getState()
       .getComposerDraft(composerDraftTarget)?.queueEditingOwner;
     if (!editOwner) return;
-    // Queue rows are persisted in browser storage: prepare before saving.
+    // Prepare before saving to either the native or ordinary follow-up queue.
     const snapshot = await prepareSnapshotCafeSecrets(composerSnapshot);
     if (
       !snapshot ||
@@ -9193,6 +9364,9 @@ export default function ChatView(props: ChatViewProps) {
         );
         await api.orchestration.dispatchCommand({
           type: "thread.follow-up.update",
+          ...(snapshot.astreaContentScope
+            ? { astreaContentScope: snapshot.astreaContentScope }
+            : {}),
           commandId: newCommandId(),
           threadId: activeThread.id,
           itemId: editingServerTarget.id,
@@ -9473,6 +9647,8 @@ export default function ChatView(props: ChatViewProps) {
       !isServerFollowUpQueue ||
       !serverThreadDetailHydrated ||
       !activeThreadId ||
+      threadRevertProvider === "axiom" ||
+      selectedProvider === "axiom" ||
       migratedLegacyQueueKeysRef.current.has(routeThreadKey)
     ) {
       return;
@@ -10527,7 +10703,14 @@ export default function ChatView(props: ChatViewProps) {
 
   // Scheduling is a low-rate independent projection. Stable context keeps
   // token-by-token conversation renders out of its editor/list hot path.
-  const scheduledThreadId = isServerThread ? activeThread?.id : undefined;
+  const scheduledThreadId =
+    isServerThread &&
+    threadRevertProvider !== "axiom" &&
+    selectedProvider !== "axiom" &&
+    activeProviderStatus?.driver !== "axiom" &&
+    !!activeProviderStatus
+      ? activeThread?.id
+      : undefined;
   const scheduledModelSelection = activeThread?.modelSelection;
   const scheduledFollowupsContext = useMemo(
     () =>

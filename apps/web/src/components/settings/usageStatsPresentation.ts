@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@cafecode/contracts";
+import { ASTREAAI_DISPLAY_NAME, type ProviderDriverKind } from "@cafecode/contracts";
 import { uiFormatDateTime, uiFormatNumber, uiText } from "@cafecode/shared/i18n";
 
 // Preserve the established English token grouping, independently of the
@@ -105,6 +105,8 @@ export function formatCompactTokenCount(value: number): string {
 
 export function formatUsageProviderLabel(provider: ProviderDriverKind): string {
   switch (provider) {
+    case "axiom":
+      return ASTREAAI_DISPLAY_NAME;
     case "codex":
       return "Codex";
     case "claudeAgent":

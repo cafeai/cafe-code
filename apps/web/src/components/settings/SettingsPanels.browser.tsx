@@ -91,6 +91,7 @@ import {
   TextGenerationModelSettingsRow,
   useSettingsRestore,
 } from "./SettingsPanels";
+import { OnboardingScreen } from "../OnboardingScreen";
 import { MacKeepAwakeSettings } from "./MacKeepAwakeSettings";
 import { SourceControlSettingsPanel } from "./SourceControlSettings";
 import { CodexDeviceLoginDialog } from "./CodexDeviceLoginDialog";
@@ -3659,7 +3660,7 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
     await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await page.getByRole("radio", { name: "Axiom", exact: true }).click();
+    await page.getByRole("radio", { name: "AstreaAI", exact: true }).click();
     await page.getByRole("button", { name: /^Advanced/ }).click();
     const input = page.getByRole("textbox", { name: /^Instance ID/ });
     await input.fill("invalid id");
@@ -3679,7 +3680,7 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
     await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await page.getByRole("radio", { name: "Axiom", exact: true }).click();
+    await page.getByRole("radio", { name: "AstreaAI", exact: true }).click();
     await page.getByRole("button", { name: /^Advanced/ }).click();
     await page.getByRole("textbox", { name: /^Instance ID/ }).fill("axiom_custom");
     await page.getByLabelText(/Display name/).fill("Work Axiom");
@@ -3716,7 +3717,74 @@ describe("settings panels", () => {
     });
   });
 
-  it("shows the default Axiom account and preserves other accounts through disabling and reset", async () => {
+  it("offers AstreaAI onboarding for the selected native account only when authorized", async (context) => {
+    const owner = settingsFixture(context);
+    const config = createBaseServerConfig();
+    const account: ServerProvider = {
+      instanceId: ProviderInstanceId.make("axiom"),
+      driver: ProviderDriverKind.make("axiom"),
+      enabled: true,
+      installed: true,
+      version: "0.2.4",
+      status: "warning",
+      auth: { status: "unauthenticated" },
+      authActions: { login: true },
+      checkedAt: "2026-05-04T10:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const updateSettings = installProviderAccountSettings({
+      ...config,
+      providers: [{ ...account, installed: false }],
+    });
+    const loginProvider = vi.fn<LocalApi["server"]["loginProvider"]>().mockResolvedValue({
+      instanceId: account.instanceId,
+      provider: account.driver,
+      command: "astreaai",
+      message: "Opened",
+      outcome: "started",
+    });
+    window.nativeApi!.server.loginProvider = loginProvider;
+    await owner.render(
+      <AppAtomRegistryProvider>
+        <OnboardingScreen />
+      </AppAtomRegistryProvider>,
+    );
+    await owner.input(() => page.getByRole("button", { name: "Next", exact: true }).click());
+    await expect
+      .element(page.getByRole("heading", { name: "AstreaAI", exact: true }))
+      .toBeVisible();
+    // Extra install guidance must not push the first providers above the scroll origin.
+    const listHeading = page
+      .getByRole("heading", { name: "Connect a provider", exact: true })
+      .element();
+    const main = page.getByRole("main").element();
+    expect(listHeading.getBoundingClientRect().top + main.scrollTop).toBeGreaterThanOrEqual(
+      main.getBoundingClientRect().top,
+    );
+    const download = page.getByRole("link", { name: "https://ai.astrea.systems/downloads" });
+    const login = page.getByRole("button", { name: "Log in", exact: true });
+    await expect.element(download).toHaveAttribute("href", "https://ai.astrea.systems/downloads");
+    await expect.element(login).not.toBeInTheDocument();
+    setServerConfigSnapshot({
+      ...config,
+      providers: [{ ...account, authActions: { login: false } }],
+    });
+    await expect.element(download).not.toBeInTheDocument();
+    await expect.element(login).not.toBeInTheDocument();
+    setServerConfigSnapshot({ ...config, providers: [account] });
+    await expect.element(login).toBeVisible();
+    setServerConfigSnapshot({ ...config, providers: [{ ...account, enabled: false }] });
+    await expect.element(login).not.toBeInTheDocument();
+    setServerConfigSnapshot({ ...config, providers: [account] });
+    expect(loginProvider).not.toHaveBeenCalled();
+    await owner.input(() => login.click());
+    expect(loginProvider).toHaveBeenCalledExactlyOnceWith({ instanceId: account.instanceId });
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the default AstreaAI account and preserves other accounts through disabling and reset", async () => {
     const base = createBaseServerConfig();
     const targetId = ProviderInstanceId.make("axiom");
     const customId = ProviderInstanceId.make("axiom_custom");
@@ -3755,27 +3823,27 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
     await expect
-      .element(page.getByRole("switch", { name: "Enable Axiom", exact: true }))
+      .element(page.getByRole("switch", { name: "Enable AstreaAI", exact: true }))
       .toBeChecked();
-    await page.getByRole("button", { name: "More actions for Axiom", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for AstreaAI", exact: true }).click();
     await expect
       .element(page.getByRole("menuitem", { name: "Delete provider instance axiom", exact: true }))
       .not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
-    await page.getByRole("switch", { name: "Enable Axiom", exact: true }).click();
+    await page.getByRole("switch", { name: "Enable AstreaAI", exact: true }).click();
     expect(updateSettings.mock.calls[0]?.[0].providerInstances).toEqual({
       axiom: { driver: "axiom", enabled: false },
       [customId]: custom,
     });
     await expect
-      .element(page.getByRole("switch", { name: "Enable Axiom", exact: true }))
+      .element(page.getByRole("switch", { name: "Enable AstreaAI", exact: true }))
       .not.toBeChecked();
     expect(updateClientSettings).not.toHaveBeenCalled();
     await page
-      .getByRole("button", { name: "Reset Axiom provider settings to default", exact: true })
+      .getByRole("button", { name: "Reset AstreaAI provider settings to default", exact: true })
       .click();
     await expect
-      .element(page.getByRole("switch", { name: "Enable Axiom", exact: true }))
+      .element(page.getByRole("switch", { name: "Enable AstreaAI", exact: true }))
       .toBeChecked();
     expect(updateSettings).toHaveBeenCalledTimes(2);
     expect(updateSettings.mock.calls[1]?.[0].providerInstances).toEqual({ [customId]: custom });
@@ -3793,7 +3861,7 @@ describe("settings panels", () => {
     expect(getServerConfig()?.clientSettings).toEqual(expectedFullClientSettings);
   });
 
-  it("adds and manages an Axiom account without legacy provider defaults", async () => {
+  it("adds and manages an AstreaAI account without legacy provider defaults", async () => {
     const instanceId = "axiom_personal";
     const base = createBaseServerConfig();
     const targetId = ProviderInstanceId.make(instanceId);
@@ -3846,15 +3914,18 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
 
-    await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "AstreaAI", exact: true }))
+      .toBeVisible();
     expect(updateSettings).not.toHaveBeenCalled();
     await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await page.getByRole("radio", { name: "Axiom", exact: true }).click();
+    await page.getByRole("radio", { name: "AstreaAI", exact: true }).click();
     await page.getByLabelText(/Display name/).fill("Personal Axiom");
     const advanced = page.getByRole("button", { name: /^Advanced/ });
     await advanced.click();
     await page.getByRole("textbox", { name: /^Instance ID/ }).fill(instanceId);
     const binaryPath = page.getByLabelText("Binary path");
+    await expect.element(binaryPath).toHaveAttribute("placeholder", "astreaai");
     await binaryPath.fill("axiomcli");
     // The submit row moves as Advanced expands. Close it and observe the panel
     // unmount before the single native click. The saved patch below also proves
@@ -3887,11 +3958,13 @@ describe("settings panels", () => {
     await page.getByRole("tab", { name: "Advanced", exact: true }).click();
     await expect.element(page.getByLabelText("Binary path")).toHaveValue("axiomcli");
     await page.getByRole("button", { name: "Back to accounts", exact: true }).click();
-    await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "AstreaAI", exact: true }))
+      .toBeVisible();
     await expect
       .element(
         page.getByRole("button", {
-          name: "Reset Axiom provider settings to default",
+          name: "Reset AstreaAI provider settings to default",
           exact: true,
         }),
       )

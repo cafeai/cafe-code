@@ -485,6 +485,9 @@ const ServerProviderProbePhaseDiagnosticsList = Schema.Array(
 ).check(Schema.isMaxLength(8));
 
 export const ServerProvider = Schema.Struct({
+  // Only an admitted native runtime may accept private draft and history operations.
+  contentStorage: Schema.optional(Schema.Literal("astrea-native")),
+  contentScope: Schema.optional(Schema.String),
   // Routing key for the configured instance this snapshot represents. This
   // is the only stable identity consumers may use for provider routing.
   instanceId: ProviderInstanceId,

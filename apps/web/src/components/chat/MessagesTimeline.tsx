@@ -2806,11 +2806,9 @@ function ResponseFailureTimelineRow({
   const resending = activity.resendingMessageId === row.userMessageId;
   const resent = ctx.resentMessageIds?.has(row.userMessageId) === true;
   const provider =
-    row.provider === "axiom"
-      ? "Axiom"
-      : row.provider && Object.hasOwn(PROVIDER_DISPLAY_NAMES, row.provider)
-        ? PROVIDER_DISPLAY_NAMES[row.provider]
-        : undefined;
+    row.provider && Object.hasOwn(PROVIDER_DISPLAY_NAMES, row.provider)
+      ? PROVIDER_DISPLAY_NAMES[row.provider]
+      : undefined;
   const blocked = row.claudeRefusalKey !== undefined;
   const retry = blocked ? undefined : ctx.onResendUserMessage;
   return (

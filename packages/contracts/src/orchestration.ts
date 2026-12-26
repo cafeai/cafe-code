@@ -65,6 +65,8 @@ export const ORCHESTRATION_WS_METHODS = {
   controlTask: "orchestration.controlTask",
   previewThreadDeletion: "orchestration.previewThreadDeletion",
   hardDeleteThread: "orchestration.hardDeleteThread",
+  astreaDraft: "orchestration.astreaDraft",
+  astreaMigration: "orchestration.astreaMigration",
   setFollowUpEditHold: "orchestration.setFollowUpEditHold",
   markThreadRead: "orchestration.markThreadRead",
   repairAssistantMessageFromProviderJournal:
@@ -307,6 +309,67 @@ export const OrchestrationQueuedFollowUp = Schema.Struct({
   blockedReason: Schema.NullOr(Schema.String),
 });
 export type OrchestrationQueuedFollowUp = typeof OrchestrationQueuedFollowUp.Type;
+
+/** Native draft payloads never enter the durable orchestration command log. */
+export const AstreaDraftContent = Schema.Struct({
+  prompt: Schema.String.check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS)),
+  attachments: Schema.Array(UploadOrPersistedChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
+  modelSelection: Schema.optional(ModelSelection),
+  axiomWebEnabled: Schema.optional(Schema.Boolean),
+  axiomCommand: Schema.optional(AxiomCommand),
+  axiomMcpRevision: Schema.optional(AxiomMcpRevision),
+  queueEditingItemId: Schema.optional(FollowUpQueueItemId),
+  queueEditingRevision: Schema.optional(PositiveInt),
+});
+export type AstreaDraftContent = typeof AstreaDraftContent.Type;
+
+const astreaDraftScope = {
+  contentScope: Schema.optional(Schema.String),
+  instanceId: ProviderInstanceId,
+  threadId: ThreadId,
+  slot: Schema.Literals(["draft", "queueBackup"]),
+};
+export const AstreaDraftInput = Schema.Union([
+  Schema.Struct({ ...astreaDraftScope, action: Schema.Literal("load") }),
+  Schema.Struct({
+    ...astreaDraftScope,
+    action: Schema.Literal("save"),
+    revision: NonNegativeInt,
+    draft: AstreaDraftContent,
+  }),
+  Schema.Struct({
+    ...astreaDraftScope,
+    action: Schema.Literal("delete"),
+    revision: NonNegativeInt,
+  }),
+]);
+export type AstreaDraftInput = typeof AstreaDraftInput.Type;
+export const AstreaDraftResult = Schema.Struct({
+  legacy: Schema.optional(Schema.Literal(true)),
+  revision: NonNegativeInt,
+  draft: Schema.NullOr(AstreaDraftContent),
+});
+export type AstreaDraftResult = typeof AstreaDraftResult.Type;
+
+export const AstreaMigrationInput = Schema.Struct({
+  threadId: ThreadId,
+  instanceId: ProviderInstanceId,
+  contentScope: Schema.String,
+  action: Schema.Literals(["preview", "migrate"]),
+  confirmation: Schema.optional(Schema.String),
+});
+export type AstreaMigrationInput = typeof AstreaMigrationInput.Type;
+
+export const AstreaMigrationResult = Schema.Struct({
+  state: Schema.Literals(["ready", "blocked", "native", "migrated"]),
+  eventCount: NonNegativeInt,
+  messageCount: NonNegativeInt,
+  attachmentCount: NonNegativeInt,
+  confirmation: Schema.optional(Schema.String),
+});
+export type AstreaMigrationResult = typeof AstreaMigrationResult.Type;
 
 export const FollowUpEditHoldInput = Schema.Struct({
   threadId: ThreadId,
@@ -1301,6 +1364,7 @@ const ProjectDeleteCommand = Schema.Struct({
 });
 
 const ThreadCreateCommand = Schema.Struct({
+  astreaContentScope: Schema.optional(Schema.String),
   type: Schema.Literal("thread.create"),
   commandId: CommandId,
   threadId: ThreadId,
@@ -1587,6 +1651,7 @@ export const ThreadTurnStartCommand = Schema.Struct({
 });
 
 const ClientThreadTurnStartCommand = Schema.Struct({
+  astreaContentScope: Schema.optional(Schema.String),
   type: Schema.Literal("thread.turn.start"),
   axiomCommand: Schema.optional(AxiomCommand),
   axiomWebEnabled: Schema.optional(Schema.Boolean),
@@ -1664,6 +1729,7 @@ const ThreadTurnSteerCommand = Schema.Struct({
 });
 
 const ClientThreadTurnSteerCommand = Schema.Struct({
+  astreaContentScope: Schema.optional(Schema.String),
   type: Schema.Literal("thread.turn.steer"),
   axiomCommand: Schema.optional(AxiomCommand),
   axiomWebEnabled: Schema.optional(Schema.Boolean),
@@ -1839,6 +1905,7 @@ const ThreadFollowUpCommandCommonFields = {
 } as const;
 
 export const ClientThreadFollowUpEnqueueCommand = Schema.Struct({
+  astreaContentScope: Schema.optional(Schema.String),
   type: Schema.Literal("thread.follow-up.enqueue"),
   ...ThreadFollowUpCommandCommonFields,
   attachments: Schema.Array(UploadChatAttachment).check(
@@ -1865,6 +1932,7 @@ export const ThreadFollowUpEnqueueCommand = Schema.Struct({
 });
 
 export const ClientThreadFollowUpUpdateCommand = Schema.Struct({
+  astreaContentScope: Schema.optional(Schema.String),
   type: Schema.Literal("thread.follow-up.update"),
   ...ThreadFollowUpCommandCommonFields,
   expectedRevision: PositiveInt,
@@ -3169,6 +3237,14 @@ export const OrchestrationRpcSchemas = {
   hardDeleteThread: {
     input: ThreadHardDeleteInput,
     output: ThreadHardDeleteResult,
+  },
+  astreaDraft: {
+    input: AstreaDraftInput,
+    output: AstreaDraftResult,
+  },
+  astreaMigration: {
+    input: AstreaMigrationInput,
+    output: AstreaMigrationResult,
   },
   setFollowUpEditHold: {
     input: FollowUpEditHoldInput,

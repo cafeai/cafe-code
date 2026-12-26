@@ -28,6 +28,8 @@ const requestHeaders = new Set([
   "if-modified-since",
   "x-cafe-attachment-name",
   "x-cafe-thread-id",
+  "x-cafe-provider-instance",
+  "x-cafe-content-scope",
   "x-cafe-attachment-lifecycle",
 ]);
 const responseHeaders = new Set([

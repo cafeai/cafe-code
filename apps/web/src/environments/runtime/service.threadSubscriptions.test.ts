@@ -6,6 +6,7 @@ import {
   MessageId,
   OrchestrationThreadDetailSnapshot,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   THREAD_DETAIL_SNAPSHOT_CHUNK_RAW_BYTES,
@@ -96,7 +97,9 @@ vi.mock("./catalog", () => ({
     }),
   },
   useSavedEnvironmentRuntimeStore: {
+    subscribe: () => () => {},
     getState: () => ({
+      byId: {},
       ensure: vi.fn(),
       patch: vi.fn(),
       clear: vi.fn(),
@@ -399,6 +402,60 @@ describe("retainThreadDetailSubscription", () => {
     useStore.setState({ activeEnvironmentId: null, environmentStateById: {} });
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("retires private AstreaAI transcripts and rejects old callbacks after account changes", async () => {
+    const { useStore } = await import("../../store");
+    const { applyProvidersUpdated } = await import("../../rpc/serverState");
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("private");
+    const instanceId = ProviderInstanceId.make("private-account");
+    const stop = environmentService.startEnvironmentConnectionService(new QueryClient());
+    const connection = mockCreateEnvironmentConnection.mock.calls[0]![0];
+    const shell = makeThreadShellSnapshot({ threadId });
+    const selection = { instanceId, model: "native" };
+    const selected = { ...shell.threads[0]!, title: "private-title", modelSelection: selection };
+    const provider = {
+      driver: ProviderDriverKind.make("axiom"),
+      instanceId,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: "test",
+      checkedAt: "2026-04-13T00:00:00.000Z",
+      models: [],
+      skills: [],
+      slashCommands: [],
+      auth: { status: "authenticated" },
+      contentStorage: "astrea-native",
+      contentScope: "scope-one",
+    } as const;
+    applyProvidersUpdated({ providers: [provider] });
+    connection.syncShellSnapshot({ ...shell, threads: [selected] }, environmentId);
+    const release = environmentService.retainThreadDetailSubscription(environmentId, threadId);
+    const emit = mockSubscribeThread.mock.calls[0]![1];
+    const detail = {
+      ...makeThreadDetail({ threadId, sessionStatus: "ready" }),
+      session: null,
+      modelSelection: selection,
+      title: "private-title",
+    };
+    const state = () => useStore.getState().environmentStateById[environmentId]!;
+    try {
+      emit({ kind: "snapshot", snapshot: { snapshotSequence: 2, thread: detail } });
+      expect(state().messageWindowByThreadId[threadId]).toBeDefined();
+      applyProvidersUpdated({ providers: [{ ...provider, auth: { status: "unauthenticated" } }] });
+      expect(state().messageWindowByThreadId[threadId]).toBeUndefined();
+      expect(state().threadShellById[threadId]?.title).toBe("AstreaAI");
+      expect(state().sidebarThreadSummaryById[threadId]?.title).toBe("AstreaAI");
+      emit({ kind: "snapshot", snapshot: { snapshotSequence: 3, thread: detail } });
+      expect(state().messageWindowByThreadId[threadId]).toBeUndefined();
+      applyProvidersUpdated({ providers: [{ ...provider, contentScope: "scope-two" }] });
+      expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      stop();
+    }
   });
 
   it("preserves a parked composer and queue edit when archive or Trash removes the shell", async () => {

@@ -3,7 +3,7 @@ import { axiomContractInitializeResponse } from "./axiomAcpContractFixture.ts";
 // Test-only ACP peer. Desktop state stays in its fixture-owned temporary root;
 // it never reads provider configuration, credentials or user files.
 import { createInterface } from "node:readline";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 // Native provider filesystem boundary: retain no-follow descriptors, bigint identity and exact namespace ownership.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -23,6 +23,7 @@ let accountState =
     : "valid";
 const loginMethods: string[] = [];
 const runtimeInstanceId = randomUUID();
+const acceptedPrompts = new Set<string>();
 let sessionId = randomUUID();
 let cwd = "";
 let agent = {
@@ -266,12 +267,51 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     writeFileSync(join(fixtureRoot!, "login-methods.json"), JSON.stringify(loginMethods));
   }
   switch (method) {
-    case "initialize":
-      result(
-        id,
-        axiomContractInitializeResponse(runtimeInstanceId, desktop ? "desktop-chat" : "cli"),
+    case "initialize": {
+      const response = axiomContractInitializeResponse(
+        runtimeInstanceId,
+        desktop ? "desktop-chat" : "cli",
       );
+      if (scenario === "thread-binding") {
+        Object.assign(response.agentCapabilities._meta.axiom.features, {
+          threadBinding: 1,
+          cafeContent: 1,
+          mediaRanges: 1,
+        });
+      }
+      result(id, response);
       break;
+    }
+    case "_axiom/thread/binding": {
+      const { action, accountId, profileId, creationId } = params;
+      if (scenario !== "thread-binding" || accountId !== "fixture-account") {
+        reject(id, "Unowned binding");
+        break;
+      }
+      if (action.kind === "reserve") {
+        if (action.cwd !== fixtureRoot || cwd) {
+          reject(id, "Unexpected reserve");
+          break;
+        }
+        cwd = realpathSync(fixtureRoot!);
+        agent.workingDirectory = cwd;
+        agent.defaultWorkingDirectory = cwd;
+        persist();
+      } else if (action.threadId !== sessionId) {
+        reject(id, "Substituted thread");
+        break;
+      }
+      result(id, {
+        accountId,
+        profileId,
+        creationId,
+        threadId: sessionId,
+        ...(action.kind === "lookup" && acceptedPrompts.has(action.clientItemId)
+          ? { item: { itemId: "fixture-user", turnId: lastNativeTurn, status: "completed" } }
+          : {}),
+      });
+      break;
+    }
     case "_axiom/desktop/bootstrap":
       if (!desktop) {
         reject(id, "Desktop bootstrap requires desktop-chat");
@@ -310,7 +350,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         login: {
           loginId: "fixture-native-login",
           browserOpened: false,
-          authorizationUrl: `https://${scenario === "login-invalid-url" ? "untrusted.example" : "auth.axiom.stream"}/native/authorize?authorization_id=fixture&state=fixture-private-authorization-state`,
+          authorizationUrl: `https://${scenario === "login-invalid-url" ? "untrusted.example" : "auth.ai.astrea.systems"}/native/authorize?authorization_id=fixture&state=fixture-private-authorization-state`,
         },
       });
       break;
@@ -385,6 +425,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           if (typeof saved.thinking === "string") thinking = saved.thinking;
         } else cwd = params.cwd;
       } else if (desktop) {
+        if (params._meta?.axiom?.temporary === true) {
+          reject(id, "Desktop new must be persistent");
+          break;
+        }
+        if (scenario === "temporary-session") sessionId = "10000000-0000-8000-8000-000000000001";
         if (params.cwd !== fixtureRoot) {
           reject(id, "Desktop new requires bootstrap cwd");
           break;
@@ -503,7 +548,38 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         if (params.action.kind === "select") mcp.selectedTools = params.action.tools;
         mcp.revision++;
       }
-      result(id, mcp);
+      result(id, {
+        ...mcp,
+        remoteSupported: true,
+        v3Supported: false,
+        servers: mcp.servers.map((server) => ({
+          ...server,
+          toolCount: server.tools.length,
+          supportsResources: false,
+        })),
+        ...(mcp.selectedTools.length > 0 && {
+          serverSelections: Object.fromEntries(
+            mcp.servers
+              .filter((server) => server.tools.some(({ name }) => mcp.selectedTools.includes(name)))
+              .map((server) => [server.name, { mode: "include", tools: mcp.selectedTools }]),
+          ),
+        }),
+        ...(scenario === "hidden-mcp" && {
+          servers: [
+            {
+              name: "partial",
+              command: "fixture",
+              args: [],
+              enabled: true,
+              environmentKeys: [],
+              tools: [],
+              toolCount: 600,
+              status: "tested",
+            },
+          ],
+          serverSelections: { partial: { mode: "all" } },
+        }),
+      });
       break;
     }
     case "_axiom/security/prewarm":
@@ -530,6 +606,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     }
     case "session/prompt": {
+      if (scenario === "thread-binding") acceptedPrompts.add(params._meta?.axiom?.clientItemId);
       if (
         desktop &&
         (params._meta?.axiom?.agentRevision !== agent.revision ||
@@ -545,6 +622,52 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       lastNativeTurn = nativeTurn;
       pending = { id, prompt, nativeTurn, webEnabled: params._meta?.axiom?.webEnabled === true };
       activity({ kind: "active_turn_changed", turnId: nativeTurn });
+      if (scenario === "thread-binding" && prompt === "generated resources") {
+        const [file, image] = params._meta.axiom.attachments;
+        if (
+          file?.file?.data !== Buffer.from("private-file").toString("base64") ||
+          image?.image?.data !== Buffer.from("private-image").toString("base64")
+        ) {
+          reject(id, "Invalid fixture attachment");
+          break;
+        }
+        for (const kind of ["image", "video"]) {
+          const callId = "native-" + kind;
+          notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: callId,
+              title: "Generate " + kind,
+              status: "pending",
+            },
+          });
+          for (let repeat = 0; repeat < 2; repeat++) {
+            notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: callId,
+                rawOutput: {
+                  [kind + "Resource"]: {
+                    callId,
+                    sha256: createHash("sha256")
+                      .update("generated-" + kind)
+                      .digest("hex"),
+                    mimeType: kind === "image" ? "image/png" : "video/mp4",
+                    width: 128,
+                    height: 96,
+                  },
+                },
+              },
+            });
+          }
+          notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" },
+          });
+        }
+      }
       if (prompt.includes("legacy native failure")) {
         notify("session/update", {
           sessionId,

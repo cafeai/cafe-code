@@ -1,8 +1,8 @@
 import type * as AcpSchema from "effect-acp/schema";
 
 /**
- * Independent public protocol fixture, reviewed 2026-12-12 against AxiomCLI
- * 0.1.37 / axiom-desktop dev 4d3e819. This is the installed native initialize
+ * Independent public protocol fixture, reviewed 2026-12-25 against AstreaAI CLI
+ * 0.2.4 / axiom-desktop 54bcd139. This is the installed native initialize
  * response captured with isolated XDG roots, --no-keychain-ui and a nonproduction
  * loopback service origin. No account, prompt, credential or provider inference
  * is involved. The runtime UUID is replaced with a synthetic identity.
@@ -24,9 +24,9 @@ export const AXIOM_CURRENT_INITIALIZE_RESPONSE = {
       axiom: {
         protocolVersion: "0.2",
         features: {
-          desktopChat: 1,
+          desktopChat: 2,
           desktopAgent: 1,
-          desktopMcp: 2,
+          desktopMcp: 3,
           localPayload: 2,
           threadCatalog: 1,
           timeline: 2,
@@ -44,20 +44,22 @@ export const AXIOM_CURRENT_INITIALIZE_RESPONSE = {
           videoGeneration: 0,
           videoResources: 1,
           steering: 1,
-          messageRevision: 1,
+          messageRevision: 2,
           attachments: 2,
+          excludePreviousAttachments: 1,
           compaction: 1,
           activity: 2,
           commandInvocation: 1,
           sessionContinuation: 1,
           composer: 1,
+          feedback: 1,
         },
         runtimeInstanceId: "10000000-0000-4000-8000-000000000001",
       },
     },
   },
   authMethods: [],
-  agentInfo: { name: "axiomcli", title: "AxiomCLI", version: "0.1.37" },
+  agentInfo: { name: "axiomcli", title: "AstreaAI CLI", version: "0.2.4" },
 } satisfies AcpSchema.InitializeResponse;
 
 /** The native CLI frontend withholds desktop MCP but keeps its other metadata.
@@ -75,7 +77,10 @@ export const axiomContractInitializeResponse = (
         runtimeInstanceId,
         features: {
           ...AXIOM_CURRENT_INITIALIZE_RESPONSE.agentCapabilities._meta.axiom.features,
-          desktopMcp: frontend === "desktop-chat" ? 2 : 0,
+          desktopMcp:
+            frontend === "desktop-chat"
+              ? AXIOM_CURRENT_INITIALIZE_RESPONSE.agentCapabilities._meta.axiom.features.desktopMcp
+              : 0,
         },
       },
     },

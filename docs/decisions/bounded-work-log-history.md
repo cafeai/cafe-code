@@ -39,7 +39,7 @@ path, a search, a task's own text or a public summary. Without that line a
 command which left the live window reads only "Command run". The server turns
 control characters into spaces and masks bearer, `sk-` and `npm_` tokens. It
 never sends a tool's output or error, approval text or diagnostic payloads.
-OpenCode, Grok and Axiom can save output as a tool's `detail`; the query
+OpenCode, Grok and AstreaAI can save output as a tool's `detail`; the query
 recognizes that and names the request instead. Whoever receives the line can
 already open the full row. The reader treats the line as text that may be cut
 short, so it offers no file action or failure details from it.

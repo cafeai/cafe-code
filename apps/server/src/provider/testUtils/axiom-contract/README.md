@@ -1,17 +1,18 @@
-# Axiom public contract fixture
+# AstreaAI public contract fixture
 
 `../axiomAcpContractFixture.ts` is an independent initialization response from
-AxiomCLI 0.1.37, reviewed against axiom-desktop `4d3e819` on 2026-12-12. Runtime
+AstreaAI CLI 0.2.4, reviewed against axiom-desktop `54bcd139` on 2026-12-25. Runtime
 UUIDs are synthetic. It includes no account state, credentials, history, prompts,
 inference or service traffic.
 
-The ordinary Axiom adapter peer uses this fixture, rather than inventing versions
-or importing Cafe's requested capabilities. Default negotiation tests admit this
-response for both supported frontends, exercise the reviewed v1/v2 compatibility
-cases and reject missing, obsolete and unknown required contracts. The peer's
+The ordinary AstreaAI adapter peer uses this fixture independently of Cafe's
+requested capabilities. Default negotiation tests admit this response for both
+supported frontends, exercise desktopChat v1–2 and desktopMcp v1–3, and reject
+missing, obsolete and unknown required contracts. Cafe requests saved chats
+and the v2 MCP subset. The peer's
 MCP, command and terminal-response scenarios separately qualify those behaviors.
 
-When updating Axiom compatibility:
+When updating AstreaAI compatibility:
 
 1. Review native `FeatureVersions::all`, `ExtensionState::negotiate` and
    `sessions::initialize` in the owning axiom-desktop source. Read each changed
@@ -24,8 +25,8 @@ When updating Axiom compatibility:
 3. Update the public fixture and supported-version policy independently. Update
    the relevant MCP/command/failure fixtures and refusal cases for changed wire
    behavior. Missing security evidence or unknown required versions stay denied.
-4. Run the ordinary Axiom test files and the opt-in native qualification in the
-   coordinator's normal validation phase. Update the provider guide and Axiom
+4. Run the ordinary AstreaAI test files and the opt-in native qualification in the
+   coordinator's normal validation phase. Update the provider guide and AstreaAI
    architecture instructions with the reviewed versions and limitations.
 
 Default tests do not launch an installed provider, depend on a neighboring

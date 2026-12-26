@@ -7,6 +7,7 @@ import {
   MAX_INLINE_RENDER_PLUGIN_BYTES,
 } from "./devicePreferences.ts";
 import {
+  AxiomSettings,
   ClientSettingsPatch,
   ClientSettingsSchema,
   CLAUDE_MAX_CONCURRENT_SUBAGENTS,
@@ -31,7 +32,15 @@ import {
 
 const decodeClientSettings = Schema.decodeSync(ClientSettingsSchema);
 
-describe("default Axiom account", () => {
+describe("default AstreaAI account", () => {
+  it("distinguishes automatic discovery from an explicit CLI name or path", () => {
+    const decode = Schema.decodeSync(AxiomSettings);
+    expect(decode({}).binaryPath).toBe("");
+    expect(decode({ binaryPath: "   " }).binaryPath).toBe("");
+    for (const binaryPath of ["astreaai", "astrea", "axiomcli", "/custom/bin/astreaai"]) {
+      expect(decode({ binaryPath }).binaryPath).toBe(binaryPath);
+    }
+  });
   it.each([{}, { providerInstances: {} }])(
     "supplies the account for missing or empty saved instances",
     (input) => {

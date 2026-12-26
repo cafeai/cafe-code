@@ -43,6 +43,7 @@ describe("usageStatsPresentation", () => {
   });
 
   it("formats known providers and explains unknown models without pricing them", () => {
+    expect(formatUsageProviderLabel(ProviderDriverKind.make("axiom"))).toBe("AstreaAI");
     expect(formatUsageProviderLabel(CODEX)).toBe("Codex");
     expect(formatUsageProviderLabel(CLAUDE)).toBe("Claude");
     expect(formatUsageProviderLabel(ProviderDriverKind.make("custom_driver"))).toBe(

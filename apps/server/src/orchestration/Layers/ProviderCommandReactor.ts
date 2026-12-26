@@ -52,6 +52,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { readAstreaOwner, isAstreaSelection } from "../../provider/astreaPrivacy.ts";
 import { makeDrainableWorker, type DrainableWorker } from "@cafecode/shared/DrainableWorker";
 
 import { resolveThreadWorkspaceCwd, resolveThreadWorkspaceDirectories } from "../workspaceCwd.ts";
@@ -571,6 +572,9 @@ function isRejectedGrokInterjectFailure(cause: Cause.Cause<unknown>): boolean {
 function isChangedAxiomSteerSettingsFailure(cause: Cause.Cause<unknown>): boolean {
   const error = findProviderAdapterRequestError(cause);
   const details = [
+    "AstreaAI web consent changed. Deliver as a new turn.",
+    "AstreaAI MCP settings changed. Deliver as a new turn.",
+    // A long-running daemon from before the rename can still own this turn.
     "Axiom web consent changed; deliver as a new turn.",
     "Axiom MCP settings changed; deliver as a new turn.",
   ];
@@ -2180,7 +2184,7 @@ const make = Effect.gen(function* () {
       hasPriorVisibleMessagesForSession;
     if (options?.forbidWorkspaceContextBootstrap === true && workspaceContextBootstrap) {
       return yield* new ProviderAdapterRequestError({
-        provider: "Axiom",
+        provider: "axiom",
         method: "_axiom/session/command",
         detail:
           "Send an ordinary message before running a native command in this copied or continued chat.",
@@ -2760,7 +2764,7 @@ const make = Effect.gen(function* () {
       // A local command cannot deliver copied model context or consume its
       // pending marker. Keep the bootstrap for the next ordinary prompt.
       return yield* new ProviderAdapterRequestError({
-        provider: "Axiom",
+        provider: "axiom",
         method: "_axiom/session/command",
         detail:
           "Send an ordinary message before running a native command in this copied or continued chat.",
@@ -3746,7 +3750,11 @@ const make = Effect.gen(function* () {
 
       const isFirstUserMessageTurn =
         thread.messages.filter((entry) => entry.role === "user").length === 1;
-      if (isFirstUserMessageTurn) {
+      if (
+        isFirstUserMessageTurn &&
+        !isAstreaSelection(sql, thread.modelSelection.instanceId) &&
+        !(yield* readAstreaOwner(sql, thread.id).pipe(Effect.orElseSucceed(() => true)))
+      ) {
         // Title labels are optional presentation. Even resolving their
         // working directory belongs inside the best-effort fiber; it must never
         // block the required session preparation or prevent its failure report.

@@ -1,4 +1,5 @@
 import {
+  ASTREAAI_DISPLAY_NAME,
   AxiomSettings,
   ProviderDriverKind,
   type ServerProvider,
@@ -7,6 +8,10 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { makeAstreaThreadStore } from "../astreaThreadStore.ts";
+import { astreaContentScope, registerAstreaContent } from "../astreaContent.ts";
 import { historyDigest, makeNativeHistory } from "../nativeHistory.ts";
 import { axiomAccountKey } from "../acp/AxiomAcpSupport.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +22,7 @@ import { ServerConfig } from "../../config.ts";
 import { makeAxiomTextGeneration } from "../../textGeneration/AxiomTextGeneration.ts";
 import {
   axiomAccountRateLimitsFromBilling,
+  axiomCompatibilityMessage,
   axiomConfigurationKey,
   axiomDefaultThinkingLevel,
   AxiomBilling,
@@ -110,7 +116,7 @@ export type AxiomDriverEnv =
   | ServerConfig;
 export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
   driverKind: DRIVER,
-  metadata: { displayName: "Axiom", supportsMultipleInstances: true },
+  metadata: { displayName: ASTREAAI_DISPLAY_NAME, supportsMultipleInstances: true },
   configSchema: AxiomSettings,
   defaultConfig: () => decodeSettings({}),
   create: ({
@@ -125,8 +131,25 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
     Effect.gen(function* () {
       const server = yield* ServerConfig;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const database = yield* Effect.serviceOption(SqlClient.SqlClient);
       const processEnvironment =
         admittedEnvironment ?? mergeProviderInstanceEnvironment(environment);
+      const scope = historyDigest([
+        axiomConfigurationKey(config, environment),
+        processEnvironment.HOME,
+        processEnvironment.USERPROFILE,
+        processEnvironment.AXIOM_HOME,
+      ]);
+      // Include both Cafe's profile and the effective native storage roots.
+      // Do not send paths, configuration or raw environment values over ACP.
+      const profileId = historyDigest([
+        "astrea-profile-v1",
+        server.stateDir,
+        instanceId,
+        scope,
+        processEnvironment.XDG_DATA_HOME,
+        processEnvironment.XDG_CONFIG_HOME,
+      ]);
       const continuationIdentity = defaultProviderContinuationIdentity({
         driverKind: DRIVER,
         instanceId,
@@ -135,7 +158,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
       const initial = (checkedAt: string): ServerProvider => ({
         instanceId,
         driver: DRIVER,
-        displayName: displayName ?? "Axiom",
+        displayName: displayName ?? ASTREAAI_DISPLAY_NAME,
         ...(accentColor ? { accentColor } : {}),
         continuation: { groupKey: continuationIdentity.continuationKey },
         enabled,
@@ -148,7 +171,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
         slashCommands: [],
         skills: [],
         runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
-        message: "Checking the configured native AxiomCLI.",
+        message: "Checking the configured native AstreaAI CLI.",
       });
       const readAxiomAccountRateLimits = (
         client: Effect.Success<ReturnType<typeof makeAxiomBackgroundControl>>["client"],
@@ -182,12 +205,27 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             billingStatus,
           });
         });
+      const observeAccount = Option.isSome(database)
+        ? yield* registerAstreaContent({
+            sql: database.value,
+            instanceId,
+            profileId,
+            enabled,
+            open: makeAxiomBackgroundControl(config, server.stateDir, processEnvironment).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.map(({ client, extension }) => ({
+                request: client.raw.request,
+                features: extension.features,
+              })),
+            ),
+          })
+        : () => Effect.void;
       let lastAuthenticatedAccountId: string | null = null;
       const checkProvider = Effect.gen(function* () {
         const base = initial(yield* timestamp);
         if (!enabled) {
           lastAuthenticatedAccountId = null;
-          return { ...base, message: "Axiom is disabled." };
+          return { ...base, message: "AstreaAI is disabled." };
         }
         return yield* Effect.gen(function* () {
           const { client, initialized, extension } = yield* makeAxiomBackgroundControl(
@@ -217,18 +255,36 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             after.status.account?.id !== status.account?.id
           ) {
             lastAuthenticatedAccountId = null;
+            yield* observeAccount(null);
             return {
               ...base,
               installed: true,
-              message: "Axiom's native account changed; refresh this provider.",
+              message: "AstreaAI's native account changed. Refresh this provider.",
             };
           }
           lastAuthenticatedAccountId = authenticated ? status.account.id : null;
+          const compatibleStorage =
+            extension.features.cafeContent === 1 && extension.features.threadBinding === 1;
+          yield* observeAccount(compatibleStorage ? lastAuthenticatedAccountId : null);
           return {
             ...base,
             installed: true,
             version: initialized.agentInfo?.version ?? null,
             ...axiomAccountHealth(status),
+            ...(authenticated && Option.isSome(database) && compatibleStorage
+              ? {
+                  contentStorage: "astrea-native" as const,
+                  contentScope: astreaContentScope({
+                    profileId,
+                    accountKey: axiomAccountKey(status.account.id),
+                  }),
+                }
+              : authenticated && !compatibleStorage
+                ? {
+                    status: "warning" as const,
+                    message: "Update AstreaAI CLI to enable encrypted Cafe chats.",
+                  }
+                : {}),
             authActions: { login: true },
             models,
             ...(accountRateLimits ? { accountRateLimits } : {}),
@@ -236,6 +292,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
         }).pipe(
           Effect.timeout(15_000),
           Effect.scoped,
+          Effect.onError(() => observeAccount(null)),
           Effect.catchCause((cause) =>
             Effect.succeed({
               ...base,
@@ -249,7 +306,8 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
               ),
               status: "error" as const,
               message:
-                "Could not qualify AxiomCLI. Check the configured executable, compatible version and native sign-in.",
+                axiomCompatibilityMessage(cause) ??
+                "Could not qualify AstreaAI CLI. Check the configured executable, compatible version and native sign-in.",
             }),
           ),
         );
@@ -284,10 +342,12 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
               .pipe(Effect.flatMap((value) => decodeAxiom(AxiomAccount, value)));
             if (status.state !== "valid" || !status.account) {
               lastAuthenticatedAccountId = null;
+              yield* observeAccount(null);
               return null;
             }
             if (lastAuthenticatedAccountId !== status.account.id) {
               lastAuthenticatedAccountId = null;
+              yield* observeAccount(null);
               return null;
             }
             const rateLimits = yield* readAxiomAccountRateLimits(client, extension, checkedAt);
@@ -299,6 +359,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
               after.status.account?.id !== status.account.id
             ) {
               lastAuthenticatedAccountId = null;
+              yield* observeAccount(null);
               return null;
             }
             return rateLimits;
@@ -336,7 +397,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             new ProviderDriverError({
               driver: DRIVER,
               instanceId,
-              detail: "Could not initialize Axiom provider discovery.",
+              detail: "Could not initialize AstreaAI provider discovery.",
             }),
         ),
       );
@@ -345,14 +406,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
         instanceId,
         descendants: false,
         validId: (id) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/.test(id),
-        scope: Effect.succeed(
-          historyDigest([
-            axiomConfigurationKey(config, environment),
-            processEnvironment.HOME,
-            processEnvironment.USERPROFILE,
-            processEnvironment.AXIOM_HOME,
-          ]),
-        ),
+        scope: Effect.succeed(scope),
         remove: (target) =>
           Effect.scoped(
             Effect.gen(function* () {
@@ -369,10 +423,23 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
           ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
       });
       const adapter = yield* makeAxiomAdapter(config, {
+        ...(Option.isSome(database)
+          ? {
+              sql: database.value,
+              threadStore: makeAstreaThreadStore({
+                sql: database.value,
+                instanceId,
+                scope,
+                profileId,
+              }),
+            }
+          : {}),
         nativeHistory,
         instanceId,
         environment: processEnvironment,
-        onAccountChanged: (snapshot.refreshAfterAccountChange ?? snapshot.refresh).pipe(
+        onSessionAccountInvalidated: observeAccount(null),
+        onAccountChanged: observeAccount(null).pipe(
+          Effect.andThen(snapshot.refreshAfterAccountChange ?? snapshot.refresh),
           Effect.asVoid,
         ),
         configurationKey: axiomConfigurationKey(config, environment),

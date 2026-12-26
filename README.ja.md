@@ -1,7 +1,7 @@
 # Cafe Code
 
 コーディングエージェントと落ち着いて作業するためのデスクトップ・ブラウザーアプリ。
-Codex、Claude Code、Gemini、Grok Build、OpenCode、Axiom を自分のサブスクリプションのまま並べて使えます。
+Codex、Claude Code、Gemini、Grok Build、OpenCode、AstreaAI を自分のサブスクリプションのまま並べて使えます。
 タブ、分割ペイン、エンドツーエンド暗号化のリモート接続、離席しても止まらないセッション実行に対応しています。
 
 Made in Japan with love. [English](README.md)
@@ -14,7 +14,7 @@ _現在のソース版 UI に架空のプロジェクトと会話を表示して
 
 多くのエージェントツールは単一ベンダーのアプリに閉じ込めるか、チャット欄にエディター丸ごとをくっつけます。Cafe はどちらも採りません。
 
-- **ネイティブランタイムをそのまま使う。** Codex、Claude Code、Gemini、Grok Build、OpenCode、Axiom と、それぞれのネイティブプロトコル・自分のアカウント・CLI で接続します。各プロバイダー本来のスキル、スラッシュコマンド、サブエージェント、承認フローがそのまま残ります。
+- **ネイティブランタイムをそのまま使う。** Codex、Claude Code、Gemini、Grok Build、OpenCode、AstreaAI と、それぞれのネイティブプロトコル・自分のアカウント・CLI で接続します。各プロバイダー本来のスキル、スラッシュコマンド、サブエージェント、承認フローがそのまま残ります。
 - **Full access の単一ワークフロー。** 現在のチャットはすべて Full access で動きます。Build/Plan の切替や Cafe 独自の権限ラッパーを廃止し、各プロバイダーの ask/deny ルールとライブ承認を正としています。
 - **エディターもターミナルも内蔵しない。** 使い慣れたエディターとシェルを隣に置いてください。Cafe はローカルファイルを既定のエディターやファイラーで開くだけに徹します。
 - **見た目より正確な状態表示。** キュー受付とモデルの実際の取り込みを区別し、古いクォータ取得値は履歴として明示し、結果が不確かな操作は裏で勝手に再試行せず止まります。
@@ -74,7 +74,7 @@ Codex と Claude ではインタラクティブな HTML 可視化や外部 MCP A
 | Gemini       | [Antigravity CLI](https://antigravity.google/docs/install?tab=cli) を導入し、設定画面の **Log in** または `agy acp --login`。 | クロス OS プライベートホーム、リモート OAuth とアカウント確認、思考レベル、ステアリング、ファイル添付、`/usage` クォータ、スケジュール、MCP、Atrium。  |
 | Grok Build   | [Grok Build](https://docs.x.ai/build/overview) を導入し、設定画面の **Log in** または `grok login`。                          | Early Access の ACP 統合、デバイスコード認証、ワンクリック CLI 更新、プライベートホーム、セッション内モデル/推論切替、思考要約、ステアリング、利用枠。 |
 | OpenCode     | [OpenCode](https://opencode.ai/docs/) と上流プロバイダーを設定、または既存サーバーに接続。                                    | ローカル実行とリモートサーバー接続、ステップ単位のコスト推定、コンテキスト使用率、ローカル実行時の管理 MCP。                                           |
-| Axiom        | ネイティブ AxiomCLI または Axiom アプリを導入し、必要時に Cafe の **Log In** をクリック。                                     | ネイティブ ACP 統合、アカウント紐付け履歴、応答 attestation 検証、チャット別 Web 検索トグル、週間利用枠と microUSD クレジット。                        |
+| AstreaAI     | 暗号化ストレージに対応した[ネイティブ CLI](docs/axiom-provider.md) を導入し、Cafe で **Log In** をクリック。                  | 暗号化された履歴、下書き、添付ファイル、認証付きの画像表示と動画再生、応答の検証、チャットごとの Web 検索と利用状況。                                  |
 
 Windows インストーラーは、システム PATH を変更せずに確認済みの Node・Codex・Claude オフライン実行環境を準備できます。各プロバイダーのサインインは別途必要です。詳しくは [Windows の同梱実行環境](docs/desktop-releases-and-updates.md#windows-managed-providers)を参照してください。
 
@@ -165,7 +165,7 @@ PR を出す前に[ソース開発ガイド](docs/source-development.md)、[ロ�
 Cafe Code は 2026 年 5 月に [T3 Code](https://github.com/pingdotgg/t3code) (`v0.0.24`) の fork として始まり、その後は構造も機能範囲も大きく異なるアプリへ発展しました。
 
 - **削ぎ落としたワークフロー。** 内蔵ターミナルドロワー、Build/Plan の切替、Cafe 独自の権限ラッパーを廃止し、各プロバイダー本来のルールとライブ承認を正とする Full access の単一ワークフローへ移行しました。
-- **ネイティブランタイムと分離の拡張。** Codex・Claude・OpenCode の実装を大きく見直したうえで、ネイティブの Gemini・Grok Build・Axiom 対応、アカウント別プライベートホーム、クォータ表示、Atrium、Debug/Production データ分離を追加しました。
+- **ネイティブランタイムと分離の拡張。** Codex・Claude・OpenCode の実装を大きく見直したうえで、ネイティブの Gemini・Grok Build・AstreaAI 対応、アカウント別プライベートホーム、クォータ表示、Atrium、Debug/Production データ分離を追加しました。
 - **途切れない実行とリモート接続。** Blue/green デーモンドレイン、永続フォローアップキュー、バックエンドスケジュール実行、macOS クラムシェル作業、WebRTC P2P 自動昇格付きの Noise XX 暗号化リレー、HTTPS と TOTP 二要素認証、端末間通知、Android リモートクライアント試験版を構築しました。
 - **オーケストレーション・セキュリティ・作業環境。** 内蔵の管理 MCP サーバーと折りたたみ可能なエージェントスレッドグループ、Cafe Secrets、インラインのインタラクティブな HTML 可視化と MCP Apps、Desk のタブと分割ペイン、単独チャット、グローバル音声入力、英語・日本語・韓国語 UI を備えています。
 

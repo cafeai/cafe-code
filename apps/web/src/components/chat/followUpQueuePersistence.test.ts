@@ -83,65 +83,51 @@ function raw(storage: StateStorage): string {
 }
 
 describe("follow-up queue persistence", () => {
-  it("retains Axiom message web consent across reload and fences claims against changed consent", async () => {
-    for (const consent of [undefined, false, true]) {
-      const storage = createMemoryStorage();
-      const persistence = createFollowUpQueuePersistence(storage);
-      const original = {
-        ...item(),
-        provider: ProviderDriverKind.make("axiom"),
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("axiom-personal"),
-          model: "native-model",
-        },
-        axiomMcpRevision: 7,
-        ...(consent !== undefined ? { axiomWebEnabled: consent } : {}),
-      };
-      expect((await persistence.save(environmentA, [original])).ok).toBe(true);
-      const loaded = createFollowUpQueuePersistence(storage).load(environmentA);
-      if (!loaded.ok) throw new Error(loaded.error);
-      expect(loaded.value.pending[0]?.axiomWebEnabled).toBe(consent);
-      expect(loaded.value.pending[0]?.axiomMcpRevision).toBe(7);
-      expect(persistence.claim(claim(original), { ...original, axiomMcpRevision: 8 }).ok).toBe(
-        false,
-      );
-      expect(
-        persistence.claim(claim(original), { ...original, axiomWebEnabled: consent !== true }).ok,
-      ).toBe(false);
-      expect(persistence.claim(claim(original), original).ok).toBe(true);
-      const claimed = createFollowUpQueuePersistence(storage).load(environmentA);
-      if (!claimed.ok) throw new Error(claimed.error);
-      expect(claimed.value.claimed[0]?.axiomWebEnabled).toBe(consent);
-    }
-  });
-  it("preserves explicit Axiom command selection and refuses a claim with changed intent", async () => {
+  it("refuses native queues before reading image bytes, including custom accounts", async () => {
     const storage = createMemoryStorage();
     const persistence = createFollowUpQueuePersistence(storage);
-    const original = {
+    const native = {
       ...item(),
+      promptText: "private prompt",
       provider: ProviderDriverKind.make("axiom"),
-      promptText: "/help",
       modelSelection: {
-        instanceId: ProviderInstanceId.make("axiom-personal"),
+        instanceId: ProviderInstanceId.make("private-account"),
         model: "native-model",
       },
+      images: [image()],
       axiomCommand: { name: "help" },
+      axiomWebEnabled: true,
       axiomMcpRevision: 4,
     };
-    expect((await persistence.save(environmentA, [original])).ok).toBe(true);
-    const loaded = createFollowUpQueuePersistence(storage).load(environmentA);
-    if (!loaded.ok) throw new Error(loaded.error);
-    expect(loaded.value.pending[0]?.axiomCommand).toEqual({ name: "help" });
-    expect(persistence.claim(claim(original), { ...original, axiomCommand: undefined }).ok).toBe(
-      false,
-    );
-    expect(
-      persistence.claim(claim(original), { ...original, axiomCommand: { name: "compact" } }).ok,
-    ).toBe(false);
-    expect(persistence.claim(claim(original), original).ok).toBe(true);
-    const claimed = createFollowUpQueuePersistence(storage).load(environmentA);
-    if (!claimed.ok) throw new Error(claimed.error);
-    expect(claimed.value.claimed[0]?.axiomCommand).toEqual({ name: "help" });
+    expect((await persistence.save(environmentA, [native])).ok).toBe(false);
+    expect(storage.getItem(FOLLOW_UP_QUEUE_STORAGE_KEY)).toBeNull();
+    expect((await persistence.save(environmentA, [item()])).ok).toBe(true);
+    const before = raw(storage);
+    expect((await persistence.replacePending(item(), native)).ok).toBe(false);
+    expect(raw(storage)).toBe(before);
+    expect(persistence.claim(claim(native), native).ok).toBe(false);
+  });
+  it("never replays or silently removes private legacy rows", async () => {
+    const storage = createMemoryStorage();
+    const persistence = createFollowUpQueuePersistence(storage);
+    expect((await persistence.save(environmentA, [item()])).ok).toBe(true);
+    const legacy = raw(storage).replace('"provider":"codex"', '"provider":"axiom"');
+    storage.setItem(FOLLOW_UP_QUEUE_STORAGE_KEY, legacy);
+    expect(persistence.load(environmentA)).toMatchObject({
+      ok: true,
+      value: { pending: [], claimed: [] },
+    });
+    expect(raw(storage)).toBe(legacy);
+    const ordinary = { ...item(), id: "ordinary", promptText: "ordinary" };
+    expect((await persistence.save(environmentA, [ordinary])).ok).toBe(true);
+    expect(raw(storage)).toBe(legacy);
+    const refreshed = createFollowUpQueuePersistence(storage);
+    expect(refreshed.load(environmentA)).toMatchObject({
+      ok: true,
+      value: { pending: [{ id: "ordinary" }] },
+    });
+    expect(refreshed.claim(claim(ordinary), ordinary).ok).toBe(true);
+    expect(raw(storage)).toBe(legacy);
   });
   it("never serializes display provenance or changes dispatch truth when a blocked row is translated", async () => {
     const storage = createMemoryStorage();

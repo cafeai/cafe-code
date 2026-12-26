@@ -103,6 +103,10 @@ import type {
 import * as Schema from "effect/Schema";
 import type {
   ClientOrchestrationCommand,
+  AstreaDraftInput,
+  AstreaDraftResult,
+  AstreaMigrationInput,
+  AstreaMigrationResult,
   FollowUpEditHoldInput,
   OrchestrationShellSnapshot,
   OrchestrationShellStreamItem,
@@ -840,6 +844,8 @@ export interface EnvironmentApi {
     ) => Promise<OrchestrationThreadTurnWorkLogPresenceResult>;
     previewThreadDeletion: (input: ThreadDeletionPreviewInput) => Promise<ThreadDeletionPreview>;
     hardDeleteThread: (input: ThreadHardDeleteInput) => Promise<ThreadHardDeleteResult>;
+    astreaDraft?: (input: AstreaDraftInput) => Promise<AstreaDraftResult>;
+    astreaMigration?: (input: AstreaMigrationInput) => Promise<AstreaMigrationResult>;
     setFollowUpEditHold?: (input: FollowUpEditHoldInput) => Promise<void>;
     markThreadRead?: (
       input: OrchestrationMarkThreadReadInput,

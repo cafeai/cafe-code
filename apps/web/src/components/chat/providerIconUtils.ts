@@ -1,7 +1,7 @@
 import { ProviderDriverKind } from "@cafecode/contracts";
 import {
   AntigravityIcon,
-  AxiomIcon,
+  AstreaAIIcon,
   ClaudeAI,
   GrokIcon,
   MuseIcon,
@@ -17,7 +17,7 @@ export const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>
   [ProviderDriverKind.make("muse")]: MuseIcon,
   [ProviderDriverKind.make("grok")]: GrokIcon,
   [ProviderDriverKind.make("opencode")]: OpenCodeIcon,
-  [ProviderDriverKind.make("axiom")]: AxiomIcon,
+  [ProviderDriverKind.make("axiom")]: AstreaAIIcon,
 };
 
 export type ModelEsque = {

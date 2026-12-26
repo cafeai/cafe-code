@@ -487,7 +487,7 @@ function toRuntimePayloadFromSession(
     // Explicit null clears old evidence if a legacy/unqualified adapter is
     // materialized. Directory payload upserts otherwise merge partial fields.
     subagentRuntimeId: session.subagentRuntimeId ?? null,
-    lastError: session.lastError ?? null,
+    lastError: session.provider === "axiom" ? null : (session.lastError ?? null),
     // Null is a materialized inherited policy, not a missing field. Retain it
     // explicitly so a later reset cannot resurrect a former numeric override
     // through the directory's partial runtime-payload merge.
@@ -835,7 +835,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   const publishRuntimeEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> =>
     Effect.succeed(event).pipe(
       Effect.tap((canonicalEvent) =>
-        canonicalEventLogger
+        canonicalEventLogger && canonicalEvent.provider !== "axiom"
           ? canonicalEventLogger
               .write(projectProviderEventForOperationalLog(canonicalEvent), canonicalEvent.threadId)
               .pipe(
@@ -1055,7 +1055,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     // guard through a closure without this exact local capture.
 
     const activeTurnId = runtimeActiveTurnIdFromEvent(event);
-    const lastError = runtimeLastErrorFromEvent(event);
+    const lastError = event.provider === "axiom" ? null : runtimeLastErrorFromEvent(event);
     const resumeCursor =
       event.payload && typeof event.payload === "object" && "resumeCursor" in event.payload
         ? (event.payload as { readonly resumeCursor?: unknown }).resumeCursor
@@ -2686,12 +2686,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       )
         return yield* toValidationError(
           "ProviderService.sendTurn",
-          "Axiom message options belong to the selected Axiom provider.",
+          "AstreaAI message options belong to the selected AstreaAI provider.",
         );
       if (input.axiomCommand !== undefined && input.inputOrigin === "scheduled")
         return yield* toValidationError(
           "ProviderService.sendTurn",
-          "Native Axiom commands require explicit user input.",
+          "Native AstreaAI commands require explicit user input.",
         );
       const inspectLiveSession =
         input.axiomCommand !== undefined ||
@@ -2710,7 +2710,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       if (input.axiomCommand !== undefined && activeSession?.activeTurnId !== undefined)
         return yield* toValidationError(
           "ProviderService.sendTurn",
-          "Native Axiom commands require an idle conversation.",
+          "Native AstreaAI commands require an idle conversation.",
         );
       if (input.expectedSubagentPolicySession !== undefined) {
         if (
@@ -3071,7 +3071,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       if (input.axiomCommand !== undefined)
         return yield* toValidationError(
           "ProviderService.steerTurn",
-          "Native Axiom commands cannot steer an active turn.",
+          "Native AstreaAI commands cannot steer an active turn.",
         );
       const routed = yield* resolveRoutableSession({
         threadId: input.threadId,
@@ -3114,7 +3114,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       )
         return yield* toValidationError(
           "ProviderService.steerTurn",
-          "Web consent belongs to the selected Axiom provider.",
+          "Web consent belongs to the selected AstreaAI provider.",
         );
       if (input.expectedSubagentPolicySession !== undefined) {
         yield* assertSubagentPolicyContinuation({
@@ -3624,7 +3624,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                         ...(session.modelSelection !== undefined
                           ? { modelSelection: session.modelSelection }
                           : {}),
-                        lastError: session.lastError ?? null,
+                        lastError:
+                          session.provider === "axiom" ? null : (session.lastError ?? null),
                         lastRuntimeEvent: "provider.runtime.restart",
                         lastRuntimeEventAt: restartedAt,
                       },
@@ -4549,7 +4550,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             additionalDirectories: session.additionalDirectories ?? [],
             model: session.model ?? null,
             activeTurnId: null,
-            lastError: session.lastError ?? null,
+            lastError: session.provider === "axiom" ? null : (session.lastError ?? null),
             lastRuntimeEvent: "provider.stopAll",
             lastRuntimeEventAt: stopAllTimestamp,
           },
@@ -4667,7 +4668,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         return {
           instanceId: input.instanceId,
           provider: adapter.provider,
-          command: adapter.provider === "codex" ? "codex login" : "axiomcli native sign-in",
+          command: adapter.provider === "codex" ? "codex login" : "AstreaAI native sign-in",
           outcome,
           message:
             outcome === "authenticated"

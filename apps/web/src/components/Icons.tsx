@@ -1,6 +1,6 @@
 import React, { type SVGProps, useId } from "react";
 import { cn } from "~/lib/utils";
-import axiomSymbolLogoUrl from "../assets/axiom-symbol-logo.svg";
+import astreaSymbolLogoUrl from "../assets/astrea-symbol-logo.svg";
 
 export type Icon = React.FC<SVGProps<SVGSVGElement>>;
 
@@ -472,10 +472,10 @@ export const MuseIcon: Icon = (props) => (
   </svg>
 );
 
-/** Official colored symbol from Axiom's packages/brand/assets. */
-export const AxiomIcon: Icon = (props) => (
-  <svg {...props} viewBox="0 0 215 147" fill="none">
-    <image href={axiomSymbolLogoUrl} width="215" height="147" />
+/** Official AstreaAI symbol from packages/brand/assets/astrea-symbol-logo-colored.svg. */
+export const AstreaAIIcon: Icon = (props) => (
+  <svg {...props} viewBox="0 0 110 102" fill="none">
+    <image href={astreaSymbolLogoUrl} width="110" height="102" />
   </svg>
 );
 

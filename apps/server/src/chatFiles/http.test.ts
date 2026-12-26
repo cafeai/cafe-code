@@ -264,6 +264,11 @@ it.layer(Layer.mergeAll(SqlitePersistenceTest, config))("saved chat file links",
         const last = yield* request("project", "archive.zip", { part });
         assert.equal(yield* Effect.promise(() => last.text()), "*");
         assert.equal((yield* request("project", source, { part })).status, 404);
+        yield* sql`UPDATE projection_threads SET model_selection_json='{"instanceId":"axiom"}' WHERE thread_id='project'`;
+        yield* sql`INSERT INTO astrea_content_owners(thread_id,instance_id,account_key,profile_id)
+          VALUES('project','axiom',${"a".repeat(64)},${"b".repeat(64)})`;
+        assert.equal((yield* request("project", "archive.zip")).status, 404);
+        yield* sql`DELETE FROM astrea_content_owners WHERE thread_id='project'`;
         yield* sql`UPDATE projection_thread_messages SET role='user' WHERE thread_id='project'`;
         assert.equal((yield* request("project", "archive.zip", { part })).status, 404);
       }),

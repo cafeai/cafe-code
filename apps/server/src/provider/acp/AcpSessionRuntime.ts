@@ -86,6 +86,9 @@ export interface AcpSessionRuntimeOptions {
   readonly observeSessionConfigUpdates?: boolean;
   /** Preserve exact ACP tool creation and status changes for live work logs. */
   readonly observeToolLifecycle?: boolean;
+  /** Some providers send resource descriptors without changing the tool's
+   * status, title or text. Admit only explicitly recognized fresh payloads. */
+  readonly shouldEmitRawToolOutput?: (output: unknown) => boolean;
   /** Whether updates to existing tools end assistant segments. New tool calls always do. */
   readonly splitAssistantOnToolUpdates?: boolean;
   /** Skip client-side `configOptions` allowlist checking so `local_restore` resume can switch to live catalog values. */
@@ -113,14 +116,16 @@ export interface AcpSessionRuntimeOptions {
   readonly initialCommands?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => ReadonlyArray<AcpAvailableCommand>;
-  /** Extension-owned authentication executes before any native conversation is loaded. */
+  /** Extension-owned authentication executes before any native conversation is
+   * loaded. A native store may resolve a durable resume target only after
+   * authentication. It cannot redirect an explicit caller-supplied target. */
   readonly beforeSession?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
     request: (method: string, payload: unknown) => Effect.Effect<unknown, EffectAcpErrors.AcpError>,
-  ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
-  /** Native frontend bootstrap may resolve a transport cwd distinct from the
-   * child process cwd and the client's eventual tool workspace. */
-  readonly resolveSessionCwd?: () => Effect.Effect<string, EffectAcpErrors.AcpError>;
+  ) => Effect.Effect<
+    void | { readonly cwd: string; readonly resumeSessionId?: string },
+    EffectAcpErrors.AcpError
+  >;
   /** Providers with a native completion fence keep the prompt RPC until cancellation settles. */
   readonly cancelPromptLocally?: boolean;
   readonly mcpServers?:
@@ -591,6 +596,7 @@ export const make = (
           assistantSegmentRef,
           assistantItemRuntimeId,
           observeToolLifecycle: options.observeToolLifecycle === true,
+          shouldEmitRawToolOutput: options.shouldEmitRawToolOutput,
           splitAssistantOnToolUpdates: options.splitAssistantOnToolUpdates !== false,
           retainCompletedToolCallUpdates: options.retainCompletedToolCallUpdates === true,
           params: notification,
@@ -750,10 +756,22 @@ export const make = (
           acp.agent.authenticate(authenticatePayload),
         );
       }
-      if (options.beforeSession) yield* options.beforeSession(initializeResult, acp.raw.request);
-      const sessionCwd = options.resolveSessionCwd
-        ? yield* options.resolveSessionCwd()
-        : options.cwd;
+      const target = options.beforeSession
+        ? yield* options.beforeSession(initializeResult, acp.raw.request)
+        : undefined;
+      const sessionCwd = target?.cwd ?? options.cwd;
+      const resolved = target?.resumeSessionId;
+      if (
+        resolved !== undefined &&
+        (!resolved ||
+          options.resumeSessionPolicy !== "acknowledged" ||
+          (options.resumeSessionId !== undefined && options.resumeSessionId !== resolved))
+      ) {
+        return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+          "The resolved ACP conversation does not match the requested session.",
+        );
+      }
+      const acknowledgedId = resolved ?? options.resumeSessionId;
       const sessionMeta = options.sessionMeta?.(initializeResult);
       const resolvedMcpServers =
         typeof options.mcpServers === "function"
@@ -765,9 +783,9 @@ export const make = (
         | EffectAcpSchema.LoadSessionResponse
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse;
-      if (options.resumeSessionId && options.resumeSessionPolicy === "acknowledged") {
+      if (acknowledgedId && options.resumeSessionPolicy === "acknowledged") {
         const capabilities = initializeResult.agentCapabilities;
-        sessionId = options.resumeSessionId;
+        sessionId = acknowledgedId;
         const payload = {
           sessionId,
           cwd: sessionCwd,
@@ -1243,6 +1261,7 @@ const handleSessionUpdate = ({
   assistantSegmentRef,
   assistantItemRuntimeId,
   observeToolLifecycle,
+  shouldEmitRawToolOutput,
   splitAssistantOnToolUpdates,
   retainCompletedToolCallUpdates,
   params,
@@ -1253,6 +1272,7 @@ const handleSessionUpdate = ({
   readonly assistantSegmentRef: Ref.Ref<AcpAssistantSegmentState>;
   readonly assistantItemRuntimeId: string;
   readonly observeToolLifecycle: boolean;
+  readonly shouldEmitRawToolOutput: AcpSessionRuntimeOptions["shouldEmitRawToolOutput"];
   readonly splitAssistantOnToolUpdates: boolean;
   readonly retainCompletedToolCallUpdates: boolean;
   readonly params: EffectAcpSchema.SessionNotification;
@@ -1328,6 +1348,7 @@ const handleSessionUpdate = ({
         if (
           !started &&
           !(observeToolLifecycle && merged.status !== previous?.status) &&
+          !shouldEmitRawToolOutput?.(event.toolCall.data.rawOutput) &&
           !shouldEmitToolCallUpdate(previous, merged)
         ) {
           continue;

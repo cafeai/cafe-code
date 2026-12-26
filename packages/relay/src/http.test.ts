@@ -245,6 +245,33 @@ async function httpSessionFixture(
 }
 
 describe("relayed HTTP status handling", () => {
+  it("preserves the encrypted attachment upload route, provider and account scope", async (test) => {
+    const { viewerSession } = await httpSessionFixture(test, async (request) => {
+      const valid =
+        request.method === "POST" &&
+        new URL(request.url).pathname === "/api/astrea-attachments" &&
+        request.headers.get("x-cafe-provider-instance") === "private-account" &&
+        request.headers.get("x-cafe-content-scope") === "a".repeat(64) &&
+        request.headers.get("x-cafe-thread-id") === "fixture-thread" &&
+        (await request.text()) === "test payload";
+      return new Response(null, {
+        status: valid ? 204 : 400,
+        headers: { "x-cafe-attachment-lifecycle": "provisional-v1" },
+      });
+    });
+    const result = await fetchRelayed(viewerSession, "/api/astrea-attachments", {
+      method: "POST",
+      body: "test payload",
+      headers: {
+        "x-cafe-provider-instance": "private-account",
+        "x-cafe-content-scope": "a".repeat(64),
+        "x-cafe-thread-id": "fixture-thread",
+      },
+    });
+    expect(result.status).toBe(204);
+    expect(result.headers.get("x-cafe-attachment-lifecycle")).toBe("provisional-v1");
+  });
+
   it("passes 304 Not Modified through cleanly with If-None-Match and ETag without breaking the session", async (test) => {
     const etag = '"synthetic-etag-v1"';
     const seenIfNoneMatch: Array<string | null> = [];

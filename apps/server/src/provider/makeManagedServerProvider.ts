@@ -537,9 +537,16 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
     const { accountRateLimits: _oldRateLimits, ...snapshotWithoutRateLimits } =
       currentState.snapshot;
+    // An explicit account reset invalidates the AstreaAI composer scope at
+    // once. An inconclusive usage probe (undefined above) retains the scope.
+    const {
+      contentStorage: _storage,
+      contentScope: _scope,
+      ...withoutAccount
+    } = snapshotWithoutRateLimits;
     const nextSnapshot: ServerProvider =
       accountRateLimits === null
-        ? snapshotWithoutRateLimits
+        ? withoutAccount
         : { ...snapshotWithoutRateLimits, accountRateLimits };
     if (Equal.equals(currentState.snapshot, nextSnapshot)) {
       return currentState.snapshot;

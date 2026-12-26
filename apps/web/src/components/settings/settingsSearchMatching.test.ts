@@ -137,7 +137,12 @@ describe("settings search ranking", () => {
   });
 
   it("finds provider accounts by name and by driver", () => {
-    expect(ids("astrea")).toEqual(["provider:codex_astrea"]);
+    // An existing account named Astrea must outrank the CLI alias.
+    expect(ids("astrea")).toEqual(["provider:codex_astrea", "providers.accounts"]);
+    for (const locale of ["en", "ja", "ko"] as const) {
+      expect(ids("AstreaAI", locale)).toEqual(["providers.accounts"]);
+      expect(ids("axiomcli", locale)).toEqual(["providers.accounts"]);
+    }
     expect(ids("codex")).toEqual(
       expect.arrayContaining(["provider:codex", "provider:codex_astrea"]),
     );

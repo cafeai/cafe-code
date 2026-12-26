@@ -137,7 +137,7 @@ interface ProviderSetupGuidance {
  * alongside in-app install and sign-in actions.
  */
 function providerGuidance(driver: ProviderDriverKind): ProviderSetupGuidance | null {
-  switch (driver as string) {
+  switch (driver) {
     case "codex":
       return {
         installUrl: "https://developers.openai.com/codex/cli",
@@ -163,7 +163,7 @@ function providerGuidance(driver: ProviderDriverKind): ProviderSetupGuidance | n
         installUrl: "https://opencode.ai/docs",
       };
     case "axiom":
-      return {};
+      return { installUrl: "https://ai.astrea.systems/downloads" };
     default:
       return null;
   }
@@ -683,7 +683,10 @@ function ProvidersPage({
             provider?.installed && provider.auth.status === "authenticated",
           );
           const authEmail = provider?.auth.email?.trim() || null;
+          const hasAstreaAccess = definition.value !== "axiom" || provider?.enabled !== false;
           const canLogIn = Boolean(
+            hasAstreaAccess &&
+            (definition.value !== "axiom" || provider?.auth.status === "unauthenticated") &&
             provider?.installed &&
             !isAuthenticated &&
             (provider.authActions?.login === true ||
@@ -696,7 +699,7 @@ function ProvidersPage({
             isAuthenticated ||
             (canLogIn && provider) ||
             canInstall ||
-            (!isChecking && !provider?.installed && guidance?.installUrl),
+            (hasAstreaAccess && !isChecking && !provider?.installed && guidance?.installUrl),
           );
           const instanceId = provider?.instanceId ?? defaultInstanceIdForDriver(definition.value);
           const isLoggingIn = loggingInInstanceIds.has(instanceId);
@@ -890,7 +893,10 @@ function ProvidersPage({
                       ? uiText("Retry install", undefined, undefined, uiLocale)
                       : uiText("Install", undefined, undefined, uiLocale)}
                   </Button>
-                ) : !isChecking && !provider?.installed && guidance?.installUrl ? (
+                ) : hasAstreaAccess &&
+                  !isChecking &&
+                  !provider?.installed &&
+                  guidance?.installUrl ? (
                   <Button
                     size="xs"
                     variant="outline"

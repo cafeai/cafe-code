@@ -3,8 +3,10 @@ import { RELAY_LIMITS } from "@cafecode/relay/limits";
 import { uiText } from "@cafecode/shared/i18n";
 import {
   ChatFileAttachment,
+  ProviderDriverKind,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type EnvironmentId,
+  type ProviderInstanceId,
   type ThreadId,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
@@ -14,6 +16,7 @@ import {
   readSavedEnvironmentBearerToken,
   resolveEnvironmentHttpUrl,
 } from "../environments/runtime/catalog";
+import { validateComposerAttachmentsForProvider } from "./providerImagePolicy";
 import { FileAttachmentRequestError } from "./fileAttachmentErrors";
 
 const decodeAttachment = Schema.decodeUnknownSync(ChatFileAttachment);
@@ -53,6 +56,7 @@ export async function fileRequest(
       headers: requestHeaders,
       credentials: primary ? "include" : "omit",
       redirect: "error",
+      cache: "no-store",
       signal,
     });
   } catch {
@@ -108,35 +112,59 @@ export async function uploadFileAttachment(input: {
   environmentId: EnvironmentId;
   targetThreadId: ThreadId;
   file: File;
+  nativeStorage?: { instanceId: ProviderInstanceId; contentScope: string } | undefined;
   signal?: AbortSignal;
   /** A removed/cleared draft must not retain an upload that finished late. */
   shouldRetain?: () => boolean;
 }): Promise<ChatFileAttachment> {
+  if (input.nativeStorage) {
+    const error = validateComposerAttachmentsForProvider({
+      provider: ProviderDriverKind.make("axiom"),
+      images: [],
+      files: [{ name: input.file.name, sizeBytes: input.file.size }],
+    });
+    if (error) throw new Error(error);
+  }
   if (input.file.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
     throw new Error(uiText("Files must be 25 MiB or smaller."));
-  const response = await fileRequest(input.environmentId, "/api/attachments", {
-    method: "POST",
-    body: input.file,
-    headers: {
-      "content-type": input.file.type || "application/octet-stream",
-      // Replacement applies only to isolated surrogate code units; paired
-      // emoji remain untouched. Keep compatibility with the renderer TS lib.
-      "x-cafe-attachment-name": encodeURIComponent(
-        input.file.name.replace(
-          /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu,
-          "\uFFFD",
+  // A distinct route prevents an older server from ignoring the native-storage
+  // header and staging the bytes in Cafe's ordinary attachment store.
+  const nativeHeaders: Record<string, string> = input.nativeStorage
+    ? {
+        "x-cafe-provider-instance": encodeURIComponent(input.nativeStorage.instanceId),
+        "x-cafe-content-scope": input.nativeStorage.contentScope,
+      }
+    : {};
+  const response = await fileRequest(
+    input.environmentId,
+    input.nativeStorage ? "/api/astrea-attachments" : "/api/attachments",
+    {
+      method: "POST",
+      body: input.file,
+      headers: {
+        "content-type": input.file.type || "application/octet-stream",
+        // Replacement applies only to isolated surrogate code units; paired
+        // emoji remain untouched. Keep compatibility with the renderer TS lib.
+        "x-cafe-attachment-name": encodeURIComponent(
+          input.file.name.replace(
+            /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu,
+            "\uFFFD",
+          ),
         ),
-      ),
-      "x-cafe-thread-id": encodeURIComponent(input.targetThreadId),
-      "x-cafe-attachment-lifecycle": "provisional-v1",
+        ...nativeHeaders,
+        "x-cafe-thread-id": encodeURIComponent(input.targetThreadId),
+        "x-cafe-attachment-lifecycle": "provisional-v1",
+      },
+      ...(input.signal ? { signal: input.signal } : {}),
     },
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+  );
   let attachment: ChatFileAttachment;
   try {
     attachment = decodeAttachment(
       JSON.parse(new TextDecoder().decode(await readBounded(response, 8 * 1024))),
     );
+    if (input.nativeStorage && !attachment.id.startsWith("astrea_"))
+      throw new Error("unexpected storage");
     if (attachment.sizeBytes !== input.file.size) throw new Error("size mismatch");
   } catch {
     throw new Error(uiText("The server returned an invalid attachment. Please retry the upload."));
@@ -151,7 +179,7 @@ export async function uploadFileAttachment(input: {
       `/api/attachments/${encodeURIComponent(attachment.id)}/${retain ? "retain" : "discard"}`,
       {
         method: "POST",
-        headers: { "x-cafe-thread-id": encodeURIComponent(input.targetThreadId) },
+        headers: { ...nativeHeaders, "x-cafe-thread-id": encodeURIComponent(input.targetThreadId) },
         ...(input.signal ? { signal: input.signal } : {}),
       },
     );

@@ -1,4 +1,9 @@
-import { EnvironmentId, ThreadId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@cafecode/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  ThreadId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+} from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fileRequest,
@@ -61,6 +66,7 @@ describe("environment-scoped file attachment transport", () => {
       const url = new URL(target);
       expect(url.pathname).toBe("/api/chat-images");
       expect(Object.fromEntries(url.searchParams)).toEqual(query);
+      expect(init.cache).toBe("no-store");
       expect(init.credentials).toBe(environment === "primary" ? "include" : "omit");
       expect(init.headers.get("authorization")).toBe(
         environment === "primary" ? null : "Bearer private-test-bearer",
@@ -96,6 +102,51 @@ describe("environment-scoped file attachment transport", () => {
       );
     },
   );
+
+  it("binds native uploads and their provisional lifecycle to a verified account", async () => {
+    const native = { ...file, id: "astrea_000000000001" };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(native), {
+          status: 201,
+          headers: { "x-cafe-attachment-lifecycle": "provisional-v1" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetcher);
+    const nativeStorage = {
+      instanceId: ProviderInstanceId.make("personal"),
+      contentScope: "scope",
+    };
+    const input = {
+      nativeStorage,
+      environmentId: EnvironmentId.make("primary"),
+      targetThreadId: ThreadId.make("private-thread"),
+      file: new File(["hello"], file.name),
+    };
+    await expect(
+      uploadFileAttachment({
+        ...input,
+        file: new File([new Uint8Array(10 * 1024 * 1024 + 1)], file.name),
+      }),
+    ).rejects.toThrow("10MB");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await uploadFileAttachment(input)).toEqual(native);
+    expect(fetcher.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/api/astrea-attachments",
+      "/api/attachments/astrea_000000000001/retain",
+    ]);
+    for (const [, request] of fetcher.mock.calls) {
+      expect(request.cache).toBe("no-store");
+      expect(request.headers.get("x-cafe-thread-id")).toBe("private-thread");
+      expect(request.headers.get("x-cafe-content-scope")).toBe("scope");
+      expect(request.headers.get("x-cafe-provider-instance")).toBe("personal");
+    }
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify(file), { status: 201 }));
+    await expect(uploadFileAttachment(input)).rejects.toThrow("invalid attachment");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
 
   it("waits for durable retain acknowledgement before returning a ready upload", async () => {
     let acknowledge!: (response: Response) => void;

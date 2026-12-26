@@ -24,6 +24,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { openAstreaOwner, openAstreaView, readAstreaOwner } from "../provider/astreaPrivacy.ts";
+import { AstreaContentError } from "../provider/astreaContent.ts";
+import { historyDigest } from "../provider/nativeHistory.ts";
 
 const encodeProviderRuntimeEventJson = Schema.encodeSync(
   Schema.fromJsonString(ProviderRuntimeEvent),
@@ -31,6 +34,49 @@ const encodeProviderRuntimeEventJson = Schema.encodeSync(
 const decodeProviderRuntimeEventJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(ProviderRuntimeEvent),
 );
+const decodePrivateEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(ProviderRuntimeEvent));
+const PrivatePointer = Schema.fromJsonString(
+  Schema.Struct({
+    astreaRecord: Schema.String,
+    threadId: ThreadId,
+    eventId: EventId,
+  }),
+);
+const encodePointer = Schema.encodeSync(PrivatePointer);
+const decodePointer = Schema.decodeUnknownEffect(PrivatePointer);
+export const persistAstreaJournal = (
+  sql: SqlClient.SqlClient,
+  ownerKey: string,
+  event: ProviderRuntimeEventValue,
+  json: string,
+  verify = false,
+) =>
+  Effect.gen(function* () {
+    const { threadId, eventId } = event;
+    const owner = yield* readAstreaOwner(sql, threadId);
+    if (!owner || (event.providerInstanceId && event.providerInstanceId !== owner.instanceId))
+      return yield* new AstreaContentError();
+    const content = yield* openAstreaOwner(sql, owner);
+    const astreaRecord = "journal." + historyDigest([ownerKey, threadId, eventId]);
+    yield* content
+      .put(threadId, [
+        { id: astreaRecord, expectedRevision: 0, value: { kind: "json", data: json } },
+      ])
+      .pipe(
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            if (error.code !== "conflict") return yield* error;
+            const [prior] = yield* content.get(threadId, [astreaRecord]);
+            if (prior?.value?.data !== json || prior.revision !== 1) return yield* error;
+          }),
+        ),
+      );
+    if (verify) {
+      const [copy] = yield* content.get(threadId, [astreaRecord]);
+      if (copy?.value?.data !== json || copy.revision !== 1) return yield* new AstreaContentError();
+    }
+    return encodePointer({ astreaRecord, threadId, eventId });
+  });
 
 class ProviderDaemonEventDecodeError extends Data.TaggedError("ProviderDaemonEventDecodeError")<{
   readonly cause: unknown;
@@ -235,6 +281,48 @@ export const makePersistentProviderDaemonEventJournal = (options?: {
     const startupMaintenanceReady = yield* Deferred.make<void>();
     let eventsSincePrune = 0;
     let eventIdIndexReady = false;
+    const readRecord = (row: PersistedEventRow) =>
+      Effect.gen(function* () {
+        if (!row.eventJson.startsWith('{"astreaRecord":'))
+          return yield* Effect.try({
+            try: () => rowToRecord(row),
+            catch: (cause) => new ProviderDaemonEventDecodeError({ cause }),
+          });
+        const { astreaRecord, threadId, eventId } = yield* decodePointer(row.eventJson).pipe(
+          Effect.mapError(() => new ProviderDaemonEventDecodeError({ cause: "invalid pointer" })),
+        );
+        const recovered = yield* Effect.gen(function* () {
+          if (astreaRecord !== "journal." + historyDigest([ownerKey, threadId, eventId]))
+            return yield* new AstreaContentError();
+          const owner = yield* readAstreaOwner(sql, threadId);
+          if (!owner) return yield* new AstreaContentError();
+          const content = yield* openAstreaView(sql, owner);
+          const [record] = yield* content.get(threadId, [astreaRecord]);
+          if (record?.revision !== 1 || record.value?.kind !== "json")
+            return yield* new AstreaContentError();
+          const event = yield* decodePrivateEvent(record.value.data);
+          if (
+            event.threadId !== threadId ||
+            event.eventId !== eventId ||
+            event.provider !== "axiom"
+          )
+            return yield* new AstreaContentError();
+          return event;
+        }).pipe(Effect.option);
+        // A temporarily locked profile isn't a malformed row. Never replace the
+        // durable pointer or expose another account's data when replay advances.
+        const event: ProviderRuntimeEventValue = Option.isSome(recovered)
+          ? recovered.value
+          : {
+              eventId,
+              threadId: PROVIDER_DAEMON_QUARANTINE_THREAD_ID,
+              provider: ProviderDriverKind.make("provider-daemon"),
+              type: "runtime.warning",
+              createdAt: row.emittedAt,
+              payload: { message: "AstreaAI content unavailable." },
+            };
+        return { cursor: normalizeSqlNumber(row.cursor, 0), emittedAt: row.emittedAt, event };
+      });
 
     // Quarantine stores metadata only. The malformed body is replaced in place
     // by a schema-valid cursor tombstone so replay can always advance without
@@ -542,12 +630,7 @@ export const makePersistentProviderDaemonEventJournal = (options?: {
         }
         const records: ProviderDaemonEventRecord[] = [];
         for (const row of rows) {
-          const record = yield* Effect.option(
-            Effect.try({
-              try: () => rowToRecord(row),
-              catch: (cause) => new ProviderDaemonEventDecodeError({ cause }),
-            }),
-          );
+          const record = yield* Effect.option(readRecord(row));
           if (Option.isSome(record)) {
             records.push(record.value);
           } else {
@@ -617,10 +700,16 @@ export const makePersistentProviderDaemonEventJournal = (options?: {
           `.pipe(Effect.orDie)) as unknown as ReadonlyArray<PersistedEventRow>;
           const existingRow = existingRows[0];
           if (existingRow !== undefined) {
-            return rowToRecord(existingRow);
+            return yield* readRecord(existingRow).pipe(Effect.orDie);
           }
         }
 
+        const durableJson =
+          compactedEvent.provider === "axiom"
+            ? yield* persistAstreaJournal(sql, ownerKey, compactedEvent, eventJson).pipe(
+                Effect.orDie,
+              )
+            : eventJson;
         const emittedAt = DateTime.formatIso(yield* DateTime.now);
         // The body and typed identity must share one SQLite writer
         // transaction. Migration 071 fences the identity insert against the
@@ -638,7 +727,7 @@ export const makePersistentProviderDaemonEventJournal = (options?: {
               VALUES (
                 ${ownerKey},
                 ${emittedAt},
-                ${eventJson}
+                ${durableJson}
               )
               RETURNING
                 cursor,
@@ -663,7 +752,7 @@ export const makePersistentProviderDaemonEventJournal = (options?: {
         if (row === undefined) {
           return yield* Effect.die(new Error("provider daemon event insert did not return a row"));
         }
-        const record = rowToRecord(row);
+        const record = rowToRecord({ ...row, eventJson });
         for (const listener of listeners) {
           // Publication is already durable. A disconnected/broken subscriber
           // must not turn success into a retried INSERT or starve other clients.

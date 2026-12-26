@@ -54,6 +54,7 @@ it("persists immutable provider images for authenticated viewers and fork owners
           ["claude-chat", "claudeAgent"],
           ["gemini-chat", "gemini"],
           ["grok", "grok"],
+          ["protected", "codex"],
         ] as const) {
           yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
           VALUES (${threadId}, 'p', 'Chat', ${time}, ${time})`;
@@ -83,6 +84,16 @@ it("persists immutable provider images for authenticated viewers and fork owners
         yield* addMessage("grok", "grok-a", imageMarkdown);
         yield* addMessage("grok", "grok-stream", imageMarkdown, 1);
         const images = yield* makeChatImages;
+        // An outdated session row during migration cannot enable Cafe's
+        // workspace scanner for an encrypted thread, even with legacy text.
+        yield* sql`UPDATE projection_threads SET model_selection_json='{"instanceId":"axiom"}' WHERE thread_id='protected'`;
+        yield* sql`INSERT INTO astrea_content_owners(thread_id,instance_id,account_key,profile_id)
+          VALUES('protected','axiom',${"a".repeat(64)},${"b".repeat(64)})`;
+        yield* addMessage("protected", "private", imageMarkdown);
+        yield* images.publish("protected", "private");
+        expect(
+          yield* sql`SELECT * FROM chat_message_images WHERE thread_id='protected'`,
+        ).toHaveLength(0);
         yield* images.publish("chat", "a");
         expect(yield* images.manifest("chat", "a")).toMatchObject([
           { source, width: 1, height: 1 },

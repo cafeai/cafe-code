@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { presentAxiomToolCall, type AxiomWebTool } from "../axiomToolPresentation.ts";
 import {
+  CHAT_IMAGE_MAX_PER_MESSAGE,
   ProviderCommandCatalog,
   ProviderMcpState,
   ApprovalRequestId,
@@ -34,6 +35,7 @@ import * as Stream from "effect/Stream";
 import * as AcpErrors from "effect-acp/errors";
 import * as AcpSchema from "effect-acp/schema";
 import { ServerConfig } from "../../config.ts";
+import { astreaClientItemId, type AstreaThreadStore } from "../astreaThreadStore.ts";
 import { launchBrowser, type ExternalLauncherError } from "../../process/externalLauncher.ts";
 import { AXIOM_LOGIN_ERRORS, axiomLoginUrl } from "../axiomAccount.ts";
 import { readStoredFileAttachment } from "../../fileAttachmentStore.ts";
@@ -46,6 +48,13 @@ import {
 } from "../Errors.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import type { AcpSessionRuntime } from "../acp/AcpSessionRuntime.ts";
+import type * as SqlClient from "effect/unstable/sql/SqlClient";
+import { isAstreaHandle, readAstreaAttachment } from "../astreaMedia.ts";
+import {
+  generatedAstreaMedia,
+  publishAstreaMedia,
+  type AstreaGeneratedMedia,
+} from "../astreaGeneratedMedia.ts";
 import {
   applyAxiomSelection,
   configureAxiomDesktopSession,
@@ -54,6 +63,7 @@ import {
   AxiomVerification,
   axiomConfigurationKey,
   axiomAccountKey,
+  axiomMcpSelectionIsReviewable,
   decodeAxiom,
   isAdmittedAxiomProvider,
   makeAxiomControl,
@@ -81,7 +91,7 @@ function mapAxiomAcpError(threadId: ThreadId, method: string, error: AcpErrors.A
     return new ProviderAdapterRequestError({
       provider: PROVIDER,
       method,
-      detail: "The Axiom provider requires authentication.",
+      detail: "The AstreaAI provider requires authentication.",
       cause: { _tag: error._tag, code: error.code, method: error.method },
     });
   }
@@ -138,7 +148,7 @@ const ResumeFields = {
   ),
 };
 const Resume = Schema.Struct({
-  schemaVersion: Schema.Literal(2),
+  schemaVersion: Schema.Literals([2, 3]),
   frontend: Schema.Literal("desktop-chat"),
   nativeCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192)),
   agentRevision: Schema.Number.check(
@@ -151,12 +161,16 @@ const Resume = Schema.Struct({
 const decodeResume = Schema.decodeUnknownEffect(Resume);
 const readMcpState = (runtime: Pick<AcpSessionRuntime["Service"], "request">, nativeId: string) =>
   runtime.request("_axiom/desktop/mcp", { threadId: nativeId, action: { kind: "list" } }).pipe(
-    Effect.flatMap((value) => decodeAxiom(ProviderMcpState, value)),
+    Effect.flatMap((value) =>
+      decodeAxiom(ProviderMcpState, value).pipe(
+        Effect.map((state) => ({ state, reviewable: axiomMcpSelectionIsReviewable(value, state) })),
+      ),
+    ),
     Effect.timeout("15 seconds"),
     Effect.catchTag("TimeoutError", () =>
       Effect.fail(
         AcpErrors.AcpRequestError.invalidParams(
-          "Axiom MCP settings could not be read. Refresh before retrying.",
+          "AstreaAI MCP settings could not be read. Refresh before retrying.",
         ),
       ),
     ),
@@ -257,6 +271,7 @@ interface SessionContext {
   replyFailed: boolean;
   replyRequests: Map<string, boolean>;
   webTools: Map<string, AxiomWebTool>;
+  media: Map<string, AstreaGeneratedMedia>;
   settledCosts: Set<string>;
   approvals: Map<ApprovalRequestId, PendingApproval>;
   questions: Map<ApprovalRequestId, PendingQuestion>;
@@ -275,7 +290,7 @@ const resumeCursor = (
     "identity" | "nativeId" | "nativeCwd" | "agentRevision" | "nativeTurns"
   >,
 ) => ({
-  schemaVersion: 2,
+  schemaVersion: ctx.identity.binding ? 3 : 2,
   frontend: "desktop-chat",
   nativeCwd: ctx.nativeCwd,
   agentRevision: ctx.agentRevision,
@@ -315,12 +330,15 @@ export function axiomQuestionOptions(
 }
 
 export interface AxiomAdapterOptions<BrowserError = never> {
+  readonly sql?: SqlClient.SqlClient;
+  readonly threadStore?: AstreaThreadStore;
   readonly nativeHistory?: import("../nativeHistory.ts").NativeHistory;
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
   readonly makeRuntime?: typeof makeAxiomRuntime;
   readonly makeControl?: typeof makeAxiomControl;
   readonly onAccountChanged?: Effect.Effect<void>;
+  readonly onSessionAccountInvalidated?: Effect.Effect<void>;
   readonly openLoginUrl?: (url: string) => Effect.Effect<void, BrowserError>;
   readonly configurationKey?: string;
 }
@@ -390,6 +408,25 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
     effect: Effect.Effect<A, AcpErrors.AcpError>,
   ) =>
     effect.pipe(Effect.mapError((error) => mapAxiomAcpError(ctx.session.threadId, method, error)));
+  const verifyBinding = (
+    threadId: ThreadId,
+    identity: AxiomSessionIdentity,
+    runtime: SessionContext["runtime"],
+  ) => {
+    if (!identity.binding) return Effect.void;
+    if (!options.threadStore)
+      return Effect.fail(invalid("thread/binding", "The Cafe conversation store is unavailable."));
+    return options.threadStore
+      .verify(
+        {
+          request: runtime.request,
+          features: identity.binding.features,
+          loaded: identity.binding,
+        },
+        threadId,
+      )
+      .pipe(Effect.mapError((error) => mapAxiomAcpError(threadId, "thread/binding", error)));
+  };
   const metadataChanged = (ctx: SessionContext) =>
     Effect.gen(function* () {
       yield* emit(ctx, {
@@ -432,7 +469,58 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
       // terminal request receipts; absence/failure is a failed turn, never a
       // successful empty answer. Explicit local commands have no inference
       // receipts and cancellation retains its distinct incomplete outcome.
-      const outcome = state === "completed" && !ctx.localCommand && !verified ? "failed" : state;
+      let outcome = state === "completed" && !ctx.localCommand && !verified ? "failed" : state;
+      if (verified && ctx.accountValid && ctx.identity.binding && options.sql && ctx.media.size) {
+        // Tool updates may be repeated and precede the terminal authentication
+        // receipt. Publish one verified item only after prompt events drain.
+        const media = yield* publishAstreaMedia(
+          options.sql,
+          ctx.session.threadId,
+          ctx.nativeId,
+          turn,
+          [...ctx.media.values()],
+        ).pipe(
+          Effect.timeout("25 seconds"),
+          Effect.catch(() => Effect.succeed(undefined)),
+        );
+        if (
+          ctx.closed ||
+          ctx.turn !== turn ||
+          !ctx.accountValid ||
+          sessions.get(ctx.session.threadId) !== ctx
+        )
+          return;
+        if (media) {
+          const item = {
+            provider: PROVIDER,
+            threadId: ctx.session.threadId,
+            turnId: turn,
+            itemId: media.itemId,
+          };
+          yield* emit(
+            ctx,
+            makeAcpAssistantItemEvent({ ...item, stamp: yield* stamp, lifecycle: "item.started" }),
+          );
+          yield* emit(
+            ctx,
+            makeAcpContentDeltaEvent({
+              ...item,
+              stamp: yield* stamp,
+              streamKind: "assistant_text",
+              text: media.text,
+              rawPayload: {},
+            }),
+          );
+          yield* emit(
+            ctx,
+            makeAcpAssistantItemEvent({
+              ...item,
+              stamp: yield* stamp,
+              lifecycle: "item.completed",
+            }),
+          );
+        } else outcome = "failed";
+      }
       yield* updateReport(ctx, {
         reply: {
           state: verified ? "verified" : outcome === "failed" ? "failed" : "incomplete",
@@ -460,7 +548,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           resumeCursor: ctx.session.resumeCursor,
           ...(stopReason ? { stopReason } : {}),
           ...(outcome === "failed"
-            ? { errorMessage: "Axiom could not complete this response." }
+            ? { errorMessage: "AstreaAI could not complete this response." }
             : {}),
         },
       });
@@ -540,7 +628,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
       }
     }).pipe(
       Effect.timeoutOption("15 seconds"),
-      Effect.catchCause(() => Effect.logWarning("Axiom reported-cost recovery is unavailable.")),
+      Effect.catchCause(() => Effect.logWarning("AstreaAI reported-cost recovery is unavailable.")),
       Effect.asVoid,
     );
 
@@ -560,7 +648,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         )
           return yield* invalid(
             "refreshSecurity",
-            "The exact idle Axiom session and model are required.",
+            "The exact idle AstreaAI session and model are required.",
           );
         if (
           input.acceptOutdatedTee &&
@@ -574,7 +662,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         const expectedModel = ctx.session.model!;
         const selected = ctx.models.find((entry) => entry.id === expectedModel);
         if (!selected)
-          return yield* invalid("refreshSecurity", "The selected Axiom model is unavailable.");
+          return yield* invalid("refreshSecurity", "The selected AstreaAI model is unavailable.");
         ctx.verificationBusy = true;
         return yield* Effect.gen(function* () {
           yield* updateReport(ctx, { attestation: { state: "verifying" }, evidence: null });
@@ -594,7 +682,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             Effect.mapError(() =>
               invalid(
                 "refreshSecurity",
-                "Native Axiom verification did not complete within its bounded control request.",
+                "Native AstreaAI verification did not complete within its bounded control request.",
               ),
             ),
           );
@@ -782,7 +870,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             ctx.turn ||
             ctx.verificationBusy
           )
-            return yield* invalid("manageMcp", "The exact idle Axiom session is required.");
+            return yield* invalid("manageMcp", "The exact idle AstreaAI session is required.");
           if (
             input.action.kind !== "list" &&
             [...sessions.values()].some(
@@ -793,8 +881,9 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           )
             return yield* invalid(
               "manageMcp",
-              "Wait for this Axiom account’s active conversations before changing MCP settings.",
+              "Wait for this AstreaAI account’s active conversations before changing MCP settings.",
             );
+          yield* verifyBinding(input.threadId, ctx.identity, ctx.runtime);
           const account = yield* native(
             ctx,
             "account/status",
@@ -807,7 +896,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             !account.status.account ||
             axiomAccountKey(account.status.account.id) !== ctx.identity.accountKey
           )
-            return yield* invalid("manageMcp", "The native Axiom account changed.");
+            return yield* invalid("manageMcp", "The native AstreaAI account changed.");
           const state = yield* native(
             ctx,
             "desktop/mcp",
@@ -872,14 +961,14 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           )
             return yield* invalid(
               "startSession",
-              "Axiom requires one workspace and its native supported configuration.",
+              "AstreaAI requires one workspace and its native supported configuration.",
             );
           const previous = sessions.get(input.threadId);
           if (previous && !previous.closed) {
             if (previous.turn || previous.verificationBusy)
               return yield* invalid(
                 "startSession",
-                "Wait for Axiom's active work before reconfiguring this session.",
+                "Wait for AstreaAI's active work before reconfiguring this session.",
               );
             yield* close(previous);
           }
@@ -888,7 +977,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               ? undefined
               : yield* decodeResume(input.resumeCursor).pipe(
                   Effect.mapError(() =>
-                    invalid("startSession", "The Axiom resume identity is invalid."),
+                    invalid("startSession", "The AstreaAI resume identity is invalid."),
                   ),
                 );
           const scope = yield* Scope.make("sequential");
@@ -902,6 +991,25 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             {
               cwd: input.cwd,
               frontend: "desktop-chat",
+              bindThread: (connection) => {
+                if (!options.threadStore) {
+                  if (resume?.schemaVersion === 3 || connection.features.threadBinding)
+                    return Effect.fail(
+                      AcpErrors.AcpRequestError.invalidParams(
+                        "The Cafe conversation store is unavailable.",
+                      ),
+                    );
+                  return Effect.succeed(undefined);
+                }
+                return options.threadStore.open({
+                  ...connection,
+                  threadId: input.threadId,
+                  cwd: input.cwd!,
+                  ...(resume
+                    ? { resume: { sessionId: resume.sessionId, bound: resume.schemaVersion === 3 } }
+                    : {}),
+                });
+              },
               ...(resume ? { resumeSessionId: resume.sessionId } : {}),
               ...(resume ? { nativeResumeCwd: resume.nativeCwd } : {}),
             },
@@ -946,7 +1054,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                   turnId: turn,
                   requestId: RuntimeRequestId.make(requestId),
                   permissionRequest,
-                  detail: request.toolCall.title ?? "Axiom requests approval",
+                  detail: request.toolCall.title ?? "AstreaAI requests approval",
                   args: {},
                   source: "acp.jsonrpc",
                   method: "session/request_permission",
@@ -1096,6 +1204,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                     reply: { state: "none" },
                   });
                   ctx.accountValid = false;
+                  yield* options.onSessionAccountInvalidated ?? Effect.void;
                   ctx.session = { ...ctx.session, securityReport: undefined };
                   yield* metadataChanged(ctx);
                   yield* cancelInteractions(ctx);
@@ -1204,15 +1313,23 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             Effect.mapError(() =>
               invalid(
                 "startSession",
-                "Axiom startup did not complete. Check installation and sign-in.",
+                "AstreaAI startup did not complete. Check installation and sign-in.",
               ),
             ),
           );
-          if (!identity || identity.frontend !== "desktop-chat")
+          if (
+            !identity ||
+            identity.frontend !== "desktop-chat" ||
+            (identity.binding && identity.binding.nativeId !== started.sessionId) ||
+            (resume?.schemaVersion === 3 && !identity.binding)
+          )
             return yield* invalid(
               "startSession",
-              "Axiom did not establish native account ownership.",
+              "AstreaAI did not establish native account ownership.",
             );
+          // Startup account notifications arrive before the session context
+          // is published. Recheck the live owner before modifying its Agent.
+          yield* verifyBinding(input.threadId, identity, runtime);
           const modelList = yield* runtime.request("_axiom/models/list", {}).pipe(
             Effect.flatMap((value) => decodeAxiom(AxiomModels, value)),
             Effect.mapError((error) => mapAxiomAcpError(input.threadId, "models/list", error)),
@@ -1240,7 +1357,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             Effect.catchTag("TimeoutError", () =>
               Effect.fail(
                 AcpErrors.AcpRequestError.invalidParams(
-                  "Axiom Agent configuration did not complete.",
+                  "AstreaAI Agent configuration did not complete.",
                 ),
               ),
             ),
@@ -1248,7 +1365,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               mapAxiomAcpError(input.threadId, "desktop/agent/configure", error),
             ),
           );
-          const mcp = yield* readMcpState(runtime, started.sessionId).pipe(
+          const { state: mcp } = yield* readMcpState(runtime, started.sessionId).pipe(
             Effect.mapError((error) => mapAxiomAcpError(input.threadId, "desktop/mcp", error)),
           );
           const configuration = yield* runtime.getConfigOptions;
@@ -1259,8 +1376,8 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             ? modelList.models.find((model) => model.id === modelId)
             : undefined;
           if (!modelId || !selectedModel || !isAdmittedAxiomProvider(selectedModel.providerId))
-            return yield* invalid("startSession", "Axiom did not select a supported model.");
-          if (options?.nativeHistory && input.cwd && identity.frontend === "desktop-chat")
+            return yield* invalid("startSession", "AstreaAI did not select a supported model.");
+          if (options.nativeHistory && !identity.binding)
             yield* options.nativeHistory.record({
               threadId: input.threadId,
               cwd: input.cwd,
@@ -1328,6 +1445,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             replyFailed: false,
             replyRequests: new Map(),
             webTools: new Map(),
+            media: new Map(),
             settledCosts: new Set(),
             approvals: new Map(),
             questions: new Map(),
@@ -1422,6 +1540,15 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                   break;
                 }
                 case "ToolCallUpdated":
+                  if (
+                    owner.identity.binding &&
+                    owner.nativeTurn &&
+                    owner.media.size < CHAT_IMAGE_MAX_PER_MESSAGE
+                  ) {
+                    const media = generatedAstreaMedia(owner.nativeId, event.rawPayload);
+                    if (media && media.resource.id === event.toolCall.toolCallId)
+                      owner.media.set(media.resource.kind + ":" + media.resource.id, media);
+                  }
                   yield* emit(
                     owner,
                     makeAcpToolCallEvent({
@@ -1517,7 +1644,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                       payload: {
                         exitKind: "error",
                         recoverable: true,
-                        reason: "The owned AxiomCLI process exited.",
+                        reason: "The owned AstreaAI CLI process exited.",
                       },
                     });
                   }),
@@ -1541,12 +1668,12 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           )
             return yield* invalid(
               "sendTurn",
-              "Axiom is busy or needs its native session re-established.",
+              "AstreaAI is busy or needs its native session re-established.",
             );
           if (input.modelSelection && input.modelSelection.instanceId !== instanceId)
             return yield* invalid(
               "sendTurn",
-              "The selected Axiom account does not own this session.",
+              "The selected AstreaAI account does not own this session.",
             );
           // Only an explicitly selected composer command can enter native
           // application control. Ordinary pasted slash text stays model input.
@@ -1565,14 +1692,44 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             )
               return yield* invalid(
                 "sendTurn",
-                "Select an available Axiom command without attachments before running it.",
+                "Select an available AstreaAI command without attachments before running it.",
               );
+          }
+          let clientItemId: string;
+          if (ctx.identity.binding && command === undefined) {
+            if (!options.threadStore || !input.messageId)
+              return yield* invalid(
+                "sendTurn",
+                "A saved AstreaAI prompt requires its Cafe message identity.",
+              );
+            clientItemId = astreaClientItemId(input.threadId, input.messageId);
+            const prior = yield* native(
+              ctx,
+              "thread/binding",
+              options.threadStore.lookup(
+                {
+                  request: ctx.runtime.request,
+                  features: ctx.identity.binding.features,
+                  loaded: ctx.identity.binding,
+                },
+                input.threadId,
+                input.messageId,
+              ),
+            );
+            if (prior)
+              return yield* invalid(
+                "sendTurn",
+                "AstreaAI already accepted this message. Reload the conversation to see its status.",
+              );
+          } else {
+            yield* verifyBinding(input.threadId, ctx.identity, ctx.runtime);
+            clientItemId = randomUUID();
           }
           const selection = input.modelSelection ?? ctx.session.modelSelection;
           const modelId = selection?.model ?? ctx.session.model!;
           const model = ctx.models.find((entry) => entry.id === modelId);
           if (!model || !isAdmittedAxiomProvider(model.providerId))
-            return yield* invalid("sendTurn", "Select a model in Axiom's current catalog.");
+            return yield* invalid("sendTurn", "Select a model in AstreaAI's current catalog.");
           yield* native(ctx, "session/config", applyAxiomSelection(ctx.runtime, selection, model));
           const requestedAttachments = input.attachments ?? [];
           if (
@@ -1582,7 +1739,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           )
             return yield* invalid(
               "sendTurn",
-              "Axiom accepts up to eight attachments: 5 MiB per image, 10 MiB per file and 16 MiB in total.",
+              "AstreaAI accepts up to eight attachments: 5 MiB per image, 10 MiB per file and 16 MiB in total.",
               "image-attachment-too-large",
             );
           if (
@@ -1596,7 +1753,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           )
             return yield* invalid(
               "sendTurn",
-              "Axiom accepts up to eight attachments: 5 MiB per image, 10 MiB per file and 16 MiB in total.",
+              "AstreaAI accepts up to eight attachments: 5 MiB per image, 10 MiB per file and 16 MiB in total.",
               "attachments-exceed-limit",
             );
           const attachments: Array<
@@ -1611,34 +1768,50 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             )
               return yield* invalid(
                 "sendTurn",
-                "The selected Axiom model does not accept this attachment type.",
+                "The selected AstreaAI model does not accept this attachment type.",
                 attachment.type === "image" ? "image-attachments-unsupported" : undefined,
               );
-            const path = resolveAttachmentPath({
-              attachmentsDir: serverConfig.attachmentsDir,
-              attachment,
-            });
-            if (!path)
-              return yield* invalid("sendTurn", "The Cafe attachment identity is invalid.");
-            const bytes =
-              attachment.type === "file"
-                ? (yield* Effect.tryPromise({
-                    try: () =>
-                      readStoredFileAttachment({
-                        attachmentsDir: serverConfig.attachmentsDir,
-                        attachment,
-                        threadId: input.threadId,
-                      }),
-                    catch: () =>
-                      invalid("sendTurn", "The exact chat-owned file attachment is unavailable."),
-                  })).bytes
-                : yield* fileSystem
-                    .readFile(path)
-                    .pipe(
-                      Effect.mapError(() =>
-                        invalid("sendTurn", "The Cafe attachment is unavailable."),
-                      ),
-                    );
+            let bytes: Uint8Array;
+            if (ctx.identity.binding || isAstreaHandle(attachment.id)) {
+              if (!options.sql || !ctx.identity.binding || !isAstreaHandle(attachment.id))
+                return yield* invalid("sendTurn", "The encrypted attachment is unavailable.");
+              bytes = (yield* readAstreaAttachment(
+                options.sql,
+                attachment.id,
+                input.threadId,
+                attachment,
+              ).pipe(
+                Effect.mapError(() =>
+                  invalid("sendTurn", "The encrypted attachment is unavailable."),
+                ),
+              )).bytes;
+            } else {
+              const path = resolveAttachmentPath({
+                attachmentsDir: serverConfig.attachmentsDir,
+                attachment,
+              });
+              if (!path)
+                return yield* invalid("sendTurn", "The Cafe attachment identity is invalid.");
+              bytes =
+                attachment.type === "file"
+                  ? (yield* Effect.tryPromise({
+                      try: () =>
+                        readStoredFileAttachment({
+                          attachmentsDir: serverConfig.attachmentsDir,
+                          attachment,
+                          threadId: input.threadId,
+                        }),
+                      catch: () =>
+                        invalid("sendTurn", "The exact chat-owned file attachment is unavailable."),
+                    })).bytes
+                  : yield* fileSystem
+                      .readFile(path)
+                      .pipe(
+                        Effect.mapError(() =>
+                          invalid("sendTurn", "The Cafe attachment is unavailable."),
+                        ),
+                      );
+            }
             if (bytes.byteLength !== attachment.sizeBytes)
               return yield* invalid("sendTurn", "The attachment bytes changed before submission.");
             const content = {
@@ -1673,7 +1846,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               Effect.catchTag("TimeoutError", () =>
                 Effect.fail(
                   AcpErrors.AcpRequestError.invalidParams(
-                    "Axiom Agent configuration did not complete.",
+                    "AstreaAI Agent configuration did not complete.",
                   ),
                 ),
               ),
@@ -1682,16 +1855,27 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           ctx.agentRevision = agent.revision;
           ctx.nativeCwd = agent.workingDirectory;
           ctx.session = { ...ctx.session, resumeCursor: resumeCursor(ctx) };
-          const mcp = yield* native(ctx, "desktop/mcp", readMcpState(ctx.runtime, ctx.nativeId));
-          if (
+          const { state: mcp, reviewable } = yield* native(
+            ctx,
+            "desktop/mcp",
+            readMcpState(ctx.runtime, ctx.nativeId),
+          );
+          const grantsMcp =
             command === undefined &&
-            (input.interactionMode ?? ctx.session.interactionMode) !== "plan" &&
+            (input.interactionMode ?? ctx.session.interactionMode) !== "plan";
+          if (grantsMcp && !reviewable)
+            return yield* invalid(
+              "sendTurn",
+              "Cafe cannot display the complete AstreaAI MCP selection. Clear the selection or review it in AstreaAI before sending.",
+            );
+          if (
+            grantsMcp &&
             (mcp.revision !== (input.axiomMcpRevision ?? ctx.mcp.revision) ||
               (input.axiomMcpRevision === undefined && mcp.selectedTools.length > 0))
           )
             return yield* invalid(
               "sendTurn",
-              "Axiom MCP settings changed. Review the MCP control and resend this message.",
+              "AstreaAI MCP settings changed. Review the MCP control and resend this message.",
             );
           ctx.mcp = mcp;
           const webEnabled = input.axiomWebEnabled === true;
@@ -1708,6 +1892,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           ctx.replyFailed = false;
           ctx.replyRequests.clear();
           ctx.webTools.clear();
+          ctx.media.clear();
           ctx.session = {
             ...ctx.session,
             model: modelId,
@@ -1737,7 +1922,6 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             turnId: turn,
             payload: { model: modelId },
           });
-          const clientItemId = randomUUID();
           const run = Effect.gen(function* () {
             if (ctx.closed || ctx.turn !== turn || ctx.cancelRequested || !ctx.accountValid) {
               yield* lock(
@@ -1764,7 +1948,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
                         attachments,
                         webEnabled,
                         agentRevision: ctx.agentRevision,
-                        ...(ctx.session.interactionMode !== "plan"
+                        ...(grantsMcp && mcp.selectedTools.length > 0
                           ? { mcpRevision: ctx.mcp.revision }
                           : {}),
                       },
@@ -1809,7 +1993,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         if (input.axiomCommand)
           return yield* invalid(
             "steerTurn",
-            "Axiom commands require an idle conversation and cannot steer model work.",
+            "AstreaAI commands require an idle conversation and cannot steer model work.",
           );
         if (
           ctx.turn !== input.expectedTurnId ||
@@ -1820,22 +2004,25 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         )
           return yield* invalid(
             "steerTurn",
-            "The exact active Axiom turn and text guidance are required.",
+            "The exact active AstreaAI turn and text guidance are required.",
           );
         if (input.axiomMcpRevision !== undefined && input.axiomMcpRevision !== ctx.mcp.revision)
           return yield* new ProviderAdapterRequestError({
             provider: PROVIDER,
             method: "_axiom/turn/steer",
-            detail: "Axiom MCP settings changed; deliver as a new turn.",
+            detail: "AstreaAI MCP settings changed. Deliver as a new turn.",
           });
         if ((input.axiomWebEnabled === true) !== ctx.webEnabled)
           return yield* new ProviderAdapterRequestError({
             provider: PROVIDER,
             method: "_axiom/turn/steer",
-            detail: "Axiom web consent changed; deliver as a new turn.",
+            detail: "AstreaAI web consent changed. Deliver as a new turn.",
           });
         const turn = ctx.turn;
         const nativeTurn = ctx.nativeTurn;
+        yield* verifyBinding(input.threadId, ctx.identity, ctx.runtime);
+        if (ctx.turn !== turn || ctx.nativeTurn !== nativeTurn || ctx.closed || !ctx.accountValid)
+          return yield* invalid("steerTurn", "The active AstreaAI turn changed.");
         const clientItemId = createHash("sha256")
           .update(input.messageId ?? randomUUID())
           .digest("hex");
@@ -1861,7 +2048,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         )
           return yield* invalid(
             "steerTurn",
-            "Axiom's steering acknowledgment does not match the requested turn.",
+            "AstreaAI's steering acknowledgment does not match the requested turn.",
           );
         return {
           threadId: input.threadId,
@@ -1902,7 +2089,10 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         const ctx = yield* requireSession(threadId);
         const pending = ctx.questions.get(requestId);
         if (!pending)
-          return yield* invalid("respondToUserInput", "The Axiom question is no longer pending.");
+          return yield* invalid(
+            "respondToUserInput",
+            "The AstreaAI question is no longer pending.",
+          );
         const content: Record<string, string | string[]> = Object.create(null);
         for (const [id, property] of Object.entries(
           pending.request.requestedSchema.properties ?? {},
@@ -1926,7 +2116,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           )
             return yield* invalid(
               "respondToUserInput",
-              "Axiom questions require bounded text answers.",
+              "AstreaAI questions require bounded text answers.",
             );
           const choices = axiomQuestionOptions(property);
           if (
@@ -1947,7 +2137,10 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         // entry, so only the Deferred's atomic settlement winner receives ACK.
         const accepted = yield* Deferred.succeed(pending.deferred, { action: "accept", content });
         if (!accepted)
-          return yield* invalid("respondToUserInput", "The Axiom question is no longer pending.");
+          return yield* invalid(
+            "respondToUserInput",
+            "The AstreaAI question is no longer pending.",
+          );
       }),
     compactThread: (threadId) =>
       lock(
@@ -1955,7 +2148,8 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         Effect.gen(function* () {
           const ctx = yield* requireSession(threadId);
           if (ctx.turn || ctx.verificationBusy)
-            return yield* invalid("compactThread", "Axiom compaction requires an idle session.");
+            return yield* invalid("compactThread", "AstreaAI compaction requires an idle session.");
+          yield* verifyBinding(threadId, ctx.identity, ctx.runtime);
           yield* native(
             ctx,
             "compaction/start",
@@ -2031,6 +2225,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
     readThread: (threadId) =>
       Effect.gen(function* () {
         const ctx = yield* requireSession(threadId);
+        yield* verifyBinding(threadId, ctx.identity, ctx.runtime);
         yield* reconcileCosts(ctx);
         const turns = new Map<TurnId, { id: TurnId; items: unknown[] }>();
         const head = yield* native(
@@ -2046,8 +2241,8 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
         );
         if (head.thread.threadId !== ctx.nativeId)
           return yield* invalid("readThread", "The native history belongs to another session.");
-        // Cafe already retains its transcript; this bounded provider snapshot
-        // reads the recent native tail rather than returning an old prefix.
+        // Runtime reconciliation needs the recent native tail only. Encrypted
+        // event hydration and media manifests have their own read paths.
         let cursor: number | undefined = Math.max(0, head.thread.lastTimelineSequence - 4000);
         const revision = head.thread.revision;
         for (let pageIndex = 0; pageIndex < 8; pageIndex++) {
@@ -2081,6 +2276,12 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             return yield* invalid("readThread", "The native history cursor did not advance.");
           cursor = page.nextCursor;
         }
+        yield* verifyBinding(threadId, ctx.identity, ctx.runtime);
+        if (ctx.closed || !ctx.accountValid || sessions.get(threadId) !== ctx)
+          return yield* invalid(
+            "readThread",
+            "The AstreaAI conversation changed during this read.",
+          );
         return { threadId, turns: [...turns.values()] };
       }).pipe(
         Effect.timeout(30_000),
@@ -2088,14 +2289,14 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           error._tag === "TimeoutError"
             ? invalid(
                 "readThread",
-                "Native Axiom history did not respond within its bounded deadline.",
+                "Native AstreaAI history did not respond within its bounded deadline.",
               )
             : error,
         ),
       ),
     rollbackThread: () =>
       Effect.fail(
-        invalid("rollbackThread", "Axiom does not expose Cafe's transactional rewind contract."),
+        invalid("rollbackThread", "AstreaAI does not expose Cafe's transactional rewind contract."),
       ),
     streamEvents: Stream.fromPubSub(events),
   };

@@ -1,10 +1,12 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type {
-  ProviderInstanceId,
-  ThreadDeletionPreview,
-  ThreadDeletionPreviewInput,
-  ThreadHistoryOutcome,
-  ThreadId,
+import { readAstreaOwner, openAstreaOwner } from "./astreaPrivacy.ts";
+import {
+  ASTREAAI_DISPLAY_NAME,
+  type ProviderInstanceId,
+  type ThreadDeletionPreview,
+  type ThreadDeletionPreviewInput,
+  type ThreadHistoryOutcome,
+  type ThreadId,
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
@@ -37,7 +39,7 @@ const names: Record<string, string> = {
   claudeAgent: "Claude",
   gemini: "Gemini",
   grok: "Grok",
-  axiom: "Axiom",
+  axiom: ASTREAAI_DISPLAY_NAME,
   opencode: "OpenCode",
 };
 
@@ -90,10 +92,33 @@ export function makeNativeHistoryDeletion<OwnerError, SettingsError>(options: {
         return yield* stale();
       const deletionId = trashCommandId ?? chat.deletion_id ?? chat.deleted_at;
       const rows = yield* receipts(threadId);
+      const contentOwner = yield* readAstreaOwner(sql, threadId).pipe(
+        Effect.mapError(() => "history-review-stale" as const),
+      );
       const targets: Candidate[] = [];
       const kept: Detail[] = [];
       const groups = new Map<string, ThreadDeletionPreview["providers"][number]>();
       if (!rows.length && chat.legacy) kept.push({ name: "Provider", reason: "unverified" });
+      // A saved title or draft can precede the first provider turn. Its
+      // private namespace is eligible for explicit review even though no
+      // provider session (and hence no native history receipt) exists yet.
+      let draftName: string | undefined;
+      if (!rows.length && !chat.legacy && contentOwner) {
+        const instance = yield* options.registry.getInstance(contentOwner.instanceId);
+        const name = (instance?.displayName?.trim() || ASTREAAI_DISPLAY_NAME).slice(0, 128);
+        const [pending] =
+          yield* sql`SELECT 1 FROM astrea_thread_bindings WHERE thread_id=${threadId}
+          UNION ALL SELECT 1 FROM astrea_content_claims WHERE thread_id=${threadId} LIMIT 1`;
+        if (instance?.enabled && instance.driverKind === "axiom" && !pending) {
+          draftName = name;
+          groups.set(contentOwner.instanceId, {
+            name,
+            count: 1,
+            remote: false,
+            descendants: false,
+          });
+        } else kept.push({ name, reason: "unverified" });
+      }
       // Bound work per chat. Overflow is conservative, never silently authorizes
       // an unreviewed tail of native operations.
       for (const row of rows) {
@@ -149,11 +174,12 @@ export function makeNativeHistoryDeletion<OwnerError, SettingsError>(options: {
         deletionId,
         enabled,
         rows,
+        contentOwner,
         targets.map(({ row }) => rows.indexOf(row)),
         providers,
         kept,
       ];
-      return { providers, enabled, kept, body, targets, rows, deletionId };
+      return { providers, enabled, kept, body, targets, rows, deletionId, contentOwner, draftName };
     });
   const preview = (input: ThreadDeletionPreviewInput) =>
     Effect.gen(function* () {
@@ -192,9 +218,21 @@ export function makeNativeHistoryDeletion<OwnerError, SettingsError>(options: {
        WHERE t.thread_id=${threadId} AND t.deleted_at IS NOT NULL`;
           if (
             chat?.id !== plan.deletionId ||
+            historyDigest([
+              yield* readAstreaOwner(sql, threadId).pipe(
+                Effect.mapError(() => "history-review-stale" as const),
+              ),
+            ]) !== historyDigest([plan.contentOwner]) ||
             historyDigest(yield* receipts(threadId)) !== historyDigest(plan.rows)
           )
             return yield* stale();
+          if (plan.draftName) {
+            const claimed = yield* sql`INSERT INTO astrea_content_claims(thread_id)
+              SELECT thread_id FROM astrea_content_owners WHERE thread_id=${threadId}
+                AND NOT EXISTS(SELECT 1 FROM astrea_thread_bindings WHERE thread_id=${threadId})
+                ON CONFLICT DO NOTHING RETURNING 1`;
+            if (claimed.length !== 1) return yield* stale();
+          }
           for (const { row } of plan.targets) {
             const claimed = yield* sql`UPDATE provider_native_history SET claimed=1
          WHERE thread_id=${threadId} AND driver=${row.driver} AND native_id=${row.native_id}
@@ -208,12 +246,41 @@ export function makeNativeHistoryDeletion<OwnerError, SettingsError>(options: {
       let used = false;
       return Effect.gen(function* () {
         if (used)
-          return { removed: 0, retained: plan.targets.length, unconfirmed: 0, details: plan.kept };
+          return {
+            removed: 0,
+            retained: plan.targets.length + (plan.draftName ? 1 : 0),
+            unconfirmed: 0,
+            details: plan.kept,
+          };
         used = true;
         const details = [...plan.kept];
         let removed = 0,
           unconfirmed = 0;
         const until = (yield* Clock.currentTimeMillis) + 20000;
+        const draftOwner = plan.contentOwner;
+        if (plan.draftName && draftOwner) {
+          const cleared = yield* Effect.gen(function* () {
+            yield* options.owner;
+            const instance = yield* options.registry.getInstance(draftOwner.instanceId);
+            const [retired] =
+              yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id=${threadId}`;
+            if (
+              !retired ||
+              !instance?.enabled ||
+              instance.driverKind !== "axiom" ||
+              (yield* options.enabled) !== plan.enabled
+            )
+              return false;
+            const content = yield* openAstreaOwner(sql, draftOwner);
+            yield* content.clear(threadId);
+            return true;
+          }).pipe(Effect.catchCause(() => Effect.succeed(false)));
+          if (cleared) removed++;
+          else {
+            unconfirmed++;
+            details.push({ name: plan.draftName, reason: "unconfirmed" });
+          }
+        }
         for (const { row, history, name, target } of plan.targets) {
           const result = yield* Effect.gen(function* () {
             yield* options.owner;
@@ -227,7 +294,17 @@ export function makeNativeHistoryDeletion<OwnerError, SettingsError>(options: {
             const shared =
               yield* sql`SELECT 1 FROM provider_native_history WHERE driver=${row.driver} AND native_id=${row.native_id} AND thread_id<>${threadId} LIMIT 1`;
             if (shared.length) return "shared" as const;
-            return yield* history.remove(target);
+            const privateOwner = row.driver === "axiom" ? plan.contentOwner : undefined;
+            if (
+              privateOwner &&
+              (privateOwner.accountKey !== row.account ||
+                privateOwner.instanceId !== row.instance_id)
+            )
+              return "changed" as const;
+            const storage = privateOwner ? yield* openAstreaOwner(sql, privateOwner) : undefined;
+            const removal = yield* history.remove(target);
+            if (storage && removal === "removed") yield* storage.clear(threadId);
+            return removal;
           }).pipe(Effect.catchCause(() => Effect.succeed("unconfirmed" as const)));
           if (result === "removed") {
             removed++;
