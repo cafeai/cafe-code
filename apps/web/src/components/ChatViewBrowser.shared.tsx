@@ -359,6 +359,18 @@ function createSnapshotForTargetUser(options: {
 }
 
 function buildFixture(snapshot: OrchestrationReadModel): TestFixture {
+  // These fixtures serve a fixed shell, with no later bootstrap creation.
+  // Advertising the default thread in an empty workspace would send a
+  // competing navigation to a nonexistent chat as the reader opens a draft.
+  const hasBootstrapTarget =
+    snapshot.projects.some((project) => project.id === PROJECT_ID && project.deletedAt === null) &&
+    snapshot.threads.some(
+      (thread) =>
+        thread.id === THREAD_ID &&
+        thread.projectId === PROJECT_ID &&
+        thread.archivedAt === null &&
+        thread.deletedAt === null,
+    );
   return {
     snapshot,
     serverConfig: createBaseServerConfig(),
@@ -372,8 +384,9 @@ function buildFixture(snapshot: OrchestrationReadModel): TestFixture {
       },
       cwd: "/repo/project",
       projectName: "Project",
-      bootstrapProjectId: PROJECT_ID,
-      bootstrapThreadId: THREAD_ID,
+      ...(hasBootstrapTarget
+        ? { bootstrapProjectId: PROJECT_ID, bootstrapThreadId: THREAD_ID }
+        : {}),
     },
   };
 }
