@@ -1025,7 +1025,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
               yield* Effect.gen(function* () {
                 const registry = yield* ProviderRegistry;
                 yield* Deferred.await(startupRead);
+                const install = {
+                  status: "running",
+                  phase: "downloading",
+                  startedAt: null,
+                  finishedAt: null,
+                  message: null,
+                } as const;
+                yield* registry.setProviderMaintenanceActionState({
+                  instanceId: instance.instanceId,
+                  action: "install",
+                  state: install,
+                });
                 const refreshed = yield* registry.refreshInstanceModels!(instance.instanceId);
+                assert.deepStrictEqual(refreshed[0]?.installState, install);
                 assert.deepStrictEqual(refreshed[0]?.models, []);
                 assert.strictEqual(refreshed[0]?.codexModelCatalogSource, "native");
                 yield* Deferred.succeed(releaseStartup, undefined);

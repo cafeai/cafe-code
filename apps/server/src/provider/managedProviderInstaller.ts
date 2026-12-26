@@ -268,7 +268,7 @@ const GeminiManifestSchema = Schema.Struct({
   sha512: Schema.String,
 });
 
-const decodeJsonString = Schema.decodeEffect(Schema.UnknownFromJsonString);
+const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeNpmWrapperManifest = Schema.decodeUnknownEffect(NpmWrapperManifest);
 const decodeNpmNativeManifest = Schema.decodeUnknownEffect(NpmNativeManifest);
 const decodeGeminiManifest = Schema.decodeUnknownEffect(GeminiManifestSchema);

@@ -669,29 +669,6 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         );
       });
 
-    const applyProviderUpdateState = Effect.fn("applyProviderUpdateState")(function* (
-      provider: ServerProvider,
-    ) {
-      const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
-      const actions = maintenanceActionStates.get(provider.instanceId);
-      const updateState = actions?.update;
-      const installState = actions?.install;
-      if (!updateState && !installState) {
-        const {
-          updateState: _updateState,
-          installState: _installState,
-          ...providerWithoutMaintenanceState
-        } = provider;
-        return providerWithoutMaintenanceState;
-      }
-      const { updateState: _updateState, installState: _installState, ...baseProvider } = provider;
-      return {
-        ...baseProvider,
-        ...(updateState ? { updateState } : {}),
-        ...(installState ? { installState } : {}),
-      };
-    });
-
     const upsertProvidersBody = Effect.fn("upsertProvidersBody")(function* (
       nextProviders: ReadonlyArray<ServerProvider>,
       options?: {
@@ -702,13 +679,8 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         readonly instance?: ProviderInstance;
       },
     ) {
-      let nextProvidersWithUpdateState: ReadonlyArray<ServerProvider> = yield* Effect.forEach(
-        nextProviders,
-        applyProviderUpdateState,
-        {
-          concurrency: "unbounded",
-        },
-      );
+      const actions = yield* Ref.get(maintenanceActionStatesRef);
+      let snapshots = nextProviders;
       if (options?.instance?.snapshot.getCurrentSnapshot) {
         // Preparation above can yield to a newer model refresh. Read the
         // inert owner view at the final boundary rather than admitting the
@@ -718,13 +690,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
           buildSnapshotSource(options.instance),
           current,
         );
-        const preparedUpdate = nextProvidersWithUpdateState[0]?.updateState;
-        const { updateState: _currentUpdate, ...currentWithoutUpdate } = correlated;
-        nextProvidersWithUpdateState = [
-          preparedUpdate
-            ? { ...currentWithoutUpdate, updateState: preparedUpdate }
-            : currentWithoutUpdate,
-        ];
+        snapshots = [correlated];
       }
       if (
         options?.instance &&
@@ -742,8 +708,17 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
           );
           const updatedKeys = new Set<ProviderInstanceId>();
 
-          for (const provider of nextProvidersWithUpdateState) {
-            const key = snapshotInstanceKey(provider);
+          for (const snapshot of snapshots) {
+            const key = snapshotInstanceKey(snapshot);
+            // A current owner snapshot replaces the captured one above. Apply
+            // both volatile actions after that choice, under the upsert permit.
+            const { updateState: _update, installState: _install, ...base } = snapshot;
+            const action = actions.get(snapshot.instanceId);
+            const provider = {
+              ...base,
+              ...(action?.update ? { updateState: action.update } : {}),
+              ...(action?.install ? { installState: action.install } : {}),
+            };
             updatedKeys.add(key);
             let previousProvider = mergedProviders.get(key);
             if (options?.instance) {
@@ -968,11 +943,10 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         return existingProviders;
       }
 
-      const nextProvider = yield* applyProviderUpdateState(matchingProvider);
       // The caller already owns the upsert permit. Read the latest row only
       // after acquiring it, then patch presentation without recursively taking
       // the same permit or replaying a previously captured native catalogue.
-      return yield* upsertProvidersBody([nextProvider], {
+      return yield* upsertProvidersBody([matchingProvider], {
         persist: false,
       });
     });

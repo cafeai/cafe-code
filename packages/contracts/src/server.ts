@@ -1392,7 +1392,7 @@ export class ServerProviderInstallError extends Schema.TaggedErrorClass<ServerPr
   {
     provider: ProviderDriverKind,
     reason: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {

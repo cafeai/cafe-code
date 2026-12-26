@@ -1054,7 +1054,7 @@ describe("ProviderInstanceRegistryLive — multi-instance codex slice", () => {
           },
         };
 
-        const { registry } = yield* makeProviderInstanceRegistry({
+        const { registry, mutator } = yield* makeProviderInstanceRegistry({
           drivers: [CodexDriver],
           configMap,
         });
@@ -1070,6 +1070,16 @@ describe("ProviderInstanceRegistryLive — multi-instance codex slice", () => {
         expect(ghost.driver).toBe("ghostDriver");
         expect(ghost.availability).toBe("unavailable");
         expect(ghost.unavailableReason).toMatch(/ghostDriver/);
+
+        // A managed runtime switch must not erase unrelated plugin accounts
+        // whose driver is unavailable or has no current grant.
+        yield* mutator.reloadInstance!(codexId);
+        const reloaded = yield* registry.getInstance(codexId);
+        expect(reloaded?.instanceId).toBe(codexId);
+        expect(reloaded).not.toBe(instances[0]);
+        expect(yield* registry.listUnavailable).toEqual([
+          { ...ghost, checkedAt: expect.any(String) },
+        ]);
       }).pipe(Effect.provide(testLayer)),
   );
 });

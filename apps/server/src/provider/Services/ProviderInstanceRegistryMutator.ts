@@ -9,7 +9,8 @@
  * `ServerSettingsService.streamChanges` and applies diffs — imports this
  * tag.
  *
- * The mutator exposes a single entry point, `reconcile(configMap)`, which:
+ * The mutator reconciles settings and reloads managed instances after install.
+ * Both operations use the same serialized reconciliation, which:
  *
  *   1. Diffs the incoming map against the live one keyed by instance id.
  *   2. Closes the per-instance `Scope` of every removed or replaced entry

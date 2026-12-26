@@ -432,6 +432,9 @@ const makeReconcile = <R>(input: {
   readonly reloadInstance: (instanceId: ProviderInstanceId) => Effect.Effect<void, never, R>;
 } => {
   const { state, parentScope } = input;
+  // A managed reload needs the full committed settings, including accounts
+  // whose plugin driver is missing. Both reads and writes hold the reconcile permit.
+  let admittedConfig: ProviderInstanceConfigMap = {};
   const runReconcileLocked = (
     configMap: ProviderInstanceConfigMap,
     forceReloadIds?: ReadonlySet<ProviderInstanceId>,
@@ -607,6 +610,7 @@ const makeReconcile = <R>(input: {
           });
           if (!admitted) return yield* Effect.interrupt;
           yield* Ref.set(state.unavailable, builtUnavailable);
+          admittedConfig = configMap;
           state.unpublishedScopes.clear();
           if (entriesChanged || unavailableChanged) {
             yield* PubSub.publish(state.changes, undefined);
@@ -620,17 +624,10 @@ const makeReconcile = <R>(input: {
       state.reconcileSemaphore.withPermits(1)(runReconcileLocked(configMap)),
     reloadInstance: (instanceId) =>
       state.reconcileSemaphore.withPermits(1)(
-        Ref.get(state.entries).pipe(
-          Effect.flatMap((previousEntries) => {
-            if (!previousEntries.has(instanceId)) {
-              return Effect.void;
-            }
-            const configMap: Record<ProviderInstanceId, ProviderInstanceConfig> = {};
-            for (const [id, live] of previousEntries) {
-              configMap[id] = live.entry;
-            }
-            return runReconcileLocked(configMap, new Set([instanceId]));
-          }),
+        Effect.suspend(() =>
+          Object.hasOwn(admittedConfig, instanceId)
+            ? runReconcileLocked(admittedConfig, new Set([instanceId]))
+            : Effect.void,
         ),
       ),
   };
