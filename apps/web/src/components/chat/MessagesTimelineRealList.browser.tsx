@@ -219,6 +219,7 @@ function TimelineFixture({
   liveTurn = null,
   scheduledFollowups,
   scrollControl = false,
+  onReviewScroll,
   stickRevision = 0,
   onBottomObservation,
   onEndChange,
@@ -231,6 +232,7 @@ function TimelineFixture({
   liveTurn?: TurnId | null;
   scheduledFollowups?: TimelineProps["scheduledFollowups"];
   scrollControl?: boolean;
+  onReviewScroll?: (completion: Promise<void>) => void;
   stickRevision?: number;
   onBottomObservation?: () => void;
   onEndChange?: (atEnd: boolean) => void;
@@ -283,8 +285,9 @@ function TimelineFixture({
     cancelStickToEndRef.current?.();
     programmaticReviewUntilMsRef.current = Date.now() + 1_000;
     setFollowing(false);
-    void list.scrollToOffset({ offset: target.offset, animated: true });
-  }, [listRef]);
+    const completion = list.scrollToOffset({ offset: target.offset, animated: true });
+    onReviewScroll?.(completion);
+  }, [listRef, onReviewScroll]);
 
   return (
     <div className="relative h-full min-h-0" data-real-list-following={following}>
@@ -529,6 +532,7 @@ describe("MessagesTimeline with real LegendList", () => {
         loadedScroller = listRef.current?.getScrollableNode() ?? undefined;
     };
     const tallEntries = tallLastMessage(messages(scope));
+    let reviewScroll: Promise<void> | undefined;
     try {
       const view = await owner.own(() => {
         const rendering = render(
@@ -537,6 +541,9 @@ describe("MessagesTimeline with real LegendList", () => {
             listRef={listRef}
             scope={scope}
             scrollControl
+            onReviewScroll={(completion) => {
+              reviewScroll = completion;
+            }}
             onDebugScrollEvent={observeInitialLoad}
           />,
           { container: host },
@@ -587,14 +594,14 @@ describe("MessagesTimeline with real LegendList", () => {
       await owner.own(() => expect.element(jumpTop).toBeVisible());
       await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
 
-      const jumpTopSettled = new Promise<void>((resolve) => {
-        scroller.addEventListener("scrollend", () => resolve(), {
-          once: true,
-          signal: context.signal,
-        });
+      // A scrollend queued by the initial scrollToEnd can fire before
+      // the click. Join the exact public list operation started by this
+      // button so we measure review stability after the jump finishes.
+      await owner.own(async () => {
+        await jumpTop.click();
+        if (!reviewScroll) throw new Error("The current-message jump did not start.");
+        await reviewScroll;
       });
-      await owner.own(() => jumpTop.click());
-      await owner.own(() => jumpTopSettled);
       await owner.waitFor(() => {
         expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
         expect(tailDistance(scroller)).toBeGreaterThan(100);
