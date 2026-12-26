@@ -606,18 +606,20 @@ describe("provider settings", () => {
     expect(decodeClaudeSettings({}).runtimeSource).toBe("system");
   });
 
-  it("accepts bundled provider runtime source in server settings patches", () => {
+  it("accepts bundled and managed provider runtime sources in server settings patches", () => {
     expect(
       decodeServerSettingsPatch({
         providers: {
           codex: { runtimeSource: "bundled" },
-          claudeAgent: { runtimeSource: "bundled" },
+          claudeAgent: { runtimeSource: "managed" },
+          opencode: { runtimeSource: "managed" },
         },
       }),
     ).toEqual({
       providers: {
         codex: { runtimeSource: "bundled" },
-        claudeAgent: { runtimeSource: "bundled" },
+        claudeAgent: { runtimeSource: "managed" },
+        opencode: { runtimeSource: "managed" },
       },
     });
 

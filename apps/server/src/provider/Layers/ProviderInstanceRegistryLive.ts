@@ -416,163 +416,188 @@ const makeReconcile = <R>(input: {
   readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly parentScope: Scope.Scope;
   readonly profile?: ProviderDataProfile | undefined;
-}): ((configMap: ProviderInstanceConfigMap) => Effect.Effect<void, never, R>) => {
+}): {
+  readonly reconcile: (configMap: ProviderInstanceConfigMap) => Effect.Effect<void, never, R>;
+  readonly reloadInstance: (instanceId: ProviderInstanceId) => Effect.Effect<void, never, R>;
+} => {
   const { state, driversById, parentScope } = input;
-  return (configMap: ProviderInstanceConfigMap) =>
-    state.reconcileSemaphore.withPermits(1)(
-      Effect.gen(function* () {
-        // A previous cancelled batch can leave only completed refusal receipts,
-        // never an unjoined owner. Failed cleanup blocks reuse on every retry.
-        yield* closeUnpublishedScopes(state);
-        const previousEntries = yield* Ref.get(state.entries);
-        const previousUnavailable = yield* Ref.get(state.unavailable);
-        const nextRaw = Object.entries(configMap);
-        const nextKeys = new Set<ProviderInstanceId>(
-          nextRaw.map(([raw]) => ProviderInstanceId.make(raw)),
-        );
+  const runReconcileLocked = (
+    configMap: ProviderInstanceConfigMap,
+    forceReloadIds?: ReadonlySet<ProviderInstanceId>,
+  ) =>
+    Effect.gen(function* () {
+      // A previous cancelled batch can leave only completed refusal receipts,
+      // never an unjoined owner. Failed cleanup blocks reuse on every retry.
+      yield* closeUnpublishedScopes(state);
+      const previousEntries = yield* Ref.get(state.entries);
+      const previousUnavailable = yield* Ref.get(state.unavailable);
+      const nextRaw = Object.entries(configMap);
+      const nextKeys = new Set<ProviderInstanceId>(
+        nextRaw.map(([raw]) => ProviderInstanceId.make(raw)),
+      );
 
-        // 1. Close scopes for instances that disappeared or whose config
-        //    changed. Do this BEFORE creating replacements so ids map 1-to-1
-        //    to live scopes at all times.
-        const removedIds: Array<ProviderInstanceId> = [];
-        const replacedIds = new Set<ProviderInstanceId>();
-        for (const [instanceId, live] of previousEntries) {
-          if (!nextKeys.has(instanceId)) {
-            removedIds.push(instanceId);
-            continue;
-          }
-          const nextEntry = configMap[instanceId];
-          if (
-            state.retiring.has(live.instance) ||
-            (nextEntry !== undefined && !runtimeEntryEqual(live.entry, nextEntry))
-          ) {
-            replacedIds.add(instanceId);
-          }
+      // 1. Close scopes for instances that disappeared or whose config
+      //    changed. Do this BEFORE creating replacements so ids map 1-to-1
+      //    to live scopes at all times.
+      const removedIds: Array<ProviderInstanceId> = [];
+      const replacedIds = new Set<ProviderInstanceId>();
+      for (const [instanceId, live] of previousEntries) {
+        if (!nextKeys.has(instanceId)) {
+          removedIds.push(instanceId);
+          continue;
         }
-        const retiringEntries = [...removedIds, ...replacedIds]
-          .map((id) => previousEntries.get(id))
-          .filter((live): live is LiveEntry => live !== undefined);
-        if (retiringEntries.length > 0) {
-          // Revocation precedes any awaited finalizer. A cancelled admission can
-          // now complete its waiters during Scope.close without exposing the
-          // obsolete adapter/capability getter as a still-current owner.
-          // Keep entries internally until their teardown is joined, and serialize
-          // reconciliations so no concurrent caller can create a competitor.
-          // This protected region is only retirement bookkeeping/cleanup; driver
-          // construction below retains its original interruptibility and bounds.
-          yield* Effect.uninterruptible(
-            Effect.gen(function* () {
-              for (const live of retiringEntries) state.retiring.add(live.instance);
-              yield* PubSub.publish(state.changes, undefined);
-              let firstFailure: Exit.Exit<void, never> | undefined;
-              for (const live of retiringEntries) {
-                const exit = yield* Effect.exit(live.close);
-                if (Exit.isFailure(exit) && firstFailure === undefined) firstFailure = exit;
-              }
-              if (firstFailure !== undefined) yield* firstFailure;
-            }),
-          );
+        const nextEntry = configMap[instanceId];
+        if (
+          forceReloadIds?.has(instanceId) ||
+          state.retiring.has(live.instance) ||
+          (nextEntry !== undefined && !runtimeEntryEqual(live.entry, nextEntry))
+        ) {
+          replacedIds.add(instanceId);
         }
-
-        // 2. Build additions and replacements. Walk `nextRaw` so the final
-        //    entry order follows settings-author order.
-        const builtEntries = new Map<ProviderInstanceId, LiveEntry>();
-        const builtUnavailable = new Map<ProviderInstanceId, ServerProvider>();
-        let orderChanged = false;
-        let presentationOrDefaultsChanged = false;
-        const previousOrder = [...previousEntries.keys()];
-        const nextOrder: Array<ProviderInstanceId> = [];
-
-        for (const [rawInstanceId, entry] of nextRaw) {
-          const instanceId = ProviderInstanceId.make(rawInstanceId);
-          nextOrder.push(instanceId);
-
-          const existing = previousEntries.get(instanceId);
-          if (existing !== undefined && !replacedIds.has(instanceId)) {
-            // Defaults are read from ServerSettings by the composer/turn reactor,
-            // not by the driver. Retain the newest envelope for comparisons without
-            // changing the process, session inventory, or subscription identity.
-            if (!Equal.equals(existing.entry, entry)) {
-              presentationOrDefaultsChanged = true;
-              yield* existing.updatePresentation(entry);
-            }
-            builtEntries.set(instanceId, { ...existing, entry });
-            continue;
-          }
-
-          const result = yield* buildEntry({
-            profile: input.profile,
-            driversById,
-            parentScope,
-            instanceId,
-            rawInstanceId,
-            entry,
-            registerUnpublishedScope: (close) => state.unpublishedScopes.set(instanceId, close),
-          });
-          if (result.kind === "live") {
-            builtEntries.set(instanceId, result.live);
-          } else {
-            builtUnavailable.set(
-              instanceId,
-              entry.accountGeneration
-                ? { ...result.snapshot, accountGeneration: entry.accountGeneration }
-                : result.snapshot,
-            );
-          }
-        }
-
-        if (previousOrder.length === nextOrder.length) {
-          for (let i = 0; i < previousOrder.length; i++) {
-            if (previousOrder[i] !== nextOrder[i]) {
-              orderChanged = true;
-              break;
-            }
-          }
-        } else {
-          orderChanged = true;
-        }
-
-        const entriesChanged =
-          orderChanged ||
-          presentationOrDefaultsChanged ||
-          removedIds.length > 0 ||
-          replacedIds.size > 0 ||
-          builtEntries.size !== previousEntries.size;
-        const unavailableChanged =
-          builtUnavailable.size !== previousUnavailable.size ||
-          [...builtUnavailable].some(([id, snapshot]) => {
-            const prev = previousUnavailable.get(id);
-            return prev === undefined || !Equal.equals(prev, snapshot);
-          }) ||
-          [...previousUnavailable].some(([id]) => !builtUnavailable.has(id));
-
-        // Transfer only a complete batch into the routing map. Cancellation
-        // between these local writes must not publish an owner and then have the
-        // provisional cleanup finalizer retire that now-visible owner.
+      }
+      const retiringEntries = [...removedIds, ...replacedIds]
+        .map((id) => previousEntries.get(id))
+        .filter((live): live is LiveEntry => live !== undefined);
+      if (retiringEntries.length > 0) {
+        // Revocation precedes any awaited finalizer. A cancelled admission can
+        // now complete its waiters during Scope.close without exposing the
+        // obsolete adapter/capability getter as a still-current owner.
+        // Keep entries internally until their teardown is joined, and serialize
+        // reconciliations so no concurrent caller can create a competitor.
+        // This protected region is only retirement bookkeeping/cleanup; driver
+        // construction below retains its original interruptibility and bounds.
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
-            const admitted = yield* Ref.modify(state.entries, (current) => {
-              // A separately owned caller may finish an interruptible create after
-              // the registry parent has shut down. Check and publish synchronously
-              // inside this exact local mutation; a Closed scope is only a veto,
-              // never the joined-success receipt used for owner replacement.
-              if (
-                parentScope.state._tag === "Closed" ||
-                Array.from(builtEntries.values()).some((live) => live.scope.state._tag === "Closed")
-              )
-                return [false, current] as const;
-              return [true, builtEntries] as const;
-            });
-            if (!admitted) return yield* Effect.interrupt;
-            yield* Ref.set(state.unavailable, builtUnavailable);
-            state.unpublishedScopes.clear();
-            if (entriesChanged || unavailableChanged) {
-              yield* PubSub.publish(state.changes, undefined);
+            for (const live of retiringEntries) state.retiring.add(live.instance);
+            yield* PubSub.publish(state.changes, undefined);
+            let firstFailure: Exit.Exit<void, never> | undefined;
+            for (const live of retiringEntries) {
+              const exit = yield* Effect.exit(live.close);
+              if (Exit.isFailure(exit) && firstFailure === undefined) firstFailure = exit;
             }
+            if (firstFailure !== undefined) yield* firstFailure;
           }),
         );
-      }).pipe(Effect.ensuring(closeUnpublishedScopes(state))),
-    );
+      }
+
+      // 2. Build additions and replacements. Walk `nextRaw` so the final
+      //    entry order follows settings-author order.
+      const builtEntries = new Map<ProviderInstanceId, LiveEntry>();
+      const builtUnavailable = new Map<ProviderInstanceId, ServerProvider>();
+      let orderChanged = false;
+      let presentationOrDefaultsChanged = false;
+      const previousOrder = [...previousEntries.keys()];
+      const nextOrder: Array<ProviderInstanceId> = [];
+
+      for (const [rawInstanceId, entry] of nextRaw) {
+        const instanceId = ProviderInstanceId.make(rawInstanceId);
+        nextOrder.push(instanceId);
+
+        const existing = previousEntries.get(instanceId);
+        if (existing !== undefined && !replacedIds.has(instanceId)) {
+          // Defaults are read from ServerSettings by the composer/turn reactor,
+          // not by the driver. Retain the newest envelope for comparisons without
+          // changing the process, session inventory, or subscription identity.
+          if (!Equal.equals(existing.entry, entry)) {
+            presentationOrDefaultsChanged = true;
+            yield* existing.updatePresentation(entry);
+          }
+          builtEntries.set(instanceId, { ...existing, entry });
+          continue;
+        }
+
+        const result = yield* buildEntry({
+          profile: input.profile,
+          driversById,
+          parentScope,
+          instanceId,
+          rawInstanceId,
+          entry,
+          registerUnpublishedScope: (close) => state.unpublishedScopes.set(instanceId, close),
+        });
+        if (result.kind === "live") {
+          builtEntries.set(instanceId, result.live);
+        } else {
+          builtUnavailable.set(
+            instanceId,
+            entry.accountGeneration
+              ? { ...result.snapshot, accountGeneration: entry.accountGeneration }
+              : result.snapshot,
+          );
+        }
+      }
+
+      if (previousOrder.length === nextOrder.length) {
+        for (let i = 0; i < previousOrder.length; i++) {
+          if (previousOrder[i] !== nextOrder[i]) {
+            orderChanged = true;
+            break;
+          }
+        }
+      } else {
+        orderChanged = true;
+      }
+
+      const entriesChanged =
+        orderChanged ||
+        presentationOrDefaultsChanged ||
+        removedIds.length > 0 ||
+        replacedIds.size > 0 ||
+        builtEntries.size !== previousEntries.size;
+      const unavailableChanged =
+        builtUnavailable.size !== previousUnavailable.size ||
+        [...builtUnavailable].some(([id, snapshot]) => {
+          const prev = previousUnavailable.get(id);
+          return prev === undefined || !Equal.equals(prev, snapshot);
+        }) ||
+        [...previousUnavailable].some(([id]) => !builtUnavailable.has(id));
+
+      // Transfer only a complete batch into the routing map. Cancellation
+      // between these local writes must not publish an owner and then have the
+      // provisional cleanup finalizer retire that now-visible owner.
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const admitted = yield* Ref.modify(state.entries, (current) => {
+            // A separately owned caller may finish an interruptible create after
+            // the registry parent has shut down. Check and publish synchronously
+            // inside this exact local mutation; a Closed scope is only a veto,
+            // never the joined-success receipt used for owner replacement.
+            if (
+              parentScope.state._tag === "Closed" ||
+              Array.from(builtEntries.values()).some((live) => live.scope.state._tag === "Closed")
+            )
+              return [false, current] as const;
+            return [true, builtEntries] as const;
+          });
+          if (!admitted) return yield* Effect.interrupt;
+          yield* Ref.set(state.unavailable, builtUnavailable);
+          state.unpublishedScopes.clear();
+          if (entriesChanged || unavailableChanged) {
+            yield* PubSub.publish(state.changes, undefined);
+          }
+        }),
+      );
+    }).pipe(Effect.ensuring(closeUnpublishedScopes(state)));
+
+  return {
+    reconcile: (configMap) =>
+      state.reconcileSemaphore.withPermits(1)(runReconcileLocked(configMap)),
+    reloadInstance: (instanceId) =>
+      state.reconcileSemaphore.withPermits(1)(
+        Ref.get(state.entries).pipe(
+          Effect.flatMap((previousEntries) => {
+            if (!previousEntries.has(instanceId)) {
+              return Effect.void;
+            }
+            const configMap: Record<ProviderInstanceId, ProviderInstanceConfig> = {};
+            for (const [id, live] of previousEntries) {
+              configMap[id] = live.entry;
+            }
+            return runReconcileLocked(configMap, new Set([instanceId]));
+          }),
+        ),
+      ),
+  };
 };
 
 /**
@@ -635,14 +660,17 @@ export const makeProviderInstanceRegistry = <R>(input: {
       reconcileSemaphore,
       unpublishedScopes: new Map(),
     };
-    const reconcileWithR = makeReconcile({
+    const reconcileOps = makeReconcile({
       state,
       driversById,
       parentScope,
       profile: input.profile,
     });
     const reconcile: ProviderInstanceRegistryMutatorShape["reconcile"] = (configMap) =>
-      reconcileWithR(configMap).pipe(Effect.provideContext(driverContext));
+      reconcileOps.reconcile(configMap).pipe(Effect.provideContext(driverContext));
+    const reloadInstance: NonNullable<ProviderInstanceRegistryMutatorShape["reloadInstance"]> = (
+      instanceId,
+    ) => reconcileOps.reloadInstance(instanceId).pipe(Effect.provideContext(driverContext));
 
     // Hydrate the initial configMap synchronously so callers can read
     // `listInstances` immediately after this effect completes.
@@ -692,7 +720,7 @@ export const makeProviderInstanceRegistry = <R>(input: {
       },
     };
 
-    const mutator: ProviderInstanceRegistryMutatorShape = { reconcile };
+    const mutator: ProviderInstanceRegistryMutatorShape = { reconcile, reloadInstance };
 
     return { registry, mutator };
   });

@@ -28,7 +28,7 @@
  *
  * @module provider/Services/ProviderInstanceRegistryMutator
  */
-import type { ProviderInstanceConfigMap } from "@cafecode/contracts";
+import type { ProviderInstanceConfigMap, ProviderInstanceId } from "@cafecode/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 
@@ -44,6 +44,12 @@ export interface ProviderInstanceRegistryMutatorShape {
    * erroring out on a single bad entry.
    */
   readonly reconcile: (configMap: ProviderInstanceConfigMap) => Effect.Effect<void>;
+  /**
+   * Force-rebuild one live instance using its current config envelope (for
+   * example, after an atomic managed-provider generation swap where settings
+   * text did not change).
+   */
+  readonly reloadInstance?: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
 }
 
 export class ProviderInstanceRegistryMutator extends Context.Service<

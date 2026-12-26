@@ -55,6 +55,7 @@ const rpcClientMock = {
     getConfig: vi.fn(),
     refreshProviders: vi.fn(),
     loginProvider: vi.fn(),
+    installProvider: vi.fn(),
     updateProvider: vi.fn(),
     restartProviderRuntime: vi.fn(),
     openSystemPromptFile: vi.fn(),

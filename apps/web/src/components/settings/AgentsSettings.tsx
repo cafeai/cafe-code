@@ -78,6 +78,7 @@ import {
   isProviderUpdateActive,
   type ProviderUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
+import { isProviderInstallActive } from "./providerInstallPresentation";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { DRIVER_OPTIONS, getDriverOption } from "./providerDriverMeta";
 import { buildProviderInstanceUpdatePatch } from "./SettingsPanels.logic";
@@ -519,6 +520,7 @@ export function ProviderSettingsPanel({
   );
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
+  const serverConfig = useServerConfig(environmentId);
   const providers = useServerProviders();
   const [addingAccount, setAddingAccount] = useState<AddedProviderAccount>();
   // A legacy account and an optimistic add both lack a generation. Withhold
@@ -547,6 +549,10 @@ export function ProviderSettingsPanel({
   const [updatingProviderDrivers, setUpdatingProviderDrivers] = useState<
     ReadonlySet<ProviderDriverKind>
   >(() => new Set());
+  const [installingProviderInstanceIds, setInstallingProviderInstanceIds] = useState<
+    ReadonlySet<ProviderInstanceId>
+  >(() => new Set());
+  const installingProviderInstanceIdsRef = useRef(new Set<ProviderInstanceId>());
   const [restartingProviderRuntimeInstanceIds, setRestartingProviderRuntimeInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
@@ -664,6 +670,49 @@ export function ProviderSettingsPanel({
           next.delete(candidate.driver);
           return next;
         });
+      }
+    },
+    [uiLocale],
+  );
+
+  const runProviderInstall = useCallback(
+    async (input: {
+      readonly driver: ProviderDriverKind;
+      readonly instanceId: ProviderInstanceId;
+      readonly displayName: string;
+    }) => {
+      if (installingProviderInstanceIdsRef.current.has(input.instanceId)) {
+        return;
+      }
+      installingProviderInstanceIdsRef.current.add(input.instanceId);
+      setInstallingProviderInstanceIds(new Set(installingProviderInstanceIdsRef.current));
+
+      try {
+        await ensureWorkspaceApi().server.installProvider({
+          provider: input.driver,
+          instanceId: input.instanceId,
+        });
+      } catch {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: uiText(
+              "Could not install {value0}",
+              { value0: input.displayName },
+              undefined,
+              uiLocale,
+            ),
+            description: uiText(
+              "Automatic installation could not be started.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          }),
+        );
+      } finally {
+        installingProviderInstanceIdsRef.current.delete(input.instanceId);
+        setInstallingProviderInstanceIds(new Set(installingProviderInstanceIdsRef.current));
       }
     },
     [uiLocale],
@@ -1343,6 +1392,24 @@ export function ProviderSettingsPanel({
             ...modelPreferences,
             modelOrder,
           })
+        }
+        onRunInstall={
+          !remote &&
+          liveProvider &&
+          !liveProvider.installed &&
+          (liveProvider.installCapabilities?.canInstall ??
+            serverConfig?.providerInstallCapabilities?.[row.driver]?.canInstall ??
+            false)
+            ? () =>
+                void runProviderInstall({
+                  driver: row.driver,
+                  instanceId: row.instanceId,
+                  displayName: providerDisplayName,
+                })
+            : undefined
+        }
+        isInstalling={
+          installingProviderInstanceIds.has(row.instanceId) || isProviderInstallActive(liveProvider)
         }
         onRunUpdate={
           showInlineUpdateButton && updateCandidate

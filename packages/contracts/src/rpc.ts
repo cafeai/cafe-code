@@ -136,6 +136,8 @@ import {
   ServerProviderLoginInput,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
+  ServerProviderInstallError,
+  ServerProviderInstallInput,
   ServerProviderUpdateError,
   ServerProviderUpdateInput,
   ServerProviderRuntimeRestartError,
@@ -247,6 +249,7 @@ export const WS_METHODS = {
   serverLoginProvider: "server.loginProvider",
   serverLoginProviderDeviceCode: "server.loginProviderDeviceCode",
   serverSubmitProviderLoginCode: "server.submitProviderLoginCode",
+  serverInstallProvider: "server.installProvider",
   serverUpdateProvider: "server.updateProvider",
   serverRestartProviderRuntime: "server.restartProviderRuntime",
   serverOpenSystemPromptFile: "server.openSystemPromptFile",
@@ -463,6 +466,12 @@ export const WsServerUsageResetRpc = Rpc.make(WS_METHODS.serverUsageReset, {
   payload: ProviderUsageResetInput,
   success: ProviderUsageResetResult,
   error: ProviderUsageResetError,
+});
+
+export const WsServerInstallProviderRpc = Rpc.make(WS_METHODS.serverInstallProvider, {
+  payload: ServerProviderInstallInput,
+  success: ServerProviderUpdatedPayload,
+  error: ServerProviderInstallError,
 });
 
 export const WsServerUpdateProviderRpc = Rpc.make(WS_METHODS.serverUpdateProvider, {
@@ -1065,6 +1074,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerLoginProviderRpc,
   WsServerLoginProviderDeviceCodeRpc,
   WsServerSubmitProviderLoginCodeRpc,
+  WsServerInstallProviderRpc,
   WsServerUpdateProviderRpc,
   WsServerRestartProviderRuntimeRpc,
   WsProviderRespondToInteractionRpc,

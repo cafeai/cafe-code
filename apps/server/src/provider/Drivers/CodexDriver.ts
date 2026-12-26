@@ -78,7 +78,10 @@ import {
   makePackageManagedProviderMaintenanceResolver,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "../providerMaintenance.ts";
-import { resolveProviderRuntimeEnvironment } from "../managedProviderRuntime.ts";
+import {
+  resolveManagedProvidersRoot,
+  resolveProviderRuntimeEnvironment,
+} from "../managedProviderRuntime.ts";
 import {
   codexContinuationIdentity,
   codexLoginHomePath,
@@ -231,6 +234,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         const stamped = stampInstanceIdentity(snapshot);
         return {
           ...stamped,
+          runtimeSource: layoutConfig.runtimeSource,
           authActions: {
             login: true,
             deviceCodeLogin: supportsCodexDeviceCodeLogin(snapshot.version),
@@ -259,12 +263,18 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         authSource,
         sqliteHomeEnvironment: describeCodexSqliteHomeEnvironment(homeLayout, processEnv),
       });
+      const managedProvidersRoot = resolveManagedProvidersRoot({
+        configuredBaseDir: serverConfig.configuredBaseDir,
+        baseDir: serverConfig.baseDir,
+        env: processEnv,
+      });
       const runtime = resolveProviderRuntimeEnvironment({
         provider: DRIVER_KIND,
         runtimeSource: layoutConfig.runtimeSource,
         systemBinaryPath: layoutConfig.binaryPath,
         packageMaintenance: UPDATE_DEFINITION,
         baseEnv: processEnv,
+        managedProvidersRoot,
       });
       const effectiveConfig = {
         ...layoutConfig,
@@ -277,7 +287,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
       // helpers must agree on the SQLite index for their shared rollouts.
       const effectiveEnvironment = withCodexHomeLayoutEnvironment(homeLayout, runtime.env);
       const maintenanceCapabilities =
-        effectiveConfig.runtimeSource === "bundled"
+        effectiveConfig.runtimeSource === "bundled" || effectiveConfig.runtimeSource === "managed"
           ? runtime.maintenanceCapabilities
           : yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
               binaryPath: effectiveConfig.binaryPath,

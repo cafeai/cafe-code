@@ -49,6 +49,10 @@ import {
   normalizeCommandPath,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "../providerMaintenance.ts";
+import {
+  resolveManagedProvidersRoot,
+  resolveProviderRuntimeEnvironment,
+} from "../managedProviderRuntime.ts";
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("opencode");
@@ -81,7 +85,7 @@ function isOpenCodeNativeCommandPath(
     : OPENCODE_NATIVE_POSIX_PATH_PATTERN.test(normalized);
 }
 
-const UPDATE = makePackageManagedProviderMaintenanceResolver({
+const UPDATE_DEFINITION = {
   provider: DRIVER_KIND,
   npmPackageName: "opencode-ai",
   binaryNames: ["opencode"],
@@ -99,7 +103,8 @@ const UPDATE = makePackageManagedProviderMaintenanceResolver({
     lockKey: "opencode-native",
     isCommandPath: isOpenCodeNativeCommandPath,
   },
-});
+} as const;
+const UPDATE = makePackageManagedProviderMaintenanceResolver(UPDATE_DEFINITION);
 
 export type OpenCodeDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
@@ -153,29 +158,53 @@ export const OpenCodeDriver: ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv>
         driverKind: DRIVER_KIND,
         instanceId,
       });
-      const stampIdentity = withInstanceIdentity({
-        instanceId,
-        displayName,
-        accentColor,
-        continuationGroupKey: continuationIdentity.continuationKey,
-      });
-      const effectiveConfig = { ...config, enabled } satisfies OpenCodeSettings;
-      const maintenanceCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
-        binaryPath: effectiveConfig.binaryPath,
+      const managedProvidersRoot = resolveManagedProvidersRoot({
+        configuredBaseDir: serverConfig.configuredBaseDir,
+        baseDir: serverConfig.baseDir,
         env: processEnv,
       });
+      const runtime = resolveProviderRuntimeEnvironment({
+        provider: DRIVER_KIND,
+        runtimeSource: config.runtimeSource,
+        systemBinaryPath: config.binaryPath,
+        packageMaintenance: UPDATE_DEFINITION,
+        baseEnv: processEnv,
+        managedProvidersRoot,
+      });
+      const effectiveConfig = {
+        ...config,
+        enabled,
+        binaryPath: runtime.binaryPath,
+      } satisfies OpenCodeSettings;
+      const effectiveEnv = runtime.env;
+      const stampIdentity = (snapshot: ServerProviderDraft): ServerProvider => ({
+        ...withInstanceIdentity({
+          instanceId,
+          displayName,
+          accentColor,
+          continuationGroupKey: continuationIdentity.continuationKey,
+        })(snapshot),
+        runtimeSource: effectiveConfig.runtimeSource,
+      });
+      const maintenanceCapabilities =
+        effectiveConfig.runtimeSource === "bundled" || effectiveConfig.runtimeSource === "managed"
+          ? runtime.maintenanceCapabilities
+          : yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
+              binaryPath: effectiveConfig.binaryPath,
+              env: effectiveEnv,
+            });
 
       const adapter = yield* makeOpenCodeAdapter(effectiveConfig, {
         instanceId,
-        environment: processEnv,
+        environment: effectiveEnv,
         ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
       });
-      const textGeneration = yield* makeOpenCodeTextGeneration(effectiveConfig, processEnv);
+      const textGeneration = yield* makeOpenCodeTextGeneration(effectiveConfig, effectiveEnv);
 
       const checkProvider = checkOpenCodeProviderStatus(
         effectiveConfig,
         serverConfig.cwd,
-        processEnv,
+        effectiveEnv,
       ).pipe(Effect.map(stampIdentity), Effect.provideService(OpenCodeRuntime, openCodeRuntime));
 
       const snapshot = yield* makeManagedServerProvider<OpenCodeSettings>({

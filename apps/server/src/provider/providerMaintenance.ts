@@ -53,14 +53,30 @@ export interface ProviderMaintenanceExecutionBinding {
    */
   readonly expectedPnpmGlobalRoot?: string | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  /**
+   * When set, `ProviderMaintenanceRunner.updateProvider` executes Cafe's
+   * cross-platform managed provider installer (atomic generation swap)
+   * instead of spawning an external package manager process.
+   */
+  readonly managedInstallDriver?: ProviderDriverKind | undefined;
 }
 
-// Keep execution bindings out of the public/serializable command action shape
-// so private instance environments and absolute install paths never leak into
-// wire snapshots or update logs while still pinning the exact updater target.
+export interface ProviderLatestVersionBinding {
+  readonly cacheKey: string;
+  readonly fetchLatestVersion: () => Effect.Effect<string | null, never, HttpClient.HttpClient>;
+}
+
+// Keep execution and latest-version bindings out of the public/serializable
+// command action shape so private instance environments, absolute install
+// paths, and custom version-check closures never leak into wire snapshots or
+// update logs while still pinning the exact updater target.
 const maintenanceExecutionBindings = new WeakMap<
   ProviderMaintenanceCommandAction,
   ProviderMaintenanceExecutionBinding
+>();
+const maintenanceLatestVersionBindings = new WeakMap<
+  ProviderMaintenanceCapabilities,
+  ProviderLatestVersionBinding
 >();
 
 export function getProviderMaintenanceExecutionBinding(
@@ -203,6 +219,8 @@ export function makeProviderMaintenanceCapabilities(input: {
   readonly executionEnv?: NodeJS.ProcessEnv | undefined;
   readonly expectedPnpmGlobalRoot?: string | undefined;
   readonly executionPlatform?: NodeJS.Platform | undefined;
+  readonly managedInstallDriver?: ProviderDriverKind | undefined;
+  readonly latestVersionBinding?: ProviderLatestVersionBinding | undefined;
 }): ProviderMaintenanceCapabilities {
   const update =
     input.updateExecutable === null || input.updateLockKey === null
@@ -215,7 +233,10 @@ export function makeProviderMaintenanceCapabilities(input: {
         };
   if (
     update !== null &&
-    (input.executionExecutable || input.executionEnv || input.expectedPnpmGlobalRoot)
+    (input.executionExecutable ||
+      input.executionEnv ||
+      input.expectedPnpmGlobalRoot ||
+      input.managedInstallDriver)
   ) {
     maintenanceExecutionBindings.set(update, {
       executable: input.executionExecutable ?? update.executable,
@@ -224,18 +245,24 @@ export function makeProviderMaintenanceCapabilities(input: {
         ? { expectedPnpmGlobalRoot: input.expectedPnpmGlobalRoot }
         : {}),
       ...(input.executionPlatform ? { platform: input.executionPlatform } : {}),
+      ...(input.managedInstallDriver ? { managedInstallDriver: input.managedInstallDriver } : {}),
     });
   }
-  return {
+  const capabilities: ProviderMaintenanceCapabilities = {
     provider: input.provider,
     packageName: input.packageName,
     update,
   };
+  if (input.latestVersionBinding) {
+    maintenanceLatestVersionBindings.set(capabilities, input.latestVersionBinding);
+  }
+  return capabilities;
 }
 
 export function makeManualOnlyProviderMaintenanceCapabilities(input: {
   readonly provider: ProviderDriverKind;
   readonly packageName: string | null;
+  readonly latestVersionBinding?: ProviderLatestVersionBinding | undefined;
 }): ProviderMaintenanceCapabilities {
   return makeProviderMaintenanceCapabilities({
     provider: input.provider,
@@ -243,6 +270,7 @@ export function makeManualOnlyProviderMaintenanceCapabilities(input: {
     updateExecutable: null,
     updateArgs: [],
     updateLockKey: null,
+    latestVersionBinding: input.latestVersionBinding,
   });
 }
 
@@ -2456,19 +2484,22 @@ const fetchNpmLatestVersion = Effect.fn("fetchNpmLatestVersion")(function* (pack
 export const resolveLatestProviderVersion = Effect.fn("resolveLatestProviderVersion")(function* (
   maintenanceCapabilities: ProviderMaintenanceCapabilities,
 ) {
-  const packageName = maintenanceCapabilities.packageName;
-  if (!packageName) {
+  const binding = maintenanceLatestVersionBindings.get(maintenanceCapabilities);
+  const cacheKey = binding?.cacheKey ?? maintenanceCapabilities.packageName;
+  if (!cacheKey) {
     return null;
   }
 
-  const cached = latestVersionCache.get(packageName);
+  const cached = latestVersionCache.get(cacheKey);
   const now = DateTime.toEpochMillis(yield* DateTime.now);
   if (cached && cached.expiresAt > now) {
     return cached.version;
   }
 
-  const version = yield* fetchNpmLatestVersion(packageName);
-  latestVersionCache.set(packageName, {
+  const version = binding
+    ? yield* binding.fetchLatestVersion()
+    : yield* fetchNpmLatestVersion(maintenanceCapabilities.packageName!);
+  latestVersionCache.set(cacheKey, {
     expiresAt: now + LATEST_VERSION_CACHE_TTL_MS,
     version,
   });

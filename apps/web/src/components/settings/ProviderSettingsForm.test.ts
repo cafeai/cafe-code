@@ -15,9 +15,11 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
-  it("lets a Gemini account inherit agy or select an installed CLI binary", () => {
+  it("lets a Gemini account choose a runtime source or select an installed CLI binary", () => {
     const gemini = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("gemini")]!;
-    const [binaryPath] = deriveProviderSettingsFields(gemini);
+    const fields = deriveProviderSettingsFields(gemini);
+    expect(fields.map((field) => field.key)).toEqual(["runtimeSource", "binaryPath"]);
+    const binaryPath = fields.find((field) => field.key === "binaryPath");
     const markup = renderToStaticMarkup(
       createElement(ProviderSettingsForm, {
         definition: gemini,
@@ -163,6 +165,11 @@ describe("ProviderSettingsForm helpers", () => {
           value: "system",
           label: "System CLI",
           description: "Use the provider CLI from PATH or the configured binary path.",
+        },
+        {
+          value: "managed",
+          label: "Cafe-managed",
+          description: "Installed and updated directly by Cafe Code.",
         },
         {
           value: "bundled",

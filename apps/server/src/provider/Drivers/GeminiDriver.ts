@@ -14,8 +14,10 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { HttpClient } from "effect/unstable/http";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import { APPLICATION_VERSION } from "../../applicationVersion.ts";
@@ -43,7 +45,14 @@ import {
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { defaultProviderContinuationIdentity, type ProviderDriver } from "../ProviderDriver.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
+import {
+  enrichProviderSnapshotWithVersionAdvisory,
+  makeManualOnlyProviderMaintenanceCapabilities,
+} from "../providerMaintenance.ts";
+import {
+  resolveManagedProvidersRoot,
+  resolveProviderRuntimeEnvironment,
+} from "../managedProviderRuntime.ts";
 import { buildServerProvider, type ProviderProbeResult } from "../providerSnapshot.ts";
 
 const DRIVER = ProviderDriverKind.make("gemini");
@@ -217,9 +226,35 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
       const ownerScope = yield* Effect.scope;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fs = yield* FileSystem.FileSystem;
-      const settings = { ...input.config, enabled: input.enabled };
-      const environment =
+      const serverConfig = yield* ServerConfig;
+      const httpClientOption = yield* Effect.serviceOption(HttpClient.HttpClient);
+      const baseEnvironment =
         input.processEnvironment ?? mergeProviderInstanceEnvironment(input.environment);
+      const managedProvidersRoot = resolveManagedProvidersRoot({
+        configuredBaseDir: serverConfig.configuredBaseDir,
+        baseDir: serverConfig.baseDir,
+        env: baseEnvironment,
+      });
+      const runtime = resolveProviderRuntimeEnvironment({
+        provider: DRIVER,
+        runtimeSource: input.config.runtimeSource,
+        systemBinaryPath: input.config.binaryPath,
+        baseEnv: baseEnvironment,
+        managedProvidersRoot,
+      });
+      const settings = {
+        ...input.config,
+        enabled: input.enabled,
+        binaryPath: runtime.binaryPath,
+      };
+      const environment = runtime.env;
+      const maintenanceCapabilities =
+        settings.runtimeSource === "managed"
+          ? runtime.maintenanceCapabilities
+          : makeManualOnlyProviderMaintenanceCapabilities({
+              provider: DRIVER,
+              packageName: null,
+            });
       const probeOptions = { settings, nativeHome: input.nativeHome, environment, spawner, fs };
       // Both probe paths run under this exact managed owner's snapshot
       // mutation permit. Keep only one observed report in memory. A rebuilt
@@ -336,6 +371,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         driver: DRIVER,
         instanceId: input.instanceId,
         displayName: input.displayName ?? DISPLAY_NAME,
+        runtimeSource: settings.runtimeSource,
         ...(input.accentColor ? { accentColor: input.accentColor } : {}),
         continuation: { groupKey: continuationIdentity.continuationKey },
       });
@@ -468,16 +504,25 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         nativeHome: input.nativeHome,
       });
       const snapshot = yield* makeManagedServerProvider({
-        maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
-          provider: DRIVER,
-          packageName: null,
-        }),
+        maintenanceCapabilities,
         getSettings: Effect.succeed(settings),
         streamSettings: Stream.never,
         haveSettingsChanged: () => false,
         initialSnapshot: () =>
           DateTime.now.pipe(Effect.map((now) => snapshotFor(DateTime.formatIso(now), pending))),
         checkProvider,
+        ...(Option.isSome(httpClientOption) && settings.runtimeSource === "managed"
+          ? {
+              enrichSnapshot: ({ snapshot: currentSnapshot, publishSnapshot }) =>
+                enrichProviderSnapshotWithVersionAdvisory(
+                  currentSnapshot,
+                  maintenanceCapabilities,
+                ).pipe(
+                  Effect.provideService(HttpClient.HttpClient, httpClientOption.value),
+                  Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
+                ),
+            }
+          : {}),
         refreshAccountUsage: ({ snapshot }) => {
           if (!settings.enabled || snapshot.auth.status === "unauthenticated") {
             return Effect.succeed(null);

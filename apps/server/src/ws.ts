@@ -48,6 +48,7 @@ import {
   NotificationError,
   ThreadId,
   ServerProviderRuntimeRestartError,
+  ServerProviderInstallError,
   ServerProviderLoginError,
   ServerProviderUpdateError,
   ServerSystemPromptFileError,
@@ -111,6 +112,7 @@ import {
   UNAVAILABLE_COMMAND_CATALOG,
 } from "./provider/claudeCommands.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
+import { resolveAllProviderInstallCapabilities } from "./provider/managedProviderInstaller.ts";
 import * as ProviderLoginLauncher from "./provider/providerLoginLauncher.ts";
 import { axiomLoginFailureMessage } from "./provider/axiomAccount.ts";
 import { claudeLoginFailureMessage } from "./provider/claudeLogin.ts";
@@ -1013,6 +1015,7 @@ const makeWsRpcLayer = (
           keybindings: keybindingsConfig.keybindings,
           issues: keybindingsConfig.issues,
           providers,
+          providerInstallCapabilities: resolveAllProviderInstallCapabilities(),
           // Host editor and terminal detection applies only to same-machine
           // connections; remote clients never need host-local launch metadata.
           availableEditors: sameMachineTransport ? ExternalLauncher.resolveAvailableEditors() : [],
@@ -2272,6 +2275,25 @@ const makeWsRpcLayer = (
             ),
           );
         },
+        [WS_METHODS.serverInstallProvider]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.serverInstallProvider,
+            requireActiveOwnerSession(
+              () =>
+                new ServerProviderInstallError({
+                  provider: input.provider,
+                  reason: "Only an owner connection can install providers.",
+                }),
+              () =>
+                new ServerProviderInstallError({
+                  provider: input.provider,
+                  reason: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(providerMaintenanceRunner.installProvider(input))),
+            {
+              "rpc.aggregate": "server",
+            },
+          ),
         [WS_METHODS.serverUpdateProvider]: (input) =>
           observeRpcEffect(
             WS_METHODS.serverUpdateProvider,

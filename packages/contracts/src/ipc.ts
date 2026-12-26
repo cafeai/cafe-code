@@ -61,6 +61,7 @@ import type {
   ServerProviderLoginInput,
   ServerProviderLoginResult,
   ServerProviderDeviceLoginEvent,
+  ServerProviderInstallInput,
   ServerProviderUpdateInput,
   ServerProviderRuntimeRestartInput,
   ServerProviderRuntimeRestartResult,
@@ -670,6 +671,7 @@ export interface LocalApi {
       onError: (error: unknown) => void,
     ) => () => void;
     submitProviderLoginCode: (input: ServerProviderLoginCodeInput) => Promise<void>;
+    installProvider: (input: ServerProviderInstallInput) => Promise<ServerProviderUpdatedPayload>;
     updateProvider: (input: ServerProviderUpdateInput) => Promise<ServerProviderUpdatedPayload>;
     restartProviderRuntime: (
       input: ServerProviderRuntimeRestartInput,

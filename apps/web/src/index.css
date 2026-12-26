@@ -2123,10 +2123,32 @@ code {
   }
 }
 
+@keyframes cafe-onboarding-step-forward {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes cafe-onboarding-step-backward {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @keyframes cafe-onboarding-logo-in {
   from {
     opacity: 0;
-    transform: scale(0.9);
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
@@ -2139,30 +2161,40 @@ code {
   animation: cafe-onboarding-surface-in var(--duration-emphasis) var(--ease-out) both;
 }
 
-/* Each step's content rises + fades. Keyed by step so switching pages
-   replays the entrance for a smooth cross-step transition. */
+/* Directional step transitions convey progression without delaying input. */
 .cafe-onboarding-step {
   animation: cafe-onboarding-rise var(--duration-emphasis) var(--ease-out) both;
 }
 
+.cafe-onboarding-step[data-direction="forward"] {
+  animation-name: cafe-onboarding-step-forward;
+}
+
+.cafe-onboarding-step[data-direction="backward"] {
+  animation-name: cafe-onboarding-step-backward;
+}
+
 /* Staggered children within a step. `--cafe-onboarding-index` sets the
-   per-item delay so rows cascade in. */
+   per-item delay so rows cascade in smoothly. */
 .cafe-onboarding-item {
   animation: cafe-onboarding-rise var(--duration-emphasis) var(--ease-out) both;
-  animation-delay: calc(var(--cafe-onboarding-index, 0) * 60ms + 60ms);
+  animation-delay: calc(var(--cafe-onboarding-index, 0) * 45ms + 30ms);
 }
 
 .cafe-onboarding-logo {
-  animation: cafe-onboarding-logo-in 480ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  animation: cafe-onboarding-logo-in 360ms var(--ease-out) both;
 }
 
 /* Reduced motion keeps the fades (they convey state) but drops travel and
    scale, matching the global entrance rule in the style guide utilities. */
 @media (prefers-reduced-motion: reduce) {
   .cafe-onboarding-step,
+  .cafe-onboarding-step[data-direction="forward"],
+  .cafe-onboarding-step[data-direction="backward"],
   .cafe-onboarding-item,
   .cafe-onboarding-logo {
     animation-name: cafe-onboarding-surface-in;
+    animation-delay: 0ms;
   }
 }
 
@@ -2225,6 +2257,20 @@ code {
   overflow: hidden;
   /* Night-sky thumbnail in both themes so low-alpha particles stay legible. */
   background: #08080a;
+}
+
+/* Full-bleed preview overlay for the onboarding workspace miniature. Keeps
+   absolute positioning and transparent ground so both dark and light canvases
+   display the active effect directly. */
+.cafe-ambiance-preview.cafe-ambiance-preview-overlay {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+}
+
+html:not(.dark) .cafe-ambiance-preview-overlay.cafe-ambiance-preview-snow::before,
+html:not(.dark) .cafe-ambiance-preview-overlay.cafe-ambiance-preview-stars::before {
+  filter: invert(0.55);
 }
 
 .cafe-ambiance-preview::before,

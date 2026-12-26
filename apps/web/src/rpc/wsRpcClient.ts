@@ -145,6 +145,7 @@ export interface WsRpcClient {
     readonly submitProviderLoginCode: RpcUnaryMethod<
       typeof WS_METHODS.serverSubmitProviderLoginCode
     >;
+    readonly installProvider: RpcUnaryMethod<typeof WS_METHODS.serverInstallProvider>;
     readonly updateProvider: RpcUnaryMethod<typeof WS_METHODS.serverUpdateProvider>;
     readonly restartProviderRuntime: RpcUnaryMethod<typeof WS_METHODS.serverRestartProviderRuntime>;
     readonly openSystemPromptFile: RpcUnaryNoArgMethod<
@@ -393,6 +394,8 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
             Effect.withTracerEnabled(false),
           ),
         ),
+      installProvider: (input) =>
+        transport.request((client) => client[WS_METHODS.serverInstallProvider](input)),
       updateProvider: (input) =>
         transport.request((client) => client[WS_METHODS.serverUpdateProvider](input)),
       restartProviderRuntime: (input) =>

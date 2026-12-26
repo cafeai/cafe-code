@@ -208,9 +208,11 @@ export const writeProviderStatusCache = (input: {
   readonly filePath: string;
   readonly provider: ServerProvider;
 }) => {
-  const { updateState: _updateState, ...cacheableProvider } = withoutVolatileProviderMetadata(
-    input.provider,
-  );
+  const {
+    updateState: _updateState,
+    installState: _installState,
+    ...cacheableProvider
+  } = withoutVolatileProviderMetadata(input.provider);
   return writeFileStringAtomically({
     filePath: input.filePath,
     contents: `${JSON.stringify(cacheableProvider, null, 2)}\n`,

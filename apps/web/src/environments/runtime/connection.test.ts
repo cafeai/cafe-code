@@ -65,6 +65,7 @@ function createTestClient() {
       subscribeAuthAccess: () => () => undefined,
       refreshProviders: vi.fn(async () => undefined),
       loginProvider: vi.fn(async () => undefined),
+      installProvider: vi.fn(async () => undefined),
       updateProvider: vi.fn(async () => undefined),
       restartProviderRuntime: vi.fn(async () => undefined),
       upsertKeybinding: vi.fn(async () => undefined),

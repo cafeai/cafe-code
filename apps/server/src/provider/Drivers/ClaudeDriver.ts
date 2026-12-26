@@ -56,7 +56,10 @@ import {
   makePackageManagedProviderMaintenanceResolver,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "../providerMaintenance.ts";
-import { resolveProviderRuntimeEnvironment } from "../managedProviderRuntime.ts";
+import {
+  resolveManagedProvidersRoot,
+  resolveProviderRuntimeEnvironment,
+} from "../managedProviderRuntime.ts";
 import { CLAUDE_PROVIDER_MAINTENANCE } from "../claudeMaintenance.ts";
 import { makeClaudeCapabilitiesCacheKey, makeClaudeContinuationGroupKey } from "./ClaudeHome.ts";
 import { makeClaudeAuthenticationEnvironmentController } from "./ClaudeAuthenticationEnvironment.ts";
@@ -145,10 +148,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       const path = yield* Path.Path;
       const httpClient = yield* HttpClient.HttpClient;
       const eventLoggers = yield* ProviderEventLoggers;
+      const serverConfig = yield* ServerConfig;
       const processEnv = processEnvironment ?? mergeProviderInstanceEnvironment(environment);
       const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
         driverKind: DRIVER_KIND,
         instanceId,
+      });
+      const managedProvidersRoot = resolveManagedProvidersRoot({
+        configuredBaseDir: serverConfig.configuredBaseDir,
+        baseDir: serverConfig.baseDir,
+        env: processEnv,
       });
       const runtime = resolveProviderRuntimeEnvironment({
         provider: DRIVER_KIND,
@@ -156,6 +165,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         systemBinaryPath: config.binaryPath,
         packageMaintenance: UPDATE_DEFINITION,
         baseEnv: processEnv,
+        managedProvidersRoot,
       });
       const effectiveConfig = {
         ...config,
@@ -174,7 +184,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       yield* Effect.addFinalizer(() => accountQuota.shutdown);
       const resolveEnvironment = authEnv.resolve.pipe(Effect.tap(accountQuota.observeEnvironment));
       const maintenanceCapabilities =
-        effectiveConfig.runtimeSource === "bundled"
+        effectiveConfig.runtimeSource === "bundled" || effectiveConfig.runtimeSource === "managed"
           ? runtime.maintenanceCapabilities
           : yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
               binaryPath: effectiveConfig.binaryPath,
@@ -190,7 +200,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
       });
       const stampIdentity = (snapshot: ServerProviderDraft): ServerProvider => {
         observedCliVersion = snapshot.version;
-        return stampInstanceIdentity(snapshot);
+        return {
+          ...stampInstanceIdentity(snapshot),
+          runtimeSource: effectiveConfig.runtimeSource,
+        };
       };
 
       // Track Claude auth failures observed at turn time. Expired/revoked
