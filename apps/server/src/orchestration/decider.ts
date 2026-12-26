@@ -44,13 +44,13 @@ import {
 import { projectEvent } from "./projector.ts";
 import { resolveThreadForkMessageCutoff } from "./threadForkCutoff.ts";
 import {
+  activeThreadGroupDepth,
   collectArchiveClosure,
   collectDeletionClosure,
   collectRestoreClosure,
   findThreadGroup,
   liveGroupsOwnedBy,
   normalizedGroupTitle,
-  threadGroupDepth,
   threadGroups,
   threadGroupMoveError,
   type ContainmentClosure,
@@ -67,6 +67,7 @@ import {
 } from "./mcpQuestionNotice.ts";
 
 const RETIRED_CHAT_WORKFLOW = "This chat uses Full access without a selectable workflow.";
+const DEFAULT_AGENT_GROUP_TITLE = "Agents";
 
 function requestsRetiredChatWorkflow(mode: ProviderInteractionMode): boolean {
   return mode === "plan" || mode === "auto";
@@ -1225,18 +1226,65 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         command,
         threadId: command.threadId,
       });
-      if (command.groupId !== undefined) {
+      let groupId = command.groupId;
+      if (command.defaultGroupId !== undefined) {
+        // Only a server-issued launch request opts into automatic membership.
+        // The group belongs to the launching chat itself, even if that chat
+        // is a member of another group. Never infer an owner from the UI.
+        const { defaultGroupId, ...member } = command;
+        const launch = command.provenance;
+        if (
+          groupId !== undefined ||
+          launch?.creationPath !== "mcp-launch" ||
+          !launch.originThreadId
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Automatic grouping requires a Cafe launch chat and no explicit group.",
+          });
+        }
+        const ownerThreadId = launch.originThreadId;
+        const existing = liveGroupsOwnedBy(readModel, ownerThreadId).find(
+          (group) =>
+            normalizedGroupTitle(group.title) === normalizedGroupTitle(DEFAULT_AGENT_GROUP_TITLE),
+        );
+        if (!existing) {
+          // Decide both events in the same serialized command and commit them
+          // under one receipt. A racing sibling sees the winner's group. The
+          // member has an explicit ID, so it cannot re-enter this branch.
+          return yield* decideCommandSequence({
+            readModel,
+            commands: [
+              {
+                type: "thread.group.create",
+                commandId: command.commandId,
+                groupId: defaultGroupId,
+                ownerThreadId,
+                title: DEFAULT_AGENT_GROUP_TITLE,
+                provenance: {
+                  creationPath: "mcp-launch",
+                  attribution: "launch-claim",
+                  launchThreadId: ownerThreadId,
+                  recordedAt: launch.recordedAt,
+                },
+                createdAt: command.createdAt,
+              },
+              { ...member, groupId: defaultGroupId },
+            ],
+          });
+        }
+        groupId = existing.id;
+      }
+      if (groupId !== undefined) {
         // The engine serializes commands, so a create decided after a group
         // delete is refused here and one decided before is in that delete's
         // closure. Neither path can leave an orphaned member.
-        const group = findThreadGroup(readModel, command.groupId);
-        const owner = group
-          ? readModel.threads.find((thread) => thread.id === group.ownerThreadId)
-          : undefined;
-        if (!group || group.deletedAt !== null || !isLiveThread(owner)) {
+        const group = findThreadGroup(readModel, groupId);
+        const depth = group ? activeThreadGroupDepth(readModel, group) : null;
+        if (depth === null || depth > MAX_THREAD_GROUP_DEPTH) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
-            detail: `Thread group '${command.groupId}' is not available; it may have been deleted.`,
+            detail: `Thread group '${groupId}' is not available. Check its parent chats and nesting depth.`,
           });
         }
       }
@@ -1266,7 +1314,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           branch: command.branch,
           worktreePath: command.worktreePath,
-          ...(command.groupId !== undefined ? { groupId: command.groupId } : {}),
+          ...(groupId !== undefined ? { groupId } : {}),
           ...(command.description !== undefined ? { description: command.description } : {}),
           ...recordedOriginFields(command.provenance, command.createdAt),
           createdAt: command.createdAt,
@@ -1784,7 +1832,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         candidateTitle: command.title,
         commandType: command.type,
       });
-      const depth = threadGroupDepth(readModel, {
+      const depth = activeThreadGroupDepth(readModel, {
         id: command.groupId,
         ownerThreadId: owner.id,
         title: command.title,
@@ -1795,6 +1843,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         deletedAt: null,
         deletionId: null,
       });
+      if (depth === null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail:
+            "The parent chat and its enclosing groups must be active. Restore or unarchive them first.",
+        });
+      }
       if (depth > MAX_THREAD_GROUP_DEPTH) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,

@@ -3079,6 +3079,78 @@ describe("Cafe MCP thread groups and origin", () => {
     );
   });
 
+  it("directs Cafe agents to their own groups and binds default placement to the original create receipt", async (context) => {
+    const operations = await operationsRuntime(context);
+    const dispatched: NonNullable<Parameters<typeof makeDependencies>[0]>["dispatched"] = [];
+    const dependencies = makeDependencies({ dispatched });
+    const requestId = "a297e0b5-649c-4329-bb41-ca9b2fa59201";
+    await withClient(
+      context,
+      dependencies,
+      async (client) => {
+        const create = (await client.listTools()).tools.find(
+          (tool) => tool.name === "create_thread",
+        );
+        // A client using deferred discovery can see just the tool, while
+        // another client may pass on the initialization instructions too.
+        for (const guidance of [client.getInstructions(), create?.description]) {
+          expect(guidance).toContain("ownedGroups");
+          expect(guidance).toContain("topLevel: true");
+        }
+        expect(create?.inputSchema.properties).not.toHaveProperty("defaultGroupId");
+        const args = {
+          title: "Investigate",
+          requestId,
+          // Untrusted arguments cannot substitute the parent or choose a
+          // candidate ID, even for a project with a different active tab.
+          projectId,
+          defaultGroupId: "caller",
+          ownerThreadId: secondThreadId,
+          provenance: { creationPath: "mcp-launch", originThreadId: secondThreadId },
+        };
+        const created = await client.callTool({ name: "create_thread", arguments: args });
+        expect(created.isError).not.toBe(true);
+        const replay = await client.callTool({ name: "create_thread", arguments: args });
+        expect(replay.structuredContent).toEqual(created.structuredContent);
+        const changed = await client.callTool({
+          name: "create_thread",
+          arguments: { ...args, topLevel: true },
+        });
+        expect(changed.isError).toBe(true);
+        const conflict = await client.callTool({
+          name: "create_thread",
+          arguments: { groupId: "named", topLevel: true },
+        });
+        expect(conflict.isError).toBe(true);
+        expect(dispatched).toHaveLength(1);
+        const top = await client.callTool({
+          name: "create_thread",
+          arguments: { title: "Independent", topLevel: true },
+        });
+        expect(top.isError).not.toBe(true);
+      },
+      {
+        operations,
+        operationOwner: { sessionId: "launch", expiresAt: "2099-01-01T00:00:00.000Z" },
+        managementLaunchContext: { threadId, providerInstanceId: actualInstanceId, launchNonce },
+      },
+    );
+    const [automatic, independent] = dispatched;
+    expect(automatic).toMatchObject({
+      type: "thread.create",
+      projectId,
+      defaultGroupId: expect.any(String),
+      provenance: { creationPath: "mcp-launch", originThreadId: threadId },
+    });
+    expect(automatic).not.toMatchObject({ defaultGroupId: "caller" });
+    expect(independent).toMatchObject({
+      type: "thread.create",
+      provenance: { creationPath: "mcp-launch", originThreadId: threadId },
+    });
+    expect(independent).not.toHaveProperty("defaultGroupId");
+    expect(independent).not.toHaveProperty("groupId");
+  });
+
   it("records launch-claim and manual-client provenance without accepting caller input", async (context) => {
     const dispatched: NonNullable<Parameters<typeof makeDependencies>[0]>["dispatched"] = [];
     const dependencies = makeDependencies({ dispatched });
@@ -3147,6 +3219,8 @@ describe("Cafe MCP thread groups and origin", () => {
       provenance: { creationPath: "mcp-launch", originThreadId: threadId },
     });
     expect(manual).toMatchObject({ provenance: { creationPath: "mcp-owner-client" } });
+    expect(manual).not.toHaveProperty("defaultGroupId");
+    expect(launched).not.toHaveProperty("defaultGroupId");
     expect(
       (manual as { provenance: { originThreadId?: string } }).provenance.originThreadId,
     ).toBeUndefined();

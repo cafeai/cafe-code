@@ -86,6 +86,11 @@ vi.mock("./useDeskTabMetadata", () => {
     threadRef: target.kind === "server" ? target.threadRef : null,
     exists: true,
     working: mocks.working,
+    ownsGroups:
+      target.kind === "server" &&
+      Boolean(
+        selectSidebarThreadSummaryByRef(useStore.getState(), target.threadRef)?.ownedGroups?.length,
+      ),
     canDuplicate: target.kind === "server" && !mocks.working,
     canMove: target.kind === "server" && !mocks.working,
     attention: false,
@@ -806,6 +811,32 @@ describe("Desk sidebar", () => {
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.delete).toHaveBeenCalledExactlyOnceWith(chat.threadRef);
     expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith(chat.threadRef, { confirm: false });
+  });
+
+  it("warns about grouped workers before deleting a parent even when the worker has no open tab", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const groupId = ThreadGroupId.make("agents");
+    const owner = summary("Coordinator", {
+      ownedGroups: [{ id: groupId, title: "Agents", createdAt }],
+    });
+    useDeskStore.getState().dispatch({ type: "open", target: targetFor(owner) });
+    const { screen } = await fixture.mount([owner, summary("Worker", { groupId })]);
+    try {
+      mocks.showMenu.mockResolvedValueOnce("delete-forever");
+      mocks.confirm.mockResolvedValueOnce(false);
+      openRowMenu(screen.getByRole("button", { name: owner.title, exact: true }).element());
+      await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
+      expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual(
+        expect.objectContaining({ id: "delete", label: "Move chat and groups to Trash" }),
+      );
+      expect(mocks.confirm.mock.calls[0]?.[0]).toContain(
+        "including nested chats, will move to Trash",
+      );
+      expect(mocks.delete).not.toHaveBeenCalled();
+      expect(mocks.hardDelete).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
   });
 
   it("requires permanent-delete consent before any existing lifecycle action and preserves exact scope", async () => {

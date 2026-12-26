@@ -1913,11 +1913,19 @@ export const ThreadFollowUpResumeCommand = Schema.Struct({
   resumedAt: IsoDateTime,
 });
 
+// Only the management server can offer a candidate ID for the launch chat's
+// default group. Keep this out of ClientOrchestrationCommand, just like direct
+// group creation. Existing events and ordinary chat creates need no migration.
+const DispatchableThreadCreateCommand = Schema.Struct({
+  ...ThreadCreateCommand.fields,
+  defaultGroupId: Schema.optional(ThreadGroupId),
+});
+
 const DispatchableClientOrchestrationCommand = Schema.Union([
   ProjectCreateCommand,
   ProjectMetaUpdateCommand,
   ProjectDeleteCommand,
-  ThreadCreateCommand,
+  DispatchableThreadCreateCommand,
   ThreadDuplicateCommand,
   ThreadForkCommand,
   ThreadDeleteCommand,

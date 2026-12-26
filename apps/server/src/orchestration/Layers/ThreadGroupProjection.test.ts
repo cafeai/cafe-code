@@ -87,6 +87,66 @@ const create = (
 });
 
 describe("thread group projections", () => {
+  it("serializes competing first workers, retains one receipt per create and reuses the group after reopening", async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-worker-placement-"));
+    const owner = ThreadId.make("parent");
+    const worker = (id: string) =>
+      create(id, {
+        defaultGroupId: ThreadGroupId.make(`candidate-${id}`),
+        provenance: { creationPath: "mcp-launch", originThreadId: owner, recordedAt: now },
+      });
+    try {
+      let system = await openSystem(baseDir);
+      let groupId: ThreadGroupId;
+      try {
+        const start = await system.dispatch(create(owner));
+        const first = worker("a");
+        const [a, b] = await Promise.all([system.dispatch(first), system.dispatch(worker("b"))]);
+        // Exactly one transaction also creates the group. The reported
+        // sequence always identifies the child, never just the new group.
+        expect([a.sequence, b.sequence].toSorted((x, y) => x - y)).toEqual([
+          start.sequence + 2,
+          start.sequence + 3,
+        ]);
+        expect(await system.dispatch(first)).toEqual(a);
+        const shell = await system.read(system.query.getShellSnapshot());
+        const groups = shell.threads.find((entry) => entry.id === owner)?.ownedGroups;
+        expect(groups).toHaveLength(1);
+        groupId = groups![0]!.id;
+        expect(groups![0]?.title).toBe("Agents");
+        for (const id of ["a", "b"]) {
+          expect(shell.threads.find((entry) => entry.id === id)?.groupId).toBe(groupId);
+        }
+      } finally {
+        await system.dispose();
+      }
+      system = await openSystem(baseDir);
+      try {
+        await system.dispatch(worker("c"));
+        const organization = await system.read(system.query.getThreadOrganization!(null));
+        expect(organization.groups).toHaveLength(1);
+        expect(organization.threads.get("c")?.groupId).toBe(groupId);
+        await system.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("trash-parent"),
+          threadId: owner,
+        });
+        const trash = await system.read(system.query.getDeletedShellSnapshot());
+        expect(trash.threads.map((entry) => entry.id).toSorted()).toEqual([
+          "a",
+          "b",
+          "c",
+          "parent",
+        ]);
+        await expect(system.dispatch(worker("late"))).rejects.toThrow();
+      } finally {
+        await system.dispose();
+      }
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
   it("projects groups/metadata to SQL, rebuilds the engine model and purges on hard delete", async () => {
     const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-thread-groups-"));
     try {

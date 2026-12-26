@@ -129,8 +129,25 @@ pages/options when a complete response cannot fit.
 
 ### Thread groups and origin
 
-Coordinators can keep worker chats out of the top-level sidebar by creating a
-named group beneath a parent Cafe chat and creating or moving workers into it:
+When an agent calls `create_thread({ title })` from a Cafe chat, the new chat
+appears under **Agents** beneath the chat that launched the connection. Cafe
+reuses that chat's live Agents group or creates it together with the first
+worker. A worker can delegate in turn, under its own group. Changing the
+selected tab, project or provider has no effect on that parent.
+
+For related work, reuse a suitable entry from `get_cafe_context().ownedGroups`
+or create a named group as described below. Pass `topLevel: true` only for an
+explicitly requested independent chat. Combining it with `groupId` is invalid.
+Manual connections without a signed launch chat still default to top level.
+Existing chats stay where they are. If the parent is unavailable or a group
+limit is reached, Cafe refuses the grouped create. Never retry an uncertain
+create or bypass an error by placing a chat at top level.
+
+Moving the parent to Trash also moves its grouped chats, including nested
+ones, and requests a stop for running members. Move a worker out first if
+it should remain independent.
+
+The following tools support named groups and existing chats.
 
 1. `create_thread_group({ title, description? })` — the owner defaults to the
    signed launch chat; manual connections pass `ownerThreadId`. A parent may

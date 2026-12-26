@@ -35,6 +35,7 @@ function deriveMetadata(
     attention: thread?.hasPendingApprovals === true || thread?.hasPendingUserInput === true,
     canDuplicate: canDuplicateThread(thread),
     canMove: canMoveThread(thread),
+    ownsGroups: Boolean(thread?.ownedGroups?.length),
     exists: thread !== undefined || (target.kind === "draft" && draft !== undefined),
     status: thread
       ? resolveThreadStatusPill({ thread: { ...thread, lastVisitedAt, scheduledFollowUpAt } })

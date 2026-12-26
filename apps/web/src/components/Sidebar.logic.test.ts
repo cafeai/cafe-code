@@ -392,6 +392,20 @@ describe("isContextMenuPointerDown", () => {
 });
 
 describe("buildSidebarThreadContextMenuItems", () => {
+  it("identifies the wider Trash action for a parent with groups", () => {
+    const base = { debugEnabled: false, repairRunning: false };
+    expect(buildSidebarThreadContextMenuItems(base)).toContainEqual({
+      id: "delete",
+      label: "Move to Trash",
+      destructive: true,
+    });
+    expect(buildSidebarThreadContextMenuItems({ ...base, ownsGroups: true })).toContainEqual({
+      id: "delete",
+      label: "Move chat and groups to Trash",
+      destructive: true,
+    });
+  });
+
   it("includes thread-wide provider repair on the thread context menu", () => {
     const items = buildSidebarThreadContextMenuItems({
       debugEnabled: true,

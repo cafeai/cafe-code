@@ -24,6 +24,7 @@ import { decideOrchestrationCommand } from "./decider.ts";
 import { createEmptyReadModel, projectEvent } from "./projector.ts";
 
 const NOW = "2026-11-10T00:00:00.000Z";
+const decodeClientCommand = Schema.decodeUnknownSync(ClientOrchestrationCommand);
 const tid = (value: string) => ThreadId.make(value);
 const gid = (value: string) => ThreadGroupId.make(value);
 const cid = (value: string) => CommandId.make(value);
@@ -158,6 +159,79 @@ const move = (
 });
 
 describe("thread groups", () => {
+  it("reuses only the launch owner's live Agents group, including when a worker delegates", async () => {
+    let model = await seedTree();
+    model = (await apply(model, createGroup("parent-agents", "coordinator", "Agents"))).model;
+    model = (await apply(model, createGroup("child-agents", "b", "AGENTS"))).model;
+    const delegate = (id: string) =>
+      createThread(id, {
+        defaultGroupId: gid(`candidate-${id}`),
+        provenance: { ...MCP_PROVENANCE, originThreadId: tid("b") },
+      });
+    const reused = await apply(model, delegate("first"));
+    expect(reused.events.map((event) => event.type)).toEqual(["thread.created"]);
+    expect(thread(reused.model, "first").groupId).toBe("child-agents");
+    // A trashed group is a different incarnation. It must stay deleted and
+    // keep its original members when the same parent delegates again.
+    const deleted = await apply(reused.model, {
+      type: "thread.group.delete",
+      commandId: nextCommandId(),
+      groupId: gid("child-agents"),
+    });
+    const next = await apply(deleted.model, delegate("next"));
+    expect(next.events.map((event) => event.type)).toEqual([
+      "thread.group-created",
+      "thread.created",
+    ]);
+    expect(group(next.model, "candidate-next")).toMatchObject({
+      title: "Agents",
+      ownerThreadId: "b",
+      provenance: { attribution: "launch-claim", launchThreadId: "b" },
+    });
+    expect(thread(next.model, "next").groupId).toBe("candidate-next");
+    expect(thread(next.model, "first").deletedAt).not.toBeNull();
+    expect(group(next.model, "child-agents").deletedAt).not.toBeNull();
+  });
+
+  it("refuses ambiguous placement, untrusted origins and missing or retired parents without detaching a worker", async () => {
+    const model = await seedTree();
+    const candidate = { defaultGroupId: gid("candidate"), provenance: MCP_PROVENANCE };
+    await refuse(model, createThread("child", { ...candidate, groupId: gid("wave") }));
+    for (const provenance of [
+      { creationPath: "cafe-ui", originThreadId: tid("coordinator"), recordedAt: NOW },
+      { creationPath: "mcp-owner-client", recordedAt: NOW },
+      { creationPath: "mcp-launch", recordedAt: NOW },
+      { ...MCP_PROVENANCE, originThreadId: tid("absent") },
+    ] as const) {
+      await refuse(model, createThread("child", { ...candidate, provenance }));
+    }
+    for (const type of ["thread.archive", "thread.delete"] as const) {
+      const retired = (
+        await apply(model, {
+          type,
+          commandId: nextCommandId(),
+          threadId: tid("coordinator"),
+        })
+      ).model;
+      await refuse(retired, createThread("late", candidate));
+      await refuse(retired, createThread("named", { groupId: gid("wave") }));
+    }
+    // A valid-looking worker with a missing ancestor must not start a new
+    // implicit tree. The enclosing ancestry is checked on reuse as well.
+    const broken = {
+      ...model,
+      threads: model.threads.filter((entry) => entry.id !== "coordinator"),
+    };
+    await refuse(
+      broken,
+      createThread("child", {
+        ...candidate,
+        provenance: { ...MCP_PROVENANCE, originThreadId: tid("b") },
+      }),
+    );
+    await refuse(broken, createThread("child", { groupId: gid("sub") }));
+  });
+
   it("moves a running existing subtree and detaches it without changing work, context or provenance", async () => {
     const seed = await seedTree();
     const turnId = TurnId.make("running-root");
@@ -400,6 +474,10 @@ describe("thread groups", () => {
 
   it("keeps group creation out of the client command schema", () => {
     const decode = Schema.decodeUnknownExit(ClientOrchestrationCommand);
+    const fromRenderer = decodeClientCommand(
+      createThread("client", { defaultGroupId: gid("forged") }),
+    );
+    expect(fromRenderer).not.toHaveProperty("defaultGroupId");
     expect(
       decode({
         type: "thread.group.create",
@@ -1036,6 +1114,14 @@ describe("thread groups", () => {
       owner = `t${depth}`;
     }
     await refuse(model, createGroup("too-deep", owner));
+    await refuse(
+      model,
+      createThread("too-deep-worker", {
+        defaultGroupId: gid("too-deep"),
+        provenance: { ...MCP_PROVENANCE, originThreadId: tid(owner) },
+      }),
+      "levels deep",
+    );
   });
 
   it("refuses new turns on a chat in the Recycle Bin", async () => {

@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
-import { uiText } from "@cafecode/shared/i18n";
+import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { isLiveWorkRuntimeCurrent } from "@cafecode/shared/liveWork";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@cafecode/contracts/settings";
 import {
@@ -67,7 +67,16 @@ export interface SidebarThreadContextMenuItem {
   readonly destructive?: boolean;
 }
 
+/** Trash acts immediately. Show the scope before the click even when the
+ * parent's groups are collapsed or their members have no open tab. */
+export function threadTrashMenuLabel(ownsGroups: boolean, locale?: UiLocale): string {
+  return ownsGroups
+    ? uiText("Move chat and groups to Trash", undefined, undefined, locale)
+    : uiText("Move to Trash", undefined, undefined, locale);
+}
+
 export function buildSidebarThreadContextMenuItems(input: {
+  readonly ownsGroups?: boolean;
   readonly moveDisabled?: boolean;
   readonly debugEnabled: boolean;
   readonly repairRunning: boolean;
@@ -90,7 +99,11 @@ export function buildSidebarThreadContextMenuItems(input: {
     });
   }
 
-  items.push({ id: "delete", label: uiText("Move to Trash"), destructive: true });
+  items.push({
+    id: "delete",
+    label: threadTrashMenuLabel(input.ownsGroups === true),
+    destructive: true,
+  });
   return items;
 }
 

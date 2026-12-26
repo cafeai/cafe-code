@@ -16,6 +16,7 @@ import { copyThreadIdToClipboard } from "../threadClipboard";
 import { openThreadSecretsDialog } from "../../cafeSecrets/threadSecretsDialogStore";
 import { openThreadMoveDialog } from "../../threadMoveDialogStore";
 import { readDeskTabMetadata } from "./useDeskTabMetadata";
+import { threadTrashMenuLabel } from "../Sidebar.logic";
 
 // A row and its top tab can represent the same chat. Share only pending action
 // identity, never provider state, so reopening the other menu cannot duplicate
@@ -58,7 +59,12 @@ function addItems(target: ThreadRouteTarget, items: ContextMenuItem[]): void {
     { id: "move", label: uiText("Move to project…"), disabled: pending || !metadata.canMove },
     { id: "secrets", label: uiText("Secrets…") },
     { id: "archive", label: uiText("Archive chat"), disabled: pending || metadata.working },
-    { id: "delete", label: uiText("Move to Trash"), destructive: true, disabled: pending },
+    {
+      id: "delete",
+      label: threadTrashMenuLabel(metadata.ownsGroups),
+      destructive: true,
+      disabled: pending,
+    },
     {
       id: "delete-forever",
       label: phase === "deleting" ? uiText("Deleting chat…") : uiText("Delete permanently…"),
@@ -152,6 +158,18 @@ export function useDeskChatActions() {
               uiLocale,
             ),
             uiText("This cannot be undone.", undefined, undefined, uiLocale),
+            // Only this chat is being purged. The preceding soft deletion
+            // also moves grouped chats to Trash and requests a stop for them.
+            ...(metadata.ownsGroups
+              ? [
+                  uiText(
+                    "Chats in its groups, including nested chats, will move to Trash. Cafe will ask running agents in those chats to stop.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  ),
+                ]
+              : []),
           ].join("\n"),
           uiLocale,
           api.dialogs.confirm,

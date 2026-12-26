@@ -98,6 +98,11 @@ import {
 } from "./operations.ts";
 import { patchProviderEnvironment, patchProviderConfig } from "./providerSettings.ts";
 
+// Some providers expose only a discovered tool's description. Give them the
+// same placement guidance as clients that include MCP initialization instructions.
+const THREAD_GROUP_GUIDANCE =
+  "Create workers under the current Cafe chat unless the user requests otherwise. Reuse a suitable group from get_cafe_context().ownedGroups or create a descriptive group with create_thread_group and pass its groupId. Omit groupId for the current chat's automatic Agents group. Only use topLevel: true when the user wants a separate top-level chat.";
+
 const CAFE_MCP_SERVER_NAME = "cafe-code";
 const CAFE_MCP_SERVER_VERSION = "2.0.0";
 export const CAFE_MCP_RESTART_DELAY_MS = 750;
@@ -982,9 +987,19 @@ function registerThreadTools(
     {
       title: "Create a Cafe Code thread",
       description:
-        "Create a standalone chat or a thread in a project. Provider/model defaults resolve from Cafe settings and the selected project when omitted. Pass groupId (from create_thread_group) to place a worker inside its parent's sidebar group, and description to record its purpose. Cafe records how the chat was created; callers cannot set provenance. Retain requestId: after a lost acknowledgement, get_operation names the exact planned threadId. Finding that ID confirms creation; not finding it is not proof it will not appear later and never authorizes a replacement request.",
+        "Create a standalone chat or a thread in a project. Provider/model defaults resolve from Cafe settings and the selected project when omitted. " +
+        (options.managementLaunchContext
+          ? THREAD_GROUP_GUIDANCE
+          : "This connection has no launch chat. Pass groupId to group a worker, otherwise it starts at top level.") +
+        " Use description to record its purpose. Cafe records how the chat was created. Retain requestId: after a lost acknowledgement, get_operation names the exact planned threadId. Finding that ID confirms creation. Absence never authorizes a replacement request.",
       inputSchema: {
         groupId: groupIdInput.optional(),
+        // Keep this optional without a schema default. Old request IDs must
+        // still match the original receipt when the caller omits placement.
+        topLevel: z
+          .boolean()
+          .optional()
+          .describe("Explicitly create outside all groups. Cannot be true with groupId."),
         description: threadDescriptionInput.optional(),
         projectId: entityId.nullable().default(null),
         title: nonEmptyString.default("New chat"),
@@ -1010,8 +1025,12 @@ function registerThreadTools(
         branch,
         worktreePath,
         groupId,
+        topLevel,
         description,
       } = args;
+      if (topLevel && groupId !== undefined) {
+        throw new McpToolError("invalid_request", "Choose either groupId or topLevel: true.");
+      }
       if (selectedInteractionMode !== DEFAULT_PROVIDER_INTERACTION_MODE) {
         throw new McpToolError(
           "invalid_request",
@@ -1057,7 +1076,14 @@ function registerThreadTools(
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           branch,
           worktreePath,
-          ...(groupId !== undefined ? { groupId: ThreadGroupId.make(groupId) } : {}),
+          // The signed launch is the only implicit parent. A client cannot
+          // choose it through arguments, the visible tab or a project ID.
+          // Let the serial engine resolve reuse vs creation in one commit.
+          ...(groupId !== undefined
+            ? { groupId: ThreadGroupId.make(groupId) }
+            : options.managementLaunchContext && !topLevel
+              ? { defaultGroupId: ThreadGroupId.make(crypto.randomUUID()) }
+              : {}),
           ...(description !== undefined ? { description } : {}),
           provenance: mcpThreadProvenance(options, createdAt),
           createdAt,
@@ -1329,7 +1355,8 @@ function registerThreadTools(
     "archive_thread",
     {
       title: "Archive a Cafe Code thread",
-      description: "Archive an active thread. Archived threads can be unarchived in the Cafe UI.",
+      description:
+        "Archive a thread and the chats in its groups, including nested groups. Archived threads can be unarchived in Cafe.",
       destructive: false,
     },
     "thread.archive",
@@ -1347,7 +1374,8 @@ function registerThreadTools(
     "delete_thread",
     {
       title: "Delete a Cafe Code thread",
-      description: "Soft-delete a thread into Cafe Code's recycle bin.",
+      description:
+        "Move a thread, its groups and all nested chats to Trash. This requests a stop for running members.",
       destructive: true,
     },
     "thread.delete",
@@ -1678,7 +1706,8 @@ export function makeCafeMcpServer(
     { name: CAFE_MCP_SERVER_NAME, version: CAFE_MCP_SERVER_VERSION },
     {
       instructions:
-        "For account quotas, call get_provider_usage directly without chat discovery. For chat work, call get_cafe_context once per connection and reuse known IDs; discover only missing exact IDs. Cafe Code thread IDs use cafe_thread_<uuid> (older threads may be a bare UUID); read them with get_thread or check them with get_thread_status. Use get_thread_usage for chat context tokens and cached quota. Follow pagination and omissions. Use each action's receipt to reconcile uncertain outcomes; never auto-retry. Recorded intent is not native completion.",
+        "For account quotas, call get_provider_usage directly without chat discovery. For chat work, call get_cafe_context once per connection and reuse known IDs; discover only missing exact IDs. Cafe Code thread IDs use cafe_thread_<uuid> (older threads may be a bare UUID); read them with get_thread or check them with get_thread_status. Use get_thread_usage for chat context tokens and cached quota. Follow pagination and omissions. Use each action's receipt to reconcile uncertain outcomes; never auto-retry. Recorded intent is not native completion." +
+        (options.managementLaunchContext ? " " + THREAD_GROUP_GUIDANCE : ""),
     },
   );
 

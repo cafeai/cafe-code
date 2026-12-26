@@ -16,6 +16,17 @@ chat or why.
   exactly one thread and is shown as an indented agent row directly beneath
   it. Members are rendered only inside their group. Members can own groups of
   their own: thread → group → member → group …
+- **Cafe-launched workers default to their own parent's Agents group.**
+  The management server advertises this rule in initialization instructions
+  and the tool description. A signed launch plus an omitted `groupId` and
+  no `topLevel: true` adds a private candidate ID to the create command.
+  The serialized decision looks up the normalized title only among that
+  launch chat's live groups. On a miss it plans group creation followed by
+  ordinary membership in one transaction, under the same command ID. The
+  thread remains the receipt target. Concurrent siblings share one group.
+  An unavailable ancestor or exceeded bound refuses the operation. Renamed
+  and trashed groups keep their identities and membership. Replaying old
+  events never applies this default retroactively.
 - **Only the management tool creates groups.** The renderer has no "New group"
   or "Add to group" entry point and `thread.group.create` is absent from the
   client command unions. This is product routing, not proof that a caller is
