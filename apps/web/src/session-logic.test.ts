@@ -3294,6 +3294,40 @@ describe("deriveWorkLogEntries", () => {
     });
   });
 
+  it("shows only the latest live Codex MCP poll at its own start and clears it on exit", () => {
+    const turn = TurnId.make("t1");
+    const live = { showLiveMcpProgress: true };
+    const payload = {
+      nativeWorkRuntimeId: "r1",
+      itemId: "task",
+      itemType: "mcp_tool_call",
+      title: "MCP tool call",
+      detail: "workspace.read_file",
+    };
+    const start = makeActivity({ turnId: turn, id: "start", sequence: 1, payload });
+    const progress = (sequence: number, detail: string, runtime = "r1") =>
+      makeActivity({
+        turnId: turn,
+        sequence,
+        kind: "mcp.progress",
+        payload: { itemId: "task", detail, nativeWorkRuntimeId: runtime },
+      });
+    const pending = [
+      start,
+      progress(2, "Queued"),
+      progress(3, "Scanning"),
+      progress(4, "Foreign", "r2"),
+    ];
+    expect(deriveWorkLogEntries(pending, turn, live)).toMatchObject([
+      { id: "start", detail: "workspace.read_file", mcpProgress: "Scanning" },
+    ]);
+    expect(deriveWorkLogEntries(pending.slice(1), turn, live)).toEqual([]);
+    expect(deriveWorkLogEntries(pending, turn)).toEqual([]);
+    const complete = makeActivity({ turnId: turn, kind: "tool.completed", sequence: 5, payload });
+    const settled = deriveWorkLogEntries([...pending, complete, progress(6, "Late")], turn, live);
+    expect(settled).toEqual(deriveWorkLogEntries([start, complete], turn));
+  });
+
   it("presents retained Cafe MCP actions after lifecycle folding while preserving canonical details", () => {
     const detail = 'cafe-code-0123456789abcdef.list_threads: {"state":"active"}';
     const payload = {

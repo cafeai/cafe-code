@@ -168,7 +168,7 @@ describe("parseStandaloneComposerGoalCommand", () => {
 });
 
 describe("manual compaction commands", () => {
-  it.each(["codex", "opencode"])("recognizes standalone commands for %s", (provider) => {
+  it.each(["codex", "opencode", "gemini"])("recognizes standalone commands for %s", (provider) => {
     expect(parseComposerCompactionCommand(provider, "  /COMPACT \n")).toBe("compact");
     expect(parseComposerCompactionCommand(provider, "/compact focus on tests")).toBe(
       "invalid-arguments",

@@ -232,6 +232,22 @@ describe("work-log presentation localization boundary", () => {
     expect(subagentDisplayLabel(received!)).toBe("Subagent");
   });
 
+  it.each([
+    "Partial search results · interrupted by a new message",
+    "Partial search results · search timed out",
+  ])("retains and localizes the folded Claude result %s", (title) => {
+    const payload = { itemType: "dynamic_tool_call", itemId: "grep-1", title };
+    const entries = deriveWorkLogEntries(
+      [
+        activity("tool.updated", title, { ...payload, status: "inProgress" }),
+        activity("tool.completed", title, { ...payload, status: "completed" }, 2),
+      ],
+      undefined,
+    );
+    expect(entries).toMatchObject([{ label: title, displayLabel: "translated:" + title }]);
+    expect(cafeWorkLogDisplayLabel(activity("runtime.error", title))).toBeUndefined();
+  });
+
   it("keeps native title parameters inert in Cafe-authored lifecycle wrappers", () => {
     const title = "{count, plural, one {hidden}} <script>opaque</script>";
     expect(cafeWorkLogDisplayLabel(activity("tool.started", `${title} started`, { title }))).toBe(

@@ -47,7 +47,11 @@ import { readLocalApi } from "../localApi";
 import { getLocalShellCapabilities } from "../localCapabilities";
 import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { cn, isMacPlatform, isWindowsPlatform } from "../lib/utils";
-import { normalizeChatMarkdownMath, remarkPreserveWindowsPaths } from "../lib/chatMarkdownMath";
+import {
+  chatKatexOptions,
+  normalizeChatMarkdownMath,
+  remarkPreserveWindowsPaths,
+} from "../lib/chatMarkdownMath";
 import { getChatCodeHighlighter } from "../lib/chatCodeHighlighter";
 import { normalizeAroundMermaidFences } from "../lib/chatMarkdownMermaid";
 import { layoutStreamingMarkdown } from "../lib/streamingMarkdown";
@@ -947,7 +951,7 @@ const MarkdownPiece = memo(function MarkdownPiece({
         remarkPreserveWindowsPaths,
         [remarkNativeFileDestinations, { cwd }],
       ]}
-      rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, trust: false }]]}
+      rehypePlugins={[[rehypeKatex, chatKatexOptions]]}
       components={MARKDOWN_COMPONENTS}
       urlTransform={markdownUrlTransform}
     >

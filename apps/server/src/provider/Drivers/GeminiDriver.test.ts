@@ -194,6 +194,7 @@ it.live("preserves historical Gemini quota until fresh usage or a conclusive sig
           env: {
             ...command.options.env,
             CAFE_GEMINI_FIXTURE_REPLY_COMMAND: usageReplyCommand,
+            CAFE_GEMINI_FIXTURE_COMMANDS: "true",
             CAFE_GEMINI_FIXTURE_QUOTA_FRACTION: String(remainingFraction),
             ...(catalogErrorCode === undefined
               ? {}
@@ -213,6 +214,7 @@ it.live("preserves historical Gemini quota until fresh usage or a conclusive sig
 
     const ready = yield* instance.snapshot.refresh;
     assert.equal(ready.version, "1.5.16");
+    assert.deepEqual(ready.slashCommands, [{ name: "compact" }]);
     assert.equal(ready.auth.status, "authenticated");
     assert.deepEqual(
       ready.models.map((model) => model.slug),

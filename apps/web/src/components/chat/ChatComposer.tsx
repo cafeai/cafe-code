@@ -125,6 +125,8 @@ import {
 } from "./composerProviderState";
 import { useThinkingLevelControl } from "./TraitsPicker";
 import { ContextWindowMeter } from "./ContextWindowMeter";
+import { ContextWindowDetails } from "./ContextWindowDetails";
+import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { SubagentConcurrencyControl } from "./SubagentConcurrencyControl";
 import { CodexContextWindowControl } from "./CodexContextWindowControl";
 import { useCodexModelRefresh } from "./useCodexModelRefresh";
@@ -1853,6 +1855,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isComposerFooterCompact, setIsComposerFooterCompact] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
+  // A different account or chat retires the open dialog on the very
+  // first render. Returning to the old selection never reopens it.
+  const usageScope = useMemo(
+    () => ({ environmentId, activeThreadId, selectedInstanceId }),
+    [environmentId, activeThreadId, selectedInstanceId],
+  );
+  const [openUsageScope, setOpenUsageScope] = useState<typeof usageScope | null>(null);
   const [isComposerControlsMenuOpen, setIsComposerControlsMenuOpen] = useState(false);
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [composerFocusRequestRevision, setComposerFocusRequestRevision] = useState(0);
@@ -2139,6 +2148,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               },
             ]
           : []),
+        ...(selectedProvider === "gemini"
+          ? [
+              {
+                id: "slash:usage",
+                type: "slash-command" as const,
+                command: "usage" as const,
+                label: uiText("/usage", undefined, undefined, uiLocale),
+                description: uiText(
+                  "View context usage and account limits",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                ),
+              },
+            ]
+          : []),
         ...(goalControlsSupported
           ? [
               {
@@ -2173,9 +2198,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           command,
           label: `/${command.name}`,
           description:
-            command.description ??
-            command.input?.hint ??
-            uiText("Run provider command", undefined, undefined, uiLocale),
+            selectedProvider === "gemini" && command.name === "compact"
+              ? uiText(
+                  "Compact conversation context (between turns)",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : (command.description ??
+                command.input?.hint ??
+                uiText("Run provider command", undefined, undefined, uiLocale)),
         }));
       const query = composerTrigger.query.trim().toLowerCase();
       const slashCommandItems = [...builtInSlashCommandItems, ...providerSlashCommandItems];
@@ -2800,6 +2832,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const { snapshot, trigger } = resolveActiveComposerTrigger();
       if (!trigger) return;
       if (item.type === "slash-command") {
+        if (item.command === "usage" && selectedProvider === "gemini") {
+          // Keep the native report out of the transcript. This reuses the
+          // same scoped, visible-only quota subscription as the session rail.
+          if (
+            applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+              expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+              focusEditorAfterReplace: false,
+            })
+          ) {
+            setComposerHighlightedItemId(null);
+            setOpenUsageScope(usageScope);
+          }
+          return;
+        }
         if (item.command === "model") {
           const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
             expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
@@ -2896,6 +2942,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerDraftTarget,
       selectedProvider,
       selectedInstanceId,
+      usageScope,
     ],
   );
 
@@ -3027,6 +3074,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         event?.preventDefault();
         return;
       }
+      // A typed command submitted with the menu dismissed must also stay
+      // local. Do not intercept a pending question's custom answer.
+      if (
+        selectedProvider === "gemini" &&
+        !activePendingProgress &&
+        !activePendingUserInput &&
+        promptRef.current.trim().toLowerCase() === "/usage"
+      ) {
+        event?.preventDefault();
+        applyPromptReplacement(0, promptRef.current.length, "", { focusEditorAfterReplace: false });
+        setOpenUsageScope(usageScope);
+        settlePostSubmitInterruptGuard();
+        return;
+      }
       const keepKeyboardClosed = isOnScreenKeyboardDevice;
       mobileDebugLog("submit-start", { keepKeyboardClosed, ...domSnapshot() });
       try {
@@ -3043,6 +3104,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
     [
       dismissMobileComposerKeyboard,
+      activePendingProgress,
+      activePendingUserInput,
+      selectedProvider,
+      usageScope,
+      promptRef,
+      applyPromptReplacement,
       isOnScreenKeyboardDevice,
       onSend,
       requestComposerEditorFocus,
@@ -3963,6 +4030,33 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       className="@container/composer mx-auto flow-root w-full min-w-0 max-w-208"
       data-chat-composer-form="true"
     >
+      {selectedProvider === "gemini" && openUsageScope === usageScope ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setOpenUsageScope(null);
+          }}
+        >
+          <DialogPopup className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{uiText("Usage", undefined, undefined, uiLocale)}</DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              <ContextWindowDetails
+                usage={activeContextWindow}
+                rateLimits={selectedAccountRateLimits}
+                quotaStatus={accountQuotaStatus(selectedProviderStatus)}
+                selectedModel={selectedModel}
+                geminiQuotaTarget={
+                  commandsConnected
+                    ? geminiQuotaTarget(environmentId, selectedProviderStatus)
+                    : undefined
+                }
+              />
+            </DialogPanel>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
       <input
         ref={composerFileInputRef}
         type="file"

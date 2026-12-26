@@ -12,6 +12,7 @@ import {
   TurnId,
   WORK_LOG_PREVIEW_DETAIL_MAX_LENGTH,
   WORK_LOG_PREVIEW_LIMIT,
+  WORK_LOG_RANGE_MAX_COUNT,
   type EnvironmentApi,
   type OrchestrationEvent,
   type OrchestrationThread,
@@ -1464,6 +1465,68 @@ describe("Earlier work in a retained current turn", () => {
 const cardText = () => document.querySelector('[data-work-log="true"]')?.textContent ?? "";
 const rangeReads = (api: ReturnType<typeof installApi>) =>
   api.getThreadTurnWorkLogPresence.mock.calls.filter(([input]) => input.workRanges).length;
+
+it.for(["fast", "blocked"] as const)(
+  "batches a busy turn with a %s second history read",
+  async (speed, context) => {
+    const fixture = createScopedBrowserRender(context);
+    let releaseSecond!: () => void;
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const cleanup = async () => {
+      releaseSecond();
+      await fixture.cleanup();
+    };
+    fixtureRetirement.admit(cleanup);
+    // Put commands in the oldest and newest slots of a turn just larger than
+    // one summary request. Both have since left the live activity window.
+    const last = 2 * WORK_LOG_RANGE_MAX_COUNT + 1;
+    const saved = [
+      toolActivity("codex", 1, "First saved command", "first"),
+      toolActivity("codex", last, "Last saved command", "last"),
+    ];
+    const data = seedFixture(
+      "codex",
+      "catch-up",
+      saved,
+      [...saved, ...Array.from({ length: 500 }, (_, i) => contextActivity(last + i + 1))],
+      { messageTimes: Array.from({ length: WORK_LOG_RANGE_MAX_COUNT + 1 }, (_, i) => i * 2) },
+    );
+    const api = installApi(data, "ranges");
+    const read = api.getThreadTurnWorkLogPresence.getMockImplementation()!;
+    const counts: number[] = [];
+    api.getThreadTurnWorkLogPresence.mockImplementation(async (request) => {
+      if (request.workRanges) {
+        counts.push(document.querySelectorAll('[data-work-log="true"]').length);
+        if (speed === "blocked" && counts.length === 2) await second;
+      }
+      return read(request);
+    });
+    await fixture.render(<TimelineFixture data={data} />);
+    try {
+      if (speed === "blocked") {
+        // A slow server cannot hold the newest verified page hostage. Keep
+        // the second RPC pending until the first card is actually available.
+        await vi.waitFor(() => expect(cardText()).toContain("Last saved command"));
+        expect(rangeReads(api)).toBe(2);
+        releaseSecond();
+      }
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('[data-work-log="true"]')).toHaveLength(2),
+      );
+      expect(counts).toEqual([0, 0]);
+      const text = document.querySelector("[data-earlier-work-list]")!.textContent!;
+      expect(text).toContain("First saved command");
+      expect(text).toContain("Last saved command");
+      expect(text.indexOf("First saved command")).toBeLessThan(text.indexOf("Last saved command"));
+      expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+    } finally {
+      await cleanup();
+    }
+  },
+);
+
 /** One open card, whose first commands the real store has already evicted. */
 function longCard(owner: string, evictedReceipts: number) {
   const commands = [claudeCommand(1), claudeCommand(2, true), claudeCommand(3), claudeCommand(4)];

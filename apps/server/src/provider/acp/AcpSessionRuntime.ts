@@ -274,6 +274,8 @@ export class AcpSessionRuntime extends Context.Service<
       admission: EffectAcpProtocol.AcpRequestQueueAdmission & {
         readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
         readonly isFollowUp: boolean;
+        /** A command is valid only while this session still advertises it. */
+        readonly requiredCommand?: string;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     /**
@@ -1048,6 +1050,11 @@ export const make = (
                     // adapter's event consumer. Fence that gap at queue admission.
                     isCurrent: () =>
                       admission.configOptions === Ref.getUnsafe(configOptionsRef) &&
+                      (admission.requiredCommand === undefined ||
+                        Ref.getUnsafe(availableCommandsRef)
+                          .get(started.sessionId)
+                          ?.some((command) => command.name === admission.requiredCommand) ===
+                          true) &&
                       admission.isCurrent(),
                   })
                   .pipe(

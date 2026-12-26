@@ -81,6 +81,10 @@ Cafe checks the current Gemini process for foreground work, open tools, and pend
 
 **Settings → Usage** and **Atrium → Usage & Cost** include Gemini tokens from qualifying Antigravity CLI prompt responses. A response reports input, output, and, when present, cached reads and thinking tokens. Cached reads count toward input, and thinking counts toward output. Reports from overlapping steering requests cover the final response only, so Cafe marks that accounting as partial. Context-window occupancy remains in the chat’s Context window panel.
 
+Type `/usage` in a Gemini chat to see the current context and account limits. The view uses the same data as the session sidebar. Opening it leaves your conversation history unchanged.
+
+To ask Gemini to summarize an existing chat, choose `/compact` between turns and send it on its own. Cafe offers it when the configured CLI advertises the command. The current session must still support it when you send. Gemini can decline if the conversation is already short.
+
 The context meter uses usage reports from the current Antigravity session during setup, between turns, and while streaming. An empty context is shown as zero when that session supplies its capacity. [Antigravity CLI 1.5.8 release notes](https://antigravity.google/docs/changelog#v158)
 
 When the configured Antigravity CLI returns a matching built-in `/usage` report, the chat’s **Usage** popover, docked session sidebar, and **Settings → Agents** show account quota for the selected Gemini provider instance. A visible quota view on an owner connection checks on open and about once a minute while it remains visible. It reuses readings younger than a minute. Visible views and completed turns share one usage-only refresh allowance per minute for the exact provider instance. At most two view-triggered reads run at once, and a view that encounters that limit tries on its next regular check. **Refresh provider status** in Settings also requests a reading.

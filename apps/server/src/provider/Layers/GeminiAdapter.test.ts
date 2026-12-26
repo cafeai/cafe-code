@@ -425,6 +425,34 @@ it.live(
     }).pipe(Effect.provide(configLayer)),
 );
 
+it.live("only sends a standalone Gemini compact while the current session offers it", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, start } = yield* makeFixtureAdapter({
+      CAFE_GEMINI_FIXTURE_COMMANDS: "true",
+      CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.6.4",
+    });
+    const replies: string[] = [];
+    const completed = yield* Deferred.make<void>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        if (event.type === "content.delta") replies.push(event.payload.delta);
+        if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* adapter.startSession(start);
+    for (const input of ["/compact more", "/login", "/usage"]) {
+      yield* adapter.sendTurn({ threadId, input }).pipe(Effect.flip);
+    }
+    yield* adapter.sendTurn({ threadId, input: " /COMPACT " });
+    yield* Deferred.await(completed);
+    assert.deepEqual(replies, ["Context is already small."]);
+    // A successful first call must not grant permission after withdrawal.
+    yield* adapter.sendTurn({ threadId, input: "/compact" }).pipe(Effect.flip);
+    yield* adapter.stopSession(threadId);
+  }).pipe(Effect.provide(configLayer)),
+);
+
 it.live("keeps an assistant message open across updates to a running Gemini tool", () =>
   Effect.gen(function* () {
     const { adapter, threadId, start } = yield* makeFixtureAdapter();

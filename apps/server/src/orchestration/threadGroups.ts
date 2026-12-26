@@ -34,26 +34,26 @@ export function liveGroupsOwnedBy(readModel: OrchestrationReadModel, ownerThread
 }
 
 /**
- * Depth of a group: 1 when its owner is top level, otherwise one more than
- * the owner's own group. Returns Infinity for a malformed chain so callers
- * refuse rather than loop.
+ * Validate a prospective group or membership against the complete live path.
+ * Depth starts at one for a top-level owner. A missing or archived ancestor
+ * cannot be treated as the root of a new tree, even for a late launch call.
  */
-export function threadGroupDepth(
+export function activeThreadGroupDepth(
   readModel: OrchestrationReadModel,
   group: OrchestrationThreadGroup,
-): number {
+): number | null {
   const visited = new Set<string>();
   let depth = 1;
-  let current: OrchestrationThreadGroup | undefined = group;
-  while (current) {
-    if (visited.has(current.id) || depth > MAX_THREAD_GROUP_DEPTH + 1) return Infinity;
+  let current = group;
+  while (depth <= MAX_THREAD_GROUP_DEPTH) {
+    if (current.deletedAt !== null || visited.has(current.id)) return null;
     visited.add(current.id);
-    const ownerId: ThreadId = current.ownerThreadId;
-    const owner = readModel.threads.find((thread) => thread.id === ownerId);
-    const parentGroupId = owner?.groupId ?? null;
-    if (parentGroupId === null) return depth;
-    current = findThreadGroup(readModel, parentGroupId);
-    if (!current) return depth;
+    const owner = readModel.threads.find((thread) => thread.id === current.ownerThreadId);
+    if (!owner || owner.deletedAt !== null || owner.archivedAt !== null) return null;
+    if (!owner.groupId) return depth;
+    const parent = findThreadGroup(readModel, owner.groupId);
+    if (!parent) return null;
+    current = parent;
     depth += 1;
   }
   return depth;

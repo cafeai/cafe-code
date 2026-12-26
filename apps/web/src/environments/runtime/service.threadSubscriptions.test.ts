@@ -17,6 +17,7 @@ import {
   type OrchestrationThreadDetailSnapshotChunk,
   type OrchestrationThreadStreamItem,
 } from "@cafecode/contracts";
+import { PROVIDER_PIPELINE_POLICY } from "@cafecode/shared/providerPipelinePolicy";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -518,7 +519,7 @@ describe("retainThreadDetailSubscription", () => {
     await resetEnvironmentServiceForTests();
   });
 
-  it("hydrates an oversized snapshot in chunks before applying buffered live events", async () => {
+  it("publishes a verified snapshot and the events received during hydration together", async () => {
     const {
       retainThreadDetailSubscription,
       startEnvironmentConnectionService,
@@ -553,6 +554,13 @@ describe("retainThreadDetailSubscription", () => {
     expect(chunks.length).toBeGreaterThan(1);
 
     const release = retainThreadDetailSubscription(environmentId, threadId);
+    const observed: string[] = [];
+    const unsubscribe = useStore.subscribe((state) => {
+      const env = state.environmentStateById[environmentId];
+      if (env?.messageWindowByThreadId[threadId]) {
+        observed.push(env.threadSessionById[threadId]?.status ?? "unknown");
+      }
+    });
     const callback = mockSubscribeThread.mock.calls[0]?.[1] as
       | ((item: OrchestrationThreadStreamItem) => void)
       | undefined;
@@ -576,17 +584,13 @@ describe("retainThreadDetailSubscription", () => {
     for (const chunk of chunks.slice(1)) {
       callback(chunk);
     }
-    await vi.waitFor(() => {
-      expect(
-        windowMessageById(
-          useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[
-            threadId
-          ],
-          messageId,
-        )?.text,
-      ).toBe(largeText);
-    });
-    await vi.runOnlyPendingTimersAsync();
+    try {
+      await vi.waitFor(() => expect(observed.length).toBeGreaterThan(0));
+      await vi.runOnlyPendingTimersAsync();
+      expect(observed).toEqual(["ready"]);
+    } finally {
+      unsubscribe();
+    }
     expect(
       useStore.getState().environmentStateById[environmentId]?.threadSessionById[threadId]?.status,
     ).toBe("ready");
@@ -600,6 +604,287 @@ describe("retainThreadDetailSubscription", () => {
     release();
     stop();
     await resetEnvironmentServiceForTests();
+  });
+
+  it.each(["idle cache", "background observer"] as const)(
+    "batches a busy chat on return from %s without slowing another pane or losing the tail",
+    async (retention) => {
+      const { useStore } = await import("../../store");
+      const stop = environmentService.startEnvironmentConnectionService(new QueryClient());
+      const environmentId = EnvironmentId.make("env-1");
+      const threadId = ThreadId.make("returning");
+      const neighbor = ThreadId.make("still-visible");
+      const messageId = MessageId.make("assistant-1");
+      const retain = (id: ThreadId) =>
+        environmentService.retainThreadDetailSubscription(environmentId, id, "timeline");
+      const leave = retain(threadId);
+      const leaveOther = retain(neighbor);
+      // A pending follow-up can keep the transport retained even when no
+      // timeline has been mounted for a long time.
+      const stopObserving =
+        retention === "background observer"
+          ? environmentService.retainThreadDetailSubscription(environmentId, threadId)
+          : undefined;
+      const callbacks = mockSubscribeThread.mock.calls.map(
+        (call) => call[1] as (item: OrchestrationThreadStreamItem) => void,
+      );
+      for (const [index, id] of [threadId, neighbor].entries()) {
+        callbacks[index]!({
+          kind: "snapshot",
+          snapshot: {
+            snapshotSequence: 1,
+            thread: makeThreadDetail({ threadId: id, sessionStatus: "running" }),
+          },
+        });
+      }
+      leave();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const leaveAgain = retain(threadId);
+      expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+      const send = (sequence: number, id = threadId) => {
+        callbacks[id === threadId ? 0 : 1]!({
+          kind: "event",
+          event: makeRuntimeThreadMessageEvent(sequence, {
+            threadId: id,
+            messageId,
+            role: "assistant",
+            turnId: TurnId.make("turn-1"),
+            text: String(sequence) + " ",
+            streaming: true,
+            createdAt: "2026-05-27T00:00:01.000Z",
+            updatedAt: "2026-05-27T00:00:01.000Z",
+          }),
+        });
+      };
+      const text = (id: ThreadId) =>
+        windowMessageById(
+          useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[id],
+          messageId,
+        )?.text;
+      const publications: string[] = [];
+      const unsubscribe = useStore.subscribe(() => {
+        const value = text(threadId);
+        if (value && publications.at(-1) !== value) publications.push(value);
+      });
+      try {
+        // Each delivery gets its own task. A synchronous loop alone would
+        // already fit in the ordinary 16 ms batch and miss the regression.
+        send(2, neighbor);
+        let expected = "";
+        for (let sequence = 3; sequence < 27; sequence++) {
+          send(sequence);
+          send(sequence); // repeated sequence while the rest is still pending
+          expected += String(sequence) + " ";
+          await vi.advanceTimersByTimeAsync(4);
+          if (sequence === 6) expect(text(neighbor)).toBe("2 ");
+          if (sequence === 18) expect(text(threadId)).toBe(expected);
+        }
+        await vi.advanceTimersByTimeAsync(64);
+        expect(text(threadId)).toBe(expected);
+        expect(publications).toHaveLength(2);
+
+        // A lifecycle event must drain its preceding deltas in order on
+        // the ordinary tick, even with an active catch-up batch.
+        send(27);
+        send(28);
+        send(29);
+        await vi.advanceTimersByTimeAsync(16);
+        expect(text(threadId)).toBe(expected);
+        callbacks[0]!({
+          kind: "event",
+          event: makeThreadSessionSetEvent({
+            threadId,
+            sequence: 30,
+            sessionStatus: "ready",
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        expect(text(threadId)).toBe(expected + "27 28 29 ");
+        expect(
+          useStore.getState().environmentStateById[environmentId]?.threadSessionById[threadId]
+            ?.status,
+        ).toBe("ready");
+        await vi.advanceTimersByTimeAsync(2_000);
+        send(31);
+        send(32);
+        send(33);
+        await vi.advanceTimersByTimeAsync(16);
+        expect(text(threadId)).toBe(expected + "27 28 29 31 32 33 ");
+      } finally {
+        unsubscribe();
+        leaveAgain();
+        leaveOther();
+        stopObserving?.();
+        stop();
+      }
+    },
+  );
+
+  it("drains a full catch-up queue even when the timer has not fired", async () => {
+    const { useStore } = await import("../../store");
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("returning-burst");
+    const messageId = MessageId.make("full-batch");
+    const stop = environmentService.startEnvironmentConnectionService(new QueryClient());
+    const release = environmentService.retainThreadDetailSubscription(
+      environmentId,
+      threadId,
+      "timeline",
+    );
+    const receive = mockSubscribeThread.mock.calls[0]![1] as (
+      item: OrchestrationThreadStreamItem,
+    ) => void;
+    const limit = PROVIDER_PIPELINE_POLICY.subscriptionQueueMaxEvents;
+    const text = () =>
+      windowMessageById(
+        useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[threadId],
+        messageId,
+      )?.text;
+    try {
+      receive({
+        kind: "snapshot",
+        snapshot: {
+          snapshotSequence: 1,
+          thread: makeThreadDetail({ threadId, sessionStatus: "running" }),
+        },
+      });
+      // No time advances during this delivery. It must release a full
+      // batch and preserve the final delta for the ordinary short tick.
+      for (let i = 0; i <= limit; i++) {
+        receive({
+          kind: "event",
+          event: makeRuntimeThreadMessageEvent(i + 2, {
+            threadId,
+            messageId,
+            role: "assistant",
+            turnId: TurnId.make("turn-1"),
+            text: i === limit ? "!" : "x",
+            streaming: true,
+            createdAt: "2026-05-27T00:00:01.000Z",
+            updatedAt: "2026-05-27T00:00:01.000Z",
+          }),
+        });
+      }
+      expect(text()).toBe("x".repeat(limit));
+      await vi.advanceTimersByTimeAsync(16);
+      expect(text()).toBe("x".repeat(limit) + "!");
+    } finally {
+      release();
+      stop();
+    }
+  });
+
+  it("rejects a misrouted frame and retires the listener even during synchronous admission", async () => {
+    const { useStore } = await import("../../store");
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("selected-chat");
+    const foreignId = ThreadId.make("unrelated-chat");
+    const stop = environmentService.startEnvironmentConnectionService(new QueryClient());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const baseline: OrchestrationThreadStreamItem = {
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 10,
+        thread: makeThreadDetail({ threadId, sessionStatus: "running" }),
+      },
+    };
+    mockSubscribeThread.mockImplementationOnce(
+      (_, receive: (item: OrchestrationThreadStreamItem) => void) => {
+        // The envelope belongs to this pane, but the payload does not.
+        const event = makeThreadSessionSetEvent({
+          threadId: foreignId,
+          sequence: 20,
+          sessionStatus: "ready",
+        });
+        receive({ kind: "event", event: { ...event, aggregateId: threadId } });
+        receive(baseline);
+        return mockThreadUnsubscribe;
+      },
+    );
+    const release = environmentService.retainThreadDetailSubscription(
+      environmentId,
+      threadId,
+      "timeline",
+    );
+    const session = (id: ThreadId) =>
+      useStore.getState().environmentStateById[environmentId]?.threadSessionById[id];
+    try {
+      expect(mockThreadUnsubscribe).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(session(threadId)).toBeUndefined();
+      expect(session(foreignId)).toBeUndefined();
+      expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+      const fresh = mockSubscribeThread.mock.calls[1]![1] as (
+        item: OrchestrationThreadStreamItem,
+      ) => void;
+      fresh(baseline);
+      expect(session(threadId)?.status).toBe("running");
+    } finally {
+      warn.mockRestore();
+      release();
+      stop();
+    }
+  });
+
+  it("merges only newer pending tool calls into a replacement snapshot, exactly once", async () => {
+    const { useStore } = await import("../../store");
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("tool-catch-up");
+    const stop = environmentService.startEnvironmentConnectionService(new QueryClient());
+    const release = environmentService.retainThreadDetailSubscription(
+      environmentId,
+      threadId,
+      "timeline",
+    );
+    const receive = mockSubscribeThread.mock.calls[0]![1] as (
+      item: OrchestrationThreadStreamItem,
+    ) => void;
+    const thread = makeThreadDetail({ threadId, sessionStatus: "running" });
+    const snapshot = (snapshotSequence: number) =>
+      receive({ kind: "snapshot", snapshot: { thread, snapshotSequence } });
+    const tool = (sequence: number) => {
+      const base = makeThreadSessionSetEvent({ threadId, sequence, sessionStatus: "running" });
+      receive({
+        kind: "event",
+        event: {
+          ...base,
+          type: "thread.activity-appended",
+          payload: {
+            threadId,
+            activity: {
+              id: EventId.make("tool-" + sequence),
+              createdAt: base.occurredAt,
+              kind: "tool.completed",
+              turnId: TurnId.make("turn-1"),
+              tone: "tool",
+              summary: "Completed",
+              payload: {},
+            },
+          },
+        },
+      });
+    };
+    const activityIds = () =>
+      Object.keys(
+        useStore.getState().environmentStateById[environmentId]?.activityByThreadId[threadId] ?? {},
+      );
+    try {
+      snapshot(1);
+      for (const seq of [2, 3, 4, 5]) tool(seq);
+      await vi.advanceTimersByTimeAsync(16);
+      expect(activityIds()).toEqual([]);
+      // The replacement is authoritative through 3. The late duplicate
+      // and the original timer must both respect the new watermark of 5.
+      snapshot(3);
+      expect(activityIds()).toEqual(["tool-4", "tool-5"]);
+      tool(3);
+      snapshot(4);
+      await vi.advanceTimersByTimeAsync(64);
+      expect(activityIds()).toEqual(["tool-4", "tool-5"]);
+    } finally {
+      release();
+      stop();
+    }
   });
 
   it("does not start the primary connection until the known environment has an id", async () => {
@@ -849,6 +1134,44 @@ describe("retainThreadDetailSubscription", () => {
     await reconnectPromise;
     expect(mockCreateEnvironmentConnection).toHaveBeenCalledTimes(3);
     expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+
+    // A replaced connection may deliver an already queued callback. It must
+    // not overwrite the fresh owner's snapshot or advance its watermark.
+    const { useStore } = await import("../../store");
+    const [oldListener, newListener] = mockSubscribeThread.mock.calls.map(
+      (call) => call[1] as (item: OrchestrationThreadStreamItem) => void,
+    );
+    newListener!({
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 10,
+        thread: makeThreadDetail({ threadId, sessionStatus: "running" }),
+      },
+    });
+    oldListener!({
+      kind: "event",
+      event: makeThreadSessionSetEvent({
+        threadId,
+        sequence: 20,
+        sessionStatus: "ready",
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(64);
+    expect(
+      useStore.getState().environmentStateById[environmentId]?.threadSessionById[threadId]?.status,
+    ).toBe("running");
+    newListener!({
+      kind: "event",
+      event: makeThreadSessionSetEvent({
+        threadId,
+        sequence: 11,
+        sessionStatus: "ready",
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(
+      useStore.getState().environmentStateById[environmentId]?.threadSessionById[threadId]?.status,
+    ).toBe("ready");
 
     release();
     stop();

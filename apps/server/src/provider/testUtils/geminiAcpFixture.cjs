@@ -463,6 +463,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         contextUsage(999, "foreign-session");
         contextUsage(998, sessionId, true);
       }
+      if (process.env.CAFE_GEMINI_FIXTURE_COMMANDS === "true") {
+        // Publish before session/new settles, including a child update
+        // that must not be confused with the root's command catalogue.
+        update({
+          sessionUpdate: "available_commands_update",
+          availableCommands: [
+            { name: "compact", description: "Compact context" },
+            { name: "usage", description: "Usage" },
+            { name: "login", description: "Login" },
+          ],
+        });
+        update(
+          { sessionUpdate: "available_commands_update", availableCommands: [] },
+          "foreign-session",
+        );
+      }
       const tierName = process.env.CAFE_GEMINI_FIXTURE_TIER_NAME;
       result(id, {
         sessionId,
@@ -604,6 +620,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         return;
       }
       const input = params.prompt[0]?.text;
+      if (input === "/compact" && process.env.CAFE_GEMINI_FIXTURE_COMMANDS === "true") {
+        text("Context is already small.");
+        update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        result(id, { stopReason: "end_turn" });
+        return;
+      }
       if (process.env.CAFE_GEMINI_FIXTURE_ECHO_PROMPT === "true") {
         // Return the actual native request so the adapter regression observes
         // the real stdio boundary, including every content block. The fixture

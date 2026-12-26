@@ -179,6 +179,7 @@ import { useCommandPaletteStore } from "../commandPaletteStore";
 import { openThreadSecretsDialog } from "../cafeSecrets/threadSecretsDialogStore";
 import {
   buildSidebarThreadContextMenuItems,
+  threadTrashMenuLabel,
   collectVisibleSidebarThreads,
   computeVisibleSidebarThreadKeys,
   isProjectDeleteRequiresForceError,
@@ -1375,7 +1376,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
           { id: "secrets", label: uiText("Secrets…", undefined, undefined, uiLocale) },
           {
             id: "delete",
-            label: uiText("Move to Trash", undefined, undefined, uiLocale),
+            label: threadTrashMenuLabel(Boolean(thread.ownedGroups?.length), uiLocale),
             destructive: true,
           },
         ],
@@ -3030,6 +3031,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       const clicked = await api.contextMenu.show(
         uiPresentation.buildSidebarThreadContextMenuItems({
           pinned: useUiStateStore.getState().pinnedThreadKeys.has(threadKey),
+          ownsGroups: Boolean(thread.ownedGroups?.length),
           debugEnabled: desktopDebugEnabled,
           repairRunning: threadRepairDialog?.phase === "running",
           forkDisabled: !duplicateAvailable,

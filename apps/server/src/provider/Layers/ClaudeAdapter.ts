@@ -8060,6 +8060,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
         continue;
       }
+      // SDK 0.3.354 reports both flags when a new message interrupted a
+      // search. The metadata belongs to the whole envelope, so it cannot
+      // classify an individual result in a batch. A partial result still
+      // closes the tool normally and must never trigger a replay.
+      const searchResult =
+        !toolResult.isError &&
+        toolResults.length === 1 &&
+        (tool.toolName === "Grep" || tool.toolName === "Glob")
+          ? recordValue(ownClaudeData(message, "tool_use_result"))
+          : undefined;
+      const resultTitle =
+        searchResult && ownClaudeData(searchResult, "timedOut") === true
+          ? ownClaudeData(searchResult, "stoppedByMessage") === true
+            ? "Partial search results · interrupted by a new message"
+            : "Partial search results · search timed out"
+          : tool.title;
       const itemStatus = toolResult.isError ? "failed" : "completed";
       const redactedToolResultBlock = quarantineToolResultContent
         ? {
@@ -8114,7 +8130,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           itemType: tool.itemType,
           ...(tool.taskOwner ? { taskOwner: tool.taskOwner } : {}),
           status: toolResult.isError ? "failed" : "inProgress",
-          title: tool.title,
+          title: resultTitle,
           ...(tool.detail ? { detail: tool.detail } : {}),
           data: toolData,
         },
@@ -8167,7 +8183,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           itemType: tool.itemType,
           ...(tool.taskOwner ? { taskOwner: tool.taskOwner } : {}),
           status: itemStatus,
-          title: tool.title,
+          title: resultTitle,
           ...(tool.detail ? { detail: tool.detail } : {}),
           data: toolData,
         },

@@ -217,6 +217,7 @@ interface GeminiBackgroundReply {
 
 interface GeminiPromptGroup {
   readonly turnId: TurnId;
+  readonly compact: boolean;
   readonly model: string;
   readonly reasoningEffort: string | undefined;
   readonly steers: Map<number, GeminiSteerAttempt>;
@@ -2002,6 +2003,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         {
           configOptions,
           isFollowUp: index > 0,
+          ...(group.compact ? { requiredCommand: "compact" } : {}),
           isCurrent: () => ownsPromptGroup(ctx, group) && !ctx.permissionModeRevoked,
           onQueued: () => {
             if (index === 0) group.rootQueued = true;
@@ -2124,7 +2126,24 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     operation: "sendTurn" | "steerTurn",
   ) {
     const text = input.input?.trim();
-    // Sending an ordinary message must never invoke native /config or /login.
+    // Antigravity exposes /compact as a session/prompt command. Only the
+    // exact, argument-free command may cross this boundary. Preserve the
+    // native answer (including a refusal or an already-small conversation)
+    // instead of treating a successful RPC as proof of compaction.
+    if (text?.toLowerCase() === "/compact") {
+      if (
+        operation !== "sendTurn" ||
+        input.attachments?.length ||
+        !(yield* ctx.runtime.getAvailableCommands).some((entry) => entry.name === "compact")
+      )
+        return yield* invalid(
+          operation,
+          "Gemini compaction requires an idle session that offers /compact and no attachments.",
+        );
+      return [{ type: "text" as const, text: "/compact" }];
+    }
+    // /usage is a local view. Never send quota output into chat history
+    // or invoke account controls such as /config or /login from a prompt.
     if (text && /^\/[a-z][a-z0-9_-]*(?:\s|$)/iu.test(text))
       return yield* invalid(operation, "Native Gemini slash commands are not supported in Cafe.");
     if (text && containsCafeSecrets(text))
@@ -2220,6 +2239,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     return ctx.session.activeTurnId &&
       (!group ||
         !ownsPromptGroup(ctx, group) ||
+        group.compact ||
         group.selectionChanged ||
         ctx.permissionModeRevoked ||
         !group.latestQueued ||
@@ -2239,6 +2259,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         if (
           !group ||
           group.turnId !== input.expectedTurnId ||
+          group.compact ||
           group.selectionChanged ||
           (input.scheduledTarget !== undefined &&
             (ctx.approvals.size > 0 || ctx.questions.size > 0)) ||
@@ -2352,6 +2373,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         yield* Effect.gen(function* () {
           const group: GeminiPromptGroup = {
             turnId,
+            compact: input.input?.trim().toLowerCase() === "/compact",
             model: applied.model,
             reasoningEffort: applied.reasoningEffort,
             selectionChanged: false,

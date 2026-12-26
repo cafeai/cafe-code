@@ -295,6 +295,14 @@ function trackTimelineRowEntrances(
   const now = Date.now();
   for (const row of appended) {
     known.add(row.id);
+    // A saved work card may arrive after the snapshot, even in a tiny
+    // batch. Its appearance between existing messages is history restoration,
+    // not a new tool call. Leave live messages and new tool rows alone.
+    if (
+      row.kind === "historical-work" ||
+      (row.kind === "work" && (row.workSummary || row.id.startsWith("work-roster:")))
+    )
+      continue;
     if (appended.length <= ROW_ENTRANCE_MAX_BATCH) tracker.pendingSince.set(row.id, now);
   }
   for (const [id, since] of tracker.pendingSince) {
@@ -5050,12 +5058,16 @@ function workEntryPreview(
     | "cafeMcp"
     | "webMcp"
     | "codexMcp"
+    | "mcpProgress"
     | "itemType"
     | "savedPreview"
   >,
   workspaceRoot: string | undefined,
   failed: boolean,
 ) {
+  // Show the live status in the compact row, including for MCP calls
+  // whose ordinary preview is a file path or other structured label.
+  if (!failed && workEntry.mcpProgress) return workEntry.mcpProgress;
   // The random MCP server suffix and raw IDs remain in hover details; the
   // compact row describes the action without repeating connection plumbing.
   if (workEntry.cafeMcp) return workEntry.cafeMcp.preview ?? null;

@@ -50,10 +50,12 @@ model/account or override a modern catalogue that explicitly removes it. Other
 exact tiers still require the daemon owner's advertised capability. See
 [legacy Fast parity](decisions/codex-legacy-fast-tier-parity.md).
 
-If a saved tier is no longer advertised, Cafe keeps it visible as **Unavailable
-service tier** and rejects its submission. Reopen the model picker to request a
-catalogue refresh, then choose an available tier. Cafe will not silently substitute
-another tier, model or account.
+The picker and the service that sends messages can learn about Fast at different
+times. Before refusing a missing tier on chat open, resume or send, the service
+checks the selected account's model list once. This check sends no chat input.
+If the tier is still unavailable, Cafe keeps the choice visible as **Unavailable
+service tier** and refuses the request. Reopen the picker to refresh the list or
+choose an available tier. Cafe never silently changes tier, model or account.
 Accepted-turn work logs and Atrium cards show the frozen submitted tier. These
 are settings records, not independent confirmation of effective routing or billing.
 

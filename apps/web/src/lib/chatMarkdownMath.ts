@@ -9,6 +9,19 @@ import {
   transformOutsideMarkdownLinkDestinations,
 } from "../markdown-links";
 
+/** Use the same TeX vocabulary for detection and display. Providers commonly
+ * write \Sha for the Tate–Shafarevich group, which KaTeX doesn't define.
+ * rehype-katex spreads these options for each render (including error retries).
+ * Give each formula its own macro namespace so \gdef cannot change other cells
+ * or messages. Expanding in KaTeX also preserves the original TeX annotation. */
+export const chatKatexOptions = {
+  strict: false,
+  trust: false,
+  get macros() {
+    return { "\\Sha": "\\text{Ш}" };
+  },
+} as const;
+
 const markdownCodeParser = unified()
   .use(remarkParse)
   .use(remarkGfm, { singleTilde: false })
@@ -986,6 +999,7 @@ function renderKatexSafely(source: string): string | null {
   }
   try {
     return katex.renderToString(source, {
+      ...chatKatexOptions,
       displayMode: true,
       output: "html",
       throwOnError: true,

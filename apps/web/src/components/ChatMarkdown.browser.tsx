@@ -302,6 +302,34 @@ describe("ChatMarkdown", () => {
     }
   });
 
+  it("renders Sha in table math without leaking definitions or rewriting literal TeX", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    tableWrapFixtureCleanup = fixture.cleanup;
+    const source = [
+      "| Order | Group |",
+      "| ---: | --- |",
+      "| $\\#\\Sha$ | $\\Sha(E)$ |",
+      "| $\\gdef\\Sha{X}\\Sha$ | $\\Sha$ |",
+      "",
+      "Literal `\\Sha`",
+    ].join("\n");
+    await fixture.render(<ChatMarkdown text={source} cwd="/repo/project" />);
+    try {
+      const table = document.querySelector(".chat-markdown table")!;
+      expect([...table.querySelectorAll(".katex-html")].map((node) => node.textContent)).toEqual([
+        "#Ш",
+        "Ш(E)",
+        "X",
+        "Ш",
+      ]);
+      // Copyable source and code samples must retain the original spelling.
+      expect(table.querySelector(".katex-mathml annotation")?.textContent).toBe("\\#\\Sha");
+      expect(document.querySelector(".chat-markdown code")?.textContent).toBe("\\Sha");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it("keeps wide Markdown tables scrollable across chat rerenders", async () => {
     const tableText = [
       "| Case | Expression | Notes |",

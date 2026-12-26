@@ -8,6 +8,7 @@ import { page } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
+import { chatKatexOptions } from "../lib/chatMarkdownMath";
 import { createTablePng } from "../lib/markdownTablePng";
 import { buildTableExportSvg } from "../lib/tableImageExport";
 import { MarkdownTable } from "./MarkdownTableViewer";
@@ -38,7 +39,7 @@ vi.mock("../lib/imageExport", async (importOriginal) => ({
 // six 6rem column floors rather than one unbroken token. Rows stay short enough
 // that the exported image keeps an ordinary aspect ratio.
 const MARKDOWN = [
-  "| Name | Code | Formula | Platform | Owner | Final column |",
+  "| Name | Code | $\\#\\Sha$ | Platform | Owner | Final column |",
   "| --- | --- | --- | --- | --- | --- |",
   ...Array.from(
     { length: 40 },
@@ -55,7 +56,7 @@ function tableFixture(markdown = MARKDOWN) {
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, trust: false }]]}
+        rehypePlugins={[[rehypeKatex, chatKatexOptions]]}
         components={{ table: MarkdownTable }}
       >
         {markdown}
@@ -242,11 +243,13 @@ describe("Markdown table image export", () => {
         expect(getComputedStyle(last).backgroundColor).toBe("rgb(29, 139, 84)");
       });
       expect(table.querySelectorAll("tbody tr")).toHaveLength(40);
-      expect(table.querySelectorAll(".katex")).toHaveLength(40);
+      expect(table.querySelectorAll("tbody .katex")).toHaveLength(40);
       expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth);
       scroller.scrollLeft = 150;
       const scrollBefore = scroller.scrollLeft;
       const before = buildTableExportSvg(table);
+      expect(before.svg.includes("Ш")).toBe(true);
+      expect(before.svg.includes("\\Sha")).toBe(false);
 
       await page.getByRole("button", { name: "Expand table", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Expanded table" });

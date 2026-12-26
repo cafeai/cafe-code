@@ -1,0 +1,31 @@
+/* PDF.js supplies a position, font, glyph height and transform for each
+   span. Scope its text-only contract to this reader. Never import the
+   global PDF viewer, annotation, form or scripting styles into Cafe. */
+.cafe-pdf-text {
+  position: absolute;
+  transform-origin: top left;
+  overflow: clip;
+  text-align: initial;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  --min-font-size: 1;
+}
+.cafe-pdf-text :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: top left;
+  -webkit-user-select: text;
+  user-select: text;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height, 0px));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size)));
+}
+.cafe-pdf-text :is(span, br)::selection {
+  color: transparent;
+  background: color-mix(in srgb, var(--primary) 32%, transparent);
+}

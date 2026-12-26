@@ -167,12 +167,21 @@ it("decodes Grok skills and filters commands owned by Cafe controls", () => {
     grokSlashCommandsFromAcp([
       { name: "/compact", description: "Compact context" },
       { name: "model", description: "Switch model" },
+      { name: "compact --all" },
+      { name: "review", description: "a".repeat(513) },
+      { name: "review", input: { hint: "disguised\u202Ename" } },
+      { name: "review", input: { hint: "a".repeat(257) } },
+      { name: "review\n/always-approve" },
       { name: "review", input: { hint: "focus" } },
+      { name: "REVIEW", description: "duplicate" },
     ]),
   ).toEqual([
     { name: "compact", description: "Compact context" },
     { name: "review", input: { hint: "focus" } },
   ]);
+  expect(grokSlashCommandsFromAcp(Array.from({ length: 257 }, () => ({ name: "review" })))).toEqual(
+    [],
+  );
   expect(
     parseGrokInspectSkills(
       JSON.stringify({

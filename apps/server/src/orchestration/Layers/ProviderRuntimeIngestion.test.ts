@@ -638,6 +638,74 @@ describe("ProviderRuntimeIngestion", () => {
     expect(recorded).toEqual([7]);
   });
 
+  it("keeps one current MCP status and rejects foreign and retired Codex polls", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("mcp-turn");
+    const identity = {
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000123"),
+      createdAt: "2026-01-01T00:00:01.000Z",
+    };
+    harness.setProviderSession({
+      ...identity,
+      status: "ready",
+      runtimeMode: "full-access",
+      updatedAt: identity.createdAt,
+    });
+    const base = { ...identity, turnId, itemId: asItemId("mcp-call") };
+    harness.emit({ ...identity, turnId, type: "turn.started", eventId: asEventId("mcp-start") });
+    harness.emit({
+      ...base,
+      type: "item.started",
+      eventId: asEventId("mcp-call-start"),
+      payload: { itemType: "mcp_tool_call", title: "MCP tool call" },
+    });
+    const poll = (summary: string) => ({
+      ...base,
+      type: "tool.progress" as const,
+      eventId: asEventId("mcp-" + summary),
+      payload: { summary },
+    });
+    harness.emit(poll("queued"));
+    harness.emit(poll("running"));
+    harness.emit({
+      ...poll("replaced"),
+      subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000124"),
+    });
+    harness.emit({ ...poll("foreign"), turnId: asTurnId("another-turn") });
+    await harness.drain();
+    const active = await waitForThread(harness.readModel, (thread) =>
+      thread.activities.some((activity) => activity.kind === "mcp.progress"),
+    );
+    const progress = active.activities.filter((activity) => activity.kind === "mcp.progress");
+    expect(progress).toHaveLength(1);
+    expect(progress[0]?.payload).toMatchObject({
+      itemId: base.itemId,
+      nativeWorkRuntimeId: identity.subagentRuntimeId,
+      detail: "running",
+    });
+    harness.emit({
+      ...identity,
+      turnId,
+      type: "turn.completed",
+      eventId: asEventId("mcp-end"),
+      payload: { state: "completed" },
+    });
+    harness.emit(poll("late"));
+    await harness.drain();
+    const finished = await waitForThread(
+      harness.readModel,
+      (thread) => thread.latestTurn?.state === "completed",
+    );
+    expect(finished.activities.filter((activity) => activity.kind === "mcp.progress")).toEqual(
+      progress,
+    );
+    expect(finished.session?.activeTurnId).toBeNull();
+  });
+
   it("records native review lifecycle without duplicating findings or finishing a still-active turn", async () => {
     const harness = await createHarness();
     const threadId = asThreadId("thread-1");

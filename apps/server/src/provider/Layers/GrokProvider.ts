@@ -88,16 +88,13 @@ function initialGrokCommands(response: EffectAcpSchema.InitializeResponse) {
   if (!Array.isArray(commands) || commands.length > 256) return [];
   return commands.flatMap((command) => {
     if (!isAvailableCommand(command) || !GROK_INITIAL_COMMANDS.has(command.name)) return [];
-    // Project display fields only, never extension payloads or control text.
-    const description = command.description.trim();
-    const hint = command.input?.hint.trim();
-    if (
-      description.length > 512 ||
-      (hint?.length ?? 0) > 256 ||
-      /[\p{Cc}\p{Bidi_Control}]/u.test(description + (hint ?? ""))
-    )
-      return [];
-    return [{ name: command.name, description, ...(hint ? { input: { hint } } : {}) }];
+    return [
+      {
+        name: command.name,
+        description: command.description,
+        ...(command.input ? { input: { hint: command.input.hint } } : {}),
+      },
+    ];
   });
 }
 
@@ -109,24 +106,38 @@ export function grokSlashCommandsFromAcp(
   }>,
   excludedSkillNames?: ReadonlySet<string>,
 ): ReadonlyArray<ServerProviderSlashCommand> {
+  // A live catalogue supersedes initialization, including an empty update.
+  // Apply the same display limits to both. Only an admitted entry reserves
+  // its name, so a malformed hint cannot shadow a later valid command.
+  if (commands.length > 256) return [];
   const seen = new Set<string>();
   return commands.flatMap((command) => {
+    if (
+      command.name.length > 128 ||
+      (command.description?.length ?? 0) > 512 ||
+      (command.input?.hint.length ?? 0) > 256
+    )
+      return [];
     const name = command.name.trim().replace(/^\/+/, "");
     const lower = name.toLowerCase();
+    const description = command.description?.trim();
+    const hint = command.input?.hint.trim();
     if (
       !name ||
-      seen.has(name) ||
+      /[\s/\\\p{Cc}\p{Cf}]/u.test(name) ||
+      /[\p{Cc}\p{Bidi_Control}]/u.test((description ?? "") + (hint ?? "")) ||
+      seen.has(lower) ||
       GROK_OWNERSHIP_COMMANDS.has(lower) ||
       excludedSkillNames?.has(lower)
     ) {
       return [];
     }
-    seen.add(name);
+    seen.add(lower);
     return [
       {
         name,
-        ...(command.description?.trim() ? { description: command.description.trim() } : {}),
-        ...(command.input?.hint.trim() ? { input: { hint: command.input.hint.trim() } } : {}),
+        ...(description ? { description } : {}),
+        ...(hint ? { input: { hint } } : {}),
       },
     ];
   });

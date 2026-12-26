@@ -125,6 +125,7 @@ describe("Desktop 3-tier settings & device keybindings", () => {
             assert.equal(seeded.value.languagePreference, "ja");
             assert.equal(seeded.value.interfaceScalePercent, 110);
             assert.isTrue(seeded.value.chatFileWordWrap);
+            assert.equal(seeded.value.pdfSizingMode, "fit-width");
             assert.deepEqual(seeded.value.enabledRenderPlugins, []);
             assert.deepEqual(seeded.value.installedRenderPlugins, []);
           }
@@ -137,6 +138,7 @@ describe("Desktop 3-tier settings & device keybindings", () => {
               languagePreference: "ko",
               notificationsEnabled: true,
               chatFileWordWrap: false,
+              pdfSizingMode: "fit-window",
             },
             DEFAULT_DEVICE_PREFERENCES,
           );
@@ -146,6 +148,7 @@ describe("Desktop 3-tier settings & device keybindings", () => {
             assert.equal(reloaded.value.languagePreference, "ko");
             assert.equal(reloaded.value.notificationsEnabled, true);
             assert.isFalse(reloaded.value.chatFileWordWrap);
+            assert.equal(reloaded.value.pdfSizingMode, "fit-window");
             assert.deepEqual(reloaded.value.enabledRenderPlugins, ["slime"]);
             assert.deepEqual(reloaded.value.installedRenderPlugins, ['{"format":1,"id":"slime"}']);
           }

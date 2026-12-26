@@ -701,7 +701,7 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
   );
 
   it.effect(
-    "prepares Cafe Secrets, rejects /compact on codex/opencode, and validates follow-up image handles on enqueue vs update",
+    "prepares Cafe Secrets, rejects queued compaction on idle-only providers, and validates follow-up image handles on enqueue vs update",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -750,8 +750,8 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
           )
         `;
 
-        // 1. /compact rejects for codex and opencode, allows for claudeAgent.
-        for (const driver of ["codex", "opencode"] as const) {
+        // An idle-only operation cannot be stored as an ordinary follow-up.
+        for (const driver of ["codex", "opencode", "gemini"] as const) {
           const compactRejected = yield* normalizeDispatchCommand({
             type: "thread.follow-up.enqueue",
             commandId: CommandId.make(`cmd-compact-reject-${driver}`),

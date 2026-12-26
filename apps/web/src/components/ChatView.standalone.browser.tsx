@@ -2513,6 +2513,9 @@ describe("ChatView full app (standalone)", () => {
         body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
     });
     try {
+      // With no saved project or chat the dashboard must still be at the
+      // empty route before the first user action creates a local draft.
+      expect(mounted.router.state.location.pathname).toBe("/");
       // Exercise the Projects Chats heading action before the global shortcut.
       const newChat = page
         .getByLabelText("Standalone chats", { exact: true })

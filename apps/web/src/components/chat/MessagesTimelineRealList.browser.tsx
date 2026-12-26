@@ -219,6 +219,7 @@ function TimelineFixture({
   liveTurn = null,
   scheduledFollowups,
   scrollControl = false,
+  onReviewScroll,
   stickRevision = 0,
   onBottomObservation,
   onEndChange,
@@ -231,6 +232,7 @@ function TimelineFixture({
   liveTurn?: TurnId | null;
   scheduledFollowups?: TimelineProps["scheduledFollowups"];
   scrollControl?: boolean;
+  onReviewScroll?: (completion: Promise<void>, offset: number) => void;
   stickRevision?: number;
   onBottomObservation?: () => void;
   onEndChange?: (atEnd: boolean) => void;
@@ -283,8 +285,9 @@ function TimelineFixture({
     cancelStickToEndRef.current?.();
     programmaticReviewUntilMsRef.current = Date.now() + 1_000;
     setFollowing(false);
-    void list.scrollToOffset({ offset: target.offset, animated: true });
-  }, [listRef]);
+    const completion = list.scrollToOffset({ offset: target.offset, animated: true });
+    onReviewScroll?.(completion, target.offset);
+  }, [listRef, onReviewScroll]);
 
   return (
     <div className="relative h-full min-h-0" data-real-list-following={following}>
@@ -529,6 +532,8 @@ describe("MessagesTimeline with real LegendList", () => {
         loadedScroller = listRef.current?.getScrollableNode() ?? undefined;
     };
     const tallEntries = tallLastMessage(messages(scope));
+    let reviewScroll: Promise<void> | undefined;
+    let reviewTarget: number | undefined;
     try {
       const view = await owner.own(() => {
         const rendering = render(
@@ -537,6 +542,10 @@ describe("MessagesTimeline with real LegendList", () => {
             listRef={listRef}
             scope={scope}
             scrollControl
+            onReviewScroll={(completion, offset) => {
+              reviewScroll = completion;
+              reviewTarget = offset;
+            }}
             onDebugScrollEvent={observeInitialLoad}
           />,
           { container: host },
@@ -587,15 +596,25 @@ describe("MessagesTimeline with real LegendList", () => {
       await owner.own(() => expect.element(jumpTop).toBeVisible());
       await owner.own(() => expect.element(jumpBottom).not.toBeInTheDocument());
 
-      const jumpTopSettled = new Promise<void>((resolve) => {
-        scroller.addEventListener("scrollend", () => resolve(), {
-          once: true,
-          signal: context.signal,
-        });
+      // The initial scrollToEnd can leave a queued scrollend. Conversely,
+      // LegendList's promise can resolve while Chromium is still scrolling.
+      // Require the native end of this button's jump at its requested offset
+      // before using that position as the baseline for message growth.
+      let landedAt: number | undefined;
+      const onJumpEnd = () => {
+        if (reviewTarget === undefined || Math.abs(scroller.scrollTop - reviewTarget) > 1) return;
+        landedAt = scroller.scrollTop;
+        scroller.removeEventListener("scrollend", onJumpEnd);
+      };
+      scroller.addEventListener("scrollend", onJumpEnd, { signal: context.signal });
+      await owner.own(async () => {
+        await jumpTop.click();
+        if (!reviewScroll) throw new Error("The current-message jump did not start.");
+        await reviewScroll;
       });
-      await owner.own(() => jumpTop.click());
-      await owner.own(() => jumpTopSettled);
       await owner.waitFor(() => {
+        assertScrollerActive();
+        expect(landedAt).toBe(scroller.scrollTop);
         expect(host.querySelector("[data-real-list-following=false]")).not.toBeNull();
         expect(tailDistance(scroller)).toBeGreaterThan(100);
         const lastMessageRect = readMessage(host, `${scope}-message-39`).getBoundingClientRect();

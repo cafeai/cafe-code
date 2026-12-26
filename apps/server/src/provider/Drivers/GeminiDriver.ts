@@ -195,12 +195,17 @@ function discoverGeminiModels(input: GeminiProbeOptions) {
         yield* runtime.getConfigOptions,
         capabilities?.promptCapabilities,
       );
+      // Discovery only suggests an action. Antigravity custom agents may
+      // omit compaction, so the live conversation independently checks it.
+      const compactAvailable = (yield* runtime.getAvailableCommands).some(
+        (command) => command.name === "compact",
+      );
       if (capabilities?.sessionCapabilities?.close != null) {
         yield* runtime
           .request("session/close", { sessionId: started.sessionId })
           .pipe(Effect.timeoutOption("1 second"), Effect.ignore);
       }
-      return { cli, models, supportsCafeSecrets, tierLabel };
+      return { cli, models, supportsCafeSecrets, tierLabel, compactAvailable };
     }).pipe(Effect.scoped, Effect.timeout("20 seconds"), Effect.result);
     return {
       result,
@@ -333,12 +338,14 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
         probe: ProviderProbeResult,
         models: ServerProvider["models"] = [],
         supportsCafeSecrets?: boolean,
+        compactAvailable = false,
       ): ServerProvider => ({
         ...buildServerProvider({
           presentation: { displayName: DISPLAY_NAME },
           enabled: input.enabled,
           checkedAt,
           models,
+          slashCommands: compactAvailable ? [{ name: "compact" }] : [],
           runtimeCapabilities: {
             liveSteer: "supported",
             threadGoals: "unsupported",
@@ -411,6 +418,7 @@ export const GeminiDriver: ProviderDriver<GeminiSettings, GeminiDriverEnv> = {
             },
             result.success.models,
             result.success.supportsCafeSecrets,
+            result.success.compactAvailable,
           );
         }
         const error = result.failure;

@@ -163,6 +163,24 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
     }
   });
 
+  it("defaults older devices to fit width and remembers the shared PDF mode across reloads", async () => {
+    window.localStorage.setItem(
+      DEVICE_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ chatFileWordWrap: false }),
+    );
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().pdfSizingMode).toBe("fit-width");
+    for (const pdfSizingMode of ["actual-size", "fit-window", "fit-width"] as const) {
+      updateDevicePreferences({ pdfSizingMode });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot()).toMatchObject({
+        pdfSizingMode,
+        chatFileWordWrap: false,
+      });
+    }
+  });
+
   it("seeds browser device preferences without inheriting legacy notification toggles", async () => {
     window.localStorage.setItem(
       CLIENT_SETTINGS_STORAGE_KEY,

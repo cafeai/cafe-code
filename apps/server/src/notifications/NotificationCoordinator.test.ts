@@ -114,6 +114,9 @@ function makeHarness(
   },
 ) {
   const webPushSent: Array<{ readonly threadId: ThreadId; readonly kind: string }> = [];
+  // The mobile stream and Web Push run independently from the test fiber.
+  // Signal only after the mock has recorded the actual transport call.
+  const firstWebPush = Deferred.makeUnsafe<void>();
   const shellById = new Map(threads.map((t) => [t.id, makeFakeThreadShell(t.id, t.title)]));
 
   const baseLayer = Layer.mergeAll(
@@ -145,6 +148,7 @@ function makeHarness(
       notifyThreadDirect: (threadId, kind) =>
         Effect.sync(() => {
           webPushSent.push({ threadId, kind });
+          Deferred.doneUnsafe(firstWebPush, Effect.void);
         }),
       startSessionReconciliation: () => Effect.void,
       start: () => Effect.void,
@@ -171,7 +175,7 @@ function makeHarness(
     Layer.provideMerge(baseLayer),
   );
 
-  return { layer: notifLayer, webPushSent };
+  return { layer: notifLayer, webPushSent, awaitFirstWebPush: Deferred.await(firstWebPush) };
 }
 
 function seedThreadRow(threadId: ThreadId, title: string, createdAt = "2026-01-01T00:00:00.000Z") {
@@ -622,12 +626,14 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
   it("handles queue-pop race via projection_turns/sessions, cleans up on turn.started, and skips stale catch-up rows", async () => {
     const t1 = ThreadId.make("thread-race-1");
     const t2 = ThreadId.make("thread-race-2");
+    const control = ThreadId.make("thread-race-control");
     const providerPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
 
-    const { layer, webPushSent } = makeHarness(
+    const { layer, webPushSent, awaitFirstWebPush } = makeHarness(
       [
         { id: t1, title: "Race Chat" },
         { id: t2, title: "Catch-Up Chat" },
+        { id: control, title: "Unread Chat" },
       ],
       {
         providerEvents: Stream.fromPubSub(providerPubSub),
@@ -644,6 +650,7 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
           yield* TestClock.setTime(Date.parse("2026-01-01T10:00:00.000Z"));
           yield* seedThreadRow(t1, "Race Chat", "2026-01-01T09:50:00.000Z");
           yield* seedThreadRow(t2, "Catch-Up Chat", "2026-01-01T09:50:00.000Z");
+          yield* seedThreadRow(control, "Unread Chat", "2026-01-01T09:50:00.000Z");
           yield* coordinator.start();
           yield* Effect.yieldNow;
 
@@ -731,7 +738,11 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
             expect(dismissOnStart.threadId).toBe(t1);
             expect(dismissOnStart.reason).toBe("resolved");
           }
-          yield* Queue.clear(mobileEvents);
+          expect(yield* Queue.take(mobileEvents)).toMatchObject({
+            type: "dismiss",
+            threadId: t1,
+            reason: "resolved",
+          });
 
           // turn.started when NO completion notification is pending must NOT emit a spurious dismiss.
           yield* PubSub.publish(providerPubSub, {
@@ -779,7 +790,7 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
             turnId: TurnId.make("turn-catchup"),
           });
           const t2Initial = yield* Queue.take(desktopEvents);
-          expect(t2Initial.type).toBe("notify");
+          expect(t2Initial).toMatchObject({ type: "notify", notification: { threadId: t2 } });
 
           yield* sql`
             INSERT INTO projection_thread_follow_ups (
@@ -792,16 +803,37 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
               '2026-01-01T10:05:00.000Z', '2026-01-01T10:05:00.000Z', NULL, NULL
             )
           `;
-          yield* TestClock.adjust("16 minutes");
-          yield* Effect.yieldNow;
+          // Advancing the clock wakes the timer but does not join its SQLite work.
+          // The same flush resolves stale rows before delivering any eligible ones.
+          // A second, still-unread completion proves that the flush actually ran.
+          yield* coordinator.notifyEvent({
+            threadId: control,
+            kind: "completion",
+            turnId: TurnId.make("turn-unread"),
+          });
+          expect(yield* Queue.take(desktopEvents)).toMatchObject({
+            type: "notify",
+            notification: { threadId: control },
+          });
           expect(yield* Queue.clear(mobileEvents)).toEqual([]);
           expect(webPushSent).toEqual([]);
-          const unresolvedCatchup = yield* sql<{ readonly count: number }>`
-            SELECT COUNT(*) AS "count"
+          yield* TestClock.adjust("16 minutes");
+          expect(yield* Queue.take(mobileEvents)).toMatchObject({
+            type: "notify",
+            notification: { threadId: control, isCatchUp: true },
+          });
+          yield* awaitFirstWebPush;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([{ threadId: control, kind: "completion" }]);
+          const staleCatchUp = yield* sql<{
+            readonly resolved: number;
+            readonly phoneNotifiedAt: string | null;
+          }>`
+            SELECT resolved_at IS NOT NULL AS "resolved", phone_notified_at AS "phoneNotifiedAt"
             FROM pending_notifications
-            WHERE thread_id = ${t2} AND resolved_at IS NULL
+            WHERE thread_id = ${t2}
           `;
-          expect(unresolvedCatchup[0]?.count).toBe(0);
+          expect(staleCatchUp).toEqual([{ resolved: 1, phoneNotifiedAt: null }]);
 
           yield* Fiber.interrupt(desktopFiber);
           yield* Fiber.interrupt(mobileFiber);

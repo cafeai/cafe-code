@@ -23,10 +23,10 @@ import {
   parseRequestEntries,
 } from "./protocolMethodEntries.ts";
 
-// Codex 0.179.0 release commit. Keep generation attached to an immutable
+// Codex 0.180.0 release commit. Keep generation attached to an immutable
 // upstream commit rather than a moving tag so a reinstall cannot silently
 // change Cafe's protocol boundary.
-const UPSTREAM_REF = "def35dcf1e9d26e96d542cbe87d9db15d088cb6b";
+const UPSTREAM_REF = "cc8ab2ea5654c15673ca3095fee461c88429a0c3";
 const USER_AGENT = "effect-codex-app-server-generator";
 const GITHUB_API_BASE =
   "https://api.github.com/repos/openai/codex/contents/codex-rs/app-server-protocol";
