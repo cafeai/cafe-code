@@ -13,9 +13,11 @@ import {
   useDevicePreferencesHydrated,
 } from "../../hooks/devicePreferencesState";
 import { useUiLocale } from "../../i18n";
+import { PluginViews } from "../../renderPlugins/PluginViews";
 import { PreviewCards } from "../../renderPlugins/PreviewCards";
 import { gitPluginEdit, type GitCandidate } from "../../renderPlugins/gitPluginPolicy";
 import { AutoUpdate, GitImportForm, GitPluginControls, GitSource } from "./GitPluginSettings";
+import { BehaviorPluginSettings } from "./BehaviorPluginSettings";
 import { PluginSurface, usePluginLibrary } from "../../renderPlugins/RenderPlugins";
 import {
   activeRenderPlugins,
@@ -82,9 +84,12 @@ function PluginPreview({ plugins }: { readonly plugins: readonly RenderPlugin[] 
       )}
       <PluginSurface scope="preview" plugins={plugins}>
         {current?.preview ? (
-          <PreviewCards key={current.id} preview={current.preview} />
+          <PreviewCards owner={current.id} key={current.id} preview={current.preview} />
         ) : (
-          <Preview />
+          <>
+            <PluginViews />
+            <Preview />
+          </>
         )}
       </PluginSurface>
     </>
@@ -374,7 +379,7 @@ export function RenderPluginSettings() {
         </SettingsSection>
       )}
       {!gitReview && (library.length > 0 || (!preview && pending.kind !== "git")) && (
-        <SettingsSection title={uiText("Visual plugins", undefined, undefined, locale)}>
+        <SettingsSection title={uiText("On this device", undefined, undefined, locale)}>
           {!library.length && (
             <div className="flex items-center gap-4 px-5 py-6">
               <PuzzleIcon aria-hidden className="size-6 shrink-0 text-subtle-foreground" />
@@ -489,6 +494,7 @@ export function RenderPluginSettings() {
           {library.length > 0 && pending.kind !== "review" && <PluginPreview plugins={active} />}
         </SettingsSection>
       )}
+      <BehaviorPluginSettings />
     </SettingsPageContainer>
   );
 }

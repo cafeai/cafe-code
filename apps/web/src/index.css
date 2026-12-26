@@ -107,6 +107,11 @@
   --color-sidebar-accent-foreground: var(--foreground);
   --color-sidebar-border: var(--border);
   --color-sidebar-ring: var(--ring);
+}
+
+/* Keep font utilities linked to their inherited values. @theme inline
+   bakes literal stacks into .font-sans and .font-mono at build time. */
+@theme {
   --font-sans:
     "DM Sans Variable", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
     "Cafe Emoji", sans-serif;
@@ -115,6 +120,9 @@
   --font-mono:
     "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace,
     "Cafe Emoji";
+}
+
+@theme inline {
   /* Type scale additions. Tailwind supplies xs 12, sm 14, base 16, lg 18, xl 20
      and 2xl 24; 2xs and ui fill the dense-interface gaps. All are rem-based so
      the Interface size setting scales them. */
@@ -1656,7 +1664,10 @@ code {
 }
 
 .chat-markdown .chat-markdown-shiki .shiki {
-  background: color-mix(in srgb, var(--muted) 78%, var(--background)) !important;
+  background: var(
+    --syntax-background,
+    color-mix(in srgb, var(--muted) 78%, var(--background))
+  ) !important;
 }
 
 .chat-markdown .chat-markdown-table-scroll {

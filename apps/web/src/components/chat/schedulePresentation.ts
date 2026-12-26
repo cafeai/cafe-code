@@ -85,6 +85,12 @@ export function scheduleRunIssuePresentation(
       };
     case "admission-rejected":
       return { reason: uiText("This run could not be admitted to the chat."), action };
+    case "policy-denied":
+      if (run.state !== "failed") return fallback;
+      return {
+        reason: uiText("A server plugin blocked this scheduled prompt before it was sent."),
+        action: uiText("Review server plugins in Settings before enabling this schedule again."),
+      };
     case "preparation-failed":
       return { reason: uiText("This run could not prepare its saved input or provider."), action };
     case "turn-failed":

@@ -4,6 +4,17 @@ Windows is lower priority than macOS and Linux. Scope Windows fixes narrowly so 
 
 ## Processes, Shells & Shims
 
+The optional [terminal panel](plugin-terminal.md) requires a macOS or Linux
+server. Its broker relies on a dedicated POSIX process group and completion of
+bounded TTY writes. Windows servers decline startup. The existing external
+terminal launcher is independent.
+
+An [external ACP provider](plugin-providers.md) on Windows must point to an
+installed native `.exe` or `.com` on an absolute drive path. JSON paths can
+use forward slashes, such as `C:/Tools/Example/agent.exe`. Batch shims, UNC
+paths and alternate data streams are refused. POSIX installs continue to
+use ordinary absolute executable paths.
+
 - **Never fall back to raw shells.** Native `.exe`/`.com` executables launch directly with `shell: false` and literal structured argv. `.cmd`/`.bat` shims cannot be spawned directly with `shell: false`:
   - Codex uses the shared `makeCodexCommand` builder (`docs/codex-command-fixtures.md`).
   - Known VS Code-family editor batch shims resolve via bounded, non-evaluating inspection to their native executable and CLI entrypoint inside the installation.

@@ -1,3 +1,4 @@
+import { PluginViews } from "./PluginViews";
 import { useState } from "react";
 import { PlayIcon, SquareIcon } from "lucide-react";
 import {
@@ -44,15 +45,19 @@ function PreviewMeter({ block }: { block: Extract<Block, { type: "meter" }> }) {
 }
 
 function PreviewBlock({
+  owner,
   block,
   running,
   playing,
 }: {
+  owner: string | undefined;
   block: Block;
   running: boolean;
   playing: boolean;
 }) {
   switch (block.type) {
+    case "view":
+      return <PluginViews owner={owner} id={block.id} running={running} />;
     case "heading":
       return (
         <strong className="text-sm">
@@ -67,7 +72,11 @@ function PreviewBlock({
       );
     case "activity":
       return (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
+        <div
+          data-composer-activity-status="true"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+          aria-live="polite"
+        >
           {running && <Spinner className="size-3" aria-hidden />}
           <bdi>{playing ? block.running : block.idle}</bdi>
         </div>
@@ -110,7 +119,12 @@ function PreviewBlock({
 
 // Repeated blocks are valid. Keep each meter's local value attached to its
 // own definition, including when a reviewed replacement reuses a card ID.
-function previewBlocks(blocks: Card["blocks"], running: boolean, playing: boolean) {
+function previewBlocks(
+  owner: string | undefined,
+  blocks: Card["blocks"],
+  running: boolean,
+  playing: boolean,
+) {
   const seen = new Map<string, number>();
   return blocks.map((block) => {
     const definition = JSON.stringify(block);
@@ -119,6 +133,7 @@ function previewBlocks(blocks: Card["blocks"], running: boolean, playing: boolea
     return (
       <PreviewBlock
         key={definition + occurrence}
+        owner={owner}
         block={block}
         running={running}
         playing={playing}
@@ -129,7 +144,15 @@ function previewBlocks(blocks: Card["blocks"], running: boolean, playing: boolea
 
 // Simulation is local to this card. No prompt, timeline, tool or preference
 // callback is reachable from an author's sample content.
-function PreviewCard({ card, accent }: { card: Card; accent: string | undefined }) {
+function PreviewCard({
+  card,
+  accent,
+  owner,
+}: {
+  owner: string | undefined;
+  card: Card;
+  accent: string | undefined;
+}) {
   const [playing, setPlaying] = useState(false);
   const signal = playing && card.simulate !== "prompt" ? card.simulate : undefined;
   // Play can demonstrate a settled result or low quota without waking the
@@ -169,17 +192,17 @@ function PreviewCard({ card, accent }: { card: Card; accent: string | undefined 
         data-visual-sample={card.surface}
         className="flex flex-1 flex-col justify-between gap-6 bg-background p-5"
       >
-        {previewBlocks(card.blocks, running, playing)}
+        {previewBlocks(owner, card.blocks, running, playing)}
       </div>
     </div>
   );
 }
 
-export function PreviewCards({ preview }: { preview: CardPreview }) {
+export function PreviewCards({ preview, owner }: { preview: CardPreview; owner?: string }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4 p-4 wrap-anywhere">
       {preview.cards.map((card) => (
-        <PreviewCard key={card.id} card={card} accent={preview.accent} />
+        <PreviewCard owner={owner} key={card.id} card={card} accent={preview.accent} />
       ))}
     </div>
   );

@@ -61,6 +61,29 @@ function settingsWithProviderInstances(): UnifiedSettings {
 }
 
 describe("model selection before provider hydration", () => {
+  it("keeps an exact plugin model when a revision no longer offers it, including during hydration", () => {
+    const instanceId = ProviderInstanceId.make("lantern");
+    const driver = ProviderDriverKind.make(instanceId);
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver, config: { pluginId: instanceId, protocol: "acp" } },
+      },
+    };
+    const live: ServerProvider = {
+      ...provider({ instanceId, provider: driver, models: ["new"] }),
+      pluginDriver: {
+        pluginId: instanceId,
+        name: "Lantern",
+        digest: "f".repeat(64),
+        protocol: "acp",
+      },
+    };
+    for (const catalog of [[], [live]]) {
+      expect(resolveAppModelSelectionForInstance(instanceId, settings, catalog, "old")).toBe("old");
+    }
+    expect(resolveAppModelSelectionForInstance(instanceId, settings, [live], null)).toBe("new");
+  });
   it.each([
     ["codex", "gpt-5.6-sol", "gpt-5.6-sol"],
     ["codex", "gpt-5.6", "gpt-5.6-sol"],

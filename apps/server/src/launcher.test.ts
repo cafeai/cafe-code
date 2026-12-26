@@ -79,6 +79,12 @@ describe("launcher", () => {
       type: "server",
       args: ["killall"],
     });
+    assert.deepEqual(resolveLaunchAction(["plugins", "validate", "sample.zip"]), {
+      type: "server",
+      args: ["plugins", "validate", "sample.zip"],
+    });
+    const step = ["plugins", "run-step", "sample.zip", "input.json"];
+    assert.deepEqual(resolveLaunchAction(step), { type: "server", args: step });
   });
 
   it("keeps help and version local to the launcher", () => {

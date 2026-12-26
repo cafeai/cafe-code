@@ -36,6 +36,7 @@ import {
   ExternalLauncherError,
   type OrchestrationCommand,
   OrchestrationDispatchCommandError,
+  behaviorDenialId,
   type OrchestrationEvent,
   type OrchestrationShellStreamEvent,
   OrchestrationGetSnapshotError,
@@ -163,7 +164,11 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { ProviderInstanceRegistry } from "./provider/Services/ProviderInstanceRegistry.ts";
 import { makeNativeHistoryDeletion } from "./provider/nativeHistoryDeletion.ts";
 import { ChatImages } from "./chatImages/service.ts";
-import { OrchestrationThreadHardDeleteError } from "./orchestration/Errors.ts";
+import {
+  OrchestrationCommandInvariantError,
+  OrchestrationCommandPreviouslyRejectedError,
+  OrchestrationThreadHardDeleteError,
+} from "./orchestration/Errors.ts";
 import { hardDeleteThreadLocalData } from "./orchestration/threadHardDelete.ts";
 import {
   FollowUpQueueReactor,
@@ -184,6 +189,8 @@ import {
   type SessionCredentialChange,
   type SessionCredentialServiceShape,
 } from "./auth/Services/SessionCredentialService.ts";
+import { BehaviorPlugins, behaviorCatalogFor } from "./behaviorPlugins/BehaviorPlugins.ts";
+import { createBehaviorTerminals } from "./behaviorPlugins/terminal.ts";
 import { respondToAuthError } from "./auth/http.ts";
 import { validateRelayNetworkSettings } from "./relay/networks.ts";
 import { describeProviderDataProfiles } from "./provider/debugProviderProfile.ts";
@@ -431,6 +438,16 @@ export function makeUsageStatsStream(
   );
 }
 
+const dispatchFailureMessage = (error: unknown, fallback: string) => {
+  if (
+    (error instanceof OrchestrationCommandInvariantError ||
+      error instanceof OrchestrationCommandPreviouslyRejectedError) &&
+    behaviorDenialId(error.detail)
+  )
+    return error.detail;
+  return error instanceof Error ? error.message : fallback;
+};
+
 const makeWsRpcLayer = (
   currentSession: AuthenticatedSession,
   secureSecretTransport: boolean,
@@ -472,6 +489,18 @@ const makeWsRpcLayer = (
         currentSession.role !== "owner" || !sameMachineTransport
           ? Effect.fail(onForbidden())
           : requireActiveSession(onInvalid);
+      const behaviorPlugins = yield* BehaviorPlugins;
+      // A provider's legacy owner bearer must not turn into installation
+      // authority through a loopback WebSocket. Validate the live session
+      // again at the point the registry commits the grant.
+      const localPluginOwner =
+        sameMachineTransport &&
+        currentSession.role === "owner" &&
+        currentSession.managementLaunchContext === undefined &&
+        currentSession.subject !== "cafe-mcp-local-bridge" &&
+        !currentSession.subject.startsWith("provider:");
+      const checkPluginSession = Effect.isSuccess(sessions.validateActiveSession(currentSession));
+      const checkPluginOwner = localPluginOwner ? checkPluginSession : Effect.succeed(false);
       const ownedProviderLoginIds = new Set<string>();
       const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
       const orchestrationEngine = yield* OrchestrationEngineService;
@@ -626,6 +655,25 @@ const makeWsRpcLayer = (
       const workspaceFileSystem = yield* WorkspaceFileSystem;
       const repositoryIdentityResolver = yield* RepositoryIdentityResolver;
       const serverEnvironment = yield* ServerEnvironment;
+      const behaviorTerminals = createBehaviorTerminals({
+        plugins: behaviorPlugins,
+        checkOwner: checkPluginOwner,
+        environmentId: serverEnvironment.getEnvironmentId,
+        workspace: (threadId) =>
+          Effect.gen(function* () {
+            const found = yield* projectionSnapshotQuery.getThreadShellById(threadId);
+            if (Option.isNone(found)) return null;
+            const thread = found.value;
+            if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
+            if (thread.projectId === null)
+              return (yield* standaloneWorkspaces.readExisting(thread.id)) ?? null;
+            const project = yield* projectionSnapshotQuery.getProjectShellById(thread.projectId);
+            return Option.isSome(project)
+              ? (thread.worktreePath ?? project.value.workspaceRoot)
+              : null;
+          }).pipe(Effect.orElseSucceed(() => null)),
+      });
+      yield* Effect.addFinalizer(() => behaviorTerminals.disconnect);
       const serverAuth = yield* ServerAuth;
       const sourceControlDiscovery = yield* SourceControlDiscoveryLayer.SourceControlDiscovery;
       const sourceControlRepositories = yield* SourceControlRepositoryService;
@@ -753,7 +801,7 @@ const makeWsRpcLayer = (
         isOrchestrationDispatchCommandError(cause)
           ? cause
           : new OrchestrationDispatchCommandError({
-              message: cause instanceof Error ? cause.message : fallbackMessage,
+              message: dispatchFailureMessage(cause, fallbackMessage),
               cause,
             });
 
@@ -762,8 +810,7 @@ const makeWsRpcLayer = (
         return isOrchestrationDispatchCommandError(error)
           ? error
           : new OrchestrationDispatchCommandError({
-              message:
-                error instanceof Error ? error.message : "Failed to bootstrap thread turn start.",
+              message: dispatchFailureMessage(error, "Failed to bootstrap thread turn start."),
               cause,
             });
       };
@@ -1060,6 +1107,8 @@ const makeWsRpcLayer = (
             Option.isSome(visualizations) &&
             currentSession.role === "owner" &&
             secureSecretTransport,
+          behaviorPlugins: 1 as const,
+          behaviorRuntime: 1 as const,
         };
       });
 
@@ -1922,6 +1971,43 @@ const makeWsRpcLayer = (
             }),
             { "rpc.aggregate": "orchestration" },
           ),
+        [WS_METHODS.serverOpenBehaviorTerminal]: (input) =>
+          behaviorTerminals
+            .open(input)
+            .pipe(Stream.provideService(References.TracerEnabled, false)),
+        [WS_METHODS.serverControlBehaviorTerminal]: (input) =>
+          behaviorTerminals.control(input).pipe(Effect.withTracerEnabled(false)),
+        [WS_METHODS.serverManageBehaviorPlugins]: (input) =>
+          behaviorPlugins.manage(input, checkPluginOwner).pipe(Effect.withTracerEnabled(false)),
+        [WS_METHODS.serverSubscribeBehaviorPlugins]: ({ runtime }) =>
+          behaviorPlugins.stream.pipe(
+            Stream.mapEffect((catalog) =>
+              Effect.gen(function* () {
+                if (!(yield* Effect.isSuccess(sessions.validateActiveSession(currentSession)))) {
+                  return {
+                    canManage: false,
+                    catalog: { generation: catalog.generation, entries: [] },
+                  };
+                }
+                const canManage = localPluginOwner && !catalog.recovery;
+                return {
+                  canManage,
+                  ...(runtime ? { runtime } : {}),
+                  catalog: behaviorCatalogFor(catalog, canManage, runtime),
+                };
+              }),
+            ),
+          ),
+        [WS_METHODS.serverReadBehaviorView]: (input) =>
+          behaviorPlugins.read(input, checkPluginSession).pipe(Effect.withTracerEnabled(false)),
+        [WS_METHODS.serverSubscribeBehaviorView]: (input) =>
+          behaviorPlugins
+            .watch(input, checkPluginSession)
+            .pipe(Stream.provideService(References.TracerEnabled, false)),
+        [WS_METHODS.serverInvokeBehavior]: (input) =>
+          behaviorPlugins
+            .invoke(input, input.kind === "retry" ? checkPluginOwner : checkPluginSession)
+            .pipe(Effect.withTracerEnabled(false)),
         [WS_METHODS.serverGetConfig]: (_input) =>
           observeRpcEffect(WS_METHODS.serverGetConfig, loadServerConfig, {
             "rpc.aggregate": "server",

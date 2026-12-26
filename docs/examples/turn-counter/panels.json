@@ -1,0 +1,8 @@
+[
+  {
+    "id": "counter",
+    "title": "Turn counter",
+    "scope": "workspace",
+    "blocks": [{ "type": "program" }, { "type": "command", "commandId": "reset" }]
+  }
+]

@@ -1,10 +1,12 @@
 // Both the renderer and the desktop read the same small subset of classic ZIP.
 // Files stay in memory. No archive name is ever converted into a filesystem path.
-import { MAX_RENDER_PLUGIN_BYTES } from "@cafecode/contracts";
+import { MAX_BEHAVIOR_PLUGIN_BYTES, MAX_RENDER_PLUGIN_BYTES } from "@cafecode/contracts";
 
 const maxEntryBytes = 8 * 1024 * 1024;
-const maxEntries = 256;
-const dataPath = /^(?:[a-z0-9][a-z0-9_-]{0,62}\/){0,7}[a-z0-9][a-z0-9_-]{0,62}\.(?:json|webp)$/u;
+const visualLimits = { bytes: MAX_RENDER_PLUGIN_BYTES, entries: 256, jsonOnly: false };
+const behaviorLimits = { bytes: MAX_BEHAVIOR_PLUGIN_BYTES, entries: 32, jsonOnly: true };
+const dataPath =
+  /^(?:[a-z0-9][a-z0-9_-]{0,62}\/){0,7}[a-z0-9][a-z0-9_-]{0,62}\.(?:json|webp|css)$/u;
 const reserved = /(?:^|\/)(?:com[1-9]|lpt[1-9]|aux|con|nul|prn)(?:\.|\/)/u;
 const documentation = /^(?:README(?:\.md)?|LICENSE(?:\.md|\.txt)?|CHANGELOG\.md|\.gitignore)$/u;
 
@@ -38,8 +40,8 @@ function filename(data: DataView, at: number, length: number) {
   return String.fromCharCode(...bytes);
 }
 
-async function directory(file: Blob) {
-  check(file.size >= 22 && file.size <= MAX_RENDER_PLUGIN_BYTES);
+async function directory(file: Blob, limits: typeof visualLimits) {
+  check(file.size >= 22 && file.size <= limits.bytes);
   const tailLength = Math.min(file.size, 22 + 0xffff);
   const tail = await view(file, file.size - tailLength, tailLength);
   let end = tailLength - 22;
@@ -53,7 +55,7 @@ async function directory(file: Blob) {
   const count = tail.getUint16(end + 10, true);
   const length = tail.getUint32(end + 12, true);
   const offset = tail.getUint32(end + 16, true);
-  check(count > 0 && count <= maxEntries && tail.getUint16(end + 8, true) === count);
+  check(count > 0 && count <= limits.entries && tail.getUint16(end + 8, true) === count);
   check(length <= 1024 * 1024 && offset + length === file.size - tailLength + end);
   const data = await view(file, offset, length);
   const entries: Entry[] = [];
@@ -74,7 +76,7 @@ async function directory(file: Blob) {
     check(!(attributes & 0x10) || folder);
     check((flags & ~0x080e) === 0 && (method === 8 || (method === 0 && compressed === size)));
     expanded += size;
-    check(expanded <= MAX_RENDER_PLUGIN_BYTES && size <= maxEntryBytes && (!folder || !size));
+    check(expanded <= limits.bytes && size <= maxEntryBytes && (!folder || !size));
     entries.push({
       name,
       flags,
@@ -163,8 +165,16 @@ async function readData(file: Blob, entry: Entry, end: number) {
   return result;
 }
 
-export async function readPluginZip(file: Blob) {
-  const { entries, offset } = await directory(file);
+export function readPluginZip(file: Blob) {
+  return readArchive(file, visualLimits);
+}
+
+export function readBehaviorPluginZip(file: Blob) {
+  return readArchive(file, behaviorLimits);
+}
+
+async function readArchive(file: Blob, limits: typeof visualLimits) {
+  const { entries, offset } = await directory(file, limits);
   check(entries[0]?.offset === 0);
   const roots = entries.filter(({ name }) =>
     /^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,126}\/)?manifest\.json$/u.test(name),
@@ -180,7 +190,11 @@ export async function readPluginZip(file: Blob) {
     const folder = entry.name.endsWith("/");
     const target = folder ? name + "entry.json" : name;
     const doc = documentation.test(name);
-    check(doc || (name.length <= 240 && dataPath.test(target) && !reserved.test(target)));
+    const module = limits === behaviorLimits && target.endsWith(".wasm");
+    check(!limits.jsonOnly || doc || target.endsWith(".json") || module);
+    // Apply identical path, component and reserved-name checks to modules.
+    const checked = module ? target.slice(0, -4) + "json" : target;
+    check(doc || (name.length <= 240 && dataPath.test(checked) && !reserved.test(target)));
     if (name === "manifest.json") check(entry.size <= 16384);
     const bytes = await readData(file, entry, entries[i + 1]?.offset ?? offset);
     if (!folder && !doc) files.set(name, bytes);

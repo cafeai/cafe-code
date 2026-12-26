@@ -75,12 +75,28 @@ describe("providerAccountRateLimitUpdateFromEvent", () => {
     expect(providerAccountRateLimitUpdateFromEvent(event)).toEqual({
       kind: "snapshot",
       instanceId: ProviderInstanceId.make("codex"),
+      checkedAt: event.createdAt,
       limitId: "codex",
       snapshot: {
         limitId: "codex",
         planType: "pro",
         primary: { usedPercent: 1, windowDurationMins: 10_080 },
       },
+    });
+  });
+
+  it("preserves the original observation time on replayed Claude window events", () => {
+    const event = {
+      ...makeTurnEvent({ type: "turn.started", provider: "claudeAgent", instanceId: "work" }),
+      type: "account.rate-limits.updated",
+      payload: { rateLimits: { rateLimitType: "five_hour", utilization: 0.5 } },
+    } satisfies ProviderRuntimeEvent;
+    expect(providerAccountRateLimitUpdateFromEvent(event)).toMatchObject({
+      kind: "window",
+      instanceId: "work",
+      checkedAt: event.createdAt,
+      slot: "primary",
+      window: { usedPercent: 50 },
     });
   });
 });

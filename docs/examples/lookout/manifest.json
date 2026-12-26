@@ -1,0 +1,10 @@
+{
+  "format": 2,
+  "id": "lookout",
+  "name": "Lookout",
+  "version": "1.0.0",
+  "visualApi": 1,
+  "description": "An alpine workbench with a live summit clock, a field checklist and a mirrored desktop layout.",
+  "preview": "preview.json",
+  "contributes": { "visuals": "visuals.json", "stylesheet": "theme.css" }
+}

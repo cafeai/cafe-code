@@ -63,6 +63,7 @@ function formatModelValidation(code: ModelValidationCode, locale: UiLocale): str
 }
 
 interface ProviderModelsSectionProps {
+  readonly allowCustomModels?: boolean;
   /** Identifier used to namespace input ids within the DOM. */
   readonly instanceId: ProviderInstanceId;
   /**
@@ -110,6 +111,7 @@ interface ProviderModelsSectionProps {
  *   - duplicate of an already-saved custom slug → already-saved error
  */
 export function ProviderModelsSection({
+  allowCustomModels = true,
   instanceId,
   driverKind,
   models,
@@ -444,7 +446,7 @@ export function ProviderModelsSection({
         })}
       </div>
 
-      {supportsCustomModels(driverKind) ? (
+      {allowCustomModels && supportsCustomModels(driverKind) ? (
         <>
           <div className="mt-3 flex flex-col gap-2 sm:flex-row">
             <Input

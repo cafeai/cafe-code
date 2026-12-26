@@ -1,4 +1,5 @@
 import {
+  isPluginProviderAccount,
   type ModelSelection,
   type ProviderInstanceConfig,
   ProviderInstanceId,
@@ -9,6 +10,7 @@ import {
 } from "@cafecode/contracts";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import { deriveProviderInstanceConfigMap } from "./Layers/ProviderInstanceRegistryHydration.ts";
 
@@ -85,11 +87,13 @@ function canServeImplicitSelection(
   );
 }
 
+const validInstanceId = Schema.is(ProviderInstanceId);
+
 function requireSelectableProvider(
   providers: ReadonlyArray<ServerProvider>,
-  instanceId: ProviderInstanceId,
+  instanceId: string | undefined,
 ): Effect.Effect<ServerProvider, DefaultModelSelectionError> {
-  if (instanceId.length === 0) {
+  if (!validInstanceId(instanceId)) {
     return Effect.fail(
       new DefaultModelSelectionError({ message: "No usable provider instance is configured." }),
     );
@@ -112,6 +116,28 @@ function requireSelectableProvider(
   return Effect.succeed(provider);
 }
 
+function requireExactPluginModel(
+  provider: ServerProvider,
+  account: ProviderInstanceConfig | undefined,
+  model: string,
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+) {
+  if (!provider.pluginDriver && !isPluginProviderAccount(account?.config)) return Effect.void;
+  if (
+    provider.pluginDriver &&
+    provider.status === "ready" &&
+    isUsableProvider(provider) &&
+    provider.models.some((entry) => entry.slug === model) &&
+    !options?.length
+  )
+    return Effect.void;
+  return Effect.fail(
+    new DefaultModelSelectionError({
+      message: "The approved external provider does not support this model or its options.",
+    }),
+  );
+}
+
 /**
  * Resolve provider, model, and options for a newly created thread.
  *
@@ -129,7 +155,12 @@ export function resolveNewThreadModelSelection(params: {
   return Effect.gen(function* () {
     const { settings, providers, projectDefaultModelSelection } = params;
     const input = params.input ?? {};
-    const firstUsableProvider = providers.find(isUsableProvider);
+    // Never opt an unrelated prompt into a native plugin because every
+    // built-in happens to be down. An explicit plugin default is sticky:
+    // requireSelectableProvider must reject it if its package disappeared.
+    const firstUsableProvider = providers.find(
+      (provider) => !provider.pluginDriver && isUsableProvider(provider),
+    );
 
     const configuredDefaultProvider =
       settings.defaultProviderInstanceId !== null
@@ -141,23 +172,29 @@ export function resolveNewThreadModelSelection(params: {
         )
       : undefined;
 
-    const selectedInstanceId = ProviderInstanceId.make(
+    const implicit = (
+      id: ProviderInstanceId | null | undefined,
+      provider: ServerProvider | undefined,
+    ) => {
+      if (!id) return undefined;
+      if (
+        provider?.pluginDriver ||
+        isPluginProviderAccount(settings.providerInstances?.[id]?.config)
+      )
+        return id;
+      return canServeImplicitSelection(provider, settings, projectDefaultModelSelection)
+        ? id
+        : undefined;
+    };
+    const provider = yield* requireSelectableProvider(
+      providers,
       input.instanceId ??
-        (canServeImplicitSelection(
-          configuredDefaultProvider,
-          settings,
-          projectDefaultModelSelection,
-        )
-          ? configuredDefaultProvider.instanceId
-          : undefined) ??
-        (canServeImplicitSelection(projectDefaultProvider, settings, projectDefaultModelSelection)
-          ? projectDefaultProvider.instanceId
-          : undefined) ??
-        firstUsableProvider?.instanceId ??
-        "",
+        implicit(settings.defaultProviderInstanceId, configuredDefaultProvider) ??
+        implicit(projectDefaultModelSelection?.instanceId, projectDefaultProvider) ??
+        firstUsableProvider?.instanceId,
     );
 
-    const provider = yield* requireSelectableProvider(providers, selectedInstanceId);
+    const selectedInstanceId = provider.instanceId;
     const instanceSettings = effectiveProviderSettings(settings, selectedInstanceId);
     const matchingProjectSelection =
       projectDefaultModelSelection?.instanceId === selectedInstanceId
@@ -190,6 +227,7 @@ export function resolveNewThreadModelSelection(params: {
           ? instanceOptions
           : (matchingProjectSelection?.options ?? instanceOptions));
 
+    yield* requireExactPluginModel(provider, instanceSettings, selectedModel, options);
     return {
       instanceId: selectedInstanceId,
       model: selectedModel,
@@ -212,10 +250,11 @@ export function resolveUpdatedThreadModelSelection(params: {
 }): Effect.Effect<ModelSelection, DefaultModelSelectionError> {
   return Effect.gen(function* () {
     const { settings, providers, input, currentSelection } = params;
-    const selectedInstanceId = ProviderInstanceId.make(
+    const provider = yield* requireSelectableProvider(
+      providers,
       input.instanceId ?? currentSelection.instanceId,
     );
-    const provider = yield* requireSelectableProvider(providers, selectedInstanceId);
+    const selectedInstanceId = provider.instanceId;
     const instanceSettings = effectiveProviderSettings(settings, selectedInstanceId);
     const sameInstance = currentSelection.instanceId === selectedInstanceId;
 
@@ -240,6 +279,7 @@ export function resolveUpdatedThreadModelSelection(params: {
           ? instanceOptionsForModel(instanceSettings, selectedModel)
           : undefined);
 
+    yield* requireExactPluginModel(provider, instanceSettings, selectedModel, options);
     return {
       instanceId: selectedInstanceId,
       model: selectedModel,

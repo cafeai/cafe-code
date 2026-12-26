@@ -8,6 +8,7 @@ import {
   activeRenderPlugins,
   changePluginLibrary,
   parseRenderPlugin,
+  pluginSheet,
   trackedPluginSource,
   type InstalledPlugin,
   type RenderPlugin,
@@ -22,11 +23,12 @@ export type GitCandidate = {
 };
 export type GitReview = GitCandidate | Exclude<GitPluginResult, { kind: "review" }>;
 export type GitCheck = GitReview | { kind: "checking" | "saveFailed" | "updated" };
+const isGitPluginResult = Schema.is(GitPluginResult);
 
 export async function reviewGit(request: GitPluginRequest): Promise<GitReview> {
   try {
     const result = await window.desktopBridge?.reviewGitPlugin?.(request);
-    if (!Schema.is(GitPluginResult)(result)) return { kind: "unavailable" };
+    if (!isGitPluginResult(result)) return { kind: "unavailable" };
     if (result.kind !== "review") return result;
     const plugin = parseRenderPlugin(result.source);
     const { revision } = result;
@@ -47,18 +49,37 @@ export async function reviewGit(request: GitPluginRequest): Promise<GitReview> {
 // publisher calls the change a patch release.
 function contributions({ slots }: RenderPlugin) {
   const visuals = slots.visuals;
-  return [
-    ...new Set([
-      ...(slots.darkTheme ? ["darkTheme"] : []),
-      ...(slots.progressFill ? ["progressFill"] : []),
-      ...(visuals?.palettes ?? []).map((v) => "palette:" + v.scheme),
-      ...(visuals?.styles ?? []).map((v) => "style:" + v.target),
-      ...(visuals?.layers ?? []).map((v) => "layer:" + v.target),
-      ...(visuals?.icons ?? []).map((v) => "icon:" + v.name),
-    ]),
-  ]
-    .sort()
-    .join(",");
+  const keys = new Set<string>();
+  if (slots.darkTheme) keys.add("darkTheme");
+  if (slots.progressFill) keys.add("progressFill");
+  for (const palette of visuals?.palettes ?? []) keys.add("palette:" + palette.scheme);
+  for (const rule of visuals?.styles ?? []) {
+    // A local override and an app-wide token may share a name. Bind
+    // automatic updates to both the affected scope and the exact roles.
+    const scope = [rule.within ?? "*", rule.target, rule.scheme ?? "*", rule.state ?? "*"].join(
+      ":",
+    );
+    keys.add("style:" + scope);
+    if (rule.tokens) {
+      for (const key of Object.keys(rule.tokens)) keys.add(`token:${scope}:${key}`);
+    }
+  }
+  const sheet = visuals && pluginSheet(visuals);
+  if (sheet) {
+    keys.add("layout:" + JSON.stringify(sheet.layout));
+    for (const mode of Object.keys(sheet.atrium)) keys.add("atrium:" + mode);
+    for (const { declarations, ...selector } of sheet.rules) {
+      for (const [property] of declarations) keys.add(JSON.stringify([selector, property]));
+    }
+    for (const { frames } of sheet.animations) {
+      for (const frame of frames) for (const [key] of frame.declarations) keys.add("motion:" + key);
+    }
+  }
+  for (const view of visuals?.views ?? [])
+    keys.add("view:" + JSON.stringify([view.id, view.placement, view.parts.map((p) => p.type)]));
+  for (const layer of visuals?.layers ?? []) keys.add("layer:" + layer.target);
+  for (const icon of visuals?.icons ?? []) keys.add("icon:" + icon.name);
+  return JSON.stringify([...keys].toSorted());
 }
 
 type GitEdit = {

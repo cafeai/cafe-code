@@ -1993,6 +1993,25 @@ describe("deriveNewChatComposerDefaults", () => {
     });
   });
 
+  it("retains an explicitly assigned external account over sticky state through disable", () => {
+    const id = ProviderInstanceId.make("lantern");
+    const defaults = deriveNewChatComposerDefaults({
+      ...DEFAULT_UNIFIED_SETTINGS,
+      defaultProviderInstanceId: id,
+      providerInstances: {
+        [id]: {
+          driver: ProviderDriverKind.make(id),
+          enabled: false,
+          config: { pluginId: id, protocol: "acp" },
+          defaultModel: "exact",
+        },
+      },
+    });
+    expect(defaults).toEqual({
+      activeProvider: id,
+      modelSelectionByProvider: { [id]: { instanceId: id, model: "exact" } },
+    });
+  });
   it("ignores disabled instances and a stale default provider", () => {
     const customInstance = ProviderInstanceId.make("codex_personal");
     const defaults = deriveNewChatComposerDefaults({

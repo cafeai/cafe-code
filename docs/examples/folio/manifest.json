@@ -1,0 +1,10 @@
+{
+  "format": 2,
+  "id": "folio",
+  "name": "Folio",
+  "version": "1.0.0",
+  "visualApi": 1,
+  "description": "A writing desk in linen and ink, with book type, ruled paper and a vermilion accent.",
+  "preview": "preview.json",
+  "contributes": { "visuals": "visuals.json" }
+}

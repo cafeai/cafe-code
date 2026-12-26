@@ -133,6 +133,15 @@ export type ProviderInstanceDefaultOption = typeof ProviderInstanceDefaultOption
 
 export const ProviderAccountGeneration = Schema.String.check(Schema.isUUID(4));
 
+// Only accounts deliberately created for a plugin may be routed into its
+// executable. A historical fork configuration with the same slug is inert.
+export const PluginProviderAccount = Schema.Struct({
+  pluginId: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/u)),
+  protocol: Schema.Literal("acp"),
+});
+export type PluginProviderAccount = typeof PluginProviderAccount.Type;
+export const isPluginProviderAccount = Schema.is(PluginProviderAccount);
+
 /**
  * Envelope shape for a provider instance configuration in `ServerSettings`.
  *

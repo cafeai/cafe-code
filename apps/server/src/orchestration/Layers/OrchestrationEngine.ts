@@ -6,6 +6,7 @@ import type {
 } from "@cafecode/contracts";
 import { containsCafeSecrets, mapCafeSecretAnswerTexts } from "@cafecode/shared/cafeSecrets";
 import {
+  behaviorDenialId,
   MessageId,
   OrchestrationCommand,
   OrchestrationThreadActivity,
@@ -36,6 +37,14 @@ import {
   orchestrationCommandDuration,
 } from "../../observability/Metrics.ts";
 import { haveSameAttachmentContent } from "../../attachmentContentCommitment.ts";
+import { BehaviorPlugins } from "../../behaviorPlugins/BehaviorPlugins.ts";
+import {
+  type PromptAdmission,
+  promptAdmissionDenial,
+  promptOperations,
+  withPromptAdmissionTransaction,
+} from "../../behaviorPlugins/admission.ts";
+import { ProviderRegistry } from "../../provider/Services/ProviderRegistry.ts";
 import { toPersistenceSqlError } from "../../persistence/Errors.ts";
 import { withWriteTransaction } from "../../persistence/sqliteTransaction.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
@@ -607,6 +616,22 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   const projectionPipeline = yield* OrchestrationProjectionPipeline;
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
   const readRuntimeRecoveryBarrier = yield* makeRuntimeRecoveryBarrierReader;
+  const plugins = Option.getOrUndefined(yield* Effect.serviceOption(BehaviorPlugins));
+  const wakeObservers = (event: OrchestrationEvent) => {
+    // Deliver from committed, bounded SQL pages. Streaming deltas never
+    // enqueue work or retain payloads on behalf of a plugin.
+    switch (event.type) {
+      case "thread.session-set":
+      case "thread.turn-diff-completed":
+      case "thread.turn-interrupt-requested":
+      case "thread.reverted":
+      case "thread.deleted":
+      case "thread.archived":
+      case "thread.unarchived":
+        plugins?.wake();
+    }
+  };
+  const providers = Option.getOrUndefined(yield* Effect.serviceOption(ProviderRegistry));
 
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
   let commandReadModel = createEmptyReadModel(yield* nowIso);
@@ -846,6 +871,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
       for (const persistedEvent of persistedEvents) {
         yield* PubSub.publish(eventPubSub, persistedEvent);
+        wakeObservers(persistedEvent);
       }
     });
 
@@ -1145,9 +1171,31 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         if (envelope.command.type === "thread.follow-up.enqueue") {
           yield* assertFollowUpMessageIdentityAvailable(envelope.command);
         }
-        const committedCommand = yield* withWriteTransaction(
+        const operations = plugins
+          ? promptOperations(ordinaryEventBase, envelope.command.type)
+          : [];
+        // Deferred decisions refresh a single thread in place. Resolve its
+        // index before taking the writer and read its final settings below.
+        const admissionThreadIndex =
+          operations.length === 0
+            ? -1
+            : commandReadModel.threads.findIndex(
+                (thread) => thread.id === aggregateRef.aggregateId,
+              );
+        const committedCommand = yield* withPromptAdmissionTransaction(
           sql,
-          Effect.gen(function* () {
+          {
+            plugins,
+            providers,
+            operations,
+            receipts: commandReceiptRepository,
+            receipt: {
+              ...aggregateRef,
+              commandId: envelope.command.commandId,
+              resultSequence: commandReadModel.snapshotSequence,
+            },
+          },
+          Effect.fnUntraced(function* (admission: PromptAdmission | null) {
             let decisionReadModel = commandReadModel;
             if (questionResolutionCommand !== undefined) {
               // Acquire the writer before reading the exact saved activity.
@@ -1399,6 +1447,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 detail: "This chat is being permanently deleted.",
               });
             }
+            if (admission !== null) {
+              const denial = promptAdmissionDenial(
+                admission,
+                eventBases,
+                decisionReadModel.threads[admissionThreadIndex],
+                yield* Clock.currentTimeMillis,
+              );
+              if (denial !== null) {
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: envelope.command.type,
+                  detail: denial,
+                });
+              }
+            }
             const committedEvents: OrchestrationEvent[] = [];
             let nextCommandReadModel = decisionReadModel;
 
@@ -1492,9 +1554,16 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           ),
         );
 
+        if ("denial" in committedCommand) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: envelope.command.type,
+            detail: committedCommand.denial,
+          });
+        }
         commandReadModel = committedCommand.nextCommandReadModel;
         for (const [index, event] of committedCommand.committedEvents.entries()) {
           yield* PubSub.publish(eventPubSub, event);
+          wakeObservers(event);
           if (index === 0) {
             yield* Metric.update(
               Metric.withAttributes(
@@ -1572,7 +1641,12 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               ),
             );
 
-            if (isOrchestrationCommandInvariantError(error)) {
+            // Policy refusals already committed their exact receipt in the
+            // event transaction. Keep it independent of the error wrapper.
+            if (
+              isOrchestrationCommandInvariantError(error) &&
+              behaviorDenialId(error.detail) === null
+            ) {
               yield* commandReceiptRepository
                 .upsert({
                   commandId: envelope.command.commandId,

@@ -29,6 +29,16 @@ export class OrchestrationCommandPreviouslyRejectedError extends Schema.TaggedEr
   }
 }
 
+/** No decision or receipt was committed. A caller can retry the same ID. */
+export class OrchestrationPolicyChangedError extends Schema.TaggedErrorClass<OrchestrationPolicyChangedError>()(
+  "OrchestrationPolicyChangedError",
+  {},
+) {
+  override get message(): string {
+    return "Prompt policies changed during admission. Try again.";
+  }
+}
+
 export class OrchestrationProjectorDecodeError extends Schema.TaggedErrorClass<OrchestrationProjectorDecodeError>()(
   "OrchestrationProjectorDecodeError",
   {
@@ -78,6 +88,7 @@ export type OrchestrationDispatchError =
   | ProjectionRepositoryError
   | OrchestrationCommandInvariantError
   | OrchestrationCommandPreviouslyRejectedError
+  | OrchestrationPolicyChangedError
   | OrchestrationProjectorDecodeError
   | OrchestrationListenerCallbackError;
 

@@ -62,6 +62,7 @@ export default defineConfig([
       launcher: "src/launcher.ts",
       "sqlite-worker": "src/persistence/sqliteWorkerEntry.ts",
       "sqlite-worker-native": "src/persistence/sqliteWorkerNative.ts",
+      "behavior-worker": "src/behaviorPlugins/wasmWorker.ts",
       "secret-runner": "src/secrets/runnerEntry.ts",
     },
     outDir: "dist",

@@ -1,3 +1,4 @@
+import { useAtriumPluginTint } from "~/renderPlugins/useRenderSlot";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { threadStatusDisplayLabel } from "../Sidebar.logic";
@@ -837,12 +838,13 @@ export function TaskAtriumBoard() {
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
   const environmentId = useWorkspaceEnvironmentId();
-  const tint = useAtriumTint();
+  const baseTint = useAtriumTint();
   const overviewTitleId = useId();
   const dismissedTaskAtriumErrors = useSettings((settings) => settings.dismissedTaskAtriumErrors);
   const { updateSettings } = useUpdateSettings();
   const { resolvedTheme } = useTheme();
   const dark = resolvedTheme !== "light";
+  const tint = useAtriumPluginTint(resolvedTheme) ?? baseTint;
   const navigate = useNavigate();
   const closeAtrium = useTaskAtriumStore((state) => state.setOpen);
   const stageRef = useRef<HTMLDivElement | null>(null);

@@ -83,12 +83,17 @@ import {
   readEnvironmentApi,
 } from "../environmentApi";
 import { selectThreadByRef, useStore } from "../store";
+import { updateDevicePreferences } from "../hooks/devicePreferencesState";
 import { useUiStateStore } from "../uiStateStore";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import { createChatViewCallerOwner } from "./chatViewCallerOwner.test.fixture";
 import { createFollowUpQueuePersistence } from "./chat/followUpQueuePersistence";
 import { toastManager } from "./ui/toast";
 import { browserInputPoint } from "./nativeInput.browser.fixture";
+
+function pluginElement(selector: string) {
+  return document.querySelector<HTMLElement>(selector)!;
+}
 
 const cafeSecretSendObservation = vi.hoisted(() => ({
   capture: undefined as ((completion: void | Promise<void>) => void) | undefined,
@@ -2335,6 +2340,100 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
+  it("mirrors desktop panels, mounts scoped plugin views and moves the live composer without replacing it", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-rail-docking",
+    });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot: createSnapshotWithRuntimeTaskProgress({ withContextWindow: true }),
+      });
+      const editor = pluginElement("[data-composer-dock] [contenteditable=true]");
+      expect(editor).toBeTruthy();
+      const plugin = JSON.stringify({
+        format: 1,
+        id: "lookout",
+        name: "Lookout",
+        slots: {
+          visuals: {
+            stylesheet:
+              "@layout {sidebar:right; rail:left; composer:top} view#trail .step { color:#cc3311 } view#trail .step:checked {color:#223344}",
+            views: [
+              {
+                id: "trail",
+                placement: "chat",
+                parts: [{ type: "check", id: "step", text: "Check route" }],
+              },
+            ],
+          },
+        },
+      });
+      useUiStateStore.getState().setSessionRailDocked(true);
+      updateDevicePreferences({
+        installedRenderPlugins: [plugin],
+        enabledRenderPlugins: ["lookout"],
+      });
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          expect(pluginElement("[data-slot=sidebar][data-side=right]")).toBeTruthy();
+          expect(pluginElement("[data-composer-dock=top] [contenteditable=true]")).toBe(editor);
+          expect(pluginElement("[data-chat-messages]").getBoundingClientRect().top).toBeGreaterThan(
+            editor.getBoundingClientRect().top,
+          );
+          expect(
+            pluginElement("[data-chat-right-column]").getBoundingClientRect().left,
+          ).toBeLessThan(pluginElement("[data-chat-column]").getBoundingClientRect().left);
+          expect(getComputedStyle(pluginElement("[data-view-part=step]")).color).toBe(
+            "rgb(204, 51, 17)",
+          );
+        }),
+      );
+      const panel = pluginElement("[data-chat-right-column]");
+      const separator = page.getByRole("separator", { name: "Resize Sidebar" });
+      const width = panel.getBoundingClientRect().width;
+      await owner.own("controls", () => separator.click());
+      await owner.own("input", () => userEvent.keyboard("{ArrowRight}"));
+      await owner.own("rail", () =>
+        vi.waitFor(() => expect(panel.getBoundingClientRect().width).toBeCloseTo(width + 10, 0)),
+      );
+      const check = page.getByRole("checkbox", { name: "Check route" });
+      await owner.own("controls", () => check.click());
+      await expect.element(check).toBeChecked();
+      expect(getComputedStyle(pluginElement("[data-view-part=step]")).color).toBe(
+        "rgb(34, 51, 68)",
+      );
+      await owner.own("input", () => page.getByTestId("composer-editor").fill("/"));
+      const option = await owner.own("controls", () => waitForComposerMenuItem("slash:model"));
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          const rect = option.getBoundingClientRect();
+          expect(rect.top).toBeGreaterThanOrEqual(
+            pluginElement("[data-chat-composer-footer]").getBoundingClientRect().bottom,
+          );
+          expect(
+            option.contains(
+              document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2),
+            ),
+          ).toBe(true);
+        }),
+      );
+      await owner.own("input", () => userEvent.keyboard("{Escape}"));
+      updateDevicePreferences({ enabledRenderPlugins: [] });
+      await owner.own("layout", () =>
+        vi.waitFor(() => {
+          expect(pluginElement("[data-slot=sidebar][data-side=left]")).toBeTruthy();
+          expect(pluginElement("[data-composer-dock=bottom] [contenteditable=true]")).toBe(editor);
+          expect(pluginElement("[data-plugin-view]")).toBeNull();
+          expect(pluginElement("[data-chat-right-column]")).toBe(panel);
+          expect(panel.getBoundingClientRect().left).toBeGreaterThan(
+            pluginElement("[data-chat-column]").getBoundingClientRect().left,
+          );
+        }),
+      );
+    });
+  });
+
   it("docks the runtime checklist and context usage into the session rail on a wide viewport", async (context) => {
     const owner = createChatViewCallerOwner(context, mountChatView, {
       label: "composer-rail-docking",
@@ -3285,7 +3384,9 @@ describe("ChatView full app (composer)", () => {
           }
           if (turnStartAttempts <= 2) {
             return failBrowserWsRpc(
-              new OrchestrationDispatchCommandError({ message: repeatedFailure }),
+              new OrchestrationDispatchCommandError({
+                message: turnStartAttempts === 1 ? repeatedFailure : "policy-denied:quiet-hours",
+              }),
             );
           }
         }
@@ -3345,6 +3446,9 @@ describe("ChatView full app (composer)", () => {
           expect(findOptimisticMessage()).toHaveLength(1);
           expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(1);
           expect(deliveryStatus()?.textContent).toContain("2 attempts");
+          expect(deliveryStatus()?.textContent).toContain(
+            "The quiet-hours plugin blocked this prompt.",
+          );
           expect(composerText()).toBe("");
         },
         { timeout: 8_000, interval: 16 },

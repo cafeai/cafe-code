@@ -4,6 +4,7 @@ import {
   changePluginLibrary,
   readPluginLibrary,
   trackedPluginSource,
+  type Visuals,
 } from "@cafecode/shared/renderPlugins";
 import { gitPluginEdit, type GitCandidate } from "./gitPluginPolicy";
 
@@ -131,4 +132,75 @@ describe("Git visual plugin library", () => {
       patch: { enabledRenderPlugins: ["other-0", "other-1"] },
     });
   });
+
+  it("pins token grants to their role, surface, scheme and state across Git releases", () => {
+    const base = candidate();
+    const next = candidate("1.0.1", "2");
+    const rule = {
+      target: "composer",
+      scheme: "dark",
+      state: "running",
+      tokens: { primary: "#112233" },
+    } as const;
+    const previous = installed({
+      ...base,
+      plugin: { ...base.plugin, slots: { visuals: { styles: [rule] } } },
+    });
+    const edit = (styles: NonNullable<Visuals["styles"]>) =>
+      gitPluginEdit(
+        previous,
+        ["ink"],
+        {
+          ...next,
+          plugin: { ...next.plugin, slots: { visuals: { styles } } },
+        },
+        true,
+      );
+    expect(edit([{ ...rule, tokens: { primary: "#667788" } }])).toMatchObject({
+      automatic: true,
+      patch: { enabledRenderPlugins: ["ink"] },
+    });
+    for (const update of [
+      edit([{ ...rule, tokens: { ...rule.tokens, ring: "#113355" } }]),
+      edit([{ target: "app", scheme: "dark", tokens: rule.tokens }]),
+      edit([{ ...rule, scheme: "light" }]),
+      edit([{ ...rule, within: "chat" }]),
+      edit([{ target: "composer", scheme: "dark", tokens: rule.tokens }]),
+    ])
+      expect(update).toMatchObject({
+        action: "replace",
+        automatic: false,
+        patch: { enabledRenderPlugins: [] },
+      });
+  });
+});
+
+const theme = (visuals: Visuals, version: string, digit: string) => {
+  const item = candidate(version, digit);
+  return { ...item, plugin: { ...item.plugin, slots: { visuals } } };
+};
+
+it("reviews layout, view, adapter and CSS scope changes before a Git update", () => {
+  const sheet = "app { color:red }";
+  const original = installed(theme({ stylesheet: sheet }, "1.0.0", "1"));
+  function automatic(visuals: Visuals) {
+    return gitPluginEdit(original, ["ink"], theme(visuals, "1.1.0", "2"), true)?.automatic;
+  }
+  expect(automatic({ stylesheet: "app { color:blue }" })).toBe(true);
+  for (const addition of [
+    "@layout { sidebar:right }",
+    "@atrium {tint:#776655}",
+    "@syntax {number:#884400}",
+    "app {width:4px}",
+    "sidebarItem:hover {color:red}",
+    "@dark{app {color:red}}",
+    "app::after { color:green }",
+  ])
+    expect(automatic({ stylesheet: sheet + addition })).toBe(false);
+  expect(
+    automatic({
+      stylesheet: sheet,
+      views: [{ id: "note", placement: "chat", parts: [{ type: "time", id: "clock" }] }],
+    }),
+  ).toBe(false);
 });

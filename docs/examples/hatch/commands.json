@@ -1,0 +1,7 @@
+[
+  {
+    "id": "open",
+    "title": "Open chat terminal",
+    "action": { "kind": "openPanel", "panelId": "shell" }
+  }
+]

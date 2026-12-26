@@ -1,0 +1,11 @@
+[
+  {
+    "id": "inbox",
+    "title": "Review inbox",
+    "scope": "workspace",
+    "blocks": [
+      { "type": "text", "text": "Dismiss a result to clear it for everyone on this server." },
+      { "type": "collection", "collectionId": "results" }
+    ]
+  }
+]

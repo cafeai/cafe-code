@@ -2,6 +2,7 @@ import "../../index.css";
 import {
   type AuthAccessStreamEvent,
   type AuthAccessSnapshot,
+  type BehaviorSnapshot,
   AuthSessionId,
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
@@ -38,6 +39,7 @@ import { compileVisuals } from "../../renderPlugins/visuals";
 import { TaskProgressDetails } from "../chat/TaskProgressDetails";
 import { UsageMeterBar } from "../ProviderAccountQuotaDetails";
 import { ProgressBar } from "../ui/progress";
+import { Button } from "../ui/button";
 import { RenderPluginSettings } from "./RenderPluginSettings";
 import {
   __resetDevicePreferencesForTests,
@@ -82,6 +84,8 @@ import {
 import { toastManager } from "../ui/toast";
 import { useUiStateStore } from "../../uiStateStore";
 import { ConnectionsSettings } from "./ConnectionsSettings";
+import { AddProviderInstanceForm } from "./AddProviderInstanceForm";
+import { pluginDriverOptions } from "./providerDriverMeta";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
 import {
   AppearanceSettingsPanel,
@@ -1538,6 +1542,22 @@ describe("settings panels", () => {
       name: "Managed",
       slots: { progressFill: [{ paint: "#00ffaa" }] },
     });
+    // A live recovery must not depend on the plugin switch still being visible.
+    const broken = JSON.stringify({
+      format: 1,
+      id: "broken",
+      name: "Broken",
+      slots: { visuals: { stylesheet: "switch { display:none }" } },
+    });
+    publish?.({ installedRenderPlugins: [broken], enabledRenderPlugins: ["broken"] });
+    await vi.waitFor(() =>
+      expect(getComputedStyle(container.querySelector('[data-slot="switch"]')!).display).toBe(
+        "none",
+      ),
+    );
+    publish?.({ installedRenderPlugins: [broken], enabledRenderPlugins: [] });
+    await expect.element(page.getByRole("switch", { name: "Broken" })).toBeVisible();
+    expect(save).not.toHaveBeenCalled();
     publish?.({ installedRenderPlugins: [source], enabledRenderPlugins: ["managed"] });
     const toggle = page.getByRole("switch", { name: "Managed" });
     await expect.element(toggle).toBeChecked();
@@ -1737,6 +1757,106 @@ describe("settings panels", () => {
     await expect.element(page.getByText("Notebook")).not.toBeInTheDocument();
     expect(save).toHaveBeenCalledTimes(3);
     expect(updateClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("previews token themes in their own scheme and restores inline accents and fonts on disable", async (context) => {
+    const fixture = settingsFixture(context);
+    const bridge = createDesktopBridgeStub();
+    bridge.setDevicePreferences = vi.fn().mockResolvedValue(undefined);
+    window.desktopBridge = bridge;
+    installClientSettingsNativeApi(bridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    const root = document.documentElement;
+    const wasDark = root.classList.contains("dark");
+    const original = root.style.cssText;
+    const body = document.body.style.cssText;
+    context.onTestFinished(() => {
+      root.classList.toggle("dark", wasDark);
+      root.style.cssText = original;
+      document.body.style.cssText = body;
+    });
+    const { container } = await fixture.render(
+      <AppAtomRegistryProvider>
+        <RenderPlugins>
+          <RenderPluginSettings />
+          <span data-desk-tab-key="one" aria-selected="true" className="font-sans">
+            Selected
+          </span>
+          <div data-chat-column="">
+            <Button>Inside</Button>
+            <code className="font-mono">Code</code>
+          </div>
+          <div data-session-rail="" data-visual-running="true">
+            <Button>Outside</Button>
+          </div>
+          <span data-desk-tab-key="two" aria-selected="false" className="text-primary">
+            Other
+          </span>
+        </RenderPlugins>
+      </AppAtomRegistryProvider>,
+    );
+    root.classList.remove("dark");
+    root.style.setProperty("--primary", "#010203");
+    const style = (selector: string) => getComputedStyle(container.querySelector(selector)!);
+    const before = style("code").fontFamily;
+    const source = pluginZip({
+      "manifest.json": {
+        format: 2,
+        visualApi: 1,
+        version: "1.0.0",
+        id: "ink",
+        name: "Ink",
+        contributes: { visuals: "visuals.json" },
+      },
+      "visuals.json": {
+        styles: [
+          {
+            target: "app",
+            scheme: "dark",
+            tokens: {
+              primary: "#abcdef",
+              "font-sans": "serif",
+              "font-mono": { family: "Iosevka", fallback: "mono" },
+            },
+          },
+          { target: "chat", scheme: "dark", tokens: { primary: "#223344" } },
+          { target: "deskTab", state: "selected", scheme: "dark", foreground: "#876543" },
+          {
+            target: "primaryButton",
+            within: "rail",
+            state: "running",
+            scheme: "dark",
+            background: { token: "primary" },
+            radius: 1,
+          },
+        ],
+      },
+    });
+    const input = page.getByLabelText("Plugin file");
+    await fixture.input(() =>
+      input.upload(new File([source], "ink.zip", { type: "application/zip" })),
+    );
+    const install = page.getByRole("button", { name: "Install", exact: true });
+    await expect.element(install).toBeVisible();
+    expect(style("[data-visual-preview]").getPropertyValue("--primary").trim()).toBe("#abcdef");
+    expect(style("[data-desk-tab-key=two]").color).toBe("rgb(1, 2, 3)");
+    await fixture.input(() => install.click());
+    const toggle = page.getByRole("switch", { name: "Ink" });
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).toBeChecked();
+    expect(style("code").fontFamily).toBe(before);
+    root.classList.add("dark");
+    expect(style("[data-desk-tab-key=one]").color).toBe("rgb(135, 101, 67)");
+    expect(style("[data-desk-tab-key=one]").fontFamily).toContain("ui-serif");
+    expect(style("[data-desk-tab-key=two]").color).toBe("rgb(171, 205, 239)");
+    expect(style("[data-chat-column] button").backgroundColor).toBe("rgb(34, 51, 68)");
+    expect(style("[data-session-rail] button").borderRadius).toBe("1px");
+    expect(style("[data-chat-column] button").borderRadius).not.toBe("1px");
+    expect(style("code").fontFamily).toContain("Iosevka");
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).not.toBeChecked();
+    expect(style("code").fontFamily).toBe(before);
+    expect(style("[data-desk-tab-key=two]").color).toBe("rgb(1, 2, 3)");
   });
 
   it("scopes plugin signals to one pane and completion to each finished plan step", async (context) => {
@@ -2803,6 +2923,93 @@ describe("settings panels", () => {
       expect(subscribeProviderDeviceLogin).not.toHaveBeenCalled();
     },
   );
+
+  it("adds an approved ACP account only while live, fixing its ID and excluding the launch descriptor", async (context) => {
+    const fixture = settingsFixture(context);
+    const config = createBaseServerConfig();
+    const updateSettings = installProviderAccountSettings({ ...config, dataProfile: "debug" });
+    const snapshot: BehaviorSnapshot = {
+      canManage: true,
+      runtime: 1,
+      catalog: {
+        generation: 1,
+        entries: [
+          {
+            digest: "f".repeat(64),
+            enabled: true,
+            plugin: {
+              id: "lantern",
+              version: "1.0.0",
+              name: "Lantern",
+              capabilities: ["providers.register"],
+              commands: [],
+              policies: [],
+              panels: [],
+              drivers: [
+                {
+                  id: "lantern",
+                  name: "Lantern",
+                  protocol: "acp",
+                  executable: "/example/lantern-acp",
+                  args: ["--acp"],
+                  models: [{ id: "light", name: "Light" }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    expect(pluginDriverOptions({ ...snapshot, canManage: false })).toEqual([]);
+    expect(
+      pluginDriverOptions({ ...snapshot, catalog: { ...snapshot.catalog, recovery: true } }),
+    ).toEqual([]);
+    const created = vi.fn();
+    function AccountPicker() {
+      const [live, setLive] = useState(true);
+      return (
+        <>
+          <button onClick={() => setLive(!live)}>Toggle plugin</button>
+          <AddProviderInstanceForm
+            pluginOptions={pluginDriverOptions(live ? snapshot : null)}
+            onCreated={created}
+            onClose={() => {}}
+          />
+        </>
+      );
+    }
+    await fixture.render(
+      <AppAtomRegistryProvider>
+        <AccountPicker />
+      </AppAtomRegistryProvider>,
+    );
+    const add = page.getByRole("button", { name: "Add account", exact: true });
+    const toggle = page.getByRole("button", { name: "Toggle plugin" });
+    await fixture.input(() => page.getByRole("radio", { name: /Lantern/ }).click());
+    await fixture.input(() => page.getByLabelText(/Display name/).fill("My light"));
+    await fixture.input(() => page.getByRole("button", { name: "Advanced" }).click());
+    const id = page.getByRole("textbox", { name: /Instance ID/ });
+    await expect.element(id).toHaveValue("lantern");
+    await expect.element(id).toHaveAttribute("readonly");
+    await fixture.input(() => toggle.click());
+    await expect.element(add).toBeDisabled();
+    await fixture.input(() => toggle.click());
+    await fixture.input(() => add.click());
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
+      providerInstances: {
+        ...config.settings.providerInstances,
+        lantern: {
+          driver: "lantern",
+          displayName: "My light",
+          enabled: true,
+          config: { pluginId: "lantern", protocol: "acp" },
+        },
+      },
+    });
+    expect(created).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: "lantern", startLogin: false }),
+    );
+  });
 
   it("creates a private native home for a new Claude account by default", async () => {
     const config = createBaseServerConfig();

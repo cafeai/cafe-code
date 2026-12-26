@@ -5,8 +5,7 @@
 html[data-cafe-background-animations="paused"]:is(
     [data-cafe-visibility="hidden"],
     [data-cafe-window-focus="blurred"]
-  )
-  :is([data-render-slot], [data-visual-stack]) {
+  ) {
   --cafe-plugin-play-state: paused;
 }
 
@@ -144,4 +143,54 @@ html[data-cafe-background-animations="paused"]:is(
   flex: none;
   --rail-line: var(--border);
   --rail-ledge: var(--card);
+}
+
+/* Native caption controls stay at the physical window edge. Keep drawer
+   gestures and the compact keyboard layout independent of desktop docking. */
+[data-slot="sidebar-wrapper"]:has(> [data-slot="sidebar"][data-side="right"]) {
+  & [data-slot="sidebar-trigger"] svg {
+    transform: scaleX(-1);
+  }
+  &
+    [data-mac-titlebar="true"]:not(
+      [data-slot="sidebar-header"],
+      [data-window-left="false"],
+      [data-window-top="false"]
+    ) {
+    padding-left: var(--app-mac-titlebar-leading-space);
+  }
+  & [data-side="right"] [data-slot="sidebar-header"].drag-region {
+    padding-left: 1rem;
+    padding-right: calc(100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) + 1rem);
+  }
+}
+
+[data-composer-dock="top"] {
+  position: relative;
+  z-index: 10;
+  padding-block: 1rem 0.5rem;
+  /* Anchor suggestions below the entire composer. The editor alone
+     excludes the wrapping toolbar and would cover it at narrow widths. */
+  & [data-chat-composer-mobile-collapsed] {
+    position: relative;
+  }
+  & :has(> [data-composer-suggestions]) {
+    position: static;
+  }
+  & [data-composer-suggestions],
+  & [data-composer-dictation-status] {
+    top: 100%;
+    bottom: auto;
+    margin-block: 0.5rem 0;
+    transform-origin: top;
+  }
+  & [data-banner-stack-expanded] {
+    z-index: 11;
+  }
+  & [data-banner-stack-tray] {
+    top: calc(100% + 0.5rem);
+    bottom: auto;
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
 }

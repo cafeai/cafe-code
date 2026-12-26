@@ -1,0 +1,35 @@
+{
+  "collection": {
+    "api": 1,
+    "id": "review-inbox",
+    "limit": 20,
+    "on": { "completed": "upsert", "interrupted": "ignore", "error": "drop" },
+    "dismiss": "reviewed"
+  },
+  "inputs": [
+    {
+      "type": "turn.settled",
+      "sequence": 1,
+      "threadId": "a",
+      "turnId": "first",
+      "outcome": "completed"
+    },
+    {
+      "type": "turn.settled",
+      "sequence": 2,
+      "threadId": "b",
+      "turnId": "other",
+      "outcome": "completed"
+    },
+    { "type": "turn.reopened", "sequence": 3, "threadId": "a", "turnId": "first" },
+    {
+      "type": "turn.settled",
+      "sequence": 4,
+      "threadId": "a",
+      "turnId": "first",
+      "outcome": "completed"
+    },
+    { "type": "command", "id": "reviewed", "threadId": "a", "turnId": "first", "rowSequence": 1 },
+    { "type": "command", "id": "reviewed", "threadId": "b", "turnId": "other", "rowSequence": 2 }
+  ]
+}

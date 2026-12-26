@@ -1,0 +1,118 @@
+{
+  "palettes": [
+    {
+      "scheme": "light",
+      "colors": {
+        "canvas": "#f4f2e8",
+        "panel": "#e7e9dd",
+        "card": "#fffef8",
+        "sidebar": "#e7e9dd",
+        "text": "#153934",
+        "muted": "#465e53",
+        "accent": "#11625d",
+        "highlight": "#a14519"
+      }
+    },
+    {
+      "scheme": "dark",
+      "colors": {
+        "canvas": "#0d1f28",
+        "panel": "#112831",
+        "card": "#18343d",
+        "sidebar": "#112831",
+        "text": "#f3f3e7",
+        "muted": "#b6ccc9",
+        "accent": "#87e2c4",
+        "highlight": "#ffb688"
+      }
+    }
+  ],
+  "art": [
+    {
+      "id": "range",
+      "stretch": true,
+      "width": 400,
+      "height": 158,
+      "paths": [
+        [
+          "#7daba8",
+          "M0 108L33 93L54 99L91 81L120 93L158 86L178 95L204 86L229 58L238 57L251 42L262 56L270 56L300 84L332 67L346 78L367 66L400 90V158H0Z"
+        ],
+        [
+          "#ecf2dd",
+          "M205 86L229 58L238 57L251 42L262 56L270 56L300 84L267 64L266 69L255 62L260 77L243 60L230 72L232 66Z"
+        ],
+        [
+          "#4f8386",
+          "M251 42L263 56L270 56L299 84L332 67L351 86L327 83L282 99L274 83L265 74L254 62Z"
+        ],
+        [
+          "#3a7577",
+          "M0 95L28 87L43 94L77 77L116 95L128 92L154 102L187 90L198 96L212 91L240 103L273 94L315 102L366 72L400 83V158H0Z"
+        ],
+        [
+          "#21585d",
+          "M0 91L43 101L59 99L101 109L145 118L174 114L209 120L255 102L290 105L318 97L355 104L400 92V158H0Z"
+        ],
+        ["#abcac2", "M0 121H400V158H0Z"],
+        [
+          "#ffffff85",
+          "M164 125H298V126H164ZM192 130H253V131H192ZM208 138H293V139H208ZM127 134H183V135H127Z"
+        ],
+        ["#163f42", "M0 100L55 110L77 119L178 133H0ZM400 89L363 108L291 120L247 127H400Z"],
+        ["#0e3436", "M0 114Q100 122 198 158H0ZM400 110Q319 109 256 158H400Z"],
+        [
+          "#0e3436",
+          "M335 123L342 112L338 113L345 101L341 103L347 92L353 103L350 102L358 115L354 114L362 124ZM303 132L309 123L305 123L312 110L318 123L315 123L322 132ZM366 116L373 101L370 102L378 86L385 102L381 100L391 116ZM8 119L18 99L14 100L23 84L31 100L28 99L37 120ZM43 121L52 106L48 106L55 94L62 106L59 106L68 121ZM69 124L78 109L87 124Z"
+        ],
+        ["#09282c", "M0 128L134 158H0ZM400 124L298 158H400Z"]
+      ]
+    },
+    {
+      "id": "flock",
+      "width": 68,
+      "height": 26,
+      "paths": [
+        [
+          "none",
+          "M1 20Q8 18 13 24Q17 18 24 17M22 7Q30 6 37 12Q41 5 50 3M47 17Q54 16 58 21Q61 15 67 15",
+          "#173c3a",
+          2
+        ]
+      ]
+    },
+    {
+      "id": "stars",
+      "width": 68,
+      "height": 26,
+      "paths": [
+        [
+          "#fff6c4",
+          "M8 3L10 9L16 11L10 13L8 19L6 13L0 11L6 9ZM38 10L39 14L44 16L39 17L38 23L36 17L31 16L36 14ZM60 0L61 4L66 5L61 7L60 12L59 7L54 5L59 4Z"
+        ]
+      ]
+    }
+  ],
+  "views": [
+    {
+      "id": "summit",
+      "placement": "chat",
+      "parts": [
+        { "type": "text", "id": "label", "text": "MT. CASCADE  /  2,416 M" },
+        { "type": "time", "id": "clock" },
+        { "type": "activity", "id": "status", "idle": "At base camp", "running": "On the trail" }
+      ]
+    },
+    {
+      "id": "kit",
+      "title": "Field checklist",
+      "placement": "sidebar",
+      "collapsed": true,
+      "parts": [
+        { "type": "check", "id": "test", "text": "Run focused tests" },
+        { "type": "check", "id": "review", "text": "Read the diff" },
+        { "type": "check", "id": "share", "text": "Write handoff notes" }
+      ]
+    }
+  ]
+}

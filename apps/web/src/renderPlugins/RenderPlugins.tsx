@@ -38,7 +38,7 @@ export function PluginSurface({
   readonly scope: "app" | "preview";
   readonly children: ReactNode;
 }) {
-  const { styles, contributions, theme, palette, previewScheme, customPreview } = useMemo(() => {
+  const { styles, contributions, theme, chrome, previewScheme, customPreview } = useMemo(() => {
     const rules: string[] = [];
     const customPreview = scope === "preview" && plugins.some((plugin) => plugin.preview);
     const theme = plugins.find((plugin) => plugin.slots.darkTheme)?.slots.darkTheme;
@@ -58,11 +58,22 @@ export function PluginSurface({
         rules.push("}");
       }
     }
-    const modes = new Set(
-      plugins.flatMap((p) => p.slots.visuals?.palettes?.map((entry) => entry.scheme) ?? []),
-    );
-    const palette = modes.size > 0;
-    const previewScheme = theme ? "dark" : modes.size === 1 ? [...modes][0] : undefined;
+    const modes = new Set<"light" | "dark">();
+    const chrome =
+      !!theme ||
+      plugins.some(
+        ({ slots: { visuals } }) =>
+          visuals?.palettes ||
+          visuals?.stylesheet ||
+          visuals?.styles?.some((rule) => rule.target === "app"),
+      );
+    for (const { slots } of plugins) {
+      for (const palette of slots.visuals?.palettes ?? []) modes.add(palette.scheme);
+      for (const rule of slots.visuals?.styles ?? []) {
+        if (rule.tokens && rule.scheme) modes.add(rule.scheme);
+      }
+    }
+
     if (customPreview && theme) {
       rules.push(
         paletteCss.replace(":root.dark", "[data-plugin-theme-preview]"),
@@ -80,10 +91,16 @@ export function PluginSurface({
       const visuals = plugin.slots.visuals;
       const compiled = visuals && compileVisuals(visuals, scope, index);
       if (compiled) rules.push(compiled.css);
+      for (const rule of compiled?.sheet?.rules ?? []) {
+        if (rule.scheme) modes.add(rule.scheme);
+      }
       return {
         visuals: compiled && {
           prefix: compiled.prefix,
           layers: visuals?.layers,
+          views: visuals?.views,
+          layout: compiled.sheet?.layout,
+          atrium: compiled.sheet?.atrium,
           signals: compiled.signals,
         },
         id: plugin.id,
@@ -102,19 +119,20 @@ export function PluginSurface({
       styles: rules.join("\n"),
       contributions,
       theme,
-      palette,
-      previewScheme,
+      chrome,
+      previewScheme: theme ? "dark" : modes.size === 1 ? [...modes][0] : undefined,
       customPreview,
     };
   }, [plugins, scope]);
   // Mirror the themed surface in browser and mobile chrome after the
   // stylesheet mounts, and read the restored surface after removal.
-  const chromeStyles = scope === "app" && (theme || palette) ? styles : undefined;
+  const chromeStyles = scope === "app" && chrome ? styles : undefined;
   useEffect(() => {
+    if (scope === "app") document.dispatchEvent(new Event("cafe-plugin-theme-change"));
     if (!chromeStyles) return;
     syncBrowserChromeTheme();
     return syncBrowserChromeTheme;
-  }, [chromeStyles]);
+  }, [scope, chromeStyles]);
   return (
     <ActivePlugins.Provider value={contributions}>
       {styles ? <style data-plugin-theme={theme ? scope : undefined}>{styles}</style> : null}

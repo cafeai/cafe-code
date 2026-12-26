@@ -1,0 +1,13 @@
+{
+  "format": 3,
+  "hostApi": 1,
+  "id": "compass",
+  "name": "Compass",
+  "description": "Inspect the active chat and make room for your work.",
+  "version": "1.0.0",
+  "capabilities": ["commands.register", "panels.open"],
+  "contributes": {
+    "commands": { "api": 1, "file": "commands.json" },
+    "panels": { "api": 1, "file": "panels.json" }
+  }
+}

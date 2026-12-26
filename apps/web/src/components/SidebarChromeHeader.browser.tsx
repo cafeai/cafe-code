@@ -1,4 +1,6 @@
 import "../index.css";
+import "../renderPlugins/renderPlugins.css";
+import { createScopedBrowserRender } from "./scopedRender.browser.fixture";
 
 import type { CSSProperties } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +68,33 @@ function TransitionContentHeader() {
 }
 
 describe("desktop sidebar header", () => {
+  it("keeps physical Mac window clearance on the left with right-side plugin navigation", async (context) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const fixture = createScopedBrowserRender(context);
+    const { container } = await fixture.render(
+      <SidebarProvider defaultOpen>
+        <Sidebar side="right" collapsible="offcanvas">
+          <SidebarChromeHeader isElectron />
+        </Sidebar>
+        <main className="min-w-0 flex-1">
+          <TransitionContentHeader />
+        </main>
+      </SidebarProvider>,
+    );
+    const content = container.querySelector<HTMLElement>(
+      '[data-testid="transition-content-header"]',
+    )!;
+    const header = container.querySelector<HTMLElement>('[data-slot="sidebar-header"]')!;
+    expect(getComputedStyle(content).paddingLeft).toBe("90px");
+    expect(getComputedStyle(header).paddingLeft).toBe("16px");
+    expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+    expect(content.getBoundingClientRect().right).toBeCloseTo(
+      // Measure the outer edge, including the one-pixel sidebar divider.
+      container.querySelector('[data-slot="sidebar-container"]')!.getBoundingClientRect().left,
+      0,
+    );
+  });
+
   it("retains mounted chrome and the accessible hide/reopen escape hatch", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const host = document.createElement("div");

@@ -59,6 +59,8 @@ export type AcpIncomingNotification =
 
 export interface AcpPatchedProtocolOptions {
   readonly stdio: Stdio.Stdio;
+  /** External text-only peers have no typed Effect RPC queues or replay consumers. */
+  readonly textOnlyPeer?: boolean;
   readonly terminationError?: Effect.Effect<AcpError.AcpError>;
   readonly serverRequestMethods: ReadonlySet<string>;
   readonly logIncoming?: boolean;
@@ -162,6 +164,7 @@ function redactProtocolLogEvent(event: AcpProtocolLogEvent): AcpProtocolLogEvent
 export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(function* (
   options: AcpPatchedProtocolOptions,
 ): Effect.fn.Return<AcpPatchedProtocol, never, Scope.Scope> {
+  const receiveLimit = options.textOnlyPeer ? 64 * 1024 : ACP_MAX_MESSAGE_BYTES;
   const parser = makeAcpRequestIdParser(ACP_MAX_PENDING_EXTENSION_REQUESTS, ACP_MAX_MESSAGE_BYTES);
   const serverQueue = yield* Queue.bounded<RpcMessage.FromClientEncoded>(ACP_SERVER_QUEUE_CAPACITY);
   const clientQueue = yield* Queue.bounded<RpcMessage.FromServerEncoded>(ACP_CLIENT_QUEUE_CAPACITY);
@@ -172,12 +175,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   // pipe. Sliding PubSub keeps a useful bounded replay tail without allowing a
   // dormant or slow diagnostic subscriber to stall canonical ACP handling.
   const notificationPubSub = yield* PubSub.sliding<AcpIncomingNotification>({
-    capacity: ACP_NOTIFICATION_REPLAY_CAPACITY,
-    replay: ACP_NOTIFICATION_REPLAY_CAPACITY,
+    capacity: options.textOnlyPeer ? 1 : ACP_NOTIFICATION_REPLAY_CAPACITY,
+    replay: options.textOnlyPeer ? 0 : ACP_NOTIFICATION_REPLAY_CAPACITY,
   });
   const disconnects = yield* Queue.unbounded<number>();
   const outgoing = yield* Queue.bounded<string | Uint8Array, Cause.Done<void>>(
-    ACP_OUTGOING_QUEUE_CAPACITY,
+    options.textOnlyPeer ? 8 : ACP_OUTGOING_QUEUE_CAPACITY,
   );
   const nextRequestId = yield* Ref.make(1);
   const terminationHandled = yield* Ref.make(false);
@@ -534,6 +537,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.flatMap((pending) => {
         const pendingRequest = pending.get(message.requestId);
         if (!pendingRequest) {
+          // Late/duplicate replies cannot enter an unconsumed queue. Only the
+          // pending, host-issued request map owns text-only peer operations.
+          if (options.textOnlyPeer) return Effect.void;
           return Queue.offer(clientQueue, message).pipe(Effect.asVoid);
         }
         if (message.exit._tag === "Success") {
@@ -585,17 +591,21 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
                     message.requestId,
                   ),
                 )
-              : Queue.offer(clientQueue, message).pipe(Effect.asVoid);
+              : options.textOnlyPeer
+                ? Effect.void
+                : Queue.offer(clientQueue, message).pipe(Effect.asVoid);
           }),
         );
       case "Defect":
       case "ClientProtocolError":
       case "Pong":
+        if (options.textOnlyPeer) return Effect.void;
         return Queue.offer(clientQueue, message).pipe(Effect.asVoid);
       case "Ack":
       case "Interrupt":
       case "Ping":
       case "Eof":
+        if (options.textOnlyPeer) return Effect.void;
         return Queue.offer(serverQueue, message).pipe(Effect.asVoid);
     }
   };
@@ -605,12 +615,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       return Effect.void;
     }
     const lineByteLength = encodedByteLength(line);
-    if (lineByteLength > ACP_MAX_MESSAGE_BYTES) {
+    if (lineByteLength > receiveLimit) {
       return Effect.fail(
         new AcpError.AcpProtocolParseError({
           operation: "decode-wire-message",
           cause: new Error(
-            `ACP message exceeded the ${ACP_MAX_MESSAGE_BYTES}-byte limit (${lineByteLength} bytes).`,
+            `ACP message exceeded the ${receiveLimit}-byte limit (${lineByteLength} bytes).`,
           ),
         }),
       );
@@ -673,12 +683,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.flatMap((lines) =>
         Ref.get(inputRemainder).pipe(
           Effect.flatMap((remainder) =>
-            encodedByteLength(remainder) > ACP_MAX_MESSAGE_BYTES
+            encodedByteLength(remainder) > receiveLimit
               ? Effect.fail(
                   new AcpError.AcpProtocolParseError({
                     operation: "decode-wire-message",
                     cause: new Error(
-                      `ACP partial message exceeded the ${ACP_MAX_MESSAGE_BYTES}-byte limit.`,
+                      `ACP partial message exceeded the ${receiveLimit}-byte limit.`,
                     ),
                   }),
                 )

@@ -5,6 +5,7 @@ import {
   defaultInstanceIdForDriver,
   type EnvironmentId,
   isRetiredProviderDriverKind,
+  isPluginProviderAccount,
   ModelSelection,
   ProjectId,
   ProviderInstanceId,
@@ -611,7 +612,10 @@ function isProviderInstanceEnabledInSettings(
 ): boolean {
   const envelope = settings.providerInstances?.[instanceId];
   if (envelope) {
-    return (envelope.enabled ?? true) && !isRetiredProviderDriverKind(envelope.driver);
+    return (
+      (isPluginProviderAccount(envelope.config) || (envelope.enabled ?? true)) &&
+      !isRetiredProviderDriverKind(envelope.driver)
+    );
   }
   // Built-in default slots without an explicit envelope still live in the
   // legacy per-driver settings struct (instance id === driver kind there).
@@ -626,14 +630,19 @@ function isProviderInstanceEnabledInSettings(
  * user has not configured any explicit defaults. Instances that are
  * disabled, retired, or missing are skipped so a stale
  * `defaultProviderInstanceId` degrades to the historical behavior instead
- * of pointing new chats at an unusable provider.
+ * of pointing new chats at an unusable provider. An assigned external
+ * provider stays pinned through disable so sticky state cannot replace it.
  */
 export function deriveNewChatComposerDefaults(
   settings: UnifiedSettings,
 ): NewChatComposerDefaults | null {
   const modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>> = {};
   for (const [rawId, instance] of Object.entries(settings.providerInstances ?? {})) {
-    if (instance.enabled === false || isRetiredProviderDriverKind(instance.driver)) continue;
+    if (
+      (instance.enabled === false && !isPluginProviderAccount(instance.config)) ||
+      isRetiredProviderDriverKind(instance.driver)
+    )
+      continue;
     const instanceId = rawId as ProviderInstanceId;
     if (!instance.defaultModel) continue;
     modelSelectionByProvider[instanceId] = createModelSelection(

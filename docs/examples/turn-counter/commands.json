@@ -1,0 +1,8 @@
+[
+  {
+    "id": "show",
+    "title": "Show turn counter",
+    "action": { "kind": "openPanel", "panelId": "counter" }
+  },
+  { "id": "reset", "title": "Reset turn counter", "action": { "kind": "invoke" } }
+]

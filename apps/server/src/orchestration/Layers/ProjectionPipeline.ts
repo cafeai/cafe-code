@@ -540,6 +540,18 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
 const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjectionPipeline")(
   function* () {
     const sql = yield* SqlClient.SqlClient;
+    // Only live paths that create a *first* terminal row need to publish it
+    // explicitly. Updates (including recovery SQL) are covered by migration
+    // 128. Historical copies, retained turns and missing diffs are silent.
+    const firstSettlement = (threadId: string, turnId: string) =>
+      sql`INSERT INTO behavior_plugin_feed(thread_id,turn_id,outcome,occurred_at)
+        SELECT thread_id,turn_id,state,coalesce(completed_at,started_at,requested_at)
+        FROM projection_turns WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+          AND state IN ('completed','interrupted','error')
+          AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id=${threadId})
+          AND EXISTS (SELECT 1 FROM behavior_plugin_state WHERE observing=1)`.pipe(
+        Effect.mapError(toPersistenceSqlError("ProjectionPipeline.firstSettlement")),
+      );
     const eventStore = yield* OrchestrationEventStore;
     const projectionStateRepository = yield* ProjectionStateRepository;
     const projectionProjectRepository = yield* ProjectionProjectRepository;
@@ -2563,6 +2575,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             checkpointStatus: null,
             checkpointFiles: [],
           });
+          yield* firstSettlement(event.payload.threadId, turnId);
         }
       }
 
@@ -2755,6 +2768,8 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               checkpointStatus: Option.isSome(existing) ? existing.value.checkpointStatus : null,
               checkpointFiles: Option.isSome(existing) ? existing.value.checkpointFiles : [],
             });
+            if (Option.isNone(existing))
+              yield* firstSettlement(event.payload.threadId, failedRoot.turnId);
             yield* projectionTurnRepository.deletePendingTurnStartByThreadId({
               threadId: event.payload.threadId,
             });
@@ -2960,6 +2975,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             checkpointStatus: null,
             checkpointFiles: [],
           });
+          yield* firstSettlement(event.payload.threadId, event.payload.turnId);
           return;
         }
 
@@ -3030,6 +3046,8 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             checkpointFiles: event.payload.files,
             checkpointCompletedAt: event.payload.completedAt,
           });
+          if (!isMissingProviderDiff)
+            yield* firstSettlement(event.payload.threadId, event.payload.turnId);
           return;
         }
 

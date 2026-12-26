@@ -41,6 +41,8 @@ export * from "./keybindings.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
 export * from "./devicePreferences.ts";
+export * from "./behaviorPlugins.ts";
+export * from "./behaviorTerminal.ts";
 export * from "./workspaceState.ts";
 export * from "./textGeneration.ts";
 export * from "./vcs.ts";

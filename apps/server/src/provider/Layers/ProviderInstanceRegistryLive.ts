@@ -78,6 +78,8 @@ import {
  * so `reconcile` can cheaply detect "no-op" updates.
  */
 interface LiveEntry {
+  /** Includes the native grant lifetime, independently of saved settings. */
+  readonly driverOwner: object;
   readonly instance: ProviderInstance;
   readonly scope: Scope.Closeable;
   readonly close: Effect.Effect<void>;
@@ -169,7 +171,7 @@ const runtimeEntryEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig)
 const withLivePresentation = (
   instance: ProviderInstance,
   entry: ProviderInstanceConfig,
-  defaultDisplayName: string,
+  defaultDisplayName: () => string,
 ) =>
   Effect.gen(function* () {
     const presentation = yield* Ref.make({
@@ -185,7 +187,7 @@ const withLivePresentation = (
         ...(entry.accountGeneration ? { accountGeneration: entry.accountGeneration } : {}),
         // The source snapshot may retain the custom name captured at driver
         // creation. Removing that override must restore the driver's label.
-        displayName: current.displayName ?? defaultDisplayName,
+        displayName: current.displayName ?? defaultDisplayName(),
         accentColor: current.accentColor,
       };
     };
@@ -402,12 +404,13 @@ const buildEntry = <R>(input: {
     const presented = yield* withLivePresentation(
       createResult.success,
       entry,
-      driver.metadata.displayName,
+      () => driver.metadata.displayName,
     ).pipe(Effect.provideService(Scope.Scope, childScope));
     return {
       kind: "live" as const,
       live: {
         ...presented,
+        driverOwner: driver,
         scope: childScope,
         close,
         entry,
@@ -421,20 +424,21 @@ const buildEntry = <R>(input: {
  */
 const makeReconcile = <R>(input: {
   readonly state: RegistryState;
-  readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
+  readonly readDrivers: () => ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly parentScope: Scope.Scope;
   readonly profile?: ProviderDataProfile | undefined;
 }): ((configMap: ProviderInstanceConfigMap) => Effect.Effect<void, never, R>) => {
-  const { state, driversById, parentScope } = input;
-  const reservesSingleLogin = (entry: ProviderInstanceConfig) =>
-    isSharedMuseAccount(entry) ||
-    driversById.get(entry.driver)?.metadata.supportsMultipleInstances === false;
+  const { state, parentScope } = input;
   return (configMap: ProviderInstanceConfigMap) =>
     state.reconcileSemaphore.withPermits(1)(
       Effect.gen(function* () {
         // A previous cancelled batch can leave only completed refusal receipts,
         // never an unjoined owner. Failed cleanup blocks reuse on every retry.
         yield* closeUnpublishedScopes(state);
+        const driversById = input.readDrivers();
+        const reservesSingleLogin = (entry: ProviderInstanceConfig) =>
+          isSharedMuseAccount(entry) ||
+          driversById.get(entry.driver)?.metadata.supportsMultipleInstances === false;
         const previousEntries = yield* Ref.get(state.entries);
         const previousUnavailable = yield* Ref.get(state.unavailable);
         const nextRaw = Object.entries(configMap);
@@ -455,6 +459,7 @@ const makeReconcile = <R>(input: {
           const nextEntry = configMap[instanceId];
           if (
             state.retiring.has(live.instance) ||
+            live.driverOwner !== driversById.get(live.entry.driver) ||
             (nextEntry !== undefined && !runtimeEntryEqual(live.entry, nextEntry))
           ) {
             replacedIds.add(instanceId);
@@ -624,6 +629,7 @@ const makeReconcile = <R>(input: {
  */
 export const makeProviderInstanceRegistry = <R>(input: {
   readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
+  readonly approvedDrivers?: () => ReadonlyArray<AnyProviderDriver<R>>;
   readonly configMap: ProviderInstanceConfigMap;
   readonly profile?: ProviderDataProfile | undefined;
 }): Effect.Effect<
@@ -635,9 +641,17 @@ export const makeProviderInstanceRegistry = <R>(input: {
   R | Scope.Scope
 > =>
   Effect.gen(function* () {
-    const driversById = new Map<ProviderDriverKind, AnyProviderDriver<R>>(
+    const builtIns = new Map<ProviderDriverKind, AnyProviderDriver<R>>(
       input.drivers.map((driver) => [driver.driverKind, driver]),
     );
+    function readDrivers() {
+      if (!input.approvedDrivers) return builtIns;
+      const drivers = new Map(builtIns);
+      for (const driver of input.approvedDrivers()) {
+        if (!drivers.has(driver.driverKind)) drivers.set(driver.driverKind, driver);
+      }
+      return drivers;
+    }
 
     // Capture the enclosing scope so per-instance child scopes can be
     // attached to it at `reconcile` time. Without this, `reconcile`
@@ -668,7 +682,7 @@ export const makeProviderInstanceRegistry = <R>(input: {
     };
     const reconcileWithR = makeReconcile({
       state,
-      driversById,
+      readDrivers,
       parentScope,
       profile: input.profile,
     });
@@ -736,6 +750,7 @@ export const makeProviderInstanceRegistry = <R>(input: {
  */
 export const ProviderInstanceRegistryMutableLayer = <R>(input: {
   readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
+  readonly approvedDrivers?: () => ReadonlyArray<AnyProviderDriver<R>>;
   readonly configMap: ProviderInstanceConfigMap;
   readonly profile?: ProviderDataProfile | undefined;
 }): Layer.Layer<ProviderInstanceRegistry | ProviderInstanceRegistryMutator, never, R> =>

@@ -111,6 +111,7 @@ import { projectProviderEventForOperationalLog } from "../providerUserInputLogPr
 import { matchesSubagentPolicySession } from "../subagentPolicyContinuation.ts";
 import {
   isPersistedBindingContinuationMismatch,
+  pluginAccountReused,
   PROVIDER_CONTINUATION_KEY_REVISION,
 } from "../providerContinuation.ts";
 import { normalizeClaudeSubagentHistoryRoot } from "../claudeSubagentHistoryRoot.ts";
@@ -2094,6 +2095,18 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           );
         }
         const persistedBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        if (
+          persistedBinding?.providerInstanceId === resolvedInstanceId &&
+          pluginAccountReused(
+            persistedBinding.runtimePayload,
+            instanceInfo.continuationIdentity.continuationKey,
+          )
+        ) {
+          return yield* toValidationError(
+            "ProviderService.startSession",
+            "This chat belongs to a different external provider account. Restore its account or start a new chat.",
+          );
+        }
         const persistedBindingMatchesContinuation =
           persistedBinding?.providerInstanceId === resolvedInstanceId &&
           !isPersistedBindingContinuationMismatch({

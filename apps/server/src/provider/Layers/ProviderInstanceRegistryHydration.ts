@@ -30,10 +30,11 @@
  * ----------
  * On layer build we:
  *   1. Read the current `ServerSettings` once and use it to seed the
- *      registry's initial state via `ProviderInstanceRegistryMutableLayer`.
+ *      registry's initial state via `makeProviderInstanceRegistry`.
  *   2. Fork a daemon fiber (lifetime tied to the layer's scope) that
  *      subscribes to `ServerSettingsService.streamChanges` and calls
  *      `ProviderInstanceRegistryMutator.reconcile` on every emission.
+ *   3. Watch owner-approved driver registrations independently of settings.
  *
  * Failures inside the watcher are logged and swallowed so a single bad
  * settings emission cannot kill the registry. Unknown drivers and invalid
@@ -49,6 +50,7 @@ import {
   type ProviderInstanceConfigMap,
   ServerSettings,
 } from "@cafecode/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -58,7 +60,8 @@ import { ServerConfig } from "../../config.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "../builtInDrivers.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import { ProviderInstanceRegistryMutator } from "../Services/ProviderInstanceRegistryMutator.ts";
-import { ProviderInstanceRegistryMutableLayer } from "./ProviderInstanceRegistryLive.ts";
+import { makeApprovedDriverCatalog } from "../ApprovedDriverCatalog.ts";
+import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistryLive.ts";
 
 /**
  * Synthesize a `ProviderInstanceConfigMap` from a `ServerSettings` snapshot.
@@ -111,77 +114,56 @@ export const deriveProviderInstanceConfigMap = (
 };
 
 /**
- * Layer that consumes `ProviderInstanceRegistryMutator` and forks a
- * settings-watcher fiber. The fiber's lifetime is tied to the enclosing
- * layer scope (process lifetime in production), so it is interrupted on
- * shutdown without leaking.
- *
- * Errors inside the watcher are logged and swallowed — the registry's own
- * "unavailable" bucket already absorbs unknown drivers and invalid
- * configs, so the only way the watcher could fail is a settings stream
- * tear-down, which logs and exits cleanly.
- */
-const SettingsWatcherLive: Layer.Layer<
-  never,
-  never,
-  ProviderInstanceRegistryMutator | ServerSettingsService
-> = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const mutator = yield* ProviderInstanceRegistryMutator;
-    const serverSettings = yield* ServerSettingsService;
-    yield* serverSettings.streamChanges.pipe(
-      Stream.runForEach((next) =>
-        mutator
-          .reconcile(deriveProviderInstanceConfigMap(next))
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logError("ProviderInstanceRegistry reconcile failed", cause),
-            ),
-          ),
-      ),
-      Effect.forkScoped,
-    );
-  }),
-);
-
-/**
- * Hydrate `ProviderInstanceRegistry` from `ServerSettings` and keep it in
- * sync with subsequent `streamChanges` emissions.
- *
- * The Layer's two halves:
- *   - `ProviderInstanceRegistryMutableLayer` produces the registry +
- *     mutator from the initial config map. Its scope owns every
- *     per-instance child scope created during reconcile.
- *   - `SettingsWatcherLive` consumes the mutator and runs a daemon fiber
- *     in the same scope.
- *
- * Composing via `Layer.provideMerge` makes the watcher's deps available
- * from the mutable layer while still surfacing the registry as an output.
- * The mutator tag is technically also exposed; only this module imports
- * it, so the visibility leak is harmless in practice.
+ * Live in both the server and the actual session owner. A catalog refresh
+ * always reconciles the most recent settings. Coalesce changes from one
+ * source while the other is waiting for provider retirement.
  */
 export const ProviderInstanceRegistryHydrationLive: Layer.Layer<
-  ProviderInstanceRegistry,
+  ProviderInstanceRegistry | ProviderInstanceRegistryMutator,
   never,
   BuiltInDriversEnv | ServerSettingsService
-> = Layer.unwrap(
+> = Layer.effectContext(
   Effect.gen(function* () {
     const serverSettings = yield* ServerSettingsService;
     const profile = yield* ServerConfig;
-    const initialSettings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
-      Effect.orElseSucceed(() => undefined),
+    const catalog = yield* makeApprovedDriverCatalog;
+    yield* catalog.refresh;
+    let configMap = yield* serverSettings.getSettings.pipe(
+      Effect.map(deriveProviderInstanceConfigMap),
+      Effect.orElseSucceed(() => ({})),
     );
-    const initialConfigMap =
-      initialSettings === undefined
-        ? ({} as ProviderInstanceConfigMap)
-        : deriveProviderInstanceConfigMap(initialSettings);
-
-    const mutableLayer = ProviderInstanceRegistryMutableLayer({
+    const { registry, mutator } = yield* makeProviderInstanceRegistry<BuiltInDriversEnv>({
       drivers: BUILT_IN_DRIVERS,
-      configMap: initialConfigMap,
+      approvedDrivers: catalog.drivers,
+      configMap,
       profile,
     });
-
-    return SettingsWatcherLive.pipe(Layer.provideMerge(mutableLayer));
+    const reconcile = Effect.suspend(() => mutator.reconcile(configMap)).pipe(
+      Effect.catchCause(() => Effect.logError("Provider instance reconciliation failed.")),
+    );
+    yield* serverSettings.streamChanges.pipe(
+      Stream.runForEach((settings) => {
+        configMap = deriveProviderInstanceConfigMap(settings);
+        return reconcile;
+      }),
+      Effect.forkScoped,
+    );
+    if (catalog.poll) {
+      yield* Effect.gen(function* () {
+        // No event subscription or token callback. The durable check at the
+        // operation boundary also fences a revocation between polls.
+        yield* Effect.sleep("1 second");
+        if (yield* catalog.refresh) yield* reconcile;
+      }).pipe(Effect.forever, Effect.forkScoped);
+    }
+    return Context.make(ProviderInstanceRegistry, registry).pipe(
+      Context.add(ProviderInstanceRegistryMutator, {
+        reconcile: (next) =>
+          Effect.suspend(() => {
+            configMap = next;
+            return mutator.reconcile(next);
+          }),
+      }),
+    );
   }),
-) as Layer.Layer<ProviderInstanceRegistry, never, BuiltInDriversEnv | ServerSettingsService>;
+);

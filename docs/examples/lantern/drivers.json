@@ -1,0 +1,10 @@
+[
+  {
+    "id": "lantern",
+    "name": "Lantern",
+    "protocol": "acp",
+    "executable": "/replace-with-your-installation/lantern-example-agent",
+    "args": ["--acp"],
+    "models": [{ "id": "example/text", "name": "Example text" }]
+  }
+]

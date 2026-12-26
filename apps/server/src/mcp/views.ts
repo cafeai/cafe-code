@@ -162,6 +162,14 @@ export function summarizeThreadGroup(
 export const providerSummary = z.object({
   instanceId: providerInstanceId,
   driver: nonEmptyString,
+  pluginDriver: z
+    .object({
+      pluginId: nonEmptyString,
+      name: nonEmptyString,
+      protocol: z.literal("acp"),
+      digest: z.string().regex(/^[0-9a-f]{64}$/u),
+    })
+    .optional(),
   displayName: z.string().optional(),
   enabled: z.boolean(),
   installed: z.boolean(),
@@ -262,6 +270,7 @@ export function summarizeProvider(provider: ServerProvider, includeModels = fals
   return {
     instanceId: provider.instanceId,
     driver: provider.driver,
+    ...(provider.pluginDriver ? { pluginDriver: provider.pluginDriver } : {}),
     ...(provider.displayName ? { displayName: provider.displayName } : {}),
     enabled: provider.enabled,
     installed: provider.installed,

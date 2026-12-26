@@ -2,7 +2,12 @@
   "desktopInclude": ["src/components/**/*.browser.tsx"],
   "touchTimelineFile": "src/components/chat/MessagesTimeline.touch.browser.tsx",
   "visualizationFluidFile": "src/components/visualizations/VisualizationFluid.browser.tsx",
-  "reducedMotionFiles": ["src/components/visualizations/Visualizations.motion.browser.tsx"],
+  "reducedMotionFiles": [
+    "src/components/chat/BehaviorTerminal.browser.tsx",
+    "src/components/visualizations/Visualizations.motion.browser.tsx",
+    "src/components/chat/BehaviorPanels.browser.tsx",
+    "src/components/settings/BehaviorPluginSettings.browser.tsx"
+  ],
   "browserStressPattern": "**/*.stress.browser.tsx",
   "nativeDesktopFiles": [
     "src/components/AmbianceLayer.browser.tsx",

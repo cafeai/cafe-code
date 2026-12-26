@@ -145,6 +145,13 @@ import { deriveServerPaths, ServerConfig } from "./config.ts";
 import { DesktopPluginsLive } from "./desktopPlugins.ts";
 import { DesktopRestartLive } from "./desktopRestart.ts";
 import { makeRoutesLayer } from "./server.ts";
+import {
+  BehaviorPlugins,
+  BehaviorPluginsLive,
+  type BehaviorPluginsShape,
+} from "./behaviorPlugins/BehaviorPlugins.ts";
+import { OrchestrationLayerLive } from "./orchestration/runtimeLayer.ts";
+import { pluginZip } from "@cafecode/shared/test/pluginZip";
 import { makeUsageStatsStream } from "./ws.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
 import { ScheduledFollowups, type ScheduledFollowupsShape } from "./scheduledFollowups/service.ts";
@@ -540,6 +547,7 @@ const buildAppUnderTest = (options?: {
   relayIO?: RelayRuntimeIOShape;
   layers?: {
     sqlClient?: SqlClient.SqlClient;
+    behaviorPlugins?: BehaviorPluginsShape;
     keybindings?: Partial<KeybindingsShape>;
     providerRegistry?: Partial<ProviderRegistryShape>;
     providerService?: Partial<ProviderServiceShape>;
@@ -1050,6 +1058,11 @@ const buildAppUnderTest = (options?: {
         }),
       ),
       Layer.provideMerge(makeAuthTestLayer()),
+      Layer.provideMerge(
+        options?.layers?.behaviorPlugins
+          ? Layer.succeed(BehaviorPlugins, options.layers.behaviorPlugins)
+          : BehaviorPluginsLive,
+      ),
       Layer.provideMerge(WebPushNotificationsTest),
       Layer.provideMerge(Layer.mergeAll(ChatImagesLive, ThreadDetailSubscriptionRegistryLive)),
       Layer.provideMerge(
@@ -10189,6 +10202,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         yield* Effect.scoped(
           withWsRpcClient(clientWsUrl, (client) =>
             Effect.gen(function* () {
+              assert.deepEqual(
+                yield* client[WS_METHODS.serverManageBehaviorPlugins]({
+                  kind: "disableAll",
+                  generation: 0,
+                }),
+                { kind: "error", reason: "forbidden" },
+              );
               const brandingErr = yield* client[WS_METHODS.serverUpdateClientSettings]({
                 patch: { brandWordmarkPrefix: "Hijacked" },
               }).pipe(Effect.flip);
@@ -10283,6 +10303,17 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 assert.deepEqual(cfg.availableEditors, []);
 
                 // Remote owner CAN edit system prompt over RPC!
+                assert.deepEqual(
+                  yield* client[WS_METHODS.serverManageBehaviorPlugins]({
+                    kind: "review",
+                    archiveBase64: "YQ==",
+                  }),
+                  { kind: "error", reason: "forbidden" },
+                );
+                const remoteCatalog = yield* client[WS_METHODS.serverSubscribeBehaviorPlugins](
+                  {},
+                ).pipe(Stream.runHead);
+                assert.isFalse(Option.getOrThrow(remoteCatalog).canManage);
                 const initialPrompt = yield* client[WS_METHODS.serverGetSystemPrompt]({});
                 assert.equal(initialPrompt.content, "");
                 const saved = yield* client[WS_METHODS.serverSetSystemPrompt]({
@@ -10458,6 +10489,272 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 });
+
+it.live(
+  "applies a reviewed behavior revision across sockets and preserves denied receipts after revocation",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-plugin-server-" });
+      const runtime = yield* Layer.build(
+        OrchestrationLayerLive.pipe(
+          Layer.provideMerge(RepositoryIdentityResolverLive),
+          Layer.provideMerge(BehaviorPluginsLive),
+          Layer.provideMerge(Layer.succeed(SqlClient.SqlClient, sql)),
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), dir)),
+        ),
+      );
+      const engine = yield* Effect.service(OrchestrationEngineService).pipe(
+        Effect.provide(runtime),
+      );
+      const projection = yield* Effect.service(ProjectionSnapshotQuery).pipe(
+        Effect.provide(runtime),
+      );
+      const plugins = yield* Effect.service(BehaviorPlugins).pipe(Effect.provide(runtime));
+      yield* buildAppUnderTest({
+        config: { baseDir: dir, ...(yield* deriveServerPaths(dir, undefined)) },
+        layers: {
+          sqlClient: sql,
+          behaviorPlugins: plugins,
+          orchestrationEngine: engine,
+          projectionSnapshotQuery: projection,
+        },
+      });
+      const createdAt = "2026-03-01T00:00:00.000Z";
+      const projectId = ProjectId.make("plugin-project");
+      const threadId = ThreadId.make("plugin-thread");
+      yield* engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("plugin-create-project"),
+        projectId,
+        title: "Plugin test",
+        workspaceRoot: dir,
+        createdAt,
+      });
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("plugin-create-thread"),
+        threadId,
+        projectId,
+        title: "Plugin test",
+        modelSelection: defaultModelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt,
+      });
+      const policyArchive = (version: string) =>
+        Buffer.from(
+          pluginZip({
+            "manifest.json": {
+              format: 3,
+              hostApi: 1,
+              id: "synthetic",
+              name: "Test",
+              version,
+              capabilities: ["prompts.admit"],
+              contributes: { policies: { api: 1, file: "rules.json" } },
+            },
+            "rules.json": [
+              {
+                id: "test",
+                operations: ["start"],
+                when: [{ fact: "model", op: "is", value: defaultModelSelection.model }],
+                onUnknown: "allow",
+              },
+            ],
+          }),
+        ).toString("base64");
+      const archiveBase64 = policyArchive("1.0.0");
+      const url = yield* getWsServerUrl("/ws");
+      yield* withWsRpcClient(url, (owner) =>
+        withWsRpcClient(url, (sender) =>
+          Effect.gen(function* () {
+            const config = yield* owner[WS_METHODS.serverGetConfig]({});
+            assert.equal(config.behaviorPlugins, 1);
+            const manage = owner[WS_METHODS.serverManageBehaviorPlugins];
+            const readCatalog = sender[WS_METHODS.serverSubscribeBehaviorPlugins]({}).pipe(
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+            const initial = yield* readCatalog;
+            assert.isTrue(initial.canManage);
+            const review = yield* manage({ kind: "review", archiveBase64 });
+            if (review.kind !== "review") return assert.fail("Valid archive failed to parse");
+            const { digest } = review.revision;
+            assert.deepEqual(yield* readCatalog, initial);
+            const installed = yield* manage({
+              kind: "install",
+              archiveBase64,
+              digest,
+              generation: review.generation,
+            });
+            if (installed.kind !== "saved") return assert.fail("Review failed to install");
+            assert.isFalse((yield* readCatalog).catalog.entries[0]?.enabled);
+            const grant = {
+              kind: "enable",
+              id: "synthetic",
+              digest,
+              generation: installed.catalog.generation,
+            } as const;
+            const enabled = yield* manage(grant);
+            if (enabled.kind !== "saved")
+              return assert.fail("Failed to grant the reviewed revision");
+            assert.isTrue((yield* readCatalog).catalog.entries[0]?.enabled);
+            assert.deepEqual(yield* manage(grant), { kind: "error", reason: "changed" });
+            const command = {
+              type: "thread.turn.start",
+              commandId: CommandId.make("before"),
+              threadId,
+              createdAt,
+              message: {
+                messageId: MessageId.make("retained-message"),
+                role: "user",
+                text: "synthetic",
+                attachments: [],
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              modelSelection: defaultModelSelection,
+            } as const;
+            const submit = sender[ORCHESTRATION_WS_METHODS.dispatchCommand];
+            assert.equal((yield* Effect.flip(submit(command))).message, "policy-denied:synthetic");
+            const newBytes = policyArchive("1.1.0");
+            const newReview = yield* manage({ kind: "review", archiveBase64: newBytes });
+            if (newReview.kind !== "review") return assert.fail("Replacement review failed");
+            const replacement = {
+              generation: newReview.generation,
+              archiveBase64: newBytes,
+              digest: newReview.revision.digest,
+            };
+            assert.deepEqual(yield* manage({ kind: "install", ...replacement }), {
+              kind: "error",
+              reason: "changed",
+            });
+            const checkDenied = (id: string) =>
+              submit({
+                ...command,
+                commandId: CommandId.make(id),
+                message: { ...command.message, messageId: MessageId.make(id) },
+              }).pipe(
+                Effect.flip,
+                Effect.map((error) => error.message),
+              );
+            // Use a fresh receipt each time. Replaying the old refusal alone
+            // would hide a gap between replacing the archive and regranting.
+            assert.equal(yield* checkDenied("during-review"), "policy-denied:synthetic");
+            const swapped = yield* manage({
+              kind: "replaceActive",
+              previousDigest: digest,
+              ...replacement,
+            });
+            if (swapped.kind !== "saved") return assert.fail("Active replacement failed");
+            const observed = (yield* readCatalog).catalog;
+            assert.equal(observed.generation, enabled.catalog.generation + 1);
+            assert.equal(observed.entries[0]?.digest, replacement.digest);
+            assert.isTrue(observed.entries[0]?.enabled);
+            assert.isDefined(observed.entries[0]?.activationId);
+            assert.notEqual(
+              observed.entries[0]?.activationId,
+              enabled.catalog.entries[0]?.activationId,
+            );
+            assert.equal(yield* checkDenied("after-replacement"), "policy-denied:synthetic");
+            assert.equal(
+              (yield* manage({ kind: "disableAll", generation: swapped.catalog.generation })).kind,
+              "saved",
+            );
+            assert.equal((yield* Effect.flip(submit(command))).message, "policy-denied:synthetic");
+            yield* submit({ ...command, commandId: CommandId.make("retry") });
+            assert.lengthOf((yield* projection.getSnapshot()).threads[0]!.messages, 1);
+
+            // The same two real clients negotiate the runtime independently.
+            // The legacy reader still decodes its original set of variants.
+            assert.equal(config.behaviorRuntime, 1);
+            const inboxBytes = Buffer.from(
+              yield* fs.readFile(
+                fileURLToPath(
+                  new URL("../../../docs/examples/review-inbox.cafe-plugin.zip", import.meta.url),
+                ),
+              ),
+            ).toString("base64");
+            const preview = yield* manage({
+              kind: "review",
+              runtime: 1,
+              archiveBase64: inboxBytes,
+            });
+            if (preview.kind !== "review") return assert.fail("Could not open inbox ZIP");
+            const inbox = preview.revision;
+            const saved = yield* manage({
+              kind: "install",
+              runtime: 1,
+              archiveBase64: inboxBytes,
+              generation: preview.generation,
+              digest: inbox.digest,
+            });
+            if (saved.kind !== "saved") return assert.fail("Could not install inbox");
+            const live = yield* manage({
+              kind: "enable",
+              runtime: 1,
+              id: inbox.plugin.id,
+              generation: saved.catalog.generation,
+              digest: inbox.digest,
+            });
+            if (live.kind !== "saved") return assert.fail("Could not enable inbox");
+            assert.lengthOf((yield* readCatalog).catalog.entries, 1);
+            const latest = yield* sender[WS_METHODS.serverSubscribeBehaviorPlugins]({
+              runtime: 1,
+            }).pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+            assert.equal(latest.runtime, 1);
+            const activationId = latest.catalog.entries.find(
+              (e) => e.plugin.id === inbox.plugin.id,
+            )?.activationId;
+            if (!activationId) return assert.fail("Missing inbox activation");
+            const target = { id: inbox.plugin.id, digest: inbox.digest, activationId };
+            const observe = (version: number) =>
+              owner[WS_METHODS.serverSubscribeBehaviorView](target).pipe(
+                Stream.filter((view) => view?.version === version),
+                Stream.runHead,
+                Effect.map(Option.getOrThrow),
+                Effect.timeout(4000),
+              );
+            const signal = yield* Effect.forkScoped(observe(2));
+            yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,checkpoint_files_json)
+              VALUES (${threadId},'observed','running',${createdAt},'[]')`;
+            yield* sql`UPDATE projection_turns SET state='completed' WHERE thread_id=${threadId} AND turn_id='observed'`;
+            plugins.wake();
+            const view = yield* Fiber.join(signal);
+            assert.deepEqual(view, yield* sender[WS_METHODS.serverReadBehaviorView](target));
+            const row = view?.collections[0]?.rows[0];
+            if (!row) return assert.fail("No inbox row delivered");
+            assert.equal(row.threadId, threadId);
+            const dismiss = {
+              ...target,
+              kind: "dismiss",
+              collectionId: "results",
+              threadId,
+              rowSequence: row.sequence,
+            } as const;
+            const cleared = yield* Effect.forkScoped(observe(3));
+            assert.equal(yield* sender[WS_METHODS.serverInvokeBehavior](dismiss), "ok");
+            assert.deepEqual((yield* Fiber.join(cleared))?.collections[0]?.rows, []);
+            assert.equal(yield* owner[WS_METHODS.serverInvokeBehavior](dismiss), "changed");
+            yield* manage({ kind: "disableAll", generation: live.catalog.generation, runtime: 1 });
+            assert.isNull(yield* sender[WS_METHODS.serverReadBehaviorView](target));
+          }),
+        ),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        SqlitePersistenceTest.pipe(
+          Layer.provideMerge(makeProductionHttpServerTestLayer()),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
 
 it.live(
   "coordinates multi-device follow-up queue sync, edit-hold release on WS disconnect, and headless dispatch",

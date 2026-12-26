@@ -20,7 +20,12 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as DesktopState from "./DesktopState.ts";
 import { DesktopDataProfileStartup } from "./DesktopDataProfile.ts";
-import { acceptsDesktopRestartRequest, desktopRelaunchArguments } from "./DesktopProfileControl.ts";
+import { DesktopDevicePreferences } from "../settings/DesktopDevicePreferences.ts";
+import {
+  pluginRecoveryTarget,
+  acceptsDesktopRestartRequest,
+  desktopRelaunchArguments,
+} from "./DesktopProfileControl.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import { usesDesktopRestartSupervisor } from "./DesktopRelaunchPolicy.ts";
@@ -71,7 +76,11 @@ export interface DesktopLifecycleShape {
   readonly relaunch: (
     reason: string,
   ) => Effect.Effect<void, never, DesktopLifecycleRuntimeServices>;
-  readonly register: Effect.Effect<void, never, Scope.Scope | DesktopLifecycleRuntimeServices>;
+  readonly register: Effect.Effect<
+    void,
+    never,
+    Scope.Scope | DesktopLifecycleRuntimeServices | DesktopDevicePreferences
+  >;
 }
 
 export class DesktopLifecycle extends Context.Service<DesktopLifecycle, DesktopLifecycleShape>()(
@@ -344,6 +353,12 @@ export const layer = Layer.succeed(
       const environment = yield* DesktopEnvironment.DesktopEnvironment;
       const context = yield* Effect.context<DesktopLifecycleRuntimeServices>();
       const runEffect = Effect.runPromiseWith(context);
+      const preferences = yield* DesktopDevicePreferences;
+      const disablePlugins = (ids: readonly string[]) =>
+        Effect.gen(function* () {
+          if (!(yield* preferences.disablePlugins(ids)))
+            yield* logLifecycleError("visual plugin recovery failed", {});
+        });
       let quitAllowed = false;
       let shutdownInProgress = false;
       yield* electronTheme.onUpdated(() => {
@@ -400,6 +415,8 @@ export const layer = Layer.succeed(
                 yield* relaunchDesktop("profile-restart");
                 return;
               }
+              const target = pluginRecoveryTarget(additionalData, environment);
+              if (target) yield* disablePlugins([target]);
               yield* desktopWindow.activate;
             }).pipe(Effect.withSpan("desktop.lifecycle.secondInstance")),
           );
@@ -409,8 +426,10 @@ export const layer = Layer.succeed(
       // early listener only after this receiver exists, draining one coalesced
       // accepted request synchronously so startup has no lost-control window.
       const earlyProfileStartup = yield* Effect.serviceOption(DesktopDataProfileStartup);
-      if (Option.isSome(earlyProfileStartup) && earlyProfileStartup.value.finishEarlyCapture()) {
-        yield* relaunchDesktop("profile-restart");
+      if (Option.isSome(earlyProfileStartup)) {
+        const pending = earlyProfileStartup.value.finishEarlyCapture();
+        if (pending.disable.length) yield* disablePlugins(pending.disable);
+        if (pending.restart) yield* relaunchDesktop("profile-restart");
       }
       yield* electronApp.on("window-all-closed", () => {
         void runEffect(

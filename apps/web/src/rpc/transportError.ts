@@ -1,4 +1,5 @@
-import { uiText } from "@cafecode/shared/i18n";
+import { behaviorDenialId } from "@cafecode/contracts";
+import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { isCodexHistoryRecoveryRequiredError } from "@cafecode/shared/codexHistorySafety";
 import { isClaudeResponseLimitError } from "@cafecode/shared/claudeResponseLimits";
 
@@ -103,6 +104,8 @@ function isConnectionInterruptedMessage(message: string): boolean {
  */
 export function isIndeterminateTransportError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  // "websocket" is a valid plugin ID and would otherwise look like a disconnect.
+  if (behaviorDenialId(message)) return false;
   const normalized = message.trim();
   return normalized.length > 0 && isConnectionInterruptedMessage(normalized);
 }
@@ -123,7 +126,17 @@ export function sendFailureHasDedicatedControl(message: string): boolean {
  * controls. Connection loss gets fixed actionable copy; every other opaque
  * RPC/provider body uses the operation's fixed fallback, never native prose.
  */
+export function describePolicyDenial(error: unknown, locale?: UiLocale): string | undefined {
+  const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const plugin = behaviorDenialId(detail);
+  return plugin
+    ? uiText("The {plugin} plugin blocked this prompt.", { plugin }, undefined, locale)
+    : undefined;
+}
+
 export function describeSendFailureMessage(error: unknown, fallback: string): string {
+  const refusal = describePolicyDenial(error);
+  if (refusal) return refusal;
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const normalized = message.trim();
   if (error instanceof LocalChatActionError) return normalized.length > 0 ? normalized : fallback;

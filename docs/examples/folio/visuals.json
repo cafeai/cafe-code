@@ -1,0 +1,103 @@
+{
+  "palettes": [
+    {
+      "scheme": "light",
+      "colors": {
+        "canvas": "#fffaf0",
+        "panel": "#f5eddb",
+        "card": "#fffdf7",
+        "sidebar": "#ece3cf",
+        "text": "#272820",
+        "muted": "#645846",
+        "accent": "#a3321b",
+        "highlight": "#195c67"
+      }
+    },
+    {
+      "scheme": "dark",
+      "colors": {
+        "canvas": "#191c1b",
+        "panel": "#212522",
+        "card": "#292f2b",
+        "sidebar": "#151917",
+        "text": "#fff6de",
+        "muted": "#c7bca1",
+        "accent": "#ff9872",
+        "highlight": "#8dd4cf"
+      }
+    }
+  ],
+  "art": [
+    { "id": "paper", "width": 32, "height": 32, "paths": [["none", "M0 31H32", "#8c825920", 1]] }
+  ],
+  "styles": [
+    {
+      "target": "app",
+      "tokens": {
+        "radius": 4,
+        "font-sans": "system",
+        "font-mono": { "family": "Courier Prime", "fallback": "mono" }
+      }
+    },
+    {
+      "target": "app",
+      "scheme": "light",
+      "tokens": {
+        "border-strong": "#916b40",
+        "status-done": "#305f43",
+        "status-done-foreground": "#305f43",
+        "status-attention": "#8d5000",
+        "status-attention-foreground": "#8d5000",
+        "secondary": "#efe6d2"
+      }
+    },
+    {
+      "target": "app",
+      "scheme": "dark",
+      "tokens": {
+        "border-strong": "#a7a486",
+        "status-done": "#9ed1a1",
+        "status-done-foreground": "#9ed1a1",
+        "status-attention": "#ffca70",
+        "status-attention-foreground": "#ffca70",
+        "secondary": "#3a3a2e"
+      }
+    },
+    {
+      "target": "chat",
+      "tokens": { "font-sans": { "family": "Georgia", "fallback": "serif" } },
+      "pattern": { "art": "paper", "size": 32 },
+      "background": { "token": "background" }
+    },
+    {
+      "target": "sentMessage",
+      "within": "chat",
+      "background": { "token": "secondary" },
+      "edge": { "side": "left", "size": 3, "color": { "token": "primary" } }
+    },
+    {
+      "target": "composer",
+      "tokens": { "font-sans": "system" },
+      "border": { "token": "border-strong" }
+    },
+    {
+      "target": "composer",
+      "state": "running",
+      "edge": { "side": "top", "size": 3, "color": { "token": "status-running" } }
+    },
+    { "target": "primaryButton", "within": "composer", "radius": 2 },
+    { "target": "deskTab", "state": "selected", "foreground": { "token": "primary" } },
+    {
+      "target": "sidebarItem",
+      "state": "selected",
+      "edge": { "side": "left", "size": 2, "color": { "token": "primary" } }
+    },
+    { "target": "heading", "foreground": { "token": "primary" } },
+    {
+      "target": "inlineCode",
+      "foreground": { "token": "status-running" },
+      "background": { "token": "card" }
+    },
+    { "target": "keycap", "border": { "token": "border-strong" } }
+  ]
+}

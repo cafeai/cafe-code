@@ -1,4 +1,6 @@
 import {
+  type BehaviorTerminalEvent,
+  type BehaviorTerminalOpen,
   type LocalApi,
   ORCHESTRATION_WS_METHODS,
   type ClientSettingsPatch,
@@ -116,6 +118,23 @@ export interface WsRpcClient {
     readonly respondToInteraction: RpcUnaryMethod<typeof WS_METHODS.providerRespondToInteraction>;
     readonly resolveInteractionUrl: RpcUnaryMethod<typeof WS_METHODS.providerResolveInteractionUrl>;
     readonly getConfig: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetConfig>;
+    readonly openBehaviorTerminal: (
+      input: BehaviorTerminalOpen,
+      onEvent: (event: BehaviorTerminalEvent) => void,
+      onDisconnect: () => void,
+    ) => () => void;
+    readonly controlBehaviorTerminal: RpcUnaryMethod<
+      typeof WS_METHODS.serverControlBehaviorTerminal
+    >;
+    readonly manageBehaviorPlugins: RpcUnaryMethod<typeof WS_METHODS.serverManageBehaviorPlugins>;
+    readonly readBehaviorView: RpcUnaryMethod<typeof WS_METHODS.serverReadBehaviorView>;
+    readonly invokeBehavior: RpcUnaryMethod<typeof WS_METHODS.serverInvokeBehavior>;
+    readonly subscribeBehaviorView: RpcInputStreamMethod<
+      typeof WS_METHODS.serverSubscribeBehaviorView
+    >;
+    readonly subscribeBehaviorPlugins: RpcStreamMethod<
+      typeof WS_METHODS.serverSubscribeBehaviorPlugins
+    >;
     /**
      * Refresh provider snapshots. Pass `{ instanceId }` to refresh a single
      * configured instance; pass no argument (or `{}`) to refresh all.
@@ -445,6 +464,57 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
       signalProcess: (input) =>
         transport.request((client) =>
           client[WS_METHODS.serverSignalProcess](input).pipe(Effect.withTracerEnabled(false)),
+        ),
+      // The click owns exactly one stream. Reconnecting must never spawn
+      // another shell or replay the user's input on a replacement socket.
+      openBehaviorTerminal: (input, onEvent, onDisconnect) =>
+        transport.subscribeOnce(
+          (client) =>
+            client[WS_METHODS.serverOpenBehaviorTerminal](input).pipe(
+              Stream.provideService(References.TracerEnabled, false),
+            ),
+          onEvent,
+          onDisconnect,
+          onDisconnect,
+        ),
+      controlBehaviorTerminal: (input) =>
+        transport.request((client) =>
+          client[WS_METHODS.serverControlBehaviorTerminal](input).pipe(
+            Effect.withTracerEnabled(false),
+            Effect.timeout("5 seconds"),
+          ),
+        ),
+      manageBehaviorPlugins: (input) =>
+        transport.request((client) =>
+          client[WS_METHODS.serverManageBehaviorPlugins](input).pipe(
+            Effect.withTracerEnabled(false),
+          ),
+        ),
+      readBehaviorView: (input) =>
+        transport.request((client) =>
+          client[WS_METHODS.serverReadBehaviorView](input).pipe(Effect.withTracerEnabled(false)),
+        ),
+      invokeBehavior: (input) =>
+        transport.request((client) =>
+          client[WS_METHODS.serverInvokeBehavior](input).pipe(Effect.withTracerEnabled(false)),
+        ),
+      subscribeBehaviorView: (input, listener, options) =>
+        transport.subscribe(
+          (client) =>
+            client[WS_METHODS.serverSubscribeBehaviorView](input).pipe(
+              Stream.provideService(References.TracerEnabled, false),
+            ),
+          listener,
+          { ...options, tag: WS_METHODS.serverSubscribeBehaviorView },
+        ),
+      subscribeBehaviorPlugins: (listener, options) =>
+        transport.subscribe(
+          (client) => client[WS_METHODS.serverSubscribeBehaviorPlugins]({ runtime: 1 }),
+          listener,
+          {
+            ...options,
+            tag: WS_METHODS.serverSubscribeBehaviorPlugins,
+          },
         ),
       subscribeConfig: (listener, options) =>
         transport.subscribe((client) => client[WS_METHODS.subscribeServerConfig]({}), listener, {

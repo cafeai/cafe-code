@@ -39,6 +39,7 @@ import {
   type ReactNode,
 } from "react";
 import { useCommandPaletteStore } from "../commandPaletteStore";
+import { BehaviorCommands, useBehaviorCommandItems } from "../behaviorPlugins/commands";
 import { readEnvironmentApi } from "../environmentApi";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import {
@@ -349,10 +350,12 @@ export function CommandPalette({ children }: { children: ReactNode }) {
 
   return (
     <ComposerHandleContext value={composerHandleRef}>
-      <CommandDialog open={open} onOpenChange={setOpen}>
-        {children}
-        <CommandPaletteDialog />
-      </CommandDialog>
+      <BehaviorCommands>
+        <CommandDialog open={open} onOpenChange={setOpen}>
+          {children}
+          <CommandPaletteDialog />
+        </CommandDialog>
+      </BehaviorCommands>
     </ComposerHandleContext>
   );
 }
@@ -383,6 +386,11 @@ function OpenCommandPaletteDialog() {
   const openIntent = useCommandPaletteStore((store) => store.openIntent);
   const clearOpenIntent = useCommandPaletteStore((store) => store.clearOpenIntent);
   const composerHandleRef = useComposerHandleContext();
+  const restoreComposer = useRef(true);
+  const panelOpened = useCallback(() => {
+    restoreComposer.current = false;
+  }, []);
+  const pluginItems = useBehaviorCommandItems(panelOpened);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const isActionsOnly = deferredQuery.startsWith(">");
@@ -956,7 +964,11 @@ function OpenCommandPaletteDialog() {
     },
   });
 
-  const rootGroups = uiPresentation.buildRootGroups({ actionItems, recentThreadItems });
+  const rootGroups = uiPresentation.buildRootGroups({
+    actionItems,
+    recentThreadItems,
+    pluginItems,
+  });
   const activeGroups = currentView ? currentView.groups : rootGroups;
 
   const filteredGroups = uiPresentation.filterCommandPaletteGroups({
@@ -1495,7 +1507,7 @@ function OpenCommandPaletteDialog() {
       className="overflow-hidden p-0"
       data-testid="command-palette"
       finalFocus={() => {
-        composerHandleRef?.current?.focusAtEnd();
+        if (restoreComposer.current) composerHandleRef?.current?.focusAtEnd();
         return false;
       }}
       onBackdropPointerDown={() => {

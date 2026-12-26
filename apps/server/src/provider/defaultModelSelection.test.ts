@@ -51,6 +51,64 @@ function makeProvider(input: {
   };
 }
 
+describe("approved external providers", () => {
+  const instanceId = ProviderInstanceId.make("lantern");
+  const plugin: ServerProvider = {
+    ...makeProvider({ instanceId, models: ["exact"] }),
+    pluginDriver: {
+      pluginId: instanceId,
+      digest: "f".repeat(64),
+      name: "Lantern",
+      protocol: "acp",
+    },
+  };
+  const core = makeProvider({ instanceId: "codex", models: ["core"] });
+  const settings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    defaultProviderInstanceId: instanceId,
+    providerInstances: {
+      [instanceId]: {
+        driver: plugin.driver,
+        enabled: true,
+        config: { pluginId: instanceId, protocol: "acp" },
+      },
+    },
+  };
+  const run = (providers: ServerProvider[], config = settings) =>
+    Effect.runPromise(resolveNewThreadModelSelection({ settings: config, providers }));
+  it("requires an assignment or explicit default and rejects missing or disabled assignments", async () => {
+    await expect(run([plugin, core], DEFAULT_SERVER_SETTINGS)).resolves.toEqual({
+      instanceId: "codex",
+      model: "core",
+    });
+    await expect(run([plugin], DEFAULT_SERVER_SETTINGS)).rejects.toThrow("No usable provider");
+    await expect(run([plugin, core])).resolves.toEqual({ instanceId, model: "exact" });
+    await expect(run([core])).rejects.toThrow("not configured");
+    await expect(run([{ ...plugin, enabled: false }, core])).rejects.toThrow("unavailable");
+  });
+  it("rejects stale model ids and foreign options for both creation and updates", async () => {
+    const providers = [plugin, core];
+    for (const input of [
+      { model: "retired" },
+      { options: [{ id: "reasoningEffort", value: "high" }] },
+    ]) {
+      await expect(
+        Effect.runPromise(resolveNewThreadModelSelection({ settings, providers, input })),
+      ).rejects.toThrow("does not support");
+      await expect(
+        Effect.runPromise(
+          resolveUpdatedThreadModelSelection({
+            settings,
+            providers,
+            input,
+            currentSelection: { instanceId, model: "exact" },
+          }),
+        ),
+      ).rejects.toThrow("does not support");
+    }
+  });
+});
+
 describe("selectProviderCatalogDefaultModel", () => {
   it("prefers a non-custom model flagged isDefault over earlier models", () => {
     expect(

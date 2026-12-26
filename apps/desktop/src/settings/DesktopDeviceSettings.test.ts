@@ -175,7 +175,15 @@ describe("Desktop 3-tier settings & device keybindings", () => {
             sha256: saved.sha256,
           });
           assert.deepEqual(Option.getOrThrow(yield* prefs.get).enabledRenderPlugins, ["petal"]);
+          const before = Option.getOrThrow(yield* prefs.get);
+          assert.isTrue(yield* prefs.disablePlugins(["*"]));
+          assert.deepEqual(Option.getOrThrow(yield* prefs.get), {
+            ...before,
+            enabledRenderPlugins: [],
+          });
+          assert.isTrue(yield* Effect.isFailure(prefs.set(before, before)));
           yield* fs.writeFileString(devicePreferencesPath, "{");
+          assert.isFalse(yield* prefs.disablePlugins(["*"]));
           assert.deepEqual(yield* prefs.managePlugins(command), {
             kind: "error",
             reason: "unavailable",

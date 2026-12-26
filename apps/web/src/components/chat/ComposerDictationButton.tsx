@@ -185,6 +185,7 @@ export const ComposerDictationButton = memo(function ComposerDictationButton(pro
       {holdMode !== "idle" ? (
         <span
           role="status"
+          data-composer-dictation-status=""
           className="pointer-events-none absolute right-0 bottom-full mb-2 whitespace-nowrap rounded-full border border-border bg-popover px-2.5 py-1 text-2xs font-medium text-popover-foreground shadow-md animate-enter-rise"
         >
           {holdMode === "cancelling"

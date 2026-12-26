@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "cards": [
+    {
+      "id": "journal",
+      "surface": "chat",
+      "title": "Field journal",
+      "simulate": "prompt",
+      "blocks": [
+        {
+          "type": "frame",
+          "style": "sent",
+          "title": "You",
+          "text": "What did we find on the coast?"
+        },
+        {
+          "type": "caption",
+          "text": "At low tide the basalt shelves were dotted with pools of sea lavender."
+        },
+        { "type": "activity", "idle": "Notes saved", "running": "Reading the journal" },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "New note",
+          "text": "Add a sketch of the cove"
+        }
+      ]
+    }
+  ]
+}

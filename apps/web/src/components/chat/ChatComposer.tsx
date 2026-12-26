@@ -32,6 +32,7 @@ import type {
 } from "@cafecode/contracts";
 import {
   CHAT_IMAGE_MAX_BYTES,
+  isPluginProviderAccount,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
@@ -1312,7 +1313,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       providerInstanceEntries,
       providerStatuses,
       explicitSelectedInstanceId,
-    ) ?? ProviderDriverKind.make("codex");
+    ) ??
+    (explicitSelectedInstanceId
+      ? settings.providerInstances?.[explicitSelectedInstanceId]?.driver
+      : undefined) ??
+    ProviderDriverKind.make("codex");
   const selectedProvider: ProviderDriverKind = lockedProvider ?? unlockedSelectedProvider;
   const lockedContinuationGroupKey = useMemo((): string | null => {
     if (!lockedProvider || !activeThread) return null;
@@ -1345,6 +1350,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const selectedInstanceId = useMemo<ProviderInstanceId>(() => {
     return resolveComposerProviderInstance({
       entries: providerInstanceEntries,
+      configuredInstances: settings.providerInstances,
       activeProvider: composerDraft.activeProvider,
       sessionInstanceId: activeThread?.session?.providerInstanceId,
       threadInstanceId: activeThreadModelSelection?.instanceId,
@@ -1365,6 +1371,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     providerInstanceEntries,
     selectedProvider,
     settings.defaultProviderInstanceId,
+    settings.providerInstances,
   ]);
 
   const { modelOptions: composerModelOptions, selectedModel } = useEffectiveComposerModelState({
@@ -1417,6 +1424,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     () => selectedProviderEntry?.snapshot ?? null,
     [selectedProviderEntry],
   );
+  const pluginAccount =
+    Boolean(selectedProviderStatus?.pluginDriver) ||
+    isPluginProviderAccount(settings.providerInstances?.[selectedInstanceId]?.config);
+  const unavailableSelection =
+    selectedProviderStatus?.availability === "unavailable" ||
+    (pluginAccount &&
+      (!selectedProviderStatus?.pluginDriver ||
+        !selectedProviderStatus.enabled ||
+        !selectedProviderStatus.installed ||
+        !selectedProviderStatus.models.some((model) => model.slug === selectedModel)));
+  const providerIssue = unavailableSelection
+    ? uiText(
+        "This provider or model is unavailable. Your selection is saved.",
+        undefined,
+        undefined,
+        uiLocale,
+      )
+    : pluginAccount && (composerFiles.length > 0 || composerImages.length > 0)
+      ? uiText(
+          "This provider accepts text only. Remove attachments before sending.",
+          undefined,
+          undefined,
+          uiLocale,
+        )
+      : null;
   // Priority belongs to the effective picker account, not the last saved
   // session. Reset on a switch so returning to an account cannot revive a
   // hidden urgency setting; queue snapshots keep their already captured value.
@@ -3001,7 +3033,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const runSubmitComposer = useCallback(
     async (event?: { preventDefault: () => void }) => {
-      if (blockedComposerAttachments || props.queueEditing) {
+      if (providerIssue || blockedComposerAttachments || props.queueEditing) {
         event?.preventDefault();
         return;
       }
@@ -3026,6 +3058,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       requestComposerEditorFocus,
       settlePostSubmitInterruptGuard,
       blockedComposerAttachments,
+      providerIssue,
       props.queueEditing,
     ],
   );
@@ -3051,7 +3084,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const runSteerComposer = useCallback(
     async (event?: { preventDefault: () => void }) => {
-      if (blockedComposerAttachments || props.queueEditing) {
+      if (providerIssue || blockedComposerAttachments || props.queueEditing) {
         event?.preventDefault();
         return;
       }
@@ -3072,6 +3105,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onSteer,
       requestComposerEditorFocus,
       blockedComposerAttachments,
+      providerIssue,
       props.queueEditing,
     ],
   );
@@ -4318,7 +4352,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             )}
           >
             {composerMenuOpen && !isComposerApprovalState && (
-              <div className="absolute inset-x-0 bottom-full z-20 mb-2 origin-bottom animate-enter-rise px-1">
+              <div
+                data-composer-suggestions=""
+                className="absolute inset-x-0 bottom-full z-20 mb-2 origin-bottom animate-enter-rise px-1"
+              >
                 <ComposerCommandMenu
                   items={composerMenuItems}
                   isLoading={isComposerMenuLoading}
@@ -4356,6 +4393,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             )}
 
+            {providerIssue ? (
+              <p role="status" className="mb-2 text-xs text-muted-foreground">
+                {providerIssue}
+              </p>
+            ) : null}
             {props.queueEditing ? (
               <div className="mb-2 flex animate-enter-rise flex-wrap items-center gap-2 rounded-lg border border-border p-2 text-xs">
                 <span className="grow">
@@ -4635,7 +4677,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <ComposerAttachImageButton
                   preserveComposerFocusOnPointerDown
-                  disabled={pendingUserInputs.length > 0 || activeThreadId === null}
+                  disabled={
+                    pluginAccount || pendingUserInputs.length > 0 || activeThreadId === null
+                  }
                   onClick={openComposerImagePicker}
                 />
                 <ComposerConnectors
@@ -4772,7 +4816,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   isQueueEditing={props.queueEditing ?? false}
                   isConnecting={isConnecting}
                   isEnvironmentUnavailable={environmentUnavailable !== null}
-                  hasSendableContent={composerSendState.hasSendableContent}
+                  hasSendableContent={composerSendState.hasSendableContent && !providerIssue}
                   postSubmitInterruptGuardActive={postSubmitInterruptGuardActive}
                   pendingStatusLabel={composerPendingStatusLabel}
                   dictationAction={renderComposerDictationButton()}

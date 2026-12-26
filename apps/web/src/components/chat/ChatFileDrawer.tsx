@@ -6,28 +6,14 @@ import {
   Code2,
   Copy,
   Download,
-  Expand,
   ExternalLink,
   FileArchive,
   FileText,
   FolderOpen,
   LoaderCircle,
-  Shrink,
   WrapText,
-  X,
-  type LucideIcon,
 } from "lucide-react";
-import {
-  Component,
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useUiLocale } from "~/i18n";
 import { updateDevicePreferences, useDevicePreferences } from "../../hooks/devicePreferencesState";
 import { getLocalShellCapabilities } from "../../localCapabilities";
@@ -36,6 +22,12 @@ import {
   type FileAttachmentErrorCode,
 } from "../../attachments/fileAttachmentErrors";
 import { Button } from "../ui/button";
+import {
+  ChatPanelFrame,
+  PanelIconButton,
+  PanelBoundary,
+  type PanelControls,
+} from "./ChatPanelHost";
 import { toastManager } from "../ui/toast";
 import { useFileLabels } from "./ChatFileLink";
 import { ChatFileDocument } from "./ChatFileDocument";
@@ -55,35 +47,7 @@ const Pdf = lazy(() => import("./ChatFilePdf"));
 interface Props {
   file: ChatFileSelection;
   initialOutside: Extract<ChatFileTarget, { kind: "outside-workspace" }> | undefined;
-  expanded: boolean;
-  narrow: boolean;
-  toggleExpanded: () => void;
-  close: () => void;
-}
-
-function IconButton({
-  label,
-  icon: Icon,
-  onClick,
-  disabled = false,
-}: {
-  label: string;
-  icon: LucideIcon;
-  onClick: () => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <Icon aria-hidden />
-    </Button>
-  );
+  controls: PanelControls;
 }
 
 function FileMedia({
@@ -142,18 +106,6 @@ function FileMedia({
   );
 }
 
-// Bad documents and unavailable viewer chunks are local failures. Keep the
-// toolbar, original download and chat mounted even if a renderer throws.
-class ViewerBoundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
-  override state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  override render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
-}
-
 function Loading() {
   const locale = useUiLocale();
   return (
@@ -167,15 +119,7 @@ function Loading() {
   );
 }
 
-function DrawerContent({
-  file,
-  initialOutside,
-  expanded,
-  narrow,
-  toggleExpanded,
-  close,
-  retry,
-}: Props & { retry: () => void }) {
+function DrawerContent({ file, initialOutside, controls, retry }: Props & { retry: () => void }) {
   const locale = useUiLocale();
   const labels = useFileLabels();
   const local = getLocalShellCapabilities(file.environmentId);
@@ -191,10 +135,8 @@ function DrawerContent({
     null,
   );
   const activity = useRef<AbortController | null>(null);
-  const panel = useRef<HTMLElement>(null);
   const fail = useCallback(() => setFailure("invalid-preview"), []);
   useLayoutEffect(() => {
-    panel.current?.focus({ preventScroll: true });
     const controller = new AbortController();
     activity.current = controller;
     return () => {
@@ -411,22 +353,11 @@ function DrawerContent({
     return unavailable;
   };
   return (
-    <aside
-      className="no-drag flex min-h-0 flex-1 flex-col bg-card text-foreground outline-none"
-      data-chat-file-preview=""
-      tabIndex={-1}
-      ref={panel}
-      aria-label={uiText("File preview", undefined, undefined, locale)}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented && !document.fullscreenElement) {
-          event.stopPropagation();
-          event.preventDefault();
-          close();
-        }
-      }}
-    >
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+    <ChatPanelFrame
+      controls={controls}
+      label={uiText("File preview", undefined, undefined, locale)}
+      header={
+        <>
           <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0">
             <h2 className="truncate text-sm font-medium" title={info?.path}>
@@ -456,24 +387,9 @@ function DrawerContent({
               </p>
             ) : null}
           </div>
-        </div>
-        {!narrow ? (
-          <IconButton
-            icon={expanded ? Shrink : Expand}
-            label={
-              expanded
-                ? uiText("Restore preview", undefined, undefined, locale)
-                : uiText("Expand preview", undefined, undefined, locale)
-            }
-            onClick={toggleExpanded}
-          />
-        ) : null}
-        <IconButton
-          icon={X}
-          label={uiText("Close preview", undefined, undefined, locale)}
-          onClick={close}
-        />
-      </header>
+        </>
+      }
+    >
       {info ? (
         <div className="@container/file-tools flex flex-wrap items-center justify-end gap-1 border-b border-border-subtle bg-muted/25 px-3 py-1.5">
           {view?.kind === "html" || view?.kind === "markdown" ? (
@@ -519,7 +435,7 @@ function DrawerContent({
             </Button>
           ) : null}
           {local.canOpenLocalEditor && (!outside || view) ? (
-            <IconButton
+            <PanelIconButton
               disabled={busy}
               icon={ExternalLink}
               label={labels.external}
@@ -527,14 +443,14 @@ function DrawerContent({
             />
           ) : null}
           {local.canOpenLocalPath ? (
-            <IconButton
+            <PanelIconButton
               disabled={busy}
               icon={FolderOpen}
               label={labels.reveal}
               onClick={() => void act("reveal")}
             />
           ) : null}
-          <IconButton
+          <PanelIconButton
             disabled={busy}
             icon={copied ? Check : Copy}
             label={labels.copy}
@@ -545,7 +461,7 @@ function DrawerContent({
           view?.kind !== "large" &&
           view?.kind !== "invalid" &&
           failure !== "invalid-preview" ? (
-            <IconButton
+            <PanelIconButton
               disabled={downloadDisabled}
               icon={Download}
               label={labels.download}
@@ -575,9 +491,10 @@ function DrawerContent({
         key={source ? "source" : "preview"}
         className="min-h-0 flex-1 overflow-auto overscroll-contain"
       >
-        <ViewerBoundary fallback={unavailable}>{render()}</ViewerBoundary>
+        {/* Keep the toolbar and download mounted even if a viewer chunk fails. */}
+        <PanelBoundary fallback={unavailable}>{render()}</PanelBoundary>
       </div>
-    </aside>
+    </ChatPanelFrame>
   );
 }
 

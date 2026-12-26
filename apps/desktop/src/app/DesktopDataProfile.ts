@@ -5,13 +5,15 @@ import * as Context from "effect/Context";
 import {
   acceptsDesktopRestartRequest,
   createDesktopRestartRequest,
+  pluginRecoveryRequest,
+  pluginRecoveryTarget,
   DESKTOP_RESTART_EXISTING_FLAG,
 } from "./DesktopProfileControl.ts";
 
 export interface DesktopDataProfileStartupShape {
-  /** Atomically stop early capture and take its one coalesced control request.
+  /** Atomically stop early capture and drain validated control requests.
    * Lifecycle calls this only after installing its ordinary native listener. */
-  readonly finishEarlyCapture: () => boolean;
+  readonly finishEarlyCapture: () => { restart: boolean; disable: readonly string[] };
 }
 
 export class DesktopDataProfileStartup extends Context.Service<
@@ -62,12 +64,20 @@ export async function initializeDesktopDataProfile<A>(
   let stopEarlyCapture: (() => void) | undefined;
   let captureFinished = false;
   let pendingRestart = false;
+  const recovery = pluginRecoveryRequest(environment, input.argv);
+  const disable = new Set<string>();
+  function captureRecovery(request: unknown) {
+    const id = pluginRecoveryTarget(request, environment);
+    if (id === "*" || (id && disable.size < 64)) disable.add(id);
+  }
+  captureRecovery(recovery);
   const finishEarlyCapture = () => {
-    if (captureFinished) return false;
+    if (captureFinished) return { restart: false, disable: [] };
     captureFinished = true;
     stopEarlyCapture?.();
     stopEarlyCapture = undefined;
-    const pending = pendingRestart;
+    const pending = { restart: pendingRestart, disable: [...disable] };
+    disable.clear();
     pendingRestart = false;
     return pending;
   };
@@ -86,16 +96,20 @@ export async function initializeDesktopDataProfile<A>(
     }
 
     // A same-profile restart can arrive while foundation construction is still
-    // awaiting IO. Retain only one validated Boolean, never arbitrary argv or
+    // awaiting IO. Retain only a bit and bounded plugin IDs, never argv or
     // received objects, and drain it after the lifecycle listener is installed.
     stopEarlyCapture = native.onSecondInstance((additionalData) => {
-      if (!captureFinished && acceptsDesktopRestartRequest(additionalData, environment)) {
+      if (captureFinished) return;
+      captureRecovery(additionalData);
+      if (acceptsDesktopRestartRequest(additionalData, environment)) {
         pendingRestart = true;
       }
     });
-    const request = input.argv.includes(DESKTOP_RESTART_EXISTING_FLAG)
-      ? createDesktopRestartRequest(environment)
-      : undefined;
+    const request =
+      recovery ??
+      (input.argv.includes(DESKTOP_RESTART_EXISTING_FLAG)
+        ? createDesktopRestartRequest(environment)
+        : undefined);
     if (!native.requestSingleInstanceLock(request)) {
       finishEarlyCapture();
       native.quit();

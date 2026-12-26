@@ -1,4 +1,5 @@
-import { VisualLayers, useVisualSignals } from "~/renderPlugins/useRenderSlot";
+import { PluginViews } from "~/renderPlugins/PluginViews";
+import { VisualLayers, useVisualSignals, usePluginLayout } from "~/renderPlugins/useRenderSlot";
 import { deriveTurnActivity, useCompactionPulse } from "~/renderPlugins/turnActivity";
 import { useQuotaWarning } from "~/renderPlugins/quotaWarning";
 import { visualState } from "~/renderPlugins/visualState";
@@ -358,6 +359,7 @@ import {
 } from "../lib/serverFollowUpQueue";
 import {
   describeSendFailureMessage,
+  describePolicyDenial,
   LocalChatActionError,
   isIndeterminateTransportError,
   sanitizeThreadErrorMessage,
@@ -7616,7 +7618,7 @@ export default function ChatView(props: ChatViewProps) {
       const reason =
         !uncertain && err instanceof LocalChatActionError && err.message.trim().length > 0
           ? err.message.trim()
-          : undefined;
+          : describePolicyDenial(err, uiLocale);
       const message: ChatMessage = {
         id: messageIdForSend,
         role: "user",
@@ -10600,6 +10602,8 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const requestedSignals = useVisualSignals();
+  const { composer } = usePluginLayout();
+  const composerAtTop = composer === "top" && !isMobile && !hasOnScreenKeyboard;
   // Only fold detailed activity if a currently enabled plugin uses it. Token
   // deltas leave the activity window and work log unchanged.
   const visualTurnId =
@@ -10662,9 +10666,14 @@ export default function ChatView(props: ChatViewProps) {
       subagentPolicyEntries,
       providerStatuses,
       subagentPolicyExplicitInstanceId,
-    ) ?? ProviderDriverKind.make("codex");
+    ) ??
+    (subagentPolicyExplicitInstanceId
+      ? settings.providerInstances?.[subagentPolicyExplicitInstanceId]?.driver
+      : undefined) ??
+    ProviderDriverKind.make("codex");
   const subagentPolicyInstanceId = resolveComposerProviderInstance({
     entries: subagentPolicyEntries,
+    configuredInstances: settings.providerInstances,
     activeProvider: composerActiveProvider,
     sessionInstanceId: activeThread?.session?.providerInstanceId,
     threadInstanceId: activeThread?.modelSelection.instanceId,
@@ -11127,6 +11136,16 @@ export default function ChatView(props: ChatViewProps) {
         threadId={activeThread.id}
         visible={pane.visible}
         preview={settings.previewChatFiles}
+        pane={{
+          active: pane.active,
+          focusComposer,
+          toggleSidebar: sidebarContext?.toggleSidebar,
+          facts: {
+            provider: sessionRailProviderStatus?.displayName ?? subagentPolicyDriver,
+            model: sessionRailSelectedModel,
+            status: chatActivity?.label ?? null,
+          },
+        }}
       >
         {/* Chat column */}
         <div
@@ -11138,8 +11157,12 @@ export default function ChatView(props: ChatViewProps) {
         >
           {/* Provider health must not resize the independently docked Tasks panel. */}
           <ProviderStatusBanner status={activeProviderStatus} />
-          {/* Messages Wrapper */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <PluginViews placement="chat" running={phase === "running"} />
+          {/* Move the wrapper without remounting either the list or editor. */}
+          <div
+            data-chat-messages=""
+            className={cn("relative flex min-h-0 flex-1 flex-col", composerAtTop && "order-last")}
+          >
             {visualizations.failed ? (
               <div className="flex shrink-0 items-center justify-center gap-2 py-1 text-xs text-muted-foreground">
                 {visualizations.failed ? (
@@ -11256,7 +11279,11 @@ export default function ChatView(props: ChatViewProps) {
           {/* Mobile browsers can already exclude the system nav bar from the
               viewport while reporting safe-area-inset-bottom. Adding that inset
               here would leave phantom space beneath the composer. */}
-          <div className="pb-2 pt-1 pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] md:pb-4 md:pt-2">
+          <div
+            data-composer-dock={composerAtTop ? "top" : "bottom"}
+            className="pb-2 pt-1 pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] md:pb-4 md:pt-2"
+          >
+            <PluginViews placement="composer" running={phase === "running"} />
             {codexRecovery && !sessionRailVisible ? (
               <div className="mx-auto mb-2 max-w-208">
                 <CodexRecoveryNotice
@@ -11412,6 +11439,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {sessionRailVisible ? (
               <SessionRail
+                docked
                 isTurnRunning={phase === "running"}
                 visualState={paneVisualState}
                 codexRecovery={codexRecovery}
