@@ -27,8 +27,18 @@ describe("workflow presentation contract", () => {
       ],
       truncated: false,
     };
+    const geminiInput = {
+      ...provenance,
+      source: "gemini-workflow-record" as const,
+      name: "Audit",
+      phases: [{ index: 1, title: "Wave 1" }],
+      agents: [{ index: 1, phaseIndex: 1, label: "Audit 01", status: "running" as const }],
+      truncated: false,
+    };
     expect(decode(input)).toEqual(input);
+    expect(decode(geminiInput)).toEqual(geminiInput);
     expect(decode(provenance)).toEqual(provenance);
+    expect(() => decode({ ...provenance, source: "unknown-source" })).toThrow();
   });
   it.each([
     { phases: [] },

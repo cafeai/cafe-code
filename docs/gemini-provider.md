@@ -46,6 +46,8 @@ With Antigravity CLI 1.5.10 or newer, Cafe shows background replies in the main 
 
 With Antigravity CLI 1.5.28 or newer and a matching native record format, **Tasks** shows the individual subagents Gemini launches. Each row uses the child's assigned role and follows its native working or waiting state across turns. Idle children leave the active roster and stay in the turn's history. A child can wake and return to the roster. Open a row to see its recorded status. Cafe starts tracking from a launch it observes on the current native connection.
 
+With Antigravity CLI 1.5.28 or newer and a matching local workflow record, **Tasks → Workflows** shows observed `run_workflow` phases, agents, and live status for launches observed on the current native connection. These workflow cards are read-only observations; if no matching workflow record is available, Cafe falls back to the ordinary reported tool row.
+
 Cafe checks the current Gemini process for foreground work, open tools, and pending input before closing a chat for inactivity. A finished foreground response can leave those tools active. Explicit Stop still cancels the session. A fresh Gemini session gets a new Cafe management MCP connection, even when it resumes the same conversation.
 
 **Settings → Usage** and **Atrium → Usage & Cost** include Gemini tokens from qualifying Antigravity CLI prompt responses. A response reports input, output, and, when present, cached reads and thinking tokens. Cached reads count toward input, and thinking counts toward output. Reports from overlapping steering requests cover the final response only, so Cafe marks that accounting as partial. Context-window occupancy remains in the chat’s Context window panel.

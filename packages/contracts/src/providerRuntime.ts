@@ -919,6 +919,7 @@ const WorkflowCounter = NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.M
 export const RuntimeWorkflowPresentation = Schema.Struct({
   runtimeId: SubagentRuntimeId,
   providerInstanceId: ProviderInstanceId,
+  source: Schema.optional(Schema.Literal("gemini-workflow-record")),
   name: Schema.optional(WorkflowLabel),
   phases: Schema.optional(
     Schema.Array(

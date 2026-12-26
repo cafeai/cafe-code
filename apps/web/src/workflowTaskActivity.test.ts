@@ -269,4 +269,42 @@ describe("received workflow task reconstruction", () => {
       expect(deriveWorkflowTasks({ ...context, activities: [invalidActivity] })).toEqual([]);
     }
   });
+
+  it("uses Gemini workflow as the fallback title and retains gemini-workflow-record source across progress frames", () => {
+    const geminiStart = activity(1, "task.started", {
+      workflow: {
+        runtimeId,
+        providerInstanceId,
+        source: "gemini-workflow-record",
+        phases: [],
+        agents: [],
+      },
+    });
+    const geminiProgress = activity(2, "task.progress", {
+      workflow: {
+        runtimeId,
+        providerInstanceId,
+        phases: [{ index: 1, title: "Discovery" }],
+        agents: [{ index: 1, phaseIndex: 1, label: "auditor", status: "running" }],
+      },
+    });
+    const [derived] = deriveWorkflowTasks({
+      ...context,
+      activities: [geminiStart, geminiProgress],
+    });
+    expect(derived).toMatchObject({
+      title: "Gemini workflow",
+      workflow: {
+        source: "gemini-workflow-record",
+        phases: [{ index: 1, title: "Discovery" }],
+      },
+    });
+
+    const claudeStart = activity(1, "task.started", {
+      workflow: { runtimeId, providerInstanceId, phases: [], agents: [] },
+    });
+    expect(deriveWorkflowTasks({ ...context, activities: [claudeStart] })[0]?.title).toBe(
+      "Claude workflow",
+    );
+  });
 });

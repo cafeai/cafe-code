@@ -31,10 +31,16 @@ import { ServerConfig } from "../../config.ts";
 import { fileAttachmentStoragePaths, storeFileAttachment } from "../../fileAttachmentStore.ts";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
 import * as GeminiRecords from "../acp/GeminiSubagentRecords.ts";
+import * as GeminiWorkflowRecords from "../acp/GeminiWorkflowRecords.ts";
 import {
   updateGeminiSubagentFixtureStatus,
   writeGeminiSubagentFixture,
 } from "../testUtils/geminiSubagentRecords.ts";
+import {
+  upsertGeminiWorkflowFixtureStep,
+  upsertGeminiWorkflowFixtureSummary,
+  writeGeminiWorkflowFixture,
+} from "../testUtils/geminiWorkflowRecords.ts";
 import { makeGeminiAdapter } from "./GeminiAdapter.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), {
@@ -970,6 +976,220 @@ it.live(
       yield* adapter.stopSession(threadId);
       assert.lengthOf(read.mock.calls, 0);
     }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "observes live Gemini workflow records across turn settlement and blocks idle reap until completion",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const geminiDir = path.join(config.stateDir, "private-gemini");
+      const sessionId = "00000000-0000-4000-8000-000000000021";
+      const childA = "00000000-0000-4000-8000-000000000022";
+      const childB = "00000000-0000-4000-8000-000000000023";
+      yield* Effect.sync(() =>
+        writeGeminiWorkflowFixture({
+          geminiDir,
+          sessionId,
+          steps: [
+            {
+              stepIndex: 10,
+              callId: "call_wf_1",
+              stepStatus: 2,
+              headerTitle: "Audit sections workflow",
+              badgeText: "Running",
+              blocks: [
+                { kind: "markdown", text: "### Discovery" },
+                { kind: "agent", childId: childA, label: "auditor", subtitle: "Running · self" },
+              ],
+            },
+            {
+              stepIndex: 11,
+              callId: "call_wf_2",
+              stepStatus: 2,
+              headerTitle: "Pre-settle workflow",
+              badgeText: "Running",
+              blocks: [
+                { kind: "markdown", text: "### Verify" },
+                { kind: "agent", childId: childB, label: "verifier", subtitle: "Running · flash" },
+              ],
+            },
+          ],
+          summaries: [
+            { childId: childA, status: "CASCADE_RUN_STATUS_RUNNING", agentName: "self" },
+            { childId: childB, status: "CASCADE_RUN_STATUS_RUNNING", agentName: "flash" },
+          ],
+        }),
+      );
+      const { adapter, threadId, instanceId, start } = yield* makeFixtureAdapter(
+        {
+          CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.28",
+          CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION: sessionId,
+        },
+        geminiDir,
+      );
+      const received = yield* Queue.unbounded<void>();
+      const events: ProviderRuntimeEvent[] = [];
+      yield* Stream.runForEach(adapter.streamEvents, (event) => {
+        events.push(event);
+        return Queue.offer(received, undefined);
+      }).pipe(Effect.forkScoped({ startImmediately: true }));
+      const until = (condition: () => boolean) =>
+        Effect.gen(function* () {
+          while (!condition()) yield* Queue.take(received);
+        });
+      const workflowsFor = (callId: string) =>
+        events.filter(
+          (
+            event,
+          ): event is Extract<
+            ProviderRuntimeEvent,
+            { readonly type: "task.started" | "task.progress" | "task.completed" }
+          > =>
+            (event.type === "task.started" ||
+              event.type === "task.progress" ||
+              event.type === "task.completed") &&
+            event.payload.taskId === callId,
+        );
+
+      const opened = yield* adapter.startSession(start);
+      if (!opened.subagentRuntimeId) throw new Error("Expected a Gemini runtime owner.");
+
+      // Turn 1 starts call_wf_1 and settles immediately while call_wf_1 runs in background.
+      const turn1 = yield* adapter.sendTurn({ threadId, input: "Launch background workflow" });
+      yield* until(() => workflowsFor("call_wf_1").some((e) => e.type === "task.started"));
+      const started1 = workflowsFor("call_wf_1")[0]!;
+      assert.equal(started1.providerInstanceId, instanceId);
+      assert.equal(started1.subagentRuntimeId, opened.subagentRuntimeId);
+      assert.equal(started1.turnId, turn1.turnId);
+      assert.equal(started1.payload.workflow?.source, "gemini-workflow-record");
+      assert.equal(started1.payload.workflow?.name, "Audit sections");
+      assert.deepEqual(started1.payload.workflow?.agents, [
+        { index: 1, phaseIndex: 1, label: "auditor", model: "self", status: "running" },
+      ]);
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+
+      // Progress update emitted when SQLite workflow snapshot advances.
+      yield* Effect.sync(() => {
+        upsertGeminiWorkflowFixtureSummary({
+          geminiDir,
+          summary: {
+            childId: childA,
+            status: "CASCADE_RUN_STATUS_IDLE",
+            notFullyIdle: 0,
+            agentName: "self",
+          },
+        });
+        upsertGeminiWorkflowFixtureStep({
+          geminiDir,
+          sessionId,
+          step: {
+            stepIndex: 10,
+            callId: "call_wf_1",
+            stepStatus: 2,
+            headerTitle: "Audit sections workflow",
+            badgeText: "Running",
+            blocks: [
+              { kind: "markdown", text: "### Discovery" },
+              { kind: "agent", childId: childA, label: "auditor", subtitle: "Done · self" },
+            ],
+          },
+        });
+      });
+      yield* until(() => workflowsFor("call_wf_1").some((e) => e.type === "task.progress"));
+
+      // Turn 2 opens call_wf_2 and waits on fixture-approval so workflow start publishes before settle.
+      const turn2 = yield* adapter.sendTurn({ threadId, input: "Launch workflow before settle" });
+      const turn2Approval = () =>
+        events.find((e) => e.type === "request.opened" && e.turnId === turn2.turnId)?.requestId;
+      yield* until(
+        () =>
+          turn2Approval() !== undefined &&
+          workflowsFor("call_wf_2").some((e) => e.type === "task.started"),
+      );
+      yield* adapter.respondToRequest(threadId, ApprovalRequestId.make(turn2Approval()!), "accept");
+      yield* until(() =>
+        events.some((e) => e.type === "turn.completed" && e.turnId === turn2.turnId),
+      );
+      // Because call_wf_2 was already published before turn 2 settled, no detached tool fallback was emitted.
+      assert.isFalse(
+        events.some(
+          (e) =>
+            e.type === "item.updated" &&
+            e.turnId === turn2.turnId &&
+            e.itemId === "call_wf_2" &&
+            (e.payload.data as Record<string, unknown> | undefined)?.geminiDetachedToolVersion ===
+              1,
+        ),
+      );
+
+      // Complete both workflows in SQLite and close both ACP tool calls.
+      yield* Effect.sync(() => {
+        upsertGeminiWorkflowFixtureStep({
+          geminiDir,
+          sessionId,
+          step: { stepIndex: 10, callId: "call_wf_1", stepStatus: 3, badgeText: "Completed" },
+        });
+        upsertGeminiWorkflowFixtureStep({
+          geminiDir,
+          sessionId,
+          step: { stepIndex: 11, callId: "call_wf_2", stepStatus: 3, badgeText: "Completed" },
+        });
+      });
+      const turn3 = yield* adapter.sendTurn({ threadId, input: "Complete workflows" });
+      yield* until(
+        () =>
+          events.some((e) => e.type === "turn.completed" && e.turnId === turn3.turnId) &&
+          workflowsFor("call_wf_1").some((e) => e.type === "task.completed") &&
+          workflowsFor("call_wf_2").some((e) => e.type === "task.completed"),
+      );
+      assert.isTrue(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      assert.isFalse(yield* adapter.hasSession(threadId));
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live("does not poll Gemini workflow records on runtimes older than 1.5.28", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    const { adapter, threadId, start } = yield* makeFixtureAdapter(
+      {
+        CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.27",
+        CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION: "00000000-0000-4000-8000-000000000024",
+      },
+      path.join(config.stateDir, "private-gemini"),
+    );
+    const read = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        vi.spyOn(GeminiWorkflowRecords, "readGeminiWorkflowRecords").mockResolvedValue([]),
+      ),
+      (spy) => Effect.sync(() => void spy.mockRestore()),
+    );
+    const events: ProviderRuntimeEvent[] = [];
+    let completedTurns = 0;
+    const turn1Completed = yield* Deferred.make<void>();
+    const twoTurnsCompleted = yield* Deferred.make<void>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        events.push(event);
+        if (event.type === "turn.completed") {
+          completedTurns += 1;
+          if (completedTurns === 1) yield* Deferred.succeed(turn1Completed, undefined);
+          if (completedTurns >= 2) yield* Deferred.succeed(twoTurnsCompleted, undefined);
+        }
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* adapter.startSession(start);
+    yield* adapter.sendTurn({ threadId, input: "Launch background workflow" });
+    yield* Deferred.await(turn1Completed);
+    yield* adapter.sendTurn({ threadId, input: "Complete workflows" });
+    yield* Deferred.await(twoTurnsCompleted);
+    yield* adapter.stopSession(threadId);
+    assert.isTrue(
+      events.some((event) => event.type === "item.completed" && event.itemId === "call_wf_1"),
+    );
+    assert.isFalse(events.some((event) => event.type === "task.started"));
+    assert.lengthOf(read.mock.calls, 0);
+  }).pipe(Effect.provide(configLayer)),
 );
 
 it.live(

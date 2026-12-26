@@ -780,6 +780,85 @@ describe("Claude priority and exact task controls", () => {
     });
   }
 
+  it("renders read-only Gemini workflow cards without Claude placeholder fields and shows Antigravity telemetry copy", async () => {
+    const geminiWorkflow = {
+      runtimeId: workflow.runtimeId,
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      source: "gemini-workflow-record" as const,
+      name: "Audit sections",
+      phases: [{ index: 1, title: "Discovery" }],
+      agents: [
+        {
+          index: 1,
+          phaseIndex: 1,
+          label: "auditor-with-model",
+          model: "self",
+          status: "running" as const,
+        },
+        {
+          index: 2,
+          phaseIndex: 1,
+          label: "auditor-no-model",
+          status: "completed" as const,
+        },
+      ],
+    };
+    const geminiStart: OrchestrationThreadActivity = {
+      id: EventId.make("gemini-wf-browser-1"),
+      kind: "task.started",
+      sequence: 1,
+      tone: "info",
+      summary: "Workflow task started",
+      turnId,
+      createdAt: "2026-10-09T00:00:01.000Z",
+      payload: {
+        taskId: "call_gemini_wf",
+        taskType: "workflow",
+        detail: "Audit sections",
+        workflow: geminiWorkflow,
+      },
+    };
+    const view = await render(
+      <ProviderTasks
+        context={{
+          environmentId,
+          threadId,
+          providerInstanceId: geminiWorkflow.providerInstanceId,
+          runtimeSession: {
+            orchestrationStatus: "running",
+            subagentRuntimeId: geminiWorkflow.runtimeId,
+          },
+          activities: [geminiStart],
+        }}
+      />,
+    );
+    await expect
+      .element(page.getByRole("article", { name: "Workflow: Audit sections" }))
+      .toBeVisible();
+    // Title and identical description must not duplicate.
+    await expect.element(page.getByText("Audit sections", { exact: true })).toHaveLength(1);
+    await expect.element(page.getByText("self", { exact: true })).toBeVisible();
+    expect(document.querySelectorAll("[data-workflow-agent-model]")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-workflow-agent-usage]")).toHaveLength(0);
+    await expect.element(page.getByText("Model unavailable")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Tokens unavailable")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Duration unavailable")).not.toBeInTheDocument();
+
+    const tip = page.getByRole("button", { name: "About workflow telemetry" });
+    tip.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(
+        page.getByText(
+          "Phases, agents, and status are observed from the local Antigravity workflow record.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await view.unmount();
+  });
+
   it("renders bounded non-agent native task controls with accessible pagination and authoritative removal", async () => {
     const context: ProviderTasksContext = {
       environmentId,

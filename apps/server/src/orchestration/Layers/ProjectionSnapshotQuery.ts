@@ -844,8 +844,20 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       LEFT JOIN known_native_agent_bindings AS anchor
         ON anchor.thread_id = work.thread_id AND anchor.runtime_id = work.runtime_id
           AND anchor.work_id = work.work_id AND work.lane = 'task' AND work.is_agent = 1
-      WHERE anchor.activity_id IS NULL OR
-        (anchor.source_current = 1 AND COALESCE(anchor.turn_id, '') = work.turn_id)
+      WHERE (anchor.activity_id IS NULL OR
+        (anchor.source_current = 1 AND COALESCE(anchor.turn_id, '') = work.turn_id))
+        AND NOT (
+          work.lane = 'tool'
+          AND EXISTS (
+            SELECT 1 FROM current_live_work AS task_work
+            WHERE task_work.thread_id = work.thread_id
+              AND task_work.runtime_id = work.runtime_id
+              AND task_work.turn_id = work.turn_id
+              AND task_work.lane = 'task'
+              AND task_work.is_agent = 0
+              AND task_work.work_id = work.work_id
+          )
+        )
     )`;
   const listLiveWorkRows = SqlSchema.findAll({
     Request: Schema.NullOr(ThreadId),

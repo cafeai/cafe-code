@@ -61,7 +61,7 @@
   },
   " · Fallback: {value0}": {
     "message": " · Fallback: {value0}",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:88"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:91"]
   },
   " · GPU": {
     "message": " · GPU",
@@ -69,7 +69,7 @@
   },
   " · {count, plural, one {# task} other {# tasks}}": {
     "message": " · {count, plural, one {# task} other {# tasks}}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:219"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:224"]
   },
   "\"{title}\"": {
     "message": "\"{title}\"",
@@ -213,7 +213,7 @@
   },
   "<slot1></slot1>/<slot3></slot3> reported agents done": {
     "message": "<slot1></slot1>/<slot3></slot3> reported agents done",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:216"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:234"]
   },
   "<slot1></slot1>Checking the pairing link…": {
     "message": "<slot1></slot1>Checking the pairing link…",
@@ -410,7 +410,7 @@
   },
   "About workflow telemetry": {
     "message": "About workflow telemetry",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:164"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:175"]
   },
   "About {app}": {
     "message": "About {app}",
@@ -573,7 +573,7 @@
   },
   "Active provider tasks": {
     "message": "Active provider tasks",
-    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:237"]
+    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:250"]
   },
   "Active steer retried as next turn": {
     "message": "Active steer retried as next turn",
@@ -828,7 +828,7 @@
   },
   "Agent {value0}": {
     "message": "Agent {value0}",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:76"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:78"]
   },
   "Agent-tool concurrency limit": {
     "message": "Agent-tool concurrency limit",
@@ -844,7 +844,7 @@
   },
   "Agents in phase {value0}": {
     "message": "Agents in phase {value0}",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:226"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:244"]
   },
   "Agents running": {
     "message": "Agents running",
@@ -856,7 +856,7 @@
   },
   "Agents without a reported phase": {
     "message": "Agents without a reported phase",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:247"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:270"]
   },
   "Alerts": {
     "message": "Alerts",
@@ -2636,7 +2636,7 @@
   },
   "Claude workflow": {
     "message": "Claude workflow",
-    "locations": ["apps/web/src/workflowTaskActivity.ts:227"]
+    "locations": ["apps/web/src/workflowTaskActivity.ts:234"]
   },
   "Clear": {
     "message": "Clear",
@@ -5448,7 +5448,7 @@
   },
   "Duration unavailable": {
     "message": "Duration unavailable",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:98"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:106"]
   },
   "During chats": {
     "message": "During chats",
@@ -6801,6 +6801,10 @@
   "Gemini thinking": {
     "message": "Gemini thinking",
     "locations": ["apps/web/src/components/chat/providerOperationVisibility.ts:31"]
+  },
+  "Gemini workflow": {
+    "message": "Gemini workflow",
+    "locations": ["apps/web/src/workflowTaskActivity.ts:233"]
   },
   "General": {
     "message": "General",
@@ -8321,13 +8325,13 @@
   "Model unavailable": {
     "message": "Model unavailable",
     "locations": [
-      "apps/web/src/components/chat/WorkflowTasks.tsx:86",
+      "apps/web/src/components/chat/WorkflowTasks.tsx:89",
       "apps/web/src/providerDiagnostic.ts:312"
     ]
   },
   "Model, tokens, duration and status are reported by Claude. Missing values remain unavailable; token counts are not billing totals. Duration is the reported work time, not a running clock.": {
     "message": "Model, tokens, duration and status are reported by Claude. Missing values remain unavailable; token counts are not billing totals. Duration is the reported work time, not a running clock.",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:165"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:183"]
   },
   "Model: provider default": {
     "message": "Model: provider default",
@@ -8711,8 +8715,8 @@
       "apps/web/src/components/atrium/TaskAtrium.tsx:767",
       "apps/web/src/components/chat/ClaudeDeliveryPriorityPicker.tsx:29",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:48",
-      "apps/web/src/components/chat/ProviderTasks.tsx:229",
-      "apps/web/src/components/chat/ProviderTasks.tsx:311"
+      "apps/web/src/components/chat/ProviderTasks.tsx:242",
+      "apps/web/src/components/chat/ProviderTasks.tsx:324"
     ]
   },
   "Next attempt in {value0}": {
@@ -8749,7 +8753,7 @@
   },
   "Next workflow page": {
     "message": "Next workflow page",
-    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:225"]
+    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:238"]
   },
   "Next: <slot1></slot1>": {
     "message": "Next: <slot1></slot1>",
@@ -8787,7 +8791,7 @@
   },
   "No agents reported.": {
     "message": "No agents reported.",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:239"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:262"]
   },
   "No archived chats": {
     "message": "No archived chats",
@@ -8952,7 +8956,7 @@
   },
   "No phase activity reported.": {
     "message": "No phase activity reported.",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:261"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:289"]
   },
   "No plan yet.": {
     "message": "No plan yet.",
@@ -9750,7 +9754,7 @@
   },
   "Other agents": {
     "message": "Other agents",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:250"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:273"]
   },
   "Other devices must install and trust this certificate before they can open the WebUI over HTTPS.": {
     "message": "Other devices must install and trust this certificate before they can open the WebUI over HTTPS.",
@@ -10085,15 +10089,19 @@
   },
   "Phase details unavailable.": {
     "message": "Phase details unavailable.",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:175"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:193"]
   },
   "Phase {value0}": {
     "message": "Phase {value0}",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:204"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:222"]
   },
   "Phase {value0}: {value1}": {
     "message": "Phase {value0}: {value1}",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:190"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:208"]
+  },
+  "Phases, agents, and status are observed from the local Antigravity workflow record.": {
+    "message": "Phases, agents, and status are observed from the local Antigravity workflow record.",
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:177"]
   },
   "Phones, tablets and other computers on your network.": {
     "message": "Phones, tablets and other computers on your network.",
@@ -10282,8 +10290,8 @@
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:766",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:200",
-      "apps/web/src/components/chat/ProviderTasks.tsx:217",
-      "apps/web/src/components/chat/ProviderTasks.tsx:300",
+      "apps/web/src/components/chat/ProviderTasks.tsx:230",
+      "apps/web/src/components/chat/ProviderTasks.tsx:313",
       "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:161"
     ]
   },
@@ -10313,7 +10321,7 @@
   },
   "Previous workflow page": {
     "message": "Previous workflow page",
-    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:213"]
+    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:226"]
   },
   "Priced": {
     "message": "Priced",
@@ -10665,11 +10673,11 @@
   },
   "Provider task pages": {
     "message": "Provider task pages",
-    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:291"]
+    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:304"]
   },
   "Provider tasks · <slot1></slot1> active": {
     "message": "Provider tasks · <slot1></slot1> active",
-    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:245"]
+    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:258"]
   },
   "Provider transport retrying": {
     "message": "Provider transport retrying",
@@ -13306,7 +13314,7 @@
   },
   "Some workflow details were omitted.": {
     "message": "Some workflow details were omitted.",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:268"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:296"]
   },
   "Something went wrong.": {
     "message": "Something went wrong.",
@@ -13531,7 +13539,7 @@
   },
   "Step {value0} / {value1}": {
     "message": "Step {value0} / {value1}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:194"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:199"]
   },
   "Stop": {
     "message": "Stop",
@@ -13892,8 +13900,8 @@
   "Task details": {
     "message": "Task details",
     "locations": [
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:255",
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:326",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:260",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:331",
       "apps/web/src/components/chat/SessionRail.tsx:254"
     ]
   },
@@ -13907,11 +13915,11 @@
   },
   "Task progress: step {step} of {total}": {
     "message": "Task progress: step {step} of {total}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:131"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:136"]
   },
   "Task progress: step {step} of {total}, {count, plural, one {# active subagent} other {# active subagents}}": {
     "message": "Task progress: step {step} of {total}, {count, plural, one {# active subagent} other {# active subagents}}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:125"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:130"]
   },
   "Task started": {
     "message": "Task started",
@@ -13924,14 +13932,14 @@
   "Tasks": {
     "message": "Tasks",
     "locations": [
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:323",
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:388",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:328",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:393",
       "apps/web/src/components/chat/SessionRail.tsx:227"
     ]
   },
   "Tasks and scheduled follow-ups": {
     "message": "Tasks and scheduled follow-ups",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:155"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:160"]
   },
   "Tasks running · root {elapsed}": {
     "message": "Tasks running · root {elapsed}",
@@ -13939,7 +13947,7 @@
   },
   "Tasks{value0}": {
     "message": "Tasks{value0}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:211"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:216"]
   },
   "Technical details": {
     "message": "Technical details",
@@ -15626,7 +15634,7 @@
   },
   "Untitled phase": {
     "message": "Untitled phase",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:194"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:212"]
   },
   "Up": {
     "message": "Up",
@@ -16554,17 +16562,17 @@
   },
   "Workflow pages": {
     "message": "Workflow pages",
-    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:207"]
+    "locations": ["apps/web/src/components/chat/ProviderTasks.tsx:220"]
   },
   "Workflow: {value0}": {
     "message": "Workflow: {value0}",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:125"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:136"]
   },
   "Workflows": {
     "message": "Workflows",
     "locations": [
-      "apps/web/src/components/chat/ProviderTasks.tsx:178",
-      "apps/web/src/components/chat/ProviderTasks.tsx:182"
+      "apps/web/src/components/chat/ProviderTasks.tsx:191",
+      "apps/web/src/components/chat/ProviderTasks.tsx:195"
     ]
   },
   "Working": {
@@ -16811,11 +16819,11 @@
   },
   "agent": {
     "message": "agent",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:156"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:167"]
   },
   "agents": {
     "message": "agents",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:157"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:168"]
   },
   "ago": {
     "message": "ago",
@@ -17198,11 +17206,11 @@
   },
   "phase": {
     "message": "phase",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:152"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:163"]
   },
   "phases": {
     "message": "phases",
-    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:153"]
+    "locations": ["apps/web/src/components/chat/WorkflowTasks.tsx:164"]
   },
   "project folder": {
     "message": "project folder",
@@ -17769,15 +17777,15 @@
   },
   "{count, plural, one {# active subagent} other {# active subagents}}": {
     "message": "{count, plural, one {# active subagent} other {# active subagents}}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:138"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:143"]
   },
   "{count, plural, one {# active task} other {# active tasks}}": {
     "message": "{count, plural, one {# active task} other {# active tasks}}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:147"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:152"]
   },
   "{count, plural, one {# agent} other {# agents}}": {
     "message": "{count, plural, one {# agent} other {# agents}}",
-    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:203"]
+    "locations": ["apps/web/src/components/chat/ComposerTaskProgress.tsx:208"]
   },
   "{count, plural, one {# attachment} other {# attachments}}": {
     "message": "{count, plural, one {# attachment} other {# attachments}}",
@@ -18611,7 +18619,7 @@
   "{value0} active": {
     "message": "{value0} active",
     "locations": [
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:248",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:253",
       "apps/web/src/components/chat/SessionRail.tsx:244"
     ]
   },
@@ -18661,7 +18669,7 @@
   "{value0} of {value1} completed": {
     "message": "{value0} of {value1} completed",
     "locations": [
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:236",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:241",
       "apps/web/src/components/chat/SessionRail.tsx:232"
     ]
   },
@@ -18727,8 +18735,8 @@
   "{value0}. Show task list": {
     "message": "{value0}. Show task list",
     "locations": [
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:301",
-      "apps/web/src/components/chat/ComposerTaskProgress.tsx:350"
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:306",
+      "apps/web/src/components/chat/ComposerTaskProgress.tsx:355"
     ]
   },
   "{value0}. Show tasks": {

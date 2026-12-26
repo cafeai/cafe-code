@@ -150,7 +150,10 @@ function validateMcpServers(servers, generation) {
   }
 }
 
-const sessionId = process.env.CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION ?? "gemini-fixture-session";
+const sessionId =
+  process.env.CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION ??
+  process.env.CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION ??
+  "gemini-fixture-session";
 const contextSamples = process.env.CAFE_GEMINI_FIXTURE_CONTEXT_SAMPLES === "true";
 let resumed = false;
 let mode = "auto";
@@ -437,6 +440,48 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             permissionPromptId = id;
             requestPermission("fixture-approval");
             return;
+          default:
+            process.exit(1);
+        }
+        result(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (process.env.CAFE_GEMINI_FIXTURE_WORKFLOW_SESSION) {
+        switch (params.prompt[0]?.text) {
+          case "Launch background workflow":
+            update({
+              sessionUpdate: "tool_call",
+              toolCallId: "call_wf_1",
+              title: "Run run_workflow",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { Description: "Audit sections" },
+            });
+            break;
+          case "Launch workflow before settle":
+            update({
+              sessionUpdate: "tool_call",
+              toolCallId: "call_wf_2",
+              title: "Run run_workflow",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { Description: "Pre-settle workflow" },
+            });
+            permissionPromptId = id;
+            requestPermission("fixture-approval");
+            return;
+          case "Complete workflows":
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_wf_1",
+              status: "completed",
+            });
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_wf_2",
+              status: "completed",
+            });
+            break;
           default:
             process.exit(1);
         }

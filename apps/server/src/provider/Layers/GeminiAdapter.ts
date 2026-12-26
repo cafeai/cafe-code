@@ -21,6 +21,7 @@ import {
   type ProviderRuntimeEvent,
   type ProviderSession,
   type RuntimeMode,
+  type RuntimeWorkflowPresentation,
   type ThreadId,
 } from "@cafecode/contracts";
 import { compareSemverVersions } from "@cafecode/shared/semver";
@@ -109,6 +110,11 @@ import {
   type GeminiSubagentChange,
   type GeminiSubagentMonitor,
 } from "../acp/GeminiSubagentMonitor.ts";
+import {
+  makeGeminiWorkflowMonitor,
+  type GeminiWorkflowChange,
+  type GeminiWorkflowMonitor,
+} from "../acp/GeminiWorkflowMonitor.ts";
 import { prepareFileAttachmentPrompt } from "../fileAttachmentPrompt.ts";
 import {
   PUBLIC_REASONING_SUMMARY_BLOCKS,
@@ -180,6 +186,7 @@ interface PublicThought {
 interface GeminiToolBinding {
   readonly turnId: TurnId;
   detached: boolean;
+  carriedDetached: boolean;
   runningTool: AcpToolCallState | undefined;
 }
 
@@ -228,6 +235,7 @@ interface SessionOwner {
   readonly toolLifecycle: Semaphore.Semaphore;
   readonly retiredToolIds: Set<string>;
   readonly subagents: GeminiSubagentMonitor | undefined;
+  readonly workflows: GeminiWorkflowMonitor | undefined;
   readonly detachedMessages: Map<string, GeminiBackgroundReply>;
   toolWorkUncertain: boolean;
   session: ProviderSession;
@@ -716,6 +724,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         binding = {
           turnId: observedTurn,
           detached: detachedTurn !== undefined,
+          carriedDetached: detachedTurn !== undefined,
           runningTool: undefined,
         };
         ctx.toolBindings.set(id, binding);
@@ -737,7 +746,19 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           terminal,
         );
       }
-      if (binding && detachedTurn && !terminal) binding.detached = true;
+      if (binding && ctx.workflows) {
+        ctx.workflows.observeTool(
+          id,
+          binding.turnId,
+          event.started === true && event.toolCall.title === "Run run_workflow",
+          terminal,
+          event.toolCall.status === "failed",
+        );
+      }
+      if (binding && detachedTurn && !terminal) {
+        binding.detached = true;
+        if (!ctx.workflows?.hasPublished(id)) binding.carriedDetached = true;
+      }
       if (binding && ctx.supportsDetachedWake) {
         const { kind, title, status } = event.toolCall;
         // Carry only an explicit running observation. Keep the bounded card
@@ -768,7 +789,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           provider: PROVIDER,
           threadId: ctx.session.threadId,
           turnId,
-          geminiDetachedTool: binding?.detached === true,
+          geminiDetachedTool: binding?.carriedDetached === true,
         }),
         ctx,
       );
@@ -777,7 +798,69 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   const hasDetachedTools = (ctx: SessionOwner) =>
     [...ctx.toolBindings.values()].some((binding) => binding.detached);
   const hasUnsettledBackgroundWork = (ctx: SessionOwner) =>
-    hasDetachedTools(ctx) || ctx.subagents?.mayHaveWork() === true;
+    hasDetachedTools(ctx) ||
+    ctx.subagents?.mayHaveWork() === true ||
+    ctx.workflows?.mayHaveWork() === true;
+
+  const publishWorkflow = (ctx: SessionOwner, change: GeminiWorkflowChange) =>
+    ctx.toolLifecycle.withPermits(1)(
+      Effect.gen(function* () {
+        const eventBase = { ...(yield* base(ctx.session.threadId)), turnId: change.turnId };
+        if (!owns(ctx) || ctx.permissionModeRevoked) return;
+        const { callId, name, phases, agents, truncated } = change.record;
+        const workflow: RuntimeWorkflowPresentation = {
+          runtimeId: ctx.runtimeId,
+          providerInstanceId: instanceId,
+          source: "gemini-workflow-record",
+          ...(name ? { name } : {}),
+          phases,
+          agents,
+          ...(truncated ? { truncated } : {}),
+        };
+        const taskId = RuntimeTaskId.make(callId);
+        if (change.first) {
+          yield* emit(
+            {
+              ...eventBase,
+              type: "task.started",
+              payload: {
+                taskId,
+                taskType: "workflow",
+                workflow,
+                ...(name ? { description: name } : {}),
+              },
+            },
+            ctx,
+          );
+        } else if (change.terminalStatus) {
+          yield* emit(
+            {
+              ...eventBase,
+              type: "task.completed",
+              payload: {
+                taskId,
+                status: change.terminalStatus,
+                workflow,
+              },
+            },
+            ctx,
+          );
+        } else {
+          yield* emit(
+            {
+              ...eventBase,
+              type: "task.progress",
+              payload: {
+                taskId,
+                description: name ?? "Gemini workflow",
+                workflow,
+              },
+            },
+            ctx,
+          );
+        }
+      }),
+    );
 
   const publishSubagent = (ctx: SessionOwner, change: GeminiSubagentChange) =>
     Effect.gen(function* () {
@@ -894,9 +977,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           // quiet until completion. Reserve its original binding before
           // clearing the foreground, so a native permission-mode change
           // always observes a live owner across that boundary.
-          for (const binding of ctx.toolBindings.values()) {
+          for (const [id, binding] of ctx.toolBindings) {
             if (binding.turnId !== turnId || binding.detached || !binding.runningTool) continue;
-            carriedTools.push(binding.runningTool);
+            if (!ctx.workflows?.hasPublished(id)) {
+              carriedTools.push(binding.runningTool);
+              binding.carriedDetached = true;
+            }
             binding.detached = true;
             binding.runningTool = undefined;
           }
@@ -980,7 +1066,10 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     Effect.gen(function* () {
       const turnId = ctx.session.activeTurnId;
       if (
-        (turnId || ctx.approvals.size > 0 || ctx.questions.size > 0 || hasDetachedTools(ctx)) &&
+        (turnId ||
+          ctx.approvals.size > 0 ||
+          ctx.questions.size > 0 ||
+          hasUnsettledBackgroundWork(ctx)) &&
         !failure
       ) {
         // Cancellation is a notification, so its transport write alone cannot
@@ -1053,6 +1142,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           ctx.questions.size === 0 &&
           ctx.toolBindings.size === 0 &&
           !ctx.subagents?.blocksAutomaticReap() &&
+          !ctx.workflows?.blocksAutomaticReap() &&
           !ctx.toolWorkUncertain &&
           ctx.backgroundReply?.flush === undefined;
         if (!canRetire()) return false;
@@ -1063,6 +1153,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         const drained = yield* ctx.runtime.drainEvents.pipe(Effect.timeoutOption("2 seconds"));
         if (Option.isNone(drained)) return false;
         if (ctx.subagents && !(yield* ctx.subagents.confirmIdle(canRetire))) return false;
+        if (ctx.workflows && !(yield* ctx.workflows.confirmIdle(canRetire))) return false;
 
         return yield* Effect.gen(function* () {
           const reserved = yield* ctx.toolLifecycle.withPermitsIfAvailable(1)(
@@ -1721,6 +1812,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
                   readPermit: subagentReadPermit,
                 })
               : undefined,
+          workflows:
+            recordHome && compareSemverVersions(qualified.version, "1.5.28") >= 0
+              ? makeGeminiWorkflowMonitor({
+                  geminiDir: recordHome,
+                  sessionId: nativeId,
+                  readPermit: subagentReadPermit,
+                })
+              : undefined,
           detachedMessages: new Map(),
           toolWorkUncertain: false,
           session,
@@ -1743,6 +1842,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               .run(
                 () => owns(ctx) && !ctx.permissionModeRevoked,
                 (change) => publishSubagent(ctx, change),
+              )
+              .pipe(Effect.interruptible, Effect.forkIn(scope));
+          }
+          if (ctx.workflows) {
+            yield* ctx.workflows
+              .run(
+                () => owns(ctx) && !ctx.permissionModeRevoked,
+                (change) => publishWorkflow(ctx, change),
               )
               .pipe(Effect.interruptible, Effect.forkIn(scope));
           }

@@ -51,6 +51,9 @@ export interface ActiveProviderTask extends ProviderTaskPresentation {
 export function deriveActiveProviderTasks(context: ProviderTasksContext): ActiveProviderTask[] {
   const current = new Map<string, ActiveProviderTask>();
   const workflowKeys = new Set<string>();
+  const admittedWorkflowToolIds = new Set(
+    deriveWorkflowTasks(context).map((task) => JSON.stringify([task.turnId, task.taskId])),
+  );
   const activities = context.activities.toSorted((left, right) => {
     if (
       left.sequence !== undefined &&
@@ -112,6 +115,11 @@ export function deriveActiveProviderTasks(context: ProviderTasksContext): Active
       context.runtimeSession,
     )) {
       if (observation.agent || !activity.turnId) continue;
+      if (
+        observation.lane === "tool" &&
+        admittedWorkflowToolIds.has(JSON.stringify([activity.turnId, observation.workId]))
+      )
+        continue;
       const key = JSON.stringify([observation.lane, activity.turnId, observation.workId]);
       // Workflows already have their own admitted card, and malformed workflow
       // metadata must not regain presentation through the read-only fallback.
@@ -131,7 +139,12 @@ export function deriveActiveProviderTasks(context: ProviderTasksContext): Active
   )) {
     const payload = activity.payload as Record<string, unknown>;
     const key = JSON.stringify(["tool", activity.turnId, payload.itemId]);
-    if (current.has(key) || !activity.turnId) continue;
+    if (
+      current.has(key) ||
+      !activity.turnId ||
+      admittedWorkflowToolIds.has(JSON.stringify([activity.turnId, payload.itemId]))
+    )
+      continue;
     const entry = deriveWorkLogEntries([{ ...activity, kind: "tool.updated" }], activity.turnId)[0];
     current.set(key, {
       key,
