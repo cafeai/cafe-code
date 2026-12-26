@@ -3,6 +3,12 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  // Migration 129 validated the exact pair of worktree ledger entries.
+  // An existing runtime already has the native grant column and event feed.
+  const [prior] = yield* sql<{
+    name: string;
+  }>`SELECT name FROM effect_sql_migrations WHERE migration_id = 128`;
+  if (prior?.name === "BehaviorPluginRuntime") return;
   // A daemon can miss intervening disable/enable transitions. The durable
   // grant distinguishes revocation from a normal update of a draining driver.
   yield* sql`ALTER TABLE behavior_plugin_revisions ADD COLUMN native_grant_id TEXT`;

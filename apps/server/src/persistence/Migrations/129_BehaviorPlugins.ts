@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import astreaContent from "./128_AstreaContent.ts";
 
-export default Effect.gen(function* () {
+export const behaviorPluginSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     CREATE TABLE behavior_plugin_registry (
@@ -22,4 +23,22 @@ export default Effect.gen(function* () {
       grant_digest TEXT CHECK (grant_digest IS NULL OR (quarantined = 0 AND grant_digest = digest))
     ) STRICT, WITHOUT ROWID
   `;
+});
+
+// Effect advances by number alone. Replay only the missing schema for a
+// known history. Recreating the registry would discard grants and revisions.
+export default Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [first, second] = yield* sql<{ name: string }>`
+    SELECT name FROM effect_sql_migrations WHERE migration_id IN (127,128) ORDER BY migration_id
+  `;
+  if (first?.name === "AstreaThreadBindings" && second?.name === "AstreaContent") {
+    return yield* behaviorPluginSchema;
+  }
+  if (first?.name === "BehaviorPlugins") {
+    if (second?.name === "BehaviorPluginRuntime") return yield* astreaContent;
+    // Upgraded from plugin registry only. Migration 128 installed both Astrea schemas.
+    if (second?.name === "AstreaContent") return;
+  }
+  return yield* Effect.die(new Error("Unrecognized database migrations 127 and 128."));
 });

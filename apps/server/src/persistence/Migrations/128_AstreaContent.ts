@@ -1,10 +1,19 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import astreaBindings from "./127_AstreaThreadBindings.ts";
 
 // Only routing and recovery metadata belong here. In particular none of these
 // rows may contain a display name, a snippet or serialized provider output.
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  // The plugin worktree also used 127. Its ledger entry must stay intact,
+  // but the binding table must exist before we attach the privacy triggers.
+  const [prior] = yield* sql<{
+    name: string;
+  }>`SELECT name FROM effect_sql_migrations WHERE migration_id = 127`;
+  if (prior?.name === "BehaviorPlugins") yield* astreaBindings;
+  else if (prior?.name !== "AstreaThreadBindings")
+    return yield* Effect.die(new Error("Unrecognized database migration 127 lineage."));
   yield* sql`CREATE TABLE astrea_content_owners (
     thread_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL,
     account_key TEXT NOT NULL CHECK(length(account_key)=64),

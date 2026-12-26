@@ -79,7 +79,7 @@ active chat so navigation can leave a list open. No special inbox action or
 provider belongs in Cafe.
 
 Use a bounded server-owned sequence of projection changes. A 16-hour turn
-must cost zero callbacks while streaming. Add a new migration after 127.
+must cost zero callbacks while streaming. Migration 130 adds the runtime tables and triggers.
 Do not read full orchestration events, subscribe per plugin to the unbounded
 topic, or depend on a provider's ephemeral completion message.
 
