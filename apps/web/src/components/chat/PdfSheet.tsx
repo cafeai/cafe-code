@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { uiText } from "@cafecode/shared/i18n";
 import { useUiLocale } from "~/i18n";
 import { pageSize, PDF_CSS_SCALE, rasterScale, type PdfBox, type PdfSize } from "./pdfLayout";
+import { pdfLinks, type PdfLink, type PdfLinkTarget } from "./pdfLinks";
 import { readPdfText, type PdfMatch } from "./pdfText";
 import "./pdfText.css";
 
@@ -107,6 +108,64 @@ function SelectableText({ page, zoom, match, reveal }: TextProps) {
   );
 }
 
+type LinkProps = { page: PDFPageProxy; numPages: number; onLink: (target: PdfLinkTarget) => void };
+
+// Only resident pages have link controls. Reuse the fractional geometry
+// across zoom changes and leave all non-link text selectable.
+const PageLinks = memo(function PageLinks({ page, numPages, onLink }: LinkProps) {
+  const locale = useUiLocale();
+  const [links, setLinks] = useState<PdfLink[]>([]);
+  useEffect(() => {
+    let retired = false;
+    void page
+      .getAnnotations({ intent: "display" })
+      .then((annotations) => {
+        if (!retired)
+          setLinks(
+            pdfLinks(annotations, page.getViewport({ scale: 1 }), {
+              pageNumber: page.pageNumber,
+              numPages,
+            }),
+          );
+      })
+      .catch(() => {
+        // Broken annotations must never prevent viewing or searching the page.
+      });
+    return () => {
+      retired = true;
+    };
+  }, [page, numPages]);
+
+  return links.map(({ region, target, text, left, top, width, height }) => {
+    const title =
+      target.kind === "web"
+        ? uiText("Open {url} in browser", { url: target.url }, undefined, locale)
+        : uiText("Jump within PDF", undefined, undefined, locale);
+    // Deliberately omit href. No document-provided URL can navigate this
+    // renderer on a middle click, a drag, or through native link handling.
+    return (
+      <button
+        type="button"
+        role="link"
+        key={region}
+        title={title}
+        aria-label={text || title}
+        aria-description={text ? title : undefined}
+        className="absolute cursor-pointer rounded-xs border-0 bg-transparent p-0 hover:bg-primary/20 focus-visible:bg-primary/20 focus-visible:outline-2 focus-visible:outline-ring"
+        style={{
+          left: left * 100 + "%",
+          top: top * 100 + "%",
+          width: width * 100 + "%",
+          height: height * 100 + "%",
+        }}
+        onClick={(event) => {
+          if (event.nativeEvent.isTrusted) onLink(target);
+        }}
+      />
+    );
+  });
+});
+
 function PageBitmap({ page, zoom, fail }: Pick<TextProps, "page" | "zoom"> & { fail: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -154,6 +213,7 @@ export const PdfSheet = memo(function PdfSheet({
   measured,
   match,
   reveal,
+  onLink,
   fail,
 }: {
   pdf: PDFDocumentProxy;
@@ -161,6 +221,7 @@ export const PdfSheet = memo(function PdfSheet({
   measured: (number: number, size: PdfSize) => void;
   match: PdfMatch | undefined;
   reveal: TextProps["reveal"];
+  onLink: LinkProps["onLink"];
   fail: () => void;
 }) {
   const locale = useUiLocale();
@@ -202,6 +263,7 @@ export const PdfSheet = memo(function PdfSheet({
         <>
           <PageBitmap page={entry} zoom={zoom} fail={fail} />
           <SelectableText page={entry} zoom={zoom} match={match} reveal={reveal} />
+          <PageLinks page={entry} numPages={pdf.numPages} onLink={onLink} />
         </>
       )}
     </section>

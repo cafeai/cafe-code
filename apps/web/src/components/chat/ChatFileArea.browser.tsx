@@ -30,22 +30,41 @@ vi.mock("../../attachments/fileAttachments", async (original) => ({
 
 // Exercise the bundled worker with a real page tree, searchable text and
 // one landscape page. Every byte is local, including the fixture's text.
-function pdf(count = 2) {
+function pdf(count = 2, links = false) {
   let doc = "%PDF-1.4\n";
   const offsets: number[] = [];
   const ids = Array.from({ length: count }, (_, i) => 4 + 2 * i);
   const objects = [
-    "/Type /Catalog /Pages 2 0 R",
+    "/Type /Catalog /Pages 2 0 R" +
+      (links
+        ? " /Names << /Dests << /Names [(section) [" + ids[7] + " 0 R /XYZ 50 240 3]] >> >>"
+        : ""),
     "/Type /Pages /Kids [" + ids.map((id) => id + " 0 R").join(" ") + "] /Count " + count,
     "/Type /Font /Subtype /Type1 /BaseFont /Helvetica",
     ...ids.flatMap((id, index) => {
-      const commands = "BT /F1 18 Tf 50 500 Td (Chapter " + (index + 1) + ") Tj ET\n";
+      let commands = "BT /F1 18 Tf 50 500 Td (Chapter " + (index + 1) + ") Tj ET\n";
+      let annotations = "";
+      if (links && index === 0) {
+        commands +=
+          "BT /F1 16 Tf 50 690 Td (Read online) Tj ET\nBT /F1 16 Tf 50 640 Td (See section) Tj ET\n";
+        annotations = ` /Annots [
+          << /Type /Annot /Subtype /Link /Rect [50 685 150 710] /A << /S /URI /URI (https://example.org/paper#chapter) >> >>
+          << /Type /Annot /Subtype /Link /Rect [50 635 150 660] /A << /S /GoTo /D (section) >> >>
+          << /Type /Annot /Subtype /Link /Rect [50 590 150 615] /A << /S /URI /URI (file:///private/report) >> >>
+          << /Type /Annot /Subtype /Link /Rect [50 550 150 575] /A << /S /JavaScript /JS (app.launchURL("https://example.org/script")) >> >>
+        ]`;
+      } else if (links && index === 7) {
+        commands += "BT /F1 16 Tf 50 220 Td (Return) Tj ET\n";
+        annotations =
+          " /Annots [<< /Type /Annot /Subtype /Link /Rect [50 215 150 240] /Dest [4 0 R /Fit] >>]";
+      }
       return [
         "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
           (index === 2 ? "/Rotate 90 " : "") +
           "/Resources << /Font << /F1 3 0 R >> >> /Contents " +
           (id + 1) +
-          " 0 R",
+          " 0 R" +
+          annotations,
         "/Length " + commands.length + " >>\nstream\n" + commands + "endstream",
       ];
     }),
@@ -57,9 +76,9 @@ function pdf(count = 2) {
   const start = doc.length;
   return (
     doc +
-    "xref\n0 5\n0000000000 65535 f \n" +
+    `xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n` +
     offsets.map((offset) => String(offset).padStart(10, "0") + " 00000 n \n").join("") +
-    `trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`
+    `trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`
   );
 }
 
@@ -132,6 +151,8 @@ function fileContent(name: string) {
       return longToken + "\n".repeat(12000);
     case "book.pdf":
       return pdf(12);
+    case "links.pdf":
+      return pdf(10, true);
     case "two.pdf":
       return pdf();
     default:
@@ -653,6 +674,51 @@ it("renders and pages a PDF inside the drawer", async (context) => {
   );
   await f.click("Next page");
   await expect.element(page.getByText("Page 2 of 2")).toBeVisible();
+});
+
+it("opens only activated web links in the browser and follows PDF destinations at the reader's zoom", async (context) => {
+  const f = fixture(context);
+  appearance("dark", 130);
+  const openExternal = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("desktopBridge", {
+    getDevicePreferences: async () => null,
+    setDevicePreferences: vi.fn().mockResolvedValue(undefined),
+    getLocalEnvironmentBootstrap: () => null,
+    openExternal,
+  });
+  await f.render(view({ text: "[Paper](links.pdf)", width: 390 }));
+  await f.click("Paper");
+  const pages = page.getByRole("region", { name: "PDF pages" });
+  const field = page.getByRole("textbox", { name: "Page number" });
+  const online = pages.getByRole("link", { name: "Read online" });
+  await expect.element(online).toBeVisible();
+  expect(pages.getByRole("link").all()).toHaveLength(2);
+  expect(openExternal).not.toHaveBeenCalled();
+  await f.run(() => online.click());
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://example.org/paper#chapter");
+  await expect.element(field).toHaveValue("1");
+
+  // The named link targets a section near the bottom of a non-resident
+  // page and requests 300%. Keep the current zoom and reveal the section.
+  appearance("light", 80);
+  await f.click("Actual size");
+  await f.run(() => pages.getByRole("link", { name: "See section" }).click());
+  await expect.element(field).toHaveValue("8");
+  const back = pages.getByRole("link", { name: "Return" });
+  await expect.element(back).toBeVisible();
+  await expect.element(page.getByLabelText("Zoom level")).toHaveTextContent("100%");
+  const bounds = pages.element().getBoundingClientRect();
+  const returnLink = back.element();
+  const link = returnLink.getBoundingClientRect();
+  expect(link.top).toBeGreaterThanOrEqual(bounds.top);
+  expect(link.bottom).toBeLessThanOrEqual(bounds.bottom);
+  // A direct page reference is keyboard accessible, too.
+  if (!(returnLink instanceof HTMLElement)) throw new Error("Missing keyboard target");
+  returnLink.focus();
+  await f.run(() => userEvent.keyboard("{Enter}"));
+  await expect.element(field).toHaveValue("1");
+  expect(openExternal).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("scrolls continuously, jumps to a typed page and retains the page while expanding", async (context) => {

@@ -8211,6 +8211,10 @@
     "message": "Jump to latest",
     "locations": ["apps/web/src/components/chat/ProviderSummaryDialog.tsx:122"]
   },
+  "Jump within PDF": {
+    "message": "Jump within PDF",
+    "locations": ["apps/web/src/components/chat/PdfSheet.tsx:143"]
+  },
   "Jun": {
     "message": "Jun",
     "locations": ["apps/web/src/components/stats/ActivityHeatmap.tsx:40"]
@@ -8550,7 +8554,7 @@
   },
   "Loading PDF…": {
     "message": "Loading PDF…",
-    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:289"]
+    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:347"]
   },
   "Loading chats": {
     "message": "Loading chats",
@@ -10462,6 +10466,10 @@
       "apps/web/src/components/chat/MessagesTimeline.tsx:5734"
     ]
   },
+  "Open {url} in browser": {
+    "message": "Open {url} in browser",
+    "locations": ["apps/web/src/components/chat/PdfSheet.tsx:142"]
+  },
   "Open {value0}": {
     "message": "Open {value0}",
     "locations": ["apps/web/src/components/atrium/TaskAtrium.tsx:520"]
@@ -10656,7 +10664,7 @@
   },
   "PDF pages": {
     "message": "PDF pages",
-    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:213"]
+    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:270"]
   },
   "PDF sizing for all chats": {
     "message": "PDF sizing for all chats",
@@ -10693,7 +10701,7 @@
     "message": "Page {page} of {total}",
     "locations": [
       "apps/web/src/components/chat/PdfControls.tsx:162",
-      "apps/web/src/components/chat/PdfSheet.tsx:192",
+      "apps/web/src/components/chat/PdfSheet.tsx:253",
       "apps/web/src/components/visualizations/VisualizationPrivateText.tsx:44"
     ]
   },
@@ -13967,7 +13975,7 @@
     "message": "Settings were not saved",
     "locations": [
       "apps/web/src/components/chat/ChatFileDrawer.tsx:436",
-      "apps/web/src/components/chat/ChatFilePdf.tsx:72",
+      "apps/web/src/components/chat/ChatFilePdf.tsx:80",
       "apps/web/src/hooks/useSettings.ts:97"
     ]
   },
@@ -16899,7 +16907,7 @@
   },
   "Unable to open link.": {
     "message": "Unable to open link.",
-    "locations": ["apps/web/src/localApi.ts:86"]
+    "locations": ["apps/web/src/components/chat/ChatFilePdf.tsx:229", "apps/web/src/localApi.ts:86"]
   },
   "Unable to open logs folder.": {
     "message": "Unable to open logs folder.",

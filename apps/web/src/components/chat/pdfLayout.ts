@@ -28,6 +28,7 @@ const ZOOM_STOPS = [
 ];
 const GAP = 14;
 export type PdfSize = { width: number; height: number };
+export type PdfPoint = { x: number; y: number };
 export type PdfZoom = PdfSizingMode | number;
 
 export function stepZoom(zoom: number, direction: 1 | -1) {
@@ -125,6 +126,25 @@ export function pageOffset(layout: PdfLayout, number: number) {
   const padding = Math.max(0, (layout.view.height - row.stride - GAP) / 2);
   const limit = Math.max(0, layout.height - layout.view.height);
   return Math.max(0, Math.min(limit, row.start - padding)) / layout.ratio;
+}
+
+// A link points to a location in the displayed page, independent of zoom.
+// Reveal that location near the top left, stopping at the page's edges so
+// a footnote does not scroll most of its own page out of view.
+export function destinationOffset(layout: PdfLayout, number: number, point: PdfPoint) {
+  const box = layout.page(number);
+  const overflowX = box.width + 2 * GAP - layout.view.width;
+  const overflowY = box.height + 2 * GAP - layout.view.height;
+  return {
+    left:
+      overflowX <= 0
+        ? (layout.width - layout.view.width) / 2
+        : box.left - GAP + Math.min(overflowX, point.x * box.width),
+    top:
+      overflowY <= 0
+        ? pageOffset(layout, number)
+        : (box.start + Math.min(overflowY, point.y * box.height)) / layout.ratio,
+  };
 }
 
 export function visiblePages(layout: PdfLayout, scrollTop: number) {

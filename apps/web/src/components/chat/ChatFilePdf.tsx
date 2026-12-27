@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { useUiLocale } from "~/i18n";
+import { ensureLocalApi } from "../../localApi";
 import { updateDevicePreferences, useDevicePreferences } from "../../hooks/devicePreferencesState";
 import { toastManager } from "../ui/toast";
 import { PdfControls } from "./PdfControls";
@@ -19,15 +20,18 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   PDF_CSS_SCALE,
+  destinationOffset,
   pageOffset,
   pageSize,
   pdfLayout,
   reposition,
   visiblePages,
   type PdfLayout,
+  type PdfPoint,
   type PdfSize,
   type PdfZoom,
 } from "./pdfLayout";
+import { resolvePdfDestination, type PdfLinkTarget } from "./pdfLinks";
 import type { PdfMatch } from "./pdfText";
 
 // Keep the worker local. Neither PDF data nor a workspace path or authenticated
@@ -54,7 +58,11 @@ function PdfReader({ pdf, first, fail }: DocumentState & { fail: () => void }) {
     [pdf, first, exceptions, size, mode],
   );
   const previous = useRef<{ layout: PdfLayout; top: number; left: number } | null>(null);
-  const requested = useRef<{ number: number; top: number } | null>(null);
+  const requested = useRef<{ number: number; top: number; point: PdfPoint | undefined } | null>(
+    null,
+  );
+  const navigation = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => navigation.current?.abort(), []);
   const [range, setRange] = useState(() => visiblePages(layout, 0));
   const current = Math.min(range.current, pdf.numPages);
 
@@ -104,6 +112,16 @@ function PdfReader({ pdf, first, fail }: DocumentState & { fail: () => void }) {
   const sync = useCallback(() => {
     const host = viewport.current;
     if (!host?.clientWidth || !size.width) return;
+    // A manual scroll supersedes a pending worker lookup. A layout change
+    // (e.g. a newly measured page) will restore the destination below.
+    const before = previous.current;
+    if (
+      before?.layout === layout &&
+      (before.top !== host.scrollTop || before.left !== host.scrollLeft)
+    ) {
+      navigation.current?.abort();
+      requested.current = null;
+    }
     previous.current = { layout, top: host.scrollTop, left: host.scrollLeft };
     const next = visiblePages(layout, host.scrollTop);
     // Multiple small pages can fit at the very same scroll offset. Respect
@@ -132,7 +150,9 @@ function PdfReader({ pdf, first, fail }: DocumentState & { fail: () => void }) {
         pointer.current,
       );
       if (requested.current) {
-        target.top = pageOffset(layout, requested.current.number);
+        const { number, point } = requested.current;
+        if (point) Object.assign(target, destinationOffset(layout, number, point));
+        else target.top = pageOffset(layout, number);
       }
       host.scrollTo(target);
       if (requested.current) requested.current.top = host.scrollTop;
@@ -166,17 +186,54 @@ function PdfReader({ pdf, first, fail }: DocumentState & { fail: () => void }) {
     return () => host.removeEventListener("wheel", handle);
   }, []);
 
-  const jump = useCallback((number: number) => {
+  const jump = useCallback((number: number, point?: PdfPoint) => {
+    navigation.current?.abort();
     const host = viewport.current;
     const snapshot = previous.current;
     if (!host || !snapshot) return;
     const model = snapshot.layout;
-    host.scrollTop = pageOffset(model, number);
-    requested.current = { number, top: host.scrollTop };
+    if (point) host.scrollTo(destinationOffset(model, number, point));
+    else host.scrollTop = pageOffset(model, number);
+    requested.current = { number, top: host.scrollTop, point };
     // A clamped jump may not dispatch a native scroll event.
     previous.current = { layout: model, top: host.scrollTop, left: host.scrollLeft };
     setRange({ ...visiblePages(model, host.scrollTop), current: number });
   }, []);
+
+  const onLink = useCallback(
+    async (target: PdfLinkTarget) => {
+      navigation.current?.abort();
+      const controller = new AbortController();
+      navigation.current = controller;
+      try {
+        if (target.kind === "web") {
+          // Use the same native browser handoff as chat. Keep this on the
+          // activation stack for web clients that require a user gesture.
+          await ensureLocalApi().shell.openExternal(target.url);
+          return;
+        }
+        pending.current = undefined;
+        const destination = await resolvePdfDestination(pdf, target.destination, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!destination) throw new Error("Invalid PDF destination");
+        navigation.current = null;
+        // The target can be far outside the mounted sheets. Record its real
+        // dimensions so the layout correction retains the exact section.
+        measured(destination.number, destination.size);
+        jump(destination.number, destination.point);
+        viewport.current?.focus({ preventScroll: true });
+      } catch {
+        if (!controller.signal.aborted)
+          toastManager.add({
+            type: "error",
+            title: uiText("Unable to open link.", undefined, undefined, locale),
+          });
+      } finally {
+        if (navigation.current === controller) navigation.current = null;
+      }
+    },
+    [pdf, measured, jump, locale],
+  );
   const selectMatch = useCallback(
     (hit?: PdfMatch) => {
       pending.current = hit;
@@ -229,6 +286,7 @@ function PdfReader({ pdf, first, fail }: DocumentState & { fail: () => void }) {
                   measured={measured}
                   match={match?.page === box.number ? match : undefined}
                   reveal={reveal}
+                  onLink={onLink}
                 />
               ))}
             </div>
@@ -258,8 +316,8 @@ export default function ChatFilePdf({ blob, fail }: { blob: Blob; fail: () => vo
       .arrayBuffer()
       .then(async (data) => {
         if (retired) return;
-        // Use only passive canvas and selectable text. No PDF action, form,
-        // attachment, scripting, annotation-link or external resource layer.
+        // Render passive content and our own filtered link controls only.
+        // No PDF action dispatcher, form, attachment or scripting layer.
         loading = getDocument({
           data: new Uint8Array(data),
           useWorkerFetch: false,
@@ -289,5 +347,7 @@ export default function ChatFilePdf({ blob, fail }: { blob: Blob; fail: () => vo
         {uiText("Loading PDF…", undefined, undefined, locale)}
       </div>
     );
-  return <PdfReader {...loaded} fail={fail} />;
+  // Each loading task owns its navigation and mounted links, even for a
+  // replacement file with an identical name or document fingerprint.
+  return <PdfReader key={loaded.pdf.loadingTask.docId} {...loaded} fail={fail} />;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  destinationOffset,
   pdfLayout,
   visiblePages,
   reposition,
@@ -43,6 +44,22 @@ describe("PDF sizing and navigation", () => {
     expect(pageOffset(small, 12)).toBeCloseTo(small.scrollHeight - view.height);
     const singleScreen = pdfLayout(2, paper, new Map(), view, 0.1);
     expect(pageOffset(singleScreen, 2)).toBe(0);
+  });
+
+  it("reveals a linked passage within the target sheet even with a compressed scrollbar", () => {
+    for (const mode of ["fit-window", "fit-width", "actual-size", 4] as const) {
+      const layout = pdfLayout(100_000, paper, new Map([[45_000, landscape]]), view, mode);
+      const box = layout.page(45_000);
+      const point = { x: 0.9, y: 0.95 };
+      const offset = destinationOffset(layout, box.number, point);
+      const x = box.left + box.width * point.x - offset.left;
+      const y = box.top + box.height * point.y - offset.top * layout.ratio;
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThan(view.width);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThan(view.height);
+      expect(visiblePages(layout, offset.top).current).toBe(box.number);
+    }
   });
 
   it("keeps a passage under the pointer through zoom and page size corrections", () => {
