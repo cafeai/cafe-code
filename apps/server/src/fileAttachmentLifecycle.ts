@@ -28,10 +28,33 @@ export const publishFileAttachmentUpload = (
   sql: SqlClient.SqlClient,
   id: string,
   nowMs: number,
-) => sql`
-  UPDATE file_attachment_uploads SET state = 'provisional', expires_at = ${nowMs + FILE_ATTACHMENT_PROVISIONAL_TTL_MS}
-  WHERE attachment_id = ${id} AND state = 'writing'
-`;
+  provisional = true,
+) =>
+  // Even legacy clients now get crash recovery while streaming. They cannot
+  // acknowledge retain, so protect their completed uploads immediately.
+  sql<{ readonly id: string }>`
+    UPDATE file_attachment_uploads
+    SET state = ${provisional ? "provisional" : "retained"}, expires_at = ${nowMs + FILE_ATTACHMENT_PROVISIONAL_TTL_MS}
+    WHERE attachment_id = ${id} AND state = 'writing' AND writer_pid = ${process.pid}
+    RETURNING attachment_id AS id
+  `.pipe(
+    Effect.flatMap((rows) =>
+      rows.length === 1 ? Effect.void : Effect.fail(new FileAttachmentError("unavailable")),
+    ),
+  );
+
+/** Only the joined writer may release its reservation. Failed cleanup goes
+ * back to the existing bounded janitor without waiting for process exit. */
+export const abortFileAttachmentUpload = (sql: SqlClient.SqlClient, id: string, removed: boolean) =>
+  (removed
+    ? sql`DELETE FROM file_attachment_uploads
+        WHERE attachment_id = ${id} AND state = 'writing' AND writer_pid = ${process.pid}`
+    : sql`UPDATE file_attachment_uploads SET state = 'deleting', expires_at = 0
+        WHERE attachment_id = ${id} AND state = 'writing' AND writer_pid = ${process.pid}`
+  ).pipe(
+    Effect.asVoid,
+    Effect.catch(() => Effect.logWarning("attachment cleanup deferred")),
+  );
 
 /**
  * Retain acknowledgement is a durable promise to an offline draft/queue. It

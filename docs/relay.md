@@ -579,8 +579,9 @@ ordinary tests continue to use the source entry without depending on build outpu
 
 Evidence must state the exact source, runtime, dependency lock, artifacts and
 checks actually observed. The protocol has not had an independent security audit.
-TLS/browser native allocations, application file buffers (up to the existing
-25 MiB body limit), decoded application state, renderer DOM, OS buffers, and
-provider memory are outside the relay ciphertext-retention counter. Native WS
+TLS/browser native allocations, application file buffers (up to 100 MiB for
+ordinary attachment uploads and downloads, 25 MiB for other HTTP bodies),
+decoded application state, renderer DOM, OS buffers, and provider memory are
+outside the relay ciphertext-retention counter. Native WS
 allocation in a browser cannot be prebounded by JavaScript. No physical erasure,
 anonymity, volumetric DDoS immunity or public launch readiness is claimed.

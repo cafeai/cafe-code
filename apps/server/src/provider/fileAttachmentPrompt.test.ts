@@ -125,6 +125,18 @@ describe("provider file attachments", () => {
     },
   );
 
+  it("classifies UTF-8 across read boundaries and preserves every byte in the private copy", async () => {
+    const source = "a".repeat(128 * 1024 - 1) + "🌍" + "b".repeat(128 * 1024);
+    const input = await upload("chapter.tex", source);
+    const entry = inventory(await prepareFileAttachmentPrompt(input))[0]!;
+    expect(entry.content).toContain("UTF-8 text");
+    expect(await readFile(entry.path, "utf8")).toBe(source);
+    const incomplete = await upload("incomplete.tex", Buffer.from([0xe2, 0x82]));
+    expect(inventory(await prepareFileAttachmentPrompt(incomplete))[0]?.content).toContain(
+      "Opaque binary",
+    );
+  });
+
   it("honestly identifies opaque binary and empty files without interpreting them", async () => {
     const input = await upload("unknown.weird", Uint8Array.from([0, 255, 1, 2]));
     const entry = inventory(await prepareFileAttachmentPrompt(input))[0]!;

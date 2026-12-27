@@ -32,10 +32,10 @@ import {
   previewFileAttachment,
   readFileAttachmentById,
   readFileAttachmentOwner,
-  removeNewFileAttachment,
-  storeFileAttachment,
+  storeFileAttachmentStream,
 } from "./fileAttachmentStore.ts";
 import {
+  abortFileAttachmentUpload,
   cleanupFileAttachmentUploads,
   FILE_ATTACHMENT_CLEANUP_INTERVAL_MS,
   discardFileAttachmentUpload,
@@ -64,9 +64,8 @@ const owner = Effect.gen(function* () {
     return yield* new AuthError({ message: "Owner access required.", status: 403 });
 });
 
-const assertThreadAvailable = (threadId: string) =>
+const assertThreadAvailable = (sql: SqlClient.SqlClient, threadId: string) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const deleted =
       yield* sql`SELECT thread_id FROM hard_deleted_threads WHERE thread_id = ${threadId} LIMIT 1`;
     if (deleted.length) return yield* Effect.fail(new FileAttachmentError("unavailable"));
@@ -150,7 +149,7 @@ const uploadRoute = (native: boolean) =>
       if (declared !== undefined && (!/^\d+$/u.test(declared) || Number(declared) > limit)) {
         return yield* Effect.fail(new FileAttachmentError("too-large"));
       }
-      yield* assertThreadAvailable(metadata.threadId);
+      yield* assertThreadAvailable(sql, metadata.threadId);
       const validateStorage = Effect.gen(function* () {
         if (native) {
           if (!instanceId || !contentScope) return yield* Effect.fail(encryptedUnavailable());
@@ -175,99 +174,87 @@ const uploadRoute = (native: boolean) =>
         ),
         () =>
           Effect.gen(function* () {
-            // Do not trust Content-Length and do not call arrayBuffer(), which can
-            // buffer an unbounded chunked body before the application checks it.
-            const collected = yield* request.stream.pipe(
-              Stream.runFoldEffect(
-                () => ({ chunks: [] as Uint8Array[], length: 0 }),
-                (state, chunk) =>
-                  state.length + chunk.byteLength > limit
-                    ? Effect.fail(new FileAttachmentError("too-large"))
-                    : Effect.sync(() => {
-                        state.chunks.push(chunk);
-                        state.length += chunk.byteLength;
-                        return state;
-                      }),
-              ),
-              Effect.mapError((error) =>
-                error instanceof FileAttachmentError ? error : new FileAttachmentError("invalid"),
-              ),
-              Effect.timeoutOrElse({
-                duration: "60 seconds",
-                orElse: () => Effect.fail(new FileAttachmentError("unavailable")),
-              }),
+            const expectedBytes = declared === undefined ? undefined : Number(declared);
+            const stream = request.stream.pipe(
+              Stream.mapError(() => new FileAttachmentError("invalid")),
             );
-            const bytes = new Uint8Array(collected.length);
-            let offset = 0;
-            for (const chunk of collected.chunks) {
-              bytes.set(chunk, offset);
-              offset += chunk.byteLength;
-            }
-            yield* assertThreadAvailable(metadata.threadId);
-            yield* validateStorage;
-            if (native) {
-              if (!instanceId || !contentScope) return yield* Effect.fail(encryptedUnavailable());
-              const store = yield* ownAstreaThread(
-                sql,
-                metadata.threadId,
-                instanceId,
-                contentScope,
-              ).pipe(Effect.mapError(encryptedUnavailable));
-              const attachment = yield* storeAstreaAttachment(sql, metadata.threadId, store, {
-                type: "file",
-                name: metadata.name,
-                bytes,
-                provisional,
-                mimeType: request.headers["content-type"] ?? "application/octet-stream",
-              }).pipe(Effect.mapError(encryptedUnavailable));
+            const mimeType = request.headers["content-type"] ?? "application/octet-stream";
+            if (!native) {
+              const attachment = yield* storeFileAttachmentStream({
+                ...metadata,
+                attachmentsDir: config.attachmentsDir,
+                stream,
+                mimeType,
+                ...(expectedBytes !== undefined ? { expectedBytes } : {}),
+                onAllocated: (id) =>
+                  Effect.gen(function* () {
+                    yield* registerFileAttachmentUpload(sql, {
+                      attachmentId: id,
+                      threadId: metadata.threadId,
+                      nowMs: yield* Clock.currentTimeMillis,
+                    });
+                  }).pipe(Effect.mapError(encryptedUnavailable)),
+                onAbort: (id, removed) => abortFileAttachmentUpload(sql, id, removed),
+                // Do not hold a transaction across network or disk I/O. A
+                // deletion or private-owner transition during the stream must
+                // still prevent publication and compensate both private files.
+                onStored: (id) =>
+                  sql
+                    .withTransaction(
+                      Effect.gen(function* () {
+                        yield* assertThreadAvailable(sql, metadata.threadId);
+                        yield* validateStorage;
+                        yield* publishFileAttachmentUpload(
+                          sql,
+                          id,
+                          yield* Clock.currentTimeMillis,
+                          provisional,
+                        );
+                      }),
+                    )
+                    .pipe(Effect.mapError(encryptedUnavailable)),
+              });
               return uploaded(attachment, provisional);
             }
-            // Once bounded bytes have been collected, publication and the final
-            // tombstone check are one short commit section. Node filesystem
-            // promises are not cancelled by an Effect interruption: otherwise a
-            // disconnected client could release admission while a late metadata
-            // write escapes the deletion check and recreates a deleted upload.
-            const attachment = yield* Effect.gen(function* () {
-              const allocatedAt = yield* Clock.currentTimeMillis;
-              const published = yield* Effect.tryPromise({
-                try: () =>
-                  storeFileAttachment({
-                    attachmentsDir: config.attachmentsDir,
-                    ...metadata,
-                    mimeType: request.headers["content-type"] ?? "application/octet-stream",
-                    bytes,
-                    ...(provisional
-                      ? {
-                          onAllocated: (attachment: { id: string }) =>
-                            Effect.runPromise(
-                              registerFileAttachmentUpload(sql, {
-                                attachmentId: attachment.id,
-                                threadId: metadata.threadId,
-                                nowMs: allocatedAt,
-                              }).pipe(Effect.asVoid),
-                            ),
-                        }
-                      : {}),
-                  }),
-                catch: (error) =>
-                  error instanceof FileAttachmentError
-                    ? error
-                    : new FileAttachmentError("unavailable"),
-              });
-              if (provisional)
-                yield* publishFileAttachmentUpload(
-                  sql,
-                  published.id,
-                  yield* Clock.currentTimeMillis,
-                );
-              yield* assertThreadAvailable(metadata.threadId).pipe(
-                Effect.andThen(validateStorage),
-                Effect.tapError(() =>
-                  Effect.promise(() => removeNewFileAttachment(config.attachmentsDir, published)),
-                ),
-              );
-              return published;
-            }).pipe(Effect.uninterruptible);
+
+            // The private native store seals one small message in memory.
+            // Never spill these bytes into the ordinary disk writer. Bound
+            // the buffer even when Content-Length is absent, and require the
+            // observed length to match before creating an encrypted owner.
+            if (!instanceId || !contentScope) return yield* Effect.fail(encryptedUnavailable());
+            const buffer = new Uint8Array(expectedBytes ?? ASTREA_FILE_LIMIT);
+            let length = 0;
+            yield* stream.pipe(
+              Stream.runForEach((chunk) => {
+                if (length + chunk.length > ASTREA_FILE_LIMIT)
+                  return Effect.fail(new FileAttachmentError("too-large"));
+                if (length + chunk.length > buffer.length)
+                  return Effect.fail(new FileAttachmentError("invalid"));
+                buffer.set(chunk, length);
+                length += chunk.length;
+                return Effect.void;
+              }),
+              Effect.timeoutOrElse({
+                duration: "60 seconds",
+                orElse: () => Effect.fail(encryptedUnavailable()),
+              }),
+            );
+            if (expectedBytes !== undefined && length !== expectedBytes)
+              return yield* Effect.fail(new FileAttachmentError("invalid"));
+            yield* assertThreadAvailable(sql, metadata.threadId);
+            const store = yield* ownAstreaThread(
+              sql,
+              metadata.threadId,
+              instanceId,
+              contentScope,
+            ).pipe(Effect.mapError(encryptedUnavailable));
+            const attachment = yield* storeAstreaAttachment(sql, metadata.threadId, store, {
+              type: "file",
+              name: metadata.name,
+              bytes: buffer.subarray(0, length),
+              provisional,
+              mimeType,
+            }).pipe(Effect.mapError(encryptedUnavailable));
             return uploaded(attachment, provisional);
           }),
         () =>
@@ -323,7 +310,7 @@ const fileAttachmentLifecycleRouteLayer = HttpRouter.add(
       });
       if (actualOwner !== threadId)
         return yield* Effect.fail(new FileAttachmentError("unavailable"));
-      yield* assertThreadAvailable(threadId);
+      yield* assertThreadAvailable(sql, threadId);
     } else {
       yield* discardFileAttachmentUpload(sql, {
         attachmentId: id,
@@ -402,7 +389,12 @@ export const fileAttachmentReadRouteLayer = HttpRouter.add(
               Effect.mapError(encryptedUnavailable),
             )
           : Effect.tryPromise({
-              try: () => readFileAttachmentById(config.attachmentsDir, id),
+              try: () =>
+                readFileAttachmentById(
+                  config.attachmentsDir,
+                  id,
+                  url.value.searchParams.get("preview") === "text",
+                ),
               catch: () => new FileAttachmentError("unavailable"),
             }),
       () =>
@@ -410,7 +402,7 @@ export const fileAttachmentReadRouteLayer = HttpRouter.add(
           activeReads -= 1;
         }),
     );
-    yield* assertThreadAvailable(stored.threadId);
+    yield* assertThreadAvailable(sql, stored.threadId);
     if (!isAstreaHandle(id)) {
       const hidden =
         yield* sql`SELECT 1 FROM astrea_content_owners WHERE thread_id=${stored.threadId}`.pipe(

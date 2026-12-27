@@ -229,11 +229,12 @@ byte and frame ceilings remain unchanged. See [relay RPC compression](../relay.m
 Application
 schemas, roles, session checks and durable command receipts remain authoritative.
 
-HTTP deadlines are five minutes for relay transfers, distinct from the existing
-direct file budget. Blob uploads slice to 16 KiB; already-buffered application
-responses retain their existing maximum 25 MiB body bound and stream under
-transport credit. Application buffers/decoded state are separate from transport
-retention. Explicit browser target HTTP/socket dependencies carry application
+HTTP deadlines are five minutes for relay transfers and direct ordinary file
+transfers. Blob uploads use credit-limited slices. Ordinary file uploads and
+downloads allow 100 MiB in the payload direction only. The general HTTP body
+limit remains 25 MiB, and responses stream under the same transport credit.
+Application buffers and decoded state are separate from transport retention.
+Explicit browser target HTTP/socket dependencies carry application
 traffic. The isolated hosted-viewer worker serves verified build assets and
 document navigation. Private media uses inert blob URLs with exact
 abort/revocation ownership. Relays cannot supply viewer HTML, scripts, service

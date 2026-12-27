@@ -90,6 +90,22 @@ export function formatAttachmentSizeLimitLabel(bytes: number, locale?: UiLocale)
   return uiText("{value0}MB", { value0: Math.round(bytes / ONE_MIB) }, undefined, locale);
 }
 
+/** The drop target and send-time revalidation must describe the same budget. */
+export function combinedAttachmentLimitMessage(
+  policy: ProviderAttachmentPolicy,
+  locale?: UiLocale,
+) {
+  const limit = formatAttachmentSizeLimitLabel(policy.maxTotalAttachmentBytes, locale);
+  return policy.maxTotalAttachmentBytes === PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
+    ? uiText("Combined attachments exceed the {limit} limit.", { limit }, undefined, locale)
+    : uiText(
+        "Combined attachments exceed this provider's {limit} limit.",
+        { limit },
+        undefined,
+        locale,
+      );
+}
+
 export function validateComposerAttachmentsForProvider(input: {
   readonly provider: ProviderDriverKind;
   readonly images: ReadonlyArray<{
@@ -169,15 +185,7 @@ export function validateComposerAttachmentsForProvider(input: {
 
   const totalFileBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   if (totalImageBytes + totalFileBytes > policy.maxTotalAttachmentBytes) {
-    if (policy.maxTotalAttachmentBytes === PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES) {
-      return uiText("Combined attachments exceed the 80MB limit.", undefined, undefined, locale);
-    }
-    return uiText(
-      "Combined attachments exceed this provider's {limit} limit.",
-      { limit: formatAttachmentSizeLimitLabel(policy.maxTotalAttachmentBytes, locale) },
-      undefined,
-      locale,
-    );
+    return combinedAttachmentLimitMessage(policy, locale);
   }
 
   return null;

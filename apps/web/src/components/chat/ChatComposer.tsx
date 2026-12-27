@@ -35,7 +35,6 @@ import {
   isPluginProviderAccount,
   ProviderDriverKind,
   ProviderInstanceId,
-  PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
 } from "@cafecode/contracts";
 import { createModelSelection, normalizeModelSlug } from "@cafecode/shared/model";
 import {
@@ -110,6 +109,7 @@ import {
 } from "../../attachments/imageOptimization";
 import {
   formatAttachmentSizeLimitLabel,
+  combinedAttachmentLimitMessage,
   getImageOptimizeTargetBytes,
   getProviderAttachmentPolicy,
 } from "../../attachments/providerImagePolicy";
@@ -3677,15 +3677,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         continue;
       }
       if (totalBytes + file.size > policy.maxTotalAttachmentBytes) {
-        error =
-          policy.maxTotalAttachmentBytes === PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
-            ? uiText("Combined attachments exceed the 80MB limit.", undefined, undefined, uiLocale)
-            : uiText(
-                "Combined attachments exceed this provider's {limit} limit.",
-                { limit: formatAttachmentSizeLimitLabel(policy.maxTotalAttachmentBytes, uiLocale) },
-                undefined,
-                uiLocale,
-              );
+        error = combinedAttachmentLimitMessage(policy, uiLocale);
         continue;
       }
       totalBytes += file.size;

@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { constants } from "node:fs";
-import { lstat, mkdir, open, unlink } from "node:fs/promises";
+import { type FileHandle, lstat, mkdir, open, unlink } from "node:fs/promises";
 import { createHash, timingSafeEqual } from "node:crypto";
 import NodePath from "node:path";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { ChatFileAttachment, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@cafecode/contracts";
 import { createAttachmentId, parseThreadSegmentFromAttachmentId } from "./attachmentStore.ts";
 
@@ -25,7 +27,7 @@ export class FileAttachmentError extends Error {
   constructor(code: "invalid" | "too-large" | "unavailable" | "busy") {
     super(
       code === "too-large"
-        ? "Files must be 25 MiB or smaller."
+        ? "Files must be 100 MiB or smaller."
         : code === "busy"
           ? "Several files are being processed. Please try again shortly."
           : code === "unavailable"
@@ -72,7 +74,11 @@ async function verifyRoot(attachmentsDir: string) {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new FileAttachmentError("invalid");
 }
 
-async function readPrivateBounded(path: string, limit: number): Promise<Buffer> {
+async function withPrivateFile<A>(
+  path: string,
+  limit: number,
+  read: (file: FileHandle, size: number) => Promise<A>,
+): Promise<A> {
   const before = await lstat(path);
   if (!before.isFile() || before.isSymbolicLink()) throw new FileAttachmentError("invalid");
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -83,91 +89,233 @@ async function readPrivateBounded(path: string, limit: number): Promise<Buffer> 
       info.dev !== before.dev ||
       info.ino !== before.ino ||
       info.size > limit ||
+      info.nlink !== 1 ||
       (process.platform !== "win32" && (info.mode & 0o077) !== 0)
     ) {
       throw new FileAttachmentError("invalid");
     }
+    return await read(handle, info.size);
+  } finally {
+    await handle.close();
+  }
+}
+
+function readPrivateBounded(path: string, limit: number): Promise<Buffer> {
+  return withPrivateFile(path, limit, async (handle, size) => {
     // A fixed limit-plus-one read also bounds a file that grows after stat.
-    const bytes = Buffer.alloc(Math.min(limit, info.size) + 1);
+    const bytes = Buffer.alloc(size + 1);
     let length = 0;
     while (length < bytes.length) {
       const read = await handle.read(bytes, length, bytes.length - length, length);
       if (!read.bytesRead) break;
       length += read.bytesRead;
     }
-    if (length !== info.size || length > limit) throw new FileAttachmentError("invalid");
+    if (length !== size) throw new FileAttachmentError("invalid");
     return bytes.subarray(0, length);
-  } finally {
-    await handle.close();
-  }
-}
-
-/** Server-minted identity is fixed to the future thread even for an unsent draft. */
-export async function storeFileAttachment(input: {
-  attachmentsDir: string;
-  threadId: string;
-  name: string;
-  mimeType: string;
-  bytes: Uint8Array;
-  /** Register a server-minted cleanup identity before either private file exists. */
-  onAllocated?: (attachment: ChatFileAttachment) => Promise<void>;
-}): Promise<ChatFileAttachment> {
-  if (input.bytes.byteLength > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
-    throw new FileAttachmentError("too-large");
-  if (!input.threadId || input.threadId.length > 512) throw new FileAttachmentError("invalid");
-  const id = createAttachmentId(input.threadId);
-  if (!id) throw new FileAttachmentError("invalid");
-  const attachment = decodeAttachment({
-    type: "file",
-    id,
-    name: normalizeFileAttachmentName(input.name),
-    mimeType: normalizeFileAttachmentMimeType(input.mimeType),
-    sizeBytes: input.bytes.byteLength,
   });
-  const paths = fileAttachmentStoragePaths(input.attachmentsDir, id);
-  let createdData = false;
-  let createdMetadata = false;
-  try {
-    await input.onAllocated?.(attachment);
-    await mkdir(input.attachmentsDir, { recursive: true, mode: 0o700 });
-    await verifyRoot(input.attachmentsDir);
-    const data = await open(paths.data, "wx", 0o600);
-    createdData = true;
-    try {
-      await data.writeFile(input.bytes);
-      await data.sync();
-    } finally {
-      await data.close();
-    }
-    const metadata = await open(paths.metadata, "wx", 0o600);
-    createdMetadata = true;
-    try {
-      await metadata.writeFile(
-        JSON.stringify({
-          attachment,
-          threadId: input.threadId,
-          sha256: createHash("sha256").update(input.bytes).digest("hex"),
-        }),
-      );
-      await metadata.sync();
-    } finally {
-      await metadata.close();
-    }
-    return attachment;
-  } catch {
-    // Delete only files this exact upload created; a collision is never authority
-    // to remove some other upload's bytes. Incomplete writes never get a handle.
-    if (createdMetadata) await unlink(paths.metadata).catch(() => undefined);
-    if (createdData) await unlink(paths.data).catch(() => undefined);
-    throw new FileAttachmentError("unavailable");
-  }
 }
 
-export async function readStoredFileAttachment(input: {
-  attachmentsDir: string;
-  attachment: ChatFileAttachment;
-  threadId?: string;
-}): Promise<{ bytes: Uint8Array; path: string; threadId: string }> {
+interface FileAttachmentTarget {
+  readonly attachmentsDir: string;
+  readonly threadId: string;
+  readonly name: string;
+  readonly mimeType: string;
+}
+
+const fileIO = <A>(operation: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: operation,
+    catch: () => new FileAttachmentError("unavailable"),
+  });
+
+/**
+ * Keep a single private writer for the whole request. Only the source read
+ * is interruptible. A disconnect or deadline must join the in-flight write
+ * and close before cleanup, including on Windows where an open file can
+ * prevent removal. No metadata or ready handle exists during the transfer.
+ */
+export function storeFileAttachmentStream(
+  input: FileAttachmentTarget & {
+    readonly stream: Stream.Stream<Uint8Array, FileAttachmentError>;
+    readonly expectedBytes?: number;
+    readonly onAllocated?: (id: string) => Effect.Effect<void, FileAttachmentError>;
+    readonly onStored?: (id: string) => Effect.Effect<void, FileAttachmentError>;
+    readonly onAbort?: (id: string, removed: boolean) => Effect.Effect<void>;
+  },
+) {
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const expected = input.expectedBytes;
+      if (expected !== undefined && expected > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+        return yield* Effect.fail(new FileAttachmentError("too-large"));
+      const id = createAttachmentId(input.threadId);
+      if (
+        !id ||
+        input.threadId.length > 512 ||
+        (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 0))
+      )
+        return yield* Effect.fail(new FileAttachmentError("invalid"));
+
+      const paths = fileAttachmentStoragePaths(input.attachmentsDir, id);
+      let createdData = false;
+      let createdMetadata = false;
+      const hash = createHash("sha256");
+      let sizeBytes = 0;
+      // Register before creating either file, so a crash is reclaimable. A
+      // failed reservation (including an id collision) never owns cleanup.
+      if (input.onAllocated) yield* input.onAllocated(id);
+      return yield* Effect.gen(function* () {
+        const data = yield* fileIO(async () => {
+          await mkdir(input.attachmentsDir, { recursive: true, mode: 0o700 });
+          await verifyRoot(input.attachmentsDir);
+          return open(paths.data, "wx", 0o600);
+        });
+        createdData = true;
+        // runForEach awaits every write before requesting another chunk. Count
+        // observed bytes even for chunked transfers or a dishonest declaration.
+        const receive = input.stream.pipe(
+          Stream.runForEach((chunk) => {
+            const next = sizeBytes + chunk.byteLength;
+            if (next > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+              return Effect.fail(new FileAttachmentError("too-large"));
+            if (expected !== undefined && next > expected)
+              return Effect.fail(new FileAttachmentError("invalid"));
+            return fileIO(async () => {
+              await data.writeFile(chunk);
+              hash.update(chunk);
+              sizeBytes = next;
+            }).pipe(Effect.uninterruptible);
+          }),
+          Effect.timeoutOrElse({
+            duration: "5 minutes",
+            orElse: () => Effect.fail(new FileAttachmentError("unavailable")),
+          }),
+        );
+        yield* restore(receive).pipe(
+          Effect.andThen(() =>
+            expected !== undefined && expected !== sizeBytes
+              ? Effect.fail(new FileAttachmentError("invalid"))
+              : fileIO(() => data.sync()),
+          ),
+          Effect.onExit(() => fileIO(() => data.close())),
+        );
+        const attachment = yield* Effect.try({
+          try: () =>
+            decodeAttachment({
+              type: "file",
+              id,
+              name: normalizeFileAttachmentName(input.name),
+              mimeType: normalizeFileAttachmentMimeType(input.mimeType),
+              sizeBytes,
+            }),
+          catch: () => new FileAttachmentError("invalid"),
+        });
+        yield* fileIO(async () => {
+          const metadata = await open(paths.metadata, "wx", 0o600);
+          createdMetadata = true;
+          try {
+            await metadata.writeFile(
+              JSON.stringify({
+                attachment,
+                threadId: input.threadId,
+                sha256: hash.digest("hex"),
+              }),
+            );
+            await metadata.sync();
+          } finally {
+            await metadata.close();
+          }
+        });
+        if (input.onStored) yield* input.onStored(id);
+        return attachment;
+      }).pipe(
+        Effect.onError(() =>
+          Effect.gen(function* () {
+            // Compensate only names this writer created. If filesystem cleanup
+            // fails, the ledger can retry after the writer has closed.
+            const removed = yield* Effect.promise(async () => {
+              let clean = true;
+              for (const path of [createdMetadata && paths.metadata, createdData && paths.data]) {
+                if (!path) continue;
+                try {
+                  await unlink(path);
+                } catch (error) {
+                  if (
+                    !(
+                      typeof error === "object" &&
+                      error !== null &&
+                      "code" in error &&
+                      error.code === "ENOENT"
+                    )
+                  )
+                    clean = false;
+                }
+              }
+              return clean;
+            });
+            if (input.onAbort) yield* input.onAbort(id, removed);
+          }),
+        ),
+      );
+    }),
+  );
+}
+
+/** In-memory callers use the same storage, validation and cleanup as HTTP. */
+export async function storeFileAttachment(
+  input: FileAttachmentTarget & {
+    bytes: Uint8Array;
+    onAllocated?: (attachment: { id: string }) => Promise<void>;
+  },
+): Promise<ChatFileAttachment> {
+  const result = await Effect.runPromise(
+    storeFileAttachmentStream({
+      ...input,
+      expectedBytes: input.bytes.byteLength,
+      stream: Stream.make(input.bytes),
+      onAllocated: (id) => fileIO(async () => input.onAllocated?.({ id })),
+    }).pipe(Effect.result),
+  );
+  if (result._tag === "Failure") throw result.failure;
+  return result.success;
+}
+
+interface StoredFileRequest {
+  readonly attachmentsDir: string;
+  readonly attachment: ChatFileAttachment;
+  readonly threadId?: string;
+}
+
+/** Each view borrows the same buffer and is valid only until its callback
+ * returns. Callers may stage bytes privately but must wait for verification
+ * to succeed before publishing a copy, a preview or an immutable commitment. */
+type VisitChunk = (chunk: Buffer, offset: number) => void | Promise<void>;
+
+export async function digestAttachmentFile(handle: FileHandle, size: number, visit?: VisitChunk) {
+  const buffer = Buffer.alloc(Math.min(128 * 1024, size + 1));
+  const hash = createHash("sha256");
+  let offset = 0;
+  // One extra byte detects growth during the read without ever following
+  // an unbounded writer. A premature EOF is a failure, even on an empty tail.
+  for (;;) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, size + 1 - offset),
+      offset,
+    );
+    if (!bytesRead) break;
+    if (offset + bytesRead > size) throw new FileAttachmentError("invalid");
+    const chunk = buffer.subarray(0, bytesRead);
+    hash.update(chunk);
+    if (visit) await visit(chunk, offset);
+    offset += bytesRead;
+  }
+  if (offset !== size) throw new FileAttachmentError("invalid");
+  return hash.digest();
+}
+
+export async function verifyStoredFileAttachment(input: StoredFileRequest, visit?: VisitChunk) {
   try {
     const attachment = decodeAttachment(input.attachment);
     await verifyRoot(input.attachmentsDir);
@@ -184,21 +332,39 @@ export async function readStoredFileAttachment(input: {
       !/^[a-f0-9]{64}$/u.test(metadata.sha256)
     )
       throw new FileAttachmentError("invalid");
-    const bytes = await readPrivateBounded(paths.data, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
-    const digest = createHash("sha256").update(bytes).digest();
-    if (
-      bytes.byteLength !== attachment.sizeBytes ||
-      !timingSafeEqual(digest, Buffer.from(metadata.sha256, "hex"))
-    ) {
+    const digest = await withPrivateFile(paths.data, attachment.sizeBytes, (handle, size) => {
+      if (size !== attachment.sizeBytes) throw new FileAttachmentError("invalid");
+      return digestAttachmentFile(handle, size, visit);
+    });
+    if (!timingSafeEqual(digest, Buffer.from(metadata.sha256, "hex"))) {
       throw new FileAttachmentError("invalid");
     }
-    return { bytes, path: paths.data, threadId: metadata.threadId };
+    return { digest, path: paths.data, threadId: metadata.threadId };
   } catch {
     throw new FileAttachmentError("unavailable");
   }
 }
 
-export async function readFileAttachmentById(attachmentsDir: string, id: string) {
+/** Materialize only for consumers that need bytes. Previews keep one extra
+ * byte for truncation, but still verify the digest of the entire document. */
+export async function readStoredFileAttachment(input: StoredFileRequest, previewOnly = false) {
+  let bytes: Buffer | undefined;
+  const { path, threadId } = await verifyStoredFileAttachment(input, (chunk, offset) => {
+    bytes ??= Buffer.alloc(
+      previewOnly
+        ? Math.min(input.attachment.sizeBytes, MAX_PREVIEW_BYTES + 1)
+        : input.attachment.sizeBytes,
+    );
+    if (offset < bytes.length) chunk.copy(bytes, offset);
+  });
+  return { bytes: bytes ?? Buffer.alloc(0), path, threadId };
+}
+
+export async function readFileAttachmentById(
+  attachmentsDir: string,
+  id: string,
+  previewOnly = false,
+) {
   try {
     await verifyRoot(attachmentsDir);
     const paths = fileAttachmentStoragePaths(attachmentsDir, id);
@@ -208,7 +374,10 @@ export async function readFileAttachmentById(attachmentsDir: string, id: string)
     if (metadata.attachment.id !== id) throw new FileAttachmentError("invalid");
     return {
       attachment: metadata.attachment,
-      ...(await readStoredFileAttachment({ attachmentsDir, attachment: metadata.attachment })),
+      ...(await readStoredFileAttachment(
+        { attachmentsDir, attachment: metadata.attachment },
+        previewOnly,
+      )),
     };
   } catch {
     throw new FileAttachmentError("unavailable");
@@ -228,16 +397,6 @@ export async function readFileAttachmentOwner(attachmentsDir: string, id: string
   } catch {
     throw new FileAttachmentError("unavailable");
   }
-}
-
-/** Only used to compensate this request's newly created upload after deletion races. */
-export async function removeNewFileAttachment(
-  attachmentsDir: string,
-  attachment: ChatFileAttachment,
-) {
-  const paths = fileAttachmentStoragePaths(attachmentsDir, attachment.id);
-  await unlink(paths.data).catch(() => undefined);
-  await unlink(paths.metadata).catch(() => undefined);
 }
 
 /**

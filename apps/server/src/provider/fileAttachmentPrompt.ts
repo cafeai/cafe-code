@@ -1,6 +1,5 @@
 import * as ProviderDateTime from "effect/DateTime";
 // @effect-diagnostics nodeBuiltinImport:off
-import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, unlink } from "node:fs/promises";
@@ -10,10 +9,18 @@ import {
   type ChatAttachment,
   type ChatFileAttachment,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
 } from "@cafecode/contracts";
 
-import { FileAttachmentError, readStoredFileAttachment } from "../fileAttachmentStore.ts";
-import { extractFileAttachmentText } from "./fileAttachmentExtraction.ts";
+import {
+  digestAttachmentFile,
+  FileAttachmentError,
+  verifyStoredFileAttachment,
+} from "../fileAttachmentStore.ts";
+import {
+  extractFileAttachmentText,
+  FILE_EXTRACTION_MAX_INPUT_BYTES,
+} from "./fileAttachmentExtraction.ts";
 
 export const FILE_ATTACHMENT_MANIFEST_MAX_BYTES = 32 * 1024;
 
@@ -123,33 +130,12 @@ async function matchesPrivateCopyDigest(
     ) {
       throw new FileAttachmentError("unavailable");
     }
-    // Fixed-size reads prevent an on-disk race from growing daemon memory.
-    const actual = Buffer.alloc(expected.sizeBytes + 1);
-    let offset = 0;
-    while (offset < actual.length) {
-      const read = await handle.read(actual, offset, actual.length - offset, offset);
-      if (read.bytesRead === 0) break;
-      offset += read.bytesRead;
-    }
-    if (
-      offset !== expected.sizeBytes ||
-      !timingSafeEqual(
-        createHash("sha256").update(actual.subarray(0, offset)).digest(),
-        expected.sha256,
-      )
-    )
-      throw new FileAttachmentError("unavailable");
+    const actual = await digestAttachmentFile(handle, expected.sizeBytes);
+    if (!timingSafeEqual(actual, expected.sha256)) throw new FileAttachmentError("unavailable");
     return true;
   } finally {
     await handle.close();
   }
-}
-
-async function matchesPrivateCopy(path: string, expected: Uint8Array): Promise<boolean> {
-  return matchesPrivateCopyDigest(path, {
-    sizeBytes: expected.byteLength,
-    sha256: createHash("sha256").update(expected).digest(),
-  });
 }
 
 function providerCopyPath(attachmentsDir: string, attachmentId: string, suffix: string): string {
@@ -163,22 +149,47 @@ function providerCopyPath(attachmentsDir: string, attachmentId: string, suffix: 
  * Hard links are only an atomic publication primitive between our temporary
  * copy and its final name; original uploaded bytes are never hard-linked.
  */
-async function ensureProviderCopy(input: {
-  readonly attachmentsDir: string;
-  readonly attachmentId: string;
-  readonly suffix: string;
-  readonly bytes: Uint8Array;
-  readonly onCreated: (copy: CreatedProviderCopy) => void;
-}): Promise<string> {
+async function ensureProviderCopy(
+  input: {
+    readonly attachmentsDir: string;
+    readonly attachmentId: string;
+    readonly suffix: string;
+    readonly onCreated: (copy: CreatedProviderCopy) => void;
+  } & (
+    | { readonly bytes: Uint8Array }
+    | {
+        readonly stored: { attachment: ChatFileAttachment; threadId: string; sha256: Buffer };
+      }
+  ),
+): Promise<string> {
   const path = providerCopyPath(input.attachmentsDir, input.attachmentId, input.suffix);
-  if (await matchesPrivateCopy(path, input.bytes)) return path;
+  const expected =
+    "bytes" in input
+      ? {
+          sizeBytes: input.bytes.byteLength,
+          sha256: createHash("sha256").update(input.bytes).digest(),
+        }
+      : { sizeBytes: input.stored.attachment.sizeBytes, sha256: input.stored.sha256 };
+  if (await matchesPrivateCopyDigest(path, expected)) return path;
   const temporaryPath = NodePath.resolve(
     input.attachmentsDir,
     `${input.attachmentId}.provider-${randomUUID()}.tmp`,
   );
   const handle = await open(temporaryPath, "wx", 0o600);
   try {
-    await handle.writeFile(input.bytes);
+    if ("bytes" in input) {
+      await handle.writeFile(input.bytes);
+    } else {
+      // Stream into a private temporary copy. Bind this second pass to the
+      // digest used for classification even if the file and its metadata
+      // both changed while the copy was being opened.
+      const copied = await verifyStoredFileAttachment(
+        { attachmentsDir: input.attachmentsDir, ...input.stored },
+        (chunk) => handle.writeFile(chunk),
+      );
+      if (!timingSafeEqual(copied.digest, expected.sha256))
+        throw new FileAttachmentError("unavailable");
+    }
     await handle.sync();
     // POSIX owner-read-only copies cannot be executed or edited accidentally.
     // Windows security remains the user-owned directory ACL; chmod has only
@@ -190,7 +201,7 @@ async function ensureProviderCopy(input: {
       input.onCreated({ path, device: identity.dev, inode: identity.ino });
     } catch (error) {
       if (!hasCode(error, "EEXIST")) throw error;
-      if (!(await matchesPrivateCopy(path, input.bytes)))
+      if (!(await matchesPrivateCopyDigest(path, expected)))
         throw new FileAttachmentError("unavailable");
     }
   } finally {
@@ -304,12 +315,12 @@ async function revalidateStagedAttachment(input: {
   readonly staged: StagedAttachment;
 }): Promise<void> {
   try {
-    const stored = await readStoredFileAttachment({
+    const stored = await verifyStoredFileAttachment({
       attachmentsDir: input.attachmentsDir,
       threadId: input.threadId,
       attachment: input.staged.attachment,
     });
-    if (!timingSafeEqual(createHash("sha256").update(stored.bytes).digest(), input.staged.sha256))
+    if (!timingSafeEqual(stored.digest, input.staged.sha256))
       throw new FileAttachmentError("unavailable");
   } catch {
     await removeCreatedCopies(input.staged.createdCopies);
@@ -332,47 +343,58 @@ export async function prepareFileAttachmentPrompt(input: {
   readonly attachments: ReadonlyArray<ChatAttachment> | undefined;
 }): Promise<string> {
   if (!input.attachments?.some((attachment) => attachment.type === "file")) return "";
-  if (input.attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
+  if (
+    input.attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
+    input.attachments.reduce((sum, item) => sum + item.sizeBytes, 0) >
+      PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
+  )
     throw new FileAttachmentError("invalid");
   const inventory: Array<Record<string, unknown>> = [];
   const stagedAttachments: Array<StagedAttachment> = [];
   try {
     for (const attachment of input.attachments) {
       if (attachment.type !== "file") continue;
-      // Revalidate the private metadata and exact SHA-256-bound upload bytes on
-      // every delivery, including steers/retries. Never trust renderer paths.
-      const stored = await readStoredFileAttachment({
-        attachmentsDir: input.attachmentsDir,
-        attachment,
-        threadId: input.threadId,
-      });
-      const staged: StagedAttachment = {
-        attachment,
-        sha256: createHash("sha256").update(stored.bytes).digest(),
-        createdCopies: [],
-      };
-      stagedAttachments.push(staged);
-      const onCreated = (copy: CreatedProviderCopy) => {
-        staged.createdCopies.push(copy);
-      };
       const extension = safeExtension(attachment);
-      const bytes = Buffer.from(
-        stored.bytes.buffer,
-        stored.bytes.byteOffset,
-        stored.bytes.byteLength,
-      );
-      const isPdf =
-        (extension === ".pdf" || attachment.mimeType === "application/pdf") &&
-        bytes.subarray(0, 1024).includes(Buffer.from("%PDF-"));
+      const pdfCandidate = extension === ".pdf" || attachment.mimeType === "application/pdf";
       const isDocx =
         extension === ".docx" ||
         attachment.mimeType ===
           "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      // Only a bounded, parseable document needs original bytes in memory.
+      // Validate UTF-8 across chunk boundaries without accumulating the text.
+      const bytes =
+        (pdfCandidate || isDocx) && attachment.sizeBytes <= FILE_EXTRACTION_MAX_INPUT_BYTES
+          ? Buffer.alloc(attachment.sizeBytes)
+          : undefined;
+      const prefix = Buffer.alloc(1024);
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      let isText = true;
+      const source = { attachmentsDir: input.attachmentsDir, attachment, threadId: input.threadId };
+      const { digest } = await verifyStoredFileAttachment(source, (chunk, offset) => {
+        if (offset < prefix.length) chunk.copy(prefix, offset);
+        if (bytes) chunk.copy(bytes, offset);
+        if (isText) {
+          try {
+            decoder.decode(chunk, { stream: offset + chunk.length < attachment.sizeBytes });
+            if (chunk.includes(0)) isText = false;
+          } catch {
+            isText = false;
+          }
+        }
+      });
+      const staged: StagedAttachment = { attachment, sha256: digest, createdCopies: [] };
+      stagedAttachments.push(staged);
+      const onCreated = (copy: CreatedProviderCopy) => {
+        staged.createdCopies.push(copy);
+      };
+      const isPdf = pdfCandidate && prefix.includes(Buffer.from("%PDF-"));
       const originalPath = await ensureProviderCopy({
         attachmentsDir: input.attachmentsDir,
         attachmentId: attachment.id,
         suffix: isPdf ? ".pdf" : isDocx ? ".docx" : extension,
-        bytes,
+        ...(bytes
+          ? { bytes }
+          : { stored: { attachment, threadId: input.threadId, sha256: digest } }),
         onCreated,
       });
       const entry: Record<string, unknown> = {
@@ -384,19 +406,21 @@ export async function prepareFileAttachmentPrompt(input: {
           ? "PDF original available; not yet read. Native PDF readers may inspect pages/visuals."
           : isDocx
             ? "DOCX original available; not yet read."
-            : isUtf8(bytes) && !bytes.includes(0)
+            : isText
               ? "UTF-8 text file available; not yet read."
               : "Opaque binary file available; not parsed. Use a compatible reader if available; otherwise report the limitation.",
       };
       if (isPdf || isDocx) {
         const kind = isPdf ? "pdf" : "docx";
-        const extraction = await prepareTextView({
-          attachmentsDir: input.attachmentsDir,
-          attachmentId: attachment.id,
-          kind,
-          bytes,
-          onCreated,
-        });
+        const extraction = bytes
+          ? await prepareTextView({
+              attachmentsDir: input.attachmentsDir,
+              attachmentId: attachment.id,
+              kind,
+              bytes,
+              onCreated,
+            })
+          : undefined;
         if (extraction !== undefined) {
           entry.textView = {
             path: extraction.path,

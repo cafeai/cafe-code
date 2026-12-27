@@ -84,15 +84,15 @@
   "''{name}'' exceeds the {limit} attachment limit.": {
     "message": "''{name}'' exceeds the {limit} attachment limit.",
     "locations": [
-      "apps/web/src/attachments/providerImagePolicy.ts:131",
-      "apps/web/src/attachments/providerImagePolicy.ts:145",
+      "apps/web/src/attachments/providerImagePolicy.ts:147",
+      "apps/web/src/attachments/providerImagePolicy.ts:161",
       "apps/web/src/components/chat/ChatComposer.tsx:3644"
     ]
   },
   "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.": {
     "message": "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.",
     "locations": [
-      "apps/web/src/attachments/providerImagePolicy.ts:120",
+      "apps/web/src/attachments/providerImagePolicy.ts:136",
       "apps/web/src/components/chat/ChatComposer.tsx:3634"
     ]
   },
@@ -1211,7 +1211,7 @@
   },
   "Approve or decline to continue": {
     "message": "Approve or decline to continue",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4923"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4915"]
   },
   "Approximate active CPU time for the Cafe Code server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.": {
     "message": "Approximate active CPU time for the Cafe Code server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.",
@@ -1307,22 +1307,22 @@
   },
   "Ask anything · $ skills · / commands": {
     "message": "Ask anything · $ skills · / commands",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4942"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4934"]
   },
   "Ask anything · / commands": {
     "message": "Ask anything · / commands",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4948"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4940"]
   },
   "Ask anything…": {
     "message": "Ask anything…",
     "locations": [
       "apps/web/src/components/OnboardingScreen.tsx:1113",
-      "apps/web/src/components/chat/ChatComposer.tsx:4642"
+      "apps/web/src/components/chat/ChatComposer.tsx:4634"
     ]
   },
   "Ask for follow-up changes…": {
     "message": "Ask for follow-up changes…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4940"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4932"]
   },
   "Ask permissions": {
     "message": "Ask permissions",
@@ -1345,7 +1345,7 @@
     "locations": [
       "apps/web/src/components/ChatView.tsx:7553",
       "apps/web/src/components/ChatView.tsx:8558",
-      "apps/web/src/components/chat/ChatComposer.tsx:4246"
+      "apps/web/src/components/chat/ChatComposer.tsx:4238"
     ]
   },
   "AstreaAI encrypts new chat content and drafts. Cafe Code keeps project and thread metadata. Earlier local copies may remain. External tools have their own data policies.": {
@@ -1379,7 +1379,7 @@
   },
   "Attach files after answering plan questions.": {
     "message": "Attach files after answering plan questions.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3752"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3744"]
   },
   "Attach files or images": {
     "message": "Attach files or images",
@@ -2242,7 +2242,7 @@
   },
   "Cancel editing": {
     "message": "Cancel editing",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4760"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4752"]
   },
   "Cancel new keybinding": {
     "message": "Cancel new keybinding",
@@ -2797,11 +2797,11 @@
   },
   "Claude commands load once this chat connects.": {
     "message": "Claude commands load once this chat connects.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4701"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4693"]
   },
   "Claude commands unavailable. Reopen to retry, or type one.": {
     "message": "Claude commands unavailable. Reopen to retry, or type one.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4710"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4702"]
   },
   "Claude configuration needs attention": {
     "message": "Claude configuration needs attention",
@@ -3293,24 +3293,18 @@
     "message": "Collect usage statistics<slot1></slot1>",
     "locations": ["apps/web/src/components/settings/UsageStatsPanel.tsx:116"]
   },
-  "Combined attachments exceed the 80MB limit.": {
-    "message": "Combined attachments exceed the 80MB limit.",
-    "locations": [
-      "apps/web/src/attachments/providerImagePolicy.ts:173",
-      "apps/web/src/components/chat/ChatComposer.tsx:3682"
-    ]
+  "Combined attachments exceed the {limit} limit.": {
+    "message": "Combined attachments exceed the {limit} limit.",
+    "locations": ["apps/web/src/attachments/providerImagePolicy.ts:100"]
   },
   "Combined attachments exceed this provider's {limit} limit.": {
     "message": "Combined attachments exceed this provider's {limit} limit.",
-    "locations": [
-      "apps/web/src/attachments/providerImagePolicy.ts:175",
-      "apps/web/src/components/chat/ChatComposer.tsx:3683"
-    ]
+    "locations": ["apps/web/src/attachments/providerImagePolicy.ts:101"]
   },
   "Combined images exceed this provider's {limit} limit.": {
     "message": "Combined images exceed this provider's {limit} limit.",
     "locations": [
-      "apps/web/src/attachments/providerImagePolicy.ts:162",
+      "apps/web/src/attachments/providerImagePolicy.ts:178",
       "apps/web/src/components/chat/ChatComposer.tsx:3671"
     ]
   },
@@ -3526,7 +3520,7 @@
   },
   "Composer tools": {
     "message": "Composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4327"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4319"]
   },
   "Composer: Steer Active Turn": {
     "message": "Composer: Steer Active Turn",
@@ -5664,7 +5658,7 @@
   },
   "Discard my edits and load the latest draft": {
     "message": "Discard my edits and load the latest draft",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4235"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4227"]
   },
   "Discard the editable draft? It has not been saved automatically.": {
     "message": "Discard the editable draft? It has not been saved automatically.",
@@ -5869,11 +5863,11 @@
   },
   "Draft attachment could not be saved locally and may be lost on navigation.": {
     "message": "Draft attachment could not be saved locally and may be lost on navigation.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4876"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4868"]
   },
   "Draft attachment may not persist": {
     "message": "Draft attachment may not persist",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4860"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4852"]
   },
   "Drag to resize sidebar": {
     "message": "Drag to resize sidebar",
@@ -6005,7 +5999,7 @@
   },
   "Editing queued message. Your draft is saved.": {
     "message": "Editing queued message. Your draft is saved.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4734"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4726"]
   },
   "Editor: Open Favorite": {
     "message": "Editor: Open Favorite",
@@ -6520,11 +6514,11 @@
   },
   "Expand composer": {
     "message": "Expand composer",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4637"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4629"]
   },
   "Expand composer tools": {
     "message": "Expand composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4328"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4320"]
   },
   "Expand diagram": {
     "message": "Expand diagram",
@@ -7063,12 +7057,9 @@
       "apps/web/src/editorOpenOptions.ts:67"
     ]
   },
-  "Files must be 25 MiB or smaller.": {
-    "message": "Files must be 25 MiB or smaller.",
-    "locations": [
-      "apps/web/src/attachments/fileAttachmentErrors.ts:46",
-      "apps/web/src/attachments/fileAttachments.ts:129"
-    ]
+  "Files must be 100 MiB or smaller.": {
+    "message": "Files must be 100 MiB or smaller.",
+    "locations": ["apps/web/src/attachments/fileAttachmentErrors.ts:46"]
   },
   "Filter": {
     "message": "Filter",
@@ -8968,7 +8959,7 @@
   },
   "Minimize composer tools": {
     "message": "Minimize composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4329"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4321"]
   },
   "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.": {
     "message": "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.",
@@ -9133,7 +9124,7 @@
   },
   "Move this chat’s local history to AstreaAI on the host device before sending new messages.": {
     "message": "Move this chat’s local history to AstreaAI on the host device before sending new messages.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4201"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4193"]
   },
   "Move to AstreaAI": {
     "message": "Move to AstreaAI",
@@ -11232,7 +11223,7 @@
   "Preview {value0}": {
     "message": "Preview {value0}",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4831",
+      "apps/web/src/components/chat/ChatComposer.tsx:4823",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2490"
     ]
   },
@@ -12117,7 +12108,7 @@
   },
   "Refreshing Claude commands…": {
     "message": "Refreshing Claude commands…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4708"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4700"]
   },
   "Rejected": {
     "message": "Rejected",
@@ -12416,7 +12407,7 @@
     "message": "Remove {value0}",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:3394",
-      "apps/web/src/components/chat/ChatComposer.tsx:4890",
+      "apps/web/src/components/chat/ChatComposer.tsx:4882",
       "apps/web/src/components/chat/FileAttachmentPill.tsx:116",
       "apps/web/src/components/chat/FileAttachmentPill.tsx:216",
       "apps/web/src/components/settings/ProviderModelsSection.tsx:426"
@@ -12859,7 +12850,7 @@
       "apps/web/src/behaviorPlugins/WorkspacePanel.tsx:283",
       "apps/web/src/codexRecovery.ts:573",
       "apps/web/src/components/ThreadSecretsDialog.tsx:341",
-      "apps/web/src/components/chat/ChatComposer.tsx:4268",
+      "apps/web/src/components/chat/ChatComposer.tsx:4260",
       "apps/web/src/components/chat/ChatComposer.tsx:798",
       "apps/web/src/components/chat/ChatFileDrawer.tsx:334",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
@@ -13299,7 +13290,7 @@
   },
   "Save to queue": {
     "message": "Save to queue",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4751"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4743"]
   },
   "Save to workspace": {
     "message": "Save to workspace",
@@ -13690,7 +13681,7 @@
   },
   "Select an available provider to continue.": {
     "message": "Select an available provider to continue.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4259"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4251"]
   },
   "Select an enabled Muse account over HTTPS or on the same machine. Only the server owner can sign out.": {
     "message": "Select an enabled Muse account over HTTPS or on the same machine. Only the server owner can sign out.",
@@ -14307,7 +14298,7 @@
     "message": "Sign in and update AstreaAI to enable encrypted chat storage.",
     "locations": [
       "apps/web/src/components/ChatView.tsx:5425",
-      "apps/web/src/components/chat/ChatComposer.tsx:4253"
+      "apps/web/src/components/chat/ChatComposer.tsx:4245"
     ]
   },
   "Sign in as the owner on the server machine to manage plugins.": {
@@ -14831,7 +14822,7 @@
   "Stop": {
     "message": "Stop",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4143",
+      "apps/web/src/components/chat/ChatComposer.tsx:4135",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:155",
       "apps/web/src/components/chat/SessionRail.tsx:174",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:840",
@@ -14861,7 +14852,7 @@
   "Stop generation": {
     "message": "Stop generation",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4144",
+      "apps/web/src/components/chat/ChatComposer.tsx:4136",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:156"
     ]
   },
@@ -14872,7 +14863,7 @@
   "Stop recovery": {
     "message": "Stop recovery",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4141",
+      "apps/web/src/components/chat/ChatComposer.tsx:4133",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:153"
     ]
   },
@@ -15373,7 +15364,7 @@
   },
   "The attachment could not be retained. Please retry the upload.": {
     "message": "The attachment could not be retained. Please retry the upload.",
-    "locations": ["apps/web/src/attachments/fileAttachments.ts:188"]
+    "locations": ["apps/web/src/attachments/fileAttachments.ts:196"]
   },
   "The attachment could not be transferred. Please retry.": {
     "message": "The attachment could not be transferred. Please retry.",
@@ -15386,7 +15377,7 @@
   "The attachment response was too large.": {
     "message": "The attachment response was too large.",
     "locations": [
-      "apps/web/src/attachments/fileAttachments.ts:95",
+      "apps/web/src/attachments/fileAttachments.ts:100",
       "apps/web/src/lib/serverFollowUpQueue.ts:307"
     ]
   },
@@ -15820,7 +15811,7 @@
   },
   "The server returned an invalid attachment. Please retry the upload.": {
     "message": "The server returned an invalid attachment. Please retry the upload.",
-    "locations": ["apps/web/src/attachments/fileAttachments.ts:170"]
+    "locations": ["apps/web/src/attachments/fileAttachments.ts:178"]
   },
   "The server shares results across connected clients. Turn events exclude prompts, titles and tool output.": {
     "message": "The server shares results across connected clients. Turn events exclude prompts, titles and tool output.",
@@ -15959,7 +15950,7 @@
   },
   "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.": {
     "message": "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4807"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4799"]
   },
   "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. AstreaAI and external OpenCode servers do not support this connection.": {
     "message": "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. AstreaAI and external OpenCode servers do not support this connection.",
@@ -16139,7 +16130,7 @@
   },
   "This draft changed on another device. Copy your edits before loading the latest version.": {
     "message": "This draft changed on another device. Copy your edits before loading the latest version.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4227"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4219"]
   },
   "This environment does not support private interaction responses. Reconnect to an updated backend.": {
     "message": "This environment does not support private interaction responses. Reconnect to an updated backend.",
@@ -16186,7 +16177,7 @@
   },
   "This file was removed before its upload finished.": {
     "message": "This file was removed before its upload finished.",
-    "locations": ["apps/web/src/attachments/fileAttachments.ts:189"]
+    "locations": ["apps/web/src/attachments/fileAttachments.ts:197"]
   },
   "This follow-up is queued. Cafe Code will send it automatically when the current turn ends.": {
     "message": "This follow-up is queued. Cafe Code will send it automatically when the current turn ends.",
@@ -17417,11 +17408,11 @@
   },
   "Uploaded file copies": {
     "message": "Uploaded file copies",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4768"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4760"]
   },
   "Uploaded to another destination. Remove and select again.": {
     "message": "Uploaded to another destination. Remove and select again.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4788"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4780"]
   },
   "Uploading copy…": {
     "message": "Uploading copy…",
@@ -17439,7 +17430,7 @@
     "message": "Usage",
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:1310",
-      "apps/web/src/components/chat/ChatComposer.tsx:4180",
+      "apps/web/src/components/chat/ChatComposer.tsx:4172",
       "apps/web/src/components/chat/ContextWindowDetails.tsx:118",
       "apps/web/src/components/chat/ContextWindowMeter.tsx:169",
       "apps/web/src/components/chat/ContextWindowMeter.tsx:75",
@@ -17866,7 +17857,7 @@
   },
   "Wait for the current submission before adding more files.": {
     "message": "Wait for the current submission before adding more files.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3740"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3732"]
   },
   "Wait for the current turn to finish before compacting.": {
     "message": "Wait for the current turn to finish before compacting.",
@@ -18251,8 +18242,8 @@
   "Write custom answer": {
     "message": "Write custom answer",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4591",
-      "apps/web/src/components/chat/ChatComposer.tsx:4594"
+      "apps/web/src/components/chat/ChatComposer.tsx:4583",
+      "apps/web/src/components/chat/ChatComposer.tsx:4586"
     ]
   },
   "Write custom instructions applied to sessions on this server…": {
@@ -18283,7 +18274,7 @@
   "You can attach up to {limit} files or images per message.": {
     "message": "You can attach up to {limit} files or images per message.",
     "locations": [
-      "apps/web/src/attachments/providerImagePolicy.ts:110",
+      "apps/web/src/attachments/providerImagePolicy.ts:126",
       "apps/web/src/components/chat/ChatComposer.tsx:3656"
     ]
   },
@@ -19425,11 +19416,11 @@
   },
   "{count, plural, one {# attachment} other {# attachments}}": {
     "message": "{count, plural, one {# attachment} other {# attachments}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4663"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4655"]
   },
   "{count, plural, one {# attachment} other {# attachments}} attached — expand composer": {
     "message": "{count, plural, one {# attachment} other {# attachments}} attached — expand composer",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4653"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4645"]
   },
   "{count, plural, one {# attempt} other {# attempts}}": {
     "message": "{count, plural, one {# attempt} other {# attempts}}",
@@ -20013,7 +20004,7 @@
   },
   "{state, select, connecting {{environment} is connecting} other {{environment} is disconnected}}": {
     "message": "{state, select, connecting {{environment} is connecting} other {{environment} is disconnected}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4927"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4919"]
   },
   "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Cafe Code · Chat archive request}}": {
     "message": "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Cafe Code · Chat archive request}}",

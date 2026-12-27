@@ -4,7 +4,13 @@ import { RelayBroker, admissionProof } from "./broker.ts";
 import { randomOpaque } from "./bytes.ts";
 import { createIdentity, deriveIdentityId, signBytes } from "./crypto.ts";
 import { signNetwork } from "./descriptor.ts";
-import { fetchRelayed, serveRelayedHttp } from "./http.ts";
+import {
+  checkedHeaders,
+  fetchRelayed,
+  relativeAppPath,
+  relayHttpBodyLimits,
+  serveRelayedHttp,
+} from "./http.ts";
 import type { HostReservation, HostReservationAuthority } from "./hostWork.ts";
 import { EndpointCircuit, RelayLeg } from "./leg.ts";
 import { epochNow, Lifetime } from "./lifetime.ts";
@@ -245,6 +251,30 @@ async function httpSessionFixture(
 }
 
 describe("relayed HTTP status handling", () => {
+  it("permits larger bodies only on the ordinary attachment transfer directions", () => {
+    const mib = 1024 * 1024;
+    const upload = relayHttpBodyLimits("POST", relativeAppPath("/api/attachments"));
+    const download = relayHttpBodyLimits("GET", relativeAppPath("/api/attachments/thread-1"));
+    expect(upload).toEqual({ request: 100 * mib, response: 25 * mib });
+    expect(download).toEqual({ request: 25 * mib, response: 100 * mib });
+    for (const [method, path] of [
+      ["GET", "/api/attachments/thread-1?preview=text"],
+      ["POST", "/api/attachments/thread-1/retain"],
+      ["POST", "/api/astrea-attachments"],
+      ["POST", "/api/attachments-other"],
+      ["GET", "/api/attachments"],
+    ] as const) {
+      expect(relayHttpBodyLimits(method, relativeAppPath(path))).toEqual({
+        request: 25 * mib,
+        response: 25 * mib,
+      });
+    }
+    const length = (bytes: number) =>
+      checkedHeaders([["content-length", String(bytes)]], "request", upload.request);
+    expect(length(100 * mib).get("content-length")).toBe(String(100 * mib));
+    expect(() => length(100 * mib + 1)).toThrow();
+  });
+
   it("preserves the encrypted attachment upload route, provider and account scope", async (test) => {
     const { viewerSession } = await httpSessionFixture(test, async (request) => {
       const valid =

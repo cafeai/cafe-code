@@ -51,6 +51,24 @@ const responseHeaders = new Set([
 const origin = "https://relay.cafecode.invalid";
 export const RELAY_HTTP_BODY_BYTES = 26_214_400;
 
+// This transport is also used by a standalone relay, independent of the app
+// contracts. Only the ordinary file payload may exceed the general HTTP cap.
+// Metadata, private-native uploads, previews and unrelated routes retain it.
+// The encrypted frame size, in-flight credit and session limits never change.
+const ATTACHMENT_BYTES = 100 * 1024 * 1024;
+export function relayHttpBodyLimits(method: string, url: URL) {
+  return {
+    request:
+      method === "POST" && url.pathname === "/api/attachments" && !url.search
+        ? ATTACHMENT_BYTES
+        : RELAY_HTTP_BODY_BYTES,
+    response:
+      method === "GET" && /^\/api\/attachments\/[a-z0-9_-]+$/i.test(url.pathname) && !url.search
+        ? ATTACHMENT_BYTES
+        : RELAY_HTTP_BODY_BYTES,
+  };
+}
+
 export function relativeAppPath(value: string): URL {
   requireRelay(
     value.length <= 4096 &&
@@ -79,6 +97,7 @@ export function filteredHeaders(
 export function checkedHeaders(
   entries: readonly (readonly [string, string])[],
   direction: "request" | "response",
+  limit: number = RELAY_HTTP_BODY_BYTES,
 ): Headers {
   const allowed = direction === "request" ? requestHeaders : responseHeaders,
     headers = new Headers();
@@ -92,8 +111,7 @@ export function checkedHeaders(
     headers.set(name, value);
   }
   const length = headers.get("content-length");
-  if (length !== null)
-    requireRelay(/^(?:0|[1-9]\d{0,8})$/.test(length) && Number(length) <= RELAY_HTTP_BODY_BYTES);
+  if (length !== null) requireRelay(/^(?:0|[1-9]\d{0,8})$/.test(length) && Number(length) <= limit);
   return headers;
 }
 
@@ -101,6 +119,7 @@ async function writeBody(
   stream: RelayStream,
   body: ReadableStream<Uint8Array> | null,
   expected: string | null,
+  limit: number,
   finish = true,
 ): Promise<void> {
   let length = 0;
@@ -111,11 +130,10 @@ async function writeBody(
         const next = await reader.read();
         if (next.done) break;
         // Existing application routes may return one already-buffered file.
-        // Its ordinary 25 MiB application body bound is separate from encrypted
+        // Its application body bound is separate from encrypted
         // transport retention. Send bounded views under stream/channel credit.
-        requireRelay(next.value.byteLength <= RELAY_HTTP_BODY_BYTES, "BUSY");
         length += next.value.byteLength;
-        requireRelay(length <= RELAY_HTTP_BODY_BYTES, "BUSY");
+        requireRelay(length <= limit, "BUSY");
         for (let offset = 0; offset < next.value.byteLength; offset += RELAY_DATA_CHUNK_BYTES)
           await stream.write(next.value.subarray(offset, offset + RELAY_DATA_CHUNK_BYTES));
       }
@@ -157,6 +175,7 @@ function slicedBlob(blob: Blob): ReadableStream<Uint8Array> {
 function readBody(
   stream: RelayStream,
   expected: string | null,
+  limit: number,
   completed: () => void,
 ): ReadableStream<Uint8Array<ArrayBuffer>> {
   let length = 0;
@@ -172,7 +191,7 @@ function readBody(
             return;
           }
           length += bytes.byteLength;
-          requireRelay(length <= RELAY_HTTP_BODY_BYTES, "BUSY");
+          requireRelay(length <= limit, "BUSY");
           controller.enqueue(bytes.slice());
         } catch {
           stream.retire();
@@ -194,9 +213,10 @@ export async function fetchRelayed(
   path: string,
   init: RequestInit = {},
 ): Promise<Response> {
-  relativeAppPath(path);
+  const url = relativeAppPath(path);
   requireRelay(session.auth && session.active, "AUTH_REQUIRED");
-  if (init.body instanceof Blob) requireRelay(init.body.size <= RELAY_HTTP_BODY_BYTES, "BUSY");
+  const limits = relayHttpBodyLimits(init.method?.toUpperCase() ?? "GET", url);
+  if (init.body instanceof Blob) requireRelay(init.body.size <= limits.request, "BUSY");
   if (typeof init.body === "string")
     requireRelay(init.body.length <= RELAY_LIMITS.dataBytes, "BUSY");
   const headers = new Headers(init.headers);
@@ -240,6 +260,7 @@ export async function fetchRelayed(
         stream,
         init.body instanceof Blob ? slicedBlob(init.body) : request.body,
         outgoingHeaders.get("content-length"),
+        limits.request,
       )
     : Promise.resolve();
   void upload.catch(retire);
@@ -250,17 +271,20 @@ export async function fetchRelayed(
         reply.status <= 599 &&
         (reply.status < 300 || reply.status === 304 || reply.status >= 400),
     );
-    const responseHeaders = checkedHeaders(reply.headers, "response");
+    const responseHeaders = checkedHeaders(reply.headers, "response", limits.response);
     if (request.method === "HEAD" || [204, 205, 304].includes(reply.status)) {
       requireRelay((await stream.read()) === undefined, "INCOMPLETE");
       await upload;
       completed();
       return new Response(null, { status: reply.status, headers: responseHeaders });
     }
-    return new Response(readBody(stream, responseHeaders.get("content-length"), completed), {
-      status: reply.status,
-      headers: responseHeaders,
-    });
+    return new Response(
+      readBody(stream, responseHeaders.get("content-length"), limits.response, completed),
+      {
+        status: reply.status,
+        headers: responseHeaders,
+      },
+    );
   } catch (error) {
     retire();
     completed();
@@ -276,13 +300,16 @@ export async function serveRelayedHttp(
 ): Promise<void> {
   const metadata = readCanonical(HttpOpen, canonicalBytes(value)),
     url = relativeAppPath(metadata.path),
-    headers = checkedHeaders(metadata.headers, "request");
+    limits = relayHttpBodyLimits(metadata.method, url),
+    headers = checkedHeaders(metadata.headers, "request", limits.request);
   const lifetime = new Lifetime(() => stream.retire());
   const cancel = lifetime.later(RELAY_LIMITS.httpMs, () => stream.retire());
   const noBody = metadata.method === "GET" || metadata.method === "HEAD";
   try {
     if (noBody) requireRelay((await stream.read()) === undefined, "INCOMPLETE");
-    const body = noBody ? null : readBody(stream, headers.get("content-length"), () => {});
+    const body = noBody
+      ? null
+      : readBody(stream, headers.get("content-length"), limits.request, () => {});
     const init = {
       method: metadata.method,
       headers,
@@ -292,7 +319,7 @@ export async function serveRelayedHttp(
     };
     const response = await handler(new Request(url, init));
     const replyHeaders = filteredHeaders(response.headers, "response");
-    checkedHeaders(replyHeaders, "response");
+    checkedHeaders(replyHeaders, "response", limits.response);
     const responseBody = metadata.method === "HEAD" ? null : response.body;
     const inlineFin =
       responseBody === null &&
@@ -306,6 +333,7 @@ export async function serveRelayedHttp(
         stream,
         responseBody,
         metadata.method === "HEAD" ? null : response.headers.get("content-length"),
+        limits.response,
         false,
       );
       if (!stream.remoteFinished && body && !body.locked) {

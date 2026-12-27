@@ -6853,7 +6853,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     Effect.gen(function* () {
       yield* buildAppUnderTest();
       const cookie = yield* getAuthenticatedSessionCookieHeader();
-      const upload = () =>
+      const upload = (body: HttpBody.HttpBody = HttpBody.text("private document")) =>
         HttpClient.post("/api/attachments", {
           headers: {
             cookie,
@@ -6861,11 +6861,18 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             "x-cafe-attachment-name": "file.tex",
             "x-cafe-attachment-lifecycle": "provisional-v1",
           },
-          body: HttpBody.text("private document"),
+          body,
         });
-      const first = yield* upload();
+      // Exercise the native chunked HTTP path above the former 25 MiB
+      // per-file limit. Only one shared source buffer is needed on the client.
+      const chunk = new Uint8Array(1024 * 1024).fill(65);
+      const first = yield* upload(
+        HttpBody.stream(Stream.fromIterable(Array<Uint8Array>(26).fill(chunk)), "text/plain"),
+      );
+      assert.equal(first.status, 201);
       assert.equal(first.headers["x-cafe-attachment-lifecycle"], "provisional-v1");
-      const retained = (yield* first.json) as { id: string };
+      const retained = (yield* first.json) as { id: string; sizeBytes: number };
+      assert.equal(retained.sizeBytes, 26 * chunk.length);
       const second = yield* upload();
       const provisional = (yield* second.json) as { id: string };
       const action = (id: string, mode: "retain" | "discard", threadId = "future-retained") =>
@@ -6875,10 +6882,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.equal((yield* action(retained.id, "retain", "other-thread")).status, 404);
       assert.equal((yield* action(retained.id, "retain")).status, 204);
       assert.equal((yield* action(retained.id, "discard")).status, 204);
-      assert.equal(
-        (yield* HttpClient.get(`/api/attachments/${retained.id}`, { headers: { cookie } })).status,
-        200,
-      );
+      const preview = yield* HttpClient.get(`/api/attachments/${retained.id}?preview=text`, {
+        headers: { cookie },
+      });
+      assert.equal(preview.status, 200);
+      assert.deepEqual(yield* preview.json, { text: "A".repeat(64 * 1024), truncated: true });
       assert.equal((yield* action(provisional.id, "discard", "other-thread")).status, 204);
       assert.equal(
         (yield* HttpClient.get(`/api/attachments/${provisional.id}`, { headers: { cookie } }))

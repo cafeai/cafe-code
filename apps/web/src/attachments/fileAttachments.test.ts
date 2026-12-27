@@ -280,9 +280,12 @@ describe("environment-scoped file attachment transport", () => {
     await expect(
       uploadFileAttachment({
         ...input,
-        file: new File([new Uint8Array(PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1)], "large"),
+        // Test the metadata preflight without allocating a 100 MiB fixture.
+        file: Object.defineProperty(new File([], "large.tex"), "size", {
+          value: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1,
+        }),
       }),
-    ).rejects.toThrow("25 MiB");
+    ).rejects.toThrow("100 MiB");
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 

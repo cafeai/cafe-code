@@ -23,7 +23,7 @@ import {
   insertAttachmentContentCommitment,
 } from "../attachmentContentCommitment.ts";
 import { ServerConfig } from "../config.ts";
-import { readStoredFileAttachment } from "../fileAttachmentStore.ts";
+import { verifyStoredFileAttachment } from "../fileAttachmentStore.ts";
 import { retainFileAttachmentUpload } from "../fileAttachmentLifecycle.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import { WorkspacePaths } from "../workspace/Services/WorkspacePaths.ts";
@@ -414,7 +414,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
         PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
       ) {
         return yield* new OrchestrationDispatchCommandError({
-          message: "Attachments must total 80 MiB or less.",
+          message: "Attachments must total 250 MiB or less.",
         });
       }
       // Image sizes come from client metadata until decoded. Recheck the actual
@@ -426,7 +426,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
           return actualTotalBytes > PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
             ? Effect.fail(
                 new OrchestrationDispatchCommandError({
-                  message: "Attachments must total 80 MiB or less.",
+                  message: "Attachments must total 250 MiB or less.",
                 }),
               )
             : Effect.void;
@@ -456,7 +456,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
               // handle is idempotent; altered metadata/content never is.
               const stored = yield* Effect.tryPromise({
                 try: () =>
-                  readStoredFileAttachment({
+                  verifyStoredFileAttachment({
                     attachmentsDir: serverConfig.attachmentsDir,
                     attachment,
                     threadId,
@@ -466,8 +466,10 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
                     message: "A file attachment is unavailable or changed. Attach it again.",
                   }),
               });
-              yield* countBytes(stored.bytes.byteLength);
-              const digest = computeAttachmentContentSha256(stored.bytes);
+              // Verification consumes exactly the declared size and checks EOF.
+              // Reuse its SHA-256 instead of allocating the entire upload again.
+              yield* countBytes(attachment.sizeBytes);
+              const digest = stored.digest.toString("hex");
               yield* sql`INSERT INTO attachment_content_commitments (attachment_id, thread_id, content_sha256, size_bytes)
                 VALUES (${attachment.id}, ${threadId}, ${digest}, ${attachment.sizeBytes})
                 ON CONFLICT (attachment_id) DO NOTHING`;

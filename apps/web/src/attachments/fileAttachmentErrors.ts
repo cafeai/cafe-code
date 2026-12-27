@@ -43,7 +43,7 @@ export function formatFileAttachmentErrorCode(
         locale,
       );
     case "too-large":
-      return uiText("Files must be 25 MiB or smaller.", undefined, undefined, locale);
+      return uiText("Files must be 100 MiB or smaller.", undefined, undefined, locale);
     case "transfer-failed":
       return uiText(
         "The attachment could not be transferred. Please retry.",

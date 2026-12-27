@@ -5,6 +5,23 @@ import { validateComposerAttachmentsForProvider } from "./providerImagePolicy";
 const MIB = 1024 * 1024;
 
 describe("providerImagePolicy", () => {
+  it.each(["codex", "claudeAgent", "gemini", "muse", "grok", "opencode"])(
+    "accepts 100 MiB files and enforces the mixed 250 MiB limit for %s",
+    (driver) => {
+      const check = (...sizes: number[]) =>
+        validateComposerAttachmentsForProvider({
+          provider: ProviderDriverKind.make(driver),
+          images: [{ name: "plot.png", mimeType: "image/png", sizeBytes: 5 * MIB }],
+          files: sizes.map((sizeBytes, i) => ({ name: `part-${i}.tex`, sizeBytes })),
+          locale: "en",
+        });
+      expect(check(100 * MIB, 100 * MIB, 45 * MIB)).toBeNull();
+      expect(check(100 * MIB + 1)).toContain("100MB");
+      expect(check(100 * MIB, 100 * MIB, 45 * MIB + 1)).toContain("250MB");
+      expect(check(...Array<number>(8).fill(1))).toContain("8 files");
+    },
+  );
+
   it.each(["gemini", "muse"])(
     "validates %s format, per-image, and 20 MiB combined image limits",
     (driver) => {

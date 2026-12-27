@@ -5,6 +5,9 @@ import { pathToFileURL } from "node:url";
 import { runtimeDependencyChildBootstrapSource } from "@cafecode/shared/runtimeDependencies";
 
 /** All parsing budgets are independent of provider/model context limits. */
+// Transport can carry bigger originals than the isolated parser can safely
+// materialize. Use the same bound before allocation and inside the child.
+export const FILE_EXTRACTION_MAX_INPUT_BYTES = 25 * 1024 * 1024;
 export const FILE_EXTRACTION_MAX_TEXT_BYTES = 1024 * 1024;
 export const FILE_EXTRACTION_MAX_PDF_PAGES = 200;
 const FILE_EXTRACTION_TIMEOUT_MS = 15_000;
@@ -34,7 +37,7 @@ export interface FileAttachmentExtraction {
 const EXTRACTION_PROGRAM = String.raw`
 ${runtimeDependencyChildBootstrapSource()}
 import { crc32 } from "node:zlib";
-const MAX_INPUT = 25 * 1024 * 1024;
+const MAX_INPUT = ${FILE_EXTRACTION_MAX_INPUT_BYTES};
 const MAX_TEXT = 1024 * 1024;
 const MAX_XML = 4 * 1024 * 1024;
 const MAX_PAGES = 200;

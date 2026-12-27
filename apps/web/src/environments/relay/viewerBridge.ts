@@ -1,5 +1,5 @@
 import { RelayError, requireRelay } from "@cafecode/relay/errors";
-import { relativeAppPath, RELAY_HTTP_BODY_BYTES } from "@cafecode/relay/http";
+import { relativeAppPath, relayHttpBodyLimits } from "@cafecode/relay/http";
 import { RELAY_RPC_MESSAGE_BYTES } from "@cafecode/relay/ndjson";
 import { Lifetime } from "@cafecode/relay/lifetime";
 import { deferred } from "@cafecode/relay/deferred";
@@ -56,7 +56,7 @@ export function viewerRequest(
   });
 }
 
-async function responseBytes(response: Response): Promise<ArrayBuffer | null> {
+async function responseBytes(response: Response, limit: number): Promise<ArrayBuffer | null> {
   if (!response.body) return null;
   const reader = response.body.getReader();
   const parts: Uint8Array<ArrayBuffer>[] = [];
@@ -66,7 +66,7 @@ async function responseBytes(response: Response): Promise<ArrayBuffer | null> {
       const result = await reader.read();
       if (result.done) break;
       size += result.value.byteLength;
-      requireRelay(size <= RELAY_HTTP_BODY_BYTES, "BUSY");
+      requireRelay(size <= limit, "BUSY");
       parts.push(result.value);
     }
     const output = new Uint8Array(size);
@@ -112,10 +112,11 @@ async function handleHttp(
   );
   // Keep code delivery in its separately authenticated, byte-bound lane.
   requireRelay(!url.pathname.startsWith("/api/relay/viewer/"));
+  const limits = relayHttpBodyLimits(method, url);
   requireRelay(
     body === undefined ||
       (typeof body === "string" && body.length <= 16_384) ||
-      (body instanceof Blob && body.size <= RELAY_HTTP_BODY_BYTES),
+      (body instanceof Blob && body.size <= limits.request),
   );
   const requestHeaders = new Headers(headers);
   requestHeaders.delete("authorization");
@@ -126,7 +127,7 @@ async function handleHttp(
     signal,
   });
   return {
-    body: await responseBytes(response),
+    body: await responseBytes(response, limits.response),
     status: response.status,
     headers: [...response.headers],
   };

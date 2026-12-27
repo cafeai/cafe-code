@@ -45,7 +45,12 @@ export async function fileRequest(
         pathname,
         ...(searchParams ? { searchParams } : {}),
       });
-  const deadlineMs = relayForUrl(url) ? RELAY_LIMITS.httpMs : 60_000;
+  // Give direct file transfers the same bounded time as relayed transfers.
+  // Ordinary probes, retain/discard, previews and native uploads stay short.
+  const largeTransfer =
+    pathname === "/api/attachments" ||
+    (pathname.startsWith("/api/attachments/") && !searchParams && !init.method);
+  const deadlineMs = relayForUrl(url) || largeTransfer ? RELAY_LIMITS.httpMs : 60_000;
   const signal = init.signal
     ? AbortSignal.any([init.signal, AbortSignal.timeout(deadlineMs)])
     : AbortSignal.timeout(deadlineMs);
@@ -126,7 +131,7 @@ export async function uploadFileAttachment(input: {
     if (error) throw new Error(error);
   }
   if (input.file.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
-    throw new Error(uiText("Files must be 25 MiB or smaller."));
+    throw new FileAttachmentRequestError("too-large");
   // A distinct route prevents an older server from ignoring the native-storage
   // header and staging the bytes in Cafe's ordinary attachment store.
   const nativeHeaders: Record<string, string> = input.nativeStorage
@@ -140,6 +145,9 @@ export async function uploadFileAttachment(input: {
     input.nativeStorage ? "/api/astrea-attachments" : "/api/attachments",
     {
       method: "POST",
+      // A File body lets fetch stream straight from disk even over HTTP/1.1.
+      // Relay reads credit-sized slices from this same Blob. Never convert a
+      // whole file to an ArrayBuffer, base64 string or JSON request here.
       body: input.file,
       headers: {
         "content-type": input.file.type || "application/octet-stream",

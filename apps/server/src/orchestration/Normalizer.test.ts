@@ -667,6 +667,21 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         },
         createdAt: "2026-08-31T00:00:02.000Z",
       };
+      // Exercise the aggregate preflight independently of the UI and storage.
+      // Each individual declaration fits. One byte over must fail before I/O.
+      const mib = 1024 * 1024;
+      const overBudget = yield* normalizeDispatchCommand({
+        ...fileCommand,
+        message: {
+          ...fileCommand.message,
+          attachments: [
+            { ...file, id: "part-one", sizeBytes: 100 * mib },
+            { ...file, id: "part-two", sizeBytes: 100 * mib },
+            { ...file, id: "part-three", sizeBytes: 50 * mib + 1 },
+          ],
+        },
+      }).pipe(Effect.flip);
+      assert.include(overBudget.message, "250 MiB");
       const normalizedFile = yield* normalizeDispatchCommand(fileCommand);
       assert.deepEqual(
         yield* sql`SELECT * FROM file_attachment_uploads WHERE attachment_id = ${file.id}`,
