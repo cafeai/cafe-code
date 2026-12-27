@@ -43,6 +43,8 @@ use ordinary absolute executable paths.
 
 ## Bundled Runtime & NSIS Packaging
 
+- **Managed installer tests** use Windows packages and native `.exe` paths on Windows, including Gemini's direct executable download. The child process is simulated, but command resolution still follows the host OS. macOS and Linux retain the Darwin archive fixtures and POSIX executable checks.
+
 - **Windows-only bundled mode:** `runtimeSource: "bundled"` and managed-provider login are Windows-only (`%LOCALAPPDATA%\CafeCode\managed`); macOS/Linux must report bundled mode as unsupported. Explicitly pass `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, and `CAFE_CODE_MANAGED_RUNTIME_ROOT` / `CAFE_CODE_BUNDLED_*` env vars to Windows desktop backend children; isolated `ELECTRON_RUN_AS_NODE=1` children retain only required `SystemRoot`/`WINDIR` entries.
 - **Autodetection & Grok:** Prefer `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>` ahead of `C:\Program Files\WindowsApps` (MSIX paths can fail with Access Denied); explicit `binaryPath` remains authoritative. Grok Build is outside the managed runtime and requires a native `grok.exe`.
 - **NSIS packaging (`electron-builder`):** Omit `electron` from staged runtime `dependencies` (keep it only in `devDependencies`). Unsigned builds use `win.signExecutable=false` (not `signAndEditExecutable=false`) and `CAFE_CODE_DESKTOP_SIGNED=false`. Run managed-provider bootstrap hidden in-process under an OS `FileShare.None` guard.

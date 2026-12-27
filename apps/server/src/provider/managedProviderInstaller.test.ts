@@ -27,6 +27,15 @@ import { resolveProviderRuntimeEnvironment } from "./managedProviderRuntime.ts";
 
 const tempDirs: string[] = [];
 
+// Only the child process is fake. Command construction still uses the host's
+// executable rules, so exercise real .exe resolution on Windows and keep the
+// Darwin archive and executable-bit checks on both POSIX runners.
+const windows = process.platform === "win32";
+const target = windows
+  ? ({ platform: "win32", arch: "x64" } as const)
+  : ({ platform: "darwin", arch: "arm64" } as const);
+const packageSuffix = `${target.platform}-${target.arch}`;
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -235,37 +244,40 @@ describe("managedProviderInstaller", () => {
     ).rejects.toThrow(ManagedProviderInstallError);
   });
 
-  it("resolves, downloads, verifies, extracts, probes, and activates managed Codex on macOS arm64", async () => {
+  it(`resolves, downloads, verifies, extracts, probes, and activates managed Codex on ${packageSuffix}`, async () => {
     const root = makeTempDir("cafecode-managed-codex-");
+    const triple = windows ? "x86_64-pc-windows-msvc" : "aarch64-apple-darwin";
+    const binary = windows ? "codex.exe" : "codex";
+    const version = `0.179.0-${packageSuffix}`;
     const archive = makeTarGz([
       {
-        name: "package/vendor/aarch64-apple-darwin/bin/codex",
-        content: "#!/bin/sh\necho codex-cli 0.179.0\n",
+        name: `package/vendor/${triple}/bin/${binary}`,
+        content: "fake-codex",
         mode: 0o755,
       },
       {
-        name: "package/vendor/aarch64-apple-darwin/codex-path/rg",
-        content: "#!/bin/sh\n",
+        name: `package/vendor/${triple}/codex-path/${windows ? "rg.exe" : "rg"}`,
+        content: "fake-rg",
         mode: 0o755,
       },
     ]);
-    const tarballUrl = "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-darwin-arm64.tgz";
+    const tarballUrl = `https://registry.npmjs.org/@openai/codex/-/codex-${version}.tgz`;
     const client = makeFakeHttpClient({
       "https://registry.npmjs.org/%40openai%2Fcodex/latest": {
         body: JSON.stringify({
           name: "@openai/codex",
           version: "0.179.0",
           optionalDependencies: {
-            "@openai/codex-darwin-arm64": "npm:@openai/codex@0.179.0-darwin-arm64",
+            [`@openai/codex-${packageSuffix}`]: `npm:@openai/codex@${version}`,
           },
         }),
       },
-      "https://registry.npmjs.org/%40openai%2Fcodex/0.179.0-darwin-arm64": {
+      [`https://registry.npmjs.org/%40openai%2Fcodex/${version}`]: {
         body: JSON.stringify({
           name: "@openai/codex",
-          version: "0.179.0-darwin-arm64",
-          os: ["darwin"],
-          cpu: ["arm64"],
+          version,
+          os: [target.platform],
+          cpu: [target.arch],
           dist: { tarball: tarballUrl, integrity: sriSha512(archive) },
         }),
       },
@@ -275,7 +287,7 @@ describe("managedProviderInstaller", () => {
     const phases: string[] = [];
     const spawner = makeFakeSpawner((cmd, args) => {
       expect(args).toEqual(["--version"]);
-      expect(cmd.endsWith("vendor/aarch64-apple-darwin/bin/codex")).toBe(true);
+      expect(cmd.endsWith(join("vendor", triple, "bin", binary))).toBe(true);
       return { stdout: "codex-cli 0.179.0\n", exitCode: 0 };
     });
 
@@ -283,8 +295,7 @@ describe("managedProviderInstaller", () => {
       installManagedProvider({
         driver: ProviderDriverKind.make("codex"),
         managedProvidersRoot: root,
-        platform: "darwin",
-        arch: "arm64",
+        ...target,
         onPhase: ({ phase }) =>
           Effect.sync(() => {
             phases.push(phase);
@@ -305,56 +316,57 @@ describe("managedProviderInstaller", () => {
     ]);
     expect(result.installedVersion).toBe("0.179.0");
     expect(existsSync(result.binaryPath)).toBe(true);
-    if (process.platform !== "win32") {
+    if (!windows) {
       expect(statSync(result.binaryPath).mode & 0o111).not.toBe(0);
     }
 
     const active = readActiveManagedProviderRecordSync({
       managedProvidersRoot: root,
       driver: ProviderDriverKind.make("codex"),
-      platform: "darwin",
-      arch: "arm64",
+      ...target,
     });
     expect(active?.record.installedVersion).toBe("0.179.0");
     expect(active?.binaryPath).toBe(result.binaryPath);
 
+    const originalPath = windows ? "C:\\Windows\\System32" : "/usr/bin";
     const runtime = resolveProviderRuntimeEnvironment({
       provider: ProviderDriverKind.make("codex"),
       runtimeSource: "managed",
       systemBinaryPath: "codex",
       managedProvidersRoot: root,
-      platform: "darwin",
-      arch: "arm64",
-      baseEnv: { PATH: "/usr/bin" },
+      ...target,
+      baseEnv: { PATH: originalPath },
     });
     expect(runtime.unavailableReason).toBeNull();
     expect(runtime.binaryPath).toBe(result.binaryPath);
-    expect(runtime.env.PATH?.split(":").slice(0, 2)).toEqual([
-      join(active!.generationDir, "vendor", "aarch64-apple-darwin", "bin"),
-      join(active!.generationDir, "vendor", "aarch64-apple-darwin", "codex-path"),
+    expect(runtime.env.PATH?.split(windows ? ";" : ":")).toEqual([
+      join(active!.generationDir, "vendor", triple, "bin"),
+      join(active!.generationDir, "vendor", triple, "codex-path"),
+      originalPath,
     ]);
   });
 
   it("installs managed Gemini from Google's official manifest and verifies hex SHA-512", async () => {
     const root = makeTempDir("cafecode-managed-gemini-");
-    const archive = makeTarGz([
-      {
-        name: "antigravity",
-        content: "#!/bin/sh\necho 1.6.1\n",
-        mode: 0o755,
-      },
-    ]);
-    const archiveUrl =
-      "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-123/darwin-arm/cli_mac_arm64.tar.gz";
+    // Gemini distributes the Windows executable directly, without a tarball.
+    const payload = Buffer.from("fake-gemini");
+    const download = windows
+      ? payload
+      : makeTarGz([{ name: "antigravity", content: payload, mode: 0o755 }]);
+    const manifest = windows ? "windows_amd64" : "darwin_arm64";
+    const artifact = windows
+      ? "windows-x64/cli_windows_x64.exe"
+      : "darwin-arm/cli_mac_arm64.tar.gz";
+    const url = `https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-123/${artifact}`;
     const client = makeFakeHttpClient({
-      [`${GEMINI_RELEASE_MANIFEST_BASE_URL}/darwin_arm64.json`]: {
+      [`${GEMINI_RELEASE_MANIFEST_BASE_URL}/${manifest}.json`]: {
         body: JSON.stringify({
           version: "1.6.1",
-          url: archiveUrl,
-          sha512: hexSha512(archive),
+          url,
+          sha512: hexSha512(download),
         }),
       },
-      [archiveUrl]: { body: archive },
+      [url]: { body: download },
     });
     const spawner = makeFakeSpawner(() => ({ stdout: "1.6.1\n", exitCode: 0 }));
 
@@ -362,8 +374,7 @@ describe("managedProviderInstaller", () => {
       installManagedProvider({
         driver: ProviderDriverKind.make("gemini"),
         managedProvidersRoot: root,
-        platform: "darwin",
-        arch: "arm64",
+        ...target,
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, client),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -371,37 +382,38 @@ describe("managedProviderInstaller", () => {
     );
 
     expect(result.installedVersion).toBe("1.6.1");
-    expect(result.binaryRelativePath).toBe("antigravity");
+    expect(result.binaryRelativePath).toBe(windows ? "agy.exe" : "antigravity");
     expect(lstatSync(result.binaryPath).isFile()).toBe(true);
+    expect(readFileSync(result.binaryPath)).toEqual(payload);
   });
 
   it("cleans up unactivated generations and preserves prior active.json when version probe fails", async () => {
     const root = makeTempDir("cafecode-managed-rollback-");
     const archive = makeTarGz([
       {
-        name: "package/claude",
+        name: windows ? "package/claude.exe" : "package/claude",
         content: "fake-claude",
         mode: 0o755,
       },
     ]);
-    const tarballUrl =
-      "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.353.tgz";
+    const nativePackage = `claude-code-${packageSuffix}`;
+    const tarballUrl = `https://registry.npmjs.org/@anthropic-ai/${nativePackage}/-/${nativePackage}-2.1.353.tgz`;
     const client = makeFakeHttpClient({
       "https://registry.npmjs.org/%40anthropic-ai%2Fclaude-code/latest": {
         body: JSON.stringify({
           name: "@anthropic-ai/claude-code",
           version: "2.1.353",
           optionalDependencies: {
-            "@anthropic-ai/claude-code-darwin-arm64": "2.1.353",
+            [`@anthropic-ai/${nativePackage}`]: "2.1.353",
           },
         }),
       },
-      "https://registry.npmjs.org/%40anthropic-ai%2Fclaude-code-darwin-arm64/2.1.353": {
+      [`https://registry.npmjs.org/%40anthropic-ai%2F${nativePackage}/2.1.353`]: {
         body: JSON.stringify({
-          name: "@anthropic-ai/claude-code-darwin-arm64",
+          name: `@anthropic-ai/${nativePackage}`,
           version: "2.1.353",
-          os: ["darwin"],
-          cpu: ["arm64"],
+          os: [target.platform],
+          cpu: [target.arch],
           dist: { tarball: tarballUrl, integrity: sriSha512(archive) },
         }),
       },
@@ -413,8 +425,7 @@ describe("managedProviderInstaller", () => {
       installManagedProvider({
         driver: ProviderDriverKind.make("claudeAgent"),
         managedProvidersRoot: root,
-        platform: "darwin",
-        arch: "arm64",
+        ...target,
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, client),
         Effect.provideService(
@@ -431,8 +442,7 @@ describe("managedProviderInstaller", () => {
       installManagedProvider({
         driver: ProviderDriverKind.make("claudeAgent"),
         managedProvidersRoot: root,
-        platform: "darwin",
-        arch: "arm64",
+        ...target,
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, client),
         Effect.provideService(
