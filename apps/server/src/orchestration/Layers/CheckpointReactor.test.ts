@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -41,6 +42,7 @@ import { OrchestrationEventStoreLive } from "../../persistence/Layers/Orchestrat
 import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
 import { isThreadBusyForFollowUpDispatch } from "../../persistence/threadFollowUpQueue.ts";
 import { RepositoryIdentityResolver } from "../../project/Services/RepositoryIdentityResolver.ts";
+import { registerPrivateFixture } from "../../provider/astreaPrivacy.testSupport.ts";
 import {
   ProviderAdapterRequestError,
   ProviderAdapterRewindOutcomeUnknownError,
@@ -521,6 +523,13 @@ describe("CheckpointReactor", () => {
     scope = await Effect.runPromise(Scope.make("sequential"));
     phase("scope-returned");
     active();
+    // An AstreaAI chat needs a private content owner before thread.create.
+    // Keep it alive through the reactor's refusal and the final snapshot so
+    // the test exercises rollback policy with the normal privacy gates intact.
+    if (providerName === "axiom") {
+      await Effect.runPromise(registerPrivateFixture(sql).pipe(Scope.provide(scope)));
+      active();
+    }
     phase("subscription-start");
     const events = await Effect.runPromise(
       Stream.toQueue(engine.streamDomainEvents, { capacity: "unbounded" }).pipe(
@@ -1044,7 +1053,13 @@ describe("CheckpointReactor", () => {
       await harness.request(1);
       await harness.drain();
 
-      const thread = (await harness.readModel()).threads[0]!;
+      // The global snapshot deliberately redacts private activity payloads.
+      // Use the chat's own detail query to check the exact refusal for both providers.
+      const thread = Option.getOrThrow(
+        await Effect.runPromise(
+          harness.snapshotQuery.getThreadDetailById(ThreadId.make("thread-1")),
+        ),
+      );
       expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
       expect(harness.provider.prepareConversationRollback).not.toHaveBeenCalled();
       expect(thread.activities).toContainEqual(
