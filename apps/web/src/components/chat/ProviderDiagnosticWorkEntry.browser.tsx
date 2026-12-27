@@ -294,15 +294,27 @@ describe("expandable private provider diagnostic work entries", () => {
     expect(connectionFixture.listeners.size).toBe(1);
     connectionFixture.current = { generation: "replacement-synthetic-owner" };
     for (const listener of connectionFixture.listeners) listener();
+    const retry = page.getByRole("button", { name: "Retry details", exact: true });
+    // A visible button inside the disclosure can still be clipped by its
+    // overflow boundary. Require the browser to hit this exact control before
+    // the single native press. Never replay a private read to recover a miss.
     await expect
-      .element(page.getByRole("button", { name: "Retry details", exact: true }))
+      .poll(() => {
+        const button = retry.element();
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return button.contains(hit) ? button : null;
+      })
       .toBeVisible();
     expect(document.querySelector("[data-provider-diagnostic-json]")).toBeNull();
     expect(document.body.innerHTML).not.toContain("private-native");
     expect(document.body.textContent).not.toContain(snapshot.message);
     expect(read).toHaveBeenCalledOnce();
     expect(copyTextToClipboard).not.toHaveBeenCalled();
-    await page.getByRole("button", { name: "Retry details", exact: true }).click();
+    await retry.click();
     await expect.element(page.getByText(snapshot.message!, { exact: true })).toBeVisible();
     expect(read).toHaveBeenCalledTimes(2);
     expect(connectionFixture.listeners.size).toBe(1);

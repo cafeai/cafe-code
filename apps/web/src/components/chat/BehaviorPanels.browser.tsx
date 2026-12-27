@@ -519,7 +519,10 @@ for (const [theme, scale] of [
     expect(live.server.subscribeBehaviorView).not.toHaveBeenCalled();
     await f.click(showWorkspace);
     const drawer = page.getByRole("complementary", { name: "Reviews" });
-    await expect.element(drawer).toBeVisible();
+    // The shell can take focus before the subscription's first frame commits.
+    // Assert visibility with the selected chat present, then check the entire
+    // list and its exclusions against that frame.
+    await expect.element(drawer.filter({ hasText: "Review this" })).toBeVisible();
     const node = drawer.element();
     expect(document.activeElement).toBe(node);
     expect(node.querySelectorAll("li")).toHaveLength(1);
