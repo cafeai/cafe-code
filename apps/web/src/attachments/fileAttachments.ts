@@ -5,6 +5,9 @@ import {
   ChatFileAttachment,
   ProviderDriverKind,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  isStagedChatImageAttachment,
+  type StagedChatImageAttachment,
   type EnvironmentId,
   type ProviderInstanceId,
   type ThreadId,
@@ -113,7 +116,7 @@ export async function readBounded(response: Response, limit: number): Promise<Ui
   return bytes;
 }
 
-export async function uploadFileAttachment(input: {
+interface FileUploadInput {
   environmentId: EnvironmentId;
   targetThreadId: ThreadId;
   file: File;
@@ -121,7 +124,30 @@ export async function uploadFileAttachment(input: {
   signal?: AbortSignal;
   /** A removed/cleared draft must not retain an upload that finished late. */
   shouldRetain?: () => boolean;
-}): Promise<ChatFileAttachment> {
+}
+
+export function uploadFileAttachment(input: FileUploadInput): Promise<ChatFileAttachment> {
+  return uploadAttachment(input, "file");
+}
+
+/** Send-only references expire with the provisional upload. Neither a draft
+ * nor a provider may keep them as permanent file attachments. */
+export async function stageImageAttachment(
+  input: Pick<FileUploadInput, "environmentId" | "targetThreadId" | "file" | "signal">,
+): Promise<StagedChatImageAttachment> {
+  if (input.file.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)
+    throw new FileAttachmentRequestError("too-large");
+  const uploaded = await uploadAttachment(input, "image");
+  const image = { ...uploaded, type: "image-upload" as const };
+  if (!isStagedChatImageAttachment(image) || image.mimeType !== input.file.type)
+    throw new FileAttachmentRequestError("unavailable");
+  return image;
+}
+
+async function uploadAttachment(
+  input: FileUploadInput,
+  kind: "file" | "image",
+): Promise<ChatFileAttachment> {
   if (input.nativeStorage) {
     const error = validateComposerAttachmentsForProvider({
       provider: ProviderDriverKind.make("axiom"),
@@ -177,7 +203,12 @@ export async function uploadFileAttachment(input: {
   } catch {
     throw new Error(uiText("The server returned an invalid attachment. Please retry the upload."));
   }
-  if (response.headers.get("x-cafe-attachment-lifecycle") === "provisional-v1") {
+  const provisional = response.headers.get("x-cafe-attachment-lifecycle") === "provisional-v1";
+  if (kind === "image") {
+    if (!provisional) throw new FileAttachmentRequestError("unavailable");
+    return attachment;
+  }
+  if (provisional) {
     const retain = input.shouldRetain?.() ?? true;
     // A successful retain is the server's durable promise that an offline
     // draft/queue may continue referencing these bytes without a TTL. Never

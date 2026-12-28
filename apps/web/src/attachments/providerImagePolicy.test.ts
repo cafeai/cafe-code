@@ -18,7 +18,23 @@ describe("providerImagePolicy", () => {
       expect(check(100 * MIB, 100 * MIB, 45 * MIB)).toBeNull();
       expect(check(100 * MIB + 1)).toContain("100MB");
       expect(check(100 * MIB, 100 * MIB, 45 * MIB + 1)).toContain("250MB");
-      expect(check(...Array<number>(8).fill(1))).toContain("8 files");
+      // Exercise both boundaries at once with one image and 31 other files.
+      const tinyFiles = Array<number>(28).fill(1);
+      expect(check(100 * MIB, 100 * MIB, 45 * MIB - 28, ...tinyFiles)).toBeNull();
+      expect(check(100 * MIB, 100 * MIB, 45 * MIB - 27, ...tinyFiles)).toContain("250MB");
+      expect(check(...Array<number>(32).fill(1))).toContain("32 files");
+      const images = Array.from({ length: 32 }, (_, i) => ({
+        name: `image-${i}.png`,
+        mimeType: "image/png",
+        sizeBytes: 1024,
+      }));
+      expect(
+        validateComposerAttachmentsForProvider({
+          provider: ProviderDriverKind.make(driver),
+          images,
+          files: [],
+        }),
+      ).toBeNull();
     },
   );
 
@@ -66,6 +82,15 @@ describe("providerImagePolicy", () => {
 
   it("validates Axiom per-image, per-file, and 16 MiB total limits", () => {
     const axiom = ProviderDriverKind.make("axiom");
+    const check = (count: number) =>
+      validateComposerAttachmentsForProvider({
+        provider: axiom,
+        locale: "en",
+        images: [{ name: "plot.png", mimeType: "image/png", sizeBytes: 1 }],
+        files: Array.from({ length: count }, (_, i) => ({ name: `part-${i}`, sizeBytes: 1 })),
+      });
+    expect(check(7)).toBeNull();
+    expect(check(8)).toContain("8 files");
     expect(
       validateComposerAttachmentsForProvider({
         provider: axiom,

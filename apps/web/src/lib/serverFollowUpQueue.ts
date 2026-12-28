@@ -5,6 +5,7 @@ import {
   type ExecutionEnvironmentCapabilities,
   type FollowUpQueueBlockedCode,
   type OrchestrationQueuedFollowUp,
+  type ScopedThreadRef,
   type UploadChatAttachment,
   type UploadOrPersistedChatAttachment,
 } from "@cafecode/contracts";
@@ -12,7 +13,8 @@ import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 
 import { FileAttachmentRequestError } from "../attachments/fileAttachmentErrors";
 import { describePolicyDenial } from "../rpc/transportError";
-import { fileRequest, readBounded } from "../attachments/fileAttachments";
+import { fileRequest, readBounded, stageImageAttachment } from "../attachments/fileAttachments";
+import { needsImageStreaming } from "../attachments/providerImagePolicy";
 import type { ComposerImageAttachment } from "../composerDraftStore";
 import { readFileAsDataUrl } from "../components/ChatView.logic";
 import { getPrimaryKnownEnvironment } from "../environments/primary";
@@ -28,6 +30,8 @@ const MAX_IMAGE_MIME_LENGTH = 100;
 
 export interface BuildServerFollowUpEnqueueAttachmentsOptions {
   readonly environmentId?: EnvironmentId;
+  /** Only ordinary, non-encrypted sends can opt into provisional file staging. */
+  readonly streamTarget?: ScopedThreadRef | undefined;
   readonly signal?: AbortSignal;
 }
 
@@ -94,20 +98,44 @@ export async function buildServerFollowUpEnqueueAttachments(
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   try {
+    if (needsImageStreaming(images)) {
+      const target = options?.streamTarget;
+      if (!target || (options.environmentId && target.environmentId !== options.environmentId))
+        throw new FileAttachmentRequestError("too-large");
+      // Process one at a time. Never allocate a second batch of base64 strings
+      // or exhaust the server's shared upload slots on a multi-image drop.
+      const staged: UploadChatAttachment[] = [];
+      for (const image of images) {
+        if (signal.aborted) throw new FileAttachmentRequestError("cancelled");
+        const file = image.persistedAttachmentId
+          ? await recoverPersistedImageFile(image, { environmentId: target.environmentId, signal })
+          : image.file;
+        staged.push(
+          await stageImageAttachment({
+            environmentId: target.environmentId,
+            targetThreadId: target.threadId,
+            file,
+            signal,
+          }),
+        );
+      }
+      return [...staged, ...files];
+    }
     const imageUploads = await Promise.all(
       images.map(async (image): Promise<Extract<UploadChatAttachment, { type: "image" }>> => {
-        if (image.persistedAttachmentId) {
-          return recoverPersistedImageAttachment(image, {
-            ...(options?.environmentId ? { environmentId: options.environmentId } : {}),
-            signal,
-          });
-        }
+        const environmentId = options?.environmentId ?? options?.streamTarget?.environmentId;
+        const file = image.persistedAttachmentId
+          ? await recoverPersistedImageFile(image, {
+              ...(environmentId ? { environmentId } : {}),
+              signal,
+            })
+          : image.file;
         return {
           type: "image",
           name: image.name,
-          mimeType: image.mimeType,
-          sizeBytes: image.sizeBytes,
-          dataUrl: await readFileAsDataUrl(image.file),
+          mimeType: file.type || image.mimeType,
+          sizeBytes: file.size,
+          dataUrl: await readFileAsDataUrl(file),
         };
       }),
     );
@@ -121,27 +149,27 @@ export async function buildServerFollowUpEnqueueAttachments(
 export async function buildServerFollowUpUpdateAttachments(
   images: readonly ComposerImageAttachment[],
   files: readonly ChatFileAttachment[],
+  streamTarget?: ScopedThreadRef,
 ): Promise<UploadOrPersistedChatAttachment[]> {
-  const imageAttachments = await Promise.all(
-    images.map(async (image): Promise<UploadOrPersistedChatAttachment> => {
-      if (image.persistedAttachmentId) {
-        return {
-          type: "image",
-          id: image.persistedAttachmentId,
-          name: image.name,
-          mimeType: image.mimeType,
-          sizeBytes: image.sizeBytes,
-        };
-      }
+  // Edits reuse admitted handles in place. Only new images incur upload cost.
+  const incoming = await buildServerFollowUpEnqueueAttachments(
+    images.filter((image) => !image.persistedAttachmentId),
+    [],
+    { streamTarget },
+  );
+  let next = 0;
+  const imageAttachments = images.map((image): UploadOrPersistedChatAttachment => {
+    if (image.persistedAttachmentId) {
       return {
         type: "image",
+        id: image.persistedAttachmentId,
         name: image.name,
         mimeType: image.mimeType,
         sizeBytes: image.sizeBytes,
-        dataUrl: await readFileAsDataUrl(image.file),
       };
-    }),
-  );
+    }
+    return incoming[next++]!;
+  });
   return [...imageAttachments, ...files];
 }
 
@@ -250,13 +278,13 @@ function resolvePersistedImageEnvironmentId(
   throw new FileAttachmentRequestError("environment-unavailable");
 }
 
-async function recoverPersistedImageAttachment(
+async function recoverPersistedImageFile(
   image: ComposerImageAttachment,
   options: {
     readonly environmentId?: EnvironmentId;
     readonly signal: AbortSignal;
   },
-): Promise<Extract<UploadChatAttachment, { type: "image" }>> {
+): Promise<File> {
   const attachmentId = image.persistedAttachmentId?.trim();
   if (!attachmentId) {
     throw new FileAttachmentRequestError("unavailable");
@@ -314,17 +342,9 @@ async function recoverPersistedImageAttachment(
     throw new FileAttachmentRequestError("unavailable");
   }
 
-  const file = new File([bytes.slice()], image.name || "attachment", {
+  return new File([bytes.slice()], image.name || "attachment", {
     type: resolvedMimeType,
   });
-  const dataUrl = await readFileAsDataUrl(file);
-  return {
-    type: "image",
-    name: image.name,
-    mimeType: resolvedMimeType,
-    sizeBytes: bytes.byteLength,
-    dataUrl,
-  };
 }
 
 export function formatServerFollowUpBlockedReason(

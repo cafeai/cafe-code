@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { presentAxiomToolCall, type AxiomWebTool } from "../axiomToolPresentation.ts";
 import {
+  ASTREA_SEND_TURN_MAX_ATTACHMENTS,
   CHAT_IMAGE_MAX_PER_MESSAGE,
   ProviderCommandCatalog,
   ProviderMcpState,
@@ -1743,7 +1744,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               "image-attachment-too-large",
             );
           if (
-            requestedAttachments.length > 8 ||
+            requestedAttachments.length > ASTREA_SEND_TURN_MAX_ATTACHMENTS ||
             requestedAttachments.reduce((sum, attachment) => sum + attachment.sizeBytes, 0) >
               16 * 1024 * 1024 ||
             requestedAttachments.some(

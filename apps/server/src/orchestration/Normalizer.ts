@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -12,8 +13,10 @@ import {
   type ProviderInstanceId,
   type OrchestrationCommand,
   OrchestrationDispatchCommandError,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
+  isStagedChatImageAttachment,
   type UploadOrPersistedChatAttachment,
 } from "@cafecode/contracts";
 
@@ -23,7 +26,7 @@ import {
   insertAttachmentContentCommitment,
 } from "../attachmentContentCommitment.ts";
 import { ServerConfig } from "../config.ts";
-import { verifyStoredFileAttachment } from "../fileAttachmentStore.ts";
+import { readStoredFileAttachment, verifyStoredFileAttachment } from "../fileAttachmentStore.ts";
 import { retainFileAttachmentUpload } from "../fileAttachmentLifecycle.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import { WorkspacePaths } from "../workspace/Services/WorkspacePaths.ts";
@@ -53,6 +56,10 @@ const encryptedError = () =>
   });
 
 const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchCommandError);
+const invalidUpload = () =>
+  new OrchestrationDispatchCommandError({
+    message: "An image upload expired or changed. Attach it again.",
+  });
 
 /** Remove/redact any `[sec:...]` spans (including escaped `\]` and truncated tails) and known vault values from titles. */
 export function scrubCafeSecretTitle(
@@ -396,6 +403,12 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
       },
     ): Effect.fn.Return<ReadonlyArray<ChatAttachment>, OrchestrationDispatchCommandError> {
       if (!attachments.length) return [];
+      // Also protect direct callers before starting any storage work.
+      if (attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+        return yield* new OrchestrationDispatchCommandError({
+          message: `Messages accept at most ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments.`,
+        });
+      }
       const astrea = yield* astreaAttachmentInstance(sql, threadId, options?.instanceId).pipe(
         Effect.mapError(encryptedError),
       );
@@ -490,7 +503,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
               return attachment;
             }
 
-            if (!("dataUrl" in attachment)) {
+            if (attachment.type === "image" && !("dataUrl" in attachment)) {
               if (!options?.allowExistingImageHandles) {
                 return yield* new OrchestrationDispatchCommandError({
                   message: "Image attachment payload is missing.",
@@ -536,14 +549,40 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
               return attachment;
             }
 
-            const parsed = parseBase64DataUrl(attachment.dataUrl);
-            if (!parsed || !parsed.mimeType.startsWith("image/")) {
-              return yield* new OrchestrationDispatchCommandError({
-                message: `Invalid image attachment payload for '${attachment.name}'.`,
+            let bytes: Buffer;
+            let mimeType: string;
+            if (attachment.type === "image-upload") {
+              // Only live provisional uploads for this thread qualify. Verify
+              // the metadata, exact length, EOF and digest before committing a
+              // separate image. A cleanup race fails closed, and abandoned
+              // uploads keep their normal expiry instead of becoming files.
+              if (!isStagedChatImageAttachment(attachment)) return yield* invalidUpload();
+              const now = yield* Clock.currentTimeMillis;
+              const provisional = yield* sql`SELECT 1 FROM file_attachment_uploads
+                WHERE attachment_id = ${attachment.id} AND thread_id = ${threadId}
+                  AND state = 'provisional' AND expires_at > ${now}`;
+              if (provisional.length !== 1) return yield* invalidUpload();
+              const stored = yield* Effect.tryPromise({
+                try: () =>
+                  readStoredFileAttachment({
+                    attachmentsDir: serverConfig.attachmentsDir,
+                    attachment: { ...attachment, type: "file" },
+                    threadId,
+                  }),
+                catch: invalidUpload,
               });
+              bytes = stored.bytes;
+              mimeType = attachment.mimeType;
+            } else {
+              const parsed = parseBase64DataUrl(attachment.dataUrl);
+              if (!parsed || !parsed.mimeType.startsWith("image/")) {
+                return yield* new OrchestrationDispatchCommandError({
+                  message: `Invalid image attachment payload for '${attachment.name}'.`,
+                });
+              }
+              bytes = Buffer.from(parsed.base64, "base64");
+              mimeType = parsed.mimeType.toLowerCase();
             }
-
-            const bytes = Buffer.from(parsed.base64, "base64");
             if (bytes.byteLength === 0 || bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
               return yield* new OrchestrationDispatchCommandError({
                 message: `Image attachment '${attachment.name}' is empty or too large.`,
@@ -562,7 +601,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
               type: "image" as const,
               id: attachmentId,
               name: attachment.name,
-              mimeType: parsed.mimeType.toLowerCase(),
+              mimeType,
               sizeBytes: bytes.byteLength,
             };
 

@@ -242,7 +242,10 @@ import {
   composerFileFromAttachment,
   type ComposerFileAttachment,
 } from "../attachments/composerFiles";
-import { validateComposerAttachmentsForProvider } from "../attachments/providerImagePolicy";
+import {
+  needsImageStreaming,
+  validateComposerAttachmentsForProvider,
+} from "../attachments/providerImagePolicy";
 import {
   createFollowUpQueuePersistence,
   type FollowUpQueueClaim,
@@ -674,6 +677,7 @@ type ServerEnqueueCommand = Extract<
 interface UnconfirmedEnqueue {
   readonly reservation: OutboxReservation;
   readonly command: ServerEnqueueCommand;
+  readonly stagedSources?: readonly ComposerImageAttachment[];
   readonly draft: ComposerThreadDraftState | null;
 }
 
@@ -1160,19 +1164,12 @@ function optimisticAttachmentsForSnapshot(snapshot: ComposerSendSnapshot) {
 
 async function buildAttachmentsForSnapshot(
   snapshot: ComposerSendSnapshot,
+  target: ScopedThreadRef,
 ): Promise<OrchestrationUploadChatAttachment[]> {
-  return [
-    ...(await Promise.all(
-      snapshot.images.map(async (image) => ({
-        type: "image" as const,
-        name: image.name,
-        mimeType: image.mimeType,
-        sizeBytes: image.sizeBytes,
-        dataUrl: await readFileAsDataUrl(image.file),
-      })),
-    )),
-    ...snapshot.files,
-  ];
+  return buildServerFollowUpEnqueueAttachments(snapshot.images, snapshot.files, {
+    environmentId: target.environmentId,
+    streamTarget: snapshot.provider === "axiom" || snapshot.astreaContentScope ? undefined : target,
+  });
 }
 
 function useLocalDispatchState(input: {
@@ -5785,15 +5782,30 @@ function ChatViewContent(props: ChatViewProps) {
       let submitted: ServerEnqueueCommand | null = null;
       setSendInFlight(true);
       try {
-        const attachments = await buildServerFollowUpEnqueueAttachments(
-          snapshot.images,
-          snapshot.files,
-        );
+        // An explicit retry must submit the original command, including its
+        // exact upload ids. Only the same immutable File objects in the same
+        // slots may reuse those ids. Never stage another copy on an unknown ACK.
+        const sources = prior?.stagedSources;
+        const attachments =
+          prior && sources
+            ? [...prior.command.attachments.slice(0, sources.length), ...snapshot.files]
+            : await buildAttachmentsForSnapshot(snapshot, routeThreadRef);
         if (prior) {
-          // Re-read immutable bytes for the explicit retry. A newly attached
-          // file with identical name/size must never borrow an old command.
+          // Inline images still require byte equality. A newly attached file
+          // with identical name and size must never borrow an old command.
           const previous = prior.command.attachments;
           if (
+            (sources &&
+              (sources.length !== snapshot.images.length ||
+                sources.some((source, index) => {
+                  const current = snapshot.images[index];
+                  return (
+                    !current ||
+                    source.file !== current.file ||
+                    source.persistedAttachmentId !== current.persistedAttachmentId ||
+                    source.persistedEnvironmentId !== current.persistedEnvironmentId
+                  );
+                }))) ||
             attachments.length !== previous.length ||
             attachments.some((attachment, index) => {
               const old = previous[index];
@@ -5804,7 +5816,7 @@ function ChatViewContent(props: ChatViewProps) {
                 old.sizeBytes !== attachment.sizeBytes ||
                 (attachment.type === "image"
                   ? old.type !== "image" || old.dataUrl !== attachment.dataUrl
-                  : old.type !== "file" || old.id !== attachment.id)
+                  : old.type !== attachment.type || old.id !== attachment.id)
               );
             })
           ) {
@@ -5904,6 +5916,9 @@ function ChatViewContent(props: ChatViewProps) {
             setUnconfirmedEnqueue({
               reservation,
               command: submitted,
+              ...(submitted.attachments.some((attachment) => attachment.type === "image-upload")
+                ? { stagedSources: snapshot.images }
+                : {}),
               draft: admitted?.prompt === snapshot.promptText ? admitted : null,
             });
             reservation = null;
@@ -6353,7 +6368,10 @@ function ChatViewContent(props: ChatViewProps) {
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = outgoingTextForSnapshot(item);
     const optimisticAttachments = optimisticAttachmentsForSnapshot(item);
-    const turnAttachmentsPromise = buildAttachmentsForSnapshot(item);
+    const turnAttachmentsPromise = buildAttachmentsForSnapshot(
+      item,
+      scopeThreadRef(queuedThread.environmentId, queuedThread.id),
+    );
 
     setQueuedFollowUpPendingDispatch(
       {
@@ -6613,7 +6631,7 @@ function ChatViewContent(props: ChatViewProps) {
     // become an ambiguous claimed row merely because file reading took time.
     let turnAttachments: OrchestrationUploadChatAttachment[];
     try {
-      turnAttachments = await buildAttachmentsForSnapshot(snapshot);
+      turnAttachments = await buildAttachmentsForSnapshot(snapshot, routeThreadRef);
     } catch (error) {
       const message = uiPresentation.describeSendFailureMessage(
         error,
@@ -7596,7 +7614,7 @@ function ChatViewContent(props: ChatViewProps) {
 
       // Attach a rejection handler before awaiting any metadata RPC. A local
       // read failure is definitely unsent even when the network is also down.
-      const turnAttachments = await buildAttachmentsForSnapshot(snapshot);
+      const turnAttachments = await buildAttachmentsForSnapshot(snapshot, sendAttemptThreadRef);
       // Auto-title from first message
       if (isFirstMessage && isServerThread) {
         await api.orchestration.dispatchCommand({
@@ -8465,6 +8483,7 @@ function ChatViewContent(props: ChatViewProps) {
         stage = "draft";
         if (draft && !draft.nativeInstanceId && draft.images.length > 0) {
           const persistableImages = draft.images.filter((image) => !image.persistedAttachmentId);
+          if (needsImageStreaming(persistableImages)) throw new Error("draft persistence failed");
           const persisted = await Promise.all(
             persistableImages.map(async (image) => ({
               id: image.id,
@@ -8611,6 +8630,7 @@ function ChatViewContent(props: ChatViewProps) {
       if (draft && draft.images.length > 0) {
         // Finish encoding the parked draft before switching the composer: its
         // old persistence effect is cancelled when the editable images change.
+        if (needsImageStreaming(draft.images)) throw new Error("draft persistence failed");
         const persisted = await Promise.all(
           draft.images.map(async (image) => ({
             id: image.id,
@@ -9073,6 +9093,13 @@ function ChatViewContent(props: ChatViewProps) {
               const attachments = await buildServerFollowUpEnqueueAttachments(
                 existingImages,
                 readyFiles,
+                {
+                  environmentId: settled.environmentId,
+                  streamTarget:
+                    stashDriver === "axiom" || contentScope || existingDraft?.nativeInstanceId
+                      ? undefined
+                      : targetRef,
+                },
               );
               await api.orchestration.dispatchCommand({
                 type: "thread.follow-up.enqueue",
@@ -9363,6 +9390,7 @@ function ChatViewContent(props: ChatViewProps) {
         const attachments = await buildServerFollowUpUpdateAttachments(
           snapshot.images,
           snapshot.files,
+          snapshot.provider === "axiom" || snapshot.astreaContentScope ? undefined : routeThreadRef,
         );
         await api.orchestration.dispatchCommand({
           type: "thread.follow-up.update",
@@ -9710,7 +9738,10 @@ function ChatViewContent(props: ChatViewProps) {
         }
         try {
           const images = item.images.map(cloneComposerImageForRetry);
-          const attachments = await buildServerFollowUpEnqueueAttachments(images, item.files);
+          const attachments = await buildAttachmentsForSnapshot(
+            { ...item, images },
+            scopeThreadRef(targetEnvironmentId, targetThreadId),
+          );
           if (cancelled) {
             completedAll = false;
             break;

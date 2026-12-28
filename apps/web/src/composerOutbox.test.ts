@@ -44,7 +44,7 @@ describe("renderer outbox ownership", () => {
 
   it("reserves recovery capacity before submission without evicting an older message", () => {
     const registry = createComposerOutbox();
-    const imageBytes = 80 * 1024 * 1024;
+    const imageBytes = 250 * 1024 * 1024;
     const full = registry.reserve(local, imageBytes)!;
     full.settled();
     expect(registry.reserve(remote, 1)).toBeNull();

@@ -32,6 +32,25 @@ describe.each([
     input: { threadId: "thread-1", messageId: "message-1" },
   },
 ])("$name", ({ decode, input }) => {
+  it("accepts 32 images at the provider boundary and refuses a 33rd attachment", () => {
+    const images = Array.from({ length: 32 }, (_, index) => ({
+      type: "image",
+      id: `image-${index}`,
+      name: `plot-${index}.png`,
+      mimeType: "image/png",
+      sizeBytes: 100,
+    }));
+    expect(decode({ ...input, attachments: images }).attachments).toEqual(images);
+    const file = {
+      type: "file",
+      id: "doc",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 1,
+    };
+    expect(() => decode({ ...input, attachments: [...images, file] })).toThrow();
+  });
+
   it("retains the exact safe delivery attempt and legacy omission", () => {
     expect(decode(input)).toEqual(input);
     for (const intentSequence of [0, Number.MAX_SAFE_INTEGER])

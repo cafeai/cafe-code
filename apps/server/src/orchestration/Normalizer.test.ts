@@ -14,6 +14,7 @@ import {
 } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -682,6 +683,11 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         },
       }).pipe(Effect.flip);
       assert.include(overBudget.message, "250 MiB");
+      const tooMany = yield* normalizeDispatchCommand({
+        ...fileCommand,
+        message: { ...fileCommand.message, attachments: Array.from({ length: 33 }, () => file) },
+      }).pipe(Effect.flip);
+      assert.include(tooMany.message, "32 attachments");
       const normalizedFile = yield* normalizeDispatchCommand(fileCommand);
       assert.deepEqual(
         yield* sql`SELECT * FROM file_attachment_uploads WHERE attachment_id = ${file.id}`,
@@ -712,6 +718,62 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
       const fileRows =
         yield* sql`SELECT attachment_id FROM attachment_content_commitments WHERE attachment_id = ${file.id}`;
       assert.equal(fileRows.length, 1);
+
+      // A large batch uses ordinary provisional streams, but the durable
+      // command must contain only new image ids bound to the verified bytes.
+      const nowMs = yield* Clock.currentTimeMillis;
+      const upload = yield* Effect.promise(() =>
+        storeFileAttachment({
+          attachmentsDir: config.attachmentsDir,
+          threadId,
+          bytes,
+          name: "stage.png",
+          mimeType: "image/png",
+          onAllocated: ({ id }) =>
+            Effect.runPromise(
+              registerFileAttachmentUpload(sql, {
+                attachmentId: id,
+                threadId,
+                nowMs,
+              }).pipe(Effect.asVoid),
+            ),
+        }),
+      );
+      yield* publishFileAttachmentUpload(sql, upload.id, nowMs);
+      const staged = { ...upload, type: "image-upload" as const, mimeType: "image/png" as const };
+      const stagedCommand = {
+        ...fileCommand,
+        message: { ...fileCommand.message, attachments: [staged] },
+      };
+      const wrongThread = yield* normalizeDispatchCommand({
+        ...stagedCommand,
+        threadId: ThreadId.make("other-thread"),
+      }).pipe(Effect.result);
+      assert.equal(wrongThread._tag, "Failure");
+      const wrongMetadata = yield* normalizeDispatchCommand({
+        ...stagedCommand,
+        message: { ...fileCommand.message, attachments: [{ ...staged, name: "renamed.png" }] },
+      }).pipe(Effect.result);
+      assert.equal(wrongMetadata._tag, "Failure");
+      const sent = yield* normalizeDispatchCommand(stagedCommand);
+      if (sent.type !== "thread.turn.steer") return assert.fail("expected steer");
+      const stored = sent.message.attachments[0]!;
+      assert.equal(stored.type, "image");
+      assert.notEqual(stored.id, upload.id);
+      assert.equal(
+        yield* cleanupFileAttachmentUploads(sql, {
+          attachmentsDir: config.attachmentsDir,
+          nowMs: nowMs + FILE_ATTACHMENT_PROVISIONAL_TTL_MS + 1,
+        }),
+        1,
+      );
+      assert.deepEqual(
+        yield* sql`SELECT content_sha256 AS digest FROM attachment_content_commitments
+        WHERE thread_id = ${threadId} AND attachment_id = ${stored.id}`,
+        [{ digest: computeAttachmentContentSha256(bytes) }],
+      );
+      const expired = yield* normalizeDispatchCommand(stagedCommand).pipe(Effect.result);
+      assert.equal(expired._tag, "Failure");
     }),
   );
 

@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ThreadId,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ChatFileAttachment,
   type OrchestrationQueuedFollowUp,
@@ -10,6 +11,7 @@ import { FileAttachmentRequestError } from "../attachments/fileAttachmentErrors"
 import type { ComposerImageAttachment } from "../composerDraftStore";
 import {
   buildServerFollowUpEnqueueAttachments,
+  buildServerFollowUpUpdateAttachments,
   composerImagesFromQueuedFollowUp,
   formatServerFollowUpBlockedReason,
   serverFollowUpBlockedTone,
@@ -218,6 +220,79 @@ describe("serverFollowUpQueue persisted image recovery", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("streams 32 large images in order without encoding or retaining temporary files", async () => {
+    const target = { environmentId: PRIMARY_ENV_ID, threadId: ThreadId.make("chat-a") };
+    // Model the sizes without allocating a 250 MiB fixture. The mock endpoint
+    // observes the exact File body and supplies the server's provisional ACK.
+    const images: ComposerImageAttachment[] = Array.from({ length: 32 }, (_, index) => {
+      const file = new File([PNG_BYTES_A], `plot-${index}.png`, { type: "image/png" });
+      Object.defineProperty(file, "size", { value: (index < 26 ? 8 : 7) * 1024 * 1024 });
+      return {
+        type: "image",
+        id: `local-${index}`,
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        file,
+        previewUrl: "blob:preview",
+      };
+    });
+    let active = 0;
+    let next = 0;
+    mocks.fetchAppResource.mockImplementation(async (url, init) => {
+      expect(String(url)).toBe("http://127.0.0.1:3773/api/attachments");
+      expect(new Headers(init?.headers).get("x-cafe-thread-id")).toBe("chat-a");
+      const index = next++;
+      const source = images[index]!;
+      expect(init?.body).toBe(source.file);
+      expect(++active).toBe(1);
+      await Promise.resolve();
+      active--;
+      return Response.json(
+        {
+          type: "file",
+          id: `upload-${index}`,
+          name: source.name,
+          mimeType: source.mimeType,
+          sizeBytes: source.sizeBytes,
+        },
+        {
+          headers: { "x-cafe-attachment-lifecycle": "provisional-v1" },
+        },
+      );
+    });
+    await expect(buildServerFollowUpEnqueueAttachments(images, [])).rejects.toEqual(
+      new FileAttachmentRequestError("too-large"),
+    );
+    expect(mocks.fetchAppResource).not.toHaveBeenCalled();
+    const uploads = await buildServerFollowUpEnqueueAttachments(images, [], {
+      streamTarget: target,
+    });
+    expect(uploads).toEqual(
+      images.map((image, index) => ({
+        type: "image-upload",
+        id: `upload-${index}`,
+        name: image.name,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+      })),
+    );
+    expect(next).toBe(32);
+    // Editing a server queue row must leave its existing images in place.
+    next = 0;
+    const [existing] = composerImagesFromQueuedFollowUp(PRIMARY_ENV_ID, [
+      makePersistedQueuedImage({ id: "stored" }),
+    ]);
+    const edited = await buildServerFollowUpUpdateAttachments(
+      [images[0]!, existing!, ...images.slice(1, 10)],
+      [],
+      target,
+    );
+    expect(edited[1]).toMatchObject({ type: "image", id: "stored" });
+    expect(next).toBe(10);
+    expect(fileReaderReadSpy).not.toHaveBeenCalled();
   });
 
   it("recovers primary persisted images via fetchAppResource with cookies only and no bearer token", async () => {

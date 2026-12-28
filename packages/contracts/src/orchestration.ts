@@ -211,7 +211,10 @@ export const ProviderUserInputAnswers = Schema.Record(Schema.String, Schema.Unkn
 export type ProviderUserInputAnswers = typeof ProviderUserInputAnswers.Type;
 
 export const PROVIDER_SEND_TURN_MAX_INPUT_CHARS = 120_000;
-export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 8;
+// Files and images share one budget per message. Native encrypted drafts and
+// sends have their own stricter bound, independent of Cafe's general limit.
+export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 32;
+export const ASTREA_SEND_TURN_MAX_ATTACHMENTS = 8;
 export const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = 100 * 1024 * 1024;
 export const PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES = 250 * 1024 * 1024;
@@ -257,9 +260,26 @@ const UploadChatImageAttachment = Schema.Struct({
 });
 export type UploadChatImageAttachment = typeof UploadChatImageAttachment.Type;
 
+// A large batch travels over the authenticated file stream. This reference is
+// client input only. Normalization copies verified bytes into an ordinary image
+// with a new identity before history, the queue or a provider sees the message.
+export const StagedChatImageAttachment = Schema.Struct({
+  type: Schema.Literal("image-upload"),
+  id: ChatAttachmentId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+  sizeBytes: PositiveInt.check(Schema.isLessThanOrEqualTo(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)),
+});
+export type StagedChatImageAttachment = typeof StagedChatImageAttachment.Type;
+export const isStagedChatImageAttachment = Schema.is(StagedChatImageAttachment);
+
 export const ChatAttachment = Schema.Union([ChatImageAttachment, ChatFileAttachment]);
 export type ChatAttachment = typeof ChatAttachment.Type;
-const UploadChatAttachment = Schema.Union([UploadChatImageAttachment, ChatFileAttachment]);
+const UploadChatAttachment = Schema.Union([
+  UploadChatImageAttachment,
+  ChatFileAttachment,
+  StagedChatImageAttachment,
+]);
 export type UploadChatAttachment = typeof UploadChatAttachment.Type;
 export const UploadOrPersistedChatAttachment = Schema.Union([
   UploadChatAttachment,
@@ -314,8 +334,9 @@ export type OrchestrationQueuedFollowUp = typeof OrchestrationQueuedFollowUp.Typ
 /** Native draft payloads never enter the durable orchestration command log. */
 export const AstreaDraftContent = Schema.Struct({
   prompt: Schema.String.check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS)),
-  attachments: Schema.Array(UploadOrPersistedChatAttachment).check(
-    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  // A provisional ordinary upload is never an encrypted draft handle.
+  attachments: Schema.Array(Schema.Union([UploadChatImageAttachment, ChatAttachment])).check(
+    Schema.isMaxLength(ASTREA_SEND_TURN_MAX_ATTACHMENTS),
   ),
   modelSelection: Schema.optional(ModelSelection),
   axiomWebEnabled: Schema.optional(Schema.Boolean),
@@ -1637,7 +1658,9 @@ export const ThreadTurnStartCommand = Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
     text: Schema.String,
-    attachments: Schema.Array(ChatAttachment),
+    attachments: Schema.Array(ChatAttachment).check(
+      Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+    ),
   }),
   modelSelection: Schema.optional(ModelSelection),
   // Internal management sends name a destination, never a provider override.
@@ -1680,7 +1703,9 @@ const ClientThreadTurnStartCommand = Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
     text: Schema.String,
-    attachments: Schema.Array(UploadChatAttachment),
+    attachments: Schema.Array(UploadChatAttachment).check(
+      Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+    ),
   }),
   modelSelection: Schema.optional(ModelSelection),
   subagentLimits: Schema.optional(SubagentLimits),
@@ -1721,7 +1746,9 @@ const ThreadTurnSteerCommand = Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
     text: Schema.String,
-    attachments: Schema.Array(ChatAttachment),
+    attachments: Schema.Array(ChatAttachment).check(
+      Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+    ),
   }),
   /**
    * Server-only guard for replaying a steer that was accepted immediately
@@ -1758,7 +1785,9 @@ const ClientThreadTurnSteerCommand = Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
     text: Schema.String,
-    attachments: Schema.Array(UploadChatAttachment),
+    attachments: Schema.Array(UploadChatAttachment).check(
+      Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+    ),
   }),
   createdAt: IsoDateTime,
 });

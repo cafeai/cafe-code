@@ -1759,6 +1759,27 @@ describe("provider-specific composer menu actions", () => {
       );
       imageOptimizeTarget.bytes = undefined;
 
+      // The existing image and a multi-select share one count. Keep every
+      // accepted image in order when the user also picks a 33rd.
+      const batch = Array.from(
+        { length: 32 },
+        (_, i) => new File([largePng], `plot-${i}.png`, { type: "image/png" }),
+      );
+      attachFiles(batch);
+      await owner.observe("assertion", () =>
+        vi.waitFor(() => {
+          const images = useComposerDraftStore.getState().getComposerDraft(geminiRef)?.images ?? [];
+          expect(images.map((image) => image.name)).toEqual([
+            "retina-shot.webp",
+            ...batch.slice(0, 31).map((file) => file.name),
+          ]);
+          expect(setThreadError).toHaveBeenLastCalledWith(
+            geminiThread.id,
+            "You can attach up to 32 files or images per message.",
+          );
+        }),
+      );
+
       // 3. Unoptimizable >5 MiB image on AstreaAI reports AstreaAI's 5MB limit.
       const axiomThread = {
         ...thread("composer-axiom-chat"),

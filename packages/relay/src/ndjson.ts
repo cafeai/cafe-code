@@ -5,7 +5,7 @@ import { requireRelay } from "./errors.ts";
  * Budget charges twice the unfinished UTF-8 length, covering its UTF-16 string.
  * Completed commands still pass the ordinary application schema/role checks.
  */
-// Application bytes: eight bounded inline images plus prompt/metadata.
+// Large image batches use the file stream. Keep the existing bound for inline images and prompts.
 // This is separate from ciphertext transport retention.
 export const RELAY_RPC_MESSAGE_BYTES = 128 * 1024 * 1024;
 

@@ -483,7 +483,12 @@ describe("follow-up queue persistence", () => {
   it("rejects duplicate rows, excess rows, and excess attachments without truncation", async () => {
     const storage = createMemoryStorage();
     const persistence = createFollowUpQueuePersistence(storage);
-    await persistence.save(environmentA, [item()]);
+    const files = Array.from({ length: 32 }, (_, i) => ({ ...item().files![0]!, id: `file-${i}` }));
+    expect((await persistence.save(environmentA, [{ ...item(), files }])).ok).toBe(true);
+    expect(persistence.load(environmentA)).toMatchObject({
+      ok: true,
+      value: { pending: [{ files }] },
+    });
     const before = raw(storage);
     expect(await persistence.save(environmentA, [item(), item()])).toMatchObject({ ok: false });
     expect(
@@ -493,9 +498,7 @@ describe("follow-up queue persistence", () => {
       ),
     ).toMatchObject({ ok: false });
     expect(
-      await persistence.save(environmentA, [
-        { ...item(), files: Array.from({ length: 9 }, () => item().files![0]!) },
-      ]),
+      await persistence.save(environmentA, [{ ...item(), images: [image()], files }]),
     ).toMatchObject({ ok: false });
     expect(raw(storage)).toBe(before);
   });

@@ -112,6 +112,7 @@ import {
   combinedAttachmentLimitMessage,
   getImageOptimizeTargetBytes,
   getProviderAttachmentPolicy,
+  needsImageStreaming,
 } from "../../attachments/providerImagePolicy";
 import { ComposerDictationButton } from "./ComposerDictationButton";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
@@ -2718,6 +2719,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         getComposerDraft(composerDraftTarget)?.persistedAttachments ?? [];
       try {
         const currentPersistedAttachments = getPersistedAttachmentsForThread();
+        // Such a batch cannot fit in localStorage. Keep existing saved items
+        // and mark the rest volatile through the normal verification path,
+        // without allocating hundreds of MiB of base64 just to hit quota.
+        if (needsImageStreaming(composerImages.filter((image) => !image.persistedAttachmentId))) {
+          if (!cancelled)
+            syncComposerDraftPersistedAttachments(composerDraftTarget, currentPersistedAttachments);
+          return;
+        }
         const existingPersistedById = new Map(
           currentPersistedAttachments.map((attachment) => [attachment.id, attachment]),
         );

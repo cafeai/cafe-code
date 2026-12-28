@@ -293,7 +293,12 @@ export class AstreaDraftSession {
     const files = readyComposerFiles(draft.files, environmentId, threadId);
     let images = this.attachmentCache.get(draft.images);
     if (!images) {
-      images = buildServerFollowUpUpdateAttachments(draft.images, []);
+      images = buildServerFollowUpUpdateAttachments(draft.images, []).then((items) => {
+        // Native drafts must never depend on provisional ordinary storage.
+        if (!items.every((item) => item.type !== "image-upload"))
+          throw new Error("Invalid attachment owner");
+        return items;
+      });
       this.attachmentCache.set(draft.images, images);
       void images.catch(() => this.attachmentCache.delete(draft.images));
     }

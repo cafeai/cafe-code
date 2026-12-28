@@ -1,4 +1,5 @@
 import {
+  ASTREA_SEND_TURN_MAX_ATTACHMENTS,
   ChatAttachment,
   type ProviderInstanceId,
   type ThreadId,
@@ -261,7 +262,7 @@ export const normalizeAstreaAttachments = (
 ) =>
   Effect.gen(function* () {
     if (
-      attachments.length > 8 ||
+      attachments.length > ASTREA_SEND_TURN_MAX_ATTACHMENTS ||
       attachments.reduce((n, a) => n + a.sizeBytes, 0) > 16 * 1024 * 1024
     )
       return yield* unavailable();
@@ -287,7 +288,12 @@ export const normalizeAstreaAttachments = (
             provisional: false,
           });
         }
-        if (attachment.type === "image" && !allowExistingImages) return yield* unavailable();
+        // An ordinary provisional file can never stand in for encrypted media.
+        if (
+          attachment.type === "image-upload" ||
+          (attachment.type === "image" && !allowExistingImages)
+        )
+          return yield* unavailable();
         const stored = yield* readAstreaAttachment(sql, attachment.id, threadId, attachment);
         yield* retainAstreaAttachment(sql, threadId, attachment.id);
         return stored.attachment;

@@ -1,4 +1,5 @@
 import {
+  ASTREA_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -9,10 +10,16 @@ import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 
 const ONE_MIB = 1024 * 1024;
 
+// Leave room for base64 expansion, the prompt and RPC metadata within both
+// direct and relay framing. This selects a transport, not an attachment cap.
+export function needsImageStreaming(images: readonly { readonly sizeBytes: number }[]): boolean {
+  return images.reduce((total, image) => total + image.sizeBytes, 0) > 64 * ONE_MIB;
+}
+
 /**
- * Target optimized image size well below every provider's per-image cap
- * (including Axiom's 5 MiB limit and Claude's 5 MB API cap) and browser draft
- * storage ceilings, while keeping crisp Retina detail.
+ * Leave headroom for providers that count base64 bytes and for browser draft
+ * storage, while keeping crisp Retina detail. Each provider can still enforce
+ * tighter limits on the final request, including its conversation history.
  */
 export const IMAGE_OPTIMIZE_TARGET_BYTES = Math.floor(3.5 * ONE_MIB);
 
@@ -51,7 +58,7 @@ const GEMINI_AND_MUSE_ATTACHMENT_POLICY: ProviderAttachmentPolicy = {
 };
 
 const AXIOM_ATTACHMENT_POLICY: ProviderAttachmentPolicy = {
-  maxAttachments: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  maxAttachments: ASTREA_SEND_TURN_MAX_ATTACHMENTS,
   maxImageBytes: 5 * ONE_MIB,
   maxTurnImageBytes: 16 * ONE_MIB,
   maxFileBytes: 10 * ONE_MIB,

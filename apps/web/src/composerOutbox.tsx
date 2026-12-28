@@ -1,4 +1,8 @@
-import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
+import {
+  PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@cafecode/contracts";
 import {
   createContext,
   use,
@@ -14,7 +18,9 @@ import { createChatPaneSharedValue } from "./chatPaneContext";
 // leave the Desk for Settings without losing recovery, while pairing, logout,
 // permanent deletion and explicit environment removal all retire ownership.
 const MAX_ROWS = 64;
-const MAX_IMAGE_BYTES = 80 * 1024 * 1024;
+// Keep enough space for a full message of File references. The aggregate
+// window bound still applies across concurrent chats and retry reservations.
+const MAX_IMAGE_BYTES = PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES;
 interface Entry {
   readonly scope: ScopedThreadRef;
   readonly retire: () => void;

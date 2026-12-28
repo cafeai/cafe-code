@@ -207,8 +207,8 @@ stripped. There is no local HTTP/TCP proxy or arbitrary destination. The adapter
 retains the exact listening router services, supplies each stream's own request
 scope, and preserves it through response streaming. Relay RPC uses bounded
 NDJSON over a private virtual upgrade; direct RPC keeps its ordinary framing.
-Incoming RPC lines are capped at 128 MiB to preserve the existing
-120000-character prompt and eight inline image attachment contract. Unfinished
+Incoming RPC lines remain capped at 128 MiB. Image batches above 64 MiB use
+the authenticated file stream so base64 expansion stays out of the RPC. Unfinished
 prefixes are charged twice their UTF-8 length against one shared 256 MiB
 backend-wide prefix budget, including closing channels. Complete small commands
 need no retained-prefix reservation and can pass while another stream holds a

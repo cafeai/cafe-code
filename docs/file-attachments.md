@@ -21,14 +21,14 @@ File links open in Cafe Code by default, even if you previously picked a desktop
 
 All file extensions are accepted, including HTML, code, TeX, PDF, DOCX and unknown binary formats. Cafe uploads a snapshot to the selected environment, so the provider reads that copy even if the original file later changes. Existing workspace `@` references still point to workspace files.
 
-- Up to eight attachments per message.
+- Up to **32 attachments per message**, counting files and images together.
 - Files such as TeX, PDF and source code can be up to **100 MiB each**. Images can be up to 10 MiB each.
 - The **250 MiB per-message limit** includes both files and images. For example, two 100 MiB documents and one 50 MiB archive fit.
-- Provider limits still apply. AstreaAI accepts 10 MiB per file, 5 MiB per image and 16 MiB combined. Gemini and Muse allow 20 MiB of images per message.
+- Provider limits still apply. AstreaAI accepts up to eight attachments, 10 MiB per file, 5 MiB per image and 16 MiB combined. Gemini and Muse allow 20 MiB of images per message.
 - Uploading or failed files stay visible and block sending until completed or removed. A failed upload can be retried while the selected file is still available; after a reload, select the file again if its upload never finished.
 - Click a file pill for a bounded plain-text preview, or its download icon to save the original. HTML, SVG, scripts, macros and embedded links are never executed by the preview.
 
-Cafe streams ordinary files into private storage, including over the encrypted relay. It verifies the byte count and computes SHA-256 as the file arrives. Failed or interrupted uploads are cleaned up. Native AstreaAI attachments stay in their separate encrypted store. The optional PDF and DOCX text extractor still accepts up to 25 MiB. Larger documents are delivered as originals without automatic text extraction.
+Cafe streams ordinary files and large image batches into private storage, including over the encrypted relay. Images still reach the provider as images. Large image drafts may only be available in the current window until sent. It verifies the byte count and computes SHA-256 as the file arrives. Failed or interrupted uploads are cleaned up. Native AstreaAI attachments stay in their separate encrypted store. The optional PDF and DOCX text extractor still accepts up to 25 MiB. Larger documents are delivered as originals without automatic text extraction.
 
 Codex and Claude receive a small attachment inventory with private copies they can read on demand. This does not paste entire documents into every prompt or grant broader filesystem permissions. PDF and DOCX files also receive a bounded text view where possible. PDF images, layout and scanned text are not OCR'd; DOCX headers, footers and embedded content are not part of its body-text view. The provider is told when extraction is partial or unavailable, and still has the original file. Accepting a binary file does not mean a model can understand every format.
 

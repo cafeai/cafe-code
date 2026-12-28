@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
+  AstreaDraftContent,
   ClientOrchestrationCommand,
   ModelSelection,
   OrchestrationCommand,
@@ -17,6 +18,9 @@ import {
 } from "./orchestration.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
+const isClientCommand = Schema.is(ClientOrchestrationCommand);
+const isOrchestrationCommand = Schema.is(OrchestrationCommand);
+const isAstreaDraft = Schema.is(AstreaDraftContent);
 const decodeProjectCreatedPayload = Schema.decodeUnknownEffect(ProjectCreatedPayload);
 const decodeThreadTurnStartCommand = Schema.decodeUnknownEffect(ThreadTurnStartCommand);
 const encodeThreadCreatedPayload = Schema.encodeEffect(ThreadCreatedPayload);
@@ -484,6 +488,59 @@ it.effect("keeps rewind completion guards server-only and validates their sequen
     );
   }),
 );
+
+it("bounds starts, steers and both queue operations while keeping staged images out of history", () => {
+  const base = {
+    commandId: "cmd-attachments",
+    threadId: "thread-1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    runtimeMode: "full-access",
+    interactionMode: "default",
+  };
+  const files = Array.from({ length: 33 }, (_, i) => ({
+    type: "file",
+    id: `file-${i}`,
+    name: "part.txt",
+    mimeType: "text/plain",
+    sizeBytes: 1,
+  }));
+  const staged = {
+    type: "image-upload",
+    id: "upload-1",
+    name: "photo.png",
+    mimeType: "image/png",
+    sizeBytes: 12,
+  };
+  for (const type of [
+    "thread.turn.start",
+    "thread.turn.steer",
+    "thread.follow-up.enqueue",
+    "thread.follow-up.update",
+  ]) {
+    const command = (attachments: unknown[]) =>
+      type.startsWith("thread.turn.")
+        ? { ...base, type, message: { messageId: "m", role: "user", text: "", attachments } }
+        : {
+            ...base,
+            type,
+            itemId: "item-1",
+            promptText: "read",
+            expectedRevision: 1,
+            updatedAt: base.createdAt,
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            attachments,
+          };
+    for (const accepts of [isClientCommand, isOrchestrationCommand]) {
+      assert.equal(accepts(command(files.slice(0, 32))), true, type);
+      assert.equal(accepts(command(files)), false, type);
+    }
+    assert.equal(isClientCommand(command([staged])), true, type);
+    assert.equal(isOrchestrationCommand(command([staged])), false, type);
+  }
+  assert.equal(isAstreaDraft({ prompt: "", attachments: [staged] }), false);
+  assert.equal(isAstreaDraft({ prompt: "", attachments: files.slice(0, 8) }), true);
+  assert.equal(isAstreaDraft({ prompt: "", attachments: files.slice(0, 9) }), false);
+});
 
 it.effect("reserves server command ids at the external client decode boundary", () =>
   Effect.gen(function* () {
