@@ -32,6 +32,8 @@ import { fetchRelayed as fetchRelayHttp } from "@cafecode/relay/http";
 import { relayRpcHeaders, relayRpcProtocol, readRelayRpcProtocol } from "@cafecode/relay/rpc";
 import { deferred as relayDeferred } from "@cafecode/relay/deferred";
 import { relayEffectSocket } from "./relay/request.ts";
+import { RELAY_VIEWER_MANIFEST } from "@cafecode/relay/viewerBundle";
+import { pinDebugRenderer } from "./debugRenderer.ts";
 import {
   RelayRuntime,
   RelayRuntimeLive,
@@ -541,6 +543,9 @@ const makeBrowserOtlpPayload = (spanName: string) =>
     // @effect-diagnostics-next-line preferSchemaOverJson:off
     return JSON.parse(request.body) as OtlpTracer.TraceData;
   });
+
+const rendererDigest = (data: Uint8Array) =>
+  NodeCrypto.createHash("sha256").update(data).digest("hex");
 
 const buildAppUnderTest = (options?: {
   config?: Partial<ServerConfigShape>;
@@ -2736,6 +2741,109 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.deepEqual(yield* blocked.json, { error: "Cafe Code MCP is off." });
       enabled = true;
       assert.equal((yield* request()).status, 200);
+    }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  const debugRendererFixture = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-rebuild-" });
+    const assets = path.join(staticDir, "assets");
+    yield* fs.makeDirectory(assets);
+    const config = { dataProfile: "debug", staticDir, devUrl: undefined } as const;
+    const shell = '<script type="module" src="/assets/chat-original.js"></script>';
+    const pdf = "export default 'original viewer'";
+    const worker = "self.name = 'original worker'";
+    const files = [
+      ["index.html", shell],
+      ["assets/chat-original.js", "import('./ChatFilePdf-original.js')"],
+      ["assets/ChatFilePdf-original.js", pdf],
+      ["assets/pdf.worker-original.mjs", worker],
+    ] as const;
+    for (const [file, contents] of files)
+      yield* fs.writeFileString(path.join(staticDir, file), contents);
+    const manifest = relayCanonicalBytes({
+      version: 1,
+      applicationVersion: "1.0.0",
+      files: files.map(([file, text]) => {
+        const bytes = Buffer.from(text);
+        return { file, bytes: bytes.length, sha256: rendererDigest(bytes) };
+      }),
+    });
+    yield* fs.writeFile(path.join(staticDir, RELAY_VIEWER_MANIFEST), manifest);
+    const pdfPath = path.join(assets, "ChatFilePdf-original.js");
+    return { config, buildDigest: rendererDigest(manifest), shell, assets, pdf, pdfPath, worker };
+  });
+
+  it.effect("pins only the verified Debug build and releases it with its owning scope", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { config, buildDigest, pdfPath, pdf } = yield* debugRendererFixture;
+      const retired = yield* Effect.scoped(pinDebugRenderer(config, buildDigest));
+      assert.isDefined(retired);
+      assert.isFalse(yield* fs.exists(retired));
+      assert.isUndefined(
+        yield* pinDebugRenderer({ ...config, dataProfile: "production" }, buildDigest),
+      );
+      assert.isUndefined(
+        yield* pinDebugRenderer(
+          { ...config, devUrl: new URL("http://localhost:5733") },
+          buildDigest,
+        ),
+      );
+      const wrongBuild = yield* Effect.flip(pinDebugRenderer(config, "0".repeat(64)));
+      assert.equal(wrongBuild._tag, "DebugRendererBuildError");
+      // Same length, same path, different bytes. Never publish this file
+      // alongside the original shell even if a rebuild races startup.
+      yield* fs.writeFileString(pdfPath, "x".repeat(pdf.length));
+      const mixed = yield* Effect.flip(pinDebugRenderer(config, buildDigest));
+      assert.equal(mixed._tag, "DebugRendererBuildError");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps the Debug shell and lazy PDF assets together across a desktop rebuild", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { config, buildDigest, shell, assets, pdf, pdfPath, worker } =
+        yield* debugRendererFixture;
+      const { staticDir } = config;
+      yield* fs.writeFile(pdfPath + ".gz", gzipSync(pdf));
+      yield* fs.writeFile(pdfPath + ".br", brotliCompressSync("wrong viewer"));
+
+      const debugRendererDir = yield* pinDebugRenderer(config, buildDigest);
+      assert.isDefined(debugRendererDir);
+      assert.isFalse(
+        yield* fs.exists(path.join(debugRendererDir, "assets/ChatFilePdf-original.js.br")),
+      );
+      assert.isTrue(
+        yield* fs.exists(path.join(debugRendererDir, "assets/ChatFilePdf-original.js.gz")),
+      );
+      yield* buildAppUnderTest({ config: { ...config, debugRendererDir } });
+      assert.equal(yield* (yield* HttpClient.get("/")).text, shell);
+
+      // Vite and tsdown clean their output. The first PDF click can be hours
+      // later, when the old module, worker and index are no longer on disk.
+      yield* fs.remove(staticDir, { recursive: true });
+      const firstClick = yield* HttpClient.get("/assets/ChatFilePdf-original.js", {
+        headers: { "accept-encoding": "identity" },
+      });
+      assert.equal(firstClick.status, 200);
+      assert.include(firstClick.headers["content-type"] ?? "", "javascript");
+      assert.equal(yield* firstClick.text, pdf);
+      yield* fs.makeDirectory(assets, { recursive: true });
+      yield* fs.writeFileString(path.join(staticDir, "index.html"), "replacement shell");
+      yield* fs.writeFileString(path.join(assets, "ChatFilePdf-new.js"), "other generation");
+      yield* fs.writeFileString(path.join(assets, "pdf.worker-original.mjs"), "replacement");
+      assert.equal(yield* (yield* HttpClient.get("/assets/pdf.worker-original.mjs")).text, worker);
+      for (const url of ["/", "/index.html", "/chat/example"]) {
+        assert.equal(yield* (yield* HttpClient.get(url)).text, shell);
+      }
+      for (const url of ["/assets/ChatFilePdf-new.js", "/assets//ChatFilePdf-new.js"]) {
+        const other = yield* HttpClient.get(url);
+        assert.equal(other.status, 404);
+        assert.equal(other.headers["cache-control"], "no-store");
+      }
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 

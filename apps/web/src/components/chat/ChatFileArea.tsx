@@ -6,6 +6,10 @@ import { useUiLocale } from "~/i18n";
 import { readFileAttachmentErrorCode } from "../../attachments/fileAttachmentErrors";
 import { shouldPreviewChatFiles } from "../../editorPreferences";
 import { getLocalShellCapabilities } from "../../localCapabilities";
+// Always ship the drawer with the chat. An already open chat must be able to
+// inspect a link and offer its safe actions even if a viewer chunk can't load.
+// PDF.js and the PDF worker remain on demand inside the drawer.
+import ChatFileDrawer from "./ChatFileDrawer";
 import { ChatPanelHost } from "./ChatPanelHost";
 import { useBehaviorTarget, type PanelReference } from "../../behaviorPlugins/commands";
 import type { PanelFacts } from "../../behaviorPlugins/BehaviorDrawer";
@@ -19,7 +23,6 @@ import {
   type ChatFileTarget,
 } from "./chatFileAccess";
 
-const ChatFileDrawer = lazy(() => import("./ChatFileDrawer"));
 const BehaviorDrawer = lazy(() => import("../../behaviorPlugins/BehaviorDrawer"));
 
 interface OpenPreview {

@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import { Command, GlobalFlag } from "effect/unstable/cli";
 
 import { ServerConfig, type StartupPresentation } from "../config.ts";
+import { pinDebugRenderer } from "../debugRenderer.ts";
 import { runServer } from "../server.ts";
 import { acquireBackendProfileGuard, BackendProfileGuardError } from "../backendProfileGuard.ts";
 import { type CliServerFlags, resolveServerConfig, sharedServerCommandFlags } from "./config.ts";
@@ -43,7 +44,13 @@ export const runServerCommand = (
               ),
             ),
         );
-        return yield* program;
+        // Acquire under the profile guard. The enclosing scope owns the
+        // private files until all HTTP layers have finished shutting down.
+        const debugRendererDir = yield* pinDebugRenderer(config);
+        if (!debugRendererDir) return yield* program;
+        return yield* runServer.pipe(
+          Effect.provideService(ServerConfig, { ...config, debugRendererDir }),
+        );
       }),
     );
   });

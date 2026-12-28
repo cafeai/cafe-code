@@ -78,6 +78,8 @@ export interface ServerConfigShape extends ServerDerivedPaths {
   readonly configuredBaseDir?: string;
   readonly dataProfile?: DataProfile;
   readonly staticDir: string | undefined;
+  /** Private, scoped shell and /assets root for a running source build. */
+  readonly debugRendererDir?: string;
   readonly devUrl: URL | undefined;
   readonly noBrowser: boolean;
   readonly startupPresentation: StartupPresentation;

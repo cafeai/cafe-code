@@ -21,6 +21,7 @@ import { createChatViewFixtureRetirement } from "../chatViewFixtureRetirement.te
 import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatFileArea } from "./ChatFileArea";
+import { ChatPanelHost } from "./ChatPanelHost";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../../attachments/fileAttachments", async (original) => ({
@@ -247,6 +248,42 @@ function view({
 
 const decision = "[Decision](</Users/example/another repo/decision.md#L8C4>)";
 const outside = () => Response.json({ kind: "outside-workspace" });
+
+it("retries a failed file panel in place without reloading the chat or replaying an action", async (context) => {
+  const f = fixture(context);
+  // Throw inside the mounted drawer, distinct from a failed file lookup.
+  // Only an explicit retry should remount it, with the chat still intact.
+  const close = vi.fn();
+  const ready = vi.fn(() => false);
+  function FileView() {
+    if (!ready()) throw new Error("private diagnostic");
+    return <div>Viewer ready</div>;
+  }
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  appearance("dark", 130);
+  await f.render(
+    <div style={{ display: "flex", width: 420, height: 460 }}>
+      <ChatPanelHost panel={{ id: 1, kind: "file", close, render: () => <FileView /> }}>
+        <div data-chat-column="">
+          <textarea aria-label="Draft" defaultValue="Unsent draft" />
+        </div>
+      </ChatPanelHost>
+    </div>,
+  );
+  const draft = document.querySelector("textarea");
+  expect(draft?.value).toBe("Unsent draft");
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Cafe Code couldn’t render this file.");
+  expect(document.body.textContent).not.toContain("private diagnostic");
+  await expect.element(page.getByRole("button", { name: "Close preview" })).toBeVisible();
+  ready.mockReturnValue(true);
+  await f.click("Retry");
+  await expect.element(page.getByText("Viewer ready")).toBeVisible();
+  expect(document.querySelector("textarea")).toBe(draft);
+  expect(close).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("previews saved links by default and keeps the preferred editor for explicit actions", async (context) => {
   const f = fixture(context);

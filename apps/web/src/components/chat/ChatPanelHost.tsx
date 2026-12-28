@@ -135,6 +135,29 @@ function PanelNotice({ controls, failed = false }: { controls: PanelControls; fa
   );
 }
 
+// Failed file renders are recoverable without reloading the chat. The caller
+// owns the selection key, so a retry can only remount this particular drawer.
+function FilePanelFailure({ controls, retry }: { controls: PanelControls; retry: () => void }) {
+  const locale = useUiLocale();
+  const label = uiText("File preview", undefined, undefined, locale);
+  return (
+    <ChatPanelFrame
+      controls={controls}
+      label={label}
+      header={<h2 className="text-sm font-medium">{label}</h2>}
+    >
+      <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center text-sm">
+        <p role="alert" className="text-muted-foreground">
+          {uiText("Cafe Code couldn’t render this file.", undefined, undefined, locale)}
+        </p>
+        <Button size="sm" variant="outline" onClick={retry}>
+          {uiText("Retry", undefined, undefined, locale)}
+        </Button>
+      </div>
+    </ChatPanelFrame>
+  );
+}
+
 export class PanelBoundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
   override state = { failed: false };
   static getDerivedStateFromError() {
@@ -158,6 +181,7 @@ export function ChatPanelHost({
 }) {
   const area = useRef<HTMLDivElement>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [fileAttempt, setFileAttempt] = useState(0);
   const [narrow, setNarrow] = useState(false);
   const active = panel !== null;
   useLayoutEffect(() => {
@@ -191,7 +215,16 @@ export function ChatPanelHost({
           defaultWidth={workspace ? 340 : 520}
           preview={{ kind: panel.kind, expanded: full, close: panel.close }}
         >
-          <PanelBoundary key={panel.id} fallback={<PanelNotice controls={controls} failed />}>
+          <PanelBoundary
+            key={panel.kind === "file" ? `file:${panel.id}:${fileAttempt}` : panel.id}
+            fallback={
+              panel.kind === "file" ? (
+                <FilePanelFailure controls={controls} retry={() => setFileAttempt((n) => n + 1)} />
+              ) : (
+                <PanelNotice controls={controls} failed />
+              )
+            }
+          >
             <Suspense fallback={<PanelNotice controls={controls} />}>
               {panel.render(controls)}
             </Suspense>

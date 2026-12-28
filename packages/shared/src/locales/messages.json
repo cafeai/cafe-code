@@ -1943,7 +1943,10 @@
   },
   "Cafe Code couldn’t render this file.": {
     "message": "Cafe Code couldn’t render this file.",
-    "locations": ["apps/web/src/components/chat/ChatFileDrawer.tsx:259"]
+    "locations": [
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:259",
+      "apps/web/src/components/chat/ChatPanelHost.tsx:151"
+    ]
   },
   "Cafe Code data profile could not start": {
     "message": "Cafe Code data profile could not start",
@@ -5859,7 +5862,7 @@
   },
   "Downloads are limited to the chat’s workspace.": {
     "message": "Downloads are limited to the chat’s workspace.",
-    "locations": ["apps/web/src/components/chat/ChatFileArea.tsx:164"]
+    "locations": ["apps/web/src/components/chat/ChatFileArea.tsx:167"]
   },
   "Draft attachment could not be saved locally and may be lost on navigation.": {
     "message": "Draft attachment could not be saved locally and may be lost on navigation.",
@@ -7000,8 +7003,8 @@
   "File action unavailable": {
     "message": "File action unavailable",
     "locations": [
-      "apps/web/src/components/chat/ChatFileArea.tsx:162",
-      "apps/web/src/components/chat/ChatFileArea.tsx:187",
+      "apps/web/src/components/chat/ChatFileArea.tsx:165",
+      "apps/web/src/components/chat/ChatFileArea.tsx:190",
       "apps/web/src/components/chat/ChatFileDrawer.tsx:495"
     ]
   },
@@ -7020,7 +7023,8 @@
     "message": "File preview",
     "locations": [
       "apps/web/src/components/chat/ChatFileDrawer.tsx:366",
-      "apps/web/src/components/chat/ChatFileDrawer.tsx:372"
+      "apps/web/src/components/chat/ChatFileDrawer.tsx:372",
+      "apps/web/src/components/chat/ChatPanelHost.tsx:142"
     ]
   },
   "File read": {
@@ -7034,7 +7038,7 @@
   "File unavailable. It may have changed, moved, or be outside this chat’s workspace.": {
     "message": "File unavailable. It may have changed, moved, or be outside this chat’s workspace.",
     "locations": [
-      "apps/web/src/components/chat/ChatFileArea.tsx:190",
+      "apps/web/src/components/chat/ChatFileArea.tsx:193",
       "apps/web/src/components/chat/ChatFileDrawer.tsx:318"
     ]
   },
@@ -7297,7 +7301,7 @@
     "message": "Full path copied",
     "locations": [
       "apps/web/src/components/ChatMarkdown.tsx:728",
-      "apps/web/src/components/chat/ChatFileArea.tsx:180"
+      "apps/web/src/components/chat/ChatFileArea.tsx:183"
     ]
   },
   "Full plan": {
@@ -11226,7 +11230,7 @@
   },
   "Preview the file to check its location and availability.": {
     "message": "Preview the file to check its location and availability.",
-    "locations": ["apps/web/src/components/chat/ChatFileArea.tsx:196"]
+    "locations": ["apps/web/src/components/chat/ChatFileArea.tsx:199"]
   },
   "Preview {value0}": {
     "message": "Preview {value0}",
@@ -12861,6 +12865,7 @@
       "apps/web/src/components/chat/ChatComposer.tsx:4269",
       "apps/web/src/components/chat/ChatComposer.tsx:799",
       "apps/web/src/components/chat/ChatFileDrawer.tsx:334",
+      "apps/web/src/components/chat/ChatPanelHost.tsx:154",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
       "apps/web/src/components/chat/MarkdownImage.tsx:67",
       "apps/web/src/components/chat/MarkdownVideo.tsx:141",

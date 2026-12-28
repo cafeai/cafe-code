@@ -1247,7 +1247,6 @@ export const staticAndDevRouteLayer = HttpRouter.add(
 
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const staticRoot = path.resolve(staticDir);
     const staticRequestPath = url.value.pathname === "/" ? "/index.html" : url.value.pathname;
     const rawStaticRelativePath = staticRequestPath.replace(/^[/\\]+/, "");
     const hasRawLeadingParentSegment = rawStaticRelativePath.startsWith("..");
@@ -1262,6 +1261,19 @@ export const staticAndDevRouteLayer = HttpRouter.add(
       return HttpServerResponse.text("Invalid static file path", { status: 400 });
     }
 
+    // A fresh navigation and every delayed import must use the same build.
+    // Other public files (icons, service workers, etc.) keep their own root.
+    const rendererRoot = path.resolve(config.debugRendererDir ?? staticDir);
+    // Classify the normalized filesystem path too. Repeated separators or
+    // aliases on case-insensitive hosts must not reach the changing dist tree.
+    const isAsset =
+      url.value.pathname === "/assets" ||
+      url.value.pathname.startsWith("/assets/") ||
+      (config.debugRendererDir !== undefined && /^assets(?:[\\/]|$)/i.test(staticRelativePath));
+    const staticRoot =
+      isAsset || staticRelativePath.toLowerCase() === "index.html"
+        ? rendererRoot
+        : path.resolve(staticDir);
     const isWithinStaticRoot = (candidate: string) =>
       candidate === staticRoot ||
       candidate.startsWith(staticRoot.endsWith(path.sep) ? staticRoot : `${staticRoot}${path.sep}`);
@@ -1288,14 +1300,14 @@ export const staticAndDevRouteLayer = HttpRouter.add(
       // that absence as a successful module response and fails MIME admission.
       // Keep the miss uncached so a transient publication gap cannot become a
       // durable cached failure. Application routes retain their HTML fallback.
-      if (url.value.pathname === "/assets" || url.value.pathname.startsWith("/assets/")) {
+      if (isAsset) {
         return HttpServerResponse.text("Not Found", {
           status: 404,
           headers: { "Cache-Control": "no-store" },
         });
       }
 
-      const indexPath = path.resolve(staticRoot, "index.html");
+      const indexPath = path.resolve(rendererRoot, "index.html");
       const indexInfo = yield* fileSystem
         .stat(indexPath)
         .pipe(Effect.catch(() => Effect.succeed(null)));
