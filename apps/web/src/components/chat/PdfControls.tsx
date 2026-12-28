@@ -224,7 +224,7 @@ export function PdfControls({
           <div className="w-[max(2.4rem,5ch)]">
             <Input
               size="sm"
-              className="text-center [&_input]:px-0.5"
+              className="[&_input]:px-0.5 [&_input]:text-center"
               nativeInput
               aria-label={uiText("Page number", undefined, undefined, locale)}
               inputMode="numeric"
