@@ -11,9 +11,12 @@
  * @module OrchestrationEngineService
  */
 import type {
+  CommandId,
   IsoDateTime,
   OrchestrationCommand,
   OrchestrationEvent,
+  ThreadGroupDeletionPreview,
+  ThreadGroupId,
   ThreadId,
 } from "@cafecode/contracts";
 import * as Context from "effect/Context";
@@ -23,6 +26,13 @@ import type * as Stream from "effect/Stream";
 import type { OrchestrationDispatchError } from "../Errors.ts";
 import type { OrchestrationThreadHardDeleteError } from "../Errors.ts";
 import type { OrchestrationEventStoreError } from "../../persistence/Errors.ts";
+
+/** Every supplied expectation must match at both permanent deletion barriers. */
+export interface ThreadHardDeleteFence {
+  readonly threadId: ThreadId;
+  readonly expectedDeletedAt?: IsoDateTime | undefined;
+  readonly expectedDeletionId?: CommandId | undefined;
+}
 
 /**
  * OrchestrationEngineShape - Service API for orchestration command and event flow.
@@ -54,29 +64,35 @@ export interface OrchestrationEngineShape {
   ) => Effect.Effect<{ sequence: number }, OrchestrationDispatchError, never>;
 
   /**
+   * Read-only review of the last committed group subtree. A null result
+   * (or an engine without review support) cannot start a sidebar delete.
+   */
+  readonly previewThreadGroupDeletion?: (
+    groupId: ThreadGroupId,
+  ) => Effect.Effect<ThreadGroupDeletionPreview | null>;
+
+  /**
    * Commit to one permanent deletion before anything irreversible happens.
    * Providers and ingestion are fenced for the whole process lifetime before
    * the durable tombstone exists, so a restore accepted in between would bring
    * back a chat that can never run again. Once this resolves, the engine
    * refuses to restore the thread until its purge finishes. It fails without
-   * reserving anything when `expectedDeletedAt` no longer matches.
+   * reserving anything when the expected deletion no longer matches.
    *
    * Optional so narrow test doubles need not model permanent deletion.
    */
-  readonly reserveThreadForHardDelete?: (input: {
-    readonly threadId: ThreadId;
-    readonly expectedDeletedAt?: IsoDateTime | undefined;
-  }) => Effect.Effect<void, OrchestrationThreadHardDeleteError, never>;
+  readonly reserveThreadForHardDelete?: (
+    input: ThreadHardDeleteFence,
+  ) => Effect.Effect<void, OrchestrationThreadHardDeleteError, never>;
 
   /**
    * Serialize a permanent thread-identity fence behind all commands already
    * accepted by this engine. Once this resolves, later commands observe the
    * thread as absent and the database rejects stale cross-process writes.
    */
-  readonly retireThreadForHardDelete: (input: {
-    readonly threadId: ThreadId;
-    readonly expectedDeletedAt?: IsoDateTime | undefined;
-  }) => Effect.Effect<void, OrchestrationThreadHardDeleteError, never>;
+  readonly retireThreadForHardDelete: (
+    input: ThreadHardDeleteFence,
+  ) => Effect.Effect<void, OrchestrationThreadHardDeleteError, never>;
 
   /**
    * Purge the retired thread's durable rows through the same FIFO as normal

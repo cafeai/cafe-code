@@ -1,28 +1,29 @@
 import { MAX_THREAD_GROUP_DEPTH } from "@cafecode/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import { uiText } from "@cafecode/shared/i18n";
-import { BotIcon, ChevronRightIcon } from "lucide-react";
+import { BotIcon, ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
   useCallback,
   useContext,
   useMemo,
-  type MouseEventHandler,
   type ReactNode,
   type RefCallback,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useUiLocale } from "~/i18n";
-import { useThreadActions } from "../../hooks/useThreadActions";
-import { copyTextToClipboard } from "../../lib/copyToClipboard";
+import {
+  useThreadGroupMenu,
+  type SidebarMenuOwnership,
+  type ThreadGroupActions,
+} from "./useThreadGroupMenu";
+export type { SidebarMenuOwnership } from "./useThreadGroupMenu";
 import { cn } from "../../lib/utils";
-import { readLocalApi } from "../../localApi";
 import type { SidebarThreadSummary } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import { resolveThreadStatusPill } from "../Sidebar.logic";
-import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SidebarMenuSubItem } from "../ui/sidebar";
 import {
   clearHoveredThreadGroupOwner,
@@ -34,6 +35,7 @@ import {
   EMPTY_SIDEBAR_THREAD_GROUP_INDEX,
   layoutSidebarThreadGroupRows,
   type SidebarThreadGroupIndex,
+  type SidebarThreadGroupNode,
   type SidebarThreadGroupRowLayout,
 } from "./threadGroups.logic";
 
@@ -46,6 +48,7 @@ import {
  */
 export interface SidebarThreadGroupContextValue {
   readonly index: SidebarThreadGroupIndex;
+  readonly groupActions?: ThreadGroupActions;
   readonly activeThreadKey: string | null;
   readonly notificationRowRef?: RefCallback<HTMLLIElement> | undefined;
 }
@@ -61,57 +64,99 @@ export function sidebarNestingIndentStyle(depth: number) {
 }
 
 export function SidebarThreadGroupButton({
-  title,
+  node,
   count,
   expanded,
   working,
   clusterHovered,
   onToggle,
-  onContextMenu,
+  menuOwnership,
 }: {
-  title: string;
+  node: SidebarThreadGroupNode;
   count: number;
   expanded: boolean;
   working: boolean;
   clusterHovered?: boolean;
   onToggle: () => void;
-  onContextMenu?: MouseEventHandler<HTMLButtonElement>;
+  menuOwnership?: SidebarMenuOwnership;
 }) {
   const uiLocale = useUiLocale();
+  const { groupActions } = useContext(SidebarThreadGroupContext);
+  const { open, show } = useThreadGroupMenu(node, groupActions, menuOwnership);
+  const { title } = node;
+  const openAtButton = (element: HTMLElement) => {
+    const rect = element.getBoundingClientRect();
+    void show({ x: rect.left, y: rect.bottom }, expanded, onToggle);
+  };
+  // Sibling buttons keep the disclosure hit target separate from the menu.
+  // The reserved trailing slot never changes the width of a chat title.
   return (
-    <button
-      type="button"
-      aria-expanded={expanded}
+    <div
       data-thread-selection-safe
-      data-thread-group-button
-      data-cluster-hover={clusterHovered ? "true" : undefined}
-      className="focus-ring flex h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground"
-      onClick={onToggle}
-      onContextMenu={onContextMenu}
+      className="group/agent flex w-full min-w-0 items-center rounded-md hover:bg-accent focus-within:bg-accent"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void show({ x: event.clientX, y: event.clientY }, expanded, onToggle);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          event.stopPropagation();
+          openAtButton(event.target as HTMLElement);
+        }
+      }}
     >
-      <ChevronRightIcon
-        aria-hidden="true"
-        className={`size-3 shrink-0 transition-transform duration-(--duration-fast) motion-reduce:transition-none ${
-          expanded ? "rotate-90" : ""
-        }`}
-      />
-      {/* While a chat in the group works, an accent copy of the icon fades in
+      <button
+        type="button"
+        aria-expanded={expanded}
+        data-thread-selection-safe
+        data-thread-group-button
+        data-cluster-hover={clusterHovered ? "true" : undefined}
+        className="focus-ring flex h-6 flex-1 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground"
+        onClick={onToggle}
+      >
+        <ChevronRightIcon
+          aria-hidden="true"
+          className={`size-3 shrink-0 transition-transform duration-(--duration-fast) motion-reduce:transition-none ${
+            expanded ? "rotate-90" : ""
+          }`}
+        />
+        {/* While a chat in the group works, an accent copy of the icon fades in
           and out over the muted one. Fading opacity on an HTML wrapper runs on
           the GPU; animating the icon's colour would recalculate styles on
           every display refresh. Reduced motion shows the accent icon still. */}
-      <span aria-hidden="true" className="relative inline-flex size-3.5 shrink-0">
-        <BotIcon className={cn("size-full", working && "motion-reduce:text-primary")} />
-        {working ? (
-          <span className="absolute inset-0 animate-thread-group-pulse text-primary motion-reduce:hidden">
-            <BotIcon className="size-full" />
-          </span>
-        ) : null}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{title}</span>
-      <span className="shrink-0 text-subtle-foreground tabular-nums">
-        {uiText("{count, plural, one {# chat} other {# chats}}", { count }, undefined, uiLocale)}
-      </span>
-    </button>
+        <span aria-hidden="true" className="relative inline-flex size-3.5 shrink-0">
+          <BotIcon className={cn("size-full", working && "motion-reduce:text-primary")} />
+          {working ? (
+            <span className="absolute inset-0 animate-thread-group-pulse text-primary motion-reduce:hidden">
+              <BotIcon className="size-full" />
+            </span>
+          ) : null}
+        </span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className="shrink-0 text-subtle-foreground tabular-nums">
+          {uiText("{count, plural, one {# chat} other {# chats}}", { count }, undefined, uiLocale)}
+        </span>
+      </button>
+      <button
+        type="button"
+        data-thread-selection-safe
+        className={cn(
+          "focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:text-foreground [@media(pointer:coarse)]:size-9",
+          !open &&
+            "[@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover/agent:opacity-100 group-focus-within/agent:opacity-100",
+        )}
+        aria-label={uiText("Group actions for {title}", { title }, undefined, uiLocale)}
+        aria-haspopup="menu"
+        onClick={(event) => {
+          event.stopPropagation();
+          openAtButton(event.currentTarget);
+        }}
+      >
+        <EllipsisIcon aria-hidden="true" className="size-4" />
+      </button>
+    </div>
   );
 }
 
@@ -168,7 +213,6 @@ function SidebarThreadGroupRow({
   renderRow: SidebarThreadGroupRowRenderer;
 }) {
   const { node, expanded, visibleMembers, attached } = row;
-  const uiLocale = useUiLocale();
   const { index } = useContext(SidebarThreadGroupContext);
   // The parent chat and its group rows are sibling list items, so hovering
   // any of them marks the whole cluster (see threadGroupOwnerHover).
@@ -194,106 +238,10 @@ function SidebarThreadGroupRow({
   // Keep collapsed/nested work visible with the same live-work and attention
   // precedence as the individual chat rows.
   const isWorking = descendants.some((thread) => resolveThreadStatusPill({ thread })?.pulse);
-  const { deleteThreadGroup } = useThreadActions();
 
   const toggle = useCallback(() => {
     setThreadGroupExpanded(node.key, !expanded);
   }, [expanded, node.key, setThreadGroupExpanded]);
-
-  const handleContextMenu = useCallback(
-    async (event: React.MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const api = readLocalApi();
-      if (!api) return;
-      const clicked = await api.contextMenu.show(
-        [
-          { id: "copy-group-id", label: uiText("Copy group ID", undefined, undefined, uiLocale) },
-          {
-            id: "delete-group",
-            label: uiText("Delete group…", undefined, undefined, uiLocale),
-            destructive: true,
-          },
-        ],
-        { x: event.clientX, y: event.clientY },
-      );
-      if (clicked === "copy-group-id") {
-        await copyTextToClipboard(node.groupId).catch(() => undefined);
-        return;
-      }
-      if (clicked !== "delete-group") return;
-      const running = descendants.filter(
-        (thread) =>
-          thread.session?.status === "running" ||
-          thread.session?.orchestrationStatus === "starting",
-      ).length;
-      const nestedGroups = Math.max(
-        0,
-        descendants.reduce(
-          (count, thread) =>
-            count +
-            (index.groupsByOwnerKey.get(
-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-            )?.length ?? 0),
-          0,
-        ),
-      );
-      const lines = [
-        uiText(
-          'Move group "{title}" and its {count, plural, one {# chat} other {# chats}} to Trash?',
-          { title: node.title, count: descendants.length },
-          undefined,
-          uiLocale,
-        ),
-      ];
-      if (nestedGroups > 0)
-        lines.push(
-          uiText(
-            "This includes {count, plural, one {# nested group} other {# nested groups}}.",
-            { count: nestedGroups },
-            undefined,
-            uiLocale,
-          ),
-        );
-      if (running > 0)
-        lines.push(
-          uiText(
-            "{count, plural, one {# is running and will be stopped.} other {# are running and will be stopped.}}",
-            { count: running },
-            undefined,
-            uiLocale,
-          ),
-        );
-      lines.push(
-        uiText("The parent chat is kept. Worktrees are kept.", undefined, undefined, uiLocale),
-      );
-      if (!(await api.dialogs.confirm(lines.join("\n")))) return;
-      try {
-        await deleteThreadGroup({
-          environmentId: node.environmentId,
-          groupId: node.groupId,
-          ownerThreadId: node.ownerThreadId,
-          memberThreadKeys: new Set(
-            descendants.map((thread) =>
-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-            ),
-          ),
-        });
-      } catch (error) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not delete group", undefined, undefined, uiLocale),
-            description:
-              error instanceof Error
-                ? error.message
-                : uiText("The group may already be deleted.", undefined, undefined, uiLocale),
-          }),
-        );
-      }
-    },
-    [deleteThreadGroup, descendants, index, node, uiLocale],
-  );
 
   if (activeMemberCount === 0) return null;
 
@@ -313,13 +261,12 @@ function SidebarThreadGroupRow({
         onMouseLeave={handleMouseLeave}
       >
         <SidebarThreadGroupButton
-          title={node.title}
+          node={node}
           count={activeMemberCount}
           expanded={expanded}
           working={isWorking}
           clusterHovered={clusterHovered}
           onToggle={toggle}
-          onContextMenu={handleContextMenu}
         />
       </SidebarMenuSubItem>
       {activeVisibleMembers.map((member) => (

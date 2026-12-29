@@ -4803,25 +4803,45 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               ),
             ),
           ),
+          // Read the group and member deletion IDs in the same SQLite snapshot
+          // as deleted_at. A restore and re-delete between separate reads must
+          // never pair an old Trash row with a new command's identity.
+          readThreadOrganization(sql, null).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.organization:query")),
+          ),
+          readAllThreadGroups(sql).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.deletedGroups:query")),
+          ),
         ]),
       )
       .pipe(
-        Effect.flatMap(([projectRows, threadRows, sessionRows, latestTurnRows, stateRows]) =>
+        Effect.flatMap((rows) =>
           Effect.gen(function* () {
+            const [
+              projectRows,
+              threadRows,
+              sessionRows,
+              latestTurnRows,
+              stateRows,
+              organizationByThread,
+              groups,
+            ] = rows;
             const liveWorkByThread = yield* readLiveWorkSummaries(null);
-            const organizationByThread = yield* readThreadOrganization(sql, null).pipe(
-              Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.organization:query")),
-            );
             const ownedGroupsByThread = yield* readLiveGroupSummaries(sql, null).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.ownedGroups:query")),
             );
             const lastReadByThread = yield* readThreadLastReadAt(sql, null).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.lastReadAt:query")),
             );
-            // Restore/cleanup entries for the Recycle Bin view.
-            const deletedThreadGroups = (yield* readAllThreadGroups(sql).pipe(
-              Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.deletedGroups:query")),
-            )).filter((group) => group.deletedAt !== null);
+            const deletedThreadGroups = groups.filter((group) => group.deletedAt !== null);
+            // Keep command IDs out of ordinary live and Archive shell payloads.
+            const deletedShellOrganization = (threadId: ThreadId) => {
+              const record = organizationByThread.get(threadId);
+              return {
+                ...threadShellOrganizationFields(record, ownedGroupsByThread.get(threadId)),
+                ...(record?.deletionId != null ? { deletionId: record.deletionId } : {}),
+              };
+            };
             let updatedAt: string | null = null;
             for (const row of projectRows) {
               updatedAt = maxIso(updatedAt, row.updatedAt);
@@ -4903,16 +4923,14 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 ...(liveWorkByThread.get(row.threadId)
                   ? { liveWork: liveWorkByThread.get(row.threadId)! }
                   : {}),
-                ...threadShellOrganizationFields(
-                  organizationByThread.get(row.threadId),
-                  ownedGroupsByThread.get(row.threadId),
-                ),
+                ...deletedShellOrganization(row.threadId),
               })),
               deletedThreadGroups: deletedThreadGroups.map((group) => ({
                 id: group.id,
                 ownerThreadId: group.ownerThreadId,
                 title: group.title,
                 deletedAt: group.deletedAt!,
+                ...(group.deletionId !== null ? { deletionId: group.deletionId } : {}),
               })),
               updatedAt: updatedAt ?? "1970-01-01T00:00:00.000Z",
             };

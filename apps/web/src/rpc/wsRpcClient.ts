@@ -227,6 +227,9 @@ export interface WsRpcClient {
     readonly getThreadTurnWorkLogPresence: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.getThreadTurnWorkLogPresence
     >;
+    readonly previewThreadGroupDeletion: RpcUnaryMethod<
+      typeof ORCHESTRATION_WS_METHODS.previewThreadGroupDeletion
+    >;
     readonly previewThreadDeletion: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.previewThreadDeletion
     >;
@@ -662,14 +665,29 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         }),
     },
     orchestration: {
-      dispatchCommand: (input) =>
-        // A WebSocket close can interrupt the response after the server has
-        // committed this command. Retrying this exact object preserves its
-        // commandId, allowing the durable server receipt to collapse the retry
-        // instead of producing a duplicate message/steer.
-        dispatchIdempotentCommandWithTransportRetry(() =>
-          transport.request((client) => client[ORCHESTRATION_WS_METHODS.dispatchCommand](input)),
-        ),
+      dispatchCommand: (input) => {
+        // Never queue a reviewed deletion or Undo for a later connection. A lost
+        // ACK leaves the outcome uncertain and the user must inspect Trash.
+        // Separate guarded RPCs also make an older backend refuse the operation
+        // instead of silently stripping the membership or deletion precondition.
+        if (input.type === "thread.group.delete" && input.expectedMembership !== undefined) {
+          const reviewed = { ...input, expectedMembership: input.expectedMembership };
+          return transport.request((client) =>
+            client[ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand](reviewed),
+          );
+        }
+        if (input.type === "thread.group.restore" && input.expectedDeletionId !== undefined) {
+          const reviewed = { ...input, expectedDeletionId: input.expectedDeletionId };
+          return transport.request((client) =>
+            client[ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand](reviewed),
+          );
+        }
+        const dispatch = () =>
+          transport.request((client) => client[ORCHESTRATION_WS_METHODS.dispatchCommand](input));
+        if (input.type === "thread.group.purge") return dispatch();
+        // Ordinary commands keep the durable command ID through reconnect.
+        return dispatchIdempotentCommandWithTransportRetry(dispatch);
+      },
       getArchivedShellSnapshot: () =>
         transport.request((client) =>
           client[ORCHESTRATION_WS_METHODS.getArchivedShellSnapshot]({
@@ -700,12 +718,23 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) =>
           client[ORCHESTRATION_WS_METHODS.getThreadTurnWorkLogPresence](input),
         ),
+      previewThreadGroupDeletion: (input) =>
+        transport.request((client) =>
+          client[ORCHESTRATION_WS_METHODS.previewThreadGroupDeletion](input),
+        ),
       previewThreadDeletion: (input) =>
         transport.request((client) =>
           client[ORCHESTRATION_WS_METHODS.previewThreadDeletion](input),
         ),
       hardDeleteThread: (input) =>
-        transport.request((client) => client[ORCHESTRATION_WS_METHODS.hardDeleteThread](input)),
+        transport.request((client) =>
+          input.expectedDeletionId !== undefined
+            ? client[ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]({
+                ...input,
+                expectedDeletionId: input.expectedDeletionId,
+              })
+            : client[ORCHESTRATION_WS_METHODS.hardDeleteThread](input),
+        ),
       astreaDraft: (input) =>
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.astreaDraft](input)),
       astreaMigration: (input) =>

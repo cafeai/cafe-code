@@ -13,7 +13,15 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ComponentType, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type IsoDateTime, type ScopedThreadRef } from "@cafecode/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { useBusyKeys } from "../../hooks/useBusyKeys";
@@ -21,6 +29,7 @@ import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { useHorizontalCanvasSwipe, usePullToRefresh } from "../../hooks/useTouchGestures";
 import { Switch } from "../ui/switch";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
+import { deleteThreadGroupForever } from "../../lib/deleteThreadGroupForever";
 import { reportHistoryDeletion, reviewPermanentDeletion } from "../../lib/providerHistoryDeletion";
 import type { ThreadHistoryOutcome } from "@cafecode/contracts";
 import { useThreadActions } from "../../hooks/useThreadActions";
@@ -486,6 +495,16 @@ function DeletedThreadGroupsSection({
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
   const { restoreThreadGroup, hardDeleteThread } = useThreadActions();
+  // Leaving this server invalidates a pending dialog. Once accepted, a
+  // purge may still finish after its own rows have disappeared from Trash.
+  const workspace = useWorkspaceEnvironmentId();
+  const reviewOwner = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    reviewOwner.current = Symbol(workspace ?? undefined);
+    return () => {
+      reviewOwner.current = null;
+    };
+  }, [workspace]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   if (entries.length === 0) return null;
   const actionsDisabled = disabled || busyKey !== null;
@@ -495,7 +514,7 @@ function DeletedThreadGroupsSection({
     setBusyKey(entry.group.id);
     onBusyChange(true);
     try {
-      await restoreThreadGroup(entry.environmentId, entry.group.id);
+      await restoreThreadGroup(entry.environmentId, entry.group.id, entry.group.deletionId);
       onChanged();
     } catch {
       showHistoryErrorToast(
@@ -510,65 +529,31 @@ function DeletedThreadGroupsSection({
 
   const deleteForever = async (entry: DeletedThreadGroupEntry) => {
     if (actionsDisabled) return;
-    const api = readWorkspaceApi();
+    const api = readWorkspaceApi(entry.environmentId);
     if (!api) return;
-    const tickets = await reviewPermanentDeletion(
-      entry.threadIds.map((id) => scopeThreadRef(entry.environmentId, id)),
-      uiText(
-        'Permanently delete group "{title}" and its {count, plural, one {# chat} other {# chats}}? This cannot be undone.',
-        { title: entry.group.title, count: entry.threadIds.length },
-        undefined,
-        uiLocale,
-      ),
-      uiLocale,
-      api.dialogs.confirm,
-    );
-    if (!tickets) return;
-    const outcomes: ThreadHistoryOutcome[] = [];
+    const owner = reviewOwner.current;
+    // Cover the review as well as the mutation. Restore and Empty Trash must
+    // not race a group confirmation still waiting on provider previews.
     setBusyKey(entry.group.id);
     onBusyChange(true);
-    let deleted = 0;
     try {
-      for (const threadId of entry.threadIds) {
-        const ref = scopeThreadRef(entry.environmentId, threadId);
-        const historyTicket = tickets.get(scopedThreadKey(ref));
-        const result = await hardDeleteThread(ref, {
-          expectedDeletedAt: entry.group.deletedAt,
-          ...(historyTicket
-            ? {
-                historyTicket,
-                collectHistory: (result: ThreadHistoryOutcome) => outcomes.push(result),
-              }
-            : {}),
-          confirm: false,
-          refresh: false,
-        });
-        if (result?.deleted === false && result.skippedReason === "restored") {
-          continue;
-        }
-        deleted += 1;
-      }
-    } catch {
-      // Stop at the first failure; the remaining chats stay in Trash with
-      // their group hint. Nothing is replayed.
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: uiText("Could not delete group", undefined, undefined, uiLocale),
-          description: uiText(
-            "Deleted {deleted} of {count} {count, plural, one {chat} other {chats}}. Check the connection and try again.",
-            { deleted, count: entry.threadIds.length },
-            undefined,
-            uiLocale,
-          ),
-          data: { hideCopyButton: true },
-        }),
-      );
+      const result = await deleteThreadGroupForever({
+        environmentId: entry.environmentId,
+        groupId: entry.group.id,
+        ownerThreadId: entry.group.ownerThreadId,
+        title: entry.group.title,
+        threadIds: entry.threadIds,
+        deletedAt: entry.group.deletedAt,
+        deletionId: entry.group.deletionId,
+        ownsReview: () => owner !== null && reviewOwner.current === owner,
+        locale: uiLocale,
+        confirm: api.dialogs.confirm,
+        hardDeleteThread,
+      });
+      if (result !== "cancelled") onChanged();
     } finally {
-      reportHistoryDeletion(outcomes, uiLocale);
       setBusyKey(null);
       onBusyChange(false);
-      onChanged();
     }
   };
 

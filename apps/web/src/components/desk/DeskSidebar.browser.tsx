@@ -1,9 +1,11 @@
 import "../../index.css";
 
 import {
+  type CommandId,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
+  type ThreadGroupDeletionPreview,
   ThreadGroupId,
   ThreadId,
   TurnId,
@@ -23,6 +25,7 @@ import { selectEnvironmentState, selectSidebarThreadSummaryByRef, useStore } fro
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import type { SidebarThreadSummary } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { SidebarThreadGroupContext } from "../sidebar/SidebarThreadGroups";
 import { buildSidebarThreadGroupIndex } from "../sidebar/threadGroups.logic";
 import { DeskSidebar } from "./DeskSidebar";
@@ -32,14 +35,21 @@ const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
   recycle: vi.fn(),
   delete: vi.fn(),
+  deleteGroup: vi.fn(),
   hardDelete: vi.fn(),
   duplicate: vi.fn(),
+  readEnvironmentApi: vi.fn(),
+  copy: vi.fn(),
   showMenu: vi.fn(),
   confirm: vi.fn(),
   working: false,
 }));
 vi.mock("../../threadRename", () => ({ renameThread: mocks.rename }));
-vi.mock("../../lib/copyToClipboard", () => ({ copyTextToClipboard: vi.fn(async () => undefined) }));
+vi.mock("../../lib/copyToClipboard", () => ({ copyTextToClipboard: mocks.copy }));
+vi.mock("../../environmentApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../environmentApi")>()),
+  readEnvironmentApi: mocks.readEnvironmentApi,
+}));
 vi.mock("../ui/toast", () => ({
   toastManager: { add: vi.fn() },
   stackedThreadToast: (value: unknown) => value,
@@ -211,8 +221,17 @@ function createDeskActionFixture(context: TestContext) {
       rendering = render(
         <>
           <button type="button">Before Desk</button>
+          <ConfirmDialogHost />
           <SidebarThreadGroupContext.Provider
-            value={{ index: buildSidebarThreadGroupIndex(threads), activeThreadKey: null }}
+            value={{
+              index: buildSidebarThreadGroupIndex(threads),
+              activeThreadKey: null,
+              groupActions: {
+                deleteThreadGroup: mocks.deleteGroup,
+                restoreThreadGroup: vi.fn(),
+                hardDeleteThread: mocks.hardDelete,
+              },
+            }}
           >
             <DeskSidebar onNavigate={onNavigate} onNewChat={onNewChat} newChatDisabled />
           </SidebarThreadGroupContext.Provider>
@@ -251,10 +270,13 @@ beforeEach(async () => {
     mocks.archive,
     mocks.recycle,
     mocks.delete,
+    mocks.deleteGroup,
     mocks.hardDelete,
     mocks.duplicate,
+    mocks.copy,
   ])
     action.mockReset().mockResolvedValue(undefined);
+  mocks.readEnvironmentApi.mockReset();
   mocks.showMenu.mockReset().mockResolvedValue(null);
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.working = false;
@@ -833,6 +855,156 @@ describe("Desk sidebar", () => {
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.delete).toHaveBeenCalledExactlyOnceWith(chat.threadRef);
     expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith(chat.threadRef, { confirm: false });
+  });
+
+  it("copies the agent group ID by right click without expanding or navigating", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const groupId = ThreadGroupId.make("wave-42");
+    const owner = summary("Coordinator", {
+      ownedGroups: [{ id: groupId, title: "Wave", createdAt }],
+    });
+    const previewThreadGroupDeletion = vi.fn();
+    const api = { orchestration: { previewThreadGroupDeletion } };
+    mocks.readEnvironmentApi.mockImplementation((id) => (id === environmentId ? api : undefined));
+    useDeskStore.getState().dispatch({ type: "open", target: targetFor(owner) });
+    const { screen, onNavigate } = await fixture.mount([owner, summary("Worker", { groupId })]);
+    const heading = screen.getByRole("button", { name: "Wave 1 chat", exact: true });
+    try {
+      mocks.showMenu.mockResolvedValueOnce("copy-group-id");
+      await fixture.input(() => heading.click({ button: "right" }));
+      await expect.poll(() => mocks.copy.mock.calls.length).toBe(1);
+      expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(groupId);
+      expect(mocks.showMenu).toHaveBeenCalledOnce();
+      expect(mocks.showMenu.mock.calls[0]?.[0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "copy-group-id", label: "Copy group ID" }),
+          expect.objectContaining({ id: "delete-group", label: "Move group to Trash…" }),
+          expect.objectContaining({
+            id: "delete-group-permanently",
+            label: "Delete permanently…",
+            destructive: true,
+          }),
+        ]),
+      );
+      await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(previewThreadGroupDeletion).not.toHaveBeenCalled();
+      expect(mocks.deleteGroup).not.toHaveBeenCalled();
+      expect(mocks.hardDelete).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("binds permanent deletion to the approved group review after a cancellation", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const groupId = ThreadGroupId.make("workers");
+    const nested = ThreadGroupId.make("review");
+    const owner = summary("Coordinator", {
+      ownedGroups: [{ id: groupId, title: "Workers", createdAt }],
+    });
+    const lead = summary("Lead", {
+      groupId,
+      ownedGroups: [{ id: nested, title: "Review", createdAt }],
+    });
+    const reviewer = summary("Reviewer", { groupId: nested });
+    const preview: ThreadGroupDeletionPreview = {
+      groupId,
+      ownerThreadId: owner.id,
+      title: "Workers",
+      threadIds: [lead.id, reviewer.id],
+      groupIds: [groupId, nested],
+      runningCount: 0,
+      archivedCount: 0,
+    };
+    const previewThreadGroupDeletion = vi.fn().mockResolvedValue(structuredClone(preview));
+    const previewThreadDeletion = vi.fn(
+      async ({ threadId, trashCommandId }: { threadId: ThreadId; trashCommandId: CommandId }) => ({
+        enabled: true,
+        ticket: `ticket-${threadId}-${trashCommandId}`,
+        providers: [{ name: "Work", count: 1, remote: false, descendants: false }],
+        unverified: 0,
+      }),
+    );
+    const dispatchCommand = vi.fn();
+    const api = {
+      orchestration: { previewThreadGroupDeletion, previewThreadDeletion, dispatchCommand },
+    };
+    mocks.readEnvironmentApi.mockImplementation((id) => (id === environmentId ? api : undefined));
+    mocks.hardDelete.mockResolvedValue({ deleted: true });
+    useDeskStore.getState().dispatch({ type: "open", target: targetFor(owner) });
+    const { screen, onNavigate } = await fixture.mount([owner, lead, reviewer]);
+    const heading = screen.getByRole("button", { name: "Workers 1 chat", exact: true });
+    const actions = screen.getByRole("button", { name: "Group actions for Workers" });
+    const review = async () => {
+      mocks.showMenu.mockResolvedValueOnce("delete-group-permanently");
+      await fixture.input(() => heading.hover());
+      await fixture.input(() => actions.click());
+      await expect
+        .element(page.getByRole("switch", { name: "Also delete provider history" }))
+        .toBeChecked();
+      expect(mocks.deleteGroup).not.toHaveBeenCalled();
+      expect(mocks.hardDelete).not.toHaveBeenCalled();
+    };
+    try {
+      await review();
+      await fixture.input(() => page.getByRole("button", { name: "Cancel", exact: true }).click());
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      expect(mocks.deleteGroup).not.toHaveBeenCalled();
+      expect(mocks.hardDelete).not.toHaveBeenCalled();
+
+      // A new review must own both the group mutation and every member's
+      // history ticket. The cancelled request must contribute no authority.
+      const cancelledId = previewThreadDeletion.mock.calls[0]?.[0].trashCommandId;
+      expect(cancelledId).toEqual(expect.any(String));
+      previewThreadDeletion.mockClear();
+      await review();
+      await fixture.input(() =>
+        page.getByRole("button", { name: "Delete permanently", exact: true }).click(),
+      );
+      await expect.poll(() => mocks.hardDelete.mock.calls.length).toBe(2);
+      expect(mocks.deleteGroup).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          environmentId,
+          groupId,
+          ownerThreadId: owner.id,
+          expectedMembership: preview,
+          commandId: expect.any(String),
+        }),
+      );
+      const commandId = mocks.deleteGroup.mock.calls[0]?.[0].commandId;
+      expect(commandId).not.toBe(cancelledId);
+      await expect
+        .poll(() => dispatchCommand.mock.calls)
+        .toEqual([
+          [
+            expect.objectContaining({
+              type: "thread.group.purge",
+              groupId,
+              expectedDeletionId: commandId,
+              commandId: expect.any(String),
+            }),
+          ],
+        ]);
+      expect(dispatchCommand.mock.calls[0]?.[0].commandId).not.toBe(commandId);
+      expect(previewThreadDeletion).toHaveBeenCalledTimes(2);
+      for (const threadId of preview.threadIds) {
+        expect(previewThreadDeletion).toHaveBeenCalledWith({ threadId, trashCommandId: commandId });
+        expect(mocks.hardDelete).toHaveBeenCalledWith(
+          { environmentId, threadId },
+          expect.objectContaining({
+            confirm: false,
+            expectedDeletionId: commandId,
+            historyTicket: `ticket-${threadId}-${commandId}`,
+          }),
+        );
+      }
+      expect(mocks.delete).not.toHaveBeenCalled();
+      expect(onNavigate).not.toHaveBeenCalled();
+      await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      await fixture.cleanup();
+    }
   });
 
   it("warns about grouped workers before deleting a parent even when the worker has no open tab", async (context) => {

@@ -5,7 +5,7 @@ import {
   collectAttachmentProtection,
 } from "../persistence/attachmentReferences.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import type { IsoDateTime, ThreadId } from "@cafecode/contracts";
+import type { ThreadId } from "@cafecode/contracts";
 
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import {
@@ -18,11 +18,41 @@ import { readFileAttachmentOwner } from "../fileAttachmentStore.ts";
 import { getThreadSecretsStore } from "../secrets/store.ts";
 import { OrchestrationThreadHardDeleteError } from "./Errors.ts";
 import { purgeProviderDaemonThreadPersistence } from "../providerDaemon/ProviderDaemonThreadPurge.ts";
-import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
+import {
+  OrchestrationEngineService,
+  type ThreadHardDeleteFence,
+} from "./Services/OrchestrationEngine.ts";
 import { purgeOwnedThreadGroups } from "../persistence/threadOrganization.ts";
 import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 
 const GENERIC_FILE_ATTACHMENT_ARTIFACT_PATTERN = /\.(?:bin$|metadata\.|provider[.-])/u;
+
+/**
+ * A timestamp alone can repeat across a restore and re-delete. Check the
+ * actual Trash command when supplied, including for local-only purges. The
+ * transport preflight, FIFO reservation and final tombstone use this same
+ * predicate so an earlier successful read never authorizes a later deletion.
+ */
+export const matchesThreadDeletion = (sql: SqlClient.SqlClient, input: ThreadHardDeleteFence) =>
+  Effect.gen(function* () {
+    if (input.expectedDeletedAt === undefined && input.expectedDeletionId === undefined)
+      return true;
+    const [row] = yield* sql<{
+      readonly deletedAt: string | null;
+      readonly deletionId: string | null;
+    }>`
+      SELECT t.deleted_at AS "deletedAt", m.deletion_id AS "deletionId"
+      FROM projection_threads t
+      LEFT JOIN projection_thread_metadata m ON m.thread_id = t.thread_id
+      WHERE t.thread_id = ${input.threadId}
+      LIMIT 1
+    `;
+    return (
+      row?.deletedAt != null &&
+      (input.expectedDeletedAt === undefined || input.expectedDeletedAt === row.deletedAt) &&
+      (input.expectedDeletionId === undefined || input.expectedDeletionId === row.deletionId)
+    );
+  });
 
 export const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(function* (
   threadId: ThreadId,
@@ -413,10 +443,9 @@ export const purgeHardDeletedThreadPersistence = Effect.fn("purgeHardDeletedThre
  * rows in FIFO order. Any command or stale provider writer arriving between
  * the two phases is rejected by the read model or migration-65 SQL guards.
  */
-export const hardDeleteThreadLocalData = Effect.fn("hardDeleteThreadLocalData")(function* (input: {
-  readonly threadId: ThreadId;
-  readonly expectedDeletedAt?: IsoDateTime | undefined;
-}) {
+export const hardDeleteThreadLocalData = Effect.fn("hardDeleteThreadLocalData")(function* (
+  input: ThreadHardDeleteFence,
+) {
   const orchestrationEngine = yield* OrchestrationEngineService;
 
   yield* orchestrationEngine.retireThreadForHardDelete(input);

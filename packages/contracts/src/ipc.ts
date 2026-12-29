@@ -124,6 +124,8 @@ import type {
   ProviderThreadAssistantMessagesRepairResult,
   ThreadDeletionPreview,
   ThreadDeletionPreviewInput,
+  ThreadGroupDeletionPreview,
+  ThreadGroupDeletionPreviewInput,
   ThreadHardDeleteInput,
   ThreadHardDeleteResult,
   OrchestrationSubscribeThreadInput,
@@ -842,6 +844,9 @@ export interface EnvironmentApi {
     getThreadTurnWorkLogPresence: (
       input: OrchestrationThreadTurnWorkLogPresenceInput,
     ) => Promise<OrchestrationThreadTurnWorkLogPresenceResult>;
+    previewThreadGroupDeletion: (
+      input: ThreadGroupDeletionPreviewInput,
+    ) => Promise<ThreadGroupDeletionPreview>;
     previewThreadDeletion: (input: ThreadDeletionPreviewInput) => Promise<ThreadDeletionPreview>;
     hardDeleteThread: (input: ThreadHardDeleteInput) => Promise<ThreadHardDeleteResult>;
     astreaDraft?: (input: AstreaDraftInput) => Promise<AstreaDraftResult>;

@@ -41,8 +41,11 @@ export function ConfirmDialogHost() {
       {activeRequest ? (
         <DialogPopup className="max-h-[85dvh] max-w-md overflow-y-auto" showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle>{uiText("Confirm action", undefined, undefined, uiLocale)}</DialogTitle>
-            <DialogDescription className="whitespace-pre-line">
+            <DialogTitle>
+              {activeRequest.destructive?.title ??
+                uiText("Confirm action", undefined, undefined, uiLocale)}
+            </DialogTitle>
+            <DialogDescription className="whitespace-pre-line [overflow-wrap:anywhere]">
               {activeRequest.message}
             </DialogDescription>
           </DialogHeader>
@@ -74,10 +77,13 @@ export function ConfirmDialogHost() {
             </Button>
             <Button
               type="button"
-              variant={activeRequest.choice ? "destructive" : "default"}
+              variant={
+                activeRequest.choice || activeRequest.destructive ? "destructive" : "default"
+              }
               onClick={() => resolveConfirmRequest(activeRequest.id, true)}
             >
               {activeRequest.choice?.confirmLabel ??
+                activeRequest.destructive?.confirmLabel ??
                 uiText("Confirm", undefined, undefined, uiLocale)}
             </Button>
           </DialogFooter>

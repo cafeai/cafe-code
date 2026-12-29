@@ -21,6 +21,7 @@ export async function reviewPermanentDeletion(
   locale: Locale,
   confirm: (text: string) => Promise<boolean>,
   trashCommandId?: CommandId,
+  requireCurrentReview?: () => void,
 ): Promise<ReadonlyMap<string, string> | null> {
   const tickets = new Map<string, string>();
   const providers = new Map<string, number>();
@@ -29,6 +30,8 @@ export async function reviewPermanentDeletion(
     descendants = false,
     unverified = 0;
   for (const target of targets) {
+    // Never send the next member's identity to a replacement connection.
+    requireCurrentReview?.();
     const preview = readEnvironmentApi(target.environmentId)?.orchestration?.previewThreadDeletion;
     if (!preview) {
       // Only a local purge is possible for a client without preview support.
@@ -41,6 +44,7 @@ export async function reviewPermanentDeletion(
         ...(trashCommandId ? { trashCommandId } : {}),
       });
     } catch {
+      requireCurrentReview?.();
       // Network uncertainty never opts a chat into a wider destructive scope.
       const warning = uiText(
         "Provider history could not be verified. Only the Cafe copy will be deleted.",
@@ -50,6 +54,7 @@ export async function reviewPermanentDeletion(
       );
       return (await confirm(message + "\n\n" + warning)) ? new Map() : null;
     }
+    requireCurrentReview?.();
     enabled &&= plan.enabled;
     unverified += plan.unverified;
     if (plan.providers.length) tickets.set(scopedThreadKey(target), plan.ticket);

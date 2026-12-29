@@ -8,6 +8,7 @@ export interface ConfirmChoice {
 
 export interface PendingConfirmRequest {
   readonly choice?: ConfirmChoice;
+  readonly destructive?: { readonly title: string; readonly confirmLabel: string };
   readonly id: number;
   readonly message: string;
   readonly resolve: (confirmed: boolean) => void;
@@ -65,10 +66,14 @@ export function resolveConfirmRequest(id: number, confirmed: boolean): void {
  * requiring `allow-modals`. Falls back to `window.confirm` only when no React
  * host is mounted (for example in headless unit tests).
  */
-export function requestInAppConfirm(message: string, choice?: ConfirmChoice): Promise<boolean> {
+export function requestInAppConfirm(
+  message: string,
+  choice?: ConfirmChoice,
+  destructive?: PendingConfirmRequest["destructive"],
+): Promise<boolean> {
   if (mountedHosts === 0) {
     // A native yes/no prompt cannot represent the history scope.
-    if (choice) return Promise.resolve(false);
+    if (choice || destructive) return Promise.resolve(false);
     return Promise.resolve(
       typeof window !== "undefined" && typeof window.confirm === "function"
         ? window.confirm(message)
@@ -76,7 +81,16 @@ export function requestInAppConfirm(message: string, choice?: ConfirmChoice): Pr
     );
   }
   return new Promise<boolean>((resolve) => {
-    queue = [...queue, { id: nextRequestId++, message, resolve, ...(choice ? { choice } : {}) }];
+    queue = [
+      ...queue,
+      {
+        id: nextRequestId++,
+        message,
+        resolve,
+        ...(choice ? { choice } : {}),
+        ...(destructive ? { destructive } : {}),
+      },
+    ];
     notify();
   });
 }

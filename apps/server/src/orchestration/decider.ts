@@ -11,6 +11,8 @@ import type {
   OrchestrationThreadGroup,
   ProviderInteractionMode,
   ProviderPrioritySessionBinding,
+  ThreadGroupDeletionPreview,
+  ThreadGroupId,
   ThreadId,
   ThreadProvenance,
 } from "@cafecode/contracts";
@@ -51,6 +53,7 @@ import {
   findThreadGroup,
   liveGroupsOwnedBy,
   normalizedGroupTitle,
+  purgableThreadGroup,
   threadGroups,
   threadGroupMoveError,
   type ContainmentClosure,
@@ -282,6 +285,44 @@ export function threadHasUnsettledTurnStart(
     return true;
   }
   return false;
+}
+
+/**
+ * Read one committed model for both the sidebar review and the decision.
+ * The shell subscription excludes archived chats and can lag the command
+ * worker. Only the worker's own closure may decide which events to emit.
+ */
+export function readThreadGroupDeletion(
+  readModel: OrchestrationReadModel,
+  groupId: ThreadGroupId,
+): { readonly preview: ThreadGroupDeletionPreview; readonly closure: ContainmentClosure } | null {
+  const group = findThreadGroup(readModel, groupId);
+  if (!group || group.deletedAt !== null) return null;
+  const closure = collectDeletionClosure(readModel, [group]);
+  let runningCount = 0;
+  let archivedCount = 0;
+  for (const thread of closure.threads) {
+    // Even malformed cyclic containment must never delete the parent.
+    if (thread.id === group.ownerThreadId) return null;
+    if (thread.archivedAt !== null) archivedCount += 1;
+    // Use the same conservative turn evidence as archive. This count cannot
+    // establish whether a provider has stopped independent native work.
+    if (threadHasUnsettledTurnStart(thread) || thread.latestTurn?.state === "running") {
+      runningCount += 1;
+    }
+  }
+  return {
+    closure,
+    preview: {
+      groupId,
+      ownerThreadId: group.ownerThreadId,
+      title: group.title,
+      threadIds: closure.threads.map((member) => member.id),
+      groupIds: closure.groups.map((member) => member.id),
+      runningCount,
+      archivedCount,
+    },
+  };
 }
 
 function activeTurnIdForSteer(
@@ -1945,20 +1986,56 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.group.delete": {
-      const group = findThreadGroup(readModel, command.groupId);
-      if (!group || group.deletedAt !== null) {
+      const deletion = readThreadGroupDeletion(readModel, command.groupId);
+      if (!deletion) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: `Thread group '${command.groupId}' is not available; it may already be deleted.`,
         });
       }
+      // Recompute inside the serialized command worker. Comparing the full
+      // parent-first lists catches same-size swaps and preserves the order
+      // the caller will reverse for a child-first permanent purge.
+      if (
+        command.expectedMembership !== undefined &&
+        !isDeepStrictEqual(command.expectedMembership, deletion.preview)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The group changed after review. Review it again before deleting.",
+        });
+      }
       const occurredAt = yield* nowIso;
-      // The parent (owner) thread is never part of its group's closure.
-      return closureDeletionEvents(
-        collectDeletionClosure(readModel, [group]),
-        command.commandId,
-        occurredAt,
-      );
+      return closureDeletionEvents(deletion.closure, command.commandId, occurredAt);
+    }
+
+    case "thread.group.purge": {
+      const group = purgableThreadGroup(readModel, command.groupId, command.expectedDeletionId);
+      if (!group) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The deleted group changed or still has chats. Review it in Trash.",
+        });
+      }
+      // The parent survives. Its own stream records the final removal so a
+      // rebuild cannot resurrect a restorable empty group after the last
+      // member's event stream has been erased.
+      const occurredAt = yield* nowIso;
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: group.ownerThreadId,
+          occurredAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.group-purged",
+        payload: {
+          groupId: group.id,
+          ownerThreadId: group.ownerThreadId,
+          deletionId: command.expectedDeletionId,
+          purgedAt: occurredAt,
+        },
+      };
     }
 
     case "thread.group.restore": {
@@ -1967,6 +2044,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: `Thread group '${command.groupId}' is not in the Recycle Bin.`,
+        });
+      }
+      if (
+        command.expectedDeletionId !== undefined &&
+        command.expectedDeletionId !== group.deletionId
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "This group was deleted again. Review it in Trash before restoring.",
         });
       }
       const owner = readModel.threads.find((thread) => thread.id === group.ownerThreadId);

@@ -54,6 +54,7 @@ import {
   FilesystemBrowseError,
   KeybindingsConfigError,
   NotificationError,
+  type ThreadHardDeleteInput,
   ThreadId,
   ServerProviderRuntimeRestartError,
   ServerProviderInstallError,
@@ -179,7 +180,10 @@ import {
   OrchestrationCommandPreviouslyRejectedError,
   OrchestrationThreadHardDeleteError,
 } from "./orchestration/Errors.ts";
-import { hardDeleteThreadLocalData } from "./orchestration/threadHardDelete.ts";
+import {
+  hardDeleteThreadLocalData,
+  matchesThreadDeletion,
+} from "./orchestration/threadHardDelete.ts";
 import {
   FollowUpQueueReactor,
   type FollowUpQueueReactorShape,
@@ -224,6 +228,10 @@ const isServerProviderLoginError = Schema.is(ServerProviderLoginError);
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+const groupReviewUnavailable = () =>
+  new OrchestrationGetSnapshotError({
+    message: "Could not review this group. Refresh and try again.",
+  });
 function isStreamingAssistantMessageEvent(event: OrchestrationEvent): boolean {
   return (
     event.type === "thread.message-sent" &&
@@ -1175,6 +1183,120 @@ const makeWsRpcLayer = (
             configuration: axiomConfigurationKey(instance.config ?? {}, instance.environment ?? []),
           };
         }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+      // Both wire versions must run exactly the same provider, ingestion and
+      // local cleanup fences. Only the reviewed method requires a Trash ID.
+      const hardDeleteThread = ({
+        threadId,
+        historyTicket,
+        expectedDeletedAt,
+        expectedDeletionId,
+      }: ThreadHardDeleteInput) =>
+        Effect.gen(function* () {
+          yield* requireActiveSession(reviewUnavailable);
+          const fence = { threadId, expectedDeletedAt, expectedDeletionId };
+          // A guarded purge cannot safely skip either the preflight or
+          // the reservation that excludes a concurrent restore.
+          if (
+            (expectedDeletedAt !== undefined || expectedDeletionId !== undefined) &&
+            (Option.isNone(secretSql) || !orchestrationEngine.reserveThreadForHardDelete)
+          ) {
+            return yield* reviewUnavailable();
+          }
+          const matchesExpectedDeletion = () =>
+            Option.isNone(secretSql)
+              ? Effect.succeed(true)
+              : matchesThreadDeletion(secretSql.value, fence);
+
+          // Fast pre-check BEFORE claiming history tickets, stopping any
+          // provider session, or fencing ingestion: if a Trash purge's
+          // expected deletion no longer matches, refuse immediately.
+          if (!(yield* matchesExpectedDeletion())) {
+            return { deleted: false, skippedReason: "restored" as const };
+          }
+
+          // Never forward the owner's ticket through the retryable daemon
+          // command ledger. Only this RPC may consume it and only once.
+          const input = { threadId };
+          const cleanup =
+            historyTicket === undefined
+              ? undefined
+              : historyDeletion
+                ? yield* historyDeletion.claim(threadId, historyTicket).pipe(
+                    Effect.catch((error) =>
+                      Effect.gen(function* () {
+                        if (!(yield* matchesExpectedDeletion())) {
+                          return yield* new OrchestrationThreadHardDeleteError({
+                            operation: "retire",
+                            detail: "hard-delete-expectation-mismatch",
+                          });
+                        }
+                        return yield* Effect.fail(error);
+                      }),
+                    ),
+                  )
+                : yield* reviewUnavailable();
+          // The provider and ingestion fences below are permanent for this
+          // process and come before the tombstone. Commit to the deletion in
+          // the engine first, so no restore can slip in behind them.
+          yield* orchestrationEngine.reserveThreadForHardDelete?.(fence) ?? Effect.void;
+          const result = yield* providerService.quiesceThreadForHardDelete(input).pipe(
+            // ProviderService releases its per-thread lifecycle permit
+            // before this resolves. Only then do we fence the independent
+            // ingestion worker and drain items that raced with adapter
+            // shutdown, avoiding a lock inversion between provider and
+            // orchestration queues.
+            Effect.andThen(providerRuntimeIngestion.retireThreadForHardDelete(input)),
+            Effect.andThen(hardDeleteThreadLocalData(fence)),
+            Effect.tap(() =>
+              followUpQueueReactor
+                ? followUpQueueReactor.clearThreadEditHolds(input.threadId)
+                : Effect.void,
+            ),
+            Effect.tap(() => providerRuntimeIngestion.completeThreadHardDelete(input)),
+            // The chat's saved videos lost their last owner in that purge.
+            // The chat is already gone, so a file that cannot be removed
+            // now waits for the regular sweep instead of failing this.
+            Effect.tap(() =>
+              chatImages
+                ? chatImages.sweepVideos.pipe(
+                    Effect.catch(() => Effect.logWarning("chat video cleanup remains pending")),
+                  )
+                : Effect.void,
+            ),
+          );
+          if (!result.deleted || !cleanup) return result;
+          return { ...result, history: yield* cleanup };
+        }).pipe(
+          Effect.catchIf(
+            (cause): cause is OrchestrationThreadHardDeleteError =>
+              cause instanceof OrchestrationThreadHardDeleteError &&
+              cause.detail === "hard-delete-expectation-mismatch",
+            () =>
+              Effect.succeed({
+                deleted: false,
+                skippedReason: "restored" as const,
+              }),
+          ),
+          Effect.tapError((cause) =>
+            Effect.logWarning("thread hard delete failed", {
+              threadId,
+              failureTag:
+                typeof cause === "object" && cause !== null && "_tag" in cause
+                  ? String(cause._tag)
+                  : "unknown",
+            }),
+          ),
+          // Filesystem and SQL failures can carry local paths or raw
+          // statement details. Keep those diagnostics server-side and
+          // expose a fixed RPC error to every authenticated client.
+          Effect.mapError(
+            () =>
+              new OrchestrationGetSnapshotError({
+                message: "Failed to permanently delete thread",
+              }),
+          ),
+        );
+
       return WsRpcGroup.of({
         [WS_METHODS.visualizationsList]: (input) =>
           privateVisualizationRead(withVisualizations((service) => service.list(input))),
@@ -1281,6 +1403,26 @@ const makeWsRpcLayer = (
                 ),
               );
             }),
+          ),
+        [ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand]: (command) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand,
+            Effect.gen(function* () {
+              // This wire schema admits only reviewed group Trash and Undo.
+              // Keep the ordinary session, normalization and startup gates.
+              yield* requireActiveSession(
+                () =>
+                  new OrchestrationDispatchCommandError({
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* dispatchNormalizedCommand(yield* normalizeCommand(command));
+            }).pipe(
+              Effect.mapError((cause) =>
+                toDispatchCommandError(cause, "Failed to dispatch reviewed group command"),
+              ),
+            ),
+            { "rpc.aggregate": "orchestration" },
           ),
         [ORCHESTRATION_WS_METHODS.dispatchCommand]: (receivedCommand) =>
           observeRpcEffect(
@@ -1655,6 +1797,19 @@ const makeWsRpcLayer = (
             ),
             { "rpc.aggregate": "orchestration" },
           ),
+        [ORCHESTRATION_WS_METHODS.previewThreadGroupDeletion]: ({ groupId }) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.previewThreadGroupDeletion,
+            Effect.gen(function* () {
+              yield* requireActiveSession(groupReviewUnavailable);
+              const preview = yield* (
+                orchestrationEngine.previewThreadGroupDeletion?.(groupId) ?? Effect.succeed(null)
+              );
+              if (!preview) return yield* groupReviewUnavailable();
+              return preview;
+            }),
+            { "rpc.aggregate": "orchestration" },
+          ),
         [ORCHESTRATION_WS_METHODS.previewThreadDeletion]: (input) =>
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.previewThreadDeletion,
@@ -1663,124 +1818,17 @@ const makeWsRpcLayer = (
               : Effect.fail(reviewUnavailable()),
             { "rpc.aggregate": "orchestration" },
           ),
-        [ORCHESTRATION_WS_METHODS.hardDeleteThread]: ({
-          threadId,
-          historyTicket,
-          expectedDeletedAt,
-        }) =>
+        [ORCHESTRATION_WS_METHODS.hardDeleteThread]: (input) =>
+          observeRpcEffect(ORCHESTRATION_WS_METHODS.hardDeleteThread, hardDeleteThread(input), {
+            "rpc.aggregate": "orchestration",
+          }),
+        [ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]: (input) =>
           observeRpcEffect(
-            ORCHESTRATION_WS_METHODS.hardDeleteThread,
-            Effect.gen(function* () {
-              const matchesExpectedDeletion = () =>
-                expectedDeletedAt === undefined || Option.isNone(secretSql)
-                  ? Effect.succeed(true)
-                  : secretSql.value<{ readonly deletedAt: string | null }>`
-                      SELECT deleted_at AS "deletedAt"
-                      FROM projection_threads
-                      WHERE thread_id = ${threadId}
-                      LIMIT 1
-                    `.pipe(Effect.map((rows) => rows[0]?.deletedAt === expectedDeletedAt));
-
-              // Fast pre-check BEFORE claiming history tickets, stopping any
-              // provider session, or fencing ingestion: if a Trash purge's
-              // expected deletion no longer matches, refuse immediately.
-              if (!(yield* matchesExpectedDeletion())) {
-                return { deleted: false, skippedReason: "restored" as const };
-              }
-
-              // Never forward the owner's ticket through the retryable daemon
-              // command ledger. Only this RPC may consume it and only once.
-              const input = { threadId };
-              const cleanup =
-                historyTicket === undefined
-                  ? undefined
-                  : historyDeletion
-                    ? yield* historyDeletion.claim(threadId, historyTicket).pipe(
-                        Effect.catch((error) =>
-                          Effect.gen(function* () {
-                            if (!(yield* matchesExpectedDeletion())) {
-                              return yield* new OrchestrationThreadHardDeleteError({
-                                operation: "retire",
-                                detail: "hard-delete-expectation-mismatch",
-                              });
-                            }
-                            return yield* Effect.fail(error);
-                          }),
-                        ),
-                      )
-                    : yield* reviewUnavailable();
-              // The provider and ingestion fences below are permanent for this
-              // process and come before the tombstone. Commit to the deletion in
-              // the engine first, so no restore can slip in behind them.
-              yield* (
-                orchestrationEngine.reserveThreadForHardDelete?.({
-                  threadId,
-                  expectedDeletedAt,
-                }) ?? Effect.void
-              );
-              const result = yield* providerService.quiesceThreadForHardDelete(input).pipe(
-                // ProviderService releases its per-thread lifecycle permit
-                // before this resolves. Only then do we fence the independent
-                // ingestion worker and drain items that raced with adapter
-                // shutdown, avoiding a lock inversion between provider and
-                // orchestration queues.
-                Effect.andThen(providerRuntimeIngestion.retireThreadForHardDelete(input)),
-                Effect.andThen(
-                  hardDeleteThreadLocalData({
-                    threadId,
-                    ...(expectedDeletedAt !== undefined ? { expectedDeletedAt } : {}),
-                  }),
-                ),
-                Effect.tap(() =>
-                  followUpQueueReactor
-                    ? followUpQueueReactor.clearThreadEditHolds(input.threadId)
-                    : Effect.void,
-                ),
-                Effect.tap(() => providerRuntimeIngestion.completeThreadHardDelete(input)),
-                // The chat's saved videos lost their last owner in that purge.
-                // The chat is already gone, so a file that cannot be removed
-                // now waits for the regular sweep instead of failing this.
-                Effect.tap(() =>
-                  chatImages
-                    ? chatImages.sweepVideos.pipe(
-                        Effect.catch(() => Effect.logWarning("chat video cleanup remains pending")),
-                      )
-                    : Effect.void,
-                ),
-              );
-              if (!result.deleted || !cleanup) return result;
-              return { ...result, history: yield* cleanup };
-            }).pipe(
-              Effect.catchIf(
-                (cause): cause is OrchestrationThreadHardDeleteError =>
-                  cause instanceof OrchestrationThreadHardDeleteError &&
-                  cause.detail === "hard-delete-expectation-mismatch",
-                () =>
-                  Effect.succeed({
-                    deleted: false,
-                    skippedReason: "restored" as const,
-                  }),
-              ),
-              Effect.tapError((cause) =>
-                Effect.logWarning("thread hard delete failed", {
-                  threadId,
-                  failureTag:
-                    typeof cause === "object" && cause !== null && "_tag" in cause
-                      ? String(cause._tag)
-                      : "unknown",
-                }),
-              ),
-              // Filesystem and SQL failures can carry local paths or raw
-              // statement details. Keep those diagnostics server-side and
-              // expose a fixed RPC error to every authenticated client.
-              Effect.mapError(
-                () =>
-                  new OrchestrationGetSnapshotError({
-                    message: "Failed to permanently delete thread",
-                  }),
-              ),
-            ),
-            { "rpc.aggregate": "orchestration" },
+            ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread,
+            hardDeleteThread(input),
+            {
+              "rpc.aggregate": "orchestration",
+            },
           ),
         [ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal]: (input) =>
           observeRpcEffect(

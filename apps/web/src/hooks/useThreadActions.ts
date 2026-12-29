@@ -7,7 +7,9 @@ import {
   scopeThreadRef,
 } from "@cafecode/client-runtime";
 import {
+  type CommandId,
   type IsoDateTime,
+  type ThreadGroupDeletionPreview,
   type ClientOrchestrationCommand,
   type ScopedThreadRef,
   ThreadId,
@@ -45,18 +47,12 @@ import {
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useSettings } from "./useSettings";
+import { THREAD_REMOVAL_UNDO_TOAST_MS } from "../lib/deletedThreadGroups";
 
 // A second mounted pane must not admit a second copy while the first pane's
 // confirmation or command is unresolved. This is UI admission only; the stable
 // command/target identities below remain the server's idempotency boundary.
 const pendingHistoryRecoveries = new Set<string>();
-
-/**
- * How long an archive/Trash toast keeps its Undo action. Longer than an
- * ordinary toast because it replaces the old confirmation dialog: the person
- * needs time to notice a mistaken click. Base UI pauses it while hovered.
- */
-const THREAD_REMOVAL_UNDO_TOAST_MS = 8_000;
 
 type ThreadRemovalKind = "archive" | "trash";
 
@@ -498,6 +494,7 @@ export function useThreadActions() {
         readonly confirm?: boolean;
         readonly refresh?: boolean;
         readonly expectedDeletedAt?: IsoDateTime | undefined;
+        readonly expectedDeletionId?: CommandId;
         readonly historyTicket?: string | undefined;
         readonly collectHistory?: (
           history: import("@cafecode/contracts").ThreadHistoryOutcome,
@@ -549,6 +546,9 @@ export function useThreadActions() {
       const result = await api.orchestration.hardDeleteThread({
         threadId: target.threadId,
         ...(historyTicket ? { historyTicket } : {}),
+        ...(opts.expectedDeletionId !== undefined
+          ? { expectedDeletionId: opts.expectedDeletionId }
+          : {}),
         ...(opts.expectedDeletedAt !== undefined
           ? { expectedDeletedAt: opts.expectedDeletedAt }
           : {}),
@@ -952,6 +952,8 @@ export function useThreadActions() {
       readonly groupId: ThreadGroupId;
       readonly ownerThreadId: ThreadId;
       readonly memberThreadKeys: ReadonlySet<string>;
+      readonly commandId: CommandId;
+      readonly expectedMembership: ThreadGroupDeletionPreview;
     }) => {
       const api = readEnvironmentApi(input.environmentId);
       if (!api) {
@@ -975,9 +977,11 @@ export function useThreadActions() {
         input.memberThreadKeys.has(scopedThreadKey(routeRef));
       await api.orchestration.dispatchCommand({
         type: "thread.group.delete",
-        commandId: newCommandId(),
+        commandId: input.commandId,
         groupId: input.groupId,
+        expectedMembership: input.expectedMembership,
       });
+      refreshArchivedThreadsForEnvironment(input.environmentId);
       refreshDeletedThreadsForEnvironment(input.environmentId);
       if (
         viewingMember &&
@@ -1000,7 +1004,11 @@ export function useThreadActions() {
   );
 
   const restoreThreadGroup = useCallback(
-    async (environmentId: ScopedThreadRef["environmentId"], groupId: ThreadGroupId) => {
+    async (
+      environmentId: ScopedThreadRef["environmentId"],
+      groupId: ThreadGroupId,
+      expectedDeletionId?: CommandId,
+    ) => {
       const api = readEnvironmentApi(environmentId);
       if (!api) {
         throw new Error(
@@ -1016,7 +1024,9 @@ export function useThreadActions() {
         type: "thread.group.restore",
         commandId: newCommandId(),
         groupId,
+        ...(expectedDeletionId !== undefined ? { expectedDeletionId } : {}),
       });
+      refreshArchivedThreadsForEnvironment(environmentId);
       refreshDeletedThreadsForEnvironment(environmentId);
     },
     [uiLocale],

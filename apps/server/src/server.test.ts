@@ -92,6 +92,7 @@ import {
   SubagentRuntimeId,
   ScheduledFollowupError,
   ScheduledFollowupId,
+  ThreadGroupId,
   ThreadId,
   TurnId,
   VisualizationArtifactId,
@@ -6393,6 +6394,44 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           threadId: preRestoredThreadId,
         });
 
+        // A restored parent can own a live group whose only chat is hidden
+        // from the active shell. Review and purge it over the same socket.
+        const groupId = ThreadGroupId.make("ws-trash-group");
+        const memberId = ThreadId.make("ws-trash-archived-member");
+        const createdAt = "2026-01-01T00:00:03.000Z";
+        yield* orchestrationEngine.dispatch({
+          type: "thread.group.create",
+          commandId: CommandId.make("cmd-ws-create-group"),
+          groupId,
+          ownerThreadId: preRestoredThreadId,
+          title: "Workers",
+          provenance: {
+            creationPath: "mcp-launch",
+            attribution: "launch-claim",
+            recordedAt: createdAt,
+          },
+          createdAt,
+        });
+        yield* orchestrationEngine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-ws-create-member"),
+          threadId: memberId,
+          groupId,
+          projectId,
+          title: "Archived member",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt,
+        });
+        yield* orchestrationEngine.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("cmd-ws-archive-member"),
+          threadId: memberId,
+        });
+
         yield* buildAppUnderTest({
           config: { baseDir: tempBaseDir, ...derivedPaths },
           layers: {
@@ -6474,6 +6513,44 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               assert.equal(restoreDuringFence, "Failure");
               assert.deepEqual(quiescedThreads, [lateRestoreThreadId]);
               assert.equal(completedCount, 1);
+
+              const review = yield* client[ORCHESTRATION_WS_METHODS.previewThreadGroupDeletion]({
+                groupId,
+              });
+              assert.deepEqual(review.threadIds, [memberId]);
+              assert.equal(review.archivedCount, 1);
+              // A missing wire field would silently turn this stale review
+              // into an unconditional group deletion.
+              const stale = yield* Effect.exit(
+                client[ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand]({
+                  type: "thread.group.delete",
+                  commandId: CommandId.make("cmd-ws-stale-review"),
+                  groupId,
+                  expectedMembership: { ...review, threadIds: [] },
+                }),
+              );
+              assert.equal(stale._tag, "Failure");
+              const expectedDeletionId = CommandId.make("cmd-ws-reviewed-trash");
+              yield* client[ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand]({
+                type: "thread.group.delete",
+                commandId: expectedDeletionId,
+                groupId,
+                expectedMembership: review,
+              });
+              // No history ticket is necessary to enforce local scope.
+              const skipped = yield* client[ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]({
+                threadId: memberId,
+                expectedDeletionId: CommandId.make("different-trash-command"),
+              });
+              assert.deepEqual(skipped, { deleted: false, skippedReason: "restored" });
+              assert.deepEqual(quiescedThreads, [lateRestoreThreadId]);
+              const purged = yield* client[ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]({
+                threadId: memberId,
+                expectedDeletionId,
+              });
+              assert.deepEqual(purged, { deleted: true });
+              assert.deepEqual(quiescedThreads, [lateRestoreThreadId, memberId]);
+              assert.equal(completedCount, 2);
             }),
           ),
         );

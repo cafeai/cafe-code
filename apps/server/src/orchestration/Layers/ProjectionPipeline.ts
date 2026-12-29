@@ -64,6 +64,7 @@ import {
   clearThreadMetadataColumn,
   insertThreadGroup,
   patchThreadMetadata,
+  purgeDeletedThreadGroup,
   updateThreadGroup,
 } from "../../persistence/threadOrganization.ts";
 import {
@@ -1090,6 +1091,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               { deletedAt: event.payload.deletedAt, deletionId: event.payload.deletionId },
               event.payload.deletedAt,
             );
+            return;
+          case "thread.group-purged":
+            yield* purgeDeletedThreadGroup(sql, event.payload);
             return;
           case "thread.group-restored":
             yield* updateThreadGroup(

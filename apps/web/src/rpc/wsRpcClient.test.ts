@@ -1,9 +1,4 @@
-import {
-  ORCHESTRATION_WS_METHODS,
-  ProviderInstanceId,
-  ThreadId,
-  WS_METHODS,
-} from "@cafecode/contracts";
+import { CommandId, ThreadGroupId, ORCHESTRATION_WS_METHODS, ThreadId } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vitest";
@@ -79,6 +74,54 @@ describe("wsRpcClient", () => {
       threadId: "standalone-chat",
       includeStandaloneChats: true,
     });
+  });
+
+  it("keeps reviewed group actions on guarded RPCs and never replays a lost acknowledgement", async () => {
+    const groupId = ThreadGroupId.make("group");
+    const commandId = CommandId.make("deletion");
+    const threadId = ThreadId.make("member");
+    const expectedMembership = {
+      groupId,
+      ownerThreadId: ThreadId.make("parent"),
+      title: "Team",
+      threadIds: [threadId],
+      groupIds: [groupId],
+      runningCount: 0,
+      archivedCount: 0,
+    };
+    const trash = { type: "thread.group.delete", groupId, commandId, expectedMembership } as const;
+    const undo = {
+      type: "thread.group.restore",
+      groupId,
+      commandId: CommandId.make("undo"),
+      expectedDeletionId: commandId,
+    } as const;
+    const purge = {
+      type: "thread.group.purge",
+      groupId,
+      commandId: CommandId.make("purge"),
+      expectedDeletionId: commandId,
+    } as const;
+    const member = { threadId, expectedDeletionId: commandId };
+    const interrupted = new Error("All fibers interrupted without error");
+    const reviewed = vi.fn(() => Effect.fail(interrupted));
+    const remove = vi.fn(() => Effect.fail(interrupted));
+    const ordinary = vi.fn(() => Effect.fail(interrupted));
+    const protocol = {
+      [ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand]: reviewed,
+      [ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]: remove,
+      [ORCHESTRATION_WS_METHODS.dispatchCommand]: ordinary,
+    } as unknown as WsRpcProtocolClient;
+    const { orchestration } = createWsRpcClient({
+      request: (execute: (client: WsRpcProtocolClient) => Effect.Effect<unknown, Error>) =>
+        Effect.runPromise(execute(protocol)),
+    } as unknown as WsTransport);
+    for (const command of [trash, undo, purge])
+      await expect(orchestration.dispatchCommand(command)).rejects.toThrow(interrupted.message);
+    await expect(orchestration.hardDeleteThread(member)).rejects.toThrow(interrupted.message);
+    expect(reviewed.mock.calls).toEqual([[trash], [undo]]);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(member);
+    expect(ordinary).toHaveBeenCalledExactlyOnceWith(purge);
   });
 
   it("retries an interrupted durable command with the same command id", async () => {

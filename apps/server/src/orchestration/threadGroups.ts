@@ -155,19 +155,26 @@ function collectDownward(
   const seenGroups = new Set<string>();
   const seenThreads = new Set<string>();
   let frontier = rootGroups.filter(includeGroup);
+  if (frontier.length === 0) return { groups, threads };
+  // Sidebar reviews can run repeatedly. Index each model once per traversal
+  // instead of scanning every chat for every group and vice versa. Map.groupBy
+  // preserves model order within each bucket, including the parent-first
+  // ordering that callers reverse for child-first permanent deletion.
+  const members = Map.groupBy(readModel.threads, (thread) => thread.groupId);
+  const ownedGroups = Map.groupBy(threadGroups(readModel), (group) => group.ownerThreadId);
   for (let level = 0; level < MAX_THREAD_GROUP_DEPTH + 1 && frontier.length > 0; level += 1) {
     const next: OrchestrationThreadGroup[] = [];
     for (const group of frontier) {
       if (seenGroups.has(group.id)) continue;
       seenGroups.add(group.id);
       groups.push(group);
-      for (const thread of readModel.threads) {
-        if (thread.groupId !== group.id || seenThreads.has(thread.id)) continue;
+      for (const thread of members.get(group.id) ?? []) {
+        if (seenThreads.has(thread.id)) continue;
         if (!includeThread(thread)) continue;
         seenThreads.add(thread.id);
         threads.push(thread);
-        for (const owned of threadGroups(readModel)) {
-          if (owned.ownerThreadId === thread.id && includeGroup(owned)) next.push(owned);
+        for (const owned of ownedGroups.get(thread.id) ?? []) {
+          if (includeGroup(owned)) next.push(owned);
         }
       }
     }
@@ -187,6 +194,32 @@ export function collectDeletionClosure(
     (group) => group.deletedAt === null,
     (thread) => thread.deletedAt === null,
   );
+}
+
+/**
+ * A permanent group purge removes only a deleted shell. An attached member
+ * must already be independently in Trash to survive as a top-level chat.
+ * Match the group as well as the batch: a parent cascade can assign sibling
+ * groups and their members the very same deletion ID.
+ */
+export function purgableThreadGroup(
+  readModel: OrchestrationReadModel,
+  groupId: ThreadGroupId,
+  deletionId: CommandId,
+): OrchestrationThreadGroup | undefined {
+  const group = findThreadGroup(readModel, groupId);
+  if (!group || group.deletedAt === null || group.deletionId !== deletionId) return undefined;
+  for (const member of readModel.threads) {
+    if (member.groupId !== groupId) continue;
+    if (
+      member.id === group.ownerThreadId ||
+      member.deletedAt === null ||
+      !member.deletionId ||
+      member.deletionId === deletionId
+    )
+      return undefined;
+  }
+  return group;
 }
 
 /**

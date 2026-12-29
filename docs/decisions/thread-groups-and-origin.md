@@ -44,7 +44,8 @@ chat or why.
   authority. No project or worktree is changed by a group move.
 - **People browse and delete.** Groups start collapsed (expansion is a bounded
   client-local preference) and the path to the open chat is always shown.
-  Delete group moves the whole subtree to the Recycle Bin and keeps the parent.
+  In Desk and Projects, right-clicking a header or using its actions button
+  offers Move group to Trash and Delete permanently. Both keep the parent.
 - **No swarm policy.** There is no scheduler and no worker or concurrency cap.
   The only new bounds are data-structure bounds: nesting depth 16 (traversal),
   128 live groups per owner (owner shell frame size), 200-character titles and
@@ -85,6 +86,12 @@ the Recycle Bin snapshot.
 
 ## Deletion, restore and parent operations
 
+- The sidebar requests the server's live subtree before confirmation. This
+  includes nested groups, filtered chats and archived members. The dialog
+  reports running chats using turn evidence. The command worker recomputes
+  membership, title, owner and counts before committing any deletion. A stale
+  review is refused, including a same-size membership swap. Separate reviewed
+  RPCs prevent older servers from silently ignoring these checks.
 - `thread.group.delete` emits one batch: `thread.group-deleted` for the group
   and every live nested group, and the ordinary `thread.deleted` for every live
   member, all tagged with one deletion ID (the command ID). The parent is not
@@ -108,10 +115,20 @@ the Recycle Bin snapshot.
   live. Restoring a thread restores its own subtree under the same rule.
 - Restoring a single member restores its group shell when the parent is live,
   otherwise returns the member to top level.
-- Permanent delete of an owner purges its groups and returns surviving members
-  to top level. Recycle Bin "Delete forever" for a group runs the existing
-  per-chat permanent delete in order, stops at the first failure and never
-  retries.
+- Undo and the new Trash snapshots identify the exact group deletion command.
+  The timestamp fallback for older Trash snapshots only matches members and
+  groups that both lack a deletion ID.
+- Permanent deletion reviews the provider history choice once, then moves a
+  live group to Trash under the command ID used for that review. Each member
+  follows the ordinary permanent deletion path, children first. A restored or
+  re-deleted member is skipped. An uncertain failure stops the operation and
+  the user can inspect Trash. Reviewed mutations never retry automatically.
+- After all reviewed members are purged, `thread.group.purge` removes the
+  deleted group from the parent's available groups and prevents restoring it.
+  The command and SQL projection both require the matching deletion ID and
+  an empty batch. Independently trashed members keep their own history and
+  return to the top level. The parent's historical events remain intact.
+  The older timestamp-only Trash path has no authority to purge a group record.
 - Archiving a parent archives its group members with a cascade ID; unarchiving
   the parent reverses only that cascade. Moving a parent changes no member's
   project (execution context). Fork/duplicate copy neither groups nor

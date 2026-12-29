@@ -55,6 +55,7 @@ import {
 
 export const ORCHESTRATION_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  dispatchReviewedThreadGroupCommand: "orchestration.dispatchReviewedThreadGroupCommand",
   replayEvents: "orchestration.replayEvents",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getDeletedShellSnapshot: "orchestration.getDeletedShellSnapshot",
@@ -63,8 +64,10 @@ export const ORCHESTRATION_WS_METHODS = {
   getThreadActivityDiagnostic: "orchestration.getThreadActivityDiagnostic",
   getThreadTurnSubagentDetail: "orchestration.getThreadTurnSubagentDetail",
   controlTask: "orchestration.controlTask",
+  previewThreadGroupDeletion: "orchestration.previewThreadGroupDeletion",
   previewThreadDeletion: "orchestration.previewThreadDeletion",
   hardDeleteThread: "orchestration.hardDeleteThread",
+  hardDeleteReviewedThread: "orchestration.hardDeleteReviewedThread",
   astreaDraft: "orchestration.astreaDraft",
   astreaMigration: "orchestration.astreaMigration",
   setFollowUpEditHold: "orchestration.setFollowUpEditHold",
@@ -690,6 +693,8 @@ export const OrchestrationThreadShell = Schema.Struct({
   lastReadAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   deletedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  // Trash snapshots only. Older servers omit the command identity.
+  deletionId: Schema.optional(Schema.NullOr(CommandId)),
   session: Schema.NullOr(OrchestrationSession),
   latestUserMessageAt: Schema.NullOr(IsoDateTime),
   hasPendingApprovals: Schema.Boolean,
@@ -709,6 +714,8 @@ export const OrchestrationDeletedThreadGroup = Schema.Struct({
   ownerThreadId: ThreadId,
   title: ThreadGroupTitle,
   deletedAt: IsoDateTime,
+  // Match the exact deletion shared by the group and its deleted members.
+  deletionId: Schema.optionalKey(CommandId),
 });
 export type OrchestrationDeletedThreadGroup = typeof OrchestrationDeletedThreadGroup.Type;
 
@@ -1491,17 +1498,63 @@ const ThreadMetadataUpdateCommand = Schema.Struct({
   description: Schema.optional(Schema.NullOr(ThreadDescription)),
 });
 
+export const ThreadGroupDeletionPreviewInput = Schema.Struct({ groupId: ThreadGroupId });
+export type ThreadGroupDeletionPreviewInput = typeof ThreadGroupDeletionPreviewInput.Type;
+
+/**
+ * The same live subtree the server would send to Trash. Include archived
+ * members and empty nested groups. Chat IDs are parent-first so a permanent
+ * purge can work backwards without detaching a surviving child on failure.
+ * Counts describe the review, never permission to stop or erase native work.
+ */
+export const ThreadGroupDeletionPreview = Schema.Struct({
+  groupId: ThreadGroupId,
+  ownerThreadId: ThreadId,
+  title: ThreadGroupTitle,
+  threadIds: Schema.Array(ThreadId),
+  groupIds: Schema.Array(ThreadGroupId),
+  runningCount: NonNegativeInt,
+  archivedCount: NonNegativeInt,
+});
+export type ThreadGroupDeletionPreview = typeof ThreadGroupDeletionPreview.Type;
+
 const ThreadGroupDeleteCommand = Schema.Struct({
   type: Schema.Literal("thread.group.delete"),
   commandId: CommandId,
   groupId: ThreadGroupId,
+  // A reviewed sidebar operation must fail if its scope has changed. Existing
+  // management clients still request the current subtree in a single command.
+  expectedMembership: Schema.optionalKey(ThreadGroupDeletionPreview),
 });
 
 const ThreadGroupRestoreCommand = Schema.Struct({
   type: Schema.Literal("thread.group.restore"),
   commandId: CommandId,
   groupId: ThreadGroupId,
+  // Undo belongs to a single deletion, even across a restore and re-delete.
+  expectedDeletionId: Schema.optionalKey(CommandId),
 });
+
+// A separate command, never an option on Trash, so a legacy server cannot
+// reinterpret a final purge. This removes only the empty group record. Each
+// member still needs its own guarded permanent deletion first.
+const ThreadGroupPurgeCommand = Schema.Struct({
+  type: Schema.Literal("thread.group.purge"),
+  commandId: CommandId,
+  groupId: ThreadGroupId,
+  expectedDeletionId: CommandId,
+});
+
+// An old backend can ignore unknown fields on a known command. Give reviewed
+// operations separate wire methods that require the guard, so a reconnect to
+// an older backend can only fail, never silently widen the deletion or Undo.
+const ReviewedThreadGroupCommand = Schema.Union([
+  Schema.Struct({
+    ...ThreadGroupDeleteCommand.fields,
+    expectedMembership: ThreadGroupDeletionPreview,
+  }),
+  Schema.Struct({ ...ThreadGroupRestoreCommand.fields, expectedDeletionId: CommandId }),
+]);
 
 const ThreadGroupMetaUpdateCommand = Schema.Struct({
   type: Schema.Literal("thread.group.meta.update"),
@@ -2048,6 +2101,7 @@ const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadMetadataUpdateCommand,
   ThreadGroupDeleteCommand,
   ThreadGroupRestoreCommand,
+  ThreadGroupPurgeCommand,
   ThreadGroupMetaUpdateCommand,
   ThreadRuntimeModeSetCommand,
   ThreadInteractionModeSetCommand,
@@ -2086,6 +2140,7 @@ export const ClientOrchestrationCommand = Schema.Union([
   ThreadMetadataUpdateCommand,
   ThreadGroupDeleteCommand,
   ThreadGroupRestoreCommand,
+  ThreadGroupPurgeCommand,
   ThreadGroupMetaUpdateCommand,
   ThreadRuntimeModeSetCommand,
   ThreadInteractionModeSetCommand,
@@ -2370,6 +2425,7 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.group-created",
   "thread.group-deleted",
   "thread.group-restored",
+  "thread.group-purged",
   "thread.group-meta-updated",
   "thread.runtime-mode-set",
   "thread.interaction-mode-set",
@@ -2538,6 +2594,13 @@ export const ThreadGroupRestoredPayload = Schema.Struct({
   groupId: ThreadGroupId,
   ownerThreadId: ThreadId,
   updatedAt: IsoDateTime,
+});
+
+export const ThreadGroupPurgedPayload = Schema.Struct({
+  groupId: ThreadGroupId,
+  ownerThreadId: ThreadId,
+  deletionId: CommandId,
+  purgedAt: IsoDateTime,
 });
 
 export const ThreadGroupMetaUpdatedPayload = Schema.Struct({
@@ -2929,6 +2992,11 @@ export const OrchestrationEvent = Schema.Union([
   }),
   Schema.Struct({
     ...EventBaseFields,
+    type: Schema.Literal("thread.group-purged"),
+    payload: ThreadGroupPurgedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
     type: Schema.Literal("thread.group-meta-updated"),
     payload: ThreadGroupMetaUpdatedPayload,
   }),
@@ -3167,6 +3235,9 @@ export const ThreadHardDeleteInput = Schema.Struct({
   // When sent by Trash purges, the server refuses before stopping or deleting
   // if the chat is no longer in Trash with this exact deletion timestamp.
   expectedDeletedAt: Schema.optionalKey(IsoDateTime),
+  // A live group purge knows its own Trash command ID. Recheck that exact
+  // incarnation even for local-only purges with no provider history ticket.
+  expectedDeletionId: Schema.optionalKey(CommandId),
 });
 export type ThreadHardDeleteInput = typeof ThreadHardDeleteInput.Type;
 
@@ -3257,6 +3328,10 @@ export const OrchestrationRpcSchemas = {
     input: ClientOrchestrationCommand,
     output: DispatchResult,
   },
+  dispatchReviewedThreadGroupCommand: {
+    input: ReviewedThreadGroupCommand,
+    output: DispatchResult,
+  },
   replayEvents: {
     input: OrchestrationReplayEventsInput,
     output: OrchestrationReplayEventsResult,
@@ -3269,12 +3344,20 @@ export const OrchestrationRpcSchemas = {
     input: OrchestrationCatalogInput,
     output: OrchestrationShellSnapshot,
   },
+  previewThreadGroupDeletion: {
+    input: ThreadGroupDeletionPreviewInput,
+    output: ThreadGroupDeletionPreview,
+  },
   previewThreadDeletion: {
     input: ThreadDeletionPreviewInput,
     output: ThreadDeletionPreview,
   },
   hardDeleteThread: {
     input: ThreadHardDeleteInput,
+    output: ThreadHardDeleteResult,
+  },
+  hardDeleteReviewedThread: {
+    input: Schema.Struct({ ...ThreadHardDeleteInput.fields, expectedDeletionId: CommandId }),
     output: ThreadHardDeleteResult,
   },
   astreaDraft: {

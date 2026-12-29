@@ -10,6 +10,7 @@ import {
   OrchestrationThreadGroup,
   type OrchestrationThreadGroupSummary,
   ThreadGroupProvenance,
+  type ThreadGroupPurgedPayload,
   ThreadProvenance,
   type CommandId,
   type ThreadGroupId,
@@ -297,6 +298,50 @@ export const updateThreadGroup = (
     ])
     .pipe(Effect.asVoid);
 };
+
+/**
+ * Finish a reviewed group deletion in the existing projection transaction.
+ * Retirement hides a chat from the command model before its SQL cleanup
+ * finishes. Recheck the durable rows under the writer so a pending or failed
+ * member purge cannot erase the group's recovery entry or detach that member.
+ */
+export const purgeDeletedThreadGroup = (
+  sql: SqlClient.SqlClient,
+  payload: typeof ThreadGroupPurgedPayload.Type,
+) =>
+  Effect.gen(function* () {
+    const removed = yield* sql`
+      DELETE FROM projection_thread_groups
+      WHERE group_id = ${payload.groupId}
+        AND owner_thread_id = ${payload.ownerThreadId}
+        AND deleted_at IS NOT NULL AND deletion_id = ${payload.deletionId}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM projection_thread_metadata m
+          LEFT JOIN projection_threads t ON t.thread_id = m.thread_id
+          WHERE m.group_id = ${payload.groupId}
+            AND (m.thread_id = ${payload.ownerThreadId} OR t.deleted_at IS NULL
+              OR m.deletion_id IS NULL OR m.deletion_id = '' OR m.deletion_id = ${payload.deletionId})
+        )
+      RETURNING group_id
+    `;
+    if (removed.length === 0) {
+      // Reapplying a completed event is harmless. Any conflicting shell must
+      // instead roll back the event, command receipt and projection cursor.
+      const existing = yield* sql`
+        SELECT 1 FROM projection_thread_groups WHERE group_id = ${payload.groupId}
+      `;
+      if (existing.length > 0) return yield* Effect.fail("thread-group-purge-mismatch" as const);
+      return;
+    }
+    // Only independently deleted rows can remain. Preserve every other
+    // metadata field, in particular their separate deletion IDs.
+    yield* sql`
+      UPDATE projection_thread_metadata
+      SET group_id = NULL, updated_at = ${payload.purgedAt}
+      WHERE group_id = ${payload.groupId}
+    `;
+  });
 
 /**
  * Hard-delete support: remove groups owned by the purged thread and return

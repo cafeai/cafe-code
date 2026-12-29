@@ -29,6 +29,7 @@ import {
   ThreadGroupCreatedPayload,
   ThreadGroupDeletedPayload,
   ThreadGroupMetaUpdatedPayload,
+  ThreadGroupPurgedPayload,
   ThreadGroupRestoredPayload,
   ThreadInteractionModeSetPayload,
   ThreadMessageSentPayload,
@@ -63,6 +64,7 @@ import * as Schema from "effect/Schema";
 
 import { toProjectorDecodeError, type OrchestrationProjectorDecodeError } from "./Errors.ts";
 import { isStaleProvisionalSessionReplay } from "./sessionLifecycle.ts";
+import { purgableThreadGroup } from "./threadGroups.ts";
 import { materializedSubagentLimitFields } from "./sessionSubagentLimits.ts";
 import { threadForkPrefix } from "./threadForkCutoff.ts";
 
@@ -721,6 +723,23 @@ export function projectEvent(
             updatedAt: payload.deletedAt,
           }),
         ),
+      );
+
+    case "thread.group-purged":
+      return decodeForEvent(ThreadGroupPurgedPayload, event.payload, event.type, "payload").pipe(
+        Effect.map((payload) => {
+          const group = purgableThreadGroup(nextBase, payload.groupId, payload.deletionId);
+          if (!group || group.ownerThreadId !== payload.ownerThreadId) return nextBase;
+          // A separately deleted member retains its own deletion identity
+          // and history. Its later restore cannot bring back the purged group.
+          return {
+            ...nextBase,
+            threadGroups: (nextBase.threadGroups ?? []).filter((entry) => entry.id !== group.id),
+            threads: nextBase.threads.map((thread) =>
+              thread.groupId === group.id ? { ...thread, groupId: null } : thread,
+            ),
+          };
+        }),
       );
 
     case "thread.group-restored":

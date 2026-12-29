@@ -1,4 +1,5 @@
 import {
+  CommandId,
   EnvironmentId,
   ThreadGroupId,
   ThreadId,
@@ -13,16 +14,59 @@ const environmentId = EnvironmentId.make("env");
 const CASCADE = "2026-11-10T01:00:00.000Z";
 const LATER = "2026-11-10T02:00:00.000Z";
 
-function shell(id: string, groupId: string | null, deletedAt: string) {
+function shell(id: string, groupId: string | null, deletedAt: string, deletionId?: CommandId) {
   return {
     id: ThreadId.make(id),
     groupId: groupId ? ThreadGroupId.make(groupId) : null,
     deletedAt,
+    ...(deletionId ? { deletionId } : {}),
   } as unknown as OrchestrationThreadShell;
 }
 
 describe("Recycle Bin group entries", () => {
-  it("lists one entry per deleted group with its same-batch subtree", () => {
+  it("keeps independent deletions separate even when every timestamp matches", () => {
+    const batch = CommandId.make("wave-delete");
+    const earlier = CommandId.make("independent-delete");
+    const nested = (id: string, owner: string, deletionId: CommandId) => ({
+      id: ThreadGroupId.make(id),
+      ownerThreadId: ThreadId.make(owner),
+      title: id,
+      deletedAt: CASCADE,
+      deletionId,
+    });
+    const snapshot: OrchestrationShellSnapshot = {
+      snapshotSequence: 1,
+      projects: [],
+      updatedAt: CASCADE,
+      threads: [
+        shell("lead", "wave", CASCADE, batch),
+        shell("reviewer", "reviews", CASCADE, batch),
+        shell("old-worker", "old-work", CASCADE, earlier),
+        shell("deleted-again", "wave", CASCADE, earlier),
+        // A partial/missing ID cannot join an identified group by its time.
+        shell("missing-id", "wave", CASCADE),
+      ],
+      deletedThreadGroups: [
+        nested("wave", "owner", batch),
+        nested("reviews", "lead", batch),
+        nested("old-work", "lead", earlier),
+      ],
+    };
+    expect(collectDeletedThreadGroupEntries([{ environmentId, snapshot }])).toMatchObject([
+      {
+        group: { id: "wave", deletionId: batch },
+        threadIds: ["lead", "reviewer"],
+        nestedGroupCount: 1,
+      },
+      {
+        group: { id: "old-work", deletionId: earlier },
+        threadIds: ["old-worker"],
+        nestedGroupCount: 0,
+      },
+    ]);
+  });
+
+  it("uses matching timestamps on older snapshots without deletion IDs", () => {
     const snapshot = {
       snapshotSequence: 1,
       projects: [],

@@ -797,6 +797,15 @@ export const WsOrchestrationDispatchCommandRpc = Rpc.make(
   },
 );
 
+export const WsOrchestrationDispatchReviewedThreadGroupCommandRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand,
+  {
+    payload: OrchestrationRpcSchemas.dispatchReviewedThreadGroupCommand.input,
+    success: OrchestrationRpcSchemas.dispatchReviewedThreadGroupCommand.output,
+    error: OrchestrationDispatchCommandError,
+  },
+);
+
 export const WsOrchestrationReplayEventsRpc = Rpc.make(ORCHESTRATION_WS_METHODS.replayEvents, {
   payload: OrchestrationReplayEventsInput,
   success: OrchestrationRpcSchemas.replayEvents.output,
@@ -821,6 +830,15 @@ export const WsOrchestrationGetDeletedShellSnapshotRpc = Rpc.make(
   },
 );
 
+export const WsOrchestrationPreviewThreadGroupDeletionRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.previewThreadGroupDeletion,
+  {
+    payload: OrchestrationRpcSchemas.previewThreadGroupDeletion.input,
+    success: OrchestrationRpcSchemas.previewThreadGroupDeletion.output,
+    error: OrchestrationGetSnapshotError,
+  },
+);
+
 export const WsOrchestrationPreviewThreadDeletionRpc = Rpc.make(
   ORCHESTRATION_WS_METHODS.previewThreadDeletion,
   {
@@ -835,6 +853,15 @@ export const WsOrchestrationHardDeleteThreadRpc = Rpc.make(
   {
     payload: OrchestrationRpcSchemas.hardDeleteThread.input,
     success: OrchestrationRpcSchemas.hardDeleteThread.output,
+    error: OrchestrationGetSnapshotError,
+  },
+);
+
+export const WsOrchestrationHardDeleteReviewedThreadRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread,
+  {
+    payload: OrchestrationRpcSchemas.hardDeleteReviewedThread.input,
+    success: OrchestrationRpcSchemas.hardDeleteReviewedThread.output,
     error: OrchestrationGetSnapshotError,
   },
 );
@@ -1220,11 +1247,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsClientReportPresenceRpc,
   WsSubscribeNotificationsRpc,
   WsOrchestrationDispatchCommandRpc,
+  WsOrchestrationDispatchReviewedThreadGroupCommandRpc,
   WsOrchestrationReplayEventsRpc,
   WsOrchestrationGetArchivedShellSnapshotRpc,
   WsOrchestrationGetDeletedShellSnapshotRpc,
+  WsOrchestrationPreviewThreadGroupDeletionRpc,
   WsOrchestrationPreviewThreadDeletionRpc,
   WsOrchestrationHardDeleteThreadRpc,
+  WsOrchestrationHardDeleteReviewedThreadRpc,
   WsOrchestrationAstreaDraftRpc,
   WsOrchestrationAstreaMigrationRpc,
   WsOrchestrationSetFollowUpEditHoldRpc,

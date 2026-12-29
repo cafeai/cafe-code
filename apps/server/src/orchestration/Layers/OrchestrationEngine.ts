@@ -1,9 +1,4 @@
-import type {
-  IsoDateTime,
-  OrchestrationEvent,
-  OrchestrationReadModel,
-  ProjectId,
-} from "@cafecode/contracts";
+import type { OrchestrationEvent, OrchestrationReadModel, ProjectId } from "@cafecode/contracts";
 import { containsCafeSecrets, mapCafeSecretAnswerTexts } from "@cafecode/shared/cafeSecrets";
 import {
   behaviorDenialId,
@@ -65,7 +60,7 @@ import {
   type OrchestrationProjectorDecodeError,
   OrchestrationThreadHardDeleteError,
 } from "../Errors.ts";
-import { decideOrchestrationCommand } from "../decider.ts";
+import { decideOrchestrationCommand, readThreadGroupDeletion } from "../decider.ts";
 import {
   codexTransientAcceptanceCommandId,
   makeRuntimeRecoveryBarrierReader,
@@ -81,7 +76,7 @@ import {
 } from "../messageIdentityLedger.ts";
 import { createEmptyReadModel, projectEvent } from "../projector.ts";
 import { SESSION_LIFECYCLE_SUPERSEDED } from "../sessionLifecycle.ts";
-import { purgeHardDeletedThreadPersistence } from "../threadHardDelete.ts";
+import { matchesThreadDeletion, purgeHardDeletedThreadPersistence } from "../threadHardDelete.ts";
 import { isThreadBusyForFollowUpDispatch } from "../../persistence/threadFollowUpQueue.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
 import { readThreadForkSourceVersion } from "../threadForkSourceVersion.ts";
@@ -89,6 +84,7 @@ import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts"
 import {
   OrchestrationEngineService,
   type OrchestrationEngineShape,
+  type ThreadHardDeleteFence,
 } from "../Services/OrchestrationEngine.ts";
 const verifyFollowUpQueueDispatchAdmission = (
   command: Extract<OrchestrationCommand, { readonly type: "thread.follow-up.dispatch" }>,
@@ -390,17 +386,13 @@ function readMatchingRetryAttachmentPairs(
       }>);
 }
 
-interface ReserveThreadForHardDeleteEnvelope {
+interface ReserveThreadForHardDeleteEnvelope extends ThreadHardDeleteFence {
   readonly kind: "reserve-thread-for-hard-delete";
-  readonly threadId: ThreadId;
-  readonly expectedDeletedAt?: IsoDateTime | undefined;
   readonly result: Deferred.Deferred<void, OrchestrationThreadHardDeleteError>;
 }
 
-interface RetireThreadForHardDeleteEnvelope {
+interface RetireThreadForHardDeleteEnvelope extends ThreadHardDeleteFence {
   readonly kind: "retire-thread-for-hard-delete";
-  readonly threadId: ThreadId;
-  readonly expectedDeletedAt?: IsoDateTime | undefined;
   readonly result: Deferred.Deferred<void, OrchestrationThreadHardDeleteError>;
 }
 
@@ -433,6 +425,7 @@ function commandToAggregateRef(
       return { aggregateKind: "thread", aggregateId: command.ownerThreadId };
     case "thread.group.delete":
     case "thread.group.restore":
+    case "thread.group.purge":
     case "thread.group.meta.update": {
       const owner = readModel?.threadGroups?.find((group) => group.id === command.groupId);
       return {
@@ -1623,10 +1616,18 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               });
             }
 
+            // A cascade ends on a leaf. Permanently deleting that leaf must
+            // not erase the parent's receipt and admit an old Trash or Undo
+            // against a new incarnation. Keep the final sequence as the ACK.
+            const receiptOwner =
+              envelope.command.type === "thread.group.delete" ||
+              envelope.command.type === "thread.group.restore"
+                ? aggregateRef
+                : lastSavedEvent;
             yield* commandReceiptRepository.upsert({
               commandId: envelope.command.commandId,
-              aggregateKind: lastSavedEvent.aggregateKind,
-              aggregateId: lastSavedEvent.aggregateId,
+              aggregateKind: receiptOwner.aggregateKind,
+              aggregateId: receiptOwner.aggregateId,
               acceptedAt: lastSavedEvent.occurredAt,
               resultSequence: lastSavedEvent.sequence,
               status: "accepted",
@@ -1765,19 +1766,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
    * again, since the owner confirmed it. Runs on the engine worker, so every
    * earlier restore has already been projected.
    */
-  const requireExpectedDeletion = (
-    operation: "reserve" | "retire",
-    input: { readonly threadId: ThreadId; readonly expectedDeletedAt?: IsoDateTime | undefined },
-  ) =>
+  const requireExpectedDeletion = (operation: "reserve" | "retire", input: ThreadHardDeleteFence) =>
     Effect.gen(function* () {
-      if (input.expectedDeletedAt === undefined) return;
-      const rows = yield* sql<{ readonly deletedAt: string | null }>`
-        SELECT deleted_at AS "deletedAt"
-        FROM projection_threads
-        WHERE thread_id = ${input.threadId}
-        LIMIT 1
-      `;
-      if (rows[0]?.deletedAt !== input.expectedDeletedAt) {
+      if (!(yield* matchesThreadDeletion(sql, input))) {
         return yield* new OrchestrationThreadHardDeleteError({
           operation,
           detail: "hard-delete-expectation-mismatch",
@@ -1973,7 +1964,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
   const enqueueHardDeleteFence = (
     kind: "reserve-thread-for-hard-delete" | "retire-thread-for-hard-delete",
-    input: { readonly threadId: ThreadId; readonly expectedDeletedAt?: IsoDateTime | undefined },
+    input: ThreadHardDeleteFence,
   ) =>
     Effect.gen(function* () {
       const result = yield* Deferred.make<void, OrchestrationThreadHardDeleteError>();
@@ -1981,6 +1972,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         kind,
         threadId: input.threadId,
         expectedDeletedAt: input.expectedDeletedAt,
+        expectedDeletionId: input.expectedDeletionId,
         result,
       });
       return yield* Deferred.await(result);
@@ -2023,6 +2015,10 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   return {
     readEvents,
     dispatch,
+    // Snapshot the committed model synchronously. A queued mutation may
+    // still win before confirmation, so the decider repeats the traversal.
+    previewThreadGroupDeletion: (groupId) =>
+      Effect.sync(() => readThreadGroupDeletion(commandReadModel, groupId)?.preview ?? null),
     reserveThreadForHardDelete,
     retireThreadForHardDelete,
     purgeHardDeletedThread,

@@ -4452,7 +4452,14 @@ export default function Sidebar() {
   const desktopDebugEnabled = useDesktopDebugEnabled();
   const { updateSettings } = useUpdateSettings();
   const { handleNewThread, handleNewStandaloneChat } = useNewThreadHandler();
-  const { archiveThreadWithUndo, moveThreadsToTrash, duplicateThread } = useThreadActions();
+  const {
+    archiveThreadWithUndo,
+    moveThreadsToTrash,
+    duplicateThread,
+    deleteThreadGroup,
+    restoreThreadGroup,
+    hardDeleteThread,
+  } = useThreadActions();
   const { isMobile, setOpenMobile, open, setOpen } = useSidebar();
   const routeThreadRef = useParams({
     strict: false,
@@ -4552,9 +4559,20 @@ export default function Sidebar() {
       ),
     [projectPhysicalKeyByScopedRef, sidebarMode, visibleThreads],
   );
+  // The sidebar outlives its individual rows. A successful deletion can remove
+  // the row before the acknowledgement redirects an open child to its parent.
+  const groupActions = useMemo(
+    () => ({ deleteThreadGroup, restoreThreadGroup, hardDeleteThread }),
+    [deleteThreadGroup, restoreThreadGroup, hardDeleteThread],
+  );
   const threadGroupContext = useMemo<SidebarThreadGroupContextValue>(
-    () => ({ index: threadGroupIndex, activeThreadKey: routeThreadKey, notificationRowRef }),
-    [routeThreadKey, threadGroupIndex, notificationRowRef],
+    () => ({
+      index: threadGroupIndex,
+      activeThreadKey: routeThreadKey,
+      notificationRowRef,
+      groupActions,
+    }),
+    [routeThreadKey, threadGroupIndex, notificationRowRef, groupActions],
   );
 
   const sidebarProjects = useMemo<SidebarProjectSnapshot[]>(() => {

@@ -3,14 +3,17 @@ import {
   type EnvironmentId,
   type OrchestrationDeletedThreadGroup,
   type OrchestrationShellSnapshot,
+  type OrchestrationThreadShell,
   type ThreadId,
 } from "@cafecode/contracts";
 
+// Give individual and group removals the same Undo window. Base UI pauses
+// the timeout while the pointer is over the toast.
+export const THREAD_REMOVAL_UNDO_TOAST_MS = 8_000;
+
 /**
- * One Recycle Bin entry per deleted agent-created group. Members and nested
- * groups are matched by the same deletion time, which every row of one delete
- * batch shares, so a chat deleted again separately is not counted here.
- * Display/cleanup preview only; the server decides the exact restore set.
+ * One Trash entry per deleted agent-created group. The server remains
+ * authoritative for both restoration and permanent deletion.
  */
 export interface DeletedThreadGroupEntry {
   readonly environmentId: EnvironmentId;
@@ -18,6 +21,21 @@ export interface DeletedThreadGroupEntry {
   /** Every chat in the group's deleted subtree, for permanent cleanup. */
   readonly threadIds: readonly ThreadId[];
   readonly nestedGroupCount: number;
+}
+
+/**
+ * A restore and re-delete can share a timestamp. Every member and nested
+ * group must match the original Trash command as well. Only older snapshots
+ * with no command ID on either side fall back to comparing the time alone.
+ */
+function sameDeletionBatch(
+  root: OrchestrationDeletedThreadGroup,
+  candidate: Pick<OrchestrationThreadShell, "deletedAt" | "deletionId">,
+) {
+  return (
+    candidate.deletedAt === root.deletedAt &&
+    (candidate.deletionId ?? undefined) === root.deletionId
+  );
 }
 
 export function collectDeletedThreadGroupEntries(
@@ -37,8 +55,8 @@ export function collectDeletedThreadGroupEntries(
       const parentInBatch = snapshot.threads.some(
         (thread) =>
           thread.id === root.ownerThreadId &&
-          thread.deletedAt === root.deletedAt &&
-          groups.some((group) => group.id === thread.groupId && group.deletedAt === root.deletedAt),
+          sameDeletionBatch(root, thread) &&
+          groups.some((group) => group.id === thread.groupId && sameDeletionBatch(root, group)),
       );
       if (parentInBatch) continue;
       const groupIds = new Set([root.id]);
@@ -52,7 +70,7 @@ export function collectDeletedThreadGroupEntries(
           if (
             !thread.groupId ||
             !frontier.includes(thread.groupId) ||
-            thread.deletedAt !== root.deletedAt ||
+            !sameDeletionBatch(root, thread) ||
             seen.has(thread.id)
           )
             continue;
@@ -62,7 +80,7 @@ export function collectDeletedThreadGroupEntries(
           for (const group of groups) {
             if (
               group.ownerThreadId === thread.id &&
-              group.deletedAt === root.deletedAt &&
+              sameDeletionBatch(root, group) &&
               !groupIds.has(group.id)
             ) {
               groupIds.add(group.id);

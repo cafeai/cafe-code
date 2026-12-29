@@ -1,7 +1,10 @@
 import "../../index.css";
 import {
+  CommandId,
   EnvironmentId,
+  ThreadGroupId,
   ThreadId,
+  type EnvironmentApi,
   type LocalApi,
   type OrchestrationShellSnapshot,
 } from "@cafecode/contracts";
@@ -25,6 +28,10 @@ import {
   selectWorkspaceEnvironment,
 } from "../../environments/workspace";
 import { __resetLocalApiForTests } from "../../localApi";
+import {
+  __resetEnvironmentApiOverridesForTests,
+  __setEnvironmentApiOverrideForTests,
+} from "../../environmentApi";
 import {
   useSavedEnvironmentRegistryStore,
   useSavedEnvironmentRuntimeStore,
@@ -131,6 +138,30 @@ function snapshot(title: string): OrchestrationShellSnapshot {
     ],
   } as unknown as OrchestrationShellSnapshot;
 }
+const groupDeletedAt = "2026-09-03T00:00:00Z";
+const deletionId = CommandId.make("group-deletion");
+function deletedGroupSnapshot(): OrchestrationShellSnapshot {
+  const base = snapshot("Deleted standalone");
+  const groupId = ThreadGroupId.make("group-1");
+  return {
+    ...base,
+    deletedThreadGroups: [
+      {
+        id: groupId,
+        ownerThreadId: ThreadId.make("owner-1"),
+        title: "Group One",
+        deletedAt: groupDeletedAt,
+        deletionId,
+      },
+    ],
+    threads: base.threads.map((thread) => ({
+      ...thread,
+      groupId,
+      deletedAt: groupDeletedAt,
+      deletionId,
+    })),
+  };
+}
 let fixture: ReturnType<typeof createScopedBrowserRender>;
 beforeEach(async (context) => {
   fixture = createScopedBrowserRender(context);
@@ -172,6 +203,7 @@ beforeEach(async (context) => {
 });
 afterEach(async () => {
   await fixture.cleanup();
+  __resetEnvironmentApiOverridesForTests();
   delete window.nativeApi;
   useStore.setState({ environmentStateById: {} });
   writePrimaryEnvironmentDescriptor(null);
@@ -283,38 +315,52 @@ describe("standalone history settings", () => {
       await screen.unmount();
     }
   });
-  it("passes expectedDeletedAt during Empty Trash, disables conflicting actions while emptying, and treats restored refusals as skipped", async () => {
-    const groupDeletedAt = "2026-09-03T00:00:00Z";
-    mocks.deleted = [
+  it("reviews a Trash group once per click and purges only the approved deletion batch", async () => {
+    const owner = fixture;
+    mocks.deleted = [{ environmentId: primary, snapshot: deletedGroupSnapshot() }];
+    const preview = vi.fn(async () => ({
+      enabled: true,
+      providers: [],
+      ticket: "",
+      unverified: 0,
+    }));
+    const dispatchCommand = vi.fn();
+    __setEnvironmentApiOverrideForTests(primary, {
+      orchestration: { previewThreadDeletion: preview, dispatchCommand },
+    } as unknown as EnvironmentApi);
+    mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    mocks.hardDelete.mockResolvedValue({ deleted: true });
+
+    const screen = await render(<RecentlyDeletedThreadsPanel />, owner.render);
+    const remove = screen.getByRole("button", { name: "Delete group forever", exact: true });
+    await owner.run(() => remove.click());
+    await owner.run(() => vi.waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1)));
+    expect(mocks.hardDelete).not.toHaveBeenCalled();
+    expect(mocks.refreshDeleted).not.toHaveBeenCalled();
+
+    await owner.run(() => remove.click());
+    await owner.run(() => vi.waitFor(() => expect(mocks.refreshDeleted).toHaveBeenCalledTimes(1)));
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(preview.mock.calls).toEqual([[{ threadId }], [{ threadId }]]);
+    expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith(
+      { environmentId: primary, threadId },
       {
-        environmentId: primary,
-        snapshot: {
-          projects: [],
-          deletedThreadGroups: [
-            {
-              id: "group-1",
-              ownerThreadId: ThreadId.make("owner-1"),
-              title: "Group One",
-              createdAt: "2026-09-01T00:00:00Z",
-              updatedAt: groupDeletedAt,
-              deletedAt: groupDeletedAt,
-            },
-          ],
-          threads: [
-            {
-              id: threadId,
-              projectId: null,
-              groupId: "group-1",
-              title: "Deleted standalone",
-              createdAt: "2026-09-01T00:00:00Z",
-              updatedAt: "2026-09-04T00:00:00Z",
-              archivedAt: "2026-09-02T00:00:00Z",
-              deletedAt: groupDeletedAt,
-            },
-          ],
-        } as unknown as OrchestrationShellSnapshot,
+        confirm: false,
+        refresh: false,
+        expectedDeletedAt: groupDeletedAt,
+        expectedDeletionId: deletionId,
       },
-    ];
+    );
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "thread.group.purge",
+        groupId: "group-1",
+        expectedDeletionId: deletionId,
+      }),
+    );
+  });
+  it("passes expectedDeletedAt during Empty Trash, disables conflicting actions while emptying, and treats restored refusals as skipped", async () => {
+    mocks.deleted = [{ environmentId: primary, snapshot: deletedGroupSnapshot() }];
     let finishFirstDelete!: (value: { deleted: false; skippedReason: "restored" }) => void;
     mocks.hardDelete.mockImplementation(
       () =>

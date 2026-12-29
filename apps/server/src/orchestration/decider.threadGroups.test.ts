@@ -5,6 +5,7 @@ import {
   MAX_THREAD_GROUP_DEPTH,
   EventId,
   MessageId,
+  OrchestrationRpcSchemas,
   ProjectId,
   ProviderInstanceId,
   ThreadGroupId,
@@ -20,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vitest";
 
-import { decideOrchestrationCommand } from "./decider.ts";
+import { decideOrchestrationCommand, readThreadGroupDeletion } from "./decider.ts";
 import { createEmptyReadModel, projectEvent } from "./projector.ts";
 
 const NOW = "2026-11-10T00:00:00.000Z";
@@ -506,6 +507,153 @@ describe("thread groups", () => {
     expect(thread(model, "d").deletedAt).toBeNull();
     expect(group(model, "other").deletedAt).toBeNull();
     for (const id of ["a", "b", "c"]) expect(thread(model, id).deletionId).toBe("delete-wave");
+  });
+
+  it("requires the review on the dedicated Trash, Undo and permanent deletion wire methods", () => {
+    const decodeReviewed = Schema.decodeUnknownExit(
+      OrchestrationRpcSchemas.dispatchReviewedThreadGroupCommand.input,
+    );
+    for (const type of ["thread.group.delete", "thread.group.restore"]) {
+      const legacy = { type, commandId: nextCommandId(), groupId: gid("wave") };
+      expect(decodeClientCommand(legacy)).toEqual(legacy);
+      expect(decodeReviewed(legacy)._tag).toBe("Failure");
+    }
+    const decodePurge = Schema.decodeUnknownExit(
+      OrchestrationRpcSchemas.hardDeleteReviewedThread.input,
+    );
+    expect(decodePurge({ threadId: tid("a"), expectedDeletedAt: NOW })._tag).toBe("Failure");
+  });
+
+  it("reviews nested and archived members, excluding earlier Trash and separate siblings", async () => {
+    let model = await seedTree();
+    model = (
+      await apply(model, { type: "thread.archive", commandId: nextCommandId(), threadId: tid("c") })
+    ).model;
+    model = (
+      await apply(model, { type: "thread.delete", commandId: nextCommandId(), threadId: tid("a") })
+    ).model;
+    model = {
+      ...model,
+      threads: model.threads.map((t) =>
+        t.id === "b"
+          ? {
+              ...t,
+              latestTurn: {
+                turnId: TurnId.make("running"),
+                state: "running",
+                requestedAt: NOW,
+                startedAt: NOW,
+                completedAt: null,
+                assistantMessageId: null,
+              },
+            }
+          : t,
+      ),
+    };
+    const groupId = gid("wave");
+    const expectedMembership = readThreadGroupDeletion(model, groupId)!.preview;
+    expect(expectedMembership).toEqual({
+      groupId,
+      ownerThreadId: "coordinator",
+      title: "Wave",
+      threadIds: ["b", "c"],
+      groupIds: ["wave", "sub"],
+      runningCount: 1,
+      archivedCount: 1,
+    });
+    const command = {
+      type: "thread.group.delete",
+      commandId: nextCommandId(),
+      groupId,
+      expectedMembership,
+    } as const;
+    expect(decodeClientCommand(command)).toEqual(command);
+    const deleted = (await apply(model, command)).model;
+    expect(readThreadGroupDeletion(deleted, groupId)).toBeNull();
+    expect(thread(deleted, "a").deletionId).toBe(thread(model, "a").deletionId);
+    expect(thread(deleted, "c").deletionId).toBe(command.commandId);
+    expect(thread(deleted, "d").deletedAt).toBeNull();
+    expect(thread(deleted, "coordinator").deletedAt).toBeNull();
+  });
+
+  it("rejects new members, same-size swaps and empty group additions after a sidebar review", async () => {
+    const model = await seedTree();
+    const groupId = gid("wave");
+    const expectedMembership = readThreadGroupDeletion(model, groupId)!.preview;
+    const removeA = (await apply(model, move("a", null))).model;
+    for (const changed of [
+      (await apply(model, createThread("late", { groupId: gid("sub") }))).model,
+      removeA,
+      (await apply(removeA, move("d", "wave"))).model,
+      (await apply(model, createGroup("empty", "b"))).model,
+    ]) {
+      await refuse(
+        changed,
+        {
+          type: "thread.group.delete",
+          commandId: nextCommandId(),
+          groupId,
+          expectedMembership,
+        },
+        "changed after review",
+      );
+    }
+  });
+
+  it("binds Undo to one Trash command even if the same group is deleted twice", async () => {
+    const groupId = gid("wave");
+    const trash = {
+      type: "thread.group.delete",
+      commandId: nextCommandId(),
+      groupId,
+    } as const;
+    const undo = {
+      type: "thread.group.restore",
+      commandId: nextCommandId(),
+      groupId,
+      expectedDeletionId: trash.commandId,
+    } as const;
+    expect(decodeClientCommand(undo)).toEqual(undo);
+    const deleted = (await apply(await seedTree(), trash)).model;
+    const restored = (await apply(deleted, undo)).model;
+    expect(thread(restored, "c").deletedAt).toBeNull();
+    const again = (await apply(restored, { ...trash, commandId: nextCommandId() })).model;
+    await refuse(again, { ...undo, commandId: nextCommandId() }, "deleted again");
+  });
+
+  it("purges only a matching empty Trash group and preserves separately deleted members", async () => {
+    const live = await seedTree();
+    const groupId = gid("other");
+    const trash = { type: "thread.group.delete", commandId: nextCommandId(), groupId } as const;
+    const purge = {
+      type: "thread.group.purge",
+      groupId,
+      commandId: nextCommandId(),
+      expectedDeletionId: trash.commandId,
+    } as const;
+    expect(decodeClientCommand(purge)).toEqual(purge);
+    expect(() => decodeClientCommand({ ...purge, expectedDeletionId: undefined })).toThrow();
+    await refuse(live, purge);
+    // A purge is never authority to erase an actual member of this batch.
+    await refuse((await apply(live, trash)).model, purge);
+
+    const separate = (
+      await apply(live, {
+        type: "thread.delete",
+        commandId: nextCommandId(),
+        threadId: tid("d"),
+      })
+    ).model;
+    const deleted = (await apply(separate, trash)).model;
+    await refuse(deleted, { ...purge, expectedDeletionId: nextCommandId() });
+    const { model, events } = await apply(deleted, purge);
+    expect(events.map((event) => event.type)).toEqual(["thread.group-purged"]);
+    expect(events[0]?.aggregateId).toBe("coordinator");
+    expect(model.threadGroups?.some((entry) => entry.id === groupId)).toBe(false);
+    expect(thread(model, "d")).toEqual({ ...thread(separate, "d"), groupId: null });
+    expect(thread(model, "coordinator")).toEqual(thread(live, "coordinator"));
+    expect(group(model, "wave")).toEqual(group(live, "wave"));
+    await refuse(model, { type: "thread.group.restore", groupId, commandId: nextCommandId() });
   });
 
   it("refuses a worker created after its group was deleted, and captures one created before", async () => {

@@ -46,6 +46,7 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
       getThreadTurnSubagentDetail: rpcClient.orchestration.getThreadTurnSubagentDetail,
       controlTask: rpcClient.orchestration.controlTask,
       getThreadTurnWorkLogPresence: rpcClient.orchestration.getThreadTurnWorkLogPresence,
+      previewThreadGroupDeletion: rpcClient.orchestration.previewThreadGroupDeletion,
       previewThreadDeletion: rpcClient.orchestration.previewThreadDeletion,
       hardDeleteThread: rpcClient.orchestration.hardDeleteThread,
       astreaDraft: rpcClient.orchestration.astreaDraft,
@@ -84,6 +85,13 @@ export function readEnvironmentApi(environmentId: EnvironmentId): EnvironmentApi
   const api = createEnvironmentApi(connection.client);
   environmentApisByConnection.set(connection, api);
   return api;
+}
+
+// The registry keeps its API adapter when the same connection opens a new
+// transport. A pending destructive review must expire on that edge as well
+// as when readEnvironmentApi starts returning a replacement adapter.
+export function onEnvironmentReconnect(environmentId: EnvironmentId, invalidate: () => void) {
+  return readEnvironmentConnection(environmentId)?.client.subscribeConnectionOpened(invalidate);
 }
 
 export function ensureEnvironmentApi(environmentId: EnvironmentId): EnvironmentApi {

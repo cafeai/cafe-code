@@ -8,6 +8,7 @@ import {
   ThreadId,
   TurnId,
   type OrchestrationShellSnapshot,
+  type ThreadGroupDeletionPreview,
 } from "@cafecode/contracts";
 import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@cafecode/client-runtime";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -34,6 +35,7 @@ import { desktopThreadNotificationTag } from "../lib/desktopNotifications";
 import { useStore } from "../store";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
+import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { CommandDialog } from "./ui/command";
 import { Sidebar as UiSidebar, SidebarProvider, SidebarTrigger } from "./ui/sidebar";
 
@@ -43,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   showMenu: vi.fn(),
   confirm: vi.fn(),
   dispatchCommand: vi.fn(),
+  previewGroup: vi.fn(),
   environmentApiAvailable: true,
   navigate: vi.fn(),
   toastAdd: vi.fn(),
@@ -84,20 +87,22 @@ vi.mock("../localApi", () => ({
   }),
 }));
 
-vi.mock("../environmentApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../environmentApi")>()),
-  readEnvironmentApi: (environmentId: EnvironmentId) =>
-    mocks.environmentApiAvailable && environmentId === ENV_ID
-      ? {
-          orchestration: {
-            dispatchCommand: mocks.dispatchCommand,
-          },
-          server: {
-            getConfig: vi.fn(),
-          },
-        }
-      : undefined,
-}));
+vi.mock("../environmentApi", async (importOriginal) => {
+  // A menu, its review, and the subsequent command share one connection.
+  // Returning a fresh object on each read would simulate a server replacement.
+  const api = {
+    orchestration: {
+      dispatchCommand: mocks.dispatchCommand,
+      previewThreadGroupDeletion: mocks.previewGroup,
+    },
+    server: { getConfig: vi.fn() },
+  };
+  return {
+    ...(await importOriginal<typeof import("../environmentApi")>()),
+    readEnvironmentApi: (environmentId: EnvironmentId) =>
+      mocks.environmentApiAvailable && environmentId === ENV_ID ? api : undefined,
+  };
+});
 
 vi.mock("../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
@@ -141,13 +146,13 @@ vi.mock("../lib/archivedThreadsState", () => ({
 vi.mock("../hooks/useThreadActions", async (importOriginal) => {
   const original = await importOriginal<typeof import("../hooks/useThreadActions")>();
   return {
+    ...original,
     useThreadActions: () => ({
       ...original.useThreadActions(),
       archiveThreadWithUndo: vi.fn(),
       moveThreadsToTrash: vi.fn(),
       moveThreadToTrash: vi.fn(),
       duplicateThread: vi.fn(),
-      deleteThreadGroup: vi.fn(),
     }),
   };
 });
@@ -261,6 +266,7 @@ function createSidebarFixture(context: TestContext) {
     async mount({ notifications = false, open = true } = {}) {
       const content = (
         <QueryClientProvider client={queryClient}>
+          <ConfirmDialogHost />
           {notifications ? <DesktopNotificationWatcher /> : null}
           <CommandDialog open={false}>
             <SidebarProvider defaultOpen={open}>
@@ -293,6 +299,7 @@ beforeEach(async (context) => {
   await activeFixture.input(() => page.viewport(1280, 900));
   mocks.showMenu.mockReset();
   mocks.confirm.mockReset().mockResolvedValue(true);
+  mocks.previewGroup.mockReset();
   mocks.dispatchCommand.mockReset().mockResolvedValue({ sequence: 2 });
   mocks.environmentApiAvailable = true;
   mocks.navigate.mockReset();
@@ -911,6 +918,99 @@ describe("Project chat history", () => {
         scopedThreadKey(scopeThreadRef(ENV_ID, ThreadId.make("archived-alpha")))
       ],
     ).toBeDefined();
+  });
+});
+
+async function openGroupTrashReview(previewOwner?: ThreadId) {
+  const fixture = activeFixture;
+  const groupId = ThreadGroupId.make("group-workers");
+  const nested = ThreadGroupId.make("group-review");
+  const owner = makeShellThread("coordinator", {
+    ownedGroups: [{ id: groupId, title: "Workers", createdAt: NOW_ISO }],
+  });
+  const lead = makeShellThread("lead", {
+    groupId,
+    ownedGroups: [{ id: nested, title: "Review", createdAt: NOW_ISO }],
+  });
+  const reviewer = makeShellThread("reviewer", { groupId: nested });
+  seedShellSnapshot([owner, lead, reviewer]);
+
+  // The shell only exposes two active descendants. The server also finds
+  // an archived member, which must be counted and bound to the command.
+  const preview: ThreadGroupDeletionPreview = {
+    groupId,
+    ownerThreadId: previewOwner ?? owner.id,
+    title: "Workers",
+    threadIds: [lead.id, reviewer.id, ThreadId.make("archived-worker")],
+    groupIds: [groupId, nested],
+    runningCount: 0,
+    archivedCount: 1,
+  };
+  mocks.previewGroup.mockResolvedValue(structuredClone(preview));
+  mocks.showMenu.mockResolvedValueOnce("delete-group");
+  const { screen } = await fixture.mount();
+  const group = screen.getByRole("button", { name: "Workers 1 chat", exact: true });
+  await fixture.input(() => group.click({ button: "right" }));
+  await expect.poll(() => mocks.previewGroup.mock.calls.length).toBe(1);
+  expect(mocks.previewGroup).toHaveBeenCalledExactlyOnceWith({ groupId });
+  return preview;
+}
+
+async function confirmGroupTrashReview() {
+  const fixture = activeFixture;
+  const preview = await openGroupTrashReview();
+  const confirm = page.getByRole("button", { name: "Move 3 chats to Trash", exact: true });
+  await expect.element(confirm).toBeVisible();
+  expect(mocks.dispatchCommand).not.toHaveBeenCalled();
+  expect(useUiStateStore.getState().expandedThreadGroupKeys).toEqual([]);
+  await fixture.input(() => confirm.click());
+  await expect.poll(() => mocks.toastAdd.mock.calls.length).toBe(1);
+  expect(mocks.dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      type: "thread.group.delete",
+      commandId: expect.any(String),
+      groupId: preview.groupId,
+      expectedMembership: preview,
+    }),
+  );
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  return preview.groupId;
+}
+
+describe("Project sidebar group actions", () => {
+  it("refuses a preview for the same group ID under a different parent", async () => {
+    await openGroupTrashReview(ThreadId.make("other-coordinator"));
+    // Wait for the refusal before checking the absence of UI or mutations.
+    // An unresolved preview would otherwise satisfy both negative checks.
+    await expect.poll(() => mocks.toastAdd.mock.calls.length).toBe(1);
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(mocks.dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("reviews hidden descendants and binds Undo to just the acknowledged group deletion", async () => {
+    const fixture = activeFixture;
+    const groupId = await confirmGroupTrashReview();
+    const deletionId = mocks.dispatchCommand.mock.calls[0]?.[0].commandId;
+    const undo = mocks.toastAdd.mock.calls[0]?.[0].actionProps;
+    expect(undo).toMatchObject({ children: "Undo", onClick: expect.any(Function) });
+    // A second click while the toast closes cannot restore a later deletion.
+    await fixture.input(() => Promise.all([undo.onClick(), undo.onClick()]));
+    await expect.poll(() => mocks.dispatchCommand.mock.calls.length).toBe(2);
+    expect(mocks.dispatchCommand.mock.calls[1]?.[0]).toMatchObject({
+      type: "thread.group.restore",
+      groupId,
+      expectedDeletionId: deletionId,
+    });
+    expect(mocks.toastClose).toHaveBeenCalledExactlyOnceWith("toast-1");
+  });
+
+  it("does not retry or offer Undo after the server rejects changed membership", async () => {
+    mocks.dispatchCommand.mockRejectedValueOnce(new Error("private membership detail"));
+    await confirmGroupTrashReview();
+    const toast = mocks.toastAdd.mock.calls[0]?.[0];
+    expect(toast.type).toBe("error");
+    expect(toast.actionProps).toBeUndefined();
+    expect(JSON.stringify(toast)).not.toContain("private membership detail");
   });
 });
 

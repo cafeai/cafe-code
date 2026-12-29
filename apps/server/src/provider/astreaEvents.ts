@@ -181,6 +181,7 @@ export function astreaProjection(event: OrchestrationEvent) {
     case "thread.group-created":
     case "thread.group-deleted":
     case "thread.group-restored":
+    case "thread.group-purged":
     case "thread.group-meta-updated":
     case "project.created":
     case "project.meta-updated":

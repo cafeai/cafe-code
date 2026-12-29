@@ -12,7 +12,6 @@ import {
 import {
   Fragment,
   memo,
-  useCallback,
   useContext,
   useEffect,
   useId,
@@ -54,6 +53,7 @@ import { SidebarNewChatButton } from "../sidebar/SidebarNewChatButton";
 import {
   SidebarThreadGroupButton,
   SidebarThreadGroupContext,
+  type SidebarMenuOwnership,
   sidebarNestingIndentStyle,
 } from "../sidebar/SidebarThreadGroups";
 import {
@@ -84,12 +84,6 @@ import {
 import { useDeskTabMetadata } from "./useDeskTabMetadata";
 import { useDeskChatActions, useDeskDeletionLabel } from "./useDeskChatActions";
 import { useOpenDeskSidebarChat } from "./useOpenDeskSidebarChat";
-
-type SidebarMenuOwnership = {
-  readonly claim: () => symbol;
-  readonly owns: (owner: symbol | null) => boolean;
-  readonly revoke: (owner: symbol | null) => void;
-};
 
 const DESK_ROW_ACTION_CLASS_NAME =
   "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring max-md:size-8";
@@ -1153,7 +1147,8 @@ export function DeskSidebar({
             <Fragment key={node.key}>
               <SidebarMenuSubItem className="w-full" style={sidebarNestingIndentStyle(depth)}>
                 <SidebarThreadGroupButton
-                  title={node.title}
+                  node={node}
+                  menuOwnership={menuOwnership}
                   count={node.members.length}
                   expanded={expanded}
                   working={collectSidebarGroupDescendants(threadGroupIndex, node).some(

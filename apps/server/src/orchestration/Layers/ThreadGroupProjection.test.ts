@@ -297,6 +297,10 @@ describe("thread group projections", () => {
         const deleted = await system.read(system.query.getDeletedShellSnapshot());
         expect(deleted.deletedThreadGroups?.map((group) => group.id)).toEqual(["wave"]);
         expect(deleted.threads.map((thread) => thread.id)).toEqual(["worker"]);
+        // Both sides of the Trash relationship must survive schema decoding.
+        // The command identity distinguishes repeats within one millisecond.
+        expect(deleted.deletedThreadGroups?.[0]?.deletionId).toBe("delete-wave");
+        expect(deleted.threads[0]?.deletionId).toBe("delete-wave");
       } finally {
         await system.dispose();
       }
@@ -315,6 +319,9 @@ describe("thread group projections", () => {
           groupId: "wave",
           origin: { classification: "human", source: "user" },
         });
+        expect(shell.threads.find((thread) => thread.id === "worker")).not.toHaveProperty(
+          "deletionId",
+        );
         const restored = Option.getOrThrow(
           await system.read(system.query.getThreadDetailById(ThreadId.make("worker"))),
         );
@@ -339,6 +346,117 @@ describe("thread group projections", () => {
         const organization = await system.read(system.query.getThreadOrganization!(null));
         expect(organization.groups).toEqual([]);
         expect(organization.threads.get("worker")?.groupId).toBeNull();
+      } finally {
+        await system.dispose();
+      }
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps parent receipts after the last leaf is gone and replays the final group purge", async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-group-purge-"));
+    const groupId = ThreadGroupId.make("reviewed");
+    const owner = ThreadId.make("owner");
+    const leaf = ThreadId.make("leaf");
+    const survivor = ThreadId.make("earlier-trash");
+    const trash = {
+      type: "thread.group.delete",
+      commandId: CommandId.make("first-trash"),
+      groupId,
+    } as const;
+    const undo = {
+      type: "thread.group.restore",
+      commandId: CommandId.make("first-undo"),
+      groupId,
+    } as const;
+    const again = { ...trash, commandId: CommandId.make("second-trash") };
+    const purge = {
+      type: "thread.group.purge",
+      commandId: CommandId.make("finish-group"),
+      groupId,
+      expectedDeletionId: again.commandId,
+    } as const;
+    try {
+      let system = await openSystem(baseDir);
+      let result: { sequence: number };
+      try {
+        await system.dispatch(create(owner));
+        await system.dispatch({
+          type: "thread.group.create",
+          commandId: CommandId.make("create-group"),
+          groupId,
+          ownerThreadId: owner,
+          title: "Workers",
+          provenance: { creationPath: "mcp-launch", attribution: "launch-claim", recordedAt: now },
+          createdAt: now,
+        });
+        await system.dispatch(create(survivor, { groupId }));
+        await system.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("independent"),
+          threadId: survivor,
+        });
+        await system.dispatch(create(leaf, { groupId }));
+        const trashAck = await system.dispatch(trash);
+        const undoAck = await system.dispatch(undo);
+        const againAck = await system.dispatch(again);
+
+        // The engine already hides a retired leaf. The SQL member still
+        // exists until purge finishes and must block removal of the shell.
+        await system.retire(leaf);
+        await expect(
+          system.dispatch({ ...purge, commandId: CommandId.make("too-early") }),
+        ).rejects.toThrow();
+        const pending = await system.read(system.query.getThreadOrganization!(null));
+        expect(pending.groups[0]?.deletionId).toBe(again.commandId);
+        expect(pending.threads.get(survivor)?.groupId).toBe(groupId);
+        await system.purge(leaf);
+        // Old commands still resolve their original receipts. In particular
+        // the first Undo cannot be re-admitted against the second deletion.
+        expect(await system.dispatch(trash)).toEqual(trashAck);
+        expect(await system.dispatch(undo)).toEqual(undoAck);
+        expect(await system.dispatch(again)).toEqual(againAck);
+        result = await system.dispatch(purge);
+        const after = await system.read(system.query.getThreadOrganization!(null));
+        expect(after.groups).toEqual([]);
+        expect(after.threads.get(survivor)).toMatchObject({
+          groupId: null,
+          deletionId: "independent",
+        });
+
+        // Rebuild organization from the retained event streams. The leaf's
+        // entire stream is now gone. The owner's purge must still be enough.
+        await system.read(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`DELETE FROM projection_thread_metadata`;
+            yield* sql`UPDATE projection_state SET last_applied_sequence = 0 WHERE projector = 'projection.threads'`;
+          }),
+        );
+      } finally {
+        await system.dispose();
+      }
+      system = await openSystem(baseDir);
+      try {
+        expect(await system.dispatch(purge)).toEqual(result);
+        const replayed = await system.read(system.query.getThreadOrganization!(null));
+        expect(replayed.groups).toEqual([]);
+        expect(replayed.threads.get(survivor)).toMatchObject({
+          groupId: null,
+          deletionId: "independent",
+        });
+        await expect(
+          system.dispatch({ ...undo, commandId: CommandId.make("undo-purged") }),
+        ).rejects.toThrow();
+        await system.dispatch({
+          type: "thread.restore",
+          commandId: CommandId.make("recover-independent"),
+          threadId: survivor,
+        });
+        const shell = await system.read(system.query.getShellSnapshot());
+        expect(shell.threads.map((thread) => thread.id).toSorted()).toEqual([survivor, owner]);
+        expect(shell.threads.find((thread) => thread.id === survivor)?.groupId ?? null).toBeNull();
       } finally {
         await system.dispose();
       }

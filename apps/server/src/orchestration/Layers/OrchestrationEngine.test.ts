@@ -6191,6 +6191,21 @@ describe("OrchestrationEngine", () => {
     const expectedDeletedAt = (await deletedAt("worker-a"))!;
     expect(expectedDeletedAt).toBeTruthy();
 
+    // Even a matching timestamp cannot substitute for the exact Trash
+    // command. Both barriers must refuse before touching the thread.
+    const staleGroup = {
+      threadId: ThreadId.make("worker-a"),
+      expectedDeletedAt,
+      expectedDeletionId: CommandId.make("different-group-deletion"),
+    };
+    for (const barrier of [
+      system.engine.reserveThreadForHardDelete!,
+      system.engine.retireThreadForHardDelete,
+    ]) {
+      const error = await system.run(Effect.flip(barrier(staleGroup)));
+      expect(error.detail).toBe("hard-delete-expectation-mismatch");
+    }
+
     // A stale expectation reserves nothing.
     const stale = await system.run(
       Effect.exit(
