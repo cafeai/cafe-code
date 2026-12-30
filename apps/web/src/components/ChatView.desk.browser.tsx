@@ -77,6 +77,58 @@ describe("ChatView full app (desk)", () => {
       expect(document.querySelectorAll('[data-testid="composer-editor"]')).toHaveLength(2),
     );
   };
+  it("attaches a file dropped on the other pane's transcript to that draft only", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, { label: "desk-preview" });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: { ...DEFAULT_VIEWPORT, width: 2100 },
+        snapshot: withSecondThread(
+          createSnapshotForTargetUser({
+            targetMessageId: MessageId.make("drop-target"),
+            targetText: "Existing conversation",
+            history: "essential",
+          }),
+        ),
+      });
+      await owner.own("layout", () => splitChats(owner.assertActive));
+      const transcript = await owner.own("first-row", () =>
+        waitForElement(
+          () =>
+            document.querySelector<HTMLElement>(
+              '[aria-label="Main chat group"][data-active="false"] [data-chat-messages] [data-message-id="drop-target"]',
+            ),
+          "message in the other chat",
+        ),
+      );
+      owner.assertActive();
+      const drafts = useComposerDraftStore.getState();
+      drafts.setPrompt(THREAD_REF, "Keep my draft");
+      // A local image exercises the real composer without a network upload.
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(
+        new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "figure.png", {
+          type: "image/png",
+        }),
+      );
+      for (const type of ["dragenter", "dragover", "drop"]) {
+        transcript.dispatchEvent(
+          new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }),
+        );
+      }
+      await owner.own("draft", () =>
+        vi.waitFor(() => {
+          const draft = drafts.getComposerDraft(THREAD_REF);
+          expect(draft?.images.map((item) => item.name)).toEqual(["figure.png"]);
+          expect(draft?.prompt).toBe("Keep my draft");
+          expect(drafts.getComposerDraft(secondRef)?.images ?? []).toEqual([]);
+        }),
+      );
+      expect(wsRequests.some((body) => body.type === "thread.turn.start")).toBe(false);
+    });
+  });
+
   it("uses sidebar navigation without tabs on narrow web clients at 100 percent", async (context) => {
     const captured: { sheet: HTMLElement | null } = { sheet: null };
     let retired = false;

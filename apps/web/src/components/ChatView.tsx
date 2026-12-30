@@ -235,6 +235,7 @@ import {
   type FollowUpQueueViewItem,
   type SteeringFollowUpViewItem,
 } from "./chat/ChatComposer";
+import { ChatFileDropZone } from "./chat/ChatFileDropZone";
 import { getComposerProviderState, getComposerTraitModels } from "./chat/composerProviderState";
 import { useComposerOutboxState, type OutboxReservation } from "../composerOutbox";
 import {
@@ -11379,9 +11380,14 @@ function ChatViewContent(props: ChatViewProps) {
         }}
       >
         {/* Chat column */}
-        <div
-          data-chat-column=""
-          className="flex min-h-0 min-w-0 flex-1 flex-col"
+        <ChatFileDropZone
+          visible={pane.visible}
+          threadKey={routeThreadKey}
+          onFiles={(files) => {
+            // Use the owning pane, even when a sibling has keyboard focus.
+            readComposerHandle(composerRef)?.attachFiles(files);
+            focusComposer();
+          }}
           {...(shouldUsePlanSidebarSheet && (isMobile || hasOnScreenKeyboard)
             ? rightDrawerSwipeHandlers
             : {})}
@@ -11624,8 +11630,7 @@ function ChatViewContent(props: ChatViewProps) {
               </div>
             </div>
           </div>
-        </div>
-        {/* end chat column */}
+        </ChatFileDropZone>
 
         {shouldRenderRightColumn ? (
           <ResizableRightPanel

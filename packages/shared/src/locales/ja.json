@@ -1241,6 +1241,7 @@
   "Draft attachment could not be saved locally and may be lost on navigation.": "下書きの添付ファイルをローカルに保存できませんでした。画面を移動すると失われる可能性があります。",
   "Draft attachment may not persist": "下書きの添付ファイルが保存されない可能性があります",
   "Drag to resize sidebar": "ドラッグしてサイドバーの幅を変更",
+  "Drop files to attach": "ファイルをドロップして添付",
   "Drop the unused correlation index. Writes may pause briefly.": "未使用の相関インデックスを削除します。書き込みが一時停止する場合があります。",
   "Duplicate archives": "重複するアーカイブ",
   "Duplicate chat": "チャットを複製",

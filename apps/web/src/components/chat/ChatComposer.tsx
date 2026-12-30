@@ -378,6 +378,8 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
 // --------------------------------------------------------------------------
 
 export interface ChatComposerHandle {
+  /** Apply the same draft and provider checks as paste and the file picker. */
+  attachFiles: (files: File[]) => void;
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   openModelPicker: () => void;
@@ -1968,7 +1970,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [composerHighlightedSearchKey, setComposerHighlightedSearchKey] = useState<string | null>(
     null,
   );
-  const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerFooterCompact, setIsComposerFooterCompact] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
@@ -2017,7 +2018,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerBlurFrameRef = useRef<number | null>(null);
   const mobileComposerExpandReleaseFrameRef = useRef<number | null>(null);
   const mobileComposerExpandInFlightRef = useRef(false);
-  const dragDepthRef = useRef(0);
   const composerFileInputRef = useRef<HTMLInputElement>(null);
   const [composerFilesListRef] = useAutoAnimate<HTMLDivElement>(COMPOSER_LIST_ANIMATION);
   const [composerImagesListRef] = useAutoAnimate<HTMLDivElement>(COMPOSER_LIST_ANIMATION);
@@ -2639,8 +2639,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setComposerHighlightedItemId(null);
     setComposerCursor(collapseExpandedComposerCursor(promptRef.current, promptRef.current.length));
     setComposerTrigger(detectComposerTrigger(promptRef.current, promptRef.current.length));
-    dragDepthRef.current = 0;
-    setIsDragOverComposer(false);
   }, [draftId, activeThreadId, promptRef]);
 
   // ------------------------------------------------------------------
@@ -3733,7 +3731,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setThreadError(owner.threadId, error);
   };
 
-  const addComposerImages = (files: File[]) => {
+  const addComposerFiles = (files: File[]) => {
     if (draftLocked || !activeThreadId || files.length === 0) return;
     if (isSendBusy) {
       toastManager.add({
@@ -3829,48 +3827,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   // ------------------------------------------------------------------
-  // Callbacks: paste / drag
+  // Callbacks: paste and the file picker
   // ------------------------------------------------------------------
   const onComposerPaste = (event: React.ClipboardEvent<HTMLElement>) => {
     const files = Array.from(event.clipboardData.files);
     if (files.length === 0) return;
     event.preventDefault();
-    addComposerImages(files);
-  };
-
-  const onComposerDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    dragDepthRef.current += 1;
-    setIsDragOverComposer(true);
-  };
-
-  const onComposerDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    setIsDragOverComposer(true);
-  };
-
-  const onComposerDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    const nextTarget = event.relatedTarget;
-    if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragOverComposer(false);
-    }
-  };
-
-  const onComposerDrop = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    dragDepthRef.current = 0;
-    setIsDragOverComposer(false);
-    const files = Array.from(event.dataTransfer.files);
-    addComposerImages(files);
-    focusComposer();
+    addComposerFiles(files);
   };
 
   // Touch devices can't paste or drag-drop images, so a file picker is the
@@ -3884,7 +3847,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // Reset so picking the same file again after removal still fires change.
     event.target.value = "";
     if (files.length === 0) return;
-    addComposerImages(files);
+    addComposerFiles(files);
     focusComposer();
   };
   const handleInterruptPrimaryAction = useCallback(() => {
@@ -3955,9 +3918,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reported: reportedCafeSecretIssue,
   });
 
+  // Keep the pane's handle stable while the draft changes. A drop must
+  // observe the last committed provider and submission guards, even when
+  // a pending question arrived between dragenter and drop.
+  const attachFilesRef = useRef(addComposerFiles);
+  useLayoutEffect(() => {
+    attachFilesRef.current = addComposerFiles;
+  });
+
   useImperativeHandle(
     composerRef,
     () => ({
+      attachFiles: (files) => attachFilesRef.current(files),
       focusAtEnd: () => {
         composerEditorRef.current?.focusAtEnd();
       },
@@ -4294,10 +4266,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           composerProviderState.composerFrameClassName ??
             (ambianceComposerRing ? "cafe-ambiance-composer-frame" : undefined),
         )}
-        onDragEnter={onComposerDragEnter}
-        onDragOver={onComposerDragOver}
-        onDragLeave={onComposerDragLeave}
-        onDrop={onComposerDrop}
       >
         {activity || showAxiomComposerTools || computerUse ? (
           <div
@@ -4422,9 +4390,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             isOnScreenKeyboardDevice && isComposerFocused ? "true" : "false"
           }
           className={cn(
-            "rounded-[calc(var(--radius-2xl)-1px)] border bg-card transition-colors duration-(--duration-slow) has-focus-visible:border-ring/45",
+            "rounded-[calc(var(--radius-2xl)-1px)] border border-border bg-card transition-colors duration-(--duration-slow) has-focus-visible:border-ring/45",
             hasFollowUpQueue && "rounded-t-none",
-            isDragOverComposer ? "border-primary bg-accent/30" : "border-border",
             environmentUnavailable ? "opacity-75" : null,
             composerProviderState.composerSurfaceClassName,
           )}
